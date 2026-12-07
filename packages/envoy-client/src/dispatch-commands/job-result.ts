@@ -257,9 +257,9 @@ const NOT_NOW_STEP_MS = 1_000;
 const RESERVE_MARGIN_MS = 2_000;
 
 /** How long Dispatch's check of a broker token waits for the broker before it answers
- *  `503 BROKER_UNAVAILABLE`, with no handler run: `introspectTimeout`,
- *  packages/envoy/internal/ciphertoken/introspect.go, which a test holds this copy to. */
-export const DISPATCH_TOKEN_CHECK_WAIT_MS = 5_000;
+ *  `503 BROKER_UNAVAILABLE`, with no handler run: a copy of `introspectTimeout`,
+ *  packages/envoy/internal/ciphertoken/introspect.go. */
+const DISPATCH_TOKEN_CHECK_WAIT_MS = 5_000;
 /**
  * `SPEC_CHECK_RESULT_BOUND_MS` (60 s) in all.
  * The reserve must be greater than the slowest answer Dispatch gives before any handler runs, its

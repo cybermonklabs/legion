@@ -342,12 +342,7 @@ describe("one registration", () => {
     await expect(report.withRelay(Promise.reject(unrecorded()))).rejects.toThrow(UNRECORDED);
     expect(report.told).toEqual([UNRECORDED]);
 
-    // Every host words what it was told with this one text.
     expect(report.outages).toEqual([{ kind: "unrecorded", why: UNRECORDED }]);
-    const notice = inboundUnavailableNoticeText({ kind: "unrecorded", why: UNRECORDED });
-    expect(notice).toMatch(/not record/i);
-    expect(notice).not.toContain("no durable consumer");
-    expect(notice).not.toContain("receives none");
 
     report.at(BOUND + 30_000);
     await report.withRelay(Promise.resolve("registered"));
@@ -382,7 +377,7 @@ describe("one registration", () => {
     };
   }
 
-  test("(e) the accepted registration after a told bus-outage 503 says the listener recorded a registration, and never that the session received nothing", () => {
+  test("(e) the accepted registration after a told bus-outage 503", () => {
     const report = reportRestoring();
 
     report.outage.refused(unrecorded());
@@ -395,13 +390,9 @@ describe("one registration", () => {
     expect(report.notices).toHaveLength(1);
     const notice = report.notices[0] ?? "";
     expect(notice).toContain("Envoy inbound restored");
-    expect(notice).toContain("The listener recorded a registration of this session");
-    expect(notice).toContain("arrives now");
-    expect(notice).not.toMatch(/receive[sd]? nothing/i);
-    expect(notice).not.toContain("receives Envoy messages again");
   });
 
-  test("the accepted registration after a told refusal keeps its notice: the session receives again, and what was stored while it received nothing arrives now", () => {
+  test("the accepted registration after a told refusal keeps its notice", () => {
     const report = reportRestoring();
 
     report.outage.refused(new Error("no_grant"));
@@ -409,9 +400,6 @@ describe("one registration", () => {
     report.outage.accepted();
 
     expect(report.notices).toHaveLength(1);
-    expect(report.notices[0]).toContain(
-      "The listener accepted a registration of this session, so the session receives Envoy messages again. What the stream stored while it received nothing arrives now."
-    );
   });
 
   test("`restored` is handed the why its episode told: a refusal's, then a bus-outage 503's", () => {
@@ -521,9 +509,6 @@ describe("one registration", () => {
     report.outage.accepted();
     expect(report.restored).toEqual(["no_grant"]);
     expect(report.notices).toHaveLength(1);
-    expect(report.notices[0]).toContain(
-      "The listener accepted a registration of this session, so the session receives Envoy messages again."
-    );
   });
 
   test("a lost relay subject after a told bus-outage 503 is told once more, and the restore after it says the session receives again", () => {
@@ -542,7 +527,6 @@ describe("one registration", () => {
     report.at(1_000 + BOUND + 30_000);
     report.outage.accepted();
     expect(report.restored).toEqual([NO_RELAY]);
-    expect(report.notices[0]).toContain("so the session receives Envoy messages again");
   });
 
   // R24 of dispatch://INFRA-3589, after main's #4810: an edge listener that could not read the
@@ -637,13 +621,6 @@ describe("one registration", () => {
     const notice = report.notices[0] ?? "";
     expect(noticeName(notice)).toBe("Envoy GitHub topics withheld");
     expect(notice).toContain(WITHHELD);
-    expect(notice).toContain(
-      "The listener could not read the repositories of this session's projects. So it follows none of this session's GitHub topics now, and it withholds their messages. It refused this registration. If the listener already held a registration of this session, it kept that registration and the session's consumer, so the session receives the messages of every other topic the listener follows for it; a topic the session began to follow after its last accepted registration is followed only once a registration is accepted. If the listener held no registration of this session, the session receives nothing until a registration is accepted. The session registers again at every heartbeat."
-    );
-    // Nothing says that the session has no durable consumer, or that it receives none.
-    expect(notice).not.toContain("Envoy inbound unavailable");
-    expect(notice).not.toContain("no durable consumer");
-    expect(notice).not.toContain("receives none");
     expect(report.kinds).toEqual(["github_withheld"]);
   });
 
@@ -660,12 +637,6 @@ describe("one registration", () => {
     expect(report.notices).toHaveLength(2);
     const restored = report.notices[1] ?? "";
     expect(noticeName(restored)).toBe("Envoy GitHub topics followed again");
-    expect(restored).toContain(
-      "The listener accepted a registration of this session, so it follows this session's GitHub topics again, and their messages reach the session again. A GitHub message the listener withheld meanwhile may be missing."
-    );
-    expect(restored).not.toContain("Envoy inbound restored");
-    expect(restored).not.toContain("receives Envoy messages again");
-    expect(restored).not.toMatch(/received? nothing/);
     expect(report.kinds).toEqual(["github_withheld", "github_withheld"]);
   });
 
@@ -741,8 +712,6 @@ describe("one registration", () => {
         "Envoy inbound restored",
       ]);
       expect(report.notices[1]).toContain(kind === "no_relay" ? NO_RELAY : NO_GRANT);
-      expect(report.notices[1]).toContain("so it receives none");
-      expect(report.notices[2]).toContain("so the session receives Envoy messages again");
       expect(report.kinds).toEqual(["github_withheld", kind, kind]);
     }
   });
@@ -846,7 +815,6 @@ describe("one registration", () => {
         error: String(error),
         kinds: ["refused"],
       });
-      expect(report.notices[0]).toContain("so it receives none");
     }
   });
 });

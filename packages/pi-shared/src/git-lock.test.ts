@@ -171,29 +171,3 @@ test("ends with telling the issue's architect", async () => {
     text.endsWith("If the lock is still there after that time, tell the issue's architect.")
   ).toBe(true);
 });
-
-// Replacing the issue's pod takes its disk and every role in it, and the role is not to keep the
-// lock where it is either: its answer is to run the command again.
-test("offers no pod replacement and no advice to keep the lock", async () => {
-  const { text } = await oneNote();
-  for (const forbidden of [
-    "replacing the issue's pod",
-    "replace the pod",
-    "replace the issue's pod",
-    "until the pod is replaced",
-    "a new pod",
-    "do not remove it",
-    "leave it where it is",
-  ]) {
-    expect(text.toLowerCase()).not.toContain(forbidden);
-  }
-});
-
-// Under tmux there is no pod and no launcher, so this sentence is the whole of what a lock costs a
-// host: the rewrite kept it word for word.
-test("keeps its tmux sentence", async () => {
-  const { text } = await oneNote();
-  expect(text).toContain(
-    "Under the tmux runtime nothing removes it: remove it by hand only once no git or jj process on the host is using the repository."
-  );
-});

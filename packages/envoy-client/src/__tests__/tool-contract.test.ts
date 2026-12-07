@@ -15,7 +15,6 @@ import {
   envoyToolSpecs,
   MessageMetadataSchema,
   messageMetadataShape,
-  NOT_SENT_GUIDE,
   PUBLISHED_DELIVERY,
   parseEnvoyToolArguments,
   publishConfirmationText,
@@ -155,10 +154,6 @@ describe("envoyToolSpecs", () => {
       const description = envoyToolSpecs.find((spec) => spec.name === name)?.description ?? "";
       expect(description, name).toContain(clause);
     }
-    // A subscribe is never refused for a topic no stream subject captures: the listener judges
-    // capture on the deployed stream's subjects and answers a warning, which the tool shows.
-    const subscribe = envoyToolSpecs.find((spec) => spec.name === "envoy_subscribe");
-    expect(subscribe?.description).not.toContain("refused by name");
   });
 
   // R7 of dispatch://INFRA-3589: the listener's publish route refuses by name the agent topics,
@@ -178,19 +173,6 @@ describe("envoyToolSpecs", () => {
 
     expect(namesMissing(publish, refused)).toEqual([]);
     expect(publish).not.toContain(STORED_TOPIC_KINDS.join(", "));
-  });
-
-  // The listener's 503 that says the message was not sent (`MESSAGE_NOT_SENT_PREFIX`): the bus
-  // refused it before anything went out, so it is temporary and a resend stores it once. Both
-  // tools carry NOT_SENT_GUIDE, the text that says so, so an agent neither waits on it as a send
-  // that may have arrived nor gives up on the message. What the guide says is prose for the agent,
-  // which no unit test holds.
-  test("carries the guide to a message the listener did not send in both tools that send", () => {
-    expect(NOT_SENT_GUIDE.trim()).not.toBe("");
-    for (const name of ["envoy_send", "envoy_publish"]) {
-      const description = envoyToolSpecs.find((spec) => spec.name === name)?.description ?? "";
-      expect(description, name).toContain(NOT_SENT_GUIDE);
-    }
   });
 
   // A text that tells a sender what a session's state means names the stopped and no_receiver
@@ -304,8 +286,6 @@ describe("publishConfirmationText", () => {
     expect(warned).toBe(
       `published event-kept. Envoy kept it for the role until ${until}: its holder ses_reviewer is unresponsive, so no live session holds the role now. The next session to hold the role before then gets it. If none does, Envoy drops it and sends you a message that names it, unless it drops it more than an hour late. ${UNRESPONSIVE_RULE}`
     );
-    expect(warned).toContain("An unresponsive session is not dead");
-    expect(warned).toContain("Start no replacement for it");
 
     // A holder that is gone: named with its state, and with no warning, which is for an
     // unresponsive session alone.

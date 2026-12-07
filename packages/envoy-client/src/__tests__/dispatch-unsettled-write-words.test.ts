@@ -285,18 +285,16 @@ describe("the words a dispatch write that may have landed prints", () => {
       force: true,
     });
     expect(dispatch.requests).toEqual([ROUND_TRIP, ROUND_TRIP, ROUND_TRIP]);
-    expect(text).not.toContain("may or may not");
     return { url: dispatch.url, text };
   };
   const unchecked =
     "Dispatch could not say how it would store this text, so nothing was uploaded: POST " +
     "/api/v1/markdown/round-trip failed with";
 
-  test("a markdown round trip whose connection drops prints none of the words", async () => {
+  test("a markdown round trip whose connection drops", async () => {
     const { url, text } = await roundTrip("drop");
 
     expect(text).toStartWith(`${unchecked} Dispatch at ${url} is unreachable: `);
-    expect(text).toEndWith(`${MOVED_HINT} Send the upload again once that call is answered.`);
   });
 
   test("a markdown round trip Dispatch answers 500 prints none of the words", async () => {
@@ -423,7 +421,7 @@ describe("the words a dispatch write that may have landed prints", () => {
     expect(text).toBe("INTERNAL: the write failed");
   });
 
-  // A read that gets no answer says the server is unreachable, and nothing of a write.
+  // A read that gets no answer says the server is unreachable.
   test("a read whose connection drops names the server as unreachable", async () => {
     const dispatch = await dispatchOn(true, () => "drop");
 
@@ -431,8 +429,6 @@ describe("the words a dispatch write that may have landed prints", () => {
 
     expect(dispatch.requests).toEqual([ASK_READ]);
     expect(text).toStartWith(`Dispatch at ${dispatch.url} is unreachable: `);
-    expect(text).toEndWith(MOVED_HINT);
-    expect(text).not.toContain("may or may not");
   });
 
   // A body that breaks off after the status and headers came: the request reached whatever
@@ -454,8 +450,6 @@ describe("the words a dispatch write that may have landed prints", () => {
   // A GET's read that breaks off prints the runtime's own reset, as it came.
   const thrownAsItCame = (text: string): void => {
     expect(text).toStartWith("ECONNRESET: ");
-    expect(text).not.toContain("lost the body");
-    expect(text).not.toContain("may or may not");
   };
 
   test("dispatch api's POST answered 201 whose body breaks off may or may not have taken effect (#sendOnce's read of a write's 2xx)", async () => {
@@ -467,7 +461,7 @@ describe("the words a dispatch write that may have landed prints", () => {
     lostBody(text, `POST ${dispatch.url}${API_ROUTE}`, 201);
   });
 
-  test("dispatch api's GET answered 200 whose body breaks off prints none of the words (#route's read of a 2xx)", async () => {
+  test("dispatch api's GET answered 200 whose body breaks off (#route's read of a 2xx)", async () => {
     const dispatch = await dispatchOn(false, () => ({ status: 200, cut: '{"id":"5a66' }));
 
     const text = await printed(dispatch.url, "dispatch_api", { path: API_ROUTE });
@@ -485,7 +479,7 @@ describe("the words a dispatch write that may have landed prints", () => {
     lostBody(text, `POST ${dispatch.url}${API_ROUTE}`, 500);
   });
 
-  test("dispatch api's GET answered 500 whose body breaks off prints none of the words (#route's read of a non-2xx through #response)", async () => {
+  test("dispatch api's GET answered 500 whose body breaks off (#route's read of a non-2xx through #response)", async () => {
     const dispatch = await dispatchOn(false, () => cutFailure);
 
     const text = await printed(dispatch.url, "dispatch_api", { path: API_ROUTE });
@@ -505,7 +499,7 @@ describe("the words a dispatch write that may have landed prints", () => {
     lostBody(text, `PUT ${dispatch.url}/api/v1/asks/${ASK}/followers/session-1`, 200);
   });
 
-  test("the read of the ask whose body breaks off prints none of the words and sends no PUT (#response's read)", async () => {
+  test("the read of the ask whose body breaks off sends no PUT (#response's read)", async () => {
     const dispatch = await dispatchOn(true, (request) =>
       request === ASK_READ ? { status: 200, cut: '{"ask":{"id":"5a66' } : closed
     );

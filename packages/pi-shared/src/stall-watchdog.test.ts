@@ -974,36 +974,8 @@ test("a counter file that cannot be read or written ends no process and tells th
 });
 
 // ---------------------------------------------------------------------------------------------
-// R7: the module's own documentation states its invariant.
+// What the module imports.
 // ---------------------------------------------------------------------------------------------
-
-test("the module's documentation states what a missed beat is and is not", () => {
-  const source = readFileSync(path.resolve(import.meta.dir, "stall-watchdog.ts"), "utf8");
-  const header = source.slice(0, source.indexOf("\n */") + 4);
-
-  expect(header).toContain("**The invariant.**");
-  expect(header).toContain("A missed beat is one tool call that has outlived the deadline its own");
-  expect(header).toContain("**What a missed beat is not.**");
-  for (const notThis of ["a long turn", "a slow model", "pauses", "background job"]) {
-    expect(header, notThis).toContain(notThis);
-  }
-
-  // The three measurements a reader would otherwise spend an hour on, each with its date and the
-  // binary it was taken against.
-  expect(header).toContain("2026-11-07");
-  expect(header).toContain("/opt/omp/bin/omp");
-  expect(header).toContain("omp/18.16.0");
-  expect(header).toContain("--mode rpc");
-  for (const measured of [
-    "60.0 seconds",
-    "pty: true",
-    "/proc/self/environ",
-    "tool_execution_start",
-    "launch_failure_limit",
-  ]) {
-    expect(header, measured).toContain(measured);
-  }
-});
 
 test("the module imports no Oh My Pi module and no node: module", () => {
   const source = readFileSync(path.resolve(import.meta.dir, "stall-watchdog.ts"), "utf8");

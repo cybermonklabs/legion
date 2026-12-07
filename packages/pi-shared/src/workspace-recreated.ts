@@ -23,10 +23,10 @@ export const WORKSPACE_RECREATED_VARIABLE = "LEGION_WORKSPACE_RECREATED";
  * copy of a workspace, so neither text says that unpushed work was kept, nor that nothing unpushed
  * was lost. The launcher cannot tell an idle release from any other end of the pod, so the notice
  * says this beside what any other end costs.
- * `workspace-recreated.test.ts` holds this text to the daemon's data file
+ * The daemon's copy of this text is its data file
  * `packages/daemon/internal/workflow/workspace-after-release.txt`.
  */
-export const WORKSPACE_AFTER_RELEASE =
+const WORKSPACE_AFTER_RELEASE =
   "The idle release does not take a pod whose workspace holds a commit on a working copy or a bookmark " +
   "that no remote branch or tag holds, or a working-copy change: such work stays in the pod. " +
   "When the pod's disk goes with it, the next pod's workspace is made again from what was pushed to this issue's branch " +

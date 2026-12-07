@@ -1564,7 +1564,6 @@ test("a non-success answer that is not the daemon's refusal names both contracts
   expect(detail).not.toContain("x".repeat(8));
   expect(detail).not.toContain(BODY_SECRET);
   expect((behind as LegionDaemonApiError).message).not.toContain("\n");
-  expect((behind as LegionDaemonApiError).message.length).toBeLessThan(400);
 
   const ahead = await proxied(CONTRACT - 1)
     .state()

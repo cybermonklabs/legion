@@ -84,7 +84,7 @@ export const PUBLISHED_DELIVERY =
 // The listener's 503 under `MESSAGE_NOT_SENT_PREFIX` (`@legion/contracts`): the bus refused the
 // message before anything went out, because the deployed stream does not capture its topic for
 // now (a hub move's quiesce). It is temporary, and the transport throws the listener's own text.
-export const NOT_SENT_GUIDE =
+const NOT_SENT_GUIDE =
   "An error that says the message was not sent means nothing was stored, so the same message may " +
   "be sent again later.";
 
