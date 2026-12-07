@@ -119,7 +119,8 @@ func envoyScopedMap() manifest.Manifest {
 // its module path as whole segments, and through no longer directory or module path of envoy's,
 // is the daemon's, wherever in the path they stand. In a file keyed by module directory, only the
 // envoy section is rewritten, its column-0 comment included, and neither a section whose key names
-// no module nor the lines above the first key. Its second application changes nothing.
+// no module nor the lines above the first key. Its second application changes nothing. A
+// TypeScript file that the specifier pass reads is scoped the same way.
 func TestRenameScopesSymbolsToTheMovesModule(t *testing.T) {
 	testrepo.Isolate(t)
 	ctx := context.Background()
@@ -179,6 +180,51 @@ other:
 		{"second application: the map applied to its own result gives the same tree", func(t *testing.T) {
 			again, err := transform.Apply(ctx, r, got, m)
 			if err != nil || again != got {
+				t.Fatalf("the map applied to its own result gave %s, %v; want the same tree %s", again, err, got)
+			}
+		}},
+		{"specifier pass: in a TypeScript file the pass reads, the own key and the source path are rewritten, and the daemon's path, its cmd path and its import path are not", func(t *testing.T) {
+			ctx := testrepo.Bridge(t)
+			const paths = `import { other } from "./other";
+export const own = "internal/redact";
+export const source = "packages/envoy/internal/redact";
+export const daemon = "packages/daemon/internal/redact";
+export const daemonCmd = "packages/daemon/cmd/internal/redact";
+export const daemonImport = "github.com/sjawhar/legion/daemon/internal/redact";
+export { other };
+`
+			const want = `import { other } from "./other";
+export const own = "redact";
+export const source = "packages/envoy/redact";
+export const daemon = "packages/daemon/internal/redact";
+export const daemonCmd = "packages/daemon/cmd/internal/redact";
+export const daemonImport = "github.com/sjawhar/legion/daemon/internal/redact";
+export { other };`
+			r, dir, tree := repo(t, map[string]string{
+				"packages/envoy/go.mod":                     "module github.com/sjawhar/envoy\n\ngo 1.27\n",
+				"packages/envoy/internal/redact/redact.go":  "package redact\n",
+				"packages/daemon/go.mod":                    "module github.com/sjawhar/legion/daemon\n\ngo 1.27\n",
+				"packages/daemon/internal/redact/redact.go": "package redact\n",
+				"web/src/other.ts":                          "export const other = 1;\n",
+				"web/src/paths.ts":                          paths,
+			})
+			m := manifest.Manifest{
+				ID:           "20261207120000-envoy-redact-web",
+				Kind:         manifest.FileRename,
+				Sources:      []string{"packages/envoy/internal/redact"},
+				Destinations: []string{"packages/envoy/redact"},
+				NonGoTargets: []string{"web/src/paths.ts"},
+				Symbols:      map[string]string{"internal/redact": "redact"},
+				SymbolsScope: manifest.ScopeModule,
+				Reads:        []string{"web/**"},
+				Writes:       []string{"packages/envoy", "web"},
+			}
+			got, err := transform.Apply(ctx, r, tree, m)
+			if err != nil {
+				t.Fatalf("Apply = %v, want the moved tree", err)
+			}
+			testrepo.SameLines(t, "web/src/paths.ts", testrepo.Show(t, dir, got, "web/src/paths.ts"), want)
+			if again, err := transform.Apply(ctx, r, got, m); err != nil || again != got {
 				t.Fatalf("the map applied to its own result gave %s, %v; want the same tree %s", again, err, got)
 			}
 		}},
