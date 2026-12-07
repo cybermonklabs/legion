@@ -32,7 +32,9 @@ type dispatchBuild struct {
 	invoke pulumi.InvokeOption
 
 	region, account, cluster, taskGroup, alarmTopic pulumi.StringOutput
-	network                                         taskNetwork
+	network                                         taskNetwork // the network the component made, when it made one
+	vpcId                                           pulumi.StringOutput
+	subnetIds                                       pulumi.StringArrayOutput
 	db                                              databaseServer
 	roles                                           struct{ execution, task, bootstrap, backup, restore, backfill *iam.Role }
 	credentials                                     *secretsmanager.Secret
@@ -64,7 +66,7 @@ func (b *dispatchBuild) tags(suffix string) pulumi.StringMap {
 
 // subnets are the task's subnets as one output.
 func (b *dispatchBuild) subnets() pulumi.StringArrayOutput {
-	return pulumi.StringArray(b.network.subnets).ToStringArrayOutput()
+	return b.subnetIds
 }
 
 // keptPolicies orders a child after the operator's secretPolicies.
@@ -80,8 +82,13 @@ func (b *dispatchBuild) build() error {
 	b.region = providerRegion(b.ctx, b.invoke)
 	b.account = awssdk.GetCallerIdentityOutput(b.ctx, awssdk.GetCallerIdentityOutputArgs{}, b.invoke).AccountId()
 	var err error
-	if b.network, err = resolveTaskNetwork(b.ctx, b.s.name, b.args.VpcId, b.args.SubnetIds, b.tags(""), b.child, b.invoke); err != nil {
-		return err
+	if b.args.SubnetIds != nil {
+		b.vpcId, b.subnetIds = b.args.VpcId.ToStringOutput(), b.args.SubnetIds.ToStringArrayOutput()
+	} else {
+		if b.network, err = resolveTaskNetwork(b.ctx, b.s.name, nil, nil, b.tags(""), b.child, b.invoke); err != nil {
+			return err
+		}
+		b.vpcId, b.subnetIds = b.network.vpcId, pulumi.StringArray(b.network.subnets).ToStringArrayOutput()
 	}
 	if err := b.newTaskGroup(); err != nil {
 		return err
@@ -137,7 +144,7 @@ func (b *dispatchBuild) build() error {
 // each peer needs; and, behind a listener, the rules between the task and the load balancer.
 func (b *dispatchBuild) newTaskGroup() error {
 	group, err := ec2.NewSecurityGroup(b.ctx, b.s.logical("task-sg"), &ec2.SecurityGroupArgs{
-		VpcId: b.network.vpcId, Description: pulumi.String("Native Dispatch Fargate task"), Tags: b.tags(""),
+		VpcId: b.vpcId, Description: pulumi.String("Native Dispatch Fargate task"), Tags: b.tags(""),
 	}, b.child...)
 	if err != nil {
 		return err

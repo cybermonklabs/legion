@@ -164,7 +164,7 @@ func (b *dispatchBuild) newTargetGroup(l *DispatchListenerArgs) (*lb.ListenerRul
 	s := b.s
 	group, err := lb.NewTargetGroup(b.ctx, s.logical("target-group"), &lb.TargetGroupArgs{
 		Name: pulumi.String(s.physical("tg")), TargetType: pulumi.String("ip"), Port: pulumi.Int(dispatchPort),
-		Protocol: pulumi.String("HTTP"), VpcId: b.network.vpcId, DeregistrationDelay: pulumi.Int(30),
+		Protocol: pulumi.String("HTTP"), VpcId: b.vpcId, DeregistrationDelay: pulumi.Int(30),
 		HealthCheck: lb.TargetGroupHealthCheckArgs{
 			Enabled: pulumi.Bool(true), HealthyThreshold: pulumi.Int(2), UnhealthyThreshold: pulumi.Int(3),
 			Interval: pulumi.Int(30), Matcher: pulumi.String("200-399"), Path: pulumi.String("/healthz"),

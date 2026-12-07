@@ -74,9 +74,9 @@ type DispatchArgs struct {
 
 	// Network: vpcId with subnetIds names it; neither, the component makes its own. peers are the
 	// groups Dispatch's task reaches.
-	VpcId     pulumi.StringInput   `pulumi:"vpcId,optional"`
-	SubnetIds []pulumi.StringInput `pulumi:"subnetIds,optional"`
-	Peers     []DispatchPeerArgs   `pulumi:"peers,optional"`
+	VpcId     pulumi.StringInput      `pulumi:"vpcId,optional"`
+	SubnetIds pulumi.StringArrayInput `pulumi:"subnetIds,optional"`
+	Peers     []DispatchPeerArgs      `pulumi:"peers,optional"`
 
 	ClusterArn pulumi.StringInput `pulumi:"clusterArn,optional"`
 
@@ -302,10 +302,10 @@ func resolveDispatch(name string, args *DispatchArgs) (dispatchSettings, error) 
 			return dispatchSettings{}, core.InputErrorf("tailnet.dnsName", "tailnet.dnsName %q is not tailnet.hostname %q's MagicDNS name, <hostname>.<tailnet>.ts.net", t.DnsName, t.Hostname)
 		}
 	}
-	if len(args.SubnetIds) == 0 && args.VpcId != nil {
+	if args.SubnetIds == nil && args.VpcId != nil {
 		return dispatchSettings{}, core.InputErrorf("subnetIds", "vpcId is given without subnetIds: give both, or neither for the component's own network")
 	}
-	if len(args.SubnetIds) > 0 && args.VpcId == nil {
+	if args.SubnetIds != nil && args.VpcId == nil {
 		return dispatchSettings{}, core.InputErrorf("vpcId", "subnetIds is given without vpcId: give both, or neither for the component's own network")
 	}
 	seen := map[string]bool{}
@@ -441,8 +441,8 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.ServiceName = b.service.Name
 	comp.CensusReport = b.census.Stdout
 	comp.ClusterArn = b.cluster
-	comp.VpcId = b.network.vpcId
-	comp.SubnetIds = pulumi.StringArray(b.network.subnets).ToStringArrayOutput()
+	comp.VpcId = b.vpcId
+	comp.SubnetIds = b.subnetIds
 	comp.TaskSecurityGroupId = b.taskGroup
 	comp.Region = b.region
 	comp.ExecutionRoleArn = b.roles.execution.Arn

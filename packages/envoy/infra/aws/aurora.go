@@ -22,13 +22,13 @@ func (b *dispatchBuild) newAurora() (databaseServer, error) {
 	s := b.s
 	tags := b.tags("-db")
 	group, err := ec2.NewSecurityGroup(b.ctx, s.logical("db-sg"), &ec2.SecurityGroupArgs{
-		VpcId: b.network.vpcId, Description: pulumi.String("The database of Dispatch " + s.base), Tags: tags,
+		VpcId: b.vpcId, Description: pulumi.String("The database of Dispatch " + s.base), Tags: tags,
 	}, b.child...)
 	if err != nil {
 		return databaseServer{}, err
 	}
 	subnets, err := rds.NewSubnetGroup(b.ctx, s.logical("db-subnets"), &rds.SubnetGroupArgs{
-		Name: pulumi.String(s.physical("db")), SubnetIds: pulumi.StringArray(b.network.subnets), Tags: tags,
+		Name: pulumi.String(s.physical("db")), SubnetIds: b.subnetIds, Tags: tags,
 	}, b.child...)
 	if err != nil {
 		return databaseServer{}, err

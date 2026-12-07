@@ -13,8 +13,11 @@ import (
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/secretsmanager"
 	"github.com/pulumi/pulumi-command/sdk/go/command"
+	p "github.com/pulumi/pulumi-go-provider"
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
+	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
 
@@ -255,9 +258,7 @@ func dispatchArgsFromValues(t *testing.T, path string) dispatchOracleCase {
 	_, err := fmt.Sscan(v.str(t, "config.albRulePriority"), &priority)
 	require.NoError(t, err)
 	args.Listener.RulePriority = priority
-	for _, s := range v.strs(t, "refs.get_list.private_subnet_ids") {
-		args.SubnetIds = append(args.SubnetIds, pulumi.String(s))
-	}
+	args.SubnetIds = pulumi.ToStringArray(v.strs(t, "refs.get_list.private_subnet_ids"))
 	return dispatchOracleCase{args: args, values: v}
 }
 
@@ -559,4 +560,39 @@ func TestDispatchReproducesTheOracle(t *testing.T) {
 	sort.Strings(protected)
 	require.Equal(t, c.values.strs(t, "hooks.protectedNames"), protected, "the protected children")
 	c.values.requireAllUsed(t)
+}
+
+// Through the plugin's Construct, as a consumer's program sends it, with every Input field from
+// another resource and, under preview, unknown, the component registers the oracle's children.
+func TestDispatchConstructTakesEveryInputFromAnotherResource(t *testing.T) {
+	want := readOracle(t, "oracle/dispatch.registrations.json")
+	for _, row := range []struct {
+		name   string
+		dryRun bool
+		value  func(string) property.Value
+	}{{"known", false, fromUpstream}, {"unknown under preview", true, unknownFromUpstream}} {
+		t.Run(row.name, func(t *testing.T) {
+			c := dispatchArgsFromValues(t, "oracle/dispatch.values.json")
+			m := newDispatchMocks(t, "oracle/dispatch.values.json")
+			m.Preview = row.dryRun
+			_, err := pulumitest.Construct(t, m, dispatchType, "dispatch", inputs(t, *c.args, row.value), row.dryRun,
+				map[tokens.Package]p.ProviderReference{
+					"aws":     {Urn: resource.URN(providerURN), ID: "example-aws-id"},
+					"command": {Urn: "urn:pulumi:s::p::pulumi:providers:command::example-command", ID: "example-command-id"},
+					"random":  {Urn: "urn:pulumi:s::p::pulumi:providers:random::example-random", ID: "example-random-id"},
+				})
+			require.NoError(t, err)
+			got := []string{}
+			for _, r := range m.Registrations() {
+				if r.RPC != nil && strings.HasSuffix(r.RPC.GetParent(), "::dispatch") {
+					got = append(got, r.Name)
+				}
+			}
+			names := []string{}
+			for n := range want {
+				names = append(names, n)
+			}
+			require.ElementsMatch(t, names, got)
+		})
+	}
 }
