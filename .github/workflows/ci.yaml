@@ -164,6 +164,7 @@ jobs:
       broker_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.broker_multiprocess }}
       # why: .github/ci-notes/ci.md#formal_models-the-formal-models-and-the-code-they-cover
       formal_models: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.formal_models_deep && 'true' || steps.filter.outputs.formal_models }}
+      model_plan_workflow: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.model_plan_workflow }}
       envoy_smoke: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_smoke')) && steps.filter.outputs.envoy_smoke || 'false' }}
       envoy_e2e_local: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_e2e_local }}
       envoy_session_stall: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_session_stall }}
@@ -889,6 +890,19 @@ jobs:
       depth: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && 'deep' || 'ci' }}
       models: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && inputs.formal-models-models || '' }}
 
+  model-plan-workflow:
+    needs: changes
+    if: needs.changes.outputs.model_plan_workflow == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+      id-token: write
+    uses: ./.github/workflows/ci-job-models.yaml
+    with:
+      job: model-plan-workflow
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
   # why: .github/ci-notes/ci.md#why-the-container-smoke-test-is-a-job-of-its-own
   envoy-smoke:
     needs: changes
@@ -1165,6 +1179,7 @@ jobs:
       - listener-server-change
       - broker-multiprocess
       - formal-models
+      - model-plan-workflow
       - envoy-smoke
       - envoy-e2e-local
       - envoy-session-stall

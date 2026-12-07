@@ -18,39 +18,61 @@ checked against the daemon's Go code.
 ## Run it
 
 R4 and R6 of the issue's spec run the model as ordinary CI jobs, each check a step that runs a checker's own command:
-the fast check, a job of `ci.yaml` that each pull request waits for, and the deeper run, this model's parts of
-`ci-job-formal-models-deep.yaml`, off the merge path. This section will list those jobs' commands; the jobs are not
-written yet. These are the commands a person runs today, from the repository's root, with Bun and the pinned Quint
+the fast check, `ci.yaml`'s job `model-plan-workflow`, which each pull request that changes this directory or a file of
+its jobs waits for, and the deeper run, this model's parts of `ci-job-formal-models-deep.yaml`, off the merge path (not
+written yet). The fast check's two jobs are in `.github/workflows/ci-job-models.yaml`, which every model's jobs share:
+`quint`, in five legs, each the check run `model-plan-workflow / quint (<leg>)`, and `gen`, the check run
+`model-plan-workflow / gen`. Each check is a step whose id is its check id, the `<check>` of the selector
+`plan-workflow <check>`, and each job reports each check's step outcome to Dispatch.
+
+These are the jobs' commands, run from the repository's root with Bun and the pinned Quint
 (`.github/actions/install-model-tools/install.sh <tools dir>` installs it and prints `QUINT` and the other settings to
-export). None of them runs Java.
+export). Every Quint run has the seed `0x6542`, 2,000 samples and 30 steps. Quint exits 1 for a violation and for an
+error alike, so each run writes `--out <file>` and its step passes only on the `status` that `jq -r .status <file>`
+reads: `ok` for a run that must hold, `violation` for a run that must break; the step also writes `--out-itf` and prints
+the counterexample's states from it. Only the TLC part of one step runs Java.
 
 ```text
-# the generators: their types and their tests
-bunx tsc --noEmit -p tests/models/plan-workflow
+# gen: the generators' tests and their types
 bun test tests/models/plan-workflow/gen
-# the generated files, each into the model's directory (gen/'s tests fail when a committed file differs)
-bun tests/models/plan-workflow/gen/plans.ts write
-bun tests/models/plan-workflow/gen/families.ts write <family>
-# the rest in the model's directory
+bunx tsc --noEmit -p tests/models/plan-workflow
+# quint: the rest in the model's directory
 cd tests/models/plan-workflow
-# the typecheck of each main module and each test module
+# leg checks: the typecheck of each main module; the tests: the plan form, the witnesses and the findings, the planted
+# faults, the planted faults under the deeper run's reduction, and the shape of the corpus plan the fast check holds
 $QUINT typecheck plan_workflow.qnt
 $QUINT typecheck deep.qnt
 $QUINT typecheck sim_deep.qnt
-$QUINT typecheck workflow_test.qnt
-$QUINT typecheck faults_test.qnt
-$QUINT typecheck faults_deep_test.qnt
-# the tests: the plan form, the witnesses and the findings; the planted faults; a corpus plan's shape
-$QUINT test workflow_test.qnt
-$QUINT test faults_test.qnt
-$QUINT test faults_deep_test.qnt --max-samples 1
-$QUINT test corpus/INFRA-1232-normal.qnt
-# Quint's simulator on the fast check's module: the hold properties together, a violate property, a witness
-$QUINT run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariants attestedDone noOwnPass \
+$QUINT test workflow_test.qnt --seed 0x6542 --max-samples 1
+$QUINT test faults_test.qnt --seed 0x6542 --max-samples 1
+$QUINT test faults_deep_test.qnt --seed 0x6542 --max-samples 1
+$QUINT test corpus/INFRA-1232-normal.qnt --seed 0x6542 --max-samples 1
+# legs approved, variant and variant2: on the text's own module, fast_<text>.qnt, the hold properties together (ok)
+$QUINT run fast_<text>.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariants attestedDone noOwnPass \
   oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable \
-  completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases
-$QUINT run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant attestedMerge
-$QUINT run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --no-invariant --observation didMerge
+  completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases \
+  --out <file> --out-itf <trace file>
+# and each violate property alone: attestedMerge, onlyAllowedStarts, oneRetroPerMerge, completion, noSilentStuck
+$QUINT run fast_<text>.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant <property> \
+  --out <file> --out-itf <trace file>
+# completion in the variant, where the simulator gives ok: TLC, with the settings install.sh --java prints
+PATH="$JAVA_HOME/bin:$PATH" $QUINT verify fast_variant.qnt --backend=tlc --invariant completion --out <file>
+# leg witnesses: each witness's negation on the fast check's module, which must break (violation)
+$QUINT run plan_workflow.qnt --seed 0x6542 --max-samples 2000 --max-steps 30 --invariant 'not(<witness>)' --out <file>
+```
+
+Each violate property's expected status in each text is the result of R5's texts at the `ci` depth
+(dispatch://INFRA-6542/artifact/report-md@v3, "The three texts at each depth"): the approved text breaks all five, the
+variant breaks `oneRetroPerMerge` and `completion`, and `variant2` breaks none. The simulator breaks each of them but
+`completion` in the variant, which it does not reach at 2,000 samples nor at 10,000; TLC breaks it on the setup
+`done-target-restart-variant`, so that step runs TLC where the simulator gives `ok`, and passes only on TLC's
+`violation`. Each of the 23 witnesses is reached in the simulator.
+
+The generated files are written into the model's directory, and gen/'s tests fail when a committed file differs:
+
+```text
+bun tests/models/plan-workflow/gen/plans.ts write
+bun tests/models/plan-workflow/gen/families.ts write <family>
 ```
 
 `gen/deadends.ts` (the witness of R1 and R2, "Reductions") runs TLC, which needs Java, so it runs only in CI or in a
@@ -65,7 +87,7 @@ MODELS_JAVA=1 bun tests/models/plan-workflow/gen/deadends.ts [--budget SECONDS]
 
 | R4's run | Module | Its setups |
 | --- | --- | --- |
-| the fast check, the only model check a merge waits for | `plan_workflow.qnt`, module `plan_workflow` | the three texts over the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds, and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner; every move of Legion runs to quiescence (the scope `all`, see "Reductions") |
+| the fast check, the only model check a merge waits for | `plan_workflow.qnt`, module `plan_workflow` (its typecheck and the witnesses), and `fast_approved.qnt`, `fast_variant.qnt` and `fast_variant2.qnt` (the hold and violate runs of each text), each `plan_workflow` with `TEXTS` and `SETUPS` cut to its one text | the three texts over the setups of `examples.qnt` (`FIXTURES` and `WITNESSES`), each with its own bounds, and the corpus plan INFRA-1232 normal (three tasks, five steps) with one failed report for each step and no other act of the environment or the owner; every move of Legion runs to quiescence (the scope `all`, see "Reductions") |
 | the deeper run, exhaustive | `deep.qnt`, module `deep` | as `plan_workflow`, with one refused merge for each task and one defect on INFRA-1232 normal, and only the daemon's one-transaction chains and the moves with no daemon code yet run to quiescence (the scope `chains+uncoded`, which the daemon's future code must keep, see "Reductions"); and the shards of the family `ci_shape_1232` (see "The two runs") |
 | the deeper run, simulator, twelve tasks and three levels of parts | `sim_deep.qnt`, module `sim_deep` | every interleaving, every bound 1: the example plans of `examples.qnt`, every corpus plan and the 20 plans of `plans/sim12.qnt` (each with twelve tasks of steps and 24 steps, under sub-owners in up to three levels; a seeded sample: Quint typechecks the plans of a module at each start, and the 200 plans an earlier sample held cost about five minutes of each start in the pod), with the setups |
 
@@ -77,6 +99,7 @@ MODELS_JAVA=1 bun tests/models/plan-workflow/gen/deadends.ts [--budget SECONDS]
 | `workflow.qnt` | The state machine: constants, state, actions, rules (`RULES`), monitors, properties and witnesses. No instance. |
 | `examples.qnt` | Hand-written plans: the root spec's two examples, the default steps, nested plans, the first model's small cases, and the setups `FIXTURES` (the fixture each planted fault runs from, and the two of finding 7) and `WITNESSES`. |
 | `plan_workflow.qnt`, `deep.qnt`, `sim_deep.qnt` | The three main modules, each alone in its file (`quint verify` writes every module of its file into one string). |
+| `fast_approved.qnt`, `fast_variant.qnt`, `fast_variant2.qnt` | The fast check's module of each text alone: `plan_workflow.qnt` with `TEXTS` and `SETUPS` cut to that text, on which its hold run and its violate runs check that text's plans and setups only (see "Run it"). |
 | `faults_deep_test.qnt` | `quint test`: one fixed-action test for each planted fault that breaks a property but `v-late-defect`, from its fixture under the deeper run's reading of the reduction (`chains+uncoded`), checking that `enabledWork` offers every act (see "Rules and planted faults"). |
 | `workflow_test.qnt`, `faults_test.qnt` | `quint test`: the plan form, each witness and each finding by fixed actions, and each planted fault by fixed actions, unreduced and reduced; and an act that the reduction's two scopes tell apart (`reduceScopeTest`). |
 | `corpus/` | The corpus of real plans, with its own README. |
@@ -612,6 +635,9 @@ form of the root spec at version 30 cannot say (dispatch://INFRA-6542/comment/f0
 ## Results
 
 The model's results are not in git. R2 and R6 have the jobs of R4 give each property's result for each text, with each
-counterexample's trace, in their logs, and report each check's result to Dispatch at the head it ran. The jobs are not
-written yet ("Run it"); dispatch://INFRA-6542/artifact/report-md holds the earlier measurements, each with the head and
-the build Job it comes from.
+counterexample's trace, in their logs, and report each check's result to Dispatch at the head it ran. The fast check's
+jobs are written, in `.github/workflows/ci-job-models.yaml`, the file that every model's jobs share and that
+dispatch://INFRA-6551's branch adds: this tree waits for that branch, and the jobs' report to Dispatch waits for the
+action's `outcomes` of dispatch://INFRA-6586. The deeper run's parts are not written yet ("Run it").
+dispatch://INFRA-6542/artifact/report-md holds the earlier measurements, each with the head and the build Job it comes
+from.
