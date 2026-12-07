@@ -24,6 +24,7 @@ package's other e2e scripts run `build:contracts` first, every CI job that runs
 the suite carries a `Build contracts for dispatch e2e` step
 (`.github/workflows/dispatch-browser.yaml`), and a Playwright command you type
 yourself needs `bun run build:contracts` once.
+`bun run test:harness` runs `build:contracts` first too, since rows of `e2e/__tests__` start Playwright to list the suite (`e2e/__tests__/playwright-listing.ts`).
 The hook refuses the run before it starts a
 harness or a Postgres when Playwright has not downloaded a browser the run
 needs, naming `bun run e2e:install` and how large that download is.

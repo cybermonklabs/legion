@@ -20,7 +20,15 @@
  */
 
 import { expect, test } from "bun:test";
-import { chmodSync, copyFileSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,12 +47,37 @@ import {
   runningFiles,
   type Stop,
   summarise,
+  testCommandOf,
 } from "../tools/unit-repeat";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
 const scratch = temporaryDirectories("unit-repeat");
 
 const tool = fileURLToPath(new URL("../tools/unit-repeat.ts", import.meta.url));
+
+/** The scripts of this package's package.json, whose lanes the tool runs. */
+function packageScripts(): Readonly<Record<string, unknown>> {
+  const manifest: unknown = JSON.parse(
+    readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8")
+  );
+  const scripts =
+    typeof manifest === "object" && manifest !== null && "scripts" in manifest
+      ? manifest.scripts
+      : null;
+  if (typeof scripts !== "object" || scripts === null) {
+    throw new Error("packages/dispatch/package.json holds no scripts");
+  }
+  return Object.fromEntries(Object.entries(scripts));
+}
+
+/** The script `name` of this package's package.json. */
+function packageScript(name: string): string {
+  const script = packageScripts()[name];
+  if (typeof script !== "string") {
+    throw new Error(`packages/dispatch/package.json has no script ${JSON.stringify(name)}`);
+  }
+  return script;
+}
 
 const SEED = 4242;
 
@@ -499,6 +532,50 @@ test(
     expect(await Bun.file(file).text()).toBe(text);
   },
   rowLimit("short")
+);
+
+test(
+  "a names run runs its lane's own bun test, with every flag and preload its script gives, and none of the preparation before it",
+  () => {
+    // The lie: the run that reads a stopped file's rows' names runs the lane's whole script, so
+    // each one writes every generated contract file again, and the harness lane's builds
+    // contracts' dist/ too, several at once inside the names bound, which then ends them with no
+    // name read. Or it drops a flag or a preload the script gives, such as the held lazy loads
+    // test:web:cold adds to test:web, so the names it reads are another run's.
+    const own = "bun test --parallel=2 --timeout 60000 --preload ./held.ts";
+    const words = own.split(" ");
+    for (const before of ["", "bun run --cwd ../.. contracts && ", "bun run build:contracts && "]) {
+      expect(testCommandOf({ "test:harness": `${before}${own}` }, "harness")).toEqual({ words });
+    }
+    const cold = {
+      "test:web": `bun run --cwd ../.. contracts && ${own}`,
+      "test:web:cold": "bun run test:web --preload ./cold.ts",
+    };
+    expect(testCommandOf(cold, "web-cold")).toEqual({
+      words: [...words, "--preload", "./cold.ts"],
+    });
+    // Any other preparation, chain or form is refused before Bun starts, and never run.
+    for (const script of [
+      `bun run build:web && ${own}`,
+      `bun run build:contracts; ${own}`,
+      `bun run build:contracts && bun run --cwd ../.. contracts && ${own}`,
+      `bun run build:contracts && ${own} | cat`,
+      `${own} && true`,
+      "bun run test:other --preload ./cold.ts",
+      "bun run test:harness --preload ./cold.ts",
+    ]) {
+      const scripts = { "test:harness": script, "test:other": "bun run build:contracts" };
+      expect(testCommandOf(scripts, "harness")).toEqual({
+        problem: expect.stringContaining(
+          `the script "test:harness" is ${JSON.stringify(script)}, not one \`bun test\` command`
+        ),
+      });
+    }
+    expect(testCommandOf({}, "harness")).toEqual({
+      problem: 'package.json has no script "test:harness"',
+    });
+  },
+  rowLimit()
 );
 
 /** One line of a progress file, as e2e/tools/unit-repeat-progress.ts writes it. */
@@ -1091,7 +1168,8 @@ const driverRow = test.skipIf(
  *  driver sends that process a SIGKILL in place of the SIGTERM to the tool, as the out-of-memory
  *  killer would, and the tool hears of no stop. `how.doneRuns`, where given, is how many runs the
  *  progress file must show ended (`done`) before the driver sends either signal, so that a file
- *  the row wants finished at that moment is finished, whatever the machine's load. */
+ *  the row wants finished at that moment is finished, whatever the machine's load. `how.scripts`,
+ *  where given, are the package's scripts in place of that `test:harness`. */
 async function stoppedLeg(
   directory: string,
   files: Readonly<Record<string, string>>,
@@ -1101,9 +1179,15 @@ async function stoppedLeg(
     readonly hold?: { readonly preload: string; readonly release: string };
     readonly killFrom?: string;
     readonly doneRuns?: number;
+    readonly scripts?: Readonly<Record<string, string>>;
   } = {}
 ): Promise<StoppedLeg> {
-  const { hold, killFrom, doneRuns } = how;
+  const {
+    hold,
+    killFrom,
+    doneRuns,
+    scripts = { "test:harness": "bun test --parallel=2 --timeout 60000" },
+  } = how;
   const tools = join(directory, "e2e", "tools");
   const rows = join(directory, "e2e", "__tests__");
   mkdirSync(tools, { recursive: true });
@@ -1113,7 +1197,7 @@ async function stoppedLeg(
   }
   await Bun.write(
     join(directory, "package.json"),
-    `${JSON.stringify({ name: "stopped-leg", private: true, scripts: { "test:harness": "bun test --parallel=2 --timeout 60000" } })}\n`
+    `${JSON.stringify({ name: "stopped-leg", private: true, scripts })}\n`
   );
   for (const [name, text] of Object.entries(files)) await Bun.write(join(rows, name), text);
   const out = join(directory, "out");
@@ -1326,6 +1410,60 @@ driverRow(
   rowLimit("stoppedLeg")
 );
 
+/** A `build:contracts` for a copy of the package: it leaves a mark of each run, in the leg or in
+ *  a names run (the tool marks that run with DISPATCH_UNIT_REPEAT_NAMES_ONLY), and exits 3 in a
+ *  names run, so a names run that runs it prints no row. */
+const preparationThatFailsInANamesRun =
+  "bun -e \"const names = process.env.DISPATCH_UNIT_REPEAT_NAMES_ONLY === '1'; " +
+  "require('node:fs').writeFileSync(names ? 'prepared-in-a-names-run' : 'prepared-in-the-leg', ''); " +
+  'process.exit(names ? 3 : 0)"';
+
+driverRow(
+  "a names run reads the row's name without running again the preparation its lane's script runs first",
+  async () => {
+    // The lie: the run that reads a stopped file's rows' names runs the lane's whole script, its
+    // preparation first. This package's `test:harness` runs `build:contracts` before its tests,
+    // which writes every generated contract file and builds contracts' dist/: run again in each
+    // names run, several at once, it spends the names bound, which then ends the run with no
+    // name read. Here the copy's `test:harness` is this package's own, and its
+    // `build:contracts` exits 3 in a names run, so a names run that ran it would read no name,
+    // whatever the machine's load. The leg's own run must still run it. Both bounds are past the
+    // row's own, so neither decides.
+    const directory = scratch();
+    const mark = join(directory, "row-began");
+    const { code, report, left } = await stoppedLeg(
+      directory,
+      { "prepared.test.ts": `${spinningHead}${spinningRow("spins after its preparation", mark)}` },
+      [mark],
+      { graceMs: 120_000, namesMs: 120_000 },
+      {
+        scripts: {
+          "test:harness": packageScript("test:harness"),
+          "build:contracts": preparationThatFailsInANamesRun,
+        },
+      }
+    );
+    expect(code).toBe(1);
+    expect(report.stop?.running).toEqual([
+      expect.objectContaining({
+        file: "e2e/__tests__/prepared.test.ts",
+        run: 1,
+        place: "row",
+        rowsBegun: 1,
+        rowName: "spins after its preparation",
+        nameUnread: null,
+      }),
+    ]);
+    expect(report.stop?.namesRuns["e2e/__tests__/prepared.test.ts"]).toEqual(
+      expect.objectContaining({ boundMs: 120_000, killed: false, read: true })
+    );
+    expect(existsSync(join(directory, "prepared-in-the-leg"))).toBe(true);
+    expect(existsSync(join(directory, "prepared-in-a-names-run"))).toBe(false);
+    expect(left).toEqual([]);
+  },
+  rowLimit("stoppedLeg")
+);
+
 /** A preload of the tool's own process that holds it between Bun's end and its report: at the
  *  tool's first read of bun.log, which comes once Bun has ended, it writes `mark` and waits until
  *  `release` exists, which the driver writes once it has sent its SIGTERM. Wrapping the module's
@@ -1524,13 +1662,13 @@ driverRow(
     // own step text runs from a script file under `bash -e`, as the runner runs it, over a copy
     // of the package whose one row spins, and the driver sends SIGINT to that bash alone once the
     // row has begun. The report must name the SIGINT and the row, well before the deadline. The
-    // copy stands at packages/dispatch under a root whose `contracts` script does nothing, as its
-    // own `build:contracts` does: the package's `test:harness` runs `bun run --cwd ../.. contracts`
-    // before its tests.
+    // copy stands at packages/dispatch under a root of its own, and its own `build:contracts`
+    // does nothing: the package's `test:repeat` and `test:harness` each run
+    // `bun run build:contracts` before their tests.
     const root = scratch();
     await Bun.write(
       join(root, "package.json"),
-      `${JSON.stringify({ name: "cancelled-step-root", private: true, scripts: { contracts: "true" } })}\n`
+      `${JSON.stringify({ name: "cancelled-step-root", private: true })}\n`
     );
     const directory = join(root, "packages", "dispatch");
     const mark = join(directory, "row-began");
@@ -1541,12 +1679,14 @@ driverRow(
     for (const name of ["unit-repeat.ts", "unit-repeat-progress.ts"]) {
       copyFileSync(fileURLToPath(new URL(`../tools/${name}`, import.meta.url)), join(tools, name));
     }
-    const { scripts } = JSON.parse(
-      readFileSync(fileURLToPath(new URL("../../package.json", import.meta.url)), "utf8")
-    ) as { scripts: Record<string, string> };
+    const scripts = {
+      "test:repeat": packageScript("test:repeat"),
+      "test:harness": packageScript("test:harness"),
+      "build:contracts": "true",
+    };
     await Bun.write(
       join(directory, "package.json"),
-      `${JSON.stringify({ name: "cancelled-step", private: true, scripts: { "test:repeat": scripts["test:repeat"], "test:harness": scripts["test:harness"], "build:contracts": "true" } })}\n`
+      `${JSON.stringify({ name: "cancelled-step", private: true, scripts })}\n`
     );
     await Bun.write(join(rows, "spins.test.ts"), `${spinningHead}${spinningRow("spins", mark)}`);
     const workflow = Bun.YAML.parse(

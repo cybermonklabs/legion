@@ -20,7 +20,7 @@
     "test:web": "bun run --cwd ../.. contracts && bun test --parallel=8 --timeout 60000 --preload ./web/src/__tests__/register-dom.ts --preload ./web/src/__tests__/setup.ts --preload @legion/test-fixtures/row-deadline",
     "test:web:cold": "bun run test:web --preload ./web/src/__tests__/hold-lazy-loads.ts",
     "test:web:late-reads": "bun run test:web --preload ./web/src/__tests__/hold-read-answers.ts",
-    "test:harness": "bun run --cwd ../.. contracts && bun test --parallel=8 --timeout 60000",
+    "test:harness": "bun run build:contracts && bun test --parallel=8 --timeout 60000",
     "test:repeat": "bun run build:contracts && bun e2e/tools/unit-repeat.ts",
     "dispatch:local": "bun e2e/local-instance.ts",
     "build:contracts": "bun run --filter @legion/contracts build:dispatch",

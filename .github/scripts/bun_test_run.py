@@ -48,11 +48,12 @@ directory with no package.json (bun would run at the package's root, so each tes
 be read from the wrong directory); a `bun run` that names no script; a package.json that does
 not parse; a script name the package.json does not have; or a script with a line break or any
 other form that is not one `bun test` command (bun gives the reporter flags to a script's last
-command alone). The one prefix it takes off a script is that of its package's test scripts,
-which write the generated contract files first (CONTRACTS_PREFIX); it runs the `bun test` after
-it alone, since the job wrote those files in a step before. The wrapper also refuses to run
-outside a runner (no RUNNER_TEMP or GITHUB_WORKSPACE, or a working directory outside
-GITHUB_WORKSPACE).
+command alone). It takes one prefix off a script: that of its package's test scripts, which
+write the generated contract files first (CONTRACTS_PREFIX), or, for packages/dispatch's
+test:harness alone, the build of contracts' dist/ that its Playwright listings read
+(BUILD_PREFIX). It runs the `bun test` after the prefix alone, since the job wrote those files,
+or made that build, in a step before. The wrapper also refuses to run outside a runner (no
+RUNNER_TEMP or GITHUB_WORKSPACE, or a working directory outside GITHUB_WORKSPACE).
 .github/scripts/check-workflow-files.sh's rule 10 (bun_test_steps.py) holds every bun test step of
 ci.yaml's run to this script; its tests are in bun_test_reports.test.sh, which runs it with the
 real bun.
@@ -81,6 +82,15 @@ ONE_BUN_TEST = re.compile(r"bun[ \t]+test(?:[ \t]+[^\s;&|<>()`$'\"\\]+)*")
 # down runs it there by --cwd. Every job that wraps such a script writes those files in a step
 # before it, so the wrapper runs the `bun test` after the prefix alone.
 CONTRACTS_PREFIX = {0: "bun run contracts && ", 2: "bun run --cwd ../.. contracts && "}
+# The one other preparation a wrapped script may run before its `bun test`, keyed by the script's
+# package (its directory from GITHUB_WORKSPACE) and the script's name. packages/dispatch's
+# test:harness runs build:contracts, which writes the generated contract files and then
+# contracts' dist/: rows of its lane start Playwright under Node to list the browser suite, and
+# Node reads @legion/contracts from dist/. The job that wraps it makes that build in a step before
+# (ci-job-dispatch-ui.yaml's "Build contracts for the suites that spawn Playwright"), so the
+# wrapper runs the `bun test` after the prefix alone. Another package, another script, a directory
+# at another depth and any other text before the `bun test` are refused.
+BUILD_PREFIX = {("packages/dispatch", "test:harness"): "bun run build:contracts && "}
 SUMMARY_LINE = re.compile(r"\s*[0-9]{1,19} \S.*|snapshots: .*")
 SUMMARY_START = re.compile(r"\s*[0-9]{1,19} pass\s*")
 ERRORS = re.compile(r"\s*([0-9]{1,19}) errors?\s*")
@@ -121,10 +131,11 @@ def workspace_path():
 
 
 def bun_words(command: list):
-    """What bun runs, and the command that starts it, or a fault. A script that starts with its
-    package's contracts prefix starts as `bun run bun test …`, the `bun test` after the prefix: bun
-    runs a package binary in the environment it gives a script (the package's node_modules/.bin
-    directories on PATH, and its npm_ variables)."""
+    """What bun runs, and the command that starts it, or a fault. A script that starts with a
+    prefix its package and name allow (CONTRACTS_PREFIX, BUILD_PREFIX) starts as
+    `bun run bun test …`, the `bun test` after the prefix: bun runs a package binary in the
+    environment it gives a script (the package's node_modules/.bin directories on PATH, and its
+    npm_ variables)."""
     if command[1] != "run":
         return command, command, None
     manifest = Path("package.json")
@@ -144,16 +155,18 @@ def bun_words(command: list):
     depth = None
     if where is not None and where != ".." and not where.startswith("../"):
         depth = 0 if where == "." else len(Path(where).parts)
-    prefix = CONTRACTS_PREFIX.get(depth)
-    prefixed = prefix is not None and test.startswith(prefix)
-    if prefixed:
+    allowed = [prefix for prefix in (CONTRACTS_PREFIX.get(depth), BUILD_PREFIX.get((where, command[2])))
+               if prefix is not None]
+    prefix = next((prefix for prefix in allowed if test.startswith(prefix)), None)
+    if prefix is not None:
         test = test[len(prefix):]
     if not ONE_BUN_TEST.fullmatch(test):
-        allowed = "one `bun test` command" + (f", alone or after {prefix.strip()!r}" if prefix else "")
-        return None, None, (f"the script {command[2]!r} is {script!r}, not {allowed}: bun gives the reporter "
+        after = " or ".join(repr(each.strip()) for each in allowed)
+        wanted = "one `bun test` command" + (f", alone or after {after}" if allowed else "")
+        return None, None, (f"the script {command[2]!r} is {script!r}, not {wanted}: bun gives the reporter "
                             "flags to a script's last command alone")
     words = shlex.split(test) + command[3:]
-    return words, (["bun", "run", *words] if prefixed else command), None
+    return words, (["bun", "run", *words] if prefix is not None else command), None
 
 
 def block_errors(buffer: bytes | bytearray, end: int, trimmed: bool):

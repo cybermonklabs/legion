@@ -246,6 +246,22 @@ tool is told of it, and the runner's own signals reach the tool too:
   nothing. That run still runs the file's own code and hooks, so it runs in a process group of its
   own too, which the tool kills whole once it has read those names, at the end of its bound where
   the run never prints them, and again once it has ended.
+  That run is the lane's own `bun test`, with the flags and preloads the lane's script gives it and
+  the leg's seed, started through `bun run` as the script starts it, so in the environment
+  `bun run` gives a script (the tool's `testCommandOf`).
+  It runs none of the preparation the lane's script runs before its `bun test`:
+  `bun run --cwd ../.. contracts` for test:web, and for test:web:cold through it, and
+  `bun run build:contracts` for test:harness.
+  The leg's own run made it before its `bun test` began, as the workflow's "Write the generated
+  contract files" step and test:repeat's `build:contracts` did before that.
+  Run again, it would spend the names bound on its own: on 2026-12-07, on an issue pod of 8 GiB
+  shared with other agents, with Go held to one CPU (`GOMAXPROCS=1`), a warm `bun run contracts`
+  took 25.1 s and 23.8 s and a warm `bun run build:contracts` 23.7 s, each past the 20 s bound, and
+  a stop runs 3 or 4 names runs at once.
+  On that pod a names run of test:harness and one of test:web:cold that ran it, each alone, printed
+  no row by the 20 s bound.
+  A lane whose script is not one `bun test`, alone or after one of those two, nor a `bun run` of
+  such a script with words added, is refused before Bun starts, as a bad command line.
 - The report, the step summary and one `::error` for each such file name the file, the run of it
   and the row of that run by its place and its name, and give the command that runs the file again
   in that order. The report also says how Bun and each names run ended against their bounds. The
@@ -343,6 +359,8 @@ test:repeat --lane <lane>` with the matrix's reruns, on 4 CPUs (`taskset`) with 
 those CPUs. The deadline was 90 s for web, 60 s for web-cold and 150 s for harness, so each leg was
 stopped with 3 or 4 files running. Both bounds were set to 10 minutes, so that no bound cut a
 reading short.
+The lanes' scripts then ran no preparation before their `bun test`, so each names run read here
+ran that `bun test` alone, as a names run still does (above).
 
 | Lane | Bun's end after the stop, ms | Each names run, ms |
 | --- | --- | --- |
