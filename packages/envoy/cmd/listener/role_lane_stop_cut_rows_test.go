@@ -448,6 +448,74 @@ func TestAForwardWhoseAcknowledgementIsLateAtTheStopEndsForwarded(t *testing.T) 
 	}
 }
 
+// A held message whose forward once more at the stop finds its copy stored past its fence, and
+// whose withdrawal mark's publish never answers, ends before the drain's wait ends: the
+// withdrawal runs under the stop's share for the forward once more (forwardPinnedOnceMore,
+// withdrawLateForward's by), so the cut leaves the copy's end unknown and the message goes to its
+// keep, which still has its own share of the stop's deadline. The first forward stored nothing and
+// answered no outcome, so the message is pinned; the role moved to a second session and the
+// listener's clock passed the fence, and the listener stopped. At the stop the forward once more
+// stores the copy past the fence, and the claim names the second session, so the lane publishes
+// the mark, which NATS never answers. Before, each of the mark's two publishes took
+// roleForwardTimeout of its own whatever the stop's deadline, and the message ended after the
+// drain's wait.
+func TestALateCopyWhoseWithdrawalNeverAnswersAtTheStopEndsBeforeTheDrainsWait(t *testing.T) {
+	harness := newListenerDeliveryHarness(t)
+	const role, holder, second = "late-withdrawal-at-the-stop", "ses_late_withdrawal", "ses_late_withdrawal_second"
+	claimFor(t, harness, role, holder)
+	var now atomic.Int64
+	now.Store(time.Now().UnixNano())
+	var forwarder *roleForwarder
+	var forwards atomic.Int32
+	cfg := harness.config
+	cfg.now = func() time.Time { return time.Unix(0, now.Load()) }
+	keep := cfg.keepPublish
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+		if strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix) {
+			return keepThatNeverAnswers(ctx, subject, item, msgID)
+		}
+		return keep(ctx, subject, item, msgID)
+	}
+	real := startRoleForward(harness.client, clock.Real())
+	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+		if forwards.Add(1) > 1 {
+			return real(ctx, subject, item, msgID, timeout)
+		}
+		return func() (bus.StoredAck, error) {
+			moveRole(t, harness, role, second)
+			now.Add(int64(roles.ForwardFenceAge + time.Minute))
+			forwarder.stopHolding()
+			return bus.StoredAck{}, fmt.Errorf("%w: the flush after the publish failed", bus.ErrForwardNotStored)
+		}, nil
+	}
+	cfg = wireTestRoleForwarder(t, cfg)
+	forwarder = cfg.roleForwards
+	item, msg := laneMessage(t, role, "late-withdrawal-at-the-stop")
+
+	coreNATSDeliveryHandler(cfg)(msg)
+	if !testwait.Holds(20*time.Second, 10*time.Millisecond, func() bool { return forwards.Load() == 1 && forwarder.stopped() }) {
+		t.Fatal("the first forward and the stop did not happen")
+	}
+	waitEnds := forwarder.keepHeldNow()
+	forwarder.settled(t)
+	ended := time.Now()
+
+	logs := harness.logs.String()
+	if got := forwards.Load(); got != 2 {
+		t.Fatalf("the lane made %d forwards, want 2: the first, and its forward once more at the stop:\n%s", got, logs)
+	}
+	judged := linesIn(logs, roleStoredCopyLine, map[string]any{"event_id": item.EventID})
+	if len(judged) != 1 || judged[0]["stored_past_fence"] != true || judged[0]["withdrawal_error"] == nil {
+		t.Fatalf("lines %v, want one that the copy stored past its fence could not be withdrawn:\n%s", judged, logs)
+	}
+	if got := endsOf(logs, item.EventID); got != 1 {
+		t.Fatalf("the message ended %d times, want once: kept, or the line that it was not:\n%s", got, logs)
+	}
+	if ended.After(waitEnds) {
+		t.Fatalf("the message ended %s after the drain's wait ended, want before it:\n%s", ended.Sub(waitEnds), logs)
+	}
+}
+
 // A forward whose publish is held when the listener stops, and the message queued behind it on its
 // holder's worker, both end before the drain's wait ends, with no ERROR: the stop cuts the publish
 // (forwardRole takes the stop context), the message holds pinned, since the publish was made, and

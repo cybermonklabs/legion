@@ -67,7 +67,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	}
 	late := fmt.Errorf("role %s: event %s was stored for its holder %s %s after that holder was resolved: %w",
 		s.role, s.item.EventID, cmp.Or(s.shown.Holder, "(none)"), storedAt.Sub(resolvedAt).Round(time.Second), roles.ErrForwardStoredTooLate)
-	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq)
+	withdrawn, err := withdrawLateForward(ctx, *s.d.delivery, frameRole(frame, s.role), s.holder, frame, seq, time.Time{})
 	switch {
 	case err != nil:
 		s.maybeStored(fmt.Errorf("%w: %v, and it could not be withdrawn: %v", errLateFrameUnsettled, late, err))
@@ -157,16 +157,22 @@ const streamClockAllowance = time.Minute
 
 // frameStoredLate reports whether the stream stored frame, at storedAt (readStoredFrame), at least
 // lateFrameAge less streamClockAllowance after the frame's own issued_at: the one test both a
-// withdrawal (answeredLateForward) and a duplicate (lateFrameWithdrawn) make of a frame. A frame
-// is withdrawn only when it passes, so a duplicate of a frame that does not can carry no mark and
-// is answered with no read of the kept lane, whatever its issued_at says. The publish route builds
-// its envelope, issued_at with it, before it resolves the holder its forward goes to, so a forward
-// the stream stored late for a resolution of its own send passes, the allowance taking up the two
+// withdrawal (answeredLateForward) and a duplicate (lateFrameWithdrawn) make of a frame. The
+// publish route withdraws a frame only when it passes, and so does the role lane for a copy stored
+// past its fence (judgeStoredForward), so the publish route answers a duplicate of a frame that
+// does not pass with no read of the kept lane, whatever its issued_at says. The one frame the lane
+// withdraws at any age is the copy of a message pinned to a holder whose session has no record,
+// where no takeover copies it and the message is kept or forwarded to another holder: a takeover
+// pass and a session relay meet its mark all the same (takenFrameMsgID), and the duplicate readers
+// of the kept lane's walk and the role lane look for it on the kept lane past the frame
+// (forwardPastLateFrame, noRecordWithdrawal). The publish route builds its envelope, issued_at
+// with it, before it resolves the holder its forward goes to, so a forward the stream stored late
+// for a resolution of its own send passes, the allowance taking up the two
 // clocks' difference. A frame the kept lane's drain forwarded, or Dispatch's outbox from a kept
 // copy, carries the time the copy was kept (KeptAt) and the issued_at of a message that may have
-// waited its hour on the lane, so its issued_at says nothing of the forward: it never passes. Only
-// the publish route withdraws, and only a frame its own attempt stored (answeredLateForward), which
-// carries no KeptAt, so such a frame is never withdrawn.
+// waited its hour on the lane, so its issued_at says nothing of the forward: it never passes. The
+// publish route and the role lane withdraw only a frame of their own forward, which carries no
+// KeptAt, so such a frame is never withdrawn.
 func frameStoredLate(frame contracts.Envelope, storedAt time.Time) bool {
 	if frame.KeptAt != nil {
 		return false

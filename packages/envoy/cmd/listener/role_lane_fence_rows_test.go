@@ -85,39 +85,3 @@ func TestAQueuedForwardPastTheFenceGoesToTheRolesHolderNow(t *testing.T) {
 		t.Fatalf("%d slots are still held after both messages ended, want 0", got)
 	}
 }
-
-// A held message pinned to the holder its stored forward went to (its acknowledgement lost) makes
-// that same forward again past the fence: a pinned forward carries no resolution, so the fence
-// does not send it to the role's holder now. The role moves to a second session, which the first
-// does not leave (its session record stands), and the listener's clock passes the fence before the
-// next attempt. The stream drops the repeat as the duplicate it is and holds one copy, the first
-// holder's. A pinned forward judged by the fence would resolve the holder again and store a second
-// copy for the second session.
-func TestAPinnedForwardPastTheFenceStaysWithItsHolder(t *testing.T) {
-	const second = "ses_fence_pinned_second"
-	r := newPinRig(t, "fence-pinned", "ses_fence_pinned_first")
-	clock := newFenceClock()
-	var forwards atomic.Int32
-	cfg := r.harness.config
-	cfg.now = clock.now
-	cfg.forwardRole = forwardLosingTheFirstAcknowledgement(r.harness.client, &forwards, func() {
-		moveRole(t, r.harness, r.role, second)
-		clock.advance(roles.ForwardFenceAge)
-	})
-	cfg = wireTestRoleForwarder(t, cfg)
-	item := listenerTestEnvelope(contracts.RoleTopicPrefix+r.role, "fence-pinned")
-	item.Payload = `{"type":"worker-queued"}`
-	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-	cfg.roleForwards.settled(t)
-
-	if atFirst, atSecond := r.storedFor(t, r.first), r.storedFor(t, second); atFirst != 1 || atSecond != 0 {
-		t.Fatalf("the stream holds %d copies for the first holder and %d for the second, want 1 and 0:\n%s",
-			atFirst, atSecond, r.harness.logs.String())
-	}
-	if got := forwards.Load(); got != 2 {
-		t.Fatalf("the lane made %d forwards, want 2: the stored one, and the same one again", got)
-	}
-	if got := countLogged(r.harness.logs.String(), staleFenceLine, item.EventID); got != 0 {
-		t.Fatalf("the pinned message logged %d fence lines, want 0:\n%s", got, r.harness.logs.String())
-	}
-}

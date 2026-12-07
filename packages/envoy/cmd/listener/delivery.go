@@ -60,7 +60,7 @@ var laneForwardTimeoutBuild string
 // laneForwardTimeoutBuild in a test build that set it, and otherwise roleForwardBound, which is
 // roleForwardTimeout in every deployed build. It is the wait of the forward the role lane's
 // forwarder starts (roleForwarder.publish), the wait the late-forward judgement of that forward
-// names (lateForwardFailure) and the drain's wait for the forwards the lane handed over
+// names (forwardStoredLate) and the drain's wait for the forwards the lane handed over
 // (roleLane.drain); a kept lane's forward takes roleForwardBound.
 var listenerLaneForwardTimeout = listenerBuildDuration("laneForwardTimeoutBuild", laneForwardTimeoutBuild, roleForwardBound())
 
@@ -925,11 +925,17 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 // A held message a forward of which may have been stored (roleHeld.pinned) is that forward once
 // more, to the same holder under the same Nats-Msg-Id, so the stream drops it when the first was
 // stored, whoever holds the role now - while the pinned holder's session still has a record
-// (pinnedHolderStands), whose consumer delivers a copy stored on its subject. A pinned holder whose
-// session has no record has no consumer, so a copy on its subject reaches nobody: the pin is
-// dropped, with an INFO line, and the holder is resolved again, which reaches the role's live
-// holder or keeps the message for the next. A read of that record that did not answer holds the
-// message again, pin and all.
+// (pinnedHolderStands), whose consumer delivers a copy stored on its subject. It carries the
+// resolution of the forward that set the pin (roleHeld.resolvedAt), by which the forwarder judges
+// it as it judged that first forward: a copy stored past its fence is withdrawn as a late one
+// (roleForwarder.finishStored). A pinned holder whose session has no record has no consumer, so a
+// copy on its subject reaches the role's holder only through a takeover: before the pin drops,
+// the pinned forward is made once more and its answer judged as every forward's is
+// (roleForwarder.settleBeforeTheDrop, judgeStoredForward). A copy a takeover copies to the role's
+// holder ends the message forwarded; one withdrawn first drops the pin, with an INFO line, and the
+// holder is resolved again, which reaches the role's live holder or keeps the message for the next,
+// as its only copy. A read of that record that did not answer, or a forward once more whose outcome
+// is unknown again, holds the message again, pin and all.
 //
 // Once the listener is stopping (roleForwarder.stopHolding), a message the lane just took is kept
 // on its role's kept lane at once, with no resolution and no slot to wait for
@@ -939,8 +945,9 @@ func roleTopicDelivery(cfg listenerDeliveryHandlerConfig, message deliveryMessag
 // - the pinned holder's session read, the resolution's reads and its keep - run under, and its
 // caller chooses it by where the delivery runs. The lane's handler (roleTopicDelivery), which the
 // lane's own drain waits for, passes context.Background(). Every delivery off the handler - a held
-// message's retry from its hold's timer, and a queued forward its holder's worker resolves again
-// because its resolution grew too old (roleForwarder.publish) - passes the forwarder's stop context
+// message's retry from its hold's timer, a queued forward its holder's worker resolves again
+// because its resolution grew too old (roleForwarder.publish), and a message whose stored copy
+// was withdrawn (roleForwarder.finishStored) - passes the forwarder's stop context
 // (roleForwarder.stopCtx), which the drain does not wait past: the stop cuts the step it is in, the
 // message is held, and the hold parks it, so it ends under the stop's deadline with its own line,
 // rather than after the drain's wait with none.
@@ -973,12 +980,15 @@ func deliverRoleMessage(ctx context.Context, cfg listenerDeliveryHandlerConfig, 
 		}
 		if stands {
 			cfg.attemptCache.Record(item.DedupeKey, held.pinned)
-			cfg.roleForwards.enqueue(roleForward{item: item, sessionID: held.pinned, held: held})
+			cfg.roleForwards.enqueue(roleForward{item: item, sessionID: held.pinned, resolvedAt: held.resolvedAt, held: held})
+			return
+		}
+		if !cfg.roleForwards.settleBeforeTheDrop(ctx, item, held) {
 			return
 		}
 		cfg.logger.DeliveryLog(slog.LevelInfo, rolePinDroppedLine, held.pinned, item.Topic, item.EventID, roleHeldDeliveryStatus,
 			slog.Int("attempts", held.attempts))
-		held.pinned = ""
+		held.pinned, held.resolvedAt = "", time.Time{}
 	}
 	role, _ := roleOfLaneTopic(item.Topic)
 	resolvedAt := cfg.now()
@@ -1069,15 +1079,17 @@ func refusedRoleForwardOutcome(verdict forwardVerdict, item contracts.Envelope, 
 // its line: the kept lane's drain names the role and the time it kept the copy there, where the
 // role lane's own forward adds nothing. A forward the stream acknowledged storing inside
 // roleForwardTimeout is delivered, which is the whole of a forward's outcome: no holder answers a
-// receipt (startRoleForward). The role lane hands it only a forward that ended: one the stream
-// acknowledged, or one an error ends for good (roleForwardEnded) - NATS's refusal of the publish
-// under a rule every attempt meets (busRefusesForGood: a refused envelope or subject, a denied
-// subject, or the stream's refusal of the message itself), or no acknowledgement, or no
-// responders, for a subject a read of the deployed stream says it does not capture - which is
-// delivery_failed like a stale holder or an unadvertised/unreadable delivery mode; no claim is
-// no_holder. Every other failure leaves the stream's copy unknown - any other answer of the
-// stream, a no-responders answer for a subject it captures, a lost acknowledgement, a spent window
-// - and the lane's forwarder holds the message for another attempt instead (roleForwarder.finish).
+// receipt (startRoleForward). The role lane hands it only a forward that ended: one whose stored
+// copy is the message's delivery (roleForwarder.finishStored, judgeStoredForward), or one an
+// error ends for good (roleForwardEnded) -
+// NATS's refusal of the publish under a rule every attempt meets (busRefusesForGood: a refused
+// envelope or subject, a denied subject, or the stream's refusal of the message itself), or no
+// acknowledgement, or no responders, for a subject a read of the deployed stream says it does not
+// capture - which is delivery_failed like a stale holder or an unadvertised/unreadable delivery
+// mode; no claim is no_holder. Every other failure leaves the stream's copy unknown - any other
+// answer of the stream, a no-responders answer for a subject it captures, a lost acknowledgement,
+// a spent window - and the lane's forwarder holds the message for another attempt instead
+// (roleForwarder.finish).
 // A failure clears the attempt, so a re-send is forwarded again; a delivered forward records the
 // dedupe entry.
 func finishRoleForward(cfg listenerDeliveryHandlerConfig, forward roleForward, err error, attrs ...slog.Attr) {

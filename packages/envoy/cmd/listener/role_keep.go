@@ -1576,15 +1576,19 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, 
 
 // forwardPastLateFrame settles the forward of a kept copy, forward under msgID to the holder's
 // agent subject subject, that the stream answered a duplicate of the frame it holds there at seq,
-// as the publish route settles its own (sendToRole, standing). The frame is read back with the
-// time the stream stored it (readStoredFrame): a frame no withdrawal can have marked
-// (frameStoredLate) is the copy's delivery, as every duplicate is. For a late frame the stream
-// decides by the frame's takeover copy on the kept lane of its role (lateFrameWithdrawn): a copy
-// that stands, stored now or before, is on that lane, which this walk or the next hands the
-// holder, so this copy is the holder's with no second forward. A mark for the same role sends
-// the frame again under its own event id and the id derived by withdrawnForwardMsgID. A mark
-// for another role returns errLateFrameKeyConflict so the walk can end this copy. Other errors
-// leave it for a later walk.
+// as the publish route settles its own (sendToRole, standing); the role lane settles a duplicate
+// its own forward meets the same way (roleForwarder.finishStored). The frame is read back with the
+// time the stream stored it (readStoredFrame). For a late frame the stream decides by the frame's
+// takeover copy on the kept lane of its role (lateFrameWithdrawn): a copy that stands, stored now
+// or before, is on that lane, which this walk or the next hands the holder, so this copy is the
+// holder's with no second forward. A frame frameStoredLate does not read as late is the copy's
+// delivery, as every duplicate is, unless the role lane withdrew it for a holder whose session had
+// no record (noRecordWithdrawal), at any age: its mark stops every takeover and relay copy of it,
+// and the holder's relay may have taken the frame off its subject meeting that mark, so counting
+// the duplicate delivered would lose the message. A mark for the same role sends the frame again
+// under its own event id and the id derived by withdrawnForwardMsgID. A mark for another role
+// returns errLateFrameKeyConflict so the walk can end this copy. Other errors leave it for a later
+// walk.
 func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, subject string, forward contracts.Envelope, msgID string, seq uint64) error {
 	for {
 		frame, storedAt, err := readStoredFrame(ctx, cfg.client, cfg.takeoverFaults, subject, forward, seq)
@@ -1592,6 +1596,9 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 			return err
 		}
 		withdrawn, err := lateFrameWithdrawn(ctx, cfg, frame, seq, storedAt, role)
+		if err == nil && !withdrawn && !frameStoredLate(frame, storedAt) {
+			withdrawn, err = noRecordWithdrawal(ctx, cfg, frame, seq, role)
+		}
 		if err != nil || !withdrawn {
 			return err
 		}
@@ -1602,6 +1609,55 @@ func forwardPastLateFrame(ctx context.Context, cfg listenerDeliveryHandlerConfig
 		}
 		seq = ack.Sequence
 	}
+}
+
+// noRecordWithdrawal reports whether a withdrawal mark stands for frame, stored at seq on a
+// holder's agent subject, that frameStoredLate does not read as late. The one such mark is the role
+// lane's, for a message pinned to a holder whose session had no record and whose copy no takeover
+// copied (judgeStoredForward, publishWithdrawalMark), which the lane publishes after the frame
+// stored: so it is looked for on the kept lane of the frame's role from the frame's sequence on,
+// within the configuration's scan bound (keptScanBound), by the id a takeover copy of the frame
+// and its mark both take (takenFrameMsgID), with no publish, and a message found under that id is
+// a mark or a copy as keptMarkAt reads it. A frame a kept copy's forward made (KeptAt) is never one
+// the lane withdrew, and an edge listener, which writes no mark, reads for none. A mark for another
+// role returns errLateFrameKeyConflict, and a read that fails errLateFrameUnsettled, as
+// lateFrameWithdrawn does. The publish route's duplicates make no such read: a duplicate of a frame
+// stored promptly reads nothing of the kept lane (TestWhatADuplicateReadsOfTheKeptLane), and the
+// route meets a role lane frame under the lane's id only for a message whose key names its
+// upstream event (roleForward.msgID).
+func noRecordWithdrawal(ctx context.Context, cfg listenerDeliveryHandlerConfig, frame contracts.Envelope, seq uint64, role string) (bool, error) {
+	if frame.KeptAt != nil || cfg.edge != nil {
+		return false, nil
+	}
+	requestedRole := role
+	role = frameRole(frame, role)
+	key := strings.TrimPrefix(frame.DedupeKey, contracts.RoleForwardDedupePrefix)
+	msgID := takenFrameMsgID(key, role, seq)
+	lane := bus.KeptRoleSubject(role)
+	readCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), roleForwardTimeout)
+	defer cancel()
+	next := seq + 1
+	for range cfg.keptScanBound() {
+		stored, err := cfg.client.NextStoredMessage(readCtx, lane, next)
+		if errors.Is(err, nats.ErrMsgNotFound) {
+			return false, nil
+		}
+		if err != nil {
+			return false, fmt.Errorf("%w: read role %s's kept lane for a withdrawal of the frame at sequence %d: %v", errLateFrameUnsettled, role, seq, err)
+		}
+		if stored.MsgID == msgID {
+			withdrawn, err := keptMarkAt(readCtx, cfg, role, stored.Sequence)
+			switch {
+			case err != nil:
+				return false, fmt.Errorf("%w: %v", errLateFrameUnsettled, err)
+			case withdrawn && role != requestedRole:
+				return false, errLateFrameKeyConflict
+			}
+			return withdrawn, nil
+		}
+		next = stored.Sequence + 1
+	}
+	return false, nil
 }
 
 // roleKeepDrainHolds reads role's claim record (readRoleClaimHolder) and reports whether it names
@@ -1803,10 +1859,11 @@ type keptCopyVerdict struct {
 //     (envoy_role_kept_undecodable_total). Every other copy's envelope is read field by field
 //     (roleFrame.envelope), so a field the envelope's type for it does not take, or a value the
 //     wire rules or the envelope's own refuse, ends no copy.
-//  2. A withdrawal mark (isWithdrawnFrame) is no message: the publish route wrote it in place of
-//     the takeover copy of a forward it answered as failed (withdrawLateForward), so it is ended,
-//     forwarded to no one, owed no dead letter and counted as no expired copy whatever its age,
-//     with one line naming its event, so a reader of the lane sees what became of that forward.
+//  2. A withdrawal mark (isWithdrawnFrame) is no message: the publish route or the role lane wrote
+//     it in place of the takeover copy of a forward it withdrew (withdrawLateForward,
+//     publishWithdrawalMark), so it is ended, forwarded to no one, owed no dead letter and counted
+//     as no expired copy whatever its age, with one line naming its event, so a reader of the lane
+//     sees what became of that forward.
 //  3. A copy under a delivery mode's claim that this walk takes over (keptCopyModeClaimed) is a
 //     delivery mode drop whose end was not confirmed, and it is owed that end again, whatever its
 //     age now, whoever holds the role now and whether anyone does: its dead letter, or, for a copy

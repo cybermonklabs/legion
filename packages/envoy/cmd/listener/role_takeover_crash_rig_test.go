@@ -70,6 +70,10 @@ type crashRig struct {
 	// answered it, with that answer, in place of the answer itself: a row holds or loses an
 	// acknowledgement of a forward the stream stored (afterStoreOf).
 	afterStore atomic.Pointer[func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
+	// unsent, when set and it returns an error for a forward of the listener's, has that forward
+	// make no publish and its wait answer that error: a forward whose outcome the listener does
+	// not learn and that stored nothing (unsentOf).
+	unsent atomic.Pointer[func(contracts.Envelope) error]
 }
 
 func newCrashRig(t *testing.T) *crashRig {
@@ -102,6 +106,11 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 	cfg.forwardRole = func(ctx context.Context, subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
+		}
+		if unsent := rig.unsent.Load(); unsent != nil {
+			if err := (*unsent)(item); err != nil {
+				return func() (bus.StoredAck, error) { return bus.StoredAck{}, err }, nil
+			}
 		}
 		wait, err := forward(ctx, subject, item, msgID, timeout)
 		if err != nil {
@@ -185,6 +194,13 @@ func (rig *crashRig) recordStore(wait func() (bus.StoredAck, error)) func() (bus
 func (rig *crashRig) afterStoreOf(after func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)) {
 	rig.afterStore.Store(&after)
 	rig.t.Cleanup(func() { rig.afterStore.Store(nil) })
+}
+
+// unsentOf sets the answer of every forward of the listener's that makes no publish (unsent), for
+// the rest of the row.
+func (rig *crashRig) unsentOf(unsent func(contracts.Envelope) error) {
+	rig.unsent.Store(&unsent)
+	rig.t.Cleanup(func() { rig.unsent.Store(nil) })
 }
 
 // storedAt is the listener's read of the time the stream stored the message at seq, which the

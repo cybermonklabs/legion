@@ -80,6 +80,12 @@ func (r pinRig) storedFor(t *testing.T, sessionID string) uint64 {
 	return storedOnSubjects(t, r.harness.client, contracts.LegacyAgentSubject(sessionID), sessionID)
 }
 
+// streamOf is r's stream as the crash rig's reads of it take it (withdrawalMarks, keptCopiesOf):
+// they read r's listener client alone.
+func (r pinRig) streamOf(t *testing.T) *crashRig {
+	return &crashRig{t: t, harness: r.harness}
+}
+
 // forwardNotSentFirst is the listener's own forward (startRoleForward), except that the first
 // forward is made with its window already spent, so it leaves nothing on the wire and fails with
 // the window error a forward the process stalled before its publish meets; before runs first.
@@ -177,15 +183,18 @@ func TestTheHoldOfAForwardWhoseWindowEndedBeforeItsPublishSaysSo(t *testing.T) {
 
 // A forward the stream stored while its acknowledgement was lost may have been stored, so the
 // message is pinned to that holder; but the holder's session record is deleted and a second
-// session claims the role before the next attempt. A session with no record has no consumer, so
-// the copy on its subject reaches nobody: the pin is dropped, the holder resolved again, and the
-// second holder gets the message. A lane that kept the pin forwards to the first holder again,
-// where the stream drops it as the duplicate it is, and the message is never read.
+// session takes the role in the role bucket, with no claim through the claim route and so no
+// takeover record, before the next attempt. A session with no record has no consumer, and no
+// takeover pass copies its subject, so the copy there reaches nobody: the same forward is made
+// once more, its copy is withdrawn so none can be copied later, the pin is dropped, the holder is
+// resolved again, and the second holder gets the message as its one copy. A lane that kept the pin
+// forwards to the first holder again, where the stream drops it as the duplicate it is, and the
+// message is never read.
 func TestAPinnedMessageWhoseHolderIsGoneReachesTheNewHolder(t *testing.T) {
 	const second = "ses_pin_second_after_stored"
 	r := newPinRig(t, "pin-stored-gone", "ses_pin_first_stored")
 	var forwards atomic.Int32
-	r.deliver(t, "pin-stored-gone", forwardLosingTheFirstAcknowledgement(r.harness.client, &forwards, func() {
+	item := r.deliver(t, "pin-stored-gone", forwardLosingTheFirstAcknowledgement(r.harness.client, &forwards, func() {
 		r.deleteSession(t, r.first)
 		moveRole(t, r.harness, r.role, second)
 	}))
@@ -193,16 +202,22 @@ func TestAPinnedMessageWhoseHolderIsGoneReachesTheNewHolder(t *testing.T) {
 	if atSecond := r.storedFor(t, second); atSecond != 1 {
 		t.Fatalf("the stream holds %d copies for the second holder, want 1: the message reached no session that reads it:\n%s", atSecond, r.harness.logs.String())
 	}
-	if got := forwards.Load(); got != 2 {
-		t.Fatalf("the lane made %d forwards, want 2: the stored one, and one to the second holder", got)
+	if got := forwards.Load(); got != 3 {
+		t.Fatalf("the lane made %d forwards, want 3: the stored one, the same one once more, and one to the second holder", got)
+	}
+	if marks := withdrawalMarks(t, r.streamOf(t), r.role, item.EventID); marks != 1 {
+		t.Fatalf("the kept lane holds %d withdrawal marks of the first holder's copy, want 1: a later takeover could copy it:\n%s", marks, r.harness.logs.String())
 	}
 }
 
 // A message pinned to a holder whose session record is then deleted, with no session claiming the
 // role after it, is kept on the role's kept lane once, for the role's next live holder, under the
-// reason holder_lapsed: the claim still names the first holder, which is not live. A lane that kept
-// the pin forwards it to the first holder's subject again and keeps nothing, so no later holder
-// ever gets it.
+// reason holder_lapsed: the claim still names the first holder, which is not live. No takeover
+// record exists, so no pass copies the first holder's copy now; a successor's claim would write
+// one whose passes copy it beside the kept one. So before the pin drops the same forward is made
+// once more, which the stream drops as the duplicate it is, and its copy is withdrawn: the kept
+// copy is the message's only one. A lane that kept the pin forwards it to the first holder's
+// subject again and keeps nothing, so no later holder ever gets it.
 func TestAPinnedMessageWhoseHolderIsGoneWithNoSuccessorIsKept(t *testing.T) {
 	r := newPinRig(t, "pin-stored-gone-alone", "ses_pin_first_alone")
 	var forwards atomic.Int32
@@ -214,20 +229,25 @@ func TestAPinnedMessageWhoseHolderIsGoneWithNoSuccessorIsKept(t *testing.T) {
 	if len(kept) != 1 || kept[0]["reason"] != string(roleKeptLapsed) {
 		t.Fatalf("kept lines %v, want one naming %s:\n%s", kept, roleKeptLapsed, r.harness.logs.String())
 	}
-	if stored := storedOnSubjects(t, r.harness.client, bus.KeptRoleSubject(">"), r.role); stored != 1 {
-		t.Fatalf("the role's kept lane holds %d copies, want 1", stored)
+	if copies := keptCopiesOf(t, r.streamOf(t), r.role, item.EventID); copies != 1 {
+		t.Fatalf("the role's kept lane holds %d copies, want 1", copies)
 	}
-	if got := forwards.Load(); got != 1 {
-		t.Fatalf("the lane made %d forwards, want only the first: none to a holder with no session record", got)
+	if marks := withdrawalMarks(t, r.streamOf(t), r.role, item.EventID); marks != 1 {
+		t.Fatalf("the kept lane holds %d withdrawal marks of the first holder's copy, want 1: a successor's takeover could copy it beside the kept one:\n%s",
+			marks, r.harness.logs.String())
+	}
+	if got := forwards.Load(); got != 2 {
+		t.Fatalf("the lane made %d forwards, want 2: the first, and the same one once more before the pin drops", got)
 	}
 }
 
 // The stop's end of a pinned message reads the pinned holder's session record too: the stored
 // forward's acknowledgement is lost, the holder's session record is deleted, and the listener
-// stops before the next attempt. The message makes no forward to the holder with no record, whose
-// copy would reach nobody, and is kept once on the role's kept lane, under held_at_shutdown, for
-// the role's next live holder. A lane that kept the pin forwards it to the first holder at the
-// stop and keeps nothing.
+// stops before the next attempt. The message makes the same forward once more, which the stream
+// drops as the duplicate it is; no takeover copies the holder's copy, so it is withdrawn, and the
+// message is kept once on the role's kept lane, under held_at_shutdown, for the role's next live
+// holder, as its only copy. A lane that kept the pin forwards it to the first holder at the stop
+// and keeps nothing.
 func TestAPinnedMessageWhoseHolderIsGoneIsKeptAtTheStop(t *testing.T) {
 	r := newPinRig(t, "pin-stored-gone-stop", "ses_pin_first_stop")
 	var forwards atomic.Int32
@@ -252,7 +272,10 @@ func TestAPinnedMessageWhoseHolderIsGoneIsKeptAtTheStop(t *testing.T) {
 	if len(kept) != 1 || kept[0]["reason"] != string(roleKeptAtShutdown) {
 		t.Fatalf("kept lines %v, want one naming %s:\n%s", kept, roleKeptAtShutdown, r.harness.logs.String())
 	}
-	if got := forwards.Load(); got != 1 {
-		t.Fatalf("the lane made %d forwards, want only the first: none to a holder with no session record", got)
+	if got := forwards.Load(); got != 2 {
+		t.Fatalf("the lane made %d forwards, want 2: the first, and the same one once more before the keep", got)
+	}
+	if marks := withdrawalMarks(t, r.streamOf(t), r.role, item.EventID); marks != 1 {
+		t.Fatalf("the kept lane holds %d withdrawal marks of the first holder's copy, want 1:\n%s", marks, r.harness.logs.String())
 	}
 }
