@@ -125,7 +125,7 @@ jobs:
       - name: Judge every job of this run
         run: echo verdict
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         run: echo reconcile
 YAML
   echo "$root"
@@ -221,7 +221,7 @@ check "passes with CI_OK_EXEMPT the only list in the env" "$(is "$status" 0)"
 echo "case: the env still binds a list of a class"
 # A list of a class is read by nothing, and it would stand beside the jobs as the line two
 # branches that each add a job both edit.
-for list in CI_OK_SELECTED_BY CI_OK_PULL_REQUEST_ONLY CI_OK_ALWAYS_RUN; do
+for list in CI_OK_SELECTED_BY CI_OK_PULL_REQUEST_ONLY CI_OK_MERGE_GROUP_ONLY CI_OK_ALWAYS_RUN; do
   root=$(fixture "ci-ok-stale-$list")
   replace "$root/.github/workflows/ci.yaml" "  CI_OK_EXEMPT:" "  $list: '[]'
   CI_OK_EXEMPT:"
@@ -352,7 +352,7 @@ check "names the job and the check" \
 # check_ci_ok holds them and prints them.
 ciok_name="\${{ github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true' && 'ci-ok (dispatch)' || 'ci-ok' }}"
 prtitle_name="\${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}"
-reconcile_if="\${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
+reconcile_if="\${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
 ref_run='if [ "$GITHUB_REF" = refs/heads/main ]; then echo is_main=true; else echo is_main=false; fi >> "$GITHUB_OUTPUT"'
 # has <text> <string>: true/false for check, a fixed-string match: these strings hold [ and $,
 # which contains would read as a regex.
@@ -443,6 +443,27 @@ for given in "always()" "\${{ always() && !(github.event_name == 'workflow_dispa
   check "if: $given: names the step, the if: it carries and the one it must carry" \
     "$(has "$out" "job ci-ok's step \"Set every other ci-ok on this head to this job's conclusion\" carries \`if: $given\`: give it \`if: $reconcile_if\`")"
 done
+
+echo "case: a deep dispatch must neither report nor reconcile the required ci-ok check"
+root=$(fixture ci-ok-deep-dispatch)
+workflow="$root/.github/workflows/ci.yaml"
+replace "$workflow" "on: [pull_request]" $'on:\n  pull_request:\n  workflow_dispatch:\n    inputs:\n      formal-models-deep:\n        type: boolean\n        default: false'
+limited_dispatch="github.event_name == 'workflow_dispatch' && (inputs.formal-models-deep || needs.changes.outputs.ref_is_main != 'true')"
+deep_name="\${{ $limited_dispatch && 'ci-ok (dispatch)' || 'ci-ok' }}"
+deep_if="\${{ always() && !($limited_dispatch) && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}"
+replace "$workflow" "    name: $ciok_name" "    name: $deep_name"
+replace "$workflow" "        if: $reconcile_if" "        if: $deep_if"
+run_check "$root"
+check "name and reconcile if both exclude deep dispatch: exit $status (want 0)" "$(is "$status" 0)"
+replace "$workflow" "    name: $deep_name" "    name: $ciok_name"
+run_check "$root"
+check "name omits inputs.formal-models-deep: exit $status (want 1)" "$(is "$status" 1)"
+check "names the required deep dispatch name" "$(has "$out" "give it \`name: $deep_name\`")"
+replace "$workflow" "    name: $ciok_name" "    name: $deep_name"
+replace "$workflow" "        if: $deep_if" "        if: $reconcile_if"
+run_check "$root"
+check "reconcile if omits inputs.formal-models-deep: exit $status (want 1)" "$(is "$status" 1)"
+check "names the required deep dispatch reconcile condition" "$(has "$out" "give it \`if: $deep_if\`")"
 
 echo "case: the changes job without the output the name and the reconcile step read"
 root=$(fixture ref-output-absent)
@@ -607,7 +628,7 @@ echo "case: the file has no ci-ok job"
 # The job is the last of the fixture, and `replace` reads the file without its trailing newline,
 # so the block to cut starts at the newline before it and ends at its last line.
 root=$(fixture ci-ok-absent)
-replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: ${{ github.event_name == \'workflow_dispatch\' && needs.changes.outputs.ref_is_main != \'true\' && \'ci-ok (dispatch)\' || \'ci-ok\' }}\n    needs: [changes, app, image, lint]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: ${{ always() && (github.event_name != \'workflow_dispatch\' || needs.changes.outputs.ref_is_main == \'true\') && !(steps.verdict.outcome == \'failure\' && github.event_name == \'merge_group\' && github.run_attempt == \'1\') }}\n        run: echo reconcile' ""
+replace "$root/.github/workflows/ci.yaml" $'\n  ci-ok:\n    name: '"$ciok_name"$'\n    needs: [changes, app, image, lint]\n    if: ${{ always() }}\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Judge every job of this run\n        run: echo verdict\n      - name: Set every other ci-ok on this head to this job\'s conclusion\n        if: '"$reconcile_if"$'\n        run: echo reconcile' ""
 run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "names the check nothing would carry" \
@@ -1264,18 +1285,19 @@ check "and reads the .yml spelling GitHub reads too" \
 
 echo "case: ci-results.yaml and its caller hold rule 19, letter by letter, and each program check names a job of it"
 # The passing ci-results.yaml runs on workflow_call, with the input depth alone, and on the
-# schedule; it has both reporting jobs, go-checks (at the depth ci alone) and formal-models (with
-# its corpus-save after upload, at the depth deep alone), each uploading its report as the
-# artifact named for it, and a spec file with one program check naming go-checks. The passing
-# ci-results-push.yaml runs on a push, and its one job calls main's copy of ci-results.yaml with
-# contents: read and nothing more. Neither file holds a stored secret, an ID token or a join of the
-# tailnet. A stand-in for the results action, which saves no cache, is there for the step of rule
-# (q) that uses it. Each refusal below starts from a fresh copy of both files, makes one change in
-# one of them, and asserts the check fails naming the rule's letter, the file and the job or step.
-# go-checks' tests step and formal-models' both run the go -C "$dir" test -json line, the one line
-# of ci_workflow_rules.py's REPORT_FORMS, word for word, so rule 19 (j), which holds each job that
-# reports to a line of that list as rule 18 holds a job that runs the results action, passes over
-# both.
+# schedule; it has both reporting jobs, go-checks (at the depth ci alone, on ubuntu-24.04) and
+# formal-models (on ubuntu-24.04-arm, with its corpus-save after upload, at the depth deep alone),
+# each uploading its report as the artifact named for it, and a spec file with one program check
+# naming go-checks. The passing ci-results-push.yaml runs on a push, and its one job calls main's
+# copy of ci-results.yaml with contents: read and nothing more. Neither file holds a stored
+# secret, an ID token or a join of the tailnet. A stand-in for the results action, which saves no
+# cache, is there for the step of rule (q) that uses it. Each refusal below starts from a fresh
+# copy of both files, makes one change in one of them, and asserts the check fails naming the
+# rule's letter, the file and the job or step. go-checks' tests step runs the go -C "$dir" test
+# -json line and formal-models' the "$RUNNER_TEMP/models" run line, the two lines of
+# ci_workflow_rules.py's REPORT_FORMS, each word for word, so rule 19 (j), which holds each job
+# that reports to a line of that list as rule 18 holds a job that runs the results action, passes
+# over both.
 root=$(fixture ci-results)
 results="$root/.github/workflows/ci-results.yaml"
 caller="$root/.github/workflows/ci-results-push.yaml"
@@ -1333,7 +1355,7 @@ jobs:
           path: ${{ runner.temp }}/spec-report/report.jsonl
           retention-days: 7
   formal-models:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     permissions:
       contents: read
     steps:
@@ -1341,7 +1363,8 @@ jobs:
         run: echo count=1 >> "$GITHUB_OUTPUT"
       - id: tests
         if: ${{ steps.checks.outputs.count != '0' }}
-        run: go -C "$dir" test -json -count=1 -run "^($names)\$" . | tee -a "$RUNNER_TEMP/spec-report/report.jsonl" | jq -rj 'select(.Action=="output") | .Output' || status=1
+        run: |
+          "$RUNNER_TEMP/models" run --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/spec-report/report.jsonl" --summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}" || status=$?
       - id: upload
         if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -1499,11 +1522,15 @@ results_refused "a vars expression" "$refused_at job go-checks step checks's env
 caller_refused "a vars expression in the caller" \
   "$caller_refused_at's env.LEVEL reads the vars context in \`vars.LEVEL\`: rule 19 (d)" \
   $'\njobs:\n' $'\nenv:\n  LEVEL: ${{ vars.LEVEL }}\njobs:\n'
-# (i)
-results_refused "a job on ubuntu-latest" "$refused_at job go-checks runs on \"ubuntu-latest\", where every job runs on ubuntu-24.04: rule 19 (i)" \
+# (i) go-checks on ubuntu-latest, and formal-models on ubuntu-24.04, the runner of every other job.
+results_refused "a job on ubuntu-latest" "$refused_at job go-checks runs on \"ubuntu-latest\", where job go-checks runs on ubuntu-24.04: rule 19 (i)" \
   "    runs-on: ubuntu-24.04" "    runs-on: ubuntu-latest"
+results_refused "formal-models on ubuntu-24.04" \
+  "$refused_at job formal-models runs on \"ubuntu-24.04\", where job formal-models runs on ubuntu-24.04-arm: rule 19 (i)" \
+  "    runs-on: ubuntu-24.04-arm" "    runs-on: ubuntu-24.04"
 # (j) The order the rule holds, the if: of a step from tests on, step upload's action and inputs,
-# and the go test lines: a -v in go-checks' tests line, and a job none of whose lines is listed.
+# and the report lines: a -v in go-checks' tests line, a job none of whose lines is listed, and a
+# formal-models tests line with the `--` before the model ids left out, which no go test is.
 results_refused "a step between tests and upload" \
   "$refused_at job go-checks runs checks, tests, extra, upload, where steps checks, tests, upload run in that order with no other step between them: rule 19 (j)" \
   "$(results_step upload)" $'      - id: extra\n        run: echo extra\n'"$(results_step upload)"
@@ -1546,6 +1573,9 @@ results_refused "a -v in go-checks' tests line" \
 results_refused "a reporting job that runs no listed go test line" \
   "$refused_at job go-checks runs no line of ci_workflow_rules.py's REPORT_FORMS: .*: rule 19 (j)" \
   "$(results_step tests)" $'      - id: tests\n        if: ${{ steps.checks.outputs.count != \'0\' }}\n        run: go run ./tools/make-report'
+results_refused "a formal-models tests line with no -- before the model ids" \
+  "$refused_at job formal-models runs no line of ci_workflow_rules.py's REPORT_FORMS: .*: rule 19 (j)" \
+  '--summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}"' '--summary "$GITHUB_STEP_SUMMARY" "${models[@]}"'
 # (k) The call's keys, a secret it declares among them, its one input and that input's keys, the
 # one schedule entry, and the caller's push, with its one key and its list.
 results_refused "a workflow_call with a key beside inputs" \

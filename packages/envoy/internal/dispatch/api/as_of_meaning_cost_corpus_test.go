@@ -73,7 +73,8 @@ var asOfSyntheticQueries = []string{"issue", "dispatch", "snapshot token", "wibb
 // many statements the last run sent and the longest of them, and the status each run answered,
 // including a 503 when a meaning timeout has no keyword fallback results. A successful
 // fallback appears as a 200 whose elapsed time includes the timeout. The report gives the sizes
-// of events, the keyword table, embeddings and embeddings_cosine, and the time of each build step.
+// of events, the keyword table, embeddings and each of its HNSW indexes, and the time of each
+// build step.
 //
 // Why the data is synthetic: no text of production may leave production
 // (dispatch://INFRA-5539/spec#b-rd4-copy), and production's own embeddings cannot be copied, as
@@ -221,7 +222,8 @@ func TestAsOfMeaningCostOnASyntheticCorpus(t *testing.T) {
 		union all
 		select 'embeddings heap (pg_relation_size)', pg_relation_size('public.embeddings'), 1
 		union all
-		select 'index embeddings_cosine', pg_relation_size('public.embeddings_cosine'), 2
+		select 'index ' || n, pg_relation_size(to_regclass('public.' || n)), 2
+		  from unnest(array['`+strings.Join(asOfSyntheticVectorIndexes, "', '")+`']) n
 		order by 3, 1`))
 	t.Logf("steps: %s", strings.Join(steps, "; "))
 }

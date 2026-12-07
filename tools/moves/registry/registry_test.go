@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,14 +24,15 @@ import (
 // main is the branch every move is checked against: main as the remote has it.
 const main = "origin/main"
 
-// TestRegistryMoves uses the checked-out head in every run but a dispatch of main: each registry
-// directory the head adds over the base must be its map applied to that base, and the head may
-// edit no map the base holds. A main dispatch instead checks each registry-changing commit on
-// HEAD's first-parent line. Either mode fails where it cannot read its history; it never passes
-// having checked nothing.
+// TestRegistryMoves uses the checked-out head in ordinary pull-request, branch and local runs:
+// each registry directory the head adds over the base must be its map applied to that base, and
+// the head may edit no map the base holds. A merge group and a dispatch of main instead check each
+// registry-changing commit on HEAD's first-parent line after the base against its own first
+// parent, so an unrelated entry of another pull request is in no move's comparison. Either mode
+// fails where it cannot read its history; it never passes having checked nothing.
 func TestRegistryMoves(t *testing.T) {
 	ctx := context.Background()
-	dir, err := checkoutDir()
+	dir, err := os.Getwd()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,9 +48,12 @@ func TestRegistryMoves(t *testing.T) {
 	t.Logf("checked registry maps [%s] at %s against %s", strings.Join(report.Moves, " "), report.Head, report.Base)
 }
 
-// registryReport reads only the declared base and normalized mode in CI. The changes job chooses
-// merged-range only for a dispatch of main and head otherwise, merge groups included, without
-// putting an event, ref or event file in this target. Local runs keep Head against main.
+// registryReport reads only the declared base, mode and head in CI. The changes job chooses
+// merged-range for a merge group, which lands each pull request as one squashed commit after the
+// base, and for a dispatch of main, whose range can hold several registry commits, and head
+// otherwise, without putting an event, ref or event file in this target. Local runs keep Head
+// against main. dir is the absolute path of this package's directory in the checkout it reads:
+// the base helper runs from the root three directories above it.
 func registryReport(ctx context.Context, dir string) (check.Report, error) {
 	base, keyed := os.LookupEnv("CI_BASE_SHA")
 	mode := os.Getenv("REGISTRY_MODE")
@@ -95,16 +100,49 @@ func registryReport(ctx context.Context, dir string) (check.Report, error) {
 	return report, err
 }
 
-// checkoutDir is the checkout's directory of this package, whose history the test reads: the
-// working directory under go test, and under Bazel, which runs the test in its runfiles tree of
-// links to the target's files, the directory this file's link resolves to (the target runs
-// outside the sandbox, so that is the checkout).
-func checkoutDir() (string, error) {
+// TestMain runs the tests in the checkout's directory of this package, whose history
+// TestRegistryMoves reads: the working directory under go test, and under Bazel, which runs the
+// test in its runfiles tree of links to the target's files, the directory this file's link
+// resolves to (the target runs outside the sandbox, so that is the checkout). A test that reads
+// another repository's history passes registryReport that repository's directory itself
+// (report_test.go).
+func TestMain(m *testing.M) {
 	self, err := filepath.EvalSymlinks("registry_test.go")
-	if err != nil {
-		return "", err
+	if err == nil {
+		err = os.Chdir(filepath.Dir(self))
 	}
-	return filepath.Dir(self), nil
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "run in the checkout's directory of the package:", err)
+		os.Exit(1)
+	}
+	os.Exit(m.Run())
+}
+
+// baseHelpers are the scripts the keyed mode of registryReport runs from the repository root.
+var baseHelpers = []string{"edited-migrations-base.sh", "fetch-depth-if-shallow.sh"}
+
+// baseHelperRepo makes a repository of files and of this checkout's base helpers under
+// .github/scripts, commits the helpers' executable bits, and returns the repository and that
+// commit: the shape of a checkout whose tools/moves/registry registryReport reads in keyed mode.
+// It reads the helpers from the checkout, three directories above the one TestMain runs in.
+func baseHelperRepo(t *testing.T, files map[string]string) (root, base string) {
+	t.Helper()
+	files = maps.Clone(files)
+	for _, name := range baseHelpers {
+		path := ".github/scripts/" + name
+		body, err := os.ReadFile(filepath.Join("..", "..", "..", path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		files[path] = string(body)
+	}
+	root = testrepo.Init(t, files)
+	for _, name := range baseHelpers {
+		if err := os.Chmod(filepath.Join(root, ".github/scripts", name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return root, testrepo.Commit(t, root, nil, nil, "make base helpers executable")
 }
 
 // The mode is independent of the base: a move branch can commit its map before its moved files,
@@ -112,29 +150,10 @@ func checkoutDir() (string, error) {
 // inside the target, and a later moving origin/main never replaces the declared base.
 func TestRegistryDeclaredInputs(t *testing.T) {
 	testrepo.Isolate(t)
-	self, err := checkoutDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	files := map[string]string{
+	root, base := baseHelperRepo(t, map[string]string{
 		"old/file.txt":                     "move this file\n",
 		"tools/moves/registry/fixture.txt": "registry fixture\n",
-	}
-	for _, name := range []string{"edited-migrations-base.sh", "fetch-depth-if-shallow.sh"} {
-		path := ".github/scripts/" + name
-		body, err := os.ReadFile(filepath.Join(self, "..", "..", "..", path))
-		if err != nil {
-			t.Fatal(err)
-		}
-		files[path] = string(body)
-	}
-	root := testrepo.Init(t, files)
-	for _, name := range []string{"edited-migrations-base.sh", "fetch-depth-if-shallow.sh"} {
-		if err := os.Chmod(filepath.Join(root, ".github/scripts", name), 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	base := testrepo.Commit(t, root, nil, nil, "make base helpers executable")
+	})
 	dir := filepath.Join(root, "tools/moves/registry")
 	m := manifest.Manifest{
 		ID: "20261206100000-inputs", Kind: manifest.FileRename,
@@ -189,14 +208,16 @@ func TestRegistryDeclaredInputs(t *testing.T) {
 	if err != nil || len(report.Problems) != 0 || len(report.Moves) != 1 || report.Base != base {
 		t.Fatalf("merged-range did not preserve the committed move's own parent: %+v, %v", report, err)
 	}
+	// Head mode, which an ordinary branch takes, compares the whole head with the base, whatever
+	// event the job's environment names: the target reads none.
 	t.Setenv("REGISTRY_MODE", "head")
 	t.Setenv("GITHUB_EVENT_NAME", "merge_group")
 	t.Setenv("GITHUB_REF", "refs/heads/gh-readonly-queue/main/pr-2-ahead")
 	report, err = registryReport(context.Background(), dir)
 	if err != nil || len(report.Problems) != 1 || !strings.Contains(report.Problems[0].Error(), "README.md") {
-		t.Fatalf("merge-group head mode did not preserve the whole-head comparison: %+v, %v", report, err)
+		t.Fatalf("head mode did not compare the whole head, or an event chose the mode: %+v, %v", report, err)
 	}
-	t.Logf("preserved merge-group Head fixture: base %s, valid move %s, later unrelated README commit %s: %v", base, move, tip, report.Problems[0])
+	t.Logf("head mode: base %s, valid move %s, later unrelated README commit %s: %v", base, move, tip, report.Problems[0])
 	t.Setenv("REGISTRY_HEAD_SHA", branchHead)
 	if _, err := registryReport(context.Background(), dir); err == nil || !strings.Contains(err.Error(), "REGISTRY_HEAD_SHA") {
 		t.Fatalf("a declared head that does not match the read history was not refused: %v", err)

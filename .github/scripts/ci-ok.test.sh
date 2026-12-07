@@ -304,8 +304,8 @@ check "the always-run jobs are ci-ok's needs" \
 check "which hold the plan's jobs" \
   "$(is "$real_always" '["browser","browser-report","changes","lint","priority-conflicts","shard"]')"
 check "the verdict step hands ci-ok.sh the event and the always-run list, and no other class" \
-  "$(is "$(yq -o=json '.jobs["ci-ok"].steps[] | select(.id == "verdict") | .env | [.EVENT, .ALWAYS_RUN, has("SELECTED_BY"), has("PULL_REQUEST_ONLY")]' "$real_workflow" | jq -c .)" \
-    '["${{ github.event_name }}","${{ steps.classes.outputs.always_run }}",false,false]')"
+  "$(is "$(yq -o=json '.jobs["ci-ok"].steps[] | select(.id == "verdict") | .env | [.EVENT, .ALWAYS_RUN, has("SELECTED_BY"), has("PULL_REQUEST_ONLY"), has("MERGE_GROUP_ONLY")]' "$real_workflow" | jq -c .)" \
+    '["${{ github.event_name }}","${{ steps.classes.outputs.always_run }}",false,false,false]')"
 check_runs changes shard browser lint browser-report priority-conflicts
 real_needs=$(jq -c 'map({key: ., value: {result: "success", outputs: {}}}) | from_entries' <<<"$real_always")
 run_ci_ok "$real_needs" merge_group "$(jq -c .always_run <<<"$real_classes")"

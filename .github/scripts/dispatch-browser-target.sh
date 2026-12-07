@@ -141,7 +141,7 @@ docker run --name "$container" --rm --init --ipc=host --network host \
   -v "$root:$root" -v "$base:$base" -w "$PWD" \
   -e "PATH=$bun_dir:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
   "${forward[@]}" \
-  ghcr.io/cybermonklabs/legion/ci@sha256:718dff026657de429c20c62ffb35fed7601554a5bd6de695cc54f5a20c750444 \
+  ghcr.io/cybermonklabs/legion/ci@sha256:4d65e0d6fd76719446a698f8cf301c3c5d7dd0aad3854c0ea97ec2b0ebb946fb \
   "$@" &
 wait "$!" || status=$?
 exit "$status"

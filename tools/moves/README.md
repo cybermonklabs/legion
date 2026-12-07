@@ -186,12 +186,21 @@ The carry prints `legion-carry: SETTLED [<rule>]: <path>: ...` for each entry it
    regenerating it by hand fails the map test when its output differs.
 
 The move's own map test is `TestRegistryMoves` (`tools/moves/registry/registry_test.go`).
-CI's arm64 registry configuration runs it with CI_BASE_SHA, the immutable base recorded in the shard plan. It applies each map the head adds over that base and requires the head to be exactly that tree, the map's own directory aside. The target fetches the keyed base and range, not a moving origin/main.
+CI's arm64 registry configuration runs it with CI_BASE_SHA, the immutable base recorded in the shard plan, and the target fetches that base and its range rather than read a moving `origin/main`.
+On a pull request, a local run or a manual run outside `main`, the test checks the whole branch head.
+For each added map, it applies that map to the base's tree; a local run's base is the head's merge base with `origin/main`.
+It compares the generated tree with the head, excluding the map's own registry directory.
 Run it yourself with `go -C tools test ./moves/registry -run TestRegistryMoves -count=1 -v` after `git fetch origin main`.
 In jj, resolve any conflicts and run `jj new` before the test, so the move commit is the working copy's single parent.
-For a manual CI run on `main`, the supplied base must be on the tested commit's first-parent history.
-The changes job selects the committed-range mode before Bazel only for a dispatch of main; only this target's configuration declares REGISTRY_MODE. The registry test checks each commit on that line that changes the registry against its first parent. Every other run, merge groups included, uses head mode, so a branch can commit the map before applying it as described above. The target reads no event or event file.
-REGISTRY_HEAD_SHA is the immutable head from the same plan, declared only for this check. The committed-range mode reads that commit, and head mode verifies it checked that same head; identical final trees with different intermediate histories do not share a result.
+On a merge group, the base is the commit of `main` under the group.
+The registry test checks each registry-changing commit on the group's first-parent line against that commit's first parent.
+It does not include unrelated edits from another pull request in the move's comparison.
+For a manual CI run on `main`, the base is the supplied `migration-base`, which must be on the tested commit's first-parent history.
+The registry test checks each registry-changing commit against its own first parent.
+The changes job selects this committed-range mode before Bazel for a merge group and a dispatch of main, and head mode for every other run, so a branch can commit the map before applying it as described above.
+Only this target's configuration declares REGISTRY_MODE, and the target reads no event or event file.
+REGISTRY_HEAD_SHA is the immutable head from the same plan, declared only for this check.
+The committed-range mode reads that commit, and head mode verifies it checked that same head; identical final trees with different intermediate histories do not share a result.
 A map `main` has merged is never edited: fix one with a new move.
 
 ## Take `main` forward in a move
@@ -232,6 +241,7 @@ A move M and each `priority` pull request P it would break merge in this order: 
    ```
 
    P is broken when that merge conflicts, or when its tree fails `go build ./...` of the module and `go vet` of the packages P changes (for TypeScript, the package's typecheck).
+   In a Legion issue pod, run that whole-module `go build ./...` where your deployment's instructions send heavy work (`skill://legion-worker/references/tools.md`), never in the pod; `go vet` of the packages P changes and one package's TypeScript typecheck stay in the pod.
    `.github/scripts/priority-conflicts.sh` sees only text conflicts, so it passes a P whose only overlap is a new caller of the moved package; this check catches it.
 
 2. **P merges** at whatever head its own review approves.

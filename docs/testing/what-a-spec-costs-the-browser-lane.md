@@ -55,7 +55,7 @@ gh api --paginate "repos/cybermonklabs/legion/actions/runs/$run/attempts/$attemp
 To measure a new spec before it merges, run the full lane on its pull request and read that run's report with the same commands.
 That run reads the cache, so its report holds the legs that ran in it, and a spec's share is of their row time.
 Add the label `lane:dispatch_browser` to the pull request.
-The label takes effect at the next push, or when you close and reopen the pull request, and each later push requests the full lane again, so take the label off once the run passes (`.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request`).
+The label takes effect at the next push, or when you close and reopen the pull request, and each later push requests the full lane again, so take the label off once the run passes (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 Then set `run` to the passed ci.yaml run of the pull request's head, and run the commands above from the `attempt=` line on:
 
 ```bash

@@ -200,7 +200,7 @@ func validationPaths(ctx context.Context, m object, root string) ([]readPath, er
 				return nil, err
 			}
 			for _, local := range workspace.Directories[1:] {
-				paths = append(paths, readPath{local, "Go replacement module"})
+				paths = append(paths, readPath{local, "Go workspace module"})
 			}
 			// The walk reads each go.mod where Go does: a linked one at its
 			// target, which Resolve names, with each link on the way added to
@@ -219,8 +219,7 @@ func validationPaths(ctx context.Context, m object, root string) ([]readPath, er
 				paths = append(paths, readPath{input, "Go replacement path"})
 			}
 			// The walk reads where a replacement target is missing too, and a
-			// change there can make it a module of the workspace; like any
-			// missing read, it is covered by its nearest existing directory.
+			// change there can make it a module of the workspace.
 			for _, missing := range workspace.Missing {
 				paths = append(paths, readPath{missing, "Go replacement target"})
 			}

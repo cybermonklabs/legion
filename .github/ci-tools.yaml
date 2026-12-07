@@ -898,14 +898,16 @@ pins:
   # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds it to this
   # row, so a bump moves both, by the steps that constant's comment gives.
   - name: leak-check
-    version: leak-check-v33
+    version: leak-check-v39
 
   # GNU tar, which the worker image's tar stage builds for its /usr/bin/tar (TAR_VERSION,
   # TAR_ORIG_SHA256 and TAR_DEBIAN_SHA256): Ubuntu's tar source package at the version that Ubuntu
   # 26.04's security pocket, resolute-security, holds, and the SHA-256 of each of its two files.
   # The stage fetches both from Launchpad's +sourcefiles address, which serves every version
-  # Ubuntu published, and checks each against its digest before anything reads it. The row moves
-  # whole, in one commit, pasting the lines scripts/e2e/tar-pin.sh prints, which it reads through
+  # Ubuntu published, else from Ubuntu's snapshot service at ARG UBUNTU_SNAPSHOT of
+  # packages/daemon/docker/worker.Dockerfile, else from the archive's pool, and checks each against
+  # its digest before anything reads it. The row moves whole, in one commit that also moves that
+  # ARG UBUNTU_SNAPSHOT, pasting the lines scripts/e2e/tar-pin.sh prints, which it reads through
   # the archive's signed Sources index: its proof in e2e.yaml's nightly fails and prints them once
   # resolute-security holds a newer tar, and `gh workflow run e2e.yaml --repo cybermonklabs/legion
   # --ref main -f script=tar-pin` prints them at any time.

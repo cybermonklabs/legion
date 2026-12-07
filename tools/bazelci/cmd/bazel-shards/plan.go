@@ -83,7 +83,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	shardsArm64 := flags.Int("shards-arm64", 0, "the number of arm64 shard entries")
 	out := flags.String("out", "", "the shard plan to write; its label files go in <stem>-labels beside it")
 	base := flags.String("base", "", "the base of the base-reading checks: the commit .github/scripts/edited-migrations-base.sh printed in the changes job")
-	registryMode := flags.String("registry-mode", "", "head, or merged-range only for a dispatch of main: the normalized mode of tools/moves/registry's TestRegistryMoves")
+	registryMode := flags.String("registry-mode", "", "head, or merged-range for a merge group and a dispatch of main: the normalized mode of tools/moves/registry's TestRegistryMoves")
 	previous := flags.String("two-builds-previous", "", "a dispatch's two-builds-previous: the commit or tag the two-build tests take as the previous build")
 	eventName := flags.String("event-name", "", "the GitHub event: pull_request holds back slow suites, trusted large-PR approvals and full runs include them")
 	eventPath := flags.String("event-path", "", "the GitHub event payload, required for pull_request and pull_request_review")
@@ -152,7 +152,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 }
 
 // registryModes are the values of --registry-mode: TestRegistryMoves's head mode, and its
-// committed-range mode only for a dispatch of main.
+// committed-range mode for a merge group and a dispatch of main.
 var registryModes = []string{"head", "merged-range"}
 
 type planOptions struct {

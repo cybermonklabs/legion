@@ -14,6 +14,7 @@ go_library(
         "plans.go",
         "second.go",
         "sent.go",
+        "server_template.go",
         "storetest.go",
         "traced.go",
         "xidwindow.go",
@@ -67,6 +68,9 @@ go_test(
         "past_end_test.go",
         "pool_hold_test.go",
         "sent_test.go",
+        "server_template_children_test.go",
+        "server_template_rows_test.go",
+        "server_template_test.go",
         "storetest_test.go",
         "teardown_bound_test.go",
         "teardown_end_test.go",
@@ -82,6 +86,8 @@ go_test(
         "xidwindow_trace_linux_test.go",
         "xidwindow_tracepages_linux_test.go",
     ],
+    # server_template_test.go digests every file under ../migrations, the store's.
+    data = ["//packages/envoy/internal/dispatch/store:files_migrations_any"],  # keep
     embed = [":storetest"],
     deps = [
         "//packages/envoy/internal/dispatch/store",

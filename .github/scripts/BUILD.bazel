@@ -90,6 +90,28 @@ harness_test(
     ],
 )
 
+# Job test: the harness pool lint and envoy-go-build queue their independent checks through, and
+# its line stamper.
+harness_test(
+    name = "harness_pool_test",
+    src = "harness-pool.test.sh",
+    data = [
+        "harness-pool.sh",
+        "harness_line_times.py",
+        "test-lib.sh",
+    ],
+)
+
+# Job test: the reader of the record the harness pool stamps and harness-times-upload keeps.
+harness_test(
+    name = "harness_case_times_test",
+    src = "harness_case_times.test.sh",
+    data = [
+        "harness_case_times.py",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the Go CPU record's reader. It reads fixtures captured from real runs, served by a
 # stand-in gh, with bash, Python, jq and yq, and reads no network. Its cases run the reader on
 # fixture Go modules it writes, and its R0 cases hold the targets and the line the reader reads a
@@ -296,13 +318,28 @@ harness_test(
     ],
 )
 
-# Job test: the action pin check.
+# Job test: the action pin check, and its rule that every buildx step skips the builder's teardown.
 harness_test(
     name = "check_action_pins_test",
     src = "check-action-pins.test.sh",
     data = [
         "check-action-pins.sh",
         "test-lib.sh",
+    ],
+)
+
+# Job test: the Azure CLI lock check, which lint runs on every change. Every case copies the
+# worker image's requirements.in and its lock into a fixture of its own, and the first passes over
+# the two as they stand; stand-ins for uv, pip, pip3, curl and wget first on PATH hold that the
+# check runs none of them.
+harness_test(
+    name = "check_azure_cli_lock_test",
+    src = "check-azure-cli-lock.test.sh",
+    data = [
+        "check-azure-cli-lock.sh",
+        "test-lib.sh",
+        "//packages/daemon:docker/azure-cli/requirements.in",
+        "//packages/daemon:docker/azure-cli/requirements.txt",
     ],
 )
 
@@ -538,19 +575,6 @@ harness_test(
         "shell_commands.py",
         "test-lib.sh",
         "//:.github/workflows/browser-image-publish.yaml",
-    ],
-)
-
-# Job test: the workflow secret check. Its last case runs the check over every workflow of
-# this repository.
-harness_test(
-    name = "check_workflow_secrets_test",
-    src = "check-workflow-secrets.test.sh",
-    data = [
-        "check-workflow-secrets.py",
-        "test-lib.sh",
-        "workflow_paths.py",
-        "//:github_workflows",
     ],
 )
 
@@ -834,6 +858,19 @@ harness_test(
     name = "worker_image_contract_order_test",
     src = "worker-image-contract-order.test.sh",
     data = ["//:.github/workflows/worker-image.yaml"],
+)
+
+# Job test: e2e.yaml's head-worker-image job, which dispatches the worker image's build of the
+# run's commit or waits on one that runs (a stand-in gh). The stand-in answers with GitHub's
+# captured answers under testdata/dispatch-worker-image, and the script sources gh-read.sh.
+harness_test(
+    name = "dispatch_worker_image_test",
+    src = "dispatch-worker-image.test.sh",
+    data = glob(["testdata/dispatch-worker-image/**"]) + [
+        "dispatch-worker-image.sh",
+        "gh-read.sh",
+        "test-lib.sh",
+    ],
 )
 
 # Job test: the build cache prune of the cache fills. It builds a scratch module with the
@@ -1540,6 +1577,8 @@ harness_test(
 # All current reads remain declared rather than widening unrelated targets to //:tree.
 step_test(
     name = "check_ci_images_package",
+    # A ghcr.io outage ends the package mode within about 390 s (check-ci-images.sh's header).
+    timeout = "long",
     command = [".github/scripts/check-ci-images.sh", "package"],
     data = [
         "check-ci-images.sh",
@@ -1559,7 +1598,7 @@ step_test(
     tools = ["crane"],
 )
 
-# Job ci-filters: every workflow file GitHub can read and its size, the first of the job's four
+# Job ci-filters: every workflow file GitHub can read and its size, the first of the job's three
 # checks. It reads every workflow, every action file and every
 # non-test .github/scripts/*.sh (rule 6's helper_reachers search for scripts reaching gh-read.sh),
 # runs postgres-service-settings.sh --command for its rule 7 and ci-ok-classes.jq for its rule 16,
@@ -1576,20 +1615,6 @@ harness_test(
         "//:dispatch_spec",
         "//:github_workflows",
         "//.github/actions:tree",
-    ],
-)
-
-# Job ci-filters: no job a pull request can change names a stored secret
-# (`.github/scripts/check-workflow-secrets.py`), the job's fourth check. It finds the repository
-# from its own path, reads every workflow file and
-# imports the module beside it, each declared, so its copy of the runfiles holds every file it
-# reads; a workflow added later is in //:github_workflows' glob.
-harness_test(
-    name = "check_workflow_secrets",
-    src = "check-workflow-secrets.py",
-    data = [
-        "workflow_paths.py",
-        "//:github_workflows",
     ],
 )
 
@@ -1705,7 +1730,6 @@ exports_files(
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-workflow-files.sh",
-        "check-workflow-secrets.py",
         "ci-fault-proxy.py",
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",

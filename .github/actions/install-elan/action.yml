@@ -1,7 +1,7 @@
 name: Install elan
 description: >-
-  Installs elan, the Lean toolchain manager that builds
-  packages/envoy/internal/cipher/proxyrules/lean.
+  Installs elan, the Lean toolchain manager the deep formal-models legs of ci.yaml and
+  ci-results.yaml's formal-models job use to build Lean models.
   It sets ELAN_HOME to $RUNNER_TEMP/elan and adds its bin directory to PATH for later steps.
   `lake` installs the toolchain the project's lean-toolchain file names on its first build.
 

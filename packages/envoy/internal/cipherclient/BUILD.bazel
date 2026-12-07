@@ -47,6 +47,7 @@ go_test(
         "connproof_test.go",
         "detect_test.go",
         "device_test.go",
+        "dpop_test.go",
         "environment_test.go",
         "externalaccount_printed_test.go",
         "externalaccount_repeated_test.go",

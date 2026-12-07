@@ -536,8 +536,9 @@ call_modes "$root" "if: \"!cancelled() && Inputs.MODE == ''\"" ""
 run_check "$root"
 check "any letter case reads the same, as GitHub compares" "$(is "$status" 0)"
 
-# worker-image.yaml's build job: the call mode beside the closed and draft event terms. The draft
-# term still needs every pull request trigger that runs the build to list ready_for_review.
+# A build job whose call mode stands beside the closed and draft event terms, as worker-image.yaml's
+# build job's did while pull requests called it. The draft term still needs every pull request
+# trigger that runs the build to list ready_for_review.
 call_mode_events="if: \${{ inputs.mode == '' && github.event.action != 'closed' && !github.event.pull_request.draft }}"
 root=$(fixture call-mode-beside-event-terms)
 call_modes "$root" "$call_mode_events" ""
@@ -2580,7 +2581,10 @@ two_events "$root" "\${{ !github.event.pull_request.draft && github.event_name =
 run_check "$root"
 check "a draft term as one && conjunct beside an event term passes" "$(is "$status" 0)"
 
-echo "case: the router's shape: a pull_request-only call behind a draft-skipped changes job"
+echo "case: the router's shape: a merge_group-only call behind a draft-skipped changes job"
+# The call's if: is ci.yaml's worker-image job's: a merge group's first attempt, whose change the
+# changes job's Bazel answer reaches. So the pull_request and push triggers start no build through
+# it, and the merge_group trigger is held to the build's inputs both ways.
 ci_router() {
   local root=$1
   cat > "$root/.github/workflows/image.yaml" <<'YAML'
@@ -2622,18 +2626,18 @@ jobs:
         run: bazel/bazel-select.sh
   worker-image:
     needs: changes
-    if: github.event_name == 'pull_request' && needs.changes.outputs.worker_image == 'true'
+    if: github.event_name == 'merge_group' && github.run_attempt == '1' && needs.changes.outputs.worker_image == 'true'
     uses: ./.github/workflows/image.yaml
 YAML
 }
 
-root=$(fixture router-green)
+root=$(fixture router-merge-group-only)
 ci_router "$root"
 run_check "$root"
 check "the router's shape passes" "$(is "$status" 0)"
-check "  checks pull_request through the call's gate" "$(contains "$out" 'against .github/workflows/ci.yaml on.pull_request + jobs.worker-image.if (jobs.changes filter worker_image)')"
-check "  and not push" "$(contains "$out" 'ci.yaml on.push: not checked, since jobs.worker-image.if admits no push run')"
-check "  nor merge_group" "$(contains "$out" 'ci.yaml on.merge_group: not checked, since jobs.worker-image.if admits no merge_group run')"
+check "  checks merge_group through the call's gate" "$(contains "$out" 'against .github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image)')"
+check "  and not pull_request" "$(contains "$out" 'ci.yaml on.pull_request: not checked, since jobs.worker-image.if admits no pull_request run')"
+check "  nor push" "$(contains "$out" 'ci.yaml on.push: not checked, since jobs.worker-image.if admits no push run')"
 
 echo "case: a gate on the changes job's pull_request output is refused"
 # ci.yaml's changes job answers no event any more: no job reads the event off its outputs, so a
@@ -2649,7 +2653,8 @@ for old, new in (
      "      worker_image: ${{ steps.filter.outputs.worker_image }}\n      pull_request: " + expression + "\n"),
     ("      - id: filter\n",
      "      - id: event\n        run: bazel/bazel-select.sh event-fields > event-fields.json\n      - id: filter\n"),
-    ("if: github.event_name == 'pull_request' && needs", "if: needs.changes.outputs.pull_request == 'true' && needs"),
+    ("if: github.event_name == 'merge_group' && github.run_attempt == '1' && needs",
+     "if: needs.changes.outputs.pull_request == 'true' && needs"),
 ):
     if text.count(old) != 1:
         sys.exit(f"pull_request_output: {path} holds {old!r} {text.count(old)} times, not once")
@@ -2797,11 +2802,43 @@ check "  and says the key names none" "$(contains "$out" "step id 'tag', which m
 root=$(fixture router-push-only)
 ci_router "$root"
 declare_also "$root" packages/other/readme.md
-sed -i "s|if: github.event_name == 'pull_request' \&\& needs|if: github.event_name == 'push' \&\& needs|" \
+sed -i "s|if: github.event_name == 'merge_group' \&\& github.run_attempt == '1' \&\& needs|if: github.event_name == 'push' \&\& needs|" \
   "$root/.github/workflows/ci.yaml"
 run_check "$root"
 check "a call admitting only push is left alone" "$(is "$status" 0)"
 check "  and no file is named" "$(is "$(contains "$out" 'which no image build reads')" false)"
+
+echo "case: an image target whose data leave out the Go test files and testdata the .dockerignore drops"
+# The worker image's .dockerignore drops the daemon's Go test files and every testdata directory,
+# and its image target's data leave out the same two (bazel/go/defs.bzl's context_files): a merge
+# group that touches only such files reaches no image target. Data that leave out a test file the
+# .dockerignore keeps miss a file the build reads.
+# double_star <root>: a Go test file and a testdata file in the copied package, and a
+# .dockerignore that drops both, in the worker image's two shapes. The stand-in's data hold
+# neither.
+double_star() {
+  echo 'package deep' > "$1/packages/app/src/deep/nested_test.go"
+  mkdir -p "$1/packages/app/src/testdata"
+  echo '{}' > "$1/packages/app/src/testdata/case.json"
+  printf '**/dist\npackages/app/**/*_test.go\n**/testdata/**\n' > "$1/.dockerignore"
+}
+
+root=$(fixture dockerignore-double-star)
+double_star "$root"
+ci_router "$root"
+run_check "$root"
+check "data without the test file and the testdata file pass" "$(is "$status" 0)"
+check "  held to the files the build reads under the merge group's gate" \
+  "$(contains "$out" 'ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image): matches only files its image builds read')"
+
+root=$(fixture dockerignore-double-star-no-test-line)
+double_star "$root"
+printf '**/dist\n**/testdata/**\n' > "$root/.dockerignore"
+ci_router "$root"
+run_check "$root"
+check "a .dockerignore without the test-file line, under data that leave test files out, is refused" "$(is "$status" 1)"
+check "  naming the test file the build reads and the data leave out" \
+  "$(contains "$out" "ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) does not cover packages/app (docker/Dockerfile${colon}3): packages/app/src/deep/nested_test.go is built into the image")"
 
 # That a brace is a literal rather than an expansion is workflow_paths.test.sh's rule; these two
 # assert what this checker does with one: it refuses it in a GitHub paths filter by name, and it
@@ -2827,7 +2864,7 @@ root=$(fixture bazel-select)
 ci_router "$root"
 run_check "$root"
 check "a build whose image target declares every input passes" "$(is "$status" 0)"
-check "  held to the target's data" "$(contains "$out" 'against .github/workflows/ci.yaml on.pull_request + jobs.worker-image.if (jobs.changes filter worker_image), whose Bazel answer is the data of //:image')"
+check "  held to the target's data under the merge group's trigger" "$(contains "$out" 'against .github/workflows/ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image), whose Bazel answer is the data of //:image')"
 check "  found by the build's Dockerfile, each word of the target's args quoted or not" "$(contains "$(cat "$root/.standin/queries")" "attr(args, \"'?--file'?, '?docker/Dockerfile'?\[\],\]\", tests(//...))")"
 check "  and the target's data" "$(contains "$(cat "$root/.standin/queries")" 'kind("source file", deps(labels(data, //:image))) except kind("source file", deps(//:bazel_pins))')"
 
@@ -2836,7 +2873,7 @@ ci_router "$root"
 undeclare "$root" .dockerignore
 run_check "$root"
 check "an input the image target does not declare fails" "$(is "$status" 1)"
-check "  and names it, the target and the remedy" "$(contains "$out" 'does not cover .dockerignore: .dockerignore is built into the image and no source file of the data of //:image, the build.s image target, .*add it to that target.s data')"
+check "  and names it under the merge group's trigger, the target and the remedy" "$(contains "$out" 'ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) does not cover .dockerignore: .dockerignore is built into the image and no source file of the data of //:image, the build.s image target, .*add it to that target.s data')"
 
 root=$(fixture bazel-no-target)
 ci_router "$root"
@@ -2859,7 +2896,9 @@ run_check "$root"
 check "a file a copied directory holds that the .dockerignore drops, and a BUILD file, pass" "$(is "$status" 0)"
 declare_also "$root" packages/other/readme.md
 run_check "$root"
-check "a file of the target's data no build reads, outside the copied directories, fails" "$(is "$status" 1)"
-check "  and names it" "$(contains "$out" 'image target.s data, which hold packages/other/readme.md, which no image build reads')"
+check "a file of the target's data no build reads, outside the copied directories, fails under the merge group's trigger" "$(is "$status" 1)"
+check "  and names it" "$(contains "$out" 'ci.yaml on.merge_group + jobs.worker-image.if (jobs.changes filter worker_image) reaches the build through its image target.s data, which hold packages/other/readme.md, which no image build reads')"
+check "  saying a merge group touching only it builds an image for nothing" \
+  "$(contains "$out" 'so a pull request or a merge group touching only that builds an image for nothing')"
 
 summary "check-image-trigger-paths.sh"

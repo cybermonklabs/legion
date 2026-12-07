@@ -165,22 +165,25 @@
 #   4. a run step the net catches, since skipping one leaves an image whose inputs no trigger
 #      owes,
 #   5. no image build found at all, since that checks nothing,
-#   6. the other direction: a pull request trigger path that starts an image build and nothing
-#      else, yet matches a file no build it starts reads, since each push to a pull request
-#      touching only such files then builds an image for nothing. That is (a) a `pull_request`
-#      or `pull_request_target` trigger of a workflow whose every job only builds or needs a job
-#      that does, with no output of the changes job's Bazel answer selecting the build, where
-#      the event's paths must match only files the builds read and the workflows involved (the
-#      building one and the caller); and (b) a build such an output selects, where each output
-#      that selects it decides only jobs that only build — a building job with nothing beside
-#      its build but checkout, buildx and registry steps, or a call of a workflow whose jobs pass
-#      that same test — and the job's gates admit a pull request event, where the event's paths
-#      AND the image target's data must: each source file of the data is a file the build reads,
-#      a BUILD file, or a file under a directory a COPY reads, which the data may declare whole by
-#      its tree although the .dockerignore drops some of its files (a declaration by directory
-#      cannot leave them out; such a file still starts the build). A `push` or `merge_group`
-#      trigger, an output that also decides a job doing more, and a workflow with other jobs are
-#      left alone: what they start reads more than an image.
+#   6. the other direction: a pull request or merge group trigger path that starts an image build
+#      and nothing else, yet matches a file no build it starts reads, since each push to a pull
+#      request, and each merge group, touching only such files then builds an image for nothing.
+#      That is (a) a `pull_request` or `pull_request_target` trigger of a workflow whose every job
+#      only builds or needs a job that does, with no output of the changes job's Bazel answer
+#      selecting the build, where the event's paths must match only files the builds read and the
+#      workflows involved (the building one and the caller); and (b) a build such an output
+#      selects, where each output that selects it decides only jobs that only build — a building
+#      job with nothing beside its build but checkout, buildx and registry steps, or a call of a
+#      workflow whose jobs pass that same test — and the job's gates admit a pull request or a
+#      merge group event, where the event's paths AND the image target's data must: each source
+#      file of the data is a file the build reads, a BUILD file, or a file under a directory a COPY
+#      reads, which the data may declare whole by its tree although the .dockerignore drops some
+#      of its files (a declaration by directory leaves out only the Go test files and testdata
+#      that bazel/go/defs.bzl's context_files leave out; any other such file still starts the
+#      build). A `merge_group` trigger is held only through (b): GitHub gives that event no
+#      `paths`, so one that no output selects has nothing to narrow, and it is left alone. So are
+#      a `push` trigger, an output that also decides a job doing more, and a workflow with other
+#      jobs: what they start reads more than an image.
 #      One test for a job wherever its steps are: ci.yaml's jobs each hold theirs in a called
 #      workflow of their own, so a job that builds an image and then runs a suite against it is
 #      a job doing more whether its steps are in ci.yaml or in the file ci.yaml calls.
@@ -1634,9 +1637,11 @@ if not builds:
         "delete this check"
     )
 
-# Per pull request trigger path that starts a build, its filters, the workflow whose trigger it
-# is, the changes job's answers that select it, and every file the builds it starts read: the
-# reverse check below reads them.
+# Per pull request trigger path that starts a build, and per merge group trigger that outputs of
+# the changes job's answer select, its filters, the workflow whose trigger it is, the changes
+# job's answers that select it, every file the builds it starts read, the files their image
+# targets' data hold, and the directories a COPY of those builds reads: the reverse check below
+# reads them.
 PULL_REQUEST_EVENTS = ("pull_request", "pull_request_target")
 # One gate decides every build of its job, so the allowance for a narrowed output is the job's:
 # it holds only while EVERY docker/build-push-action step of the job publishes nothing.
@@ -1731,7 +1736,7 @@ for workflow, job_name, step, context, dockerfile, _ in builds:
                 f"{dockerfile} ...`) whose data hold them"
             )
     for label, event, filters, origin, selectors in triggers:
-        if event in PULL_REQUEST_EVENTS:
+        if event in PULL_REQUEST_EVENTS or (event == "merge_group" and selectors):
             entry = started.setdefault(label, (filters, origin, selectors, set(), set(), set()))
             entry[3].update(read)
             entry[4].update(image[1] if image else set())
@@ -1996,16 +2001,17 @@ def jobs_selected_by(workflow: Path, label: str) -> list[str]:
     return selected
 
 
-# The other direction, for a pull request: a trigger path that starts an image build at every
-# push to a pull request whose diff it matches must match nothing the builds it starts do not
-# read (a file the .dockerignore drops, or one no COPY names), or a pull request touching only
-# such files builds an image for nothing, in the queue the required checks wait in. A path is
-# held to this when it starts builds and nothing else: when outputs of the changes job's answer
-# select it, each of them decides only jobs that only build (builds_only); when none do, the
-# workflow whose trigger it is only builds (only_builds). A push, a merge group, an answer that
-# also decides a job doing more, and a workflow with other jobs are left alone, since what they
-# start reads more than the image. The workflows involved, the building one and the caller,
-# count as read.
+# The other direction, for a pull request and a merge group: a trigger path that starts an image
+# build at every push to a pull request, or at every merge group, whose diff it matches must match
+# nothing the builds it starts do not read (a file the .dockerignore drops, or one no COPY names),
+# or a pull request or a merge group touching only such files builds an image for nothing, in the
+# queue the required checks wait in. A path is held to this when it starts builds and nothing
+# else: when outputs of the changes job's answer select it, each of them decides only jobs that
+# only build (builds_only); when none do, the workflow whose trigger it is only builds
+# (only_builds). A merge group is held only where outputs select it, since GitHub gives its event
+# no `paths` to narrow. A push, an answer that also decides a job doing more, and a workflow with
+# other jobs are left alone, since what they start reads more than the image. The workflows
+# involved, the building one and the caller, count as read.
 for label, (filters, origin, selectors, read, declared, copy_dirs) in started.items():
     wider = next(
         (
@@ -2052,15 +2058,15 @@ for label, (filters, origin, selectors, read, declared, copy_dirs) in started.it
         problems.append(
             f"::error file={origin}::{label} reaches the build through its image target's data, which "
             f"hold {extra[0]}{more}, which no image build reads and no directory a COPY reads holds, so "
-            f"a pull request touching only that builds an image for nothing; take it out of the image "
-            f"target's data"
+            f"a pull request or a merge group touching only that builds an image for nothing; take it "
+            f"out of the image target's data"
         )
         continue
     problems.append(
         f"::error file={origin}::{label} matches {extra[0]}{more}, which no image build reads, "
-        f"so a pull request touching only that builds an image for nothing; narrow the filter "
-        f"so it matches only files the build reads (a `!` pattern after the pattern that "
-        f"matches it excludes)"
+        f"so a pull request touching only that builds an image for nothing; "
+        f"narrow the filter so it matches only files the build reads (a `!` pattern after the "
+        f"pattern that matches it excludes)"
     )
 
 # Every excusal is printed, so a reader can audit the list against what it excused.

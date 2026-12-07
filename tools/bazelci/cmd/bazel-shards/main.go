@@ -50,9 +50,9 @@
 // main, a dispatch's migration-base, else its merge base with main off main). A full commit is
 // written as it is; another name must resolve in the checkout. A run without a base never reaches
 // plan: the base helper keeps its existing failure for a dispatch of main with no migration-base.
-// --registry-mode is the normalized check operation, not another base: merged-range only for a
-// dispatch of main, head for every other run, merge groups included. Only that check's
-// configuration declares its value.
+// --registry-mode is the normalized check operation, not another base: merged-range for a merge
+// group and a dispatch of main, head for every other run. Only that check's configuration declares
+// its value.
 // A dispatch's two-builds-previous input reaches the
 // plan as --two-builds-previous: the plan refuses a name that is no commit of the checkout, a
 // commit outside the history of the checked-out commit and one older than the release

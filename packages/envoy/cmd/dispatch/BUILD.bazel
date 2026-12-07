@@ -152,6 +152,7 @@ go_test(
     name = "dispatch_test",
     timeout = "eternal",  # keep
     srcs = [
+        "acknowledged_edits_multiprocess_test.go",
         "answerer_azure_test.go",
         "answerer_test.go",
         "attribute_removal_test.go",
@@ -173,6 +174,7 @@ go_test(
         "decisions_step_test.go",
         "defect_causes_test.go",
         "delivery_audit_test.go",
+        "deploys_e2e_test.go",
         "devsignin_restart_test.go",
         "dispatch_rooms_test.go",
         "document_gone_test.go",
@@ -237,6 +239,7 @@ go_test(
         "signin_off_test.go",
         "signin_test.go",
         "slot_pool_test.go",
+        "status_frames_test.go",
         "store_census_test.go",
         "storedorder_test.go",
         "stream_replicas_test.go",
@@ -363,6 +366,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/testlimits",
         "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
         "//packages/envoy/internal/fixtureenv",
         "//packages/envoy/internal/githubappjwt",

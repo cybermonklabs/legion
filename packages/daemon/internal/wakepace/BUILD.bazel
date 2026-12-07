@@ -13,6 +13,7 @@ go_library(
 go_test(
     name = "wakepace_test",
     srcs = [
+        "estimate_test.go",
         "pacer_test.go",
         "wakepace_test.go",
     ],

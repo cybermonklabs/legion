@@ -121,7 +121,7 @@ jobs:
           base=$(git rev-parse --verify "$base^{commit}")
           echo "sha=$base" >> "$GITHUB_OUTPUT"
           mode='head'
-          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; then mode=merged-range; fi
+          if [ "$GITHUB_EVENT_NAME" = merge_group ] || { [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$GITHUB_REF" = refs/heads/main ]; }; then mode=merged-range; fi
           echo "registry_mode=$mode" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#what-the-changes-job-copies-and-why-the-order-is-the-point
       - if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
@@ -732,17 +732,13 @@ jobs:
       actions: read # the ci-ok-report step reads this run's jobs
       checks: write # the ci-ok-report step posts ci-ok
     steps:
-      # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the
-      # merge-group-entries.sh it runs on a merge group for the group's pull requests, with the
-      # edited-migrations-base.sh that one runs for main's commit under the group and its fetch
-      # helper (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the
-      # ci-ok-report action, so the .github cone is the whole checkout it needs.
+      # The job reads only .github: priority-conflicts.sh and the scripts and action it runs.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
       # On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base
-      # script's fetch at 3 minutes, leaving the rest of this job's 10 for its other reads.
+      # fetch at 3 minutes, leaving the rest of this job's 10 for its other reads.
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -787,9 +783,8 @@ jobs:
           sparse-checkout: .github
           persist-credentials: false
 
-      # pr-title-check.sh checks every pull request the run lands, including entries ahead of a
-      # merge group's own. merge-group-entries.sh lists them, with its base fetch bounded by
-      # `.github/scripts/merge-group-entries.sh#base_seconds`. The step fails when any text fails.
+      # On a merge group pr-title-check.sh also checks the entries ahead of the group's own; the
+      # step fails when any fails.
       # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
       - name: Check the pull request's title, body, branch name, commits, comments and reviews
@@ -935,7 +930,7 @@ jobs:
 
       # why: .github/ci-notes/ci.md#why-every-other-ci-ok-on-this-head-is-set-to-this-jobs-conclusion
       - name: Set every other ci-ok on this head to this job's conclusion
-        if: ${{ always() && (github.event_name != 'workflow_dispatch' || needs.changes.outputs.ref_is_main == 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
+        if: ${{ always() && !(github.event_name == 'workflow_dispatch' && needs.changes.outputs.ref_is_main != 'true') && !(steps.verdict.outcome == 'failure' && github.event_name == 'merge_group' && github.run_attempt == '1') }}
         timeout-minutes: 10
         env:
           STEP_TIMEOUT_MINUTES: 10 # this step's timeout-minutes, for gh-read.sh's wait

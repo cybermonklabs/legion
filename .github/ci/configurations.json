@@ -169,7 +169,6 @@
             "-//.github/scripts:check_workflow_files",
             "-//.github/scripts:actionlint",
             "-//.github/scripts:testcontainers_links",
-            "-//.github/scripts:check_workflow_secrets",
             "//.github/actions/architecture-check:check_test",
             "//.github/actions/setup-bazel:remote_cache_test",
             "//scripts:daemon_contract_order_test",
@@ -234,7 +233,6 @@
             "//.github/scripts:check_workflow_files",
             "//.github/scripts:actionlint",
             "//.github/scripts:testcontainers_links",
-            "//.github/scripts:check_workflow_secrets",
             "//.github/ci/jobs:ci-filters_steps"
           ]
         }

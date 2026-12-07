@@ -18,6 +18,7 @@ go_test(
         "artifact_test.go",
         "bep_test.go",
         "bundle_test.go",
+        "main_test.go",
     ],
     data = ["//tools/bazelci:fixtures"],  # keep
     deps = [

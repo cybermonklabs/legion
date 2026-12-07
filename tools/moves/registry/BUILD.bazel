@@ -1,13 +1,18 @@
 load("//bazel/go:defs.bzl", "go_test")
 
-# TestRegistryMoves reads the checkout's whole head tree and intermediate commit history.
+# TestRegistryMoves reads the checkout's whole head tree and intermediate commit history, so it
+# runs outside the sandbox, in the directory its test file's link resolves to (TestMain).
 # Its dedicated configuration declares CI_BASE_SHA, REGISTRY_HEAD_SHA and REGISTRY_MODE, so two
-# histories with the same final tree cannot share a result. The normalized mode selects a
-# main-dispatch range check or the ordinary head check, which merge groups keep. The base helper
-# fetches the keyed commit and complete range; no event or moving origin/main is read.
+# histories with the same final tree cannot share a result. The normalized mode selects the
+# committed-range check, which merge groups and a dispatch of main take, or the ordinary head
+# check. The base helper fetches the keyed commit and complete range; no event or moving
+# origin/main is read.
 go_test(
     name = "registry_test",
-    srcs = ["registry_test.go"],
+    srcs = [
+        "registry_test.go",
+        "report_test.go",
+    ],
     data = [
         "//.github/scripts:edited-migrations-base.sh",
         "//.github/scripts:fetch-depth-if-shallow.sh",
