@@ -5,12 +5,108 @@
       "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
     },
     {
+      "relation": "ask_block_refs",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "ask_block_state",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "ask_blocks",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "ask_followers",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
       "relation": "asks",
       "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
     },
     {
+      "relation": "block_refs",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "comment_block_refs",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "comment_blocks",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "comment_deliveries",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "comment_mentions",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "comments",
+      "source": "the web shell's every-page requests GET /api/v1/inbox, GET /api/v1/me/replies?kind=reply%2Cagent&limit=1, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "components",
+      "source": "the web shell's every-page request GET /api/v1/issues?pinned=true, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "dashboard_builds",
+      "source": "the web shell's every-page request GET /ws/live?web_build=<the page build>, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "document_blocks",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "event_horizon",
+      "source": "GET /auth/whoami, which every page asks before its event feed starts: the persisted safe horizon, read where no event-log mark counts yet (events.Horizon.Persisted, internal/dispatch/events/horizon.go); a conservative entry: the captured shell did not read it, and the code path reads it under the condition named"
+    },
+    {
+      "relation": "events",
+      "source": "the web shell's every-page requests GET /api/v1/inbox, GET /api/v1/issues?pinned=true, GET /auth/whoami, GET /ws/live?web_build=<the page build>, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "graph_nodes",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "graph_tuples",
+      "source": "the web shell's every-page requests GET /api/v1/inbox, GET /api/v1/me/replies?kind=reply%2Cagent&limit=1, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "issue_component_members",
+      "source": "the web shell's every-page request GET /api/v1/issues?pinned=true, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "issue_components",
+      "source": "the web shell's every-page request GET /api/v1/issues?pinned=true, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "issue_links",
+      "source": "the web shell's every-page request GET /api/v1/issues?pinned=true, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "issue_resolved",
+      "source": "GET /api/v1/issues?pinned=true, the desktop sidebar's pinned issues: each pinned issue's stored repository and priority, where the listing reads them stored (listingValuesResolved, internal/dispatch/api/issue_queries.go); a conservative entry: the captured shell did not read it, and the code path reads it under the condition named"
+    },
+    {
       "relation": "issues",
       "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
+    },
+    {
+      "relation": "message_block_refs",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "message_blocks",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "message_deliveries",
+      "source": "the web shell's every-page request GET /api/v1/me/replies?kind=reply%2Cagent&limit=1, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
     },
     {
       "relation": "messages",
@@ -21,12 +117,64 @@
       "source": "the identity path: every signed-in browser request confirms the person's membership (identity.CookieIdentity.Login calls Membership.Confirm, which reads their people row through PgPeopleStore.Membership, internal/dispatch/store/people.go); the local development sign-in server has no Membership, so the browser row cannot see this read"
     },
     {
+      "relation": "pg_authid",
+      "source": "the web shell's every-page requests GET /auth/whoami, GET /ws/live?web_build=<the page build>, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "pg_database",
+      "source": "the web shell's every-page requests GET /auth/whoami, GET /ws/live?web_build=<the page build>, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "pg_locks",
+      "source": "the web shell's every-page requests GET /auth/whoami, GET /ws/live?web_build=<the page build>, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "pg_prepared_xacts",
+      "source": "the web shell's every-page requests GET /auth/whoami, GET /ws/live?web_build=<the page build>, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "pg_stat_activity",
+      "source": "the web shell's every-page requests GET /auth/whoami, GET /ws/live?web_build=<the page build>, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "priority_members",
+      "source": "the web shell's every-page request GET /api/v1/priorities?summary=true, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "priority_nodes",
+      "source": "the web shell's every-page requests GET /api/v1/issues?pinned=true, GET /api/v1/priorities?summary=true, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "priority_tuples",
+      "source": "the web shell's every-page request GET /api/v1/issues?pinned=true, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "project_rank_orders",
+      "source": "the web shell's every-page request GET /api/v1/projects, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
       "relation": "projects",
       "source": "one of the three tables the rollout's lock check (c-roll-locks) names as a table that serving pods hold locks on"
     },
     {
+      "relation": "refs",
+      "source": "the web shell's every-page request GET /api/v1/inbox, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
       "relation": "server_processes",
       "source": "one of the three tables the rollout's lock check (c-roll-locks) names: #7254's registration migration waited on locks that serving pods held on it (repair #7532)"
+    },
+    {
+      "relation": "session_titles",
+      "source": "the web shell's every-page request GET /api/v1/me/replies?kind=reply%2Cagent&limit=1, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
+      "relation": "text_trees",
+      "source": "GET /api/v1/inbox with Dispatch-Trees: 1, which the web client sends on every read: the stored display trees of the listed asks' texts (readDisplayTrees, internal/dispatch/api/text_trees.go); a conservative entry: the captured shell did not read it, and the code path reads it under the condition named"
+    },
+    {
+      "relation": "user_agent_pin",
+      "source": "the web shell's every-page request GET /api/v1/me/agents/state, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
     },
     {
       "relation": "user_agent_read",
@@ -41,12 +189,24 @@
       "source": "the unread replies the web shell asks for on every page (packages/dispatch/web app.tsx): internal/dispatch/api/unread_replies.go"
     },
     {
+      "relation": "user_agent_thread_dismissed",
+      "source": "the web shell's every-page request GET /api/v1/me/replies?kind=reply%2Cagent&limit=1, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
       "relation": "user_ask_snooze",
       "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
     },
     {
+      "relation": "user_issue_state",
+      "source": "the web shell's every-page request GET /api/v1/issues?pinned=true, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
+    },
+    {
       "relation": "user_sessions",
       "source": "the identity path: every signed-in browser request checks its session's generation (identity.CookieIdentity.Login calls PgSessionStore.CurrentSessionGeneration, internal/dispatch/store/sessions.go), development sign-in included"
+    },
+    {
+      "relation": "user_threads",
+      "source": "the web shell's every-page request GET /api/v1/me/replies?kind=reply%2Cagent&limit=1, as the browser row packages/dispatch/e2e/every-page-tables.e2e.ts captured and replayed them"
     }
   ]
 }

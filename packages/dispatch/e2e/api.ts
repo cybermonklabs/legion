@@ -5,7 +5,7 @@ import {
   type InboxThreadKind,
   type paths,
 } from "@legion/contracts";
-import type { Cookie } from "@playwright/test";
+import type { APIRequestContext, Cookie } from "@playwright/test";
 import {
   type Body,
   type Op,
@@ -1449,6 +1449,42 @@ export async function queuedEnvelopesOf(messageId: string, options: ApiOptions =
   return ((await listQueuedMessages(options)).queued ?? []).filter((envelope) =>
     envelope.dedupe_key.includes(messageId)
   );
+}
+
+/** The statements test hook's route (`readRequestStatements`), held to the generated document so
+ *  a route the document no longer holds is an error here. */
+const STATEMENTS_HOOK = "/api/v1/statements/_test/read" satisfies PathsOf<"post">;
+
+/**
+ * `POST /api/v1/statements/_test/read`: serves the one GET request `input` names again, alone,
+ * through every layer the server serves it through, and answers the SQL it sent with the
+ * relations that SQL reads, writes or locks, and why a statement it could not resolve read as
+ * every existing table (`reasons`). Test-only endpoint (mounted when DISPATCH_TEST_HOOKS=1, see
+ * run-server.sh). A replay the server refused is still answered 200, with the replay's own
+ * `status` and `error_code`.
+ *
+ * The replay carries this call's own credentials, its `Origin` and the headers a page sends on
+ * every read (`Dispatch-Trees`, `Dispatch-Web-Build`), so it is the request of the person whose
+ * page sent it only when this call is that page's: `client` is the request client of the
+ * signed-in browser context the page ran in, which holds that context's cookie, and `headers`
+ * are the ones the page sent the request with. The dashboard's `Origin` goes beside them, which
+ * the server requires of a cookie's write (enforceCookieOrigin) and which a live socket's replay
+ * opens its socket with, as the page opened its own.
+ */
+export async function readRequestStatements(
+  client: APIRequestContext,
+  input: Body<typeof STATEMENTS_HOOK, "post">,
+  headers: Readonly<Record<string, string>> = {}
+): Promise<Result<typeof STATEMENTS_HOOK, "post">> {
+  const path = routeUrl(STATEMENTS_HOOK, {});
+  const response = await client.post(new URL(path, baseUrl).href, {
+    data: input,
+    headers: { ...headers, Origin: dashboardOrigin },
+  });
+  if (!response.ok()) {
+    throw new Error(`POST ${path} failed: ${response.status()} ${await response.text()}`);
+  }
+  return (await response.json()) as Result<typeof STATEMENTS_HOOK, "post">;
 }
 
 /** Adds `repo`'s `.dispatch/architecture` on `branch` as one of `project`'s sources, or moves that

@@ -28,7 +28,8 @@ import (
 
 // The statements test hook answers what one GET request of the caller's reads in the database: it
 // serves that request again, alone, through the router that served the original, and reads the
-// relations of the SQL the request sent (dispatch://INFRA-8275/spec, the tables every page reads).
+// relations of the SQL the request sent (the tables every page reads, the migration lock check's
+// cmd/dispatch-migration-locks/every_page_tables.json).
 // A browser sees no SQL, so the browser suite's test of the tables every page reads takes each of
 // the shell's every-page requests and asks this hook for its relations.
 //
