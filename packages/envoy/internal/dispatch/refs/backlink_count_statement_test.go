@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -125,14 +127,29 @@ func TestIssueBacklinkCountReadsInProportionToItsSources(t *testing.T) {
 	}
 	defer connection.Release()
 	// buffers is what text, run under mode's plan, reads in shared buffers, hit and read, with
-	// the plan, whose outline a failure prints.
+	// the plan, whose outline a failure prints. Each explain runs with the statement_timeout off
+	// (storetest.WithoutStatementTimeout): it runs main's statement at 16d6d3e2, which is slow on
+	// purpose and can run past the role's default of 30 s on a busy machine. The test measures
+	// buffers, not time, and the statement under test keeps the role's default in production.
 	buffers := func(mode, name, text string) (float64, []byte) {
 		t.Helper()
 		var plan []byte
+		explain := func(tx pgx.Tx) error {
+			if mode == "generic" {
+				plan = explaintest.AnalyzedGenericPlan(t, ctx, tx, name, text, types, literals)
+			} else {
+				plan = explaintest.AnalyzedPlanUnder(t, ctx, tx, text, nil, args...)
+			}
+			return nil
+		}
+		var err error
 		if mode == "generic" {
-			plan = explaintest.AnalyzedGenericPlan(t, ctx, connection, name, text, types, literals)
+			err = storetest.WithoutStatementTimeout(ctx, connection, explain)
 		} else {
-			plan = explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, text, nil, args...)
+			err = storetest.WithoutStatementTimeout(ctx, database.Pool, explain)
+		}
+		if err != nil {
+			t.Fatalf("explain %s under its %s plan with the statement_timeout off: %v", name, mode, err)
 		}
 		root := explaintest.Nodes(t, plan)[0]
 		return root.SharedHitBlocks + root.SharedReadBlocks, plan
