@@ -1062,13 +1062,6 @@ type PullRequestOpened struct {
 	Number  int
 	Branch  string
 	HeadSHA string
-	// BaseRepo is the repository the pull request merges into, as GitHub names it now
-	// (base.repo.full_name), where the fact names the pull request by another name in Repo: the
-	// read of a pull request an issue links names it by the name the record keys it under, its
-	// link's (PullRequestLinkReadDone.Repo), which for a repository GitHub renamed with no
-	// configured rename is the name it had. Empty for an event and for every other read, whose Repo
-	// is that repository.
-	BaseRepo string
 	// Base is the branch the pull request merges into (the listener's `base_ref`, GitHub's
 	// base.ref), empty from a listener that predates the field; the workflow records it so a push
 	// onto that branch finds the pull request again (record.PullRequest.Base).

@@ -314,7 +314,7 @@ func TestTheStartCallerWithNoMergedHeadHoldsTheStartUntilTheRecordNamesOne(t *te
 		row, err := callerAttempt(t, r, key)
 		if !errors.Is(err, wait.ErrWaiting) || !routineWait(err) || !strings.Contains(err.Error(), branch) ||
 			!strings.Contains(err.Error(), "waits for the head") {
-			t.Fatalf("attempt %d of the start = %v, want a routine wait for the head %s's last pull request merged", attempt, err, key)
+			t.Fatalf("attempt %d of the start = %v, want a routine wait for the head of the merge the branch of %s's next change starts from", attempt, err, key)
 		}
 		for _, method := range []string{"Resume", "Spawn", "StartAtBranch"} {
 			if calls := r.rt.CallsOf(method); len(calls) != 0 {

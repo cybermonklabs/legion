@@ -948,8 +948,7 @@ type Issue struct {
 	// (PullRequests): the one GitHub changed last (record.PullRequest.ChangedAfter: the later
 	// HeadUpdatedAt, a pull request with none the oldest), then the higher number. Every caller is
 	// served it so, a caller below the contract entry that added PullRequests among them, which
-	// reads it as the issue's one pull request (dispatch://INFRA-5910 D8). Absent where the record
-	// holds neither.
+	// reads it as the issue's one pull request. Absent where the record holds neither.
 	PullRequest *PullRequestView `json:"pullRequest,omitempty"`
 	// PullRequests is each pull request of the issue's set (record.Store.PullRequestSetsOf,
 	// dispatch://INFRA-5910 D2): each pull request on the branch of its plan's task, its own and

@@ -589,12 +589,11 @@ func TestProjectShowsTheReviewRoundsDecisionOnThePullRequest(t *testing.T) {
 
 // An issue's set of pull requests is served under `pullRequests`, each with its task, whether the
 // issue links it and the decision of its own review round, and `pullRequest` is the task's own, its
-// merge, with the decision of its own round (dispatch://INFRA-5910 D2, D6 and D8). LEGION-208's one
-// task, a, holds its branch, on which stand its own acme/widgets#40 onto main, its merge, whose
-// decision is the reviewer's row's, and acme/widgets#41 onto another base, which the issue does not
-// link and no round reviews; the issue links acme/gadgets#7, which holds its own approval and which
-// GitHub changed last. The set of LEGION-209 holds its merge alone, closed unmerged: it serves that
-// merge as its pull request.
+// merge, with the decision of its own round. LEGION-208's one task, a, holds its branch, on which
+// stand its own acme/widgets#40 onto main, its merge, whose decision is the reviewer's row's, and
+// acme/widgets#41 onto another base, which the issue does not link and no round reviews; the issue
+// links acme/gadgets#7, which holds its own approval and which GitHub changed last. The set of
+// LEGION-209 holds its merge alone, closed unmerged: it serves that merge as its pull request.
 //
 // The faults it catches: a newer open pull request of the set served as `pullRequest` in place of
 // the merge, the reviewer's decision served on every pull request of the set, and a set served

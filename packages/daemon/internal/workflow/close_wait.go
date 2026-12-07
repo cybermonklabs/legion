@@ -588,7 +588,7 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 // close would wait for an opening that nothing makes. The merges are its merge snapshot
 // (Issue.Merge), whose check the term waits for, and each other merge its record admits as its
 // run's (mergesOfRun), with its own merge (mergeOf), so each merge of the set, a linked one
-// included, has a check of its own and none replaces another (dispatch://INFRA-5910 D6). A merge
+// included, has a check of its own and none replaces another. A merge
 // into another issue's branch (record.PullRequest.MergedIntoIssueBase) opens none here: its change
 // reaches the default branch only through a later merge, which the leave follows
 // (checkPathsAtClose). The read in verifying (openCheckAtRead) and the end of a next change with no
@@ -639,12 +639,11 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 // checkHeldBack says whether wait, a reading of the close of an issue in verifying, holds back the
 // production checks of its merges whatever its checks answer: an issue beneath it is still in the
 // workflow, or a pull request of its set holds its close (record.CloseWait.PullRequests), since
-// each place that closes an issue or opens its check holds that condition (dispatch://INFRA-5910
-// D4, D6). It is the one statement of that hold for each place that opens the checks of an issue in
-// verifying: the read there (openCheckAtRead) and the end of a next change with no pull request
-// (endChange). The hold while this process's boot has still to take the links of the running
-// issues is another, read from the store (awaitsBoot) where both places open the checks
-// (openChecksInVerifying).
+// each place that closes an issue or opens its check holds that condition. It is the one statement
+// of that hold for each place that opens the checks of an issue in verifying: the read there
+// (openCheckAtRead) and the end of a next change with no pull request (endChange). The hold while
+// this process's boot has still to take the links of the running issues is another, read from the
+// store (awaitsBoot) where both places open the checks (openChecksInVerifying).
 func checkHeldBack(wait record.CloseWait) bool {
 	return len(wait.Beneath) > 0 || len(wait.PullRequests) > 0
 }

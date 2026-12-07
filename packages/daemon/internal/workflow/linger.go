@@ -44,10 +44,10 @@ import (
 // the row that releases it (record.ClaimRelease).
 //
 // A done opens the production check of each merge of the issue's run that the record admits
-// (mergesOfRun), a linked pull request's included, each with its own merge (dispatch://INFRA-5910
-// D6): the merges GitHub made after the run began, the issue's own included (madeInRun), whatever
-// order the daemon heard them in, and, where none counts, the merge the issue's snapshot names
-// while the record holds it merged (heldSnapshotMerge, D10). A check that stands for a merge already
+// (mergesOfRun), a linked pull request's included, each with its own merge: the merges GitHub made
+// after the run began, the issue's own included (madeInRun), whatever order the daemon heard them
+// in, and, where none counts, the merge the issue's snapshot names while the record holds it
+// merged (heldSnapshotMerge). A check that stands for a merge already
 // (checkStands), as one the issue's wait in verifying opened, is passed over, and no check replaces
 // another of the run. closeCheckOfARunThatLeft reads the same merges. No merge opens a check while
 // the issue is in the workflow, so a merge of a linked pull request that held the close, or that

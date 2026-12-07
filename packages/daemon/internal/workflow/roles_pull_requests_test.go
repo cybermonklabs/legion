@@ -58,9 +58,8 @@ func namesBoth(t *testing.T, who, text string) {
 	}
 }
 
-// Every worker's task names each open pull request of the issue as owner/name#number, its own first
-// (dispatch://INFRA-5910 D6, decision 21), and the architect's acceptance notice names each, in
-// that order, with its head after it.
+// Every worker's task names each open pull request of the issue as owner/name#number, its own
+// first, and the architect's acceptance notice names each, in that order, with its head after it.
 func TestEachRolesTaskNamesEachOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	seed := func(t *testing.T, at phase.Phase) (*pgxpool.Pool, *Engine, record.Issue) {
@@ -316,14 +315,14 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 
 // Each merge of the issue's set, a linked one of a second repository included, opens its own
 // production check, which names its pull request's repository, its number and its merge commit,
-// and a later check replaces no earlier one (dispatch://INFRA-5910 D6). In one row the linked merge
-// follows the task's own, so GitHub made it last and it is the merge snapshot; in the other the
-// task's own follows the linked one and is the snapshot. Each merge here is made by GitHub at the
-// moment the daemon hears it. A merge that leaves the issue in merging opens no check, since no
-// look runs while the issue is in the workflow (record.WhyLookDoesNotHold), and the read of the
-// checks after the close's move into verifying opens both checks and queues the first look of
-// each, one the outbox runs. A person's done on such a root after both merges, before any read of
-// its checks, is the root's leave at done (leave), and that leave opens both checks as well.
+// and a later check replaces no earlier one. In one row the linked merge follows the task's own,
+// so GitHub made it last and it is the merge snapshot; in the other the task's own follows the
+// linked one and is the snapshot. Each merge here is made by GitHub at the moment the daemon hears
+// it. A merge that leaves the issue in merging opens no check, since no look runs while the issue
+// is in the workflow (record.WhyLookDoesNotHold), and the read of the checks after the close's
+// move into verifying opens both checks and queues the first look of each, one the outbox runs. A
+// person's done on such a root after both merges, before any read of its checks, is the root's
+// leave at done (leave), and that leave opens both checks as well.
 //
 // The faults it catches: an opening of the snapshot's check alone (openCheckAtRead on Issue.Merge),
 // under which the merge GitHub made first, the task's own in one row and the linked one in the

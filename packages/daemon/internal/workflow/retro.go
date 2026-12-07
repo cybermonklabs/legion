@@ -118,7 +118,8 @@ const (
 // plan of a retro the move into merging opens beside the merge rather than a close's
 // (giveRetroBesideMerge), whose task says so (retroBesideMergeTask). linkHolds marks a retro beside
 // the merge whose move into merging found its merge made while a link of the issue's set holds its
-// close, so the move started the merger (startMove).
+// close, or while this process's boot has not yet taken the running issues' links (AwaitBoot), so
+// the move started the merger (startMove).
 type retroClosePlan struct {
 	kind        retroCloseKind
 	run         uint64
@@ -288,7 +289,8 @@ func (e *Engine) openRetroOn(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // into merging does with a merge already made (mergeClosesAtMove): a pull request that merged
 // before that move, into no other issue's branch, leaves no merger to start, and the move takes
 // the merge at once (closeMerged), so the issue waits in verifying for its close while the retro
-// goes on (retroMergedTask), unless a link of the issue's set holds that close, which starts the
+// goes on (retroMergedTask), unless a link of the issue's set holds that close, or this process's
+// boot has not yet taken the running issues' links (AwaitBoot), and then the move starts the
 // merger (retroClosePlan.linkHolds, retroBesideMergeTask); one that merged into another issue's
 // branch starts no merger and takes nothing, and the issue stays in merging until a person for a
 // root, or a person or its architect for a child, writes done (retroStackedMergeTask). A start of

@@ -60,11 +60,11 @@ func (e *Engine) checkRole() claim.Role { return e.cfg.ProductionCheckRole }
 // wake is only how the open is logged: a lingering tree's member has its claims suspended,
 // so the look's start row is a wake of the checking role's claim, where a running tree's is a task
 // handed to that role's live session; the rows are the same, since the start resumes either.
-// merge is the merge of one pull request of the issue's set whose check this is
-// (dispatch://INFRA-5910 D6): the snapshot the move into verifying wrote (keepMergeOfRun) or another
-// merge of the run, which the read in verifying and the end of a next change hand it
-// (openChecksInVerifying), a merge of the run a leave reads (mergesOfRun, through carriedMerge), or
-// the later merge that carries a stacked merge on (openStackedChecks).
+// merge is the merge of one pull request of the issue's set whose check this is: the snapshot the
+// move into verifying wrote (keepMergeOfRun) or another merge of the run, which the read in
+// verifying and the end of a next change hand it (openChecksInVerifying), a merge of the run a
+// leave reads (mergesOfRun, through carriedMerge), or the later merge that carries a stacked merge
+// on (openStackedChecks).
 // Each generation keeps one check per merge: a check that stands for the merge (checkStands) is
 // passed over. Other checks of this generation stay open; earlier runs' open checks close as not
 // run and keep their rows (closeEarlierChecks). The opening is truncated to Postgres's

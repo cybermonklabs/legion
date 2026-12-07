@@ -2452,8 +2452,7 @@ func withoutStartWaitsForPod(issue Issue) (Issue, bool) {
 // withoutPullRequests is the issue with no `pullRequests` and no `closeWait.pullRequests`, the two
 // keys pullRequestsContract added to an issue of the state and the record; `pullRequest`, the
 // task's own pull request, else the newest open one of the issue's set, stays, which is the one
-// pull request a reader before it reads (dispatch://INFRA-5910 D8), and so does the rest of
-// `closeWait`. Both fields are
+// pull request a reader before it reads, and so does the rest of `closeWait`. Both fields are
 // `omitempty`, so the band reports a move only for an issue whose set holds a pull request or whose
 // close a pull request of it holds. Issue is a value and its `closeWait` is copied before it is
 // written, so the state the source answered is left as it was.

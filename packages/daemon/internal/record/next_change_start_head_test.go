@@ -12,8 +12,7 @@ import (
 // from (Issue.NextChangeStart) stands through a later PutIssue of a copy of the issue read before
 // the fill. The fill runs on the supervise lane of a role's start (the daemon's startMergedHead),
 // outside the fact lock every PutIssue of a fact holds, so a fact that read the issue before the
-// fill commits its copy after it. On main the head was the merge snapshot's (FillMergeHead), which
-// PutIssue names in neither half, so such a copy never wrote it away.
+// fill commits its copy after it.
 //
 // The fault it catches: a PutIssue that writes next_change_start_head whole from the copy, under
 // which the stale copy writes the filled head back to none, so each later start reads GitHub again

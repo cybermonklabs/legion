@@ -28,13 +28,13 @@ func mergedDeployRead(key string, mergedAt, updatedAt time.Time) intake.PullRequ
 }
 
 // The merge snapshot an issue's move into verifying takes is the merge of its set that GitHub made
-// last, by GitHub's merge time (merged_at), whatever order the daemon heard the merges in
-// (dispatch://INFRA-5910 D6, v16): the order in which webhooks and reads arrive is chance. Each
-// merge of the run then opens a check of its own. LEGION-208, in merging, links acme/deploy#6990,
-// which GitHub merged at 09:00, and its own #42 merges at 10:00. #42's merge event comes first, and
-// #6990 holds the close; #6990's merge reaches the daemon after it, once as its merge event and once
-// as the read of its link, owed until then, whose answer GitHub last changed at 10:30. The close
-// happens at #6990's merge, its snapshot is #42's, made last, and a check of each merge stands.
+// last, by GitHub's merge time (merged_at), whatever order the daemon heard the merges in: the
+// order in which webhooks and reads arrive is chance. Each merge of the run then opens a check of
+// its own. LEGION-208, in merging, links acme/deploy#6990, which GitHub merged at 09:00, and its
+// own #42 merges at 10:00. #42's merge event comes first, and #6990 holds the close; #6990's merge
+// reaches the daemon after it, once as its merge event and once as the read of its link, owed
+// until then, whose answer GitHub last changed at 10:30. The close happens at #6990's merge, its
+// snapshot is #42's, made last, and a check of each merge stands.
 //
 // The fault it catches: a move that takes the merge the close happens at, the one the daemon
 // applied last, ahead of GitHub's merge times (newestMergeOfRun's tie-break taken first), under
@@ -218,12 +218,12 @@ func TestARunWithNoPlanRowsTakesItsLinkedOwnPullRequestAsItsOwn(t *testing.T) {
 // Each path that opens an issue's production checks at its leave, beside the ones the tests above
 // and TestTheCheckAtALeaveWithNoMergeAppliedIsOfTheMergeThatLandedLast drive, opens the check of
 // each merge of the issue's run, and takes as the merge snapshot the merge of its set that GitHub
-// made last, by its merged_at (dispatch://INFRA-5910 D6, v16), and no merge opens a check while
-// the issue runs. In each row two merges are in hand at the leave, and the one GitHub made last is
-// not the one the daemon heard last, or is the issue's own beside a linked merge whose read GitHub
-// last changed after it. Each of the first five paths moves the issue into verifying and writes
-// that merge as its snapshot (keepMergeOfRun), and the read of its checks then opens the check of
-// each merge of the run (readTheChecks, openCheckAtRead; dispatch://INFRA-5580):
+// made last, by its merged_at, and no merge opens a check while the issue runs. In each row two
+// merges are in hand at the leave, and the one GitHub made last is not the one the daemon heard
+// last, or is the issue's own beside a linked merge whose read GitHub last changed after it. Each
+// of the first five paths moves the issue into verifying and writes that merge as its snapshot
+// (keepMergeOfRun), and the read of its checks then opens the check of each merge of the run
+// (readTheChecks, openCheckAtRead):
 //
 //   - the close at the branch read that follows the close without a merge of the last pull
 //     request that held it (lastClosed);

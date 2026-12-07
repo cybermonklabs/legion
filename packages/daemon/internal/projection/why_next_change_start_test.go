@@ -64,11 +64,7 @@ func TestASlotHolderWhoseNextChangeStartWaitsForItsMergedHeadReadsWaiting(t *tes
 	}
 
 	got := project(store)
-	answers := map[string]api.WhyView{
-		"LEGION-801": {State: api.WhyWaiting,
-			Reason: "Its next change's start at legion/LEGION-801 waits for the final head that its last pull request, #41, merged: " +
-				"a head that the record names, or that a read of GitHub gives. The record names none."},
-	}
+	answers := map[string]api.WhyState{"LEGION-801": api.WhyWaiting}
 	for key, view := range got.Issues {
 		answer, answered := answers[key]
 		switch {
@@ -76,9 +72,9 @@ func TestASlotHolderWhoseNextChangeStartWaitsForItsMergedHeadReadsWaiting(t *tes
 			t.Errorf("%s carries why %+v, want none: the record names its head, its start merge names no merge, or it stands on no next change", key, view.Why)
 		case !answered:
 		case view.Why == nil:
-			t.Errorf("%s carries no why, want %+v", key, answer)
-		case *view.Why != answer:
-			t.Errorf("%s's why = %+v, want %+v", key, *view.Why, answer)
+			t.Errorf("%s carries no why, want %s", key, answer)
+		case view.Why.State != answer || !strings.Contains(view.Why.Reason, "legion/"+key) || !strings.Contains(view.Why.Reason, "#41"):
+			t.Errorf("%s's why = %+v, want %s naming its branch legion/%s and its pull request #41", key, *view.Why, answer, key)
 		}
 	}
 

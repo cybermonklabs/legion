@@ -25,7 +25,7 @@ import (
 //     tree read by claims_tree (tree), held to the issue and to the project's token
 //     (claims.project), and each one's delivery by that table's key (claim_token);
 //   - the final head (head_sha) of each of the issue's pull requests that merged, of any task, read
-//     by pull_requests' key (issue, branch).
+//     by pull_requests_issue (issue).
 //
 // Only a value of a commit id's shape is a head, so a null, an empty value and anything else a row
 // holds there answer none. Each head is answered once, in byte order.

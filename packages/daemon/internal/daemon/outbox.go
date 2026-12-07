@@ -559,9 +559,9 @@ func (r *outbox) settle(ctx context.Context, row record.OutboxRow, err error) {
 			// for a turn, a task behind the claim's pending delivery, a tree's cleanup reservation,
 			// a close waiting for its stops, a claim release Dispatch has yet to allow, a child's
 			// architect's first start waiting for its tree to run again, or a next change's start
-			// waiting for the head its last pull request merged. The row runs again on its
-			// backoff, logged when it first waits and as a warning once it has waited long, unless
-			// the wait ends on its own.
+			// waiting for the head of the merge the change's branch starts from. The row runs again
+			// on its backoff, logged when it first waits and as a warning once it has waited long,
+			// unless the wait ends on its own.
 			level := slog.LevelDebug
 			switch {
 			case row.Attempts == 0:
@@ -1142,10 +1142,10 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 // launch the wake pacing parked (parkedWait), which that launch's turn ends, a role message a
 // pause held waiting for the role a pause stopped to hold its topic (roleMessage's wait on
 // notify.ErrNoHolder), which the role's return or an end of its debt ends (heldMessageOwed), a
-// next change's start waiting for the head its last pull request merged (mergedHeadWait), of which
-// the owning architect is told once and which a merge the record takes or GitHub's answer ends,
-// and a notice held for an owning architect that is coming (noticeAnswered, architectComing),
-// which the queued start that brings the architect back ends.
+// next change's start waiting for the head of the merge the change's branch starts from
+// (mergedHeadWait), of which the owning architect is told once and which a merge the record takes
+// or GitHub's answer ends, and a notice held for an owning architect that is coming
+// (noticeAnswered, architectComing), which the queued start that brings the architect back ends.
 func routineWait(err error) bool {
 	var routine interface{ Routine() bool }
 	return errors.As(err, &routine) && routine.Routine()
@@ -6888,12 +6888,12 @@ func (r *outbox) pullRequestOnGitHubIn(ctx context.Context, recorded ghrepo.Repo
 }
 
 // noStartMergedHead tells the owning architect that the daemon starts no role of issue's next
-// change at branch, because it knows no head the last pull request merged, from the record or from
-// GitHub (supervise): the start the shim's frame would refuse is not sent, and each role's start
-// waits (mergedHeadWait) until a head is recorded on the issue's start merge or read from GitHub. It
-// tells once per issue generation (noStartMergedHeadSource), so the starts of the change's several
-// roles, and each attempt of each, tell it once. The branch row tells the architect of the same
-// want in its own words (branchLeftNotice); this names the start.
+// change at branch, because it knows no head of the merge the change's branch starts from, from
+// the record or from GitHub (supervise): the start the shim's frame would refuse is not sent, and
+// each role's start waits (mergedHeadWait) until a head is recorded on the issue's start merge or
+// read from GitHub. It tells once per issue generation (noStartMergedHeadSource), so the starts of
+// the change's several roles, and each attempt of each, tell it once. The branch row tells the
+// architect of the same want in its own words (branchLeftNotice); this names the start.
 func (r *outbox) noStartMergedHead(ctx context.Context, issue record.Issue, payload record.SuperviseRequest, branch string) error {
 	row, err := record.NewOutboxRow(issue.Key, noStartMergedHeadNotice(issue, payload, branch), r.now().UTC())
 	if err != nil {
@@ -6911,15 +6911,15 @@ func (r *outbox) noStartMergedHead(ctx context.Context, issue record.Issue, payl
 	return nil
 }
 
-// mergedHeadWait is the wait of a next change's start that knows no head the issue's last pull
-// request merged (supervise): the row is kept and runs again on its backoff, with no claim created,
-// no role started and no task queued, until an attempt finds a head (startMergedHead). The wait is
-// routine (routineWaiting), since the owning architect is told once which head is missing
-// (noStartMergedHead), and GitHub's answer, which startMergedHead writes onto the issue's start
-// merge, ends it rather than an operator, so its row stays at debug after its first attempt however
-// long it waits.
+// mergedHeadWait is the wait of a next change's start that knows no head of the merge the change's
+// branch starts from (supervise): the row is kept and runs again on its backoff, with no claim
+// created, no role started and no task queued, until an attempt finds a head (startMergedHead).
+// The wait is routine (routineWaiting), since the owning architect is told once which head is
+// missing (noStartMergedHead), and GitHub's answer, which startMergedHead writes onto the issue's
+// start merge, ends it rather than an operator, so its row stays at debug after its first attempt
+// however long it waits.
 func mergedHeadWait(issue record.Issue, payload record.SuperviseRequest, branch string) error {
-	return routineWaiting{err: wait.Errorf("the start of %s's %s at %s for its next change waits for the head its last pull request merged, which neither the record nor GitHub names",
+	return routineWaiting{err: wait.Errorf("the start of %s's %s at %s for its next change waits for the head of the merge the change's branch starts from, which neither the record nor GitHub names",
 		issue.Key, payload.Role, branch)}
 }
 
@@ -6935,8 +6935,8 @@ func noStartMergedHeadKey(issue record.Issue, payload record.SuperviseRequest) s
 }
 
 // noStartMergedHeadNotice is the owning architect's notice that the daemon starts no role of
-// issue's next change at branch, for want of the head the last pull request merged, and that each
-// role's start waits until that head is recorded or read.
+// issue's next change at branch, for want of the head of the merge the change's branch starts
+// from, and that each role's start waits until that head is recorded or read.
 func noStartMergedHeadNotice(issue record.Issue, payload record.SuperviseRequest, branch string) record.Notice {
 	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect, Phase: payload.Phase,
 		Reason: fmt.Sprintf("Legion starts no role of the next change of %s at %s: it knows no head of the merge the change's branch starts from, from the record or from GitHub. Each role's start waits, and runs at %s once that head is recorded on the issue or read from GitHub.", issue.Key, branch, branch)}
@@ -6953,7 +6953,7 @@ func branchLeftNotice(issue string, from record.BranchFrom, result ghbranch.Resu
 	why := fmt.Sprintf("Its tip is not the merged head %s and does not hold the head %s of %s, so Legion did not move it.",
 		from.MergedHead, result.Head, result.Base)
 	if from.MergedHead == "" {
-		why = fmt.Sprintf("Legion does not know the head that the last pull request merged. The tip does not hold the head %s of %s, so Legion did not move it.",
+		why = fmt.Sprintf("Legion does not know the head of the merge the next change's branch starts from. The tip does not hold the head %s of %s, so Legion did not move it.",
 			result.Head, result.Base)
 	}
 	return record.Notice{Kind: "next-change-workspace", Role: claim.RoleArchitect,
