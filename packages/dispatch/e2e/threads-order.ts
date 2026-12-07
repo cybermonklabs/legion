@@ -1,4 +1,4 @@
-/** One thread order everywhere (INFRA-450): the three threads the rows are read over, the parts
+/** One thread order everywhere: the three threads the rows are read over, the parts
  *  of a collapsing thread, and the control that picks the order. Shared by
  *  `threads-order.e2e.ts` and the rows of that family which run against a recording
  *  (`threads-order.stub.e2e.ts`).
@@ -8,6 +8,7 @@
  */
 import { expect, type Locator, type Page } from "@playwright/test";
 import type { InboxRow } from "../web/src/api/types";
+import { compareTimestamps } from "../web/src/lib/timestamps";
 
 import { setLiveSessions } from "./agents";
 import {
@@ -97,9 +98,9 @@ export async function seedThreads(replies: readonly string[] = REPLIES): Promise
 
   // force, because this fixture files a near copy on purpose: "Replay window" shares its only
   // meaning sentence, "The mirror replays the ledger on a cold start.", with "Replay budget"
-  // above, which the near-copy gate refuses as a copy of an open issue
-  // (dispatch://INFRA-1160/spec#b-r2). The threads this spec reads are what it is about, so the
-  // create goes in forced rather than the two texts being pulled apart.
+  // above, which the near-copy gate refuses as a copy of an open issue. The threads this spec
+  // reads are what it is about, so the create goes in forced rather than the two texts being
+  // pulled apart.
   const blockIssue = await createIssue({
     force: true,
     project: "CORE",
@@ -126,7 +127,7 @@ export async function seedThreads(replies: readonly string[] = REPLIES): Promise
 export async function readThrough(issueKey: string, root: string, through: number): Promise<void> {
   const replies = (await listComments(issueKey))
     .filter((comment) => comment.reply_to === root)
-    .sort((left, right) => (left.created_at < right.created_at ? -1 : 1));
+    .sort((left, right) => compareTimestamps(left.created_at, right.created_at));
   await markThreadRead(root, replies[through - 1]?.created_at ?? "");
 }
 
@@ -142,7 +143,7 @@ export async function readAskThrough(
   through: number
 ): Promise<void> {
   const replies = (await listComments(issueKey)).sort((left, right) =>
-    left.created_at < right.created_at ? -1 : 1
+    compareTimestamps(left.created_at, right.created_at)
   );
   await markThreadRead(askId, replies[through - 1]?.created_at ?? "");
 }
@@ -158,27 +159,31 @@ export async function verticalOrder(items: Record<string, Locator>): Promise<str
   }
   const page = parts[0]?.[1].page();
   if (page === undefined) return [];
+  const failure = "a part never stood on the page for one read";
   let read: number[] | null | undefined;
   const readTops = async (): Promise<number[] | null> => {
     const nodes = await Promise.all(parts.map(([, locator]) => locator.first().elementHandle()));
-    // A node the page replaced after its handle was taken has left the page or lost its box:
-    // take the handles again.
-    read = await page.evaluate(
-      (elements) =>
-        elements.every((element) => element.getClientRects().length > 0)
-          ? elements.map((element) => element.getBoundingClientRect().y)
-          : null,
-      nodes
-    );
-    await Promise.all(nodes.map((node) => node.dispose()));
-    return read;
+    try {
+      // A node the page replaced after its handle was taken has left the page or lost its box:
+      // take the handles again.
+      read = await page.evaluate(
+        (elements) =>
+          elements.every((element) => element.getClientRects().length > 0)
+            ? elements.map((element) => element.getBoundingClientRect().y)
+            : null,
+        nodes
+      );
+      return read;
+    } finally {
+      await Promise.all(nodes.map((node) => node.dispose()));
+    }
   };
-  await expect
-    .poll(readTops, { message: "a part never stood on the page for one read" })
-    .not.toBeNull();
-  const tops = read ?? [];
+  await expect.poll(readTops, { message: failure }).not.toBeNull();
+  // A poll whose row has already ended passes without reading, and leaves no tops behind.
+  const tops = read;
+  if (tops === undefined || tops === null) throw new Error(failure);
   return parts
-    .map(([name], index): [string, number] => [name, tops[index] ?? 0])
+    .map(([name], index): [string, number] => [name, tops[index]])
     .sort((left, right) => left[1] - right[1])
     .map(([name]) => name);
 }
