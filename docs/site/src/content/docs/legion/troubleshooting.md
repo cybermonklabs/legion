@@ -1917,6 +1917,49 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   relaunch, starts the claim's process.
   Nothing to do.
 
+## A pod no reader can read
+
+An issue pod that nothing uses can stay for days, on an old worker image and with an old size,
+because the daemon cannot read its workspace. Read the pod's hold and its records:
+
+```sh
+legion state --config legion.yaml --json | jq '.issues["WIDGETS-12"] | {podHold, podReleaseRecords}'
+```
+
+- **`workspace_unread`** or **`unowned_workspace_unread`**: a read of the workspace failed. It ran
+  out of time, the shim or the launcher refused it, or no launcher of the pod was ready. The
+  daemon reads the pod again after an hour, and a clean read ends the hold.
+- **`workspace_no_reader`** or **`unowned_workspace_no_reader`**: no reader of the pod can read
+  its workspace. The pod's role shims are older than the read, so Oh My Pi refused the read in a
+  `response` frame, and the pod's launcher did not say `readsWorkspace` in its hello. This hold
+  does not end with time: the daemon makes no hourly read of the pod. A start or a turn of a
+  role of the issue, another pod, or a person's confirmation ends it. `podReleaseRecords` names
+  the pod's uid, the act that read it, each reader that could not read, and whether the issue's
+  architect and the controller got their `workspace-no-reader` notices.
+
+For a pod with no reader:
+
+1. Decide whether its workspace can hold work that its branch on GitHub lacks, such as commits no
+   role pushed. Where it can, or where nobody can say, copy that work out first with
+   [Carrying unpushed work out of an issue's pod](https://github.com/cybermonklabs/legion/blob/main/docs/kubernetes.md#carrying-unpushed-work-out-of-an-issues-pod),
+   and push it from a clone of your own.
+2. Get a person's confirmation that the workspace may go. The issue's architect asks for it in
+   Dispatch, and the controller records the answer. To record it yourself, run
+   `legion issue confirm-pod-release` as
+   [Confirm the release of a pod no reader can read](/legion/legion/running-legion/#confirm-the-release-of-a-pod-no-reader-can-read)
+   says, with the pod's uid from `podReleaseRecords`.
+3. Once the pod has been idle for `runtime.kubernetes.idle_release.idle_minutes`, read
+   `podReleaseRecords` again: the confirmation names the act that used it, and `podHold` is gone
+   with the pod.
+
+A confirmation lets the daemon delete a disk whose work nobody can trace, and it is for one pod
+alone: a new pod of the issue is told again and needs a confirmation of its own. A start or a turn
+of a role of the issue after the confirmation ends the confirmation, and the pod stays: an update
+round over live roles starts their turns, so such a pod goes at its idle release. Once the pod is
+idle again, record the confirmation again from the same person's answer. The controller's
+`replace_pod` does not clear the hold: its round reads the same pod, finds no reader again, and
+keeps the pod.
+
 ## The work loops or stops
 
 These arrive as messages on the Dispatch issue:

@@ -5156,11 +5156,13 @@ a decline read before every such wait began opens the round, whose own read keep
 A start's wait begins, by the daemon's clock, when the first try of the start that waits ends, which its outbox row records as `awaits_pod_since` (`record.Store.RetryOutbox`), not at the row's `created_at`, so a restart keeps the date:
 a later try of the same wait keeps that moment, a try that ends another way clears it, and a start written over a waiting row carries none of that row's wait, whichever role it starts (`record.Store.EnqueueStart`).
 While a decline holds the round back, the sweeps open no round over the pod until a claim of the issue starts or runs a turn after the read, an hour after a read that failed (`pods.DeclineUnreadRetry`), or the pod moves (the idle release's rule for its own decline).
+A decline of a pod no path can read (`workspace_no_reader`) holds the round back with no hour: only a start, a turn, another pod or a person's confirmation of that pod ends that hold ([A pod no reader can read](#a-pod-no-reader-can-read)).
 The sweep alone decides the round of a pod that a claim of the issue records, by its process or by the pod its launch waits on, of a pod a round is open over and of a pod a pause's hold keeps, so a start's fence tells nothing of a wait on such a pod (`walkOwnsPod`).
 Where no claim records the pod, no round is open over it and no pause's hold keeps it, no round can open, and the start's fence tells the project's controller of the wait once, by its row (a `pod-wait-held` notice):
 under no idle release, or where the decline of the pod on record holds it against the idle release, by that release's own rule over the facts it reads (`podlessWaitNotice`, `workflow.NoRoleDiskHold`).
 That rule keeps the pod after a read that found work that origin does not hold, until a claim of the issue, a stopped or a retired claim included, starts or runs a turn after that read, or the pod moves, whatever read failed after it;
 after a read that failed, it keeps the pod while that decline stands, an hour at most (`pods.DeclineUnreadRetry`), and not at all where the issue's Sandbox keeps a volume for its next pod, which that release keeps.
+After a read that found no reader of the pod, it keeps the pod while that decline stands, with no hour, and not at all where the issue's Sandbox keeps a volume for its next pod (`unowned_workspace_no_reader`).
 A read or a write of that telling that fails is logged and leaves the wait untold: the row stays a start that waits for its pod, its wait keeps its date, and its next try asks again.
 The resume of a project's pause ends the pause's hold of the pod only where a role of the pod is live (`endLiveHolds`).
 A hold whose pauses owe a launch only to roles the pod was built without stays standing so the unowned release or the update round still reads every head of the disk (`workspace.ReadAllWork`) before replacing or releasing the pod.
@@ -11178,6 +11180,7 @@ A pod with a kind that breaks, or that a start waits on, opens a round at once, 
 A round that only a waiting start or claim opens records no reason with the breaking mark, so its read of the workspace keeps a pod that holds work that origin does not hold, as the round the controller asks for does.
 While that keep, or another decline of the pod on record, stands and its read came after the oldest wait on the pod began — no claim of the issue has started or run a turn since the read, the read did not fail an hour or more ago (`pods.DeclineUnreadRetry`), and the pod has not moved (`podKeepStands`, `pods.IdleDecline.Stands`) — the sweeps open no round over the pod for that wait; once it ends the next sweep opens the round again.
 A decline read before every wait on the pod began holds no round back.
+A decline of a pod no path can read stands with no hour, until a start, a turn, another pod or a person's confirmation of that pod ([A pod no reader can read](#a-pod-no-reader-can-read)).
 A round found open at a boot whose first reading holds a kind that breaks, or that a start waits on, goes on, its reasons written again.
 A round that only a claim's wait opened can end at that first reading as one over drift that drains: the claim keeps the pod it waits on in memory only, so the restarted daemon reads no wait until the claim's next try is refused; the sweep after that try opens the round again.
 
@@ -11251,7 +11254,8 @@ A commit that a fetch left visible is no work either: the clone keeps unreachabl
 Nor is a side head that no working copy and no bookmark reaches, although such a head can hold this issue's own unpushed work: that loss goes unnamed, and it is the cost of a read that names no other issue's commits.
 The read is bounded by `slow_command_timeout_seconds` (300 s by default), the budget the daemon gives the role's shim or the pod's launcher, which an adoption of a working copy also has, and one sweep interval more for the request and its answer; a read that runs out of it has failed.
 The sweep makes its reads one after another after its walk, so each read holds the sweep's later passes for as long as it runs, and a launch into the round's pod makes its read under the pod's launch turn.
-A shim or a launcher built before the read refuses the frame, and the daemon reads that as a read that failed.
+A launcher built before the read says nothing of it in its hello, and the daemon sends it no read.
+A shim built before the read sends the frame on to Oh My Pi, which refuses it in a `response` frame: the daemon then reads through another reader of the pod, or finds that the pod has none ([A pod no reader can read](#a-pod-no-reader-can-read)).
 The replacement's line, `supervise: the pod of this update round is replaced and the round is over`, names each claim with a session that the round did not wait for, that had not answered and whose work may be on the pod's disk (below), a failed claim or a claim the round passed over (`notWaitedFor`), under `waitingOnThePodNotWaitedFor` each claim whose launch waits on the round's pod, that had not answered and whose work may be on the pod's disk, whether or not it records the round (`unwaitedOnThePod`, [The daemon's own Dispatch credential](#the-daemons-own-dispatch-credential-dispatch_token_broker)), and what the read found.
 A replacement through a process names only the claims with a session for what the round passed over: a claim the round passed over with no session, as one whose session was forgotten after an idle release suspended it, is named on neither its line nor its notice, though the other ends name it (below).
 The decision to replace the pod reads a claim whose machine is deciding at that read as one that has not answered, because the decision can delete the pod's disk (`masked`).
@@ -11263,6 +11267,9 @@ A read that finds work, or that fails, keeps the pod where the round does not br
 The sweep opens a round only over a drift that breaks the pod, so the one round that keeps a pod is the one the controller's `replace_pod` opens (`requestPodUpdate`), and that round's own read before its replacement keeps the pod again where it still finds work or fails.
 The keep is recorded as an idle release's decline (`idle_release_declines`: the pod, the work, the moment), and the open phase's worker, where it runs in the pod and the read could be made, or else the issue's architect (`workspace-kept`) is told once.
 The sweep makes no read of a kept pod of its own: the idle release reads the same row as its own decline, and reads the workspace again before it takes the pod ([Idle release](#idle-release)).
+A read that finds no reader of the pod keeps the pod too, under the decline `workspace_no_reader`, and the architect and the controller are each told once with a `workspace-no-reader` notice.
+Those two notices take the place of the round's `workspace-kept` notice and of the controller's `update-stalled` notice about the same read, and their reason names each launch that waits for the round.
+A round over live roles asks each of them to push, which starts a turn and so ends a confirmation given before it: such a pod goes at its idle release, once a confirmation given after its last turn stands ([A pod no reader can read](#a-pod-no-reader-can-read)).
 A round is over a drift that breaks the pod where its recorded reasons open on `[breaks the pod] ` (`runtime.Breaks`): the round sets that mark on the reason of each kind that breaks (`DriftReasons.String`), whatever the reason's text, and records its marked reasons first.
 The daemon decides one such kind itself: a repository correction (`repository`).
 The old pod has the old repository's workspace and credentials, so it cannot serve the corrected repository.
@@ -11274,6 +11281,7 @@ After a project resumes, the round can open if only waiting launches need the po
 It still follows the workspace checks in [Pausing a project](#pausing-a-project).
 A round over a drift that breaks the pod replaces the pod whatever the read finds, and a keep of the pod holds no such round back; a pod whose disk is a kept volume that the issue's next pod mounts is kept as any other pod is, since a replacement stops the turn that runs at the bound and its subagents although the volume keeps the files.
 Where such a replacement's read found work or failed, the issue's architect is told once what it took (`workspace-taken`): each commit and the working-copy change by name, or that no read could be made, and whether the work is gone or on a kept volume.
+A pod no path can read is such a read: the round replaces it with no confirmation, and its `workspace-taken` notice says that no read could be made.
 If the next pod uses another repository, the round's `workspace-taken` notice distinguishes the old branch from the new origin.
 If the next pod mounts the same volume, the notice also gives the old workspace's path.
 A round that does not break the pod replaces the pod only over its own clean read, so it tells the architect only where its finish takes another act's record of the same pod whose read found work or failed, a launch's own replacement that did not finish among them (`tellingRecord`); its notice then says that the round's own read found nothing and that the read it tells of was made for another act on the same pod.
@@ -11747,6 +11755,7 @@ The daemon must still read the pod's image, and holds the pod under `image` wher
 The pod of a root that waits on a person's answer in `awaiting_person` is kept until that answer comes; its children are not.
 A pod held past the idle period is held for one of those reasons, and the daemon records which one.
 One more reason holds a pod that is otherwise idle: its workspace holds work that no branch or tag on origin holds, which the release's first act reads (`unpushed_work`, below), or that act could not read the workspace (`workspace_unread`).
+The same act holds the pod where no reader of the pod can read the workspace at all (`workspace_no_reader`, [A pod no reader can read](#a-pod-no-reader-can-read)).
 A project's pause holds a pod too, under `paused` or `pause_held` ([Pausing a project](#pausing-a-project)).
 
 The daemon releases a pod for a second reason: no claim of the issue is live at all, which leaves a pod no claim owns.
@@ -11758,10 +11767,13 @@ Where the Sandbox owns a kept volume, it deletes the pod and the Secrets that th
 It changes no claim, so each claim keeps its state, its phase, its budgets and its pending task.
 It deletes the disk only after a read of the workspace found nothing that no branch or tag on origin holds.
 No role process runs in that pod, so the pod's launcher makes the read, with the count a role's shim makes, in its own namespace as above: the release queues that workspace check first, and the teardown waits for it.
-A read that finds work keeps the pod (`unowned_unpushed_work`), and so does a read that cannot be made (`unowned_workspace_unread`), such as a pod whose launcher is older than the read and so does not say `readsWorkspace` in its hello.
+A read that finds work keeps the pod (`unowned_unpushed_work`), and so does a read that cannot be made (`unowned_workspace_unread`), such as one that runs out of time or one the launcher refuses.
+A pod whose launcher is older than the read, and so does not say `readsWorkspace` in its hello, has no reader, and is kept as `unowned_workspace_no_reader` ([A pod no reader can read](#a-pod-no-reader-can-read)).
 The issue's architect, the one that owns the issue (the notice route walks up the tree), gets one `workspace-kept` notice for each pod kept so, naming the state of each claim of the issue and what the read found; where that architect will not hold its role again (its claim failed, or its tree lingers or has closed), the project's controller gets the notice instead.
+A pod with no reader gets no `workspace-kept` notice: the architect and the controller each get one `workspace-no-reader` notice for it instead.
 A read that found work holds the pod until a start or a turn of a claim of the issue after that read, and the read the release then makes finds nothing; until the runtime holds another pod for the issue; or until the issue or its tree leaves the workflow or lingers.
 A failed read holds it the same way, and is also asked again after an hour.
+A decline of a pod with no reader holds it the same way, and no timer asks it again.
 The daemon pushes and saves nothing.
 A start or a turn of a claim of the issue after the release's mark cancels the teardown, so a read a later turn could make stale deletes nothing.
 Where the Sandbox keeps a volume the issue's next pod mounts, the release deletes no disk, and it reads nothing.
@@ -11772,6 +11784,7 @@ A start inside the idle period therefore finds the workspace as the stopped role
 
 Of the reasons that hold such a pod past the idle period, the daemon writes five to its hold records, each under a name of its own:
 a claim of the issue still records a process (`unowned_claim_process`), a suspension that holds — the operator's or the controller's — is over a claim (`unowned_operator_suspended`, a name that says the operator's alone and stands for both), a task, notice, message or start waits for delivery to a role of the issue (`unowned_delivery_waiting`), a decline or the launcher's read says the disk holds unpushed work (`unowned_unpushed_work`), and the launcher could not read the disk (`unowned_workspace_unread`).
+A pod no path can read is held under a name of its own too, `unowned_workspace_no_reader`, which no timer ends.
 A start that waits for its pod holds the pod by none of the five, so such a pod is released after its idle period and the role starts in the next pod, built with every role.
 A project's pause adds a sixth, `unowned_pause_held`, for a pod a pause holds while that pod is still needed, which [Pausing a project](#pausing-a-project) defines, or while an update round is open over the pod (`UnownedPodRelease`, `internal/workflow/idle.go`).
 A held pod whose claim is live or queued is answered `unowned_claim_live` first, which writes no record, and one whose claim records a process is recorded under `unowned_claim_process`.
@@ -11779,6 +11792,7 @@ The daemon records a pod that is not held, and that this rule would release whil
 Once nothing keeps a held pod under `unowned_pause_held`, the rule decides it as any other pod no claim owns, with one more step in the read.
 The launcher reads every visible jj commit and every Git ref outside jj's own of the disk, and not only the work under a working copy or a bookmark ([Pausing a project](#pausing-a-project) says what that read counts).
 A launcher that cannot make that read, as on an older worker image, keeps the pod as one that could not read the disk (`unowned_workspace_unread`).
+A pod whose launchers say nothing of reading a workspace in their hello has no reader, and is kept as `unowned_workspace_no_reader`.
 The rule answers six reasons more, which the daemon counts in the per-pass line of its log and writes to no record:
 the issue's Sandbox has gone already (`unowned_sandbox_gone`), the issue or its tree root has left the workflow or lingers (`unowned_tree_not_live`), a release of the pod is already running (`unowned_releasing`), a live claim holds the pod again (`unowned_claim_live`), the record holds no claim of the issue at all (`unowned_no_claim`), and the pod did something inside the period (`unowned_not_idle`).
 `unowned_sandbox_gone` is the word an operator reads most, and it is no fault.
@@ -11804,10 +11818,12 @@ Once that pod has had no turn in progress, no delivery waiting for a role of it 
 it suspends each live claim for the daemon, which keeps the claim's session, and suspends the issue's Sandbox, which deletes it with the pod and the disk.
 Where a live claim stands, the pass first queues the workspace check alone, through that role's shim, as the idle release reads it:
 a read that finds nothing origin does not hold queues the stops and the suspension, and a read that finds work, or fails, records a decline and keeps the pod under `unpushed_work` or `workspace_unread`, with the role told once, as below.
+A read that finds no reader of the pod keeps it under `workspace_no_reader` and tells no role: the issue's architect and the controller are told instead ([A pod no reader can read](#a-pod-no-reader-can-read)).
 While that check waits on the lane the pass holds the pod as its own act under way (`releasing`), which no record counts.
 The pass over the pods no claim owns does the same for such a pod whose claims have all stopped, which no pass decided before, with the read made by the pod's launcher, since no role runs to read through:
 the pass queues that workspace check alone, and a clean read queues the Sandbox suspension, fenced on the newest turn start the pass read, so a turn after the read leaves the suspension without acting.
 A read that finds work, or cannot be made, keeps the pod, as the release of a pod no claim owns keeps one (`unowned_unpushed_work`, `unowned_workspace_unread`), and tells the issue's architect once for the pod (`workspace-kept`); so does a decline on record that says the disk holds work.
+A pod with no reader is kept as `unowned_workspace_no_reader`, with its own two notices in place of `workspace-kept`.
 A child whose Sandbox the runtime does not hold, which is nearly every such child, is passed over with no line and no record.
 A pause keeps the pod (`paused`, `pause_held`), and so do a stopped claim that still records a process (`unowned_claim_process`) and an operator's suspension (`unowned_operator_suspended`).
 Every other pod of an issue that has left the workflow, or whose tree lingers, is held as `tree_not_live` while its close is still to come or still running:
@@ -12109,9 +12125,11 @@ A read that fails declines the release too, since it cannot show the workspace h
 A decline at the check's first attempt comes before any role stops.
 Where that attempt itself fails (the decline's write or the check's authorization does not complete), the role stop and the teardown of the same pass go on, the teardown waits until the check has left the outbox, and a later attempt that declines brings each stopped role back as a cancel does (the wait of a listener's wake report, above).
 The decline is recorded in `idle_release_declines` in the cancel's own transaction, with the hold `unpushed_work` or `workspace_unread`, the work the read found and the pod it read.
+A read that finds no reader of the pod records the decline `workspace_no_reader`, tells no role, and tells the architect and the controller once ([A pod no reader can read](#a-pod-no-reader-can-read)).
 While it stands, every idle pass holds the pod under that reason and marks no release, writes no outbox row, asks no shim and sends no second message.
 It ends when a role of the issue starts a turn after the last read began (`claims.last_turn_start` against `checked_at`, so a turn that starts while the read runs counts), when a role process is started again, or when the runtime holds another pod for the issue than the one the read was made in (a relaunch that rebuilt the pod);
 a `workspace_unread` decline also ends an hour after the last read.
+A `workspace_no_reader` decline does not end on a timer.
 A read that finds nothing origin does not hold deletes the decline, so no rule keeps the pod for work that read found gone.
 The next pass after its end that finds the pod idle again reads the workspace once more.
 A read that finds the same work as the decline on record, through the same role (the same working-copy commit, count of commits and change), keeps the decline's moment, `declined_at`, and tells nobody:
@@ -12172,6 +12190,91 @@ A streak stands until a later pass of its pod ends it, so a hold whose `at` is l
 The key is absent when no hold stands on the pod: a pod the rule has not held, a pod it released, a pod whose streak a later pass ended, and a pod held for a reason the daemon writes to no record.
 The daemon reads the holds from `pod_holds` in the state's own transaction, in one statement for the whole project.
 A caller whose plugin declares a contract below 246 is served every issue without the key (`withoutPodHold` in `internal/api/shaping.go`).
+
+#### A pod no reader can read
+
+The idle release, the close of a left pod and an update round over a drift that does not break the pod each read the issue's workspace before they delete the pod's disk.
+A role's shim built before that read sends the `workspace-work` frame on to Oh My Pi, which refuses it in a `response` frame.
+The daemon knows by the type of that frame, and never by its words, that the shim cannot read the workspace (`Conn.WorkspaceWork`, `internal/stream/conn.go`).
+It sends that connection no second `workspace-work` frame, at a later act or an hour later.
+A new connection of the role, after a relaunch, is asked once.
+A refusal inside a `workspace-work-result` frame comes from a shim that knows the read, and it is a read that failed, whatever its words.
+After a shim's refusal in a `response` frame, the daemon reads through another reader of the same pod (`WorkspaceWork`, `internal/runtime/sandbox/sandbox.go`):
+the pod's launcher, where its hello says `readsWorkspace`, or the shim of another role whose process runs in the pod.
+A clean read through that reader lets the act go on, and a read that finds work keeps the pod, as a read through the role's own shim does.
+All roles of a pod run one image, so one shim's refusal speaks for every shim of the pod.
+A pod has no reader where a shim of it refused in a `response` frame, or no other role's process runs in it, and each of its connected, ready launchers says nothing of reading a workspace (`runtime.ErrNoWorkspaceReader`).
+Every other failure is a read that failed: a read that runs out of time, a refusal inside `workspace-work-result`, a launcher that refuses, and a pod with no connected, ready launcher, of which the daemon cannot tell yet whether it has a reader.
+Such a read keeps the hold `workspace_unread`, and the pod is read again after an hour (`pods.DeclineUnreadRetry`), as above.
+
+Where no reader of the pod can read it, the daemon records the decline `workspace_no_reader` for that pod (`pods.DeclineWorkspaceNoReader`).
+The pod is held as `workspace_no_reader` where a role of the issue is live, and as `unowned_workspace_no_reader` where none is.
+The daemon tells two recipients once for each pod, each with a `workspace-no-reader` notice: the architect that owns the issue, by the notice route that walks up the tree, and the project's controller.
+It queues both rows in one transaction with its record of the read (`workspace_no_reader_observations`), so a later read of the same pod tells nobody again, after a turn, a start, a restart of the daemon or the end of the decline.
+A new pod of the issue is a new record, with two new notices.
+The notice names the issue, the pod's uid, the act, the read that failed and the evidence of each reader that could not read.
+It says that the daemon does not read the pod again on a timer, that the pod stays until a person confirms that its workspace may go, and that a confirmation can lose work nobody can trace.
+It gives both ways to confirm, below, and names [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod), which keeps the work first.
+The daemon sends no role a message for such a pod, since no reader can show what a role would have to push.
+The architect's copy waits while that architect is absent.
+Where that architect will not hold its role again, the row ends with no delivery, and the record says so.
+The controller's copy waits for a live controller, as every controller notice does.
+While the project is paused, both rows stay queued ([Pausing a project](#pausing-a-project)).
+
+The daemon makes no hourly read of a pod with no reader: the same read of the same pod gets the same answer.
+While the decline stands, each pass holds the pod with no read, no workspace check row, no reader call and no new decline.
+A start or a turn of a role of the issue after the read, or another pod, ends the decline as it ends every decline, and the next pass reads the pod once more.
+That read goes to the shim connection that remembers its refusal, which is sent no frame, or, after a relaunch, to a new connection, which is asked once.
+
+The pod stays until a person confirms that its workspace may go.
+A confirmation lets the daemon delete a disk whose work nobody can trace, so keep that work first with [Carrying unpushed work out of an issue's pod](#carrying-unpushed-work-out-of-an-issues-pod).
+Two callers confirm, and each names the issue and the pod's uid:
+
+- the project's controller, with the `confirm_pod_release` operation of its `legion` tool, which takes `issue`, `pod_uid`, `reason`, `confirmed_by` and `source`.
+  It posts `POST /legion/v1/issues/pod-release-confirmation` with a controller grant, and the daemon refuses every other grant with 403 `CONTROLLER_REQUIRED`.
+  The controller calls it only after it read a person's affirmative answer in Dispatch that names the pod's uid, with that person as `confirmed_by` and the answer's reference as `source`, both required (`skills/legion-controller/references/workspace-notices.md`);
+
+- the operator, from an operator's shell, through `POST /legion/v1/operator/issues/pod-release-confirmation` with the operator's bearer:
+
+  ```sh
+  legion issue confirm-pod-release <KEY> --pod-uid <uid> --reason '<why the workspace may go>' \
+    --confirmed-by '<person>' --source '<reference to their word>' \
+    --config legion.yaml --operator-token-file operator-token
+  ```
+
+  `--confirmed-by` and `--source` are optional here, and a confirmation with no `--confirmed-by` records `operator` as the person.
+
+The daemon refuses a confirmation with no reason, and one of a pod that is not the issue's pod in the runtime now.
+It also refuses one for an issue of another project, for a pod with no record of a read that found no reader, and for a pod whose decline on record found work or is a read that failed.
+On the controller's route it also refuses one with no `confirmed_by` or no `source`.
+A refusal records nothing.
+The daemon records who asked, the operator or the controller's session, the person, the source, the reason and its own time (`workspace_release_confirmations`).
+It also records the newest start and the newest turn start of the issue's claims at that time, the fence that a later start or turn passes.
+The same request for the same pod, before any later start or turn, answers the record that stands, with its first person and time.
+A confirmation stops no role and ends no turn: it records a person's word, and the next idle pass, close or round decides the act.
+That act reads the pod, finds no reader, and goes on by the confirmation: the release or the close deletes the disk, and the round replaces the pod.
+Its log line says that a person's confirmation let the act go on, never that the read found nothing, and the record notes when and by which act the confirmation was used.
+The architect's `workspace-taken` notice of such a round's replacement names the person, the source and the time.
+A confirmation is of one pod: a read or a confirmation of another pod than the one the act is over lets nothing go.
+A start or a turn of a role of the issue after the confirmation ends its authority, since that work can write to the disk.
+The record stays, and the pod stays until a confirmation given after that start or turn.
+So a round over live roles never replaces the pod under an earlier confirmation: its ask to each role starts a turn.
+Such a pod goes at its idle release, once a confirmation given after its last turn stands.
+The controller therefore confirms once the pod is idle, and confirms again, from the same person's answer and for the same pod uid, where a turn ran after its confirmation.
+A read that finds work keeps the pod whatever a confirmation says, and the act's own fences still hold: its lease, a pause, a turn after its mark and the pod's uid at the teardown.
+
+A round over a drift that breaks the pod keeps its own rule (`roundKeeps`, [The disk dies with its pod](#the-disk-dies-with-its-pod)): it replaces a pod with no reader with no confirmation, and tells the architect what it took (`workspace-taken`).
+The disk of a pod that a pause held keeps its all-heads read after the resume ([Pausing a project](#pausing-a-project)): no ordinary read lets it go, and a pause still stops every deletion.
+Where such a pod has no reader, it is kept as above, and a confirmation lets it go only where the pause's own rules let the act go.
+
+Each issue of `GET /legion/v1/state`, and so of the controller's `read_state` and of `GET /legion/v1/issues/{key}/record`, carries `podReleaseRecords` where the daemon holds a record of a pod of the issue that had no reader, and omits it where the daemon holds none.
+It holds each such read, with its pod, its act, its evidence, its time and the end of each notice for its recipient: delivered, or why not, and while the row waits, its attempts and its last error.
+It also holds each confirmation, newest first, with what the daemon recorded for it and the act that used it.
+The daemon deletes none of these records, and keeps them after the pod and the decline are gone.
+`GET /legion/v1/issues/pod-release-records?issue=<KEY>` answers the same records under the read policy of `GET /legion/v1/state`.
+Its operator twin, `GET /legion/v1/operator/issues/pod-release-records?issue=<KEY>`, takes the operator's bearer, and `legion issue pod-release-records <KEY>` prints its answer from an operator's shell.
+The daemon API contract entry `20261207043452_workspace-release-confirmation` adds the routes and the key.
+An older client never calls the routes, an older daemon answers each of them 404, and a caller whose plugin declares a contract before that entry's is served every issue without the key.
 
 #### Rolling back idle release
 
@@ -12289,6 +12392,17 @@ A bundle the earlier daemon saves after the rollback is dropped by that roll for
 A pod this release started still runs a launcher with no restore: the earlier daemon's `launcher_bundle` slices close that launcher's connection, its start fails once, and the retry starts the role with the workspace the pod has, since the earlier daemon spent the bundle's one attempt on the first send.
 An earlier daemon's `bundle-workspace` frame reaches this release's shim as an unknown command and is refused, so that daemon cancels the release and keeps the pod.
 
+#### Rolling back the release that asks a person before it takes a pod no path can read
+
+Migration `20261207034849_workspace_no_reader.up.sql` adds the decline reason `workspace_no_reader`, the record of each read of a pod that had no reader and the record of each confirmation ([A pod no reader can read](#a-pod-no-reader-can-read)).
+Its rollback section is in its rollback file, [Rolling back the release that keeps a pod no path can read until a person confirms](rollbacks/20261207034849_workspace_no_reader.md#rolling-back-the-release-that-keeps-a-pod-no-path-can-read-until-a-person-confirms).
+The way back drops the two tables of that record, and they are the only record of who confirmed the release of a pod, and when.
+So first copy `workspace_no_reader_observations` and `workspace_release_confirmations` out with the `\copy` commands of that section, with every project's daemon on that database stopped, and keep the two files with the record of the rollback.
+Then run the way back that section gives, before the block of [Rolling back the release that keeps no saved workspace](#rolling-back-the-release-that-keeps-no-saved-workspace), which drops `idle_release_declines`.
+It deletes each unsent `workspace-no-reader` notice and controller notice, which the release before does not decode.
+It writes each `workspace_no_reader` decline as `workspace_unread`, which the release before reads as a read that failed and reads again after an hour.
+The release before then reads such a pod each hour through a shim that cannot answer, and keeps it, as it did before this release.
+
 ### Pausing a project
 
 A project can be paused and resumed as a whole.
@@ -12404,6 +12518,7 @@ These rules pass over it:
   No replace ref, entry of `shallow` or commit-graph file in the clone changes which parents the read walks (`gitReadOptions`, `internal/workspace/work.go`), and no entry of `info/grafts` does either, since the read names a graft file that does not exist (`launcherReadEnv`, `internal/launcher/workspaceread.go`).
   The read trusts the rest of the clone, which a role can also write: its objects, its refs under `refs/remotes/origin` and jj's own view of the commits (`ReadAllWork` says what each could hide).
   A read that finds work, or that cannot be made, keeps the pod and its hold and tells no role, and the daemon logs why.
+  A pod whose launchers say nothing of reading a workspace has no reader: it is kept as [A pod no reader can read](#a-pod-no-reader-can-read) says, and its two notices are queued, as every notice is while a pause holds it.
   A launcher that cannot make the read, as on a worker image older than it, is a read that cannot be made.
   Such a pod goes when one of its roles runs again: resume one role of it (`legion claims resume --claim <token>`) when the model budget allows, a few claims a minute, or let the issue's next work start one;
 
@@ -12419,6 +12534,7 @@ These rules pass over it:
   Such a round replaces the pod only after the same all-heads read finds nothing on it that origin lacks, whatever drift opened the round.
   A read that finds work, or that cannot be made, keeps the pod, ends the round and tells no role.
   Where a launch waits for that round, the daemon sends the controller an update-stalled notice that names the pod, the waiting roles and the read's result.
+  Where no path of the pod can read it, the two `workspace-no-reader` notices take the place of that update-stalled notice, and their reason names the waiting launches.
   The store suppresses a repeat only while it still records that it told the controller about the same pod and reason (`recordDecline`, `internal/store/idle.go`).
   A failed read can open another round after an hour, and the end of a later pause can make the earlier decline stale (`podHolds.keptForWaitingLaunch`, `internal/daemon/podupdate.go`).
   If the read found work, push that work before requesting another round with `replace_pod`.

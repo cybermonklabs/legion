@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  The daemon API schemas say what the daemon API entry `20261207043452_workspace-release-confirmation` adds.
+  `LegionPodReleaseConfirmationRequest` is the controller's request to record a person's confirmation that the workspace of an issue pod no reader can read may go: `grantId`, `issue`, `podUid`, `reason`, `confirmedBy` and `source`, each required.
+  `LegionOperatorPodReleaseConfirmationRequest` is the operator's, where `confirmedBy` and `source` are optional.
+  `LegionPodReleaseRecordsResponse` is the answer of both and of the records routes: each read of a pod that found no reader, with how each of its notices ended, and each confirmation.
+  An issue of the state can carry the same records as the optional `podReleaseRecords`.
+time: 2026-12-07T04:37:24Z
+custom:
+    Issue: INFRA-6764

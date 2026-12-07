@@ -1343,8 +1343,9 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
 ## Secrets and files
 
 - **The operator token** authenticates `legion controller start`, `legion claims`,
-  `legion project`, `legion intake` and `legion issue status <issue> <status> --sequence <last_seq>`
-  from an operator's shell. Make one long random string in a file only you can read:
+  `legion project`, `legion intake`, `legion issue status <issue> <status> --sequence <last_seq>`,
+  `legion issue confirm-pod-release` and `legion issue pod-release-records` from an operator's
+  shell. Make one long random string in a file only you can read:
 
   ```sh
   openssl rand -hex 32 > operator-token && chmod 0600 operator-token
@@ -2155,6 +2156,49 @@ refused with `403 ISSUE_OF_ANOTHER_PROJECT`, and nothing is written.
 A root on the backlog or in icebox stops its tree: its agents are suspended and the slots
 its issues held go to the next issues in line. `todo` admits a labelled root again, as a new
 generation that starts from its architect.
+
+## Confirm the release of a pod no reader can read
+
+Before the daemon releases an idle issue pod, closes the pod of a child that left the workflow,
+or replaces a pod in an update round over a drift its roles can keep working under, it reads the
+issue's workspace. A pod whose role shims are older than that read, and whose launcher does not
+say in its hello that it reads a workspace, has no reader. The daemon keeps such a pod under the
+hold `workspace_no_reader` (`unowned_workspace_no_reader` where no role of the issue runs), tells
+the issue's architect and the project's controller once with a `workspace-no-reader` notice, and
+does not read the pod again each hour. The pod stays, on its old image and with its old size,
+until a person confirms that its workspace may go.
+[A pod no reader can read](/legion/legion/troubleshooting/#a-pod-no-reader-can-read) says how to
+find such a pod and how to keep its work first.
+
+The issue's architect asks a person in Dispatch, and the controller records the person's answer
+with its `legion` tool's `confirm_pod_release`. From an operator's shell, read the records of the
+issue and record a confirmation yourself:
+
+```sh
+legion issue pod-release-records WIDGETS-12 --config legion.yaml --operator-token-file operator-token
+legion issue confirm-pod-release WIDGETS-12 --pod-uid <pod uid> --reason 'its work is pushed, so the pod may go' \
+  --confirmed-by '<person>' --source 'dispatch://WIDGETS-12/ask/<id>' \
+  --config legion.yaml --operator-token-file operator-token
+```
+
+`--pod-uid` and `--reason` are required. `--confirmed-by` names the person whose word it is, and
+without it the record names `operator`. `--source` is the reference to that word, such as the
+answered ask. The daemon refuses a pod that is not the issue's pod now, a pod with no record of a
+read that found no reader, and a pod whose read found work or failed in another way, and then it
+records nothing. It records the person, the source, the reason and its own time, and answers with
+the records of the issue: each read that found no reader, with how each notice ended for its
+recipient, and each confirmation. The same command again answers the record that stands, with
+its first person and time.
+
+A confirmation stops no role and ends no turn: the next idle pass, close or round takes the pod,
+and the confirmation's record then names the act that used it. A start or a turn of a role of the
+issue after the confirmation ends its authority, since that work can write to the disk, and the
+pod then stays until a confirmation given after that turn. So an update round over live roles
+never replaces the pod under an earlier confirmation, since its ask to each role starts a turn:
+such a pod goes at its idle release. Confirm once the pod is idle, and confirm again, from the
+same person's answer and for the same pod uid, where a turn ran after your confirmation. A read
+that finds work keeps the pod whatever a confirmation says. A round over a drift that breaks the
+pod replaces such a pod with no confirmation, as it replaces any pod whose read failed.
 
 ## Replay or discard a message the intake gave up
 
