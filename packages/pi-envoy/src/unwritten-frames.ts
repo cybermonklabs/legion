@@ -55,6 +55,8 @@ interface UnwrittenCard extends Unwritten {
 /** A person's turn waiting to be written; a `pi.sendUserMessage` turn is found by its text. */
 interface UnwrittenTurn extends Unwritten {
   readonly via: "text" | "typed";
+  /** The Dispatch attempt of the person's message the turn is, where the extension named it. */
+  readonly attempt?: number;
   /**
    * The host moments counted when the host took it into its queue (`handBackWithdrawn`): a
    * `pi.sendUserMessage` turn's at the send, a typed input's once `pi.sendUserInput` answers that
@@ -73,6 +75,8 @@ export interface HandedTurn {
   /** `text`: sent with `pi.sendUserMessage`, in the host's queue from the send. `typed`: sent with
    *  `pi.sendUserInput`, in the queue only once the host answers that it submitted a message. */
   readonly via: "text" | "typed";
+  /** The Dispatch attempt of the person's message the turn is (`holdsTurn`). */
+  readonly attempt?: number;
 }
 
 /** A replay notice not handed yet, for the session it was raised for. `recorded`: the session's
@@ -340,6 +344,13 @@ export class UnwrittenFrames {
       if (turn.via === "typed" && turn.sessionID === sessionID) turns.push(messageID);
     }
     return turns;
+  }
+
+  /** Whether the host holds the person's turn of attempt `attempt` of the message `messageID` it
+   *  was handed and has not written yet: a typed input in its queue, or a `pi.sendUserMessage`
+   *  turn its run has not ended. */
+  holdsTurn(messageID: string, attempt: number): boolean {
+    return this.#turns.get(messageID)?.attempt === attempt;
   }
 
   /** The host answered that typed input submitted a message. */

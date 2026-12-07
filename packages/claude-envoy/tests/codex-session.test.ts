@@ -1276,8 +1276,7 @@ test("a resumed Codex Send its recovery pass refuses while its redelivered frame
 // way: the frame wrote the attempt's reservation before the POST, so the pass asks Dispatch to
 // recover it, and Dispatch, which committed the accept first, answers 200. The frame then gets its
 // own 200. Both hold the same accepted attempt, and the person must read Codex's refusal of the
-// command once: the served proof's shared app-server case saw two refusal posts for one attempt
-// at c15853e8 (dispatch://LINUX-2471/artifact/tester-c158-slash-double-refusal-http-json).
+// command once: the served proof's shared app-server case saw two refusal posts for one attempt.
 test("a Codex / Send a recovery pass recovers while its frame's accept is open is refused once", async () => {
   const file = userTurnStateFile(directory, "slash-recovered-while-accept-open")
   const state = userTurnState(file, await readUserTurnState(file))

@@ -92,6 +92,7 @@ import { runFreezeScenario } from "@legion/envoy-client/test/stall-scenario";
 import { consumerDelivery, projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
 import { envoyToolSpecs } from "@legion/envoy-client/tool-contract";
 import { UNRESPONSIVE_RULE } from "@legion/envoy-client/transport";
+import { STOP_ANSWER_WINDOW_MS } from "@legion/pi-shared/accept-user-turn";
 import {
   HANDLED_ATTEMPT_ENTRY,
   handledAttemptKey,
@@ -2329,9 +2330,9 @@ describe("the live view's stop", () => {
   // On a host that withdraws from its own queue, the Send a second frame recovers waits in Oh My
   // Pi's queue at the Stop, and the Stop withdraws it from there (`withdrawForStop`), not as a Send
   // the plugin holds, since that frame's recovery is no first accept: the answer names the Send
-  // once, the session's private Stop entry records it, the plugin writes no withdrawal record of
-  // its own, and once Dispatch answers the recovery that the Stop settled the attempt, the second
-  // frame settles with nothing handed to Oh My Pi again and no write receipt.
+  // once, the session's private Stop entry records it, the Send's native receipt records the
+  // withdrawal on disk, and once Dispatch answers the recovery that the Stop settled the attempt,
+  // the second frame settles with nothing handed to Oh My Pi again and no write receipt.
   test("a Stop while a second frame recovers a Send in Oh My Pi's queue withdraws it from that queue alone", async () => {
     const recovering = Promise.withResolvers<void>();
     const recovered = Promise.withResolvers<void>();
@@ -2382,7 +2383,7 @@ describe("the live view's stop", () => {
           data: { turnId: turn, messageIds: [DIRECT_MESSAGE_ID], at: expect.any(Number) },
         }),
       ]);
-      expect(JSON.parse(readFileSync(record, "utf8")).state).toBe("accepted");
+      expect(JSON.parse(readFileSync(record, "utf8")).state).toBe("withdrawn");
     } finally {
       recovered.resolve();
     }
@@ -2590,6 +2591,80 @@ describe("the live view's stop", () => {
       expect(written).toBe(false);
     });
   }
+
+  // A Stop withdrew a Send whose accept was open, and its record is on disk; its stopped answer
+  // named the Send but never reached Dispatch, whose recovery still answers the attempt accepted
+  // and unwritten. Dispatch records no answer of that Stop once its wait and its late window have
+  // passed (`STOP_ANSWER_WINDOW_MS`): a heartbeat of this same process before then asks Dispatch
+  // nothing of the Send, and the first heartbeat after it posts the Stop's error reply, once.
+  test("a Send a Stop withdrew whose stopped answer never reached Dispatch gets the Stop's error reply once from a heartbeat of the live process after the Stop's answer window, and none before it", async () => {
+    const accepting = Promise.withResolvers<void>();
+    const answered = Promise.withResolvers<void>();
+    const slug = "stop-answer-lost-live";
+    let recoveries = 0;
+    let replies = () => 0;
+    const session = await bootStop(slug, {
+      abort: () => undefined,
+      accept: async (count) => {
+        if (count > 1) return { code: "ACCEPT_ALREADY_ACCEPTED", status: 409 };
+        accepting.resolve();
+        await answered.promise;
+        return { accepted: true, writeReceipt: "pending" };
+      },
+      dispatch: (url, init) => {
+        if (!url.pathname.endsWith("/recover")) return undefined;
+        recoveries += 1;
+        // Dispatch settles the attempt from the first reply it stores.
+        return keyedLayer(
+          () =>
+            Response.json({
+              ...storedAttempt(1, "steer"),
+              accepted_as: "user_turn",
+              body: DIRECT_MESSAGE_BODY,
+              write_receipt: "pending",
+              ...(replies() > 0 ? { answered: true } : {}),
+            }),
+          { judged: () => true }
+        )(url, init);
+      },
+    });
+    replies = () => session.replies.length;
+    const inbox = `_INBOX.${slug}`;
+    const pressed = Date.now();
+    try {
+      await watch();
+      await session.emit("agent_start");
+      const turn = running();
+      session.agent.push(directDispatchEnvelope("steer", slug), inbox);
+      try {
+        await settled("the Send's accept to reach Dispatch", accepting.promise);
+        await interrupt(turn, "stop-reply");
+        await session.emit("agent_end");
+        expect(answers("stop-reply")).toEqual([{ ...stopped, withdrawn: [DIRECT_MESSAGE_ID] }]);
+      } finally {
+        answered.resolve();
+      }
+      await until("the withdrawn Send's frame to settle", () =>
+        relayAnswers(inbox).includes("done")
+      );
+      // While Dispatch can still record the Stop's answer, a heartbeat asks it nothing.
+      setSystemTime(new Date(pressed + STOP_ANSWER_WINDOW_MS - 1));
+      await session.heartbeat();
+      expect(recoveries).toBe(0);
+      expect(session.replies).toEqual([]);
+      // Well past the window of the withdrawal's record, which the Stop made after `pressed`.
+      setSystemTime(new Date(pressed + STOP_ANSWER_WINDOW_MS + 30_000));
+      await session.heartbeat();
+      await until("the Stop's error reply", () => session.replies.length > 0);
+      expect(session.replies).toEqual([stopWithdrewReply]);
+      await session.heartbeat();
+      expect(session.replies).toEqual([stopWithdrewReply]);
+      expect(recoveries).toBe(1);
+      expect(session.sends).toEqual([]);
+    } finally {
+      setSystemTime();
+    }
+  });
 
   // One Stop withdraws both kinds of pending Send, each by its own mechanism alone: the input
   // waiting in Oh My Pi's queue (`withdrawForStop`) and the Send whose accept is still open

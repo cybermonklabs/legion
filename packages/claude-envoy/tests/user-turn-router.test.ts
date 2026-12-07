@@ -24,6 +24,7 @@ import {
 } from "@legion/envoy-client/dispatch-http"
 import {
   resetUserTurnAcceptsForTests,
+  STOP_ANSWER_WINDOW_MS,
   UserTurnAcceptanceUnresolvedError,
 } from "@legion/pi-shared/accept-user-turn"
 import { MOVED_COMMAND_REFUSAL, typedInputReply } from "@legion/pi-shared/dispatch-user-turn"
@@ -238,10 +239,12 @@ async function harness(input: {
   /** Dispatch serves the picture at `PICTURE`, as its client reads one: the upload, then the
    *  bytes of its version (`readPictures`, `@legion/envoy-client/dispatch-picture-tools`). */
   readonly servesPicture?: boolean
+  /** The clock the session's turn state times its withdrawals by (`userTurnState`). */
+  readonly now?: () => number
 }): Promise<Harness> {
   const directory = input.directory ?? (await mkdtemp(join(tmpdir(), "claude-envoy-turns-")))
   const stateFile = userTurnStateFile(directory, SESSION)
-  const state = userTurnState(stateFile, await readUserTurnState(stateFile))
+  const state = userTurnState(stateFile, await readUserTurnState(stateFile), input.now)
   const replies: { delivery: DispatchDelivery; body?: string }[] = []
   const order: string[] = []
   const accepts: { id: string; attempt: number }[] = []
@@ -2622,11 +2625,89 @@ test("a Send a Stop withdrew while its prepare waited behind an earlier Send's o
 
 // A `/` Send a Stop withdrew while it waited in this server's queue behind an earlier Send at the
 // bridge never ran: its command stays queued in the turn file beside the withdrawal's record, and
-// the Stop's answer named it, from which Dispatch marks it Not run. After a restart the recovery of
-// command replies reads that withdrawal and posts nothing for the command: no reply says the
-// session closed before it ran.
-test("after a restart the recovery of command replies posts nothing for a command a Stop withdrew", async () => {
-  const key = `${MESSAGE}#1`
+// the Stop's answer named it. After a restart the recovery of command replies reads that
+// withdrawal and posts nothing for the command: no reply says the session closed before it ran.
+// Where Dispatch recorded the Stop's answer it marks the command Not run (`withdrawn_at`), and
+// nothing is posted; where that answer never reached it, the recovery of the withdrawal posts the
+// Stop's error reply, once.
+for (const [name, dispatchHolds] of [
+  [
+    "after a restart the recovery of command replies posts nothing for a command a Stop withdrew",
+    true,
+  ],
+  [
+    "after a restart a command a Stop withdrew whose answer never reached Dispatch gets the Stop's error reply once and no command reply",
+    false,
+  ],
+] as const) {
+  test(name, async () => {
+    const key = `${MESSAGE}#1`
+    const requests: string[] = []
+    const posted: string[] = []
+    const cards: string[] = []
+    const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
+    const earlierTaken = Promise.withResolvers<void>()
+    const client = turnDispatch({
+      requests,
+      posted,
+      body: (id) => (id === MESSAGE ? "/compact" : `stored ${id}`),
+      // Dispatch settles the attempt from the Stop's answer, or from the first reply it stores.
+      recovered: () =>
+        dispatchHolds
+          ? { answered: true, withdrawn_at: "2026-12-07T00:00:01Z" }
+          : posted.length > 0
+            ? { answered: true }
+            : {},
+    })
+    const input: Parameters<typeof harness>[0] = {
+      directory: receiptDirectories(),
+      link: fakeMod({}).link,
+      dispatch: async () => client,
+      inbox: async (line) => {
+        lines.push(line)
+        if (line.messageId === EARLIER_SEND) await earlierTaken.promise
+        return "taken"
+      },
+      posting: (result) => posted.push(result.error ?? result.body ?? ""),
+    }
+
+    const first = await harness(input)
+    const channel = paneChannel(first, cards, posted)
+    const earlier = sendOf(channel, EARLIER_SEND)
+    await until("the earlier Send at the bridge", () => lines.length === 1)
+    const command = sendOf(channel)
+    await until("the command's queued receipt", () => first.state.command(key) === "queued")
+    const stop = channel.markWaitingPersonMessages()
+    expect(await stop.ids?.()).toEqual([MESSAGE])
+    expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
+    expect(await command).toBe("withdrawn")
+    earlierTaken.resolve()
+    expect(await earlier).toBe(true)
+    await first.state.idle()
+    expect(first.state.command(key)).toBe("queued")
+    expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
+
+    // The process dies here: a resumed router reads its turn state back from the file.
+    const resumed = await harness(input)
+    await resumed.recover()
+    expect(posted).toEqual(dispatchHolds ? [] : [STOP_WITHDREW_SEND])
+    // A later pass posts nothing more.
+    await resumed.recover()
+    expect(posted).toEqual(dispatchHolds ? [] : [STOP_WITHDREW_SEND])
+    expect(resumed.state.command(key)).toBe("answered")
+    expect(lines.map((line) => line.messageId)).toEqual([EARLIER_SEND])
+    expect(cards).toEqual([])
+  })
+}
+
+// A Stop withdrew a Send Dispatch had accepted while it waited in this server's queue behind an
+// earlier Send at the bridge, and its record is on disk; the Stop's answer named the Send but
+// never reached Dispatch, whose recovery still answers the attempt accepted and unwritten. Dispatch
+// records no answer of that Stop once its wait and its late window have passed
+// (`STOP_ANSWER_WINDOW_MS`): a recovery pass of this same process before then posts nothing, and
+// the first pass after it posts the Stop's error reply, once.
+test("a Send a Stop withdrew whose answer never reached Dispatch gets the Stop's error reply once from a recovery pass of the live process after the Stop's answer window, and none before it", async () => {
+  let clock = 1_000_000
   const requests: string[] = []
   const posted: string[] = []
   const cards: string[] = []
@@ -2635,9 +2716,9 @@ test("after a restart the recovery of command replies posts nothing for a comman
   const client = turnDispatch({
     requests,
     posted,
-    body: (id) => (id === MESSAGE ? "/compact" : `stored ${id}`),
+    recovered: () => (posted.length > 0 ? { answered: true } : {}),
   })
-  const input: Parameters<typeof harness>[0] = {
+  const session = await harness({
     directory: receiptDirectories(),
     link: fakeMod({}).link,
     dispatch: async () => client,
@@ -2647,30 +2728,39 @@ test("after a restart the recovery of command replies posts nothing for a comman
       return "taken"
     },
     posting: (result) => posted.push(result.error ?? result.body ?? ""),
-  }
-
-  const first = await harness(input)
-  const channel = paneChannel(first, cards, posted)
+    now: () => clock,
+  })
+  const channel = paneChannel(session, cards, posted)
   const earlier = sendOf(channel, EARLIER_SEND)
   await until("the earlier Send at the bridge", () => lines.length === 1)
-  const command = sendOf(channel)
-  await until("the command's queued receipt", () => first.state.command(key) === "queued")
+  const withdrawn = sendOf(channel)
+  await until("the Send's accept", () => requests.includes(`accept ${MESSAGE}`))
+  await settled()
   const stop = channel.markWaitingPersonMessages()
   expect(await stop.ids?.()).toEqual([MESSAGE])
   expect(await stop.finish([MESSAGE])).toEqual([MESSAGE])
-  expect(await command).toBe("withdrawn")
+  expect(await withdrawn).toBe("withdrawn")
   earlierTaken.resolve()
   expect(await earlier).toBe(true)
-  await first.state.idle()
-  expect(first.state.command(key)).toBe("queued")
-  expect((await readUserTurnState(first.stateFile)).withdrawn).toEqual([[key, ""]])
+  // A notice queued now runs once the withdrawn Send's turn in the queue, and so its frame, has
+  // ended.
+  await channel.notice("the queue has drained")
+  await session.state.idle()
 
-  // The process dies here: a resumed router reads its turn state back from the file.
-  const resumed = await harness(input)
-  await resumed.recover()
+  // The last moment Dispatch can still record the Stop's answer: the pass's recovery answer may
+  // predate it.
+  clock += STOP_ANSWER_WINDOW_MS - 1
+  await session.recover()
+  expect(requests.filter((request) => request === `recover ${MESSAGE}`)).toHaveLength(1)
   expect(posted).toEqual([])
+  clock += 1
+  await session.recover()
+  expect(posted).toEqual([STOP_WITHDREW_SEND])
+  await session.recover()
+  expect(posted).toEqual([STOP_WITHDREW_SEND])
+  expect(requests).not.toContain(`written ${MESSAGE}`)
   expect(lines.map((line) => line.messageId)).toEqual([EARLIER_SEND])
-  expect(cards).toEqual([])
+  expect(cards).toEqual(["the queue has drained"])
 })
 
 // After a restart, a command the process before it accepted and never ran has no reply on

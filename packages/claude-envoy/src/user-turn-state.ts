@@ -23,7 +23,9 @@
 //     bridge's reason, or "" for a withdrawal the Stop recorded itself, also while the Send's
 //     accept was still open. A frame of one redelivered after a restart answers the same
 //     withdrawal again rather than writing the Send after its Stop (`./user-turn-router`,
-//     `prepare`).
+//     `prepare`), and a Stop's own withdrawal is owed its answer until Dispatch holds the
+//     attempt's outcome: at once where a restart finds it, and once Dispatch can no longer
+//     record the Stop's answer where this process recorded it (`withdrawalOwedFrom`).
 //
 // Settled records are bounded (`rememberBounded` and `rememberBoundedEntry` in `./bounded-set`).
 // An unresolved reservation stays until positive evidence settles it, even after later Sends:
@@ -31,6 +33,7 @@
 // attempt's reservation is held, for the same reason: a frame of that attempt can still come back.
 import { join } from "node:path"
 import { writeAtomically } from "@legion/envoy-client/dispatch-session-directory"
+import { STOP_ANSWER_WINDOW_MS } from "@legion/pi-shared/accept-user-turn"
 import { z } from "zod"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import { pruneStateDirectory, writeAtomicStateFile, writtenLongAgo } from "./session-state"
@@ -113,9 +116,12 @@ export interface UserTurnState {
     guardStart: (start: () => void) => Promise<void>,
   ): Promise<void>
   /** Resolves true for a started or answered command, or once Dispatch confirms the refusal of
-   *  a queued one and the file records that fact. A replay can retry the same first reply. Each
-   *  caller holds the attempt's owner (`actOnAttempt`, `@legion/pi-shared/accept-user-turn`), so
-   *  two settlements of one attempt never post at once. */
+   *  a queued one and the file records that fact. A command a Stop withdrew never ran: it is
+   *  recorded answered with no reply, and its reservation stays for the recovery of the
+   *  withdrawal, which posts the Stop's error reply where the Stop's answer is owed
+   *  (`withdrawalOwedFrom`). A replay can retry the same first reply. Each caller holds the
+   *  attempt's owner (`actOnAttempt`, `@legion/pi-shared/accept-user-turn`), so two settlements
+   *  of one attempt never post at once. */
   settleCommand(key: string, reply: () => Promise<boolean>): Promise<boolean>
   canRecover(key: string): boolean
   /** Drops the reservation of the attempt `key` names: its frame keeps the card, Dispatch refused
@@ -149,6 +155,14 @@ export interface UserTurnState {
    *  words, or "" where the Stop held the write back before the host was asked. Undefined for an
    *  attempt no Stop withdrew. */
   withdrawal(key: string): string | undefined
+  /** From when the answer of the Stop that withdrew the attempt `key` names is owed, on `now`'s
+   *  clock (`UserTurnWithdrawals.owedFrom`, `@legion/pi-shared/accept-user-turn`): only a
+   *  withdrawal the Stop recorded itself (`withdrawal` answers "") of an attempt whose
+   *  reservation is held and not confirmed. One a process before this one recorded is owed at
+   *  once; one this process recorded once `STOP_ANSWER_WINDOW_MS` has passed since its record. */
+  withdrawalOwedFrom(key: string): number | undefined
+  /** The clock this state times its withdrawals by, in milliseconds. */
+  now(): number
   /** Records that a Stop withdrew the write of the attempt `key` names, for `withdrawal`, and
    *  resolves once the file holding it is in place. The withdrawals made before that write starts
    *  share it. A write that fails rejects each of them and takes each back, so `withdrawal` no
@@ -156,7 +170,11 @@ export interface UserTurnState {
   withdraw(key: string, reason: string): Promise<void>
 }
 
-export function userTurnState(file: string, restored: UserTurnStateFile): UserTurnState {
+export function userTurnState(
+  file: string,
+  restored: UserTurnStateFile,
+  now: () => number = () => Date.now(),
+): UserTurnState {
   const handled = new Set(restored.handled)
   const commands = new Map<string, CommandReceipt>(
     restored.commands.map(([key, receipt]) => [
@@ -168,6 +186,9 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
   const receipts = new Map<string, ReceiptLifecycle>(restored.receipt_states ?? [])
   const hostQueued = new Set(restored.host_queued ?? [])
   const withdrawn = new Map(restored.withdrawn ?? [])
+  /** When this process recorded each withdrawal it recorded (`withdrawalOwedFrom`); one read
+   *  back from the file has none. */
+  const withdrawnAt = new Map<string, number>()
   const confirmingNative = new Map<string, Promise<void>>()
   const rows = new Map(restored.rows.map(({ row, message_id }) => [row, message_id]))
   let lastWrite: Promise<void> = Promise.resolve()
@@ -270,7 +291,14 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       return write()
     },
     withdrawal: (key) => withdrawn.get(key),
+    withdrawalOwedFrom(key) {
+      if (withdrawn.get(key) !== "" || receipts.get(key) !== "reserved") return undefined
+      const at = withdrawnAt.get(key)
+      return at === undefined ? Number.NEGATIVE_INFINITY : at + STOP_ANSWER_WINDOW_MS
+    },
+    now,
     withdraw(key, reason) {
+      withdrawnAt.set(key, now())
       if (!unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, withdrawn.get(key))
       withdrawn.set(key, reason)
       pruneWithdrawals()
@@ -340,9 +368,13 @@ export function userTurnState(file: string, restored: UserTurnStateFile): UserTu
       rememberCommand(key, status === "interrupted" ? status : "queued")
       // The previous queue write may have failed after recording the receipt in memory.
       await write()
-      if (!(await reply())) return false
+      // A command a Stop withdrew never ran, and gets no reply here: Dispatch is told of it by
+      // the Stop's answer, which the recovery of its withdrawal finishes where it is owed
+      // (`withdrawalOwedFrom`), so its reservation stays for that recovery.
+      const withdrawnCommand = withdrawn.has(key)
+      if (!withdrawnCommand && !(await reply())) return false
       rememberCommand(key, "answered")
-      const receipt = receipts.get(key)
+      const receipt = withdrawnCommand ? undefined : receipts.get(key)
       if (receipt !== undefined) receipts.set(key, "confirmed")
       try {
         await write()

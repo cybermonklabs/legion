@@ -275,11 +275,16 @@ Old transcripts with only a tag and a reservation must first recover that exact 
 A refused attempt that kept its card cannot become a user turn through a later frame.
 An accept whose commit or answer is uncertain keeps its reservation and returns the frame for retry without showing its body as a card.
 After restart, that handled attempt first uses the dedicated recovery route.
-Each step that acts on an attempt in this process takes the attempt's one owner first (`actOnAttempt`): a frame's accept, a recovery step, each refusal and reply posted on the attempt but two, and the handoff to Pi.
+Each step that acts on a Send's or an Aside's attempt in this process takes the attempt's one owner first (`actOnAttempt`): a frame's accept, a recovery step, each refusal and reply posted on the attempt but two, and the handoff to Pi.
 The two are the moved-Send reply, which goes out as a relay closes and must not hold up the returned copies of its frame, and the reply to a command a restart interrupted, which the plugin's record of that command keeps every other path from answering.
-A Stop withdraws a Send without taking the owner, and every path that would hand the Send to Pi reads that withdrawal, its record on disk or the cancellation of its pending input, as its action on the attempt.
-A recovery step for an attempt another step holds waits its turn without holding up the rest, and the log says so (`a recovery of a person's Send waits behind another action on it`) and says again when it has ended; when its turn comes it leaves alone an attempt a frame accepted and has not yet handed over.
-When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`), the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it.
+A BTW's reply takes no owner either: no accept, recovery or handoff acts on its attempt.
+A Stop withdraws a Send without taking the owner, and every path that would hand the Send to Pi, settle a frame of it or show it as a card reads that withdrawal, its record on disk or the cancellation of its pending input, as its action on the attempt.
+A Stop that withdraws a Send from Pi's own queue records that withdrawal on disk too, before its answer names the Send, so a recovery answer Dispatch computed before the Stop hands Pi nothing again.
+A frame of a Send that Pi still holds unwritten in its queue, handed by an earlier frame of the same attempt, hands Pi nothing again.
+A withdrawal the Stop recorded is owed the Stop's answer once Dispatch can no longer record it: at once after a restart, and 65 seconds after the record (the live view's 5-second wait for the Stop's answer and its 60-second late window) in the process that made it; until then a frame of the attempt settles at once.
+Once it is owed, the session's start, a heartbeat or a frame of the attempt whose recovery starts after that, and that Dispatch answers with the attempt accepted and not settled, because the Stop's answer never reached it, posts the Stop's error reply once; a recovery that started earlier, or that finds Dispatch holding the Stop's answer, posts nothing.
+A recovery step for an attempt another step holds waits its turn without holding up the rest, and the log says so (`a recovery of a person's Send waits behind another action on it`) and says again when it has ended; when its turn comes it leaves alone an attempt whose accepting frame has not ended yet.
+When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`), the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it; for an attempt a Stop withdrew it makes none.
 After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
 Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
 A definite token-check refusal, or a local failure before the first POST, can keep its card without giving a later frame recovery authority.

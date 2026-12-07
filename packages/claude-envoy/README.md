@@ -875,12 +875,13 @@ New plugins request optional write receipts and send a positive receipt only aft
 An accept with an unresolved commit, a lost committed answer or no stored body authorizes neither a fallback card nor a native turn.
 Claude Code and Codex use the shared acceptance boundary to reject that handoff and leave the frame for listener redelivery.
 Recovery reads the existing acceptance first.
-Each step that acts on an attempt in this process takes the attempt's one owner first: a frame's accept, a recovery pass's step, each refusal and reply posted on the attempt but the queue-full refusal, and the handoff to the host.
-The queue-full refusal answers a Send before its accept, so it takes no owner.
-A Stop records its withdrawal without taking the owner, and every path that would write the Send reads that record as its action on the attempt.
+Each step that acts on a Send's or an Aside's attempt in this process takes the attempt's one owner first: a frame's accept, a recovery pass's step, each refusal and reply posted on the attempt, and the handoff to the host.
+Two posts take no owner: a BTW's reply, which answers an attempt no accept, recovery or handoff acts on, and the queue-full refusal, which answers a Send before its accept.
+A Stop records its withdrawal without taking the owner, and every path that would write the Send, settle a frame of it or show it as a card reads that record as its action on the attempt.
+A frame Dispatch accepted owns its attempt's handoff until the frame ends: another frame that would recover the attempt meanwhile returns to the listener, and its next copy recovers it once the first frame has ended.
 A recovery pass's step for an attempt another step holds waits its turn without holding up the pass, and stderr says so (`the recovery of attempt <message>#<attempt> waits behind another action on that attempt`) and says again when that step has ended.
-When its turn comes, the step leaves alone an attempt a frame accepted and has not yet handed over, and an attempt another step settled.
-When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`), the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it, on Codex as on Claude Code.
+When its turn comes, the step leaves alone an attempt whose accepting frame has not ended yet, and an attempt another step settled.
+When Dispatch answers that the session holds no acceptance of the attempt (`RECOVER_NO_ACCEPTANCE`), the plugin makes one ordinary accept, which gives the turn, or the card when Dispatch refuses it, on Codex as on Claude Code; for an attempt a Stop withdrew it makes none and retires the reservation.
 After that accept settles, this process asks the recovery route about that attempt no more, and confirms its native write directly.
 Another accepted attempt of the message (`ACCEPT_ALREADY_ACCEPTED`) retires the reservation.
 If recovery cannot answer within the existing client call, the current ordered slot ends so later Sends to the same session can arrive.
@@ -898,17 +899,23 @@ If the receipt fails after the Envoy frame was acknowledged, startup and heartbe
 This evidence survives the bounded handled-attempt and row histories until Dispatch confirms the write or answers authoritatively with a stored reply or refusal.
 Delivery and append observation share one pending confirmation and never repeat a successful confirmation.
 Legacy or null receipt metadata keeps the legacy delivery behavior.
-A Send that a Stop withdrew before Claude Code took it, at the bridge, while it still waited in this server's queue, or while its accept was still open, confirms no write.
+A Send that a Stop withdrew before Claude Code took it, at the bridge, while it still waited in this server's queue, while its accept was still open, or before its accept started, confirms no write.
 The Stop records the withdrawal in the session's turn state at once, whatever the accept answers, and settles the frame and answers the live view only once that record is on disk, so no restart after the answer can write the Send.
-A Send whose record could not be written is left out of the Stop's answer, so Dispatch does not mark it Not run, and is answered with an error reply saying a Stop withdrew it; where that reply cannot be posted either, the frame returns to the listener and its next copy goes on as if the Stop came after it.
+A Send whose record could not be written is left out of the Stop's answer, on the bridge path and on the tmux path, so Dispatch does not mark it Not run, and is answered with an error reply saying a Stop withdrew it; where that reply cannot be posted either, the frame returns to the listener and its next copy goes on as if the Stop came after it.
 No recovery pass hands it to Claude Code.
 The record holds across a restart, and stays while the attempt's reservation is held.
 A redelivered frame of its attempt answers the withdrawal again until Dispatch holds it, and is not written.
+A frame of an attempt the Stop withdrew before its accept started makes no accept, and no frame of a withdrawn attempt becomes a card, also where Dispatch refuses its recovery for good.
 Where the bridge withdrew the Send, that frame posts the bridge's reason as the refusal.
+A Stop's own withdrawal whose answer never reached Dispatch is owed that answer once Dispatch can no longer record it: at once after a restart, and 65 seconds after the record (the live view's 5-second wait for the Stop's answer and its 60-second late window) in the process that made it.
+The first redelivered frame or recovery pass whose recovery starts after that, and that Dispatch answers with the attempt accepted and not settled, posts that same error reply once, and the attempt is settled.
+A recovery that started earlier posts nothing, and where Dispatch already holds the Stop's answer, nothing is posted.
+A command a Stop withdrew gets no command reply; where the Stop's answer never reached Dispatch, it gets that error reply once by the same rule.
 
 On resume, the plugin retries a missing command reply without running the command again.
 An interrupted command whose result was lost reports an unknown result.
 A resumed Codex slash refusal reports that Codex did not run the command.
+A Codex slash refusal whose post failed on its frame is posted once by the next recovery pass, and no later pass asks Dispatch about that attempt.
 See `codex/README.md` for Codex's durable native admission boundary and focused published-host proof.
 
 The Agents page reads Claude Code history from the native transcript on the session's host.

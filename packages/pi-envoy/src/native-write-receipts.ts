@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import type { DispatchDelivery } from "@legion/envoy-client/delivery";
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { sessionDirectory, writeAtomically } from "@legion/envoy-client/dispatch-session-directory";
 import { hasErrnoCode } from "@legion/envoy-client/errors";
@@ -9,6 +10,7 @@ import {
   confirmWrite,
   type QueuedRecovery,
   recoverReservations,
+  STOP_ANSWER_WINDOW_MS,
 } from "@legion/pi-shared/accept-user-turn";
 import {
   handledAttemptKey,
@@ -27,7 +29,8 @@ const recordSchema = z.object({
   session_id: z.string().min(1),
   message_id: z.string().min(1),
   attempt: z.number().int().positive(),
-  // `withdrawn`: a Stop withdrew the Send while the plugin still held it, before Oh My Pi had it.
+  // `withdrawn`: a Stop withdrew the Send before Oh My Pi wrote it, while the plugin still held it
+  // or from Oh My Pi's own queue.
   state: z.enum(["accepted", "card", "written", "confirmed", "cancelled", "withdrawn"]),
 });
 type NativeRecord = z.infer<typeof recordSchema>;
@@ -47,6 +50,12 @@ interface Receipt {
   // Old transcripts have no exact native-write record. Recovery must authorize the attempt
   // before its message tag can be used; a handled card is never positive receipt evidence.
   recoverNative: boolean;
+  // From when the answer of the Stop that withdrew the Send is owed to Dispatch, on `now`'s clock
+  // (`UserTurnWithdrawals.owedFrom`): at once for a withdrawal a process before this one
+  // recorded, and `STOP_ANSWER_WINDOW_MS` after its record for one this process recorded, after
+  // which Dispatch records no answer of that Stop. None once a recovery of the attempt finished
+  // the withdrawal (`finishWithdrawal`), or for a Send no Stop withdrew.
+  withdrawalOwedFrom: number | undefined;
 }
 
 /** Owns receipt persistence, exact attempt bindings and the bounded confirmation queue. */
@@ -63,8 +72,14 @@ export class NativeWriteReceipts {
       // Dispatch hears of an attempt's native write only once its command outcome is saved.
       readonly outcomeSaved: (address: CommandAddress) => boolean;
       readonly warn: (error: unknown) => void;
+      /** Posts on the attempt of `delivery`, as the session `session`, the Stop's error reply of a
+       *  Send whose withdrawal's answer is owed, and resolves once Dispatch holds it. Its caller
+       *  holds the attempt's owner. */
+      readonly answerWithdrawal: (session: string, delivery: DispatchDelivery) => Promise<void>;
       /** Hears of each recovery step that waits behind another action on its attempt. */
       readonly queued?: (step: QueuedRecovery) => void;
+      /** The clock withdrawals are timed by, in milliseconds: `Date.now` where none is given. */
+      readonly now?: () => number;
     }
   ) {}
 
@@ -93,6 +108,7 @@ export class NativeWriteReceipts {
         dirty: false,
         sending: false,
         recoverNative: false,
+        withdrawalOwedFrom: undefined,
       };
       this.receipts.set(key, receipt);
     }
@@ -163,8 +179,13 @@ export class NativeWriteReceipts {
           if (record !== undefined) receipt.dirty = true;
         }
       }
-      if (record !== undefined) receipt.state = record.state;
-      else if (!reservations.has(key)) receipt.state = "cancelled";
+      if (record !== undefined) {
+        // A withdrawal this process did not record itself is a process before this one's.
+        if (record.state === "withdrawn" && receipt.state !== "withdrawn") {
+          receipt.withdrawalOwedFrom = Number.NEGATIVE_INFINITY;
+        }
+        receipt.state = record.state;
+      } else if (!reservations.has(key)) receipt.state = "cancelled";
     }
     // Only live message bodies may be inspected. All metadata, including records before the
     // compaction cut and on other branches, was restored above.
@@ -203,15 +224,24 @@ export class NativeWriteReceipts {
       receipt.state !== "card" &&
       receipt.state !== "cancelled" &&
       receipt.state !== "confirmed" &&
-      receipt.state !== "withdrawn"
+      (receipt.state !== "withdrawn" || this.owedNow(receipt))
     );
   }
 
-  /** Records that a Stop withdrew the Send of `address` while the plugin still held it, before
-   *  Oh My Pi had it, and answers whether it did: a Send Oh My Pi already wrote stays written.
-   *  The private record is on disk when this returns true, before the receipt reads as withdrawn,
-   *  and no later answer of the Send's accept, frame of its attempt or restart hands it to Oh My
-   *  Pi. It throws, leaving the receipt as it was, when that record cannot be written. */
+  /** The clock withdrawals are timed by (`withdrawalOwedFrom`). */
+  now(): number {
+    return this.options.now?.() ?? Date.now();
+  }
+
+  private owedNow(receipt: Receipt): boolean {
+    return (receipt.withdrawalOwedFrom ?? Number.POSITIVE_INFINITY) <= this.now();
+  }
+
+  /** Records that a Stop withdrew the Send of `address` before Oh My Pi wrote it, and answers
+   *  whether it did: a Send Oh My Pi already wrote stays written. The private record is on disk
+   *  when this returns true, before the receipt reads as withdrawn, and no later answer of the
+   *  Send's accept, frame of its attempt or restart hands it to Oh My Pi. It throws, leaving the
+   *  receipt as it was, when that record cannot be written. */
   withdraw(address: CommandAddress): boolean {
     const receipt = this.entry(address);
     if (receipt.state === "written" || receipt.state === "confirmed") return false;
@@ -221,12 +251,39 @@ export class NativeWriteReceipts {
     receipt.state = "withdrawn";
     receipt.recoverNative = false;
     receipt.dirty = false;
+    receipt.withdrawalOwedFrom = this.now() + STOP_ANSWER_WINDOW_MS;
     this.appendRecord(record);
     return true;
   }
 
+  /** Records, as `withdraw` does, that a Stop withdrew from Oh My Pi's queue the Send of the
+   *  message `message` the session `session` handed it: the one attempt of that message Dispatch
+   *  accepted. A message no accepted receipt names withdraws nothing. */
+  withdrawHanded(session: string, message: string): void {
+    const receipt = this.nativeAttempt(session, message);
+    if (receipt !== undefined) this.withdraw(receipt.address);
+  }
+
   withdrawn(address: CommandAddress): boolean {
     return this.receipts.get(commandAddressKey(address))?.state === "withdrawn";
+  }
+
+  /** Whether the answer of the Stop that withdrew the Send of `address` is owed now. */
+  withdrawalOwed(address: CommandAddress): boolean {
+    const receipt = this.receipts.get(commandAddressKey(address));
+    return receipt !== undefined && this.owedNow(receipt);
+  }
+
+  /** From when the answer of the Stop that withdrew the Send of `address` is owed, on `now`'s
+   *  clock, or undefined while none is (`withdrawalOwedFrom`). */
+  withdrawalOwedFrom(address: CommandAddress): number | undefined {
+    return this.receipts.get(commandAddressKey(address))?.withdrawalOwedFrom;
+  }
+
+  /** Records that Dispatch holds the outcome of the withdrawn attempt of `address`. */
+  withdrawalAnswered(address: CommandAddress): void {
+    const receipt = this.receipts.get(commandAddressKey(address));
+    if (receipt !== undefined) receipt.withdrawalOwedFrom = undefined;
   }
 
   keepCard(address: CommandAddress): void {
@@ -340,6 +397,10 @@ export class NativeWriteReceipts {
   private async send(receipt: Receipt): Promise<void> {
     if (!this.options.outcomeSaved(receipt.address)) return;
     if (receipt.dirty) this.persist(receipt);
+    if (receipt.state === "withdrawn" && this.owedNow(receipt)) {
+      await this.finishWithdrawal(receipt);
+      return;
+    }
     if (receipt.recoverNative) {
       const key = handledAttemptKey(receipt.address.message_id, receipt.address.attempt);
       // The step reads `recoverNative` when its turn at the attempt's owner comes: a frame of the
@@ -384,11 +445,50 @@ export class NativeWriteReceipts {
     this.persist(receipt);
   }
 
+  /** Recovers a withdrawn attempt whose Stop answer is owed, as one action on its owner
+   *  (`recoverReservations`): Dispatch's answer that it holds the attempt accepted and unsettled
+   *  gets the Stop's error reply, and any other answer, or Dispatch's final refusal, leaves
+   *  nothing owed. A step whose `/recover` started before the answer was owed finishes nothing,
+   *  and the step reads the owed answer when its turn comes: a frame of the attempt may have
+   *  finished it meanwhile. */
+  private async finishWithdrawal(receipt: Receipt): Promise<void> {
+    const { address } = receipt;
+    const key = handledAttemptKey(address.message_id, address.attempt);
+    const answered = async (): Promise<void> => {
+      receipt.withdrawalOwedFrom = undefined;
+    };
+    await recoverReservations({
+      actorId: address.session_id,
+      dispatch: () => this.options.dispatch(address.session_id),
+      recovery: { kind: "native-only" },
+      state: {
+        receiptAttempts: () => (this.owedNow(receipt) ? [key] : []),
+        retireReservation: answered,
+        confirmReceipt: answered,
+        // A withdrawn Send is never written.
+        nativeWritten: () => false,
+        settleNativeWrite: answered,
+      },
+      withdrawals: {
+        withdrawn: () => receipt.state === "withdrawn",
+        now: () => this.now(),
+        owedFrom: () => receipt.withdrawalOwedFrom,
+        answer: (delivery) => this.options.answerWithdrawal(address.session_id, delivery),
+        answered,
+      },
+      warn: (_message, error) => this.options.warn(error),
+      queued: this.options.queued,
+    });
+  }
+
   flush(): void {
     for (const receipt of this.receipts.values()) {
       if (
         !receipt.sending &&
-        (receipt.dirty || receipt.recoverNative || receipt.state === "written")
+        (receipt.dirty ||
+          receipt.recoverNative ||
+          (receipt.state === "withdrawn" && this.owedNow(receipt)) ||
+          receipt.state === "written")
       ) {
         this.pending.add(receipt);
       }

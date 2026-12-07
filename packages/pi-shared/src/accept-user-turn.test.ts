@@ -78,7 +78,8 @@ type AcceptArgs = Parameters<DispatchClient["acceptMessageDelivery"]>;
 
 /** A host as thin as the step allows: the record of handled attempts, the accept route's answer,
  *  and what it was asked, in the order it happened. It holds no reservation a frame could
- *  recover, and retires none. */
+ *  recover, and retires none. Its frames end once the row calls `endFrame`, which ends their
+ *  claims on their attempts' handoffs. */
 function host(
   input: {
     readonly accept?: (...args: AcceptArgs) => unknown;
@@ -92,6 +93,7 @@ function host(
   const entries: { readonly attempt: number; readonly message_id: string }[] = [];
   const order: string[] = [];
   const refusals: UserTurnRefusal[] = [];
+  const frame = Promise.withResolvers<void>();
   return {
     actorId: SESSION,
     canRecover: (_key: string) => false,
@@ -109,6 +111,7 @@ function host(
             return input.accept(...args);
           },
         }) as unknown as DispatchClient),
+    endFrame: () => frame.resolve(),
     entries,
     handle: (key: string, delivery: DispatchDelivery) => {
       order.push(`handle:${key}`);
@@ -116,6 +119,7 @@ function host(
       handled.add(key);
     },
     handled: (key: string) => handled.has(key),
+    handoffEnds: frame.promise,
     retireReservation: (_key: string) => undefined,
     order,
     recorded: handled,
@@ -417,8 +421,9 @@ test("a positive server receipt or stored reply prevents another native handoff"
       rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
     });
     expect(accepted?.receipt).toBe(outcome.write_receipt === "written" ? "written" : "settled");
-    // The host settles such an attempt and hands nothing over, which ends the frame's claim.
-    accepted?.endHandoff();
+    // The host settles such an attempt and hands nothing over, and its frame ends, which ends
+    // the frame's claim.
+    session.endFrame();
   }
 });
 
@@ -626,7 +631,7 @@ test("settled server outcomes outrank receipt evidence even for legacy accepts",
       rendered: renderInbound(personSends("frame"), SESSION, DIRECT),
     });
     expect(accepted?.receipt).toBe("settled");
-    accepted?.endHandoff();
+    session.endFrame();
   }
 });
 
@@ -1112,7 +1117,7 @@ for (const recovered of ["200", "RECOVER_NO_ACCEPTANCE"] as const) {
     expect(handoffs).toEqual([]);
     expect([...reservations.reserved]).toEqual([key]);
     expect(warnings).toEqual([]);
-    accepted?.endHandoff();
+    session.endFrame();
   });
 }
 
@@ -1220,7 +1225,7 @@ test("a frame of an attempt whose accept is open in this process waits for that 
   expect(calls).toEqual(["accept"]);
   expect(retired).toEqual([]);
   expect(session.refusals).toEqual([]);
-  accepted?.endHandoff();
+  session.endFrame();
 });
 
 // A frame of a reserved attempt that arrives while a recovery pass's step holds the attempt waits

@@ -28,15 +28,16 @@ import {
 import { pictureAddresses } from "@legion/envoy-client/dispatch-pictures"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
+  type AcceptedUserTurnDelivery,
   acceptUserTurn,
   actOnAttempt,
-  type FrameUserTurnDelivery,
   isUserTurnCandidate,
   type QueuedRecovery,
   recoverOnAttempt,
   recoverReservations,
   settleReservation,
   type UserTurnAcceptFrame,
+  type UserTurnWithdrawals,
 } from "@legion/pi-shared/accept-user-turn"
 import { withDeliveredPictures } from "@legion/pi-shared/delivery-pictures"
 import {
@@ -170,6 +171,13 @@ export function acceptLanded(messageId: string, error: DispatchWriteLandedError)
 export function withdrawalNotRecorded(messageId: string, error: unknown): string {
   return `could not record that a Stop withdrew message ${messageId} — ${messageFor(error)}`
 }
+
+/** The error reply of a Send a Stop withdrew that no `stopped` answer Dispatch recorded names:
+ *  one whose withdrawal the Stop could not record (`markWaitingPersonMessages`,
+ *  `./envoy-channel-server`), and one whose Stop answer is owed, where Dispatch answers the
+ *  attempt accepted and unsettled (`UserTurnWithdrawals.owedFrom`). */
+export const STOP_WITHDREW_SEND =
+  "Claude Code did not run this message: a Stop withdrew it before it reached the session. Send it again to run it."
 
 /** What stderr says when a recovery pass's step for an attempt waits behind another action on
  *  that attempt (`recoverReservations`' `queued`), and when that step has ended. Every host of
@@ -331,8 +339,7 @@ interface PrepareOptions {
   /** Waits for a Stop after picture reads and before the host write. */
   readonly guardWrite?: GuardPersonWrite
   /** Settles once the channel is done with the frame: the frame's claim on the attempt's
-   *  handoff (`FrameUserTurnDelivery`) ends then at the latest, and otherwise when its handoff
-   *  ends. */
+   *  handoff ends then (`preparedFrame`). */
   readonly handoffEnds?: Promise<unknown>
 }
 
@@ -363,11 +370,53 @@ export interface UserTurnRouter {
     startHandoff: () => void,
     options?: PrepareOptions,
   ): Promise<PreparedUserTurn | undefined>
-  /** Identifies possible turns for admission only; Dispatch still decides whether to accept. */
+  /** Identifies possible turns a Stop could still withdraw, for admission only: none of an
+   *  attempt handled already or withdrawn already. Dispatch still decides whether to accept. */
   withdrawalCandidate?(rendered: RenderInboundResult): DispatchDelivery | undefined
   /** Takes one of the mod's events, to recognise the row each delivered message turned out to
    *  be, which tags that row on the live view's frames. */
   observe(event: ModEvent): void
+}
+
+/**
+ * Prepares a frame (`prepare`) with the end of that frame, which is when the frame's claim on its
+ * attempt's handoff ends (`UserTurnAcceptOptions.handoffEnds`): `frameEnds` where the caller names
+ * it, as the channel does for each frame it runs. A caller that names none runs the frame itself,
+ * so the frame ends with the handoff `prepare` returns, or with `prepare` where that returns none
+ * or fails.
+ */
+export async function preparedFrame(
+  frameEnds: Promise<unknown> | undefined,
+  prepare: (frameEnds: Promise<unknown>) => Promise<PreparedUserTurn | undefined>,
+): Promise<PreparedUserTurn | undefined> {
+  if (frameEnds !== undefined) return prepare(frameEnds)
+  const ended = Promise.withResolvers<void>()
+  const end = (): void => ended.resolve()
+  let prepared: PreparedUserTurn | undefined
+  try {
+    prepared = await prepare(ended.promise)
+  } catch (error) {
+    end()
+    throw error
+  }
+  if (prepared === undefined) {
+    end()
+    return undefined
+  }
+  const { handoff } = prepared
+  return {
+    ...prepared,
+    handoff: () => {
+      try {
+        const outcome = handoff()
+        void Promise.resolve(outcome).then(end, end)
+        return outcome
+      } catch (error) {
+        end()
+        throw error
+      }
+    },
+  }
 }
 
 /** The text a row's content holds, so a row can be recognised by the message it carries: its text
@@ -454,8 +503,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     rendered: RenderInboundResult,
     checkRecipient: () => void,
     frame: UserTurnAcceptFrame | undefined,
-    handoffEnds: Promise<unknown> | undefined,
-  ): Promise<FrameUserTurnDelivery | undefined> =>
+    handoffEnds: Promise<unknown>,
+  ): Promise<AcceptedUserTurnDelivery | "withdrawn" | undefined> =>
     acceptUserTurn({
       actorId: options.sessionId(),
       canRecover: state.canRecover,
@@ -467,6 +516,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       handled: state.handled,
       rendered,
       retireReservation: state.retireReservation,
+      withdrawals,
       warn: (refusal) => {
         const { delivery } = refusal
         if (refusal.reason === "handled") {
@@ -603,23 +653,48 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
    * unless the request asks for a follow-up (`replyAfterAnswer`,
    * `packages/envoy/internal/dispatch/api/message_delivery.go`) - so without the ask the output
    * a waiting reply promised never reaches the person. Each answer is one action on the attempt
-   * (`actOnAttempt`), and the ask is decided inside it, so a waiting reply and the output racing
-   * it cannot both be the first.
+   * (`actOnAttempt`), and the ask is decided inside it (`postHeld`), so a waiting reply and the
+   * output racing it cannot both be the first.
    */
   const post = (
     delivery: DispatchDelivery,
     result: { readonly body?: string; readonly error?: string },
+  ): Promise<void> =>
+    actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), () => postHeld(delivery, result))
+
+  /** Posts one answer to a delivery as an action on its attempt that the caller holds (`post`). */
+  const postHeld = async (
+    delivery: DispatchDelivery,
+    result: { readonly body?: string; readonly error?: string },
   ): Promise<void> => {
     const key = handledAttemptKey(delivery.id, delivery.attempt)
-    return actOnAttempt(key, async () => {
-      const followUp = answered.has(key)
-      if (!followUp) {
-        // A reply Dispatch refused leaves the attempt unsettled, and a follow-up on an unsettled
-        // attempt is inserted as the first reply anyway, so the record is kept either way.
-        rememberBounded(answered, key, ANSWERED_DELIVERIES_MAX)
+    const followUp = answered.has(key)
+    if (!followUp) {
+      // A reply Dispatch refused leaves the attempt unsettled, and a follow-up on an unsettled
+      // attempt is inserted as the first reply anyway, so the record is kept either way.
+      rememberBounded(answered, key, ANSWERED_DELIVERIES_MAX)
+    }
+    await reply(delivery, { ...result, followUp })
+  }
+
+  /** This session's record of its Stops' withdrawals, as the shared accept step and recovery read
+   *  it. A withdrawal whose Stop answer Dispatch never recorded, from a process before this one or
+   *  from this one once Dispatch can no longer record it, is answered, where Dispatch answers the
+   *  attempt accepted and unsettled, with the error reply a Stop posts where no answer of it names
+   *  the Send (`STOP_WITHDREW_SEND`), as the attempt's action its caller holds. */
+  const withdrawals: UserTurnWithdrawals = {
+    withdrawn: (key) => state.withdrawal(key) !== undefined,
+    now: state.now,
+    owedFrom: state.withdrawalOwedFrom,
+    answer: async (delivery) => {
+      try {
+        await postHeld(delivery, { error: STOP_WITHDREW_SEND })
+      } catch (error) {
+        if (!(error instanceof DispatchWriteLandedError)) throw error
+        warn(replyWarning(delivery.id, error))
       }
-      await reply(delivery, { ...result, followUp })
-    })
+    },
+    answered: state.confirmReceipt,
   }
 
   /** Posts one reply to a delivery, naming on stderr how it ended (`replyWarning`): posted, where
@@ -756,39 +831,32 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
 
   /**
    * What the channel hands off for a frame Dispatch accepted (`prepare`). The frame owns the
-   * attempt's handoff until the handoff returned here ends, or until nothing is left to hand off;
-   * `endHandoff` then lets a recovery step or another frame of the attempt act on it again.
+   * attempt's handoff until the frame ends (`preparedFrame`), whatever it hands off.
    */
   const preparedTurn = async (
-    accept: FrameUserTurnDelivery,
+    accept: AcceptedUserTurnDelivery,
     rendered: RenderInboundResult,
     startHandoff: () => void,
     guardWrite: GuardPersonWrite | undefined,
   ): Promise<PreparedUserTurn> => {
-    const { delivery, turn, endHandoff } = accept
+    const { delivery, turn } = accept
     const key = handledAttemptKey(delivery.id, delivery.attempt)
     if (accept.receipt === "settled" || accept.receipt === "written") {
       await actOnAttempt(key, () => settleReservation(state, key, accept))
-      endHandoff()
       return { handoff: startHandoff }
     }
     const plain = (handoff: () => Promise<PersonWriteOutcome>): PreparedUserTurn => ({
       acceptedKind: "plain",
       ...(accept.receipt === "unwritten" ? { unconfirmedWrite: true } : {}),
-      handoff: async () => {
-        try {
-          return await handoff()
-        } finally {
-          endHandoff()
-        }
-      },
+      handoff,
     })
     const withdrawal = state.withdrawal(key)
     if (withdrawal !== undefined) {
       // A Stop withdrew this attempt's write, in this process or before its restart, and
       // Dispatch's answer does not settle it yet. The frame answers the withdrawal again, so the
       // Send is never written after its Stop: a write the Stop held back settles in silence, and
-      // a bridge's withdrawal posts its reason as the refusal (`bridgeWithdrew`).
+      // a bridge's withdrawal posts its reason as the refusal (`bridgeWithdrew`). A withdrawal
+      // whose answer was owed got its error reply from the accept step (`withdrawals`).
       return plain(async () => {
         startHandoff()
         return withdrawnOutcome(withdrawal)
@@ -802,7 +870,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           void runTyped(delivery, turn.body).catch((error: unknown) => {
             warn(`a command from Dispatch failed — ${messageFor(error)}`)
           })
-          endHandoff()
         },
       }
     }
@@ -812,7 +879,6 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         : undefined
     if (state.nativeWritten(key)) {
       await written?.()
-      endHandoff()
       return { handoff: startHandoff }
     }
     return plain(async () => {
@@ -844,6 +910,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
           state,
           recovery: { kind: "native-only" },
+          withdrawals,
           warn: (id, error) => warn(`could not recover Claude message ${id}: ${messageFor(error)}`),
           queued: (step) => logQueuedRecovery(options.log, step),
         })
@@ -856,7 +923,9 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     withdrawalCandidate(rendered) {
       if (!isUserTurnCandidate(rendered)) return undefined
       const { delivery } = rendered
-      return state.handled(handledAttemptKey(delivery.id, delivery.attempt)) ? undefined : delivery
+      const key = handledAttemptKey(delivery.id, delivery.attempt)
+      // A Stop has nothing to withdraw of an attempt handled already, or withdrawn already.
+      return state.handled(key) || state.withdrawal(key) !== undefined ? undefined : delivery
     },
     async prepare(rendered, checkRecipient, startHandoff, { frame, guardWrite, handoffEnds } = {}) {
       const btw = rendered.delivery
@@ -868,14 +937,25 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           },
         }
       }
-      const accept = await accepted(rendered, checkRecipient, frame, handoffEnds)
-      if (accept === undefined) return undefined
-      try {
-        return await preparedTurn(accept, rendered, startHandoff, guardWrite)
-      } catch (error) {
-        accept.endHandoff()
-        throw error
-      }
+      if (!isUserTurnCandidate(rendered)) return undefined
+      const key = handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)
+      return preparedFrame(handoffEnds, async (frameEnds) => {
+        const accept = await accepted(rendered, checkRecipient, frame, frameEnds)
+        if (accept === "withdrawn") {
+          // A Stop withdrew the attempt before this session held a reservation of it, or
+          // Dispatch refused the attempt for good after its Stop: the frame answers the
+          // withdrawal again, with no accept and no card.
+          const withdrawal = state.withdrawal(key) ?? ""
+          return {
+            handoff: async () => {
+              startHandoff()
+              return withdrawnOutcome(withdrawal)
+            },
+          }
+        }
+        if (accept === undefined) return undefined
+        return preparedTurn(accept, rendered, startHandoff, guardWrite)
+      })
     },
     observe(event) {
       // The Claude Code session was handed this event before the router was (`startAgentStream`,
@@ -921,10 +1001,11 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
   }
 }
 
-/** A restart retries missing command replies, never the command itself. Stored replies win.
- *  Each reply is one action on its attempt's owner (`recoverOnAttempt`): one whose attempt another
- *  action holds waits its turn without holding up the pass, `log` says so
- *  (`logQueuedRecovery`), and it reads the command's state when its turn comes. */
+/** A restart retries missing command replies, never the command itself. Stored replies win, and
+ *  a command a Stop withdrew settles with no reply (`UserTurnState.settleCommand`). Each reply is
+ *  one action on its attempt's owner (`recoverOnAttempt`): one whose attempt another action holds
+ *  waits its turn without holding up the pass, `log` says so (`logQueuedRecovery`), and it reads
+ *  the command's state when its turn comes. */
 export async function recoverCommandReplies(
   options: Pick<UserTurnRouterOptions, "state" | "dispatch" | "warn" | "log">,
   refusal: string | undefined,

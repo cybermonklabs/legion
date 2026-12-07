@@ -961,6 +961,27 @@ test("a tmux stop joins another press, sends one Esc, and waits for the exact ab
   expect(terminal.logs[0]).toContain('"path":"tmux"')
 })
 
+// The mod's commit names every waiting message the withdrawal was armed with. As on the bridge
+// path, the stop's answer names one of them only once its withdrawal's record is on disk: one
+// whose record could not be written is left out, so Dispatch does not mark it Not run.
+test("a tmux stop's answer leaves out each armed waiting message whose withdrawal record is not on disk", async () => {
+  const terminal = terminalStop({
+    mark: () => ({
+      ids: async () => [messageId(20), messageId(21)],
+      finish: async (stopped) => (stopped === undefined ? [] : [messageId(20)]),
+    }),
+  })
+  const stop = terminal.stop.stopTurn(TURN)
+  await terminal.keyed
+  const { token, waiting } = await terminal.armed
+  expect(waiting).toEqual([messageId(20), messageId(21)])
+  terminal.complete({
+    stopReason: "aborted",
+    stop: { token, withdrawn: [messageId(10), messageId(20), messageId(21)] },
+  })
+  expect(await stop).toEqual({ outcome: "stopped", withdrawn: [messageId(10), messageId(20)] })
+})
+
 test("a tmux stop whose turn ends naturally or whose key fails restores its marks", async () => {
   const finishes: boolean[] = []
   const mark = () => ({

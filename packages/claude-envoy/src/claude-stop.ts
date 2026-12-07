@@ -220,6 +220,8 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
     const remaining = (): number => Math.max(1, deadline - Date.now())
     const completion = Promise.withResolvers<ClaudeStopOutcome>()
     let armRequested = false
+    /** The waiting messages the armed withdrawal names, which the mod's commit names back. */
+    let armedWaiting: readonly string[] = []
     let keyAttempted = false
     let ended = false
     const unwatch = mod.watchStopEvents((event) => {
@@ -242,14 +244,17 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       const state = await mod.stopState(remaining())
       if (!state.interactive) throw new Error("the Claude Code session is not interactive")
       if (state.turnId !== turn || ended) return { outcome: "nothing" }
-      const waiting = (await marked.ids?.()) ?? []
+      armedWaiting = (await marked.ids?.()) ?? []
       const sent = await pane.key(
         "Escape",
         {
           ready: async () => {
             if (!stillCurrent()) return false
             armRequested = true
-            const armed = await mod.armStop({ turnId: turn, token, deadline, waiting }, remaining())
+            const armed = await mod.armStop(
+              { turnId: turn, token, deadline, waiting: armedWaiting },
+              remaining(),
+            )
             return armed && stillCurrent()
           },
           current: stillCurrent,
@@ -282,11 +287,15 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       const committed = await mod.cancelStop(token, Math.max(1, answerBy - Date.now()))
       if (committed !== undefined) outcome = withdrawalOutcome(committed)
     }
-    const waiting = await marked.finish(
+    const recorded = await marked.finish(
       outcome.outcome === "stopped" ? outcome.withdrawn : undefined,
     )
     if (outcome.outcome === "stopped") {
-      outcome = { outcome: "stopped", withdrawn: [...new Set([...outcome.withdrawn, ...waiting])] }
+      // The mod's commit names every waiting message the withdrawal was armed with. As on the
+      // bridge path, the answer names one of them only once its withdrawal's record is on disk:
+      // Dispatch marks Not run every message the answer names.
+      const named = outcome.withdrawn.filter((id) => !armedWaiting.includes(id))
+      outcome = { outcome: "stopped", withdrawn: [...new Set([...named, ...recorded])] }
     }
     const result =
       outcome.outcome === "cannot_stop" && outcome.reason === NOT_TAKEN

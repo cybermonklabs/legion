@@ -104,6 +104,9 @@ test("a recovery pass while a frame's accept of its attempt is open posts nothin
       if (type === NATIVE_WRITE_RECEIPT_ENTRY) records.push(data);
     },
     outcomeSaved: () => true,
+    answerWithdrawal: async () => {
+      throw new Error("no Stop withdrew this Send");
+    },
     warn: (error) => {
       warnings.push(error);
     },
@@ -121,6 +124,7 @@ test("a recovery pass while a frame's accept of its attempt is open posts nothin
     [{ type: "message", message: { role: "user", tag: MESSAGE, content: "stored words" } }]
   );
   // The frame, as the extension's accept step takes it (`acceptedUserTurn`).
+  const frameEnded = Promise.withResolvers<void>();
   const frame = acceptUserTurn({
     rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
     actorId: SESSION,
@@ -128,6 +132,7 @@ test("a recovery pass while a frame's accept of its attempt is open posts nothin
     dispatch: async () => client,
     handle: () => undefined,
     handled: () => true,
+    handoffEnds: frameEnded.promise,
     canRecover: () => receipts.recoverable(address),
     retireReservation: () => receipts.cancel(address),
     warn: (refusal) => {
@@ -148,7 +153,7 @@ test("a recovery pass while a frame's accept of its attempt is open posts nothin
   expect(accepted.receipt).toBe("written");
   // The extension's settle of the frame's answer, one action on the attempt (`acceptForHandoff`).
   await actOnAttempt(key, () => receipts.accepted(address, accepted));
-  accepted.endHandoff();
+  frameEnded.resolve();
   await Promise.all(waited);
   receipts.flush();
   expect(requests).toEqual(["recover"]);
@@ -159,7 +164,8 @@ test("a recovery pass while a frame's accept of its attempt is open posts nothin
 
 // A Stop's withdrawal is on disk before the receipt reads as withdrawn, and a withdrawal whose
 // record cannot be written leaves the receipt as it was: the Stop's answer names only what a
-// restart would find withdrawn.
+// restart would find withdrawn. A restart finds the withdrawal's answer owed, so recovery may still
+// read the attempt until that answer is finished.
 test("a withdrawal is on disk before it counts, and one whose record cannot be written withdraws nothing", async () => {
   const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
   const root = stateRoots();
@@ -173,6 +179,7 @@ test("a withdrawal is on disk before it counts, and one whose record cannot be w
       },
       outcomeSaved: () => true,
       warn: () => undefined,
+      answerWithdrawal: async () => undefined,
     });
   const blocked = receipts({ DISPATCH_STATE_DIR: `${import.meta.path}/not-a-directory` });
   blocked.reserve(address);
@@ -184,6 +191,8 @@ test("a withdrawal is on disk before it counts, and one whose record cannot be w
   recorded.reserve(address);
   expect(recorded.withdraw(address)).toBe(true);
   expect(recorded.withdrawn(address)).toBe(true);
+  expect(recorded.withdrawalOwed(address)).toBe(false);
+  expect(recorded.recoverable(address)).toBe(false);
   expect(records).toEqual([{ ...address, state: "withdrawn" }]);
   // A restarted process reads the private record alone and finds the Send withdrawn.
   const restarted = receipts({ DISPATCH_STATE_DIR: root });
@@ -198,6 +207,10 @@ test("a withdrawal is on disk before it counts, and one whose record cannot be w
     ],
     []
   );
+  expect(restarted.withdrawn(address)).toBe(true);
+  expect(restarted.withdrawalOwed(address)).toBe(true);
+  expect(restarted.recoverable(address)).toBe(true);
+  restarted.withdrawalAnswered(address);
   expect(restarted.withdrawn(address)).toBe(true);
   expect(restarted.recoverable(address)).toBe(false);
 });

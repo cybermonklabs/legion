@@ -207,6 +207,7 @@ import {
   createUserTurnRouter,
   type PreparedUserTurn,
   replyWarning,
+  STOP_WITHDREW_SEND,
   type UserTurnRouter,
   type UserTurnRouterOptions,
   withdrawalNotRecorded,
@@ -1110,7 +1111,7 @@ export function createChannelDelivery(input: {
         )
       }
       /** Settles once this frame's run has ended: a Send's claim on its attempt's handoff ends
-       *  then at the latest (`UserTurnRouter.prepare`'s `handoffEnds`). */
+       *  then (`UserTurnRouter.prepare`'s `handoffEnds`). */
       const frameDone = Promise.withResolvers<void>()
       const prepared: Promise<PreparedChannelHandoff | undefined> | undefined =
         routing === undefined
@@ -1315,12 +1316,7 @@ export function createChannelDelivery(input: {
                 onDisk
                   ? "withdrawn"
                   : actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), () =>
-                      refuse(
-                        delivery,
-                        recipient,
-                        "Stop's withdrawal",
-                        "Claude Code did not run this message: a Stop withdrew it before it reached the session. Send it again to run it.",
-                      ),
+                      refuse(delivery, recipient, "Stop's withdrawal", STOP_WITHDREW_SEND),
                     ),
               )
             })
