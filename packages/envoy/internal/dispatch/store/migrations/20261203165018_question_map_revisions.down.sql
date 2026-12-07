@@ -10,10 +10,10 @@
 -- down, and this file last. The triggers go first here too, in the reverse of the order the first
 -- text made them, so nothing writes the revisions while they go. The nine tables' triggers carry
 -- `if exists` because their own rollbacks run first and drop them. Run after those, this file finds
--- none of them and holds no lock on the nine tables. Run
--- before them while a Dispatch process serves, this file would take ACCESS EXCLUSIVE on the nine
--- tables in one transaction, and could deadlock with a writer. It therefore runs before them only
--- while no Dispatch process serves. The two triggers on messages carry `if exists` because only the
+-- none of them and holds no lock on the nine tables. Run before them while a Dispatch process
+-- serves, each of its drops takes ACCESS EXCLUSIVE on its table, and run as one transaction it holds
+-- those locks together and could deadlock with a writer. It therefore runs before them only while
+-- no Dispatch process serves. The two triggers on messages carry `if exists` because only the
 -- first text made them. Then messages_search_items_queue() takes back the body 20261201082432
 -- created, byte for byte, so that it calls no bump once the bumps are gone; on a database that ran
 -- the first text that body is already the one it holds. Then the functions go,

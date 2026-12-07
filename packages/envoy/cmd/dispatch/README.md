@@ -4876,7 +4876,7 @@ The release before it neither reads nor writes the new tables, and the triggers 
 Each of the nine has a `.down.sql` that drops its own triggers, and `20261203165018_question_map_revisions.down.sql` drops what the migration made, on a database that ran either text, the nine tables' triggers included, and gives `messages_search_items_queue()` back the body `20261201082432` created;
 its drops of those triggers use `if exists`, so after the nine down files it finds none of them and holds no lock on the nine tables.
 An operator runs them by hand once no build that reads the revisions serves, the nine from `20261203165027` down, then `20261203165018`'s.
-Run before the nine while a Dispatch process serves, `20261203165018`'s would take `ACCESS EXCLUSIVE` on the nine tables in one transaction and could deadlock with a writer, so it runs only after the nine, or while no Dispatch process serves.
+Run before the nine while a Dispatch process serves, each of `20261203165018`'s drops takes `ACCESS EXCLUSIVE` on its table, and run as one transaction it holds those locks together and could deadlock with a writer, so it runs only after the nine, or while no Dispatch process serves.
 
 Migration `20261130120654_search_records` creates the two tables of the search record ([Search](#search)).
 `search_records` holds one row for each search `runSearch` handles, which the search inserts once it has answered, in one statement on the server's background work, and which the maintenance sweep deletes 90 days after its `searched_at`;
