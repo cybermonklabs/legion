@@ -20,7 +20,8 @@
 // `nativeAdmissionReady` then returns true at once; the shipped bundle has no such switch.
 //
 // A wrapper around the shipped admission hook records each `UserPromptSubmit` decision, and a
-// prelude of the installed `dist/envoy-channel.js` records each plugin process with its parent.
+// prelude of the installed `dist/envoy-channel.js` records each plugin process with its parent and
+// copies each line it writes on stderr to `plugin-stderr/<pid>.log` under the fixture's evidence.
 // Once the thread's first turn has ended, the fixture prints one `served-codex-shared-ready` record
 // with the thread id (the Dispatch session id), the processes and the paths the driver reads, and
 // the plugin's own refusal texts. It then reads one JSON command per line on stdin until EOF, and
@@ -98,6 +99,7 @@ const installed = join(codexHome, "plugins", "cache", marketName, "codex-envoy",
 const stateDirectory = join(codexHome, "plugins", "data", `codex-envoy-${marketName}`)
 const decisions = join(root, "decisions.jsonl")
 const launchLog = join(root, "plugin-processes.jsonl")
+const pluginStderr = join(root, "plugin-stderr")
 const modelRequests = join(root, "model-request-identities.jsonl")
 const terminalLog = join(root, "terminal.log")
 const env: Record<string, string> = {
@@ -725,13 +727,22 @@ process.stdout.write(output);
     bundle = bundle.replace(readiness, (line) => `${line}\n  return true;`)
   }
   // Each plugin process, with its start and its parent: the shared app server, or the plugin
-  // server a standby (`--codex-standby`) was started by.
+  // server a standby (`--codex-standby`) was started by. Each line it writes on stderr goes to
+  // Codex as before and to `plugin-stderr/<pid>.log` too: Codex commits its log rows in batches,
+  // late for a run that reads a line while it holds an accept open.
   writeFileSync(
     channel,
-    `import { appendFileSync as fixtureAppendFileSync, readFileSync as fixtureReadFileSync } from "node:fs";
+    `import { appendFileSync as fixtureAppendFileSync, mkdirSync as fixtureMkdirSync, readFileSync as fixtureReadFileSync } from "node:fs";
 {
 const stat = fixtureReadFileSync("/proc/self/stat", "utf8");
 fixtureAppendFileSync(${JSON.stringify(launchLog)}, JSON.stringify({ pid: process.pid, start: stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19], parent: process.ppid, standby: process.argv[2] === "--codex-standby" }) + "\\n");
+fixtureMkdirSync(${JSON.stringify(pluginStderr)}, { recursive: true });
+const fixtureStderrFile = ${JSON.stringify(pluginStderr)} + "/" + process.pid + ".log";
+const fixtureStderrWrite = process.stderr.write.bind(process.stderr);
+process.stderr.write = (chunk, ...rest) => {
+  fixtureAppendFileSync(fixtureStderrFile, chunk);
+  return fixtureStderrWrite(chunk, ...rest);
+};
 }
 ${bundle}`,
   )

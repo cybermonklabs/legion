@@ -1,5 +1,4 @@
-import { Database } from "bun:sqlite";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { completeLines } from "../../../packages/test-fixtures/src/transcript-lines";
 import { span, until as waitFor } from "../../../packages/test-fixtures/src/wait";
@@ -549,7 +548,7 @@ async function endInFlight(
       scenario,
       id,
       hold: accept,
-      lines: (key) => codexLogLines(fixture.codexHome, key),
+      lines: (key) => pluginStderrLines(fixture.evidence, key),
       // A card of the Send is a user row of the thread that names its body, not its id.
       reached: () => {
         const rows = codexUserRows(fixture.transcriptPath, id);
@@ -822,27 +821,22 @@ function turnEnded(transcriptPath: string, token: string): boolean {
   return asked >= 0 && rows.slice(asked + 1).some((row) => row.payload?.type === "task_complete");
 }
 
-// What the plugin server's stderr says of the recovery steps of the attempt `key`: Codex keeps an
-// MCP server's stderr lines in its log database (`logs_2.sqlite` in the Codex home), each as
-// `MCP server stderr (<program>): <line>`, with the app server process that ran it.
-function codexLogLines(codexHome: string, key: string): RecoveryLines {
-  const file = join(codexHome, "logs_2.sqlite");
-  if (!existsSync(file)) return {};
-  const db = new Database(file, { readonly: true });
-  try {
-    const said: RecoveryLines = {};
-    for (const { body, process } of db
-      .query<{ body: string; process: string | null }, [string]>(
-        "SELECT feedback_log_body AS body, process_uuid AS process FROM logs WHERE feedback_log_body LIKE ? ORDER BY id"
-      )
-      .all(`%the recovery of attempt ${key} %`)) {
-      const step = channelRecoveryStep(body, key);
-      if (step !== undefined) said[step] ??= `${file}, app server process ${process}`;
+// What the plugin servers' stderr says of the recovery steps of the attempt `key`: the fixture
+// copies each plugin process's stderr lines to `plugin-stderr/<pid>.log` under its evidence, as
+// they are written. Codex's own log database (`logs_2.sqlite` in the Codex home) keeps them too,
+// but commits its rows in batches, too late to read while an accept is held.
+function pluginStderrLines(evidence: string, key: string): RecoveryLines {
+  const directory = join(evidence, "plugin-stderr");
+  const said: RecoveryLines = {};
+  if (!existsSync(directory)) return said;
+  for (const name of readdirSync(directory)) {
+    const file = join(directory, name);
+    for (const line of completeLines(readFileSync(file, "utf8"))) {
+      const step = channelRecoveryStep(line, key);
+      if (step !== undefined) said[step] ??= file;
     }
-    return said;
-  } finally {
-    db.close();
   }
+  return said;
 }
 
 function decisions(file: string): Decision[] {

@@ -5166,6 +5166,7 @@ Each case runs a served fixture of its own, `packages/claude-envoy/tests/codex-s
 It installs this checkout's Codex plugin into a fresh Codex home through the host's own marketplace commands, writes hook trust through Codex's own `config/batchWrite`, as a person's review in `/hooks` does, starts the daemon with `codex app-server daemon start`, and runs a plain `codex` client in a terminal of its own.
 The client's thread runs in the shared app server: the fixture requires the plugin server's parent to be `codex app-server --managed-daemon` and the thread's record of that app server to exist.
 A wrapper around the shipped admission hook records each `UserPromptSubmit` decision; the installed MCP plugin uses the served stack's configuration, the real `DispatchClient` and the listener relay, and only the model is a stand-in.
+A prelude of the installed `dist/envoy-channel.js` records each plugin process with its parent, and copies each line the process writes on stderr, which still reaches Codex, to `plugin-stderr/<pid>.log` in the fixture's evidence directory.
 The fixture hands the plugin the run's heartbeat as `ENVOY_HEARTBEAT_MS`, as the stack hands its own sessions, so the thread reads live through the run's live window.
 
 - `shared-trusted`: every plugin hook is trusted.
@@ -5224,7 +5225,8 @@ Within 5 s of the hold's start, the run waits for a recovery pass's step for tha
 On Claude Code and Codex that point is the channel's stderr line `the recovery of attempt <message>#<attempt> waits behind another action on that attempt`.
 At a build with no owner of the attempt, such as `c15853e8`, it is the proxy's record of a `/recover` of the attempt answered 200.
 Claude Code keeps none of an MCP server's stderr once it has connected, so the driver rewrites the Claude session's `mcp.json` (restored at cleanup) to start the channel through `channel-stderr.sh`, which appends the channel's stderr to `channel-stderr/<pid>.log` in the evidence directory; the case first replaces a Claude Code process the stack started before that rewrite.
-Codex keeps each line of an MCP server's stderr in `logs_2.sqlite` in its home, as `MCP server stderr (bun): …` with the app server process that ran it; the `take` process writes it as a `log` record.
+On shared Codex the run reads the plugin servers' `plugin-stderr/<pid>.log`: Codex keeps the same lines in `logs_2.sqlite` in its home, as `MCP server stderr (bun): …`, but commits its rows in batches, and in a served run the queued line was not readable there within 5 s of being written.
+The `take` process writes the line as a `log` record.
 The run then lets the answer go and waits, within 5 s, for that step's end: the line `the recovery of attempt <message>#<attempt> that waited has ended`, or, at a build with no owner, the refusal post that ends the handling of that `/recover`'s answer.
 Each hold ends well inside the 10 s after which every host's accept gives up.
 Two heartbeats after the first refusal post, the run records `open-accept-recovery`: the hold's start and release, the point seen and when, the attempt's `/recover` requests while the answer was held with their answers, every refusal post of the Send, and the Send's user rows and cards.
@@ -5249,7 +5251,7 @@ Each run records `stop-open-accept`.
 Codex offers no Stop: nothing under `packages/claude-envoy/src/codex/` wires `turnStop`, so step (11) does not run there.
 Steps (9) and (11) run in `all`.
 
-The negative control of step (9) runs `codex-shared-recovery-slash` from a scratch checkout of `c15853e86a92cc2043a2101fb3d570bbd8092c30` with only this proof's driver files copied in: this driver, `lib/` and `packages/claude-envoy/tests/codex-served-recovery.ts`, and no product code.
+The negative control of step (9) runs `codex-shared-recovery-slash` from a scratch checkout of `c15853e86a92cc2043a2101fb3d570bbd8092c30` with only this proof's driver files copied in: this driver, `lib/`, `packages/claude-envoy/tests/codex-served-recovery.ts` and `packages/claude-envoy/tests/codex-shared-admission.ts`, and no product code.
 There `/recover` answers 200 while the accept is open, the refusal is posted twice, and step (9) fails on its count of refusal posts.
 The negative control of step (11) runs `stop-open-accept` against a build that defers the withdrawal until the accept ends: it stores no withdrawal while the answer is held, and the run fails on the line that names what is missing.
 Both are recorded evidence, and neither is part of `all`.
