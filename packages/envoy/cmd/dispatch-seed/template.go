@@ -255,7 +255,7 @@ func (s templateStep) build(ctx context.Context, conn *pgx.Conn, server *url.URL
 	if err := execWhileInUse(ctx, conn, cloneStatement(building, template.migrated)); err != nil {
 		return fmt.Errorf("clone the migrated template %s into %s: %w", template.migrated, building, err)
 	}
-	if _, err := conn.Exec(ctx, testdb.WithoutJIT(identifier(building))); err != nil {
+	if _, err := conn.Exec(ctx, testdb.WithoutJIT(building)); err != nil {
 		return fmt.Errorf("turn JIT off on %s: %w", building, err)
 	}
 	buildURL := testdb.DatabaseURL(*server, building)

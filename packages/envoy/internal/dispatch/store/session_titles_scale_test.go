@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The inputs of TestSessionTitlesBootScale, which only scripts/session-titles-scale.sh sets:
@@ -133,7 +134,9 @@ func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load 
 	if err != nil {
 		t.Fatalf("open the run's database: %v", err)
 	}
-	t.Cleanup(database.Pool.Close)
+	t.Cleanup(func() {
+		testwait.Returns(t, "every connection of the pool on the run's database to come back, so the pool closes", database.Pool.Close)
+	})
 
 	// 1. Every shipped migration up to the slice's last version but the four, in version order.
 	lastVersion := migrateSessionTitlesScaleFixture(t, database)

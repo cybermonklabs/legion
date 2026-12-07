@@ -122,7 +122,7 @@ func (s cloneStep) clone(ctx context.Context, conn *pgx.Conn, target string) (bo
 	if err := execWhileInUse(ctx, conn, cloneStatement(target, s.template)); err != nil {
 		return false, fmt.Errorf("clone %s into %s: %w", s.template, target, err)
 	}
-	if _, err := conn.Exec(ctx, testdb.WithoutJIT(identifier(target))); err != nil {
+	if _, err := conn.Exec(ctx, testdb.WithoutJIT(target)); err != nil {
 		return true, fmt.Errorf("turn JIT off on %s: %w", target, err)
 	}
 	return true, nil
