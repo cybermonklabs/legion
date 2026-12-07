@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -13,20 +12,22 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// heldDisconnectLine is a slog handler whose write of the client's first `envoy nats disconnected`
-// line takes hold, as a write that waits on its sink (a file under write-back, a full pipe) does: a
-// stand-in's latency, on the clock the waits read (testwait.Pause). Every other record returns at
-// once.
+// heldDisconnectLine is a slog handler whose write of the client's `envoy nats disconnected` line
+// closes entered, once, and then takes hold until release is closed, as a write that waits on its
+// sink (a file under write-back, a full pipe) does. Every other record, and that line once release
+// is closed, returns at once.
 type heldDisconnectLine struct {
-	hold time.Duration
-	once sync.Once
+	entered chan struct{}
+	enter   sync.Once
+	release chan struct{}
 }
 
 func (h *heldDisconnectLine) Enabled(context.Context, slog.Level) bool { return true }
 
 func (h *heldDisconnectLine) Handle(_ context.Context, record slog.Record) error {
 	if record.Message == "envoy nats disconnected" {
-		h.once.Do(func() { testwait.Pause(h.hold) })
+		h.enter.Do(func() { close(h.entered) })
+		<-h.release
 	}
 	return nil
 }
@@ -35,14 +36,10 @@ func (h *heldDisconnectLine) WithAttrs([]slog.Attr) slog.Handler { return h }
 
 func (h *heldDisconnectLine) WithGroup(string) slog.Handler { return h }
 
-// disconnectLineHold is how long the row's disconnect line takes to write: past the client's
-// ReconnectWait (shortReconnectWait, 20 ms), after which nats.go dials the server again, so the
-// reconnect comes while the line is still being written.
-const disconnectLineHold = 2 * time.Second
-
 // A KV read waited for through BoundedOn, lost with its connection, fails with
 // ErrRequestLostWithConnection within lostRequestAfterReconnect of the reconnect while the
-// client's `envoy nats disconnected` line takes disconnectLineHold to write. nats.go runs a
+// client's `envoy nats disconnected` line is held in its logger's handler (heldDisconnectLine)
+// until the row's cleanup, after its verdict, however late the reconnect comes. nats.go runs a
 // connection's callbacks one after another on one goroutine, so a line written there would hold
 // the reconnect's report, and the connection watch the read waits under, until the write ended.
 // DisconnectedErrCB hands its line to the connection's writer (callbackLines) and returns, so the
@@ -54,11 +51,15 @@ func TestALostRequestFailsAtTheReconnectWhileTheDisconnectLineIsHeld(t *testing.
 		key    = "ses_read_lost_under_held_disconnect_line"
 	)
 	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$JS.API.DIRECT.GET.KV_"+bucket+".$KV."+bucket+"."+key)
-	client, err := Connect([]string{relay.URL()}, answered(t, WithLogger(slog.New(&heldDisconnectLine{hold: disconnectLineHold})), WithReconnectWait(shortReconnectWait))...)
+	h := &heldDisconnectLine{entered: make(chan struct{}), release: make(chan struct{})}
+	client, err := Connect([]string{relay.URL()}, answered(t, WithLogger(slog.New(h)), WithReconnectWait(shortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect the client whose connection the read goes out on: %v", err)
 	}
 	t.Cleanup(client.Close)
+	// Cleanups run last-registered first, so the held line is let go before the client's Close, and
+	// no write stays held past the row.
+	t.Cleanup(func() { close(h.release) })
 	js, err := client.Conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream through the relay: %v", err)
@@ -76,4 +77,8 @@ func TestALostRequestFailsAtTheReconnectWhileTheDisconnectLineIsHeld(t *testing.
 		_, _, err := BoundedOn(ctx, kv, func() (nats.KeyValueEntry, error) { return kv.Get(key) })
 		return err
 	})
+
+	// The client wrote its disconnect line through this handler, which holds it until the row's
+	// cleanup, so the read failed while the line was not yet written.
+	testwait.Receive(t, "the client's envoy nats disconnected line to reach its held handler", h.entered)
 }

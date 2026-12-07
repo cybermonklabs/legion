@@ -17,7 +17,10 @@ import (
 // and of a deleted one, and Create over a delete marker and over a live value all go through the
 // stream message get, read off the wire from a second connection, and answer what nats.go's own
 // reads answer. The control in the same row is a client that did not ask, whose Get of the same
-// key is a direct get, so the wire reading sees one when it is sent.
+// key is a direct get, so the wire reading sees one when it is sent. The reading client's
+// JetStream requests wait to the test's give-up (answered), since each must be answered: its stream
+// message gets among them, which go out on a JetStream context of its request wait
+// (newStreamMessageReads, jetStreamWait).
 func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.T) {
 	t.Parallel()
 	const bucket = "kv_message_reads"
@@ -27,7 +30,7 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 	const directGetMarker = "$JS.API.DIRECT.GET.MARK_" + bucket
 	stream := "KV_" + bucket
 	uri := testnats.URL(t)
-	client, err := Connect([]string{uri}, WithStreamMessageReads())
+	client, err := Connect([]string{uri}, answered(t, WithStreamMessageReads())...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

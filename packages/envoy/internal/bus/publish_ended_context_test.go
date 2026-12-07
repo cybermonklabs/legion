@@ -45,12 +45,13 @@ import (
 //
 // No bound of the bus's ends a publish here. Each client runs its own timers (WithClock), on which
 // a core publish arms its bound (publishBound, 5 s), and its acknowledgement clock
-// (WithPublishAcknowledgementClock), on which a stored publish arms that bound, on a fake that
-// nothing moves before the test's give-up (clocktest.Held, movedAtTheGiveUp), which holds every
-// client timer. So a refused publish ends at its own context, which has ended, and the row waits
-// for it through the shared wait (testwait.Returns), which names one that does not return; the
-// control ends at the shared wait's end (testwait.Context) or at its answer. The client's JetStream
-// requests wait to the test's give-up (answered), since each must be answered.
+// (WithPublishAcknowledgementClock), on which a stored publish arms that bound, on a fake whose
+// Now stands still (clocktest.New) and that nothing moves before the test's give-up
+// (movedAtTheGiveUp), which holds every client timer, of any span. So a refused publish ends at
+// its own context, which has ended, and the row waits for it through the shared wait
+// (testwait.Returns), which names one that does not return; the control ends at the shared wait's
+// end (testwait.Context) or at its answer. The client's JetStream requests wait to the test's
+// give-up (answered), since each must be answered.
 func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -65,7 +66,7 @@ func TestAPublishWithAnEndedContextSendsNothing(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			uri := testnats.URL(t)
-			held := movedAtTheGiveUp(t, clocktest.Held())
+			held := movedAtTheGiveUp(t, clocktest.New(time.Now()))
 			client, err := ConnectLettingRetries(t, ConnectOwningStream, []string{uri}, answered(t, WithClock(held), WithPublishAcknowledgementClock(held))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
