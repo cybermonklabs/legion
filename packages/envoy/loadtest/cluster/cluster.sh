@@ -184,11 +184,13 @@
 # refused document (artifacts, doc_checkpoints, artifact_versions, doc_updates, doc_snapshots),
 # its issue's events since window_start (issue-events-in-window), and its doc_checkpoints,
 # artifact_versions, doc_updates and doc_snapshots in the template database the step was reset
-# from (start-<table>) go into <step>/stored-order-evidence/<artifact uuid>/ as gzipped CSVs,
-# with version-<n>.md for each mismatched version's stored markdown, through psql \copy to stdout
-# in the Postgres pod, within 600 s; stored-order.json evidence names them. A failed export is
-# reported, never a step failure, and the evidence is never uploaded. collect writes
-# <run>/STORED-ORDER.md.
+# from (start-<table>) go into <step>/stored-order-evidence/<artifact uuid>/ as gzipped CSVs.
+# artifact_version_forms.csv.gz and start-artifact_version_forms.csv.gz hold the same documents'
+# form rows where the respective database has artifact_version_forms. Each mismatched version's
+# version-<n>.md reads through Dispatch's accessor (artifact_version_text, or markdown on older
+# databases). Exports run through psql in the Postgres pod, CSVs through \copy to stdout, within
+# 600 s; stored-order.json evidence names them. A failed export is reported, never a step failure,
+# and the evidence is never uploaded. collect writes <run>/STORED-ORDER.md.
 #
 # Browser typing (step and replay --typing, INFRA-707's race of agent writes and browser typing):
 # INFRA-707's browsertype of --browsertype-commit, refused without it, types into the K
@@ -2532,6 +2534,47 @@ stored_order_csv() {
   fi
 }
 
+# stored_order_probe LABEL SUBJECT DB SQL FILE LEFT: a true-or-false presence read through
+# stored_order_psql, bounded by LEFT seconds. Sets the caller's probe_answer on success; otherwise
+# appends the failure to the caller's errors under LABEL and returns 1. Removes FILE after reading.
+stored_order_probe() {
+  local label=$1 subject=$2 db=$3 sql=$4 file=$5 left=$6 answer rc=0
+  probe_answer=''
+  stored_order_psql "$left" "$file" "$db" "\\pset tuples_only on" "\\pset format unaligned" "$sql" || rc=$?
+  if ((rc != 0)); then
+    errors+=("$label: not exported: reading whether $subject exists failed: $(stored_order_failure "$file" "$rc")")
+    return 1
+  fi
+  answer=$(<"$file")
+  rm -f -- "$file"
+  case $answer in
+    true|false) probe_answer=$answer ;;
+    *)
+      answer=${answer//$'\n'/ }
+      errors+=("$label: not exported: reading whether $subject exists answered '$answer', not true or false")
+      return 1
+      ;;
+  esac
+}
+
+# stored_order_forms FILE DB: the artifact_version_forms rows of stored_order_export's id, through
+# stored_order_csv, only when DB has that table. Reads out and deadline and appends probe failures
+# to errors, naming FILE.gz; a table absent from DB needs no export and is no error.
+stored_order_forms() {
+  local name=$1.gz file=$out/.$1.presence db=$2 left probe_answer
+  left=$((deadline - EPOCHSECONDS))
+  if ((left <= 0)); then
+    errors+=("$name: not exported: the export's $STORED_ORDER_EVIDENCE_SECONDS s ran out")
+    return 0
+  fi
+  stored_order_probe "$name" artifact_version_forms "$db" \
+    "select (to_regclass('public.artifact_version_forms') is not null)::text" "$file" "$left" || return 0
+  if [ "$probe_answer" = true ]; then
+    stored_order_csv "$1" "$db" \
+      "select f.* from artifact_version_forms f join artifact_versions v on v.id = f.version_id where v.artifact_id = '$id' order by v.number"
+  fi
+}
+
 # stored_order_export ID OUT DEADLINE SINCE TEMPLATE VERSION...: one document's rows, each psql call
 # bounded by what is left of DEADLINE (epoch seconds), into OUT as gzipped CSVs (a header line,
 # then every row): from the copy's database dispatch, <table>.csv.gz for each table of
@@ -2540,49 +2583,36 @@ stored_order_csv() {
 # of each mismatched VERSION, byte for byte, as Dispatch's accessor reads it from a whole or a
 # delta row, when the version is a document; and from database TEMPLATE, which the step was reset
 # from and so holds the document as it was before the step, start-<table>.csv.gz for each table
-# of STORED_ORDER_START_TABLES (none without TEMPLATE). Prints one JSON object: artifact, files
-# (each exported CSV's row count, by file name), versions (the version-<n>.md written) and, when a
-# part failed, error (each failed part, with why).
+# of STORED_ORDER_START_TABLES (none without TEMPLATE). artifact_version_forms.csv.gz and
+# start-artifact_version_forms.csv.gz hold the form rows of the same versions when the respective
+# database has artifact_version_forms; no start form probe or CSV without TEMPLATE. Prints one
+# JSON object: artifact, files (each exported CSV's row count, by file name), versions (the
+# version-<n>.md written) and, when a part failed, error (each failed part, with why).
 stored_order_export() {
-  local id=$1 out=$2 deadline=$3 since=$4 template=$5 spec table key order file left rc n form what files='{}' errors=() written=()
-  local text=markdown document='markdown is not null'
+  local id=$1 out=$2 deadline=$3 since=$4 template=$5 spec table key order file left rc n probe_answer what files='{}' errors=() written=()
+  local text=markdown
   shift 5
   mkdir -p -- "$out" || return 1
   for spec in "${STORED_ORDER_TABLES[@]}"; do
     IFS=: read -r table key order <<<"$spec"
     stored_order_csv "$table.csv" dispatch "select * from $table where $key = '$id'${order:+ order by $order}"
   done
+  stored_order_forms artifact_version_forms.csv dispatch
   stored_order_csv issue-events-in-window.csv dispatch \
     "select e.* from events e where (e.artifact_id = '$id' or e.issue_key = (select issue_key from artifacts where id = '$id')) and e.created_at >= '$since' order by e.seq"
   left=$((deadline - EPOCHSECONDS))
   if (($# > 0 && left > 0)); then
-    # The statements mirror internal/dispatch/versions (ReadForm, TextOf, IsDocument): a database
-    # an older build migrated has no artifact_version_forms, and every document version there is
-    # whole.
-    file=$out/.version-form
+    # A version's text is read through Dispatch's accessor, artifact_version_text, which answers
+    # null for a file version. A database an older build migrated has no such function, and every
+    # document version there is whole, so its text is its markdown.
+    file=$out/.text-accessor
     what="version $1"
     (($# == 1)) || what="versions $*"
-    rc=0
-    stored_order_psql "$left" "$file" dispatch "\\pset tuples_only on" "\\pset format unaligned" \
-      "select (to_regclass('public.artifact_version_forms') is not null)::text" || rc=$?
-    if ((rc != 0)); then
-      errors+=("$what: not exported: reading whether artifact_version_forms exists failed: $(stored_order_failure "$file" "$rc")")
+    if ! stored_order_probe "$what" artifact_version_text dispatch \
+      "select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text" "$file" "$left"; then
       set --
-    else
-      form=$(<"$file")
-      rm -f -- "$file"
-      case $form in
-        true)
-          text="case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end"
-          document="(markdown is not null or exists (select from public.artifact_version_forms f where f.version_id = id and f.text_form is not null))"
-          ;;
-        false) ;;
-        *)
-          form=${form//$'\n'/ }
-          errors+=("$what: not exported: reading whether artifact_version_forms exists answered '$form', not true or false")
-          set --
-          ;;
-      esac
+    elif [ "$probe_answer" = true ]; then
+      text="artifact_version_text(artifact_id, number)"
     fi
   fi
   for n in "$@"; do
@@ -2593,9 +2623,10 @@ stored_order_export() {
       continue
     fi
     rc=0
-    # No row for a file version; base64, so the text's bytes come back as stored.
+    # No row for a file version; base64, so the text's bytes come back as stored. OFFSET 0 prevents
+    # flattening the subquery, so the accessor runs once, not again for the null check.
     stored_order_psql "$left" "$file" dispatch "\\pset tuples_only on" "\\pset format unaligned" \
-      "select encode(convert_to($text, 'UTF8'), 'base64') from artifact_versions where artifact_id = '$id' and number = $n and $document" || rc=$?
+      "select t from (select encode(convert_to($text, 'UTF8'), 'base64') as t from artifact_versions where artifact_id = '$id' and number = $n offset 0) s where t is not null" || rc=$?
     if ((rc != 0)); then
       errors+=("version $n: $(stored_order_failure "$file" "$rc")")
     elif [ -s "$file" ]; then
@@ -2616,6 +2647,9 @@ stored_order_export() {
     fi
     stored_order_csv "start-$table.csv" "$template" "select * from $table where $key = '$id'${order:+ order by $order}"
   done
+  if [ -n "$template" ]; then
+    stored_order_forms start-artifact_version_forms.csv "$template"
+  fi
   jq -nc --arg a "$id" --argjson f "$files" \
     --argjson e "$(printf '%s\n' "${errors[@]}" | jq -Rsc 'split("\n") | map(select(. != ""))')" \
     '{artifact: $a, files: $f, versions: ($ARGS.positional | map(tonumber))} + (if $e == [] then {} else {error: $e} end)' \

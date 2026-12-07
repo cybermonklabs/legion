@@ -4378,18 +4378,28 @@ update=` line names it), the check exports that document's rows before the step 
   it, `artifacts.csv.gz` (`id`), `doc_checkpoints.csv.gz`, `artifact_versions.csv.gz` (by
   `number`) and `doc_updates.csv.gz` (by `version`, the `update` bytes as psql's hex), and
   `doc_snapshots.csv.gz` (by `name`), each the rows `artifact_id` names.
+- `artifact_version_forms.csv.gz`: all form columns of those versions, joined to
+  `artifact_versions` by `version_id`, filtered to the document and ordered by version `number`.
+  This includes `schema_version` for whole versions as well as delta versions.
+  It is exported only when database `dispatch` has `public.artifact_version_forms`.
+  `artifact_versions.csv.gz` stays a raw dump of the stored version rows, not decoded text.
 - `issue-events-in-window.csv.gz`: the events of the document or of its issue (`artifact_id` is
   the document, or `issue_key` is the document's issue) created at or after the step's
   `window_start`, by `seq`.
 - `version-<n>.md`: the document text of each mismatched version, byte for byte, as Dispatch's
   accessor (`internal/dispatch/versions`) reads it from a whole or a delta row, when the version is
-  a document. On a database an older build migrated, which has no delta rows, it is the `markdown`
-  column.
+  a document. Only when the database has no `artifact_version_text` function does the export read
+  the `markdown` column instead.
 - `start-doc_checkpoints.csv.gz`, `start-artifact_versions.csv.gz`, `start-doc_updates.csv.gz` and
   `start-doc_snapshots.csv.gz`: the same tables from the template database the step was reset from
   (`template` in `reset.json`: `dispatch_seed` for a step, `dispatch_replay` for a replay), the
   document as it was before the step. Without a template in `reset.json`, they are not exported,
   and `error` names each.
+- `start-artifact_version_forms.csv.gz`: the same form columns of the template's versions, only
+  when a template is named and that database has `public.artifact_version_forms`.
+  The export checks each database's table independently.
+  An absent table omits its optional form CSV without an error; a failed or invalid table-presence
+  read is an export error.
 
 Each file is one `psql -c "set statement_timeout = '<s>s'" -c '\copy (select ...) to stdout with
 csv header'` in the Postgres pod, streamed out through `kubectl exec`, so no file is left in the

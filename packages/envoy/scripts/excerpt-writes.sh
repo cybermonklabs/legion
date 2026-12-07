@@ -115,7 +115,8 @@
 # settles each document: a seeded document has no live document state, so its text route answers no
 # token, and its first rendered version gives its blocks new ids and so rewrites each of its mention
 # rows, which no version of a production document does. The settling version is the document's
-# latest stored markdown (artifact_versions) with a last paragraph that cites nothing appended,
+# latest stored text through artifact_version_text where that accessor exists, or its stored
+# markdown on a database an older build migrated, with a last paragraph that cites nothing appended,
 # uploaded under its name with no precondition; a document whose settling version fails is left out
 # of the day. Then it writes the day: EXCERPT_WRITES_DAY_VERSIONS versions to the documents it
 # settled, starting again at the first only where they are fewer than the setting. Each is the
@@ -575,6 +576,18 @@ table_present() {
   esac
 }
 
+# function_present prints 1 where the measured database holds the function public.<signature>, 0
+# where it does not.
+function_present() {
+  local present
+  present="$(sql "select to_regprocedure('public.$1') is not null")"
+  case $present in
+    t) printf '1\n' ;;
+    f) printf '0\n' ;;
+    *) fail "to_regprocedure('public.$1') answered '$present'" ;;
+  esac
+}
+
 # column_present prints 1 where the measured database's table public.<table> has the column
 # <column>, 0 where it does not.
 column_present() {
@@ -776,14 +789,16 @@ answer_head() {
 # The day of versions' state: the documents its running phase writes (day_list), each its id, issue
 # key, slug and name, tab-separated, the name JSON-encoded so that no character of it can break the
 # split; the directory of its files; the requests running, each pid's version number; the place in
-# day_list of each version's document; the number of the last version started; and the running
-# phase's places written to, versions written, failures, count of failures by HTTP code and the
-# code the answer named, and file of failures.
+# day_list of each version's document; the number of the last version started; the expression the
+# settling reads each document's latest stored text through (day_of_versions sets it); and the
+# running phase's places written to, versions written, failures, count of failures by HTTP code and
+# the code the answer named, and file of failures.
 day_list=()
 day_dir="$scratch/day-of-versions"
 declare -A day_running=()
 day_document_of=()
 day_sequence=0
+day_settle_text='markdown'
 phase_written_to=()
 phase_written=0
 phase_failures=0
@@ -823,16 +838,18 @@ day_post() {
 # text route answers no token, and its first rendered version gives its blocks new ids and so
 # rewrites each of its mention rows once, which no version of a production document does; this
 # version takes that rewrite, so that the day's versions write what a production document's
-# versions write. It is the document's latest stored markdown (artifact_versions) with a last
-# paragraph that cites nothing appended, since an upload of the same text changes nothing and takes
-# another path, sent under the document's name with no precondition. It leaves its line in
+# versions write. It reads the document's latest stored text through day_settle_text, which
+# day_of_versions sets once before the settling: artifact_version_text where that accessor exists,
+# or its stored markdown on a database an older build migrated. It appends a last paragraph that
+# cites nothing, since an upload of the same text changes nothing and takes another path, and sends
+# that text under the document's name with no precondition. It leaves its line in
 # <sequence>.result under day_dir (day_post, day_failed), and runs in the background, so it fails
 # nothing itself.
 day_settle() {
   local sequence=$1 base="$day_dir/$1" id key slug name where
   IFS=$'\t' read -r id key slug name <<<"$2"
   where="$key/$slug"
-  if ! sql "select to_json(markdown)::text from artifact_versions where artifact_id = '$id'
+  if ! sql "select to_json($day_settle_text)::text from artifact_versions where artifact_id = '$id'
     order by number desc limit 1" >"$base.markdown" 2>"$base.err"; then
     day_failed "$base" "$where" "the read of its latest stored markdown failed" - "$base.err"
     return 0
@@ -994,7 +1011,13 @@ day_of_versions() {
   mapfile -t day_list <<<"$documents"
   # A document whose settling version fails is left out of the day rather than failing the run,
   # which has spent the seed's hour by now: every one of them may fail, and the run fails only where
-  # none settled.
+  # none settled. The settling reads each document's stored text through artifact_version_text
+  # where the database holds that accessor, so it asks once here rather than once a document.
+  if (($(function_present 'artifact_version_text(uuid, integer)'))); then
+    day_settle_text='artifact_version_text(artifact_id, number)'
+  else
+    day_settle_text='markdown'
+  fi
   day_phase settle "settling of the day's documents" day_settle "${#day_list[@]}" once "${#day_list[@]}"
   for ((index = 0; index < ${#day_list[@]}; index++)); do
     [[ -z "${phase_written_to[index]:-}" ]] || settled+=("${day_list[index]}")

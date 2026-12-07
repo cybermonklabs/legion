@@ -111,9 +111,13 @@
 # after a redeploy to another commit; (k) the evidence export takes each mismatched or
 # refused document once with its mismatched versions, never a clean or failed one, and counts CSV
 # records past quoted line breaks; (l) a replay step's start-* tables come from dispatch_replay, and
-# a step whose reset.json names no template exports none, naming each; (l2) a mismatched
-# version's text is read as Dispatch's accessor reads it where artifact_version_forms exists, as
-# its markdown where it does not, and not at all where that read fails, which error names; (c)
+# a step whose reset.json names no template exports none, naming each required table; (l2) a mismatched
+# version's text is read through Dispatch's accessor where artifact_version_text exists, as its
+# markdown where it does not, and not at all where that read fails or answers oddly, which error names;
+# (l3) form rows are exported for refused documents without mismatched versions, with independent
+# current/template table probes, whole-version schema metadata, exact joined COPY statements,
+# distinct CSV contents and row counts, absent and empty tables, failed or invalid probes, failed
+# COPY calls and an expired deadline; (c)
 # step and replay refuse --typing on a run without --browsertype-commit, naming it, before
 # anything; up
 # --browsertype-commit builds browsertype with the stored-order build code and records it; step
@@ -773,10 +777,40 @@ case $verb in
         ;;
       # The stored-order evidence export: each table's CSV (a quoted field holding a line break and
       # quotes, so a record is not a line), doc_checkpoints with no row and failing for
-      # 22222222-..., the issue's events, whether artifact_version_forms exists
-      # (FAKE_VERSION_FORM: true by default, or false, or fail, which fails the read), version 7's
-      # text as base64 (read in either form), and from a template database (dispatch_seed or
-      # dispatch_replay) one doc_updates row and no row of the others.
+      # 22222222-..., the issue's events, whether artifact_version_text exists
+      # (FAKE_TEXT_ACCESSOR: true by default, false, any odd answer, or fail, which fails the read),
+      # version 7's text as base64 (through the accessor or stored markdown), and from a template
+      # database (dispatch_seed or dispatch_replay) one doc_updates row and no row of the other raw
+      # tables. Form table probes answer FAKE_CURRENT_FORMS or FAKE_START_FORMS (true by default,
+      # false, fail or an odd answer);
+      # form CSVs have distinct current/template rows, or a header alone for FAKE_FORMS_EMPTY_DB,
+      # or fail for FAKE_FORMS_COPY_FAIL_DB.
+      *"to_regclass('public.artifact_version_forms')"*)
+        forms=${FAKE_CURRENT_FORMS-true}
+        [[ ${cmd[*]} != *"-d dispatch_"* ]] || forms=${FAKE_START_FORMS-true}
+        if [ "$forms" = fail ]; then
+          echo 'ERROR:  permission denied for schema public' >&2
+          exit 1
+        fi
+        printf '%s\n' "$forms"
+        ;;
+      *"\\copy (select f.* from artifact_version_forms "*)
+        forms_db=dispatch
+        [[ ${cmd[*]} != *"-d dispatch_seed "* ]] || forms_db=dispatch_seed
+        [[ ${cmd[*]} != *"-d dispatch_replay "* ]] || forms_db=dispatch_replay
+        if [ "${FAKE_FORMS_COPY_FAIL_DB:-}" = "$forms_db" ]; then
+          echo 'ERROR:  permission denied for table artifact_version_forms' >&2
+          exit 1
+        fi
+        printf 'version_id,text_form,delta_base,delta,text_sha256,text_length,schema_version\n'
+        if [ "${FAKE_FORMS_EMPTY_DB:-}" != "$forms_db" ]; then
+          if [ "$forms_db" = dispatch ]; then
+            printf 'current-whole,whole,,,whole-sha,12,2\ncurrent-delta,delta,1,"{""text"":""delta"",\n""prefix"":1}",delta-sha,13,2\n'
+          else
+            printf 'template-whole,whole,,,template-sha,9,1\n'
+          fi
+        fi
+        ;;
       *"-d dispatch_"*"\\copy (select * from doc_updates "*) printf 'artifact_id,version,update\nfake,1,\\x01\n' ;;
       *"-d dispatch_"*"\\copy (select * from "*) printf 'artifact_id\n' ;;
       *"\\copy (select * from doc_checkpoints where artifact_id = '22222222-"*)
@@ -789,12 +823,12 @@ case $verb in
       *"\\copy (select * from doc_updates "*) printf 'version,update\n1,\\x01\n2,\\x02\n3,\\x03\n' ;;
       *"\\copy (select * from doc_snapshots "*) printf 'artifact_id,name,version,state\nfake,main,3,\\x03\n' ;;
       *"\\copy (select e.* from events e "*) printf 'id,issue_key,seq,type,payload\n1,LGA-1,1,doc.updated,"{""a"":\n1}"\n2,LGA-1,2,doc.updated,{}\n' ;;
-      *"to_regclass('public.artifact_version_forms')"*)
-        if [ "${FAKE_VERSION_FORM:-}" = fail ]; then
+      *"to_regprocedure('public.artifact_version_text(uuid, integer)')"*)
+        if [ "${FAKE_TEXT_ACCESSOR:-}" = fail ]; then
           echo 'ERROR:  permission denied for schema public' >&2
           exit 1
         fi
-        echo "${FAKE_VERSION_FORM:-true}"
+        echo "${FAKE_TEXT_ACCESSOR:-true}"
         ;;
       *"encode(convert_to("*", 'UTF8'), 'base64')"*"number = 7 "*) printf '# Seven "x"\n\nbody\n' | base64 ;;
       # replay-prepare's migration 20261111210103 repair checks and statement.
@@ -1454,7 +1488,8 @@ unset FAKE_EXEC_FAIL FAKE_SAMPLE FAKE_PROD_MAJOR FAKE_LOADGEN_FAIL FAKE_APPLY_FA
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD \
   FAKE_IDENTITY_ANSWER FAKE_LISTENER_NO_PRINCIPAL FAKE_MINT_TOKEN FAKE_LOADGEN_NO_MINT FAKE_DAEMON_START_NAPS \
   FAKE_DRIVE_HOLD FAKE_DRIVE_SAMPLED FAKE_DRIVE_NO_HOLD FAKE_DRIVE_RC FAKE_JUDGE_RC FAKE_METADATA_FAIL \
-  FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_VERSION_FORM
+  FAKE_DRIVE_POD_WAIT_POLLS FAKE_REPLAY_NULL_DEFAULT FAKE_TEXT_ACCESSOR \
+  FAKE_CURRENT_FORMS FAKE_START_FORMS FAKE_FORMS_EMPTY_DB FAKE_FORMS_COPY_FAIL_DB
 # The session that runs up labels every pod of the copy (hh): none, but where a case sets one, so
 # the session that runs this suite labels nothing.
 unset OMP_SESSION_ID DISPATCH_SESSION_ID PI_SESSION_ID
@@ -1783,17 +1818,23 @@ evidence_calls() {
 }
 # psql_call DB: an evidence export's kubectl call up to its first SQL, on database DB.
 psql_call() { printf '%s' "-n $ns exec postgres-0 -c postgres -- psql -X -q -U dispatch -d $1 -v ON_ERROR_STOP=1 -c set statement_timeout = 'Ns' -c"; }
-# The evidence export's read of whether artifact_version_forms exists (versions.ReadForm), and
-# version_read ID N FORM: its read of version N of document ID where that read answered FORM, true
-# (versions.TextOf and IsDocument) or false (a database an older build migrated: markdown).
-version_form_sql="select (to_regclass('public.artifact_version_forms') is not null)::text"
+# The evidence export's read of whether artifact_version_text exists, and version_read ID N ACCESSOR:
+# its read of version N of document ID where that read answered ACCESSOR, true (the accessor's text)
+# or false (a database an older build migrated: markdown).
+text_accessor_sql="select (to_regprocedure('public.artifact_version_text(uuid, integer)') is not null)::text"
 version_read() {
-  if [ "$3" = true ]; then
-    printf '%s' "select encode(convert_to(case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end, 'UTF8'), 'base64') from artifact_versions where artifact_id = '$1' and number = $2 and (markdown is not null or exists (select from public.artifact_version_forms f where f.version_id = id and f.text_form is not null))"
-  else
-    printf '%s' "select encode(convert_to(markdown, 'UTF8'), 'base64') from artifact_versions where artifact_id = '$1' and number = $2 and markdown is not null"
-  fi
+  local text=markdown
+  if [ "$3" = true ]; then text='artifact_version_text(artifact_id, number)'; fi
+  printf '%s' "select t from (select encode(convert_to($text, 'UTF8'), 'base64') as t from artifact_versions where artifact_id = '$1' and number = $2 offset 0) s where t is not null"
 }
+# The form table's independent presence read and its joined COPY for document ID.
+forms_table_sql="select (to_regclass('public.artifact_version_forms') is not null)::text"
+forms_copy() {
+  printf '%s' "\\copy (select f.* from artifact_version_forms f join artifact_versions v on v.id = f.version_id where v.artifact_id = '$1' order by v.number) to stdout with csv header"
+}
+forms_header='version_id,text_form,delta_base,delta,text_sha256,text_length,schema_version'
+current_form_rows=$'current-whole,whole,,,whole-sha,12,2\ncurrent-delta,delta,1,"{""text"":""delta"",\n""prefix"":1}",delta-sha,13,2'
+start_form_rows='template-whole,whole,,,template-sha,9,1'
 # names DIR: the names in DIR, sorted, on one line.
 names() { find "$1" -mindepth 1 -printf '%f\n' | LC_ALL=C sort | tr '\n' ' '; }
 # line_of PATTERN [first|last]: the line number in kubectl.log of PATTERN's first (or last) match.
@@ -2365,10 +2406,11 @@ grep -qF 'step reads: stored-order (envoy-dispatch of dispatch commit aaaaaaaaaa
 grep -q "^cgroup-merge $run_dir/steps/reads " "$fake/loadgen.log" || fail "step reads did not go on to cgroup-merge after a stored-order mismatch"
 # The evidence of the mismatched document (11111111-...) and the refused one (22222222-...): each
 # table psql \copy'd to stdout from database dispatch in the Postgres pod, gzipped here, the
-# issue's events since the window start, whether artifact_version_forms exists (read once, for
+# issue's events since the window start, whether artifact_version_text exists (read once, for
 # the one document with a mismatched version), version 7's text through the accessor's statement,
-# and the start-* tables from the template dispatch_seed the step was reset from; none of the
-# clean 33333333-.... The fake's doc_checkpoints of 22222222-... fails: reported, no step failure.
+# the form rows (including whole-version schema metadata) and start-* tables from the template
+# dispatch_seed the step was reset from; none of the clean 33333333-.... The fake's doc_checkpoints
+# of 22222222-... fails: reported, no step failure.
 so_mismatch=11111111-1111-4111-8111-111111111111 so_refused=22222222-2222-4222-8222-222222222222
 ev=$run_dir/steps/reads/stored-order-evidence
 evidence_calls "$tmp/evidence-calls" || fail "an evidence export's statement_timeout is not within its 600 s: $(grep -oE "statement_timeout = '[0-9]+s'" "$fake/kubectl.log")"
@@ -2381,35 +2423,48 @@ for id in "$so_mismatch" "$so_refused"; do
     grep -qxF -- "$(psql_call dispatch_seed) \\copy (select * from $t) to stdout with csv header" "$tmp/evidence-calls" ||
       fail "the evidence export did not \\copy $t from the step's template dispatch_seed: $(grep -F -- '\copy' "$tmp/evidence-calls")"
   done
+  for db in dispatch dispatch_seed; do
+    grep -qxF -- "$(psql_call "$db") \\pset tuples_only on -c \\pset format unaligned -c $forms_table_sql" "$tmp/evidence-calls" ||
+      fail "the evidence export did not check artifact_version_forms on $db: $(cat "$tmp/evidence-calls")"
+    grep -qxF -- "$(psql_call "$db") $(forms_copy "$id")" "$tmp/evidence-calls" ||
+      fail "the evidence export did not COPY exactly $id's joined form rows from $db: $(cat "$tmp/evidence-calls")"
+  done
   grep -qxF -- "$(psql_call dispatch) \\copy (select e.* from events e where (e.artifact_id = '$id' or e.issue_key = (select issue_key from artifacts where id = '$id')) and e.created_at >= '2026-10-28T10:00:00Z' order by e.seq) to stdout with csv header" "$tmp/evidence-calls" ||
     fail "the evidence export did not \\copy $id's issue events since the window start from database dispatch: $(grep -F events "$tmp/evidence-calls")"
 done
-[ "$(grep -cF -- '\copy' "$fake/kubectl.log")" = 20 ] || fail "the evidence export ran other \\copy calls: $(grep -F -- '\copy' "$fake/kubectl.log")"
+[ "$(grep -cF -- '\copy' "$fake/kubectl.log")" = 24 ] || fail "the evidence export ran other \\copy calls: $(grep -F -- '\copy' "$fake/kubectl.log")"
 ! grep -qF 33333333 "$fake/kubectl.log" || fail "the evidence export took the clean document 33333333-..."
-[ "$(grep -cxF -- "$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c $version_form_sql" "$tmp/evidence-calls") $(grep -cF "to_regclass('public.artifact_version_forms')" "$fake/kubectl.log")" = "1 1" ] ||
-  fail "the evidence export did not read once, on database dispatch, whether artifact_version_forms exists: $(grep -F artifact_version_forms "$fake/kubectl.log")"
+[ "$(grep -cxF -- "$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c $text_accessor_sql" "$tmp/evidence-calls") $(grep -cF "to_regprocedure('public.artifact_version_text(uuid, integer)')" "$fake/kubectl.log")" = "1 1" ] ||
+  fail "the evidence export did not read once, on database dispatch, whether artifact_version_text exists: $(grep -F to_regprocedure "$fake/kubectl.log")"
 grep -qxF -- "$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c $(version_read "$so_mismatch" 7 true)" \
   "$tmp/evidence-calls" || fail "the evidence export did not read version 7's text through the accessor's statement: $(grep -F 'encode(convert_to(' "$fake/kubectl.log")"
 [ "$(grep -cF "encode(convert_to(" "$fake/kubectl.log")" = 1 ] || fail "the evidence export read the text of a version that did not mismatch"
-start_files="start-artifact_versions.csv.gz start-doc_checkpoints.csv.gz start-doc_snapshots.csv.gz start-doc_updates.csv.gz"
-[ "$(names "$ev/$so_mismatch")" = "artifact_versions.csv.gz artifacts.csv.gz doc_checkpoints.csv.gz doc_snapshots.csv.gz doc_updates.csv.gz issue-events-in-window.csv.gz $start_files version-7.md " ] ||
+start_files="start-artifact_version_forms.csv.gz start-artifact_versions.csv.gz start-doc_checkpoints.csv.gz start-doc_snapshots.csv.gz start-doc_updates.csv.gz"
+[ "$(names "$ev/$so_mismatch")" = "artifact_version_forms.csv.gz artifact_versions.csv.gz artifacts.csv.gz doc_checkpoints.csv.gz doc_snapshots.csv.gz doc_updates.csv.gz issue-events-in-window.csv.gz $start_files version-7.md " ] ||
   fail "the mismatched document's evidence is not one gzipped CSV per table, the events, the start-* tables and version-7.md: $(names "$ev/$so_mismatch")"
-[ "$(names "$ev/$so_refused")" = "artifact_versions.csv.gz artifacts.csv.gz doc_snapshots.csv.gz doc_updates.csv.gz issue-events-in-window.csv.gz $start_files " ] ||
+[ "$(names "$ev/$so_refused")" = "artifact_version_forms.csv.gz artifact_versions.csv.gz artifacts.csv.gz doc_snapshots.csv.gz doc_updates.csv.gz issue-events-in-window.csv.gz $start_files " ] ||
   fail "the refused document's evidence is not the tables that exported: $(names "$ev/$so_refused")"
 printf 'number,markdown\n1,"# One\n\nbody"\n7,"# Seven ""x"""\n' | cmp -s - <(gzip -dc "$ev/$so_mismatch/artifact_versions.csv.gz") ||
   fail "artifact_versions.csv.gz is not psql's CSV: $(gzip -dc "$ev/$so_mismatch/artifact_versions.csv.gz")"
+for id in "$so_mismatch" "$so_refused"; do
+  printf '%s\n%s\n' "$forms_header" "$current_form_rows" | cmp -s - <(gzip -dc "$ev/$id/artifact_version_forms.csv.gz") ||
+    fail "$id's artifact_version_forms.csv.gz is not the current form CSV, including whole-version schema metadata"
+  printf '%s\n%s\n' "$forms_header" "$start_form_rows" | cmp -s - <(gzip -dc "$ev/$id/start-artifact_version_forms.csv.gz") ||
+    fail "$id's start-artifact_version_forms.csv.gz is not the template form CSV"
+done
 printf 'id,issue_key,seq,type,payload\n1,LGA-1,1,doc.updated,"{""a"":\n1}"\n2,LGA-1,2,doc.updated,{}\n' | cmp -s - <(gzip -dc "$ev/$so_mismatch/issue-events-in-window.csv.gz") ||
   fail "issue-events-in-window.csv.gz is not psql's CSV: $(gzip -dc "$ev/$so_mismatch/issue-events-in-window.csv.gz")"
 printf 'artifact_id,version,update\nfake,1,\\x01\n' | cmp -s - <(gzip -dc "$ev/$so_mismatch/start-doc_updates.csv.gz") ||
   fail "start-doc_updates.csv.gz is not the template's CSV: $(gzip -dc "$ev/$so_mismatch/start-doc_updates.csv.gz")"
 printf '# Seven "x"\n\nbody\n' | cmp -s - "$ev/$so_mismatch/version-7.md" || fail "version-7.md is not the stored markdown: $(cat "$ev/$so_mismatch/version-7.md")"
 jq -e --arg m "$so_mismatch" --arg r "$so_refused" '
-  {"start-doc_checkpoints.csv.gz": 0, "start-artifact_versions.csv.gz": 0, "start-doc_updates.csv.gz": 1, "start-doc_snapshots.csv.gz": 0} as $start
+  {"start-doc_checkpoints.csv.gz": 0, "start-artifact_versions.csv.gz": 0, "start-artifact_version_forms.csv.gz": 1,
+    "start-doc_updates.csv.gz": 1, "start-doc_snapshots.csv.gz": 0} as $start
   | .evidence == [
-    {artifact: $m, files: ({"artifacts.csv.gz": 1, "doc_checkpoints.csv.gz": 0, "artifact_versions.csv.gz": 2, "doc_updates.csv.gz": 3,
-      "doc_snapshots.csv.gz": 1, "issue-events-in-window.csv.gz": 2} + $start), versions: [7]},
-    {artifact: $r, files: ({"artifacts.csv.gz": 1, "artifact_versions.csv.gz": 2, "doc_updates.csv.gz": 3, "doc_snapshots.csv.gz": 1,
-      "issue-events-in-window.csv.gz": 2} + $start), versions: [],
+    {artifact: $m, files: ({"artifacts.csv.gz": 1, "doc_checkpoints.csv.gz": 0, "artifact_versions.csv.gz": 2, "artifact_version_forms.csv.gz": 2,
+      "doc_updates.csv.gz": 3, "doc_snapshots.csv.gz": 1, "issue-events-in-window.csv.gz": 2} + $start), versions: [7]},
+    {artifact: $r, files: ({"artifacts.csv.gz": 1, "artifact_versions.csv.gz": 2, "artifact_version_forms.csv.gz": 2, "doc_updates.csv.gz": 3,
+      "doc_snapshots.csv.gz": 1, "issue-events-in-window.csv.gz": 2} + $start), versions: [],
      error: ["doc_checkpoints.csv.gz: exit 1: ERROR:  canceling statement due to statement timeout"]}]' \
   "$run_dir/steps/reads/stored-order.json" >/dev/null || fail "stored-order.json's evidence is wrong: $(jq -c .evidence "$run_dir/steps/reads/stored-order.json")"
 grep -qF "step reads: the stored-order evidence of $so_refused is incomplete: doc_checkpoints.csv.gz: exit 1: ERROR:  canceling statement due to statement timeout" "$tmp/out" ||
@@ -4199,7 +4254,7 @@ pass "the stored-order evidence takes each mismatched or refused document once w
   mkdir -p "$dir/replay" "$dir/none"
   id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa since=2026-10-28T09:30:00.5Z
   printf 'stored-order: %s base=1 updates_checked=2 updates_skipped=0 versions_checked=2 versions_skipped=0 mismatches=1\n' "$id" >"$dir/out.txt"
-  ends='{"artifacts.csv.gz": 1, "doc_checkpoints.csv.gz": 0, "artifact_versions.csv.gz": 2, "doc_updates.csv.gz": 3, "doc_snapshots.csv.gz": 1, "issue-events-in-window.csv.gz": 2}'
+  ends='{"artifacts.csv.gz": 1, "doc_checkpoints.csv.gz": 0, "artifact_versions.csv.gz": 2, "artifact_version_forms.csv.gz": 2, "doc_updates.csv.gz": 3, "doc_snapshots.csv.gz": 1, "issue-events-in-window.csv.gz": 2}'
   # A replay's step: reset from dispatch_replay, so its start-* tables come from there.
   echo '{"template": "dispatch_replay"}' >"$dir/replay/reset.json"
   : >"$fake/kubectl.log"
@@ -4212,15 +4267,25 @@ pass "the stored-order evidence takes each mismatched or refused document once w
   done
   grep -qxF -- "$(psql_call dispatch) \\copy (select e.* from events e where (e.artifact_id = '$id' or e.issue_key = (select issue_key from artifacts where id = '$id')) and e.created_at >= '$since' order by e.seq) to stdout with csv header" "$dir/replay-calls" ||
     fail "a replay step's evidence export did not \\copy the issue events since its window start from database dispatch: $(cat "$dir/replay-calls")"
-  [ "$(grep -cF -- ' -d dispatch_replay ' "$dir/replay-calls") $(grep -cF -- ' -d dispatch ' "$dir/replay-calls") $(wc -l <"$dir/replay-calls")" = "4 6 10" ] ||
-    fail "a replay step's evidence export is not 4 calls on dispatch_replay and 6 on dispatch: $(cat "$dir/replay-calls")"
+  for db in dispatch dispatch_replay; do
+    grep -qxF -- "$(psql_call "$db") \\pset tuples_only on -c \\pset format unaligned -c $forms_table_sql" "$dir/replay-calls" ||
+      fail "a replay step's evidence export did not check artifact_version_forms on $db: $(cat "$dir/replay-calls")"
+    grep -qxF -- "$(psql_call "$db") $(forms_copy "$id")" "$dir/replay-calls" ||
+      fail "a replay step's evidence export did not COPY exactly $id's form rows from $db: $(cat "$dir/replay-calls")"
+  done
+  [ "$(grep -cF -- ' -d dispatch_replay ' "$dir/replay-calls") $(grep -cF -- ' -d dispatch ' "$dir/replay-calls") $(wc -l <"$dir/replay-calls")" = "6 8 14" ] ||
+    fail "a replay step's evidence export is not 6 calls on dispatch_replay and 8 on dispatch: $(cat "$dir/replay-calls")"
   jq -e --argjson ends "$ends" --arg a "$id" '. == [{artifact: $a, versions: [], files: ($ends + {"start-doc_checkpoints.csv.gz": 0,
-    "start-artifact_versions.csv.gz": 0, "start-doc_updates.csv.gz": 1, "start-doc_snapshots.csv.gz": 0})}]' "$dir/replay.json" >/dev/null ||
+    "start-artifact_versions.csv.gz": 0, "start-artifact_version_forms.csv.gz": 1, "start-doc_updates.csv.gz": 1, "start-doc_snapshots.csv.gz": 0})}]' "$dir/replay.json" >/dev/null ||
     fail "a replay step's evidence is wrong: $(cat "$dir/replay.json")"
   # A step whose reset.json names no template: no start-* export, each named in error.
   : >"$fake/kubectl.log"
   stored_order_evidence n "$dir/out.txt" "$dir/none" "$since" >"$dir/none.json" 2>"$dir/none.err" || fail "stored_order_evidence without a template failed: $(cat "$dir/none.err")"
   ! grep -qF -- '-d dispatch_' "$fake/kubectl.log" || fail "the evidence export without a template read a template database: $(grep -F -- '-d dispatch_' "$fake/kubectl.log")"
+  [ ! -e "$dir/none/stored-order-evidence/$id/start-artifact_version_forms.csv.gz" ] ||
+    fail "the evidence export without a template wrote start-artifact_version_forms.csv.gz"
+  [ "$(grep -cF "to_regclass('public.artifact_version_forms')" "$fake/kubectl.log")" = 1 ] ||
+    fail "the evidence export without a template did not probe only the current form table"
   jq -e --argjson ends "$ends" --arg a "$id" --arg why "not exported: the step's reset.json names no template database" \
     '. == [{artifact: $a, versions: [], files: $ends,
       error: ["doc_checkpoints", "artifact_versions", "doc_updates", "doc_snapshots" | "start-\(.).csv.gz: \($why)"]}]' "$dir/none.json" >/dev/null ||
@@ -4237,40 +4302,196 @@ pass "the evidence export reads the start-* tables from the template the step wa
   dir=$tmp/stored-order-version-text
   mkdir -p "$dir"
   id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa since=2026-10-28T09:30:00.5Z
-  tables="artifact_versions.csv.gz artifacts.csv.gz doc_checkpoints.csv.gz doc_snapshots.csv.gz doc_updates.csv.gz issue-events-in-window.csv.gz"
+  tables="artifact_version_forms.csv.gz artifact_versions.csv.gz artifacts.csv.gz doc_checkpoints.csv.gz doc_snapshots.csv.gz doc_updates.csv.gz issue-events-in-window.csv.gz"
   no_template="not exported: the step's reset.json names no template database"
-  form_call="$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c $version_form_sql"
-  # The form read answers true (the head's schema) or false (a database an older build migrated):
-  # one read of it, then version 7's read in that form.
-  for form in true false; do
+  accessor_call="$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c $text_accessor_sql"
+  # The accessor probe answers true (the head's schema) or false (a database an older build migrated):
+  # one probe, then version 7's read through the accessor or stored markdown.
+  for accessor in true false; do
     : >"$fake/kubectl.log"
-    FAKE_VERSION_FORM=$form stored_order_export "$id" "$dir/$form" $((EPOCHSECONDS + 60)) "$since" "" 7 >"$dir/$form.json" 2>"$dir/$form.err" ||
-      fail "stored_order_export of version 7 failed where the form read answered $form: $(cat "$dir/$form.err")"
-    evidence_calls "$dir/$form-calls" || fail "the export of version 7 has a statement_timeout over its 600 s"
-    [ "$(grep -cxF -- "$form_call" "$dir/$form-calls") $(grep -cF "to_regclass('public.artifact_version_forms')" "$fake/kubectl.log")" = "1 1" ] ||
-      fail "the export of version 7 did not read once, on database dispatch, whether artifact_version_forms exists: $(cat "$dir/$form-calls")"
-    [ "$(grep -cxF -- "$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c $(version_read "$id" 7 "$form")" "$dir/$form-calls") $(grep -cF 'encode(convert_to(' "$fake/kubectl.log")" = "1 1" ] ||
-      fail "where the form read answered $form, version 7's one read is not $(version_read "$id" 7 "$form"): $(grep -F 'encode(convert_to(' "$fake/kubectl.log")"
-    [ "$(names "$dir/$form")" = "$tables version-7.md " ] || fail "where the form read answered $form, the export is not the tables and version-7.md: $(names "$dir/$form")"
-    printf '# Seven "x"\n\nbody\n' | cmp -s - "$dir/$form/version-7.md" ||
-      fail "where the form read answered $form, version-7.md is not the fake's text: $(cat "$dir/$form/version-7.md")"
+    FAKE_TEXT_ACCESSOR=$accessor stored_order_export "$id" "$dir/$accessor" $((EPOCHSECONDS + 60)) "$since" "" 7 >"$dir/$accessor.json" 2>"$dir/$accessor.err" ||
+      fail "stored_order_export of version 7 failed where the accessor probe answered $accessor: $(cat "$dir/$accessor.err")"
+    evidence_calls "$dir/$accessor-calls" || fail "the export of version 7 has a statement_timeout over its 600 s"
+    [ "$(grep -cxF -- "$accessor_call" "$dir/$accessor-calls") $(grep -cF "to_regprocedure('public.artifact_version_text(uuid, integer)')" "$fake/kubectl.log")" = "1 1" ] ||
+      fail "the export of version 7 did not read once, on database dispatch, whether artifact_version_text exists: $(cat "$dir/$accessor-calls")"
+    [ "$(grep -cxF -- "$(psql_call dispatch) \\pset tuples_only on -c \\pset format unaligned -c $(version_read "$id" 7 "$accessor")" "$dir/$accessor-calls") $(grep -cF 'encode(convert_to(' "$fake/kubectl.log")" = "1 1" ] ||
+      fail "where the accessor probe answered $accessor, version 7's one read is not $(version_read "$id" 7 "$accessor"): $(grep -F 'encode(convert_to(' "$fake/kubectl.log")"
+    [ "$(names "$dir/$accessor")" = "$tables version-7.md " ] || fail "where the accessor probe answered $accessor, the export is not the tables and version-7.md: $(names "$dir/$accessor")"
+    printf '# Seven "x"\n\nbody\n' | cmp -s - "$dir/$accessor/version-7.md" ||
+      fail "where the accessor probe answered $accessor, version-7.md is not the fake's text: $(cat "$dir/$accessor/version-7.md")"
     jq -e --arg a "$id" --arg why "$no_template" '.artifact == $a and .versions == [7]
-      and .error == ["doc_checkpoints", "artifact_versions", "doc_updates", "doc_snapshots" | "start-\(.).csv.gz: \($why)"]' "$dir/$form.json" >/dev/null ||
-      fail "where the form read answered $form, the export's JSON is wrong: $(cat "$dir/$form.json")"
+      and .error == ["doc_checkpoints", "artifact_versions", "doc_updates", "doc_snapshots" | "start-\(.).csv.gz: \($why)"]' "$dir/$accessor.json" >/dev/null ||
+      fail "where the accessor probe answered $accessor, the export's JSON is wrong: $(cat "$dir/$accessor.json")"
   done
-  # The form read fails: no version is read, and error names version 7 and psql's error.
+  # The accessor probe fails: no version is read, and error names version 7 and psql's error.
   : >"$fake/kubectl.log"
-  FAKE_VERSION_FORM=fail stored_order_export "$id" "$dir/fail" $((EPOCHSECONDS + 60)) "$since" "" 7 >"$dir/fail.json" 2>"$dir/fail.err" ||
-    fail "stored_order_export failed where the form read failed: $(cat "$dir/fail.err")"
-  [ "$(grep -cF "to_regclass('public.artifact_version_forms')" "$fake/kubectl.log") $(grep -cF 'encode(convert_to(' "$fake/kubectl.log")" = "1 0" ] ||
-    fail "where the form read failed, the export did not read it once and then no version: $(grep -F -e artifact_version_forms -e 'encode(convert_to(' "$fake/kubectl.log")"
-  [ "$(names "$dir/fail")" = "$tables " ] || fail "where the form read failed, the export is not the tables alone: $(names "$dir/fail")"
+  FAKE_TEXT_ACCESSOR=fail stored_order_export "$id" "$dir/fail" $((EPOCHSECONDS + 60)) "$since" "" 7 >"$dir/fail.json" 2>"$dir/fail.err" ||
+    fail "stored_order_export failed where the accessor probe failed: $(cat "$dir/fail.err")"
+  [ "$(grep -cF "to_regprocedure('public.artifact_version_text(uuid, integer)')" "$fake/kubectl.log") $(grep -cF 'encode(convert_to(' "$fake/kubectl.log")" = "1 0" ] ||
+    fail "where the accessor probe failed, the export did not read it once and then no version: $(grep -F -e to_regprocedure -e 'encode(convert_to(' "$fake/kubectl.log")"
+  [ "$(names "$dir/fail")" = "$tables " ] || fail "where the accessor probe failed, the export is not the tables alone: $(names "$dir/fail")"
   jq -e --arg a "$id" --arg why "$no_template" '.artifact == $a and .versions == []
-    and .error == ["version 7: not exported: reading whether artifact_version_forms exists failed: exit 1: ERROR:  permission denied for schema public"]
+    and .error == ["version 7: not exported: reading whether artifact_version_text exists failed: exit 1: ERROR:  permission denied for schema public"]
       + ["doc_checkpoints", "artifact_versions", "doc_updates", "doc_snapshots" | "start-\(.).csv.gz: \($why)"]' "$dir/fail.json" >/dev/null ||
-    fail "where the form read failed, error does not name version 7 and psql's error once: $(cat "$dir/fail.json")"
+    fail "where the accessor probe failed, error does not name version 7 and psql's error once: $(cat "$dir/fail.json")"
+  # An odd answer is not the old-database branch: no version is read, and error records the answer.
+  : >"$fake/kubectl.log"
+  FAKE_TEXT_ACCESSOR=odd stored_order_export "$id" "$dir/odd" $((EPOCHSECONDS + 60)) "$since" "" 7 >"$dir/odd.json" 2>"$dir/odd.err" ||
+    fail "stored_order_export failed where the accessor probe answered oddly: $(cat "$dir/odd.err")"
+  [ "$(grep -cF "to_regprocedure('public.artifact_version_text(uuid, integer)')" "$fake/kubectl.log") $(grep -cF 'encode(convert_to(' "$fake/kubectl.log")" = "1 0" ] ||
+    fail "where the accessor probe answered oddly, the export did not read it once and then no version: $(cat "$fake/kubectl.log")"
+  [ "$(names "$dir/odd")" = "$tables " ] || fail "where the accessor probe answered oddly, the export is not the tables alone: $(names "$dir/odd")"
+  jq -e --arg a "$id" --arg why "$no_template" '.artifact == $a and .versions == []
+    and .error == ["version 7: not exported: reading whether artifact_version_text exists answered \u0027odd\u0027, not true or false"]
+      + ["doc_checkpoints", "artifact_versions", "doc_updates", "doc_snapshots" | "start-\(.).csv.gz: \($why)"]' "$dir/odd.json" >/dev/null ||
+    fail "where the accessor probe answered oddly, error does not name version 7 and the answer once: $(cat "$dir/odd.json")"
 )
-pass "the evidence export reads a mismatched version's text as Dispatch's accessor reads it where artifact_version_forms exists, as its markdown where it does not, and no version where that read fails, naming the version and psql's error"
+pass "the evidence export reads a mismatched version's text through Dispatch's accessor where artifact_version_text exists, as its markdown where it does not, and no version where that read fails or answers oddly, naming the version and the error"
+
+# ---- (l3) the optional stored version forms -------------------------------------------------------
+
+(
+  # shellcheck source=packages/envoy/loadtest/cluster/cluster.sh
+  source "$cluster"
+  NS=$ns
+  dir=$tmp/stored-order-forms
+  mkdir -p "$dir"
+  id=aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa since=2026-10-28T09:30:00.5Z
+  printf 'stored-order: %s base=0 updates_checked=0 updates_skipped=0 versions_checked=0 versions_skipped=0 mismatches=0 refused="no stored class"\n' "$id" >"$dir/refused.txt"
+  # A function probe here would fail: form rows must not depend on it or on VERSION arguments.
+  export FAKE_TEXT_ACCESSOR=fail
+  raw_files='{"artifacts.csv.gz": 1, "doc_checkpoints.csv.gz": 0, "artifact_versions.csv.gz": 2, "doc_updates.csv.gz": 3,
+    "doc_snapshots.csv.gz": 1, "issue-events-in-window.csv.gz": 2, "start-doc_checkpoints.csv.gz": 0,
+    "start-artifact_versions.csv.gz": 0, "start-doc_updates.csv.gz": 1, "start-doc_snapshots.csv.gz": 0}'
+  full_files=$(jq -nc --argjson raw "$raw_files" '$raw + {"artifact_version_forms.csv.gz": 2, "start-artifact_version_forms.csv.gz": 1}')
+  # Each case checks the entire result and the observable file set, including no probe leftovers.
+  assert_forms_export() {
+    local case_dir=$1 wanted=$2 why=${3:-}
+    jq -e --arg a "$id" --argjson f "$wanted" --arg why "$why" \
+      '. == [{artifact: $a, files: $f, versions: []} + (if $why == "" then {} else {error: [$why]} end)]' \
+      "$case_dir/result.json" >/dev/null || fail "the form export's result is wrong: $(cat "$case_dir/result.json")"
+    [ "$(names "$case_dir/stored-order-evidence/$id")" = "$(jq -r 'keys | join(" ") + " "' <<<"$wanted")" ] ||
+      fail "the form export's files disagree with the expected CSVs: $(names "$case_dir/stored-order-evidence/$id")"
+  }
+  # All four schema combinations: each table is checked on its own database, even when the
+  # other has no table. An absent table omits only its CSV, with no error.
+  for current in true false; do
+    for start in true false; do
+      case_dir=$dir/$current-$start
+      mkdir -p "$case_dir"
+      echo '{"template": "dispatch_seed"}' >"$case_dir/reset.json"
+      : >"$fake/kubectl.log"
+      FAKE_CURRENT_FORMS=$current FAKE_START_FORMS=$start \
+        stored_order_evidence forms "$dir/refused.txt" "$case_dir" "$since" >"$case_dir/result.json" 2>"$case_dir/result.err" ||
+        fail "the refused document's form export failed for $current/$start: $(cat "$case_dir/result.err")"
+      evidence_calls "$case_dir/calls" || fail "a form export's statement_timeout is outside its 600 s"
+      wanted=$raw_files copies=0
+      for db in dispatch dispatch_seed; do
+        [ "$(grep -cxF -- "$(psql_call "$db") \\pset tuples_only on -c \\pset format unaligned -c $forms_table_sql" "$case_dir/calls")" = 1 ] ||
+          fail "the form export did not probe $db's table exactly once: $(cat "$case_dir/calls")"
+        if [ "$db" = dispatch ]; then
+          present=$current name=artifact_version_forms.csv.gz rows=2 data=$current_form_rows
+        else
+          present=$start name=start-artifact_version_forms.csv.gz rows=1 data=$start_form_rows
+        fi
+        calls=$(grep -F -- " -d $db " "$case_dir/calls")
+        if [ "$present" = true ]; then
+          ((++copies))
+          grep -qxF -- "$(psql_call "$db") $(forms_copy "$id")" "$case_dir/calls" ||
+            fail "the form export's COPY is not the exact artifact-filtered join on $db: $calls"
+          wanted=$(jq -c --arg f "$name" --argjson n "$rows" '. + {($f): $n}' <<<"$wanted")
+          printf '%s\n%s\n' "$forms_header" "$data" | cmp -s - <(gzip -dc "$case_dir/stored-order-evidence/$id/$name") ||
+            fail "$name does not preserve $db's raw form columns and whole-version schema metadata"
+        else
+          ! grep -qF -- '\copy (select f.* from artifact_version_forms ' <<<"$calls" ||
+            fail "the form export tried to COPY an absent table on $db: $calls"
+        fi
+      done
+      [ "$(grep -cF "to_regclass('public.artifact_version_forms')" "$fake/kubectl.log") $(grep -cF -- '\copy (select f.* from artifact_version_forms ' "$fake/kubectl.log")" = "2 $copies" ] ||
+        fail "the form export ran unexpected form probes or COPY calls: $(cat "$case_dir/calls")"
+      ! grep -qF to_regprocedure "$fake/kubectl.log" || fail "a refused document's forms used the text-accessor probe"
+      assert_forms_export "$case_dir" "$wanted"
+      printf 'number,markdown\n1,"# One\n\nbody"\n7,"# Seven ""x"""\n' |
+        cmp -s - <(gzip -dc "$case_dir/stored-order-evidence/$id/artifact_versions.csv.gz") ||
+        fail "the current raw artifact_versions dump changed"
+      printf 'artifact_id\n' | cmp -s - <(gzip -dc "$case_dir/stored-order-evidence/$id/start-artifact_versions.csv.gz") ||
+        fail "the template's raw artifact_versions dump changed"
+    done
+  done
+  # A present table with no rows still produces its complete header and a row count of zero.
+  for db in dispatch dispatch_seed; do
+    case_dir=$dir/empty-$db
+    mkdir -p "$case_dir"
+    echo '{"template": "dispatch_seed"}' >"$case_dir/reset.json"
+    : >"$fake/kubectl.log"
+    FAKE_FORMS_EMPTY_DB=$db stored_order_evidence forms "$dir/refused.txt" "$case_dir" "$since" \
+      >"$case_dir/result.json" 2>"$case_dir/result.err" || fail "an empty present form table failed to export"
+    name=artifact_version_forms.csv.gz
+    [ "$db" = dispatch ] || name=start-artifact_version_forms.csv.gz
+    wanted=$(jq -c --arg f "$name" '.[$f] = 0' <<<"$full_files")
+    assert_forms_export "$case_dir" "$wanted"
+    printf '%s\n' "$forms_header" | cmp -s - <(gzip -dc "$case_dir/stored-order-evidence/$id/$name") ||
+      fail "an empty $db form table did not export its header exactly"
+  done
+  # Probe failure, invalid output (including no answer), and COPY failure are errors, not absence.
+  # A failure on one database must not prevent the other database's form export.
+  for db in dispatch dispatch_seed; do
+    for failure in fail odd empty copy; do
+      case_dir=$dir/$failure-$db
+      mkdir -p "$case_dir"
+      echo '{"template": "dispatch_seed"}' >"$case_dir/reset.json"
+      name=artifact_version_forms.csv.gz
+      [ "$db" = dispatch ] || name=start-artifact_version_forms.csv.gz
+      copy_fail="" answer=true
+      case $failure in
+        fail) answer=fail; detail='failed: exit 1: ERROR:  permission denied for schema public' ;;
+        odd) answer=odd; detail="answered 'odd', not true or false" ;;
+        empty) answer=""; detail="answered '', not true or false" ;;
+        copy) copy_fail=$db ;;
+      esac
+      current=true start=true expected_copies=1
+      if [ "$db" = dispatch ]; then current=$answer; else start=$answer; fi
+      if [ "$failure" = copy ]; then
+        why="$name: exit 1: ERROR:  permission denied for table artifact_version_forms"
+        expected_copies=2
+      else
+        why="$name: not exported: reading whether artifact_version_forms exists $detail"
+      fi
+      : >"$fake/kubectl.log"
+      FAKE_CURRENT_FORMS=$current FAKE_START_FORMS=$start FAKE_FORMS_COPY_FAIL_DB=$copy_fail \
+        stored_order_evidence forms "$dir/refused.txt" "$case_dir" "$since" >"$case_dir/result.json" 2>"$case_dir/result.err" ||
+        fail "the form export failed instead of reporting $failure on $db: $(cat "$case_dir/result.err")"
+      wanted=$(jq -c --arg f "$name" 'del(.[$f])' <<<"$full_files")
+      assert_forms_export "$case_dir" "$wanted" "$why"
+      grep -qF -- "step forms: the stored-order evidence of $id is incomplete: $why" "$case_dir/result.err" ||
+        fail "the evidence export did not report its form failure: $(cat "$case_dir/result.err")"
+      evidence_calls "$case_dir/calls" || fail "a failed form export's statement_timeout is outside its 600 s"
+      for source_db in dispatch dispatch_seed; do
+        grep -qxF -- "$(psql_call "$source_db") \\pset tuples_only on -c \\pset format unaligned -c $forms_table_sql" "$case_dir/calls" ||
+          fail "a form export failure prevented the probe on $source_db"
+        if [ "$source_db" != "$db" ] || [ "$failure" = copy ]; then
+          grep -qxF -- "$(psql_call "$source_db") $(forms_copy "$id")" "$case_dir/calls" ||
+            fail "a form export failure prevented the joined COPY on $source_db"
+        fi
+      done
+      [ "$(grep -cF "to_regclass('public.artifact_version_forms')" "$fake/kubectl.log") $(grep -cF -- '\copy (select f.* from artifact_version_forms ' "$fake/kubectl.log")" = "2 $expected_copies" ] ||
+        fail "a failed form export ran unexpected probes or COPY calls: $(cat "$case_dir/calls")"
+    done
+  done
+  # The form probes share the export deadline: no database calls once it has expired.
+  : >"$fake/kubectl.log"
+  stored_order_export "$id" "$dir/expired" $((EPOCHSECONDS - 1)) "$since" dispatch_seed >"$dir/expired.json" ||
+    fail "the expired evidence export failed instead of reporting each part"
+  jq -e --arg a "$id" --arg why "not exported: the export's 600 s ran out" \
+    '. == {artifact: $a, files: {}, versions: [], error: [
+      "artifacts", "doc_checkpoints", "artifact_versions", "doc_updates", "doc_snapshots", "artifact_version_forms",
+      "issue-events-in-window", "start-doc_checkpoints", "start-artifact_versions", "start-doc_updates",
+      "start-doc_snapshots", "start-artifact_version_forms" | "\(.).csv.gz: \($why)"]}' "$dir/expired.json" >/dev/null ||
+    fail "the expired export did not name both optional form CSVs: $(cat "$dir/expired.json")"
+  [ "$(wc -l <"$fake/kubectl.log")" = 0 ] || fail "the expired export called a database: $(cat "$fake/kubectl.log")"
+  [ "$(names "$dir/expired")" = "" ] || fail "the expired export wrote evidence files"
+)
+pass "the evidence export preserves raw version dumps and exports current/template form rows independently, including refused documents, whole-version schema metadata, empty tables, absent tables, probe and COPY failures, and the shared deadline"
 
 # ---- (m) browser typing's documents ---------------------------------------------------------------
 
