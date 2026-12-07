@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -298,8 +299,10 @@ func (w *writerRun) requestFlows(t *testing.T) {
 		pending = r.ask(p, "signin-off-pending", "WRITER_HUMAN")
 		r.step("request-denied/signin-off", "restart tested broker with sign-in off; sweeper denyUndecidable", writerSites("request.denied", "requests.endPendingRequests via requests.Machine.denyUndecidable"), func() {
 			// Off refuses beside it the device audience this rig's broker trades a person's own
-			// sign-in at (config.go, signInOffRefuses), so the restart clears that too.
-			r.boot(append(signInOffEnv(), "BROKER_SIGNIN_DEVICE_AUDIENCE=")...)
+			// sign-in at (config.go, signInOffRefuses), so the restart clears that too. The
+			// changed configuration takes a greater profiles generation than the head's 0
+			// (store.CommitPolicyRevision).
+			r.boot(append(signInOffEnv(), "BROKER_SIGNIN_DEVICE_AUDIENCE=", emptyProfilesAt(t, 1))...)
 			r.await(`select count(*) from requests where id=$1 and state='denied'`, pending.ID)
 		})
 	})
@@ -393,5 +396,32 @@ func (w *writerRun) withholdFlows(t *testing.T) {
 				writerStatus(t, status, 200)
 			})
 		}
+	})
+}
+
+// writerPolicyProfiles is a profiles file of generation whose kind writerpolicy binds
+// policy.writer.test and whose profiles are profiles, each of the stored source
+// WRITER_POLICY_SOURCE behind that kind.
+func writerPolicyProfiles(generation int, profiles ...string) string {
+	return `{"generation": ` + strconv.Itoa(generation) + `, "kinds": [{"name": "writerpolicy", "hosts": ["policy.writer.test"], "headers": ["authorization"], "ways": ["swap"]}], "profiles": [` +
+		strings.Join(profiles, ", ") + `]}`
+}
+
+// policyFlows: the tested broker applies the next profiles generation at its restart, which
+// commits a policy revision (store.CommitPolicyRevision) with a policy.changed row for each name
+// whose audited fields moved: a profile kept with its tier changed, one the new file removes and
+// one it adds.
+func (w *writerRun) policyFlows(t *testing.T) {
+	w.run(t, "policy-changed", func(t *testing.T) {
+		r := w.rig(t)
+		fieldsAppendSecrets(r, []map[string]any{{"name": testSecretsPrefix + "writer-policy-source", "tags": map[string]string{"owner": ada, "tier": "agent"}, "value": "writer-policy-value"}})
+		profile := func(name, fields string) string {
+			return `{"name": "` + name + `", "source": "WRITER_POLICY_SOURCE", "proxy": "writerpolicy"` + fields + `}`
+		}
+		r.boot(append(airlockEnv(t), "BROKER_PROFILES_FILE="+profilesFile(t, writerPolicyProfiles(1, profile("WRITER_POLICY_KEPT", ""), profile("WRITER_POLICY_GONE", ""))))...)
+		r.step("policy-changed/profile-generation", "restart the tested broker on the next profiles generation: a profile's tier changed, one removed, one added",
+			writerSites("policy.changed", "store.writePolicyChanges"), func() {
+				r.boot("BROKER_PROFILES_FILE=" + profilesFile(t, writerPolicyProfiles(2, profile("WRITER_POLICY_KEPT", `, "tier": "human"`), profile("WRITER_POLICY_ADDED", ""))))
+			})
 	})
 }

@@ -4,17 +4,20 @@ package main
 
 //ci:reads packages/envoy/scripts/lib/judged.sh judgedReaders runs the unchanged SQL and jq consumers
 //ci:reads packages/envoy/scripts/lib/pg-url.sh judgedReaders uses pg_url_run for its scenario database
-// The judged scenario, check c-judged-type: the request.judged row a real broker binary writes,
-// read through the readers that read it today. A deterministic model stand answers the broker's
-// model judge, a real agent-secrets binary signs each request, and the scenario reads each row back
-// through actual SQL and through scripts/lib/judged.sh's jq readers, unchanged, in five cases that
-// give applied each of its forms: absent (the model gave no verdict), false (the judge refused),
-// true (the judge granted), unknown (the approval's COMMIT answer and the read of whether it
-// landed were both lost), and the approval whose COMMIT answer alone was lost, which the broker's
-// own read of the row it landed (requests.Machine.approvalLanded) must find. The two lost answers
-// are lost on the wire by a PostgreSQL relay (ciphertest/pgrelay) between the broker and its
-// database, armed on the one connection a lock barrier of the scenario's shows to be the target,
-// never through a hook inside the broker.
+// The judged scenario, check c-judged-type: the request.judged row a real broker binary writes
+// from the verdict the model judge posts, read through the readers that read it today. The judge
+// is cipher-judge serve, a compiled process of its own that calls the broker over HTTP as the
+// caller judge; a deterministic model stand answers it, a Dispatch stand holds the open issue
+// every request's reason names, a real agent-secrets binary signs each request, and the scenario
+// reads each row back through actual SQL and through scripts/lib/judged.sh's jq readers,
+// unchanged, in five cases that give applied each of its forms: absent (the model gave no
+// verdict), false (the judge refused), true (the judge granted), unknown (the approval's COMMIT
+// answer and the read of whether it landed were both lost), and the approval whose COMMIT answer
+// alone was lost, which the broker's own read of the row it landed
+// (requests.Machine.approvalLanded) must find. The two lost answers are lost on the wire by a
+// PostgreSQL relay (ciphertest/pgrelay) between the broker and its database, armed on the one
+// connection a lock barrier of the scenario's shows to be the target, never through a hook inside
+// the broker.
 
 import (
 	"context"
@@ -36,9 +39,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -49,13 +52,27 @@ const (
 
 // The registered service whose pod asks for each judged key, its two accounts and the pod, and
 // the person who owns every judged key, whom the requests would wait for if the judge did not
-// decide them.
+// decide them. An operator's entry (BROKER_EXCHANGE_ACCOUNTS) maps the pod's account to
+// judgedProject for that person, so the requests name judgedProject, the project of judgedIssue,
+// the open issue every reason names, and the judge's issue check (R10) puts each to the model.
 const (
 	judgedService      = "audit-judged-daemon"
 	judgedAccount      = "system:serviceaccount:example:audit-judged-daemon"
 	judgedLoginAccount = "system:serviceaccount:example:audit-judged-daemon-login"
 	judgedPod          = "audit-judged-pod-1"
 	judgedOwner        = "ada@example.com"
+	judgedProject      = "ACME"
+	judgedIssue        = "ACME-7123"
+	// judgedGuidance is every judged key's guidance, under whose digest the admitted-keys file
+	// names it.
+	judgedGuidance = "grant the audit scenario's requests"
+)
+
+// The model cipher-judge asks in the audit scenarios, and the audience of the identity token it
+// presents to the model stand.
+const (
+	testJudgeModel    = "claude-opus-4-6"
+	testJudgeAudience = "https://model.example"
 )
 
 // judgedCut is what the relay loses in a case.
@@ -70,19 +87,38 @@ const (
 	cutCommitAndLandedRead
 )
 
-// The model stand's three answers.
+// The model stand's answers: a grant, a denial, no verdict at all, the key's person, and a grant
+// whose reason names another issue first.
 const (
-	answerGrant   = "grant"
-	answerDeny    = "deny"
-	answerGarbled = "garbled"
+	answerGrant      = "grant"
+	answerDeny       = "deny"
+	answerGarbled    = "garbled"
+	answerPerson     = "person"
+	answerOtherIssue = "other-issue"
 )
 
-// The four ways a run of the judge ends in the broker's log, each with the record it ran for.
+// judgedTarget is the GitHub repository every request of one judged key names (--target), the
+// kind each judged key takes (policytest.Judged), so the judge's target check passes.
+const judgedTarget = "acme-org/widgets"
+
+// judgedReason is the reason of a request for secret: it names judgedIssue first.
+func judgedReason(secret string) string {
+	return judgedIssue + ": the audit judged scenario asks for " + secret
+}
+
+// The ways a run of the judge ends in cipher-judge's log, each with the record it ran for. A verdict
+// cipherd committed is "wrote" whatever it left the request as, an approval whose COMMIT answer
+// alone was lost included: cipherd's own read finds the approval's row and answers what it did.
 var judgedRunEnds = map[string]string{
-	"broker judge: wrote a verdict": "wrote",
-	"broker judge: the judge's approval committed, and only its answer was lost; its own row records what it did, so no second row was written": "already-applied",
+	"broker judge: wrote a verdict":                        "wrote",
 	"broker judge: the verdict could not be written":       "not-written",
 	"broker judge: the run ended before it wrote anything": "ended-unwritten",
+	"broker judge: cipherd no longer holds the request for the judge, so the verdict changed nothing and nothing more is posted":                                         "not-holding",
+	"broker judge: the request's scope or the committed policy revision moved since the judge read them, so cipherd took no decision and the request went to its person": "scope-changed",
+	"broker judge: cipherd took no grant, a key's reason naming another issue than the request's signed reason, and the request went to its person":                      "issue-mismatch",
+	"broker judge: cipherd did not answer the verdict, so whether it landed could not be read; if it did not, the hold runs out and the request goes to its person":      "no-answer",
+	"broker judge: the request left the judge's hold before the model was asked; nothing is posted":                                                                      "left-hold",
+	"broker judge: a queued request left the judge's hold before its run started; nothing is posted":                                                                     "left-hold",
 }
 
 // judgedCase is one request the scenario drives, and what its row must read as.
@@ -121,7 +157,7 @@ var judgedCases = []judgedCase{
 	{
 		name: "commit-answer-lost", secret: "AUDIT_JUDGED_LANDED", answer: answerGrant, cut: cutCommit,
 		applied: "true", appliedType: "boolean",
-		rows: 1, verdict: "granted", call: "granted", state: "granted", end: "already-applied",
+		rows: 1, verdict: "granted", call: "granted", state: "granted", end: "wrote",
 	},
 	{
 		name: "unknown", secret: "AUDIT_JUDGED_UNKNOWN", answer: answerGrant, cut: cutCommitAndLandedRead,
@@ -150,11 +186,14 @@ func TestAuditRuntimeJudged(t *testing.T) {
 	evidence.record("", "scenario-complete", auditPass, true, true)
 }
 
-// judgedRig is one broker binary under test with the judge on, behind the relay, and the pod that
-// asks it.
+// judgedRig is one broker binary under test, behind the relay, beside cipher-judge serve, and the
+// pod that asks it. prompt is the prompt digest of that cipher-judge, which every row of a verdict
+// it posts names.
 type judgedRig struct {
 	in      auditInputs
 	broker  *brokerProcess
+	judge   *cmdtest.Process
+	prompt  string
 	base    string
 	pod     requesterSession
 	relay   *pgrelay.Relay
@@ -178,37 +217,76 @@ func startJudgedRig(t *testing.T, in auditInputs) *judgedRig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	model := startJudgedModel(t)
-	dispatch := startPlainService(t, proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{}).Answer)
-	metadata := startPlainService(t, proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer)
+	model := startJudgedModel(t, judgedAnswers())
 	issuer := oidctest.New(t)
 	clusterKey := issuer.PublishKey(t, "cluster-key")
 
-	broker := startBroker(t, brokerOptions{Binary: in.broker, Env: []string{
+	broker := startBroker(t, brokerOptions{Binary: in.broker, Env: append([]string{
 		"BROKER_DATABASE_URL=" + brokerURL,
 		"BROKER_LISTEN_ADDR=127.0.0.1:0",
 		"BROKER_PUBLIC_URL=http://127.0.0.1:0",
 		"BROKER_SECRETS_STORE=memory",
-		"BROKER_MEMORY_SECRETS_FILE=" + judgedSecretsFile(t),
+		"BROKER_MEMORY_SECRETS_FILE=" + writeJudgedSecrets(t, judgedSecrets()),
 		"BROKER_K8S_OIDC_ISSUER=" + issuer.URL(),
 		"BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
 		"BROKER_SERVICES=" + judgedService + "=" + judgedAccount,
 		"BROKER_SERVICE_LOGINS=" + judgedService + "=" + judgedLoginAccount,
-		"BROKER_JUDGE_MODEL_URL=" + model.URL(),
-		"BROKER_JUDGE_MODEL=" + testJudgeModel,
-		"BROKER_JUDGE_MODEL_AUDIENCE=" + testJudgeAudience,
-		"BROKER_JUDGE_DISPATCH_URL=" + dispatch.URL(),
-		"BROKER_JUDGE_DISPATCH_TOKEN_FILE=" + judgeTokenFile(t),
-		"GCE_METADATA_HOST=" + metadata.Addr(),
-	}})
-	broker.AwaitRecord(t, "model judge", map[string]any{"state": "on"})
+		"BROKER_API_ACCOUNTS=judge=" + judgeAccount,
+	}, judgedProjectEnv(judgedAccount)...)})
+	broker.AwaitRecord(t, "model judge", map[string]any{"state": "remote"})
 	base := "http://" + broker.Addr
+	judge, prompt := startAuditJudge(t, base, accountToken(t, issuer, clusterKey, judgeAccount), model.URL(), startPlainService(t, judgedDispatch().Answer).URL(), judgeKeysOf(judgedSecrets()))
 	pods := podBroker{t: t, base: base, issuer: issuer, key: clusterKey, audience: enrolmentAudience}
 	pod := enrolCLIPod(t, in.agentSecrets, pods, pods.logIn(judgedService, judgedLoginAccount), judgedService, judgedAccount, judgedPod)
 	return &judgedRig{
-		in: in, broker: broker, base: base, pod: pod, relay: relay, model: model,
+		in: in, broker: broker, judge: judge, prompt: prompt, base: base, pod: pod, relay: relay, model: model,
 		dbURL: dbURL, psqlURL: libpqURL(t, dbURL), observer: connectToBroker(t, dbURL),
 	}
+}
+
+// judgedProjectEnv is the operator's entry that maps account, a pod ServiceAccount, to
+// judgedProject for judgedOwner, as a deployment maps a project's pods, with the audience its
+// pods' tokens would present to the exchange, which the entry needs; no pod exchanges here.
+func judgedProjectEnv(account string) []string {
+	return []string{
+		"BROKER_EXCHANGE_ACCOUNTS=" + account + "=" + judgedProject + "=" + judgedOwner,
+		"BROKER_EXCHANGE_K8S_AUDIENCE=" + exchangeAudience,
+	}
+}
+
+// judgedDispatch is the Dispatch cipher-judge reads in the audit scenarios: it holds judgedIssue,
+// an open issue of judgedProject.
+func judgedDispatch() *proxyrulestest.DispatchStand {
+	return proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{Issues: []proxyrulestest.DispatchIssue{{
+		Key: judgedIssue, Project: judgedProject, Title: "Prove the audit rows of the judge's verdicts", Status: "in_progress",
+		Spec: "## Summary\n\nAsk for each audit key and read the rows its verdict leaves.",
+		Plan: "## Plan\n\n1. Ask for each key.\n2. Read its rows.",
+	}}})
+}
+
+// judgeKeysOf is each judge key of secrets, by the name a session asks for it as, with its
+// guidance: the keys an admitted-keys file names.
+func judgeKeysOf(secrets []memory.Secret) []judgeKey {
+	var keys []judgeKey
+	for _, s := range secrets {
+		if s.Tags[policy.TagJudge] != "" {
+			keys = append(keys, judgeKey{name: strings.ToUpper(strings.ReplaceAll(strings.TrimPrefix(s.Name, testSecretsPrefix), "-", "_")), guidance: s.Tags[policy.TagGuidance]})
+		}
+	}
+	return keys
+}
+
+// startAuditJudge starts cipher-judge serve beside the broker at base, admitting keys, presenting
+// token as the caller judge, asking testJudgeModel at modelURL and reading the Dispatch at
+// dispatchURL, with a metadata stand of its own for its Google identity. It answers the process
+// and its prompt digest.
+func startAuditJudge(t *testing.T, base, token, modelURL, dispatchURL string, keys []judgeKey) (*cmdtest.Process, string) {
+	t.Helper()
+	metadata := startPlainService(t, proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer)
+	return startJudge(t, judgeStart{
+		broker: base, brokerToken: token, modelURL: modelURL, model: testJudgeModel, modelAudience: testJudgeAudience,
+		dispatchURL: dispatchURL, metadataAddr: metadata.Addr(), keys: keys,
+	})
 }
 
 // startPlainService serves answer over plain http on loopback until t ends.
@@ -223,14 +301,19 @@ func startPlainService(t *testing.T, answer proxyrulestest.Answer) *proxyruleste
 	return service
 }
 
-// judgedSecretsFile writes the memory store: one human-tier key per case, owned by judgedOwner,
-// whose judge tag gives the judge 900 seconds of it.
-func judgedSecretsFile(t *testing.T) string {
-	t.Helper()
+// judgedSecrets is one human-tier key per case, owned by judgedOwner, whose judge tag gives the
+// judge 900 seconds of it and which takes a GitHub repository as its target (policytest.Judged).
+func judgedSecrets() []memory.Secret {
 	var secrets []memory.Secret
 	for _, c := range judgedCases {
-		secrets = append(secrets, policytest.Judged(policytest.Secret(c.secret, judgedOwner, policy.TierHuman, "audit-judged-value-"+c.name), 900, "grant the audit scenario's requests"))
+		secrets = append(secrets, policytest.Judged(policytest.Secret(c.secret, judgedOwner, policy.TierHuman, "audit-judged-value-"+c.name), 900, judgedGuidance))
 	}
+	return secrets
+}
+
+// writeJudgedSecrets writes secrets as the memory store's file and answers its path.
+func writeJudgedSecrets(t *testing.T, secrets []memory.Secret) string {
+	t.Helper()
 	body, err := json.Marshal(map[string]any{"secrets": secrets})
 	if err != nil {
 		t.Fatal(err)
@@ -255,36 +338,53 @@ func libpqURL(t *testing.T, databaseURL string) string {
 	return u.String()
 }
 
-// judgedModel is the model endpoint the broker's judge calls: a ModelStand per answer, chosen by
-// the case key a call names, and a gate per case that holds that key's call until the scenario
-// has its barrier in place.
+// judgedModel is the model endpoint cipher-judge calls: a ModelStand per answer, chosen by the key
+// a call names (answers, by key), and a gate per key that holds that key's call until the scenario
+// has its barrier in place. Each call shows the model one key alone, so no two keys of answers
+// may be one the other's prefix.
 type judgedModel struct {
 	*proxyrulestest.Service
-	stands map[string]*proxyrulestest.ModelStand
-	mu     sync.Mutex
-	asked  map[string]chan struct{}
-	gates  map[string]chan struct{}
+	stands  map[string]*proxyrulestest.ModelStand
+	answers map[string]string
+	mu      sync.Mutex
+	asked   map[string]chan struct{}
+	gates   map[string]chan struct{}
 }
 
-func startJudgedModel(t *testing.T) *judgedModel {
+// judgedAnswers is each case's key and the answer its model call gets.
+func judgedAnswers() map[string]string {
+	answers := map[string]string{}
+	for _, c := range judgedCases {
+		answers[c.secret] = c.answer
+	}
+	return answers
+}
+
+// startJudgedModel serves answers, and gates the call of each case that cuts an answer of its
+// decision. A grant's reason names judgedIssue, the issue each request's reason names, as the
+// judge takes no grant whose reason does not (judge.Model.Ask); answerOtherIssue's names another
+// issue first, which cipherd takes no grant of (requests' issueOfEachGrant).
+func startJudgedModel(t *testing.T, answers map[string]string) *judgedModel {
 	t.Helper()
+	stand := func(text string) *proxyrulestest.ModelStand {
+		return proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{Answer: proxyrulestest.ModelAnswer{Text: text}})
+	}
 	m := &judgedModel{
 		stands: map[string]*proxyrulestest.ModelStand{
-			answerGrant: proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{Answer: proxyrulestest.ModelAnswer{
-				Text: `{"verdict":"grant","reason":"the audit scenario's model grants"}`,
-			}}),
-			answerDeny: proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{Answer: proxyrulestest.ModelAnswer{
-				Text: `{"verdict":"deny","reason":"the audit scenario's model denies"}`,
-			}}),
-			answerGarbled: proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{Answer: proxyrulestest.ModelAnswer{
-				Text: "the audit scenario's model answers no verdict at all",
-			}}),
+			answerGrant:      stand(`{"verdict":"grant","reason":"` + judgedIssue + `: the audit scenario's model grants"}`),
+			answerDeny:       stand(`{"verdict":"deny","reason":"the audit scenario's model denies"}`),
+			answerGarbled:    stand("the audit scenario's model answers no verdict at all"),
+			answerPerson:     stand(`{"verdict":"person","reason":"the audit scenario's model leaves it to the key's person"}`),
+			answerOtherIssue: stand(`{"verdict":"grant","reason":"ACME-1, then ` + judgedIssue + `: the audit scenario's model grants for another issue first"}`),
 		},
-		asked: map[string]chan struct{}{},
-		gates: map[string]chan struct{}{},
+		answers: answers,
+		asked:   map[string]chan struct{}{},
+		gates:   map[string]chan struct{}{},
+	}
+	for secret := range answers {
+		m.asked[secret] = make(chan struct{})
 	}
 	for _, c := range judgedCases {
-		m.asked[c.secret] = make(chan struct{})
 		if c.cut != cutNothing {
 			m.gates[c.secret] = make(chan struct{})
 		}
@@ -294,17 +394,17 @@ func startJudgedModel(t *testing.T) *judgedModel {
 }
 
 func (m *judgedModel) answer(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
-	for _, c := range judgedCases {
-		if !strings.Contains(seen.Body, c.secret) {
+	for secret, answer := range m.answers {
+		if !strings.Contains(seen.Body, secret) {
 			continue
 		}
 		m.mu.Lock()
 		select {
-		case <-m.asked[c.secret]:
+		case <-m.asked[secret]:
 		default:
-			close(m.asked[c.secret])
+			close(m.asked[secret])
 		}
-		gate := m.gates[c.secret]
+		gate := m.gates[secret]
 		m.mu.Unlock()
 		if gate != nil {
 			select {
@@ -313,9 +413,16 @@ func (m *judgedModel) answer(w http.ResponseWriter, r *http.Request, seen proxyr
 				return true
 			}
 		}
-		return m.stands[c.answer].Answer(w, r, seen)
+		return m.stands[answer].Answer(w, r, seen)
 	}
 	return false
+}
+
+// gate holds secret's next call until release.
+func (m *judgedModel) gate(secret string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.gates[secret] = make(chan struct{})
 }
 
 // release opens the gate of secret's call.
@@ -339,7 +446,7 @@ func (r *judgedRig) drive(t *testing.T, evidence *auditEvidence, c judgedCase) {
 func (r *judgedRig) driveObserved(t *testing.T, evidence *auditEvidence, c judgedCase, readers bool) {
 	t.Helper()
 	code, stdout, stderr := r.pod.run(t, r.in.agentSecrets, r.base, "request", c.secret,
-		"--reason", "the audit judged scenario asks for "+c.secret, "--json")
+		"--reason", judgedReason(c.secret), "--target", judgedTarget, "--json")
 	var asked struct {
 		RequestID     string  `json:"request_id"`
 		RecordID      *string `json:"record_id"`
@@ -371,14 +478,14 @@ func (r *judgedRig) driveObserved(t *testing.T, evidence *auditEvidence, c judge
 	r.judgeTypes(t, evidence, c, asked.RequestID)
 }
 
-// awaitRunEnd waits for the line the judge's run for recordID ends with, and answers how it ended
-// (judgedRunEnds), "" when no such line came within the run's bound.
+// awaitRunEnd waits for the line cipher-judge's run for recordID ends with, and answers how it
+// ended (judgedRunEnds), "" when no such line came within the run's bound.
 func (r *judgedRig) awaitRunEnd(recordID string) string {
 	var end string
 	auditWait(90*time.Second, func() bool {
-		log := r.broker.Log()
+		log := r.judge.Output.String()
 		for message, name := range judgedRunEnds {
-			if len(recordsWith(log, message, map[string]any{"record": recordID})) > 0 {
+			if judgeLogged(log, message, recordID) {
 				end = name
 				return true
 			}
@@ -386,6 +493,21 @@ func (r *judgedRig) awaitRunEnd(recordID string) string {
 		return false
 	})
 	return end
+}
+
+// judgeLogged reports whether log, cipher-judge's output, holds a whole line of message for record
+// recordID: slog's text form, the level, the message, and each attribute as key=value, among them
+// record=<recordID>.
+func judgeLogged(log, message, recordID string) bool {
+	for line := range strings.Lines(log) {
+		if !strings.HasSuffix(line, "\n") {
+			continue
+		}
+		if _, attrs, ok := strings.Cut(line, " "+message+" "); ok && slices.Contains(strings.Fields(attrs), "record="+recordID) {
+			return true
+		}
+	}
+	return false
 }
 
 // cutApproval stops the approval inside COMMIT with a deferred constraint trigger. That trigger
@@ -606,7 +728,9 @@ func (r *judgedRig) judgeConsumers(t *testing.T, evidence *auditEvidence, c judg
 	}
 	ok := end == c.end && rows == fmt.Sprint(c.rows) && failed == "none" && model == testJudgeModel &&
 		verdict == c.verdict && status.State == c.state
-	checkNames := "judge-tag,lifetime,policy,admin,withheld,project"
+	// The six checks of the held answer's facts, then the issue and the target, then the
+	// admitted-keys file's, each a check cipher-judge's run makes and posts.
+	checkNames := "judge-tag,lifetime,policy,admin,withheld,project,issue,target,admitted"
 	observed["nested checks match"] = nestedCheck == checkNames
 	observed["nested call matches"] = nestedCall == c.call
 	ok = ok && nestedCheck == checkNames && nestedCall == c.call
@@ -635,12 +759,15 @@ func (r *judgedRig) judgeConsumers(t *testing.T, evidence *auditEvidence, c judg
 }
 
 // judgeTypes records judged-applied-types for c: through SQL, the JSON type of each field of the
-// last row a reader reads, applied's among them. A case whose row lacks applied where it must
+// last row a reader reads, applied's among them, and the fields of the verdict cipher-judge posted
+// that the row records (prompt_digest, the digest the judge printed, scope_digest and
+// policy_revision), with its actor judge:<model>. A case whose row lacks applied where it must
 // have it has no applied type to read, which is UNKNOWN here: that the key is missing is what the
 // readers' presence tests (judged-consumers) judge.
 func (r *judgedRig) judgeTypes(t *testing.T, evidence *auditEvidence, c judgedCase, requestID string) {
 	t.Helper()
 	var appliedType, appliedText, asked, checks, calls, model, reason, verdict string
+	var promptType, prompt, scopeType, revisionType, actor string
 	var hasApplied, checksTyped, callsTyped bool
 	err := r.observer.QueryRow(context.Background(), `select
 			detail ? 'applied', coalesce(jsonb_typeof(detail->'applied'), ''), coalesce(detail->>'applied', ''),
@@ -651,9 +778,13 @@ func (r *judgedRig) judgeTypes(t *testing.T, evidence *auditEvidence, c judgedCa
 			coalesce((select bool_and(jsonb_typeof(e->'key') = 'string' and jsonb_typeof(e->'verdict') = 'string')
 				from jsonb_array_elements(case jsonb_typeof(detail->'calls') when 'array' then detail->'calls' else '[]' end) e), false),
 			coalesce(jsonb_typeof(detail->'model'), ''), coalesce(jsonb_typeof(detail->'reason'), ''),
-			coalesce(jsonb_typeof(detail->'verdict'), '')
+			coalesce(jsonb_typeof(detail->'verdict'), ''),
+			coalesce(jsonb_typeof(detail->'prompt_digest'), ''), coalesce(detail->>'prompt_digest', ''),
+			coalesce(jsonb_typeof(detail->'scope_digest'), ''), coalesce(jsonb_typeof(detail->'policy_revision'), ''),
+			coalesce(actor, '')
 		from audit where kind = 'request.judged' and request_id = $1 order by id desc limit 1`, requestID).
-		Scan(&hasApplied, &appliedType, &appliedText, &asked, &checks, &checksTyped, &calls, &callsTyped, &model, &reason, &verdict)
+		Scan(&hasApplied, &appliedType, &appliedText, &asked, &checks, &checksTyped, &calls, &callsTyped, &model, &reason, &verdict,
+			&promptType, &prompt, &scopeType, &revisionType, &actor)
 	if err != nil {
 		evidence.unknown(judgedAppliedTypes, c.name, c.appliedType, "the row could not be read: "+err.Error())
 		return
@@ -673,6 +804,8 @@ func (r *judgedRig) judgeTypes(t *testing.T, evidence *auditEvidence, c judgedCa
 		"asked": asked, "checks": checks, "checks elements typed": checksTyped,
 		"calls": calls, "calls elements typed": callsTyped,
 		"model": model, "reason": reason, "verdict": verdict, "keys": keyTypes,
+		"prompt_digest": promptType, "prompt_digest is the judge's": prompt == r.prompt,
+		"scope_digest": scopeType, "policy_revision": revisionType, "actor": actor,
 	}
 	wantKeys := map[string]string{}
 	for _, key := range c.keys {
@@ -683,6 +816,8 @@ func (r *judgedRig) judgeTypes(t *testing.T, evidence *auditEvidence, c judgedCa
 		"asked": "boolean", "checks": "array", "checks elements typed": true,
 		"calls": "array", "calls elements typed": true,
 		"model": "string", "reason": "string", "verdict": "string", "keys": wantKeys,
+		"prompt_digest": "string", "prompt_digest is the judge's": true,
+		"scope_digest": "string", "policy_revision": "string", "actor": "judge:" + testJudgeModel,
 	}
 	if c.applied != "" && !hasApplied {
 		evidence.unknown(judgedAppliedTypes, c.name, expected, "the row has no applied, so no type of it can be read: "+fieldsOf(observed))
@@ -690,7 +825,8 @@ func (r *judgedRig) judgeTypes(t *testing.T, evidence *auditEvidence, c judgedCa
 	}
 	ok := hasApplied == (c.applied != "") && appliedType == c.appliedType && appliedText == c.applied &&
 		asked == "boolean" && checks == "array" && checksTyped && calls == "array" && callsTyped &&
-		model == "string" && reason == "string" && verdict == "string"
+		model == "string" && reason == "string" && verdict == "string" &&
+		promptType == "string" && prompt == r.prompt && scopeType == "string" && revisionType == "string" && actor == "judge:"+testJudgeModel
 	for key, want := range wantKeys {
 		ok = ok && keyTypes[key] == want
 	}

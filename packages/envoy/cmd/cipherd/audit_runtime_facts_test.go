@@ -160,7 +160,9 @@ func (f auditFieldsRun) compareFacts(r *writerRig, name string) {
 		if !fieldsEqualJSON(row.facts, fieldsJSON(joined)) {
 			mismatches++
 		}
-		if strings.HasPrefix(row.kind, "launcher_credential.") {
+		// policy.changed names no enrollment, request or grant (audit.PolicyChanged), so it is
+		// keyless as a launcher credential's rows are.
+		if strings.HasPrefix(row.kind, "launcher_credential.") || row.kind == "policy.changed" {
 			factless++
 			if string(row.facts) != "{}" {
 				wrongEmpty++
@@ -264,13 +266,13 @@ func (f auditFieldsRun) freshFacts(t *testing.T) bool {
 	}
 	w.producerFlows(t)
 	var missing []string
-	for _, kind := range []string{"launcher_credential.token_login", "launcher_credential.retired", "launcher_credential.revoked", "enrollment.created", "enrollment.adopted", "enrollment.revoked", "enrollment.expired", "enrollment.carry_expired", "grant.moved", "grant.revoked", "grant.withheld", "grant.used", "request.created", "request.cancelled", "request.expired", "request.judged", "request.granted", "request.denied"} {
+	for _, kind := range []string{"launcher_credential.token_login", "launcher_credential.retired", "launcher_credential.revoked", "enrollment.created", "enrollment.adopted", "enrollment.revoked", "enrollment.expired", "enrollment.carry_expired", "grant.moved", "grant.revoked", "grant.withheld", "grant.used", "request.created", "request.cancelled", "request.expired", "request.judged", "request.granted", "request.denied", "policy.changed"} {
 		if allKinds[kind] == 0 {
 			missing = append(missing, kind)
 		}
 	}
 	sort.Strings(missing)
-	f.judge("facts-at-append", "complete-producer-state-and-handover-coverage", len(missing) == 0 && handover > 0 && pending > 0 && granted > 0 && verified > 0, "all 18 kinds, pending/granted event states, verified service and before/after handover observations", map[string]any{"rigs": rigs, "missing_kinds": missing, "handover_transactions": handover, "pending_creation_snapshots": pending, "granted_snapshots": granted, "verified_service_snapshots": verified})
+	f.judge("facts-at-append", "complete-producer-state-and-handover-coverage", len(missing) == 0 && handover > 0 && pending > 0 && granted > 0 && verified > 0, "all 19 kinds, pending/granted event states, verified service and before/after handover observations", map[string]any{"rigs": rigs, "missing_kinds": missing, "handover_transactions": handover, "pending_creation_snapshots": pending, "granted_snapshots": granted, "verified_service_snapshots": verified})
 	return finished && !w.interrupted
 }
 

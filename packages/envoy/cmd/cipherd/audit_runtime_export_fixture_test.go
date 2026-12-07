@@ -77,7 +77,7 @@ func newExportJudgedFixture(t *testing.T) *exportJudgedFixture {
 	return f
 }
 func (f *exportJudgedFixture) configure(r *exportRig) {
-	token := judgeTokenFile(r.t)
+	token := writeTempFile(r.t, "dispatch-token", []byte("dispatch-service-account-token\n"))
 	if err := os.Chmod(token, 0o644); err != nil {
 		r.t.Fatal(err)
 	}

@@ -253,17 +253,14 @@ func newTargetRig(t *testing.T) *targetRig {
 
 	judgeToken := issuer.Claims(judgeAccount, targetPodAudience)
 	judgeToken["iat"] = time.Now().Add(-5 * time.Second).Unix()
-	startTargetJudge(t, []string{
-		judgeconfig.BrokerURLSetting + "=http://" + r.broker.Addr,
-		judgeconfig.BrokerTokenFileSetting + "=" + writeTempFile(t, "judge-token", []byte(issuer.Mint(t, podKey, judgeToken))),
-		judgeconfig.ModelURLSetting + "=" + r.model.URL(),
-		judgeconfig.ModelSetting + "=" + targetJudgeModel,
-		judgeconfig.ModelProtocolSetting + "=anthropic-messages",
-		judgeconfig.ModelAudienceSetting + "=" + targetModelAudience,
-		judgeconfig.DispatchURLSetting + "=" + dispatch.URL(),
-		judgeconfig.DispatchTokenFileSetting + "=" + writeTempFile(t, "dispatch-token", []byte("the-stand-in-dispatch-token\n")),
-		// The judge's own Google identity, which it presents to the model, from the metadata stand.
-		"GCE_METADATA_HOST=" + metadata.Addr(),
+	keys := make([]judgeKey, 0, 5)
+	for _, name := range []string{targetAppProfile, targetLogin, targetGoogle, targetAzure, targetTailscale} {
+		keys = append(keys, judgeKey{name: name, guidance: targetGuidance})
+	}
+	startJudge(t, judgeStart{
+		broker: "http://" + r.broker.Addr, brokerToken: issuer.Mint(t, podKey, judgeToken),
+		modelURL: r.model.URL(), model: targetJudgeModel, modelAudience: targetModelAudience,
+		dispatchURL: dispatch.URL(), metadataAddr: metadata.Addr(), keys: keys,
 	})
 
 	r.api = podBroker{t: t, base: "http://" + r.broker.Addr, issuer: issuer, key: podKey, audience: targetPodAudience}
@@ -342,10 +339,26 @@ func federatedToken(t *testing.T) string {
 		base64.RawURLEncoding.EncodeToString([]byte("the stand-in signature"))
 }
 
-// startTargetJudge builds cmd/cipher-judge, writes the admitted-keys file naming each judge key of
-// the rig with the digest of targetGuidance, the model and the prompt digest the binary prints,
-// and starts cipher-judge serve with env beside that file, once it says it is serving.
-func startTargetJudge(t *testing.T, env []string) {
+// judgeKey is one key an admitted-keys file names, with the guidance its digest is of.
+type judgeKey struct{ name, guidance string }
+
+// judgeStart is what startJudge starts cipher-judge serve with: cipherd's URL and the judge's own
+// ServiceAccount token there, which BROKER_API_ACCOUNTS lists as the caller judge; the model stand's
+// URL, the model id it is asked as and the audience of the identity token presented to it; the
+// Dispatch stand and the metadata stand the judge's Google identity comes from; and the keys the
+// admitted-keys file names.
+type judgeStart struct {
+	broker, brokerToken            string
+	modelURL, model, modelAudience string
+	dispatchURL, metadataAddr      string
+	keys                           []judgeKey
+}
+
+// startJudge builds cmd/cipher-judge, writes the admitted-keys file naming each of s.keys with the
+// digest of its guidance, s.model and the prompt digest the binary prints, and starts cipher-judge
+// serve with s's settings beside that file, once it says it is serving. It answers the process,
+// whose output is the judge's log, and the prompt digest.
+func startJudge(t *testing.T, s judgeStart) (*cmdtest.Process, string) {
 	t.Helper()
 	binary := cmdtest.BuildCommand(t, cmdtest.Command{Name: "cipher-judge", Dir: filepath.Join("..", "cipher-judge"), Env: append(os.Environ(), "GOTOOLCHAIN=go1.27.3")})
 	out, err := exec.Command(binary, "prompt-digest").Output()
@@ -360,16 +373,27 @@ func startTargetJudge(t *testing.T, env []string) {
 		PromptDigest   string `json:"prompt_digest"`
 		ReportSHA256   string `json:"report_sha256"`
 	}
-	var keys []admittedKey
-	for _, name := range []string{targetAppProfile, targetLogin, targetGoogle, targetAzure, targetTailscale} {
-		keys = append(keys, admittedKey{Name: name, GuidanceDigest: sha256Digest(targetGuidance), Model: targetJudgeModel, PromptDigest: prompt})
+	keys := make([]admittedKey, 0, len(s.keys))
+	for _, k := range s.keys {
+		keys = append(keys, admittedKey{Name: k.name, GuidanceDigest: sha256Digest(k.guidance), Model: s.model, PromptDigest: prompt})
 	}
 	admitted, err := json.Marshal(map[string]any{"version": 1, "keys": keys})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(binary, "serve")
-	cmd.Env = append(append(os.Environ(), env...), judgeconfig.AdmittedFileSetting+"="+writeTempFile(t, "admitted.json", admitted))
+	cmd.Env = append(os.Environ(),
+		judgeconfig.BrokerURLSetting+"="+s.broker,
+		judgeconfig.BrokerTokenFileSetting+"="+writeTempFile(t, "judge-token", []byte(s.brokerToken)),
+		judgeconfig.ModelURLSetting+"="+s.modelURL,
+		judgeconfig.ModelSetting+"="+s.model,
+		judgeconfig.ModelProtocolSetting+"=anthropic-messages",
+		judgeconfig.ModelAudienceSetting+"="+s.modelAudience,
+		judgeconfig.DispatchURLSetting+"="+s.dispatchURL,
+		judgeconfig.DispatchTokenFileSetting+"="+writeTempFile(t, "dispatch-token", []byte("the-stand-in-dispatch-token\n")),
+		// The judge's own Google identity, which it presents to the model, from the metadata stand.
+		"GCE_METADATA_HOST="+s.metadataAddr,
+		judgeconfig.AdmittedFileSetting+"="+writeTempFile(t, "admitted.json", admitted))
 	judge := cmdtest.Start(t, "cipher-judge serve", cmd)
 	judge.WaitForOutput(t, "judge serving")
 	t.Cleanup(func() {
@@ -377,6 +401,7 @@ func startTargetJudge(t *testing.T, env []string) {
 			t.Logf("cipher-judge serve's output:\n%s", judge.Output.String())
 		}
 	})
+	return judge, prompt
 }
 
 // sha256Digest is s's digest in the admitted-keys file's form: "sha256:" and lowercase hex.

@@ -75,7 +75,7 @@ Children inherit `AUDIT_BINARIES`, so generic fixtures reuse the supplied broker
 Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does, and keep each symbolic link as a link.
 
 `writer` drives the independent catalog in `internal/cipher/store/audit_writer_test.go`.
-It covers all 18 kinds and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
+It covers all 19 kinds and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
 It checks decision atomicity with a deferred COMMIT failure.
 Both session and airlock COMMIT-failure cases observe no released value and the minted token's actual upstream give-back.
 Real proxy calls check the log-only AirlockCall path, including `upstream_status` and conditional-cache fields.

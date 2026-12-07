@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 const writerBoundHost = "api.writer.test"
@@ -34,7 +35,11 @@ type writerAirlockRig struct {
 	certFile string
 }
 
-func (w *writerRun) airlockRig(t *testing.T) *writerAirlockRig {
+// airlockRig is a writer rig whose broker runs the airlock beside a GitHub minter and the bound
+// upstream, with extra's settings beside the airlock's in the same boot: a setting changes the
+// configuration the profiles file's generation is committed with, so it is given here rather than
+// in a later boot of the same generation.
+func (w *writerRun) airlockRig(t *testing.T, extra ...string) *writerAirlockRig {
 	r := w.rig(t)
 	mint := startPlainService(t, proxyrulestest.NewGitHubStand(proxyrulestest.GitHubOptions{Installations: map[string]int64{"acme-org": 7}, DistinctTokens: true}).Answer)
 	authority, err := proxyrulestest.NewAuthority("writer upstream")
@@ -78,15 +83,18 @@ func (w *writerRun) airlockRig(t *testing.T) *writerAirlockRig {
 		t.Fatal(err)
 	}
 	writeWhole(t, r.secrets, string(encoded))
-	profiles := profilesFile(t, `{"kinds":[{"name":"github","hosts":["`+writerBoundHost+`"],"headers":["authorization"],"ways":["mint"],"allow":[{"method":"GET","pathPrefix":"/repos/"}]}],"profiles":[
+	// Generation 1: the rig's first boot committed the policy head with no profiles file, at
+	// generation 0, and a file of another configuration takes a greater one
+	// (store.CommitPolicyRevision).
+	profiles := profilesFile(t, `{"generation":1,"kinds":[{"name":"github","hosts":["`+writerBoundHost+`"],"headers":["authorization"],"ways":["mint"],"allow":[{"method":"GET","pathPrefix":"/repos/"}]}],"profiles":[
 		{"name":"WRITER_MINT","source":"WRITER_APP","github":{"accounts":["acme-org"],"permissions":{"contents":"read","metadata":"read"},"value":"token"}},
 		{"name":"WRITER_PROXY","source":"WRITER_APP_PROXY","github":{"accounts":["acme-org"],"permissions":{"contents":"read","metadata":"read"},"value":"token"}}
 	]}`)
 	cert, key := airlockCAFiles(t)
-	r.boot("BROKER_PROFILES_FILE="+profiles, "BROKER_AIRLOCK_PROXY_URL=http://127.0.0.1:13381", "BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0", "BROKER_AIRLOCK_CA_CERT_FILE="+cert, "BROKER_AIRLOCK_CA_KEY_FILE="+key,
-		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE="+mint.URL(), "BROKER_AIRLOCK_TEST_GITHUB_API_HOST="+writerBoundHost,
-		"BROKER_AIRLOCK_TEST_RESOLVE="+writerBoundHost+"="+upstream.Addr(), "BROKER_AIRLOCK_TEST_DIAL_ALLOW="+writerBoundHost+":443",
-		"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE="+writeTempFile(t, "writer-upstream.crt", authority.CertificatePEM()))
+	r.boot(append([]string{"BROKER_PROFILES_FILE=" + profiles, "BROKER_AIRLOCK_PROXY_URL=http://127.0.0.1:13381", "BROKER_AIRLOCK_LISTEN_ADDR=127.0.0.1:0", "BROKER_AIRLOCK_CA_CERT_FILE=" + cert, "BROKER_AIRLOCK_CA_KEY_FILE=" + key,
+		"BROKER_AIRLOCK_TEST_GITHUB_API_BASE=" + mint.URL(), "BROKER_AIRLOCK_TEST_GITHUB_API_HOST=" + writerBoundHost,
+		"BROKER_AIRLOCK_TEST_RESOLVE=" + writerBoundHost + "=" + upstream.Addr(), "BROKER_AIRLOCK_TEST_DIAL_ALLOW=" + writerBoundHost + ":443",
+		"BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE=" + writeTempFile(t, "writer-upstream.crt", authority.CertificatePEM())}, extra...)...)
 	return &writerAirlockRig{writerRig: r, mint: mint, upstream: upstream, certFile: cert}
 }
 
@@ -215,6 +223,23 @@ func (w *writerRun) airlockFlows(t *testing.T) {
 		})
 		w.evidence.judge(writerAirlockLine, "refusal-is-distinct", warn && len(recordsWith(r.broker.Log(), writerCallMessage, nil)) == beforeLines, "WARN refusal, not a per-call INFO", map[string]any{"warn": warn, "extra_call_lines": len(recordsWith(r.broker.Log(), writerCallMessage, nil)) - beforeLines})
 		w.evidence.judge(writerAirlockNoRow, "refusal", r.count(`select count(*) from audit`) == beforeRows, beforeRows, r.count(`select count(*) from audit`))
+	})
+	// An earlier agent-secrets' github_app field narrows a request for the stored App to one
+	// account (requests.Machine.CreateNarrowed), which the deployment answers for its service and
+	// that App: the request.created row names the narrowing.
+	w.run(t, "request-created-github-narrowing", func(t *testing.T) {
+		r := w.airlockRig(t, "BROKER_GITHUB_APP_FIELD_REQUESTERS="+writerService, "BROKER_GITHUB_APP_FIELD_SECRETS=WRITER_APP")
+		by := r.login(writerService, writerLoginAccount, "")
+		p := r.enroll(by, "writer-narrowed-pod", "", "", "", false)
+		r.step("request-created/github-narrowing", "signed request for the stored App with an earlier client's github_app field", writerSites("request.created", writerInsertSite), func() {
+			signed, err := record.Sign(p.key, r.front.URL, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "WRITER_APP", Actions: []string{"inject"}}}, "writer asks github-narrowing", "", nil, time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, data := r.call(http.MethodPost, "/v1/requests", nil, &p, map[string]any{"request": signed, "github_app": map[string]any{"owner": "acme-org"}})
+			writerStatus(t, status, 200)
+			r.asked(data, "github-narrowing")
+		})
 	})
 }
 

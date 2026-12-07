@@ -285,19 +285,27 @@ func fieldsLargeLegacy(r *writerRig, at time.Time, token string) (int64, string,
 	return id, padding + "[redacted]" + tail, len(prefix)+len(padding) < audit.ProjectionFragmentBytes && len(prefix)+len(padding)+len(token) > audit.ProjectionFragmentBytes
 }
 
+// fieldsNewModelRows has cipher-judge serve decide two requests whose reason, and whose model
+// answers, carry the known-shape credentials: a denial whose reason is them, and an answer that is
+// no verdict. Each row is the one cipherd writes of the verdict cipher-judge posts. The pod's
+// account names judgedProject (judgedProjectEnv), whose open issue judgedIssue each reason names;
+// each key, a key the judge decides, declares the target kind its request names (R12, policy's
+// judge-scope-no-target), a GitHub repository, judgedTarget.
 func fieldsNewModelRows(t *testing.T, f auditFieldsRun, r *writerRig, cli requesterSession, text string, known []string) {
 	model := proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{})
 	endpoint := startPlainService(t, model.Answer)
-	dispatch := startPlainService(t, proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{}).Answer)
-	metadata := startPlainService(t, proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer)
+	dispatch := startPlainService(t, judgedDispatch().Answer)
 	fieldsAppendSecrets(r, []map[string]any{
-		{"name": testSecretsPrefix + "redaction-model-deny", "tags": map[string]string{"owner": ada, "tier": "human", "judge": "900", "guidance": "deny the synthetic request"}, "value": "fixture-deny-value"},
-		{"name": testSecretsPrefix + "redaction-model-garbled", "tags": map[string]string{"owner": ada, "tier": "human", "judge": "900", "guidance": "read the synthetic request"}, "value": "fixture-garbled-value"},
+		{"name": testSecretsPrefix + "redaction-model-deny", "tags": map[string]string{"owner": ada, "tier": "human", "judge": "900", "guidance": "deny the synthetic request", "target": record.TargetGitHubRepository}, "value": "fixture-deny-value"},
+		{"name": testSecretsPrefix + "redaction-model-garbled", "tags": map[string]string{"owner": ada, "tier": "human", "judge": "900", "guidance": "read the synthetic request", "target": record.TargetGitHubRepository}, "value": "fixture-garbled-value"},
 	})
-	r.boot("BROKER_JUDGE_MODEL_URL="+endpoint.URL(), "BROKER_JUDGE_MODEL="+testJudgeModel, "BROKER_JUDGE_MODEL_AUDIENCE="+testJudgeAudience, "BROKER_JUDGE_DISPATCH_URL="+dispatch.URL(), "BROKER_JUDGE_DISPATCH_TOKEN_FILE="+judgeTokenFile(t), "GCE_METADATA_HOST="+metadata.Addr())
+	r.boot(append(judgedProjectEnv(writerAccount), fieldsReviewEnv+" judge="+judgeAccount)...)
+	startAuditJudge(t, r.front.URL, accountToken(t, r.issuer, r.key, judgeAccount), endpoint.URL(), dispatch.URL(), []judgeKey{
+		{name: "REDACTION_MODEL_DENY", guidance: "deny the synthetic request"}, {name: "REDACTION_MODEL_GARBLED", guidance: "read the synthetic request"},
+	})
 	for _, c := range []struct{ name, answer string }{{"REDACTION_MODEL_DENY", string(fieldsJSON(map[string]string{"verdict": "deny", "reason": text}))}, {"REDACTION_MODEL_GARBLED", "invalid verdict " + text}} {
 		model.Answers(proxyrulestest.ModelAnswer{Text: c.answer})
-		code, body := r.cli(cli, "request", c.name, "--reason", "ACME-7123 request "+text, "--json")
+		code, body := r.cli(cli, "request", c.name, "--reason", "ACME-7123 request "+text, "--target", judgedTarget, "--json")
 		if code != cliExitPending {
 			t.Fatalf("model request exited %d (body withheld)", code)
 		}

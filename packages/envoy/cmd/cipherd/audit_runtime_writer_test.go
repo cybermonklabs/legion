@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -142,6 +143,7 @@ func (w *writerRun) producerFlows(t *testing.T) {
 	w.requestFlows(t)
 	w.credentialFlows(t)
 	w.judgedFlows(t)
+	w.policyFlows(t)
 	w.airlockFlows(t)
 }
 
@@ -247,6 +249,16 @@ func (w *writerRun) rig(t *testing.T, extra ...string) *writerRig {
 	}
 	r.boot(extra...)
 	r.db = connectToBroker(t, r.dbURL)
+	// A serving boot leaves a pending concurrent-index migration, and every file after it, to
+	// envoy-broker migrate (store.Store.migrate). A release whose boot says so is migrated by its
+	// own command and booted again, so its flows run on its whole schema: the request path of a
+	// release after request_secrets_target_locations reads that migration's column.
+	if len(recordsWith(r.broker.Log(), "broker: pending migrations require envoy-broker migrate; boot leaves this file and every later pending file unapplied", nil)) > 0 {
+		if !fieldsMigrate(t, w.in, r) {
+			t.Fatal("the tested broker's migrate command failed")
+		}
+		r.boot()
+	}
 	if w.rigReady != nil {
 		w.rigReady(r)
 	}
@@ -610,10 +622,27 @@ func writerVariant(v string, d map[string]any, actor string) bool {
 		return len(d) == 1 && has("reason") && actor == "broker:release-recheck"
 	case "state granted", "state pending", "state denied":
 		return d["state"] == strings.TrimPrefix(v, "state ")
-	case "with person", "with project_missing":
+	case "with person", "with project_missing", "with policy_revision", "with pending_expires_at":
 		return has(strings.TrimPrefix(v, "with "))
-	case "without person", "without project_missing":
+	case "without person", "without project_missing", "without pending_expires_at":
 		return !has(strings.TrimPrefix(v, "without "))
+	case "with projects", "with target_locations":
+		a, ok := d[strings.TrimPrefix(v, "with ")].([]any)
+		return ok && len(a) > 0
+	case "without projects ([])", "without target_locations ([])":
+		a, ok := d[strings.Fields(v)[1]].([]any)
+		return ok && len(a) == 0
+	case "with target":
+		s, ok := d["target"].(string)
+		return ok && s != ""
+	case `without target ("")`:
+		s, ok := d["target"].(string)
+		return ok && s == ""
+	case "with github_narrowing":
+		n, ok := d["github_narrowing"].(map[string]any)
+		return ok && n != nil
+	case "without github_narrowing (null)":
+		return has("github_narrowing") && d["github_narrowing"] == nil
 	case "applied absent":
 		return !has("applied")
 	case "applied true":
@@ -622,24 +651,51 @@ func writerVariant(v string, d map[string]any, actor string) bool {
 		return d["applied"] == false
 	case `applied "unknown"`:
 		return d["applied"] == "unknown"
-	case "with applied_unknown", "with not_applied", "with not_pending", "with error", "with raw_answer":
+	case "with applied_unknown", "with not_applied", "with error", "with raw_answer":
 		return has(strings.TrimPrefix(v, "with "))
-	case "{detail, record_id}, actor human":
-		return has("detail") && has("record_id") && strings.HasPrefix(actor, "human:")
-	case "{detail, record_id}, actor judge":
-		return has("detail") && has("record_id") && strings.HasPrefix(actor, "judge:")
-	case "{detail, record_id}, actor broker:policy":
-		return has("detail") && has("record_id") && actor == "broker:policy"
+	case "hand-over, with policy_revision/prompt_digest/scope_digest":
+		return d["verdict"] == "handed to the person" && has("policy_revision") && has("prompt_digest") && has("scope_digest")
+	case "hand-over at a bound, checks [bound]":
+		checks, _ := d["checks"].([]any)
+		first, _ := writerFirst(checks)["check"].(string)
+		return d["verdict"] == "handed to the person" && len(checks) == 1 && first == "bound"
+	case "with calls, a call verdict person":
+		calls, _ := d["calls"].([]any)
+		return slices.ContainsFunc(calls, func(c any) bool { call, _ := c.(map[string]any); return call["verdict"] == "person" })
+	case "applied false, with not_applied":
+		return d["applied"] == false && has("not_applied")
+	case `applied "unknown", with applied_unknown`:
+		return d["applied"] == "unknown" && has("applied_unknown")
+	case "scope changed: applied false, not_applied, verdict handed over", "issue mismatch: checks + issue, applied false, not_applied":
+		checks, _ := d["checks"].([]any)
+		issue := slices.ContainsFunc(checks, func(c any) bool {
+			check, _ := c.(map[string]any)
+			return check["check"] == "issue" && check["passed"] == false
+		})
+		return d["applied"] == false && has("not_applied") && d["verdict"] == "handed to the person" && issue == strings.HasPrefix(v, "issue mismatch")
+	case "with scope_digest and policy_revision":
+		return has("scope_digest") && has("policy_revision")
+	case "a posted verdict's, with policy_revision/prompt_digest/scope_digest":
+		_, decided := d["applied"].(bool)
+		return decided && has("policy_revision") && has("prompt_digest") && has("scope_digest")
+	case "{detail, record_id}, actor human", "{detail, policy_revision, record_id, scope_digest}, actor human":
+		return writerKeysExactly(d, v) && strings.HasPrefix(actor, "human:")
+	case "{detail, record_id}, actor judge", "{detail, policy_revision, record_id, scope_digest}, actor judge":
+		return writerKeysExactly(d, v) && strings.HasPrefix(actor, "judge:")
+	case "{detail, record_id}, actor broker:policy", "{detail, policy_revision, record_id, scope_digest}, actor broker:policy":
+		return writerKeysExactly(d, v) && actor == "broker:policy"
 	case "applied true, verdict granted":
 		return d["applied"] == true && d["verdict"] == "granted"
 	case "applied false, verdict refused":
 		return d["applied"] == false && d["verdict"] == "refused"
-	case "session {names, reason, command}":
-		return len(d) == 3 && has("names") && has("reason") && has("command")
+	case "session {names, reason, command}", "session {names, reason, command, policy_revision}":
+		return writerKeysExactly(d, v)
 	case "session with call_reason":
 		return has("names") && has("reason") && has("command") && has("call_reason")
-	case "airlock {names, reason, airlock:true}":
-		return len(d) == 3 && d["airlock"] == true && has("names") && has("reason")
+	case "airlock {names, reason, airlock:true}", "airlock {names, reason, airlock:true, policy_revision}":
+		return writerKeysExactly(d, v) && d["airlock"] == true
+	case "a name served in both revisions, the fields that changed", "a name added: every field, old null", "a name removed: every field, new null":
+		return writerPolicyChange(v, d)
 	case "{member_kind_unchecked}":
 		return len(d) == 1 && d["member_kind_unchecked"] == true
 	case "{withheld}":
@@ -649,6 +705,65 @@ func writerVariant(v string, d map[string]any, actor string) bool {
 	default:
 		return false
 	}
+}
+
+// writerFirst is the first element of a as an object, nil for none.
+func writerFirst(a []any) map[string]any {
+	if len(a) == 0 {
+		return nil
+	}
+	first, _ := a[0].(map[string]any)
+	return first
+}
+
+// writerKeysExactly reports whether d's keys are exactly the key set variant v names between its
+// braces, a key written key:value naming the key alone: a variant of an exact set holds no row of
+// another shape, so a shape that gains a key is a variant of its own.
+func writerKeysExactly(d map[string]any, v string) bool {
+	_, set, _ := strings.Cut(v, "{")
+	set, _, _ = strings.Cut(set, "}")
+	keys := strings.Split(set, ", ")
+	if len(d) != len(keys) {
+		return false
+	}
+	for _, key := range keys {
+		key, _, _ = strings.Cut(key, ":")
+		if _, ok := d[key]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
+// writerPolicyChange reports whether d, a policy.changed row's detail, is variant v: each field
+// that changed has its value in both revisions, or, for a name the later revision added or
+// removed, every audited field has its value on the side that serves it and null on the other.
+func writerPolicyChange(v string, d map[string]any) bool {
+	changes, ok := d["changes"].(map[string]any)
+	if !ok || len(changes) == 0 || d["name"] == nil || d["policy_revision"] == nil {
+		return false
+	}
+	every := []string{"judge", "max-grant", "owner", "requesters", "tier"}
+	for field, value := range changes {
+		change, ok := value.(map[string]any)
+		old, hadOld := change["old"]
+		next, hadNew := change["new"]
+		if !ok || !hadOld || !hadNew || !slices.Contains(every, field) {
+			return false
+		}
+		switch v {
+		case "a name added: every field, old null":
+			ok = old == nil && next != nil
+		case "a name removed: every field, new null":
+			ok = old != nil && next == nil
+		default:
+			ok = old != nil && next != nil
+		}
+		if !ok {
+			return false
+		}
+	}
+	return v == "a name served in both revisions, the fields that changed" || len(changes) == len(every)
 }
 
 func (w *writerRun) finish(t *testing.T) {

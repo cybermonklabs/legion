@@ -82,7 +82,7 @@ var everyAuditRow = []auditRow{
 	{"request.created", "requests.Machine.insertRequest", "with github_narrowing"},
 	{"request.created", "requests.Machine.insertRequest", "without github_narrowing (null)"},
 	{"request.created", "requests.Machine.insertRequest", "with policy_revision"},
-	{"request.created", "requests.Machine.insertRequest", "without policy_revision"},
+	// No row without policy_revision: every broker commits one at boot (cmd/cipherd/main.go, loader.Revisions = st), and the fence refuses revision 0 (requests/policy_fence.go).
 	{"request.created", "requests.Machine.insertRequest", "with pending_expires_at"},
 	{"request.created", "requests.Machine.insertRequest", "without pending_expires_at"},
 	{"request.judged", "requests.Machine.LogJudged", "applied absent"},
@@ -90,7 +90,7 @@ var everyAuditRow = []auditRow{
 	{"request.judged", "requests.Machine.LogJudged", `applied "unknown"`},
 	{"request.judged", "requests.Machine.LogJudged", "with applied_unknown"},
 	{"request.judged", "requests.Machine.LogJudged", "with not_applied"},
-	{"request.judged", "requests.Machine.LogJudged", "with not_pending"},
+	// No row with not_pending: only the in-process judge set audit.Judged.NotPending.
 	{"request.judged", "requests.Machine.LogJudged", "with error"},
 	{"request.judged", "requests.Machine.LogJudged", "with raw_answer"},
 	{"request.judged", "requests.Machine.CommitVerdict via logJudged", "hand-over, with policy_revision/prompt_digest/scope_digest"},
@@ -100,24 +100,28 @@ var everyAuditRow = []auditRow{
 	{"request.judged", "requests.Machine.CommitVerdict via logJudged", `applied "unknown", with applied_unknown`},
 	{"request.judged", "requests.Machine.handOverPosted", "scope changed: applied false, not_applied, verdict handed over"},
 	{"request.judged", "requests.Machine.handOverPosted", "issue mismatch: checks + issue, applied false, not_applied"},
-	{"request.granted", "requests.Machine.applyDecisionAttempt", "{detail, record_id}, actor human"},
-	{"request.granted", "requests.Machine.applyDecisionAttempt", "{detail, record_id}, actor judge"},
+	// No decision of {detail, record_id} alone: every decision binds scope_digest and names its policy_revision.
+	{"request.granted", "requests.Machine.applyDecisionAttempt", "{detail, policy_revision, record_id, scope_digest}, actor human"},
+	{"request.granted", "requests.Machine.applyDecisionAttempt", "{detail, policy_revision, record_id, scope_digest}, actor judge"},
 	{"request.granted", "requests.Machine.applyDecisionAttempt", "with scope_digest and policy_revision"},
-	{"request.granted", "requests.Machine.applyDecisionAttempt", "with scope_digest, without policy_revision"},
-	{"request.denied", "requests.Machine.applyDecisionAttempt", "{detail, record_id}, actor human"},
-	{"request.denied", "requests.Machine.applyDecisionAttempt", "{detail, record_id}, actor judge"},
-	{"request.denied", "requests.Machine.applyDecisionAttempt", "{detail, record_id}, actor broker:policy"},
+	// No decision without policy_revision: the fence refuses revision 0 (requests/policy_fence.go; cmd/cipherd/main.go, loader.Revisions = st).
+	// No decision of {detail, record_id} alone: every decision binds scope_digest and names its policy_revision.
+	{"request.denied", "requests.Machine.applyDecisionAttempt", "{detail, policy_revision, record_id, scope_digest}, actor human"},
+	{"request.denied", "requests.Machine.applyDecisionAttempt", "{detail, policy_revision, record_id, scope_digest}, actor judge"},
+	{"request.denied", "requests.Machine.applyDecisionAttempt", "{detail, policy_revision, record_id, scope_digest}, actor broker:policy"},
 	{"request.denied", "requests.Machine.applyDecisionAttempt", "with scope_digest and policy_revision"},
-	{"request.denied", "requests.Machine.applyDecisionAttempt", "with scope_digest, without policy_revision"},
+	// No decision without policy_revision: the fence refuses revision 0 (requests/policy_fence.go; cmd/cipherd/main.go, loader.Revisions = st).
 	{"request.judged", "requests.Machine.applyDecisionAttempt", "applied true, verdict granted"},
 	{"request.judged", "requests.Machine.applyDecisionAttempt", "applied false, verdict refused"},
 	{"request.judged", "requests.Machine.applyDecisionAttempt", "a posted verdict's, with policy_revision/prompt_digest/scope_digest"},
 	{"grant.revoked", "requests.Machine.RevokeGrant", "{}"},
-	{"grant.used", "requests.Machine.auditGrantUsed", "session {names, reason, command}"},
+	// No session release of {names, reason, command} alone: every release names its policy_revision.
+	{"grant.used", "requests.Machine.auditGrantUsed", "session {names, reason, command, policy_revision}"},
 	{"grant.used", "requests.Machine.auditGrantUsed", "session with call_reason"},
-	{"grant.used", "requests.Machine.auditGrantUsed", "airlock {names, reason, airlock:true}"},
+	// No airlock release of {names, reason, airlock:true} alone: every release names its policy_revision.
+	{"grant.used", "requests.Machine.auditGrantUsed", "airlock {names, reason, airlock:true, policy_revision}"},
 	{"grant.used", "requests.Machine.auditGrantUsed", "with policy_revision"},
-	{"grant.used", "requests.Machine.auditGrantUsed", "without policy_revision"},
+	// No release without policy_revision: every broker commits one at boot (cmd/cipherd/main.go, loader.Revisions = st), and the fence refuses revision 0 (requests/policy_fence.go).
 	{"grant.revoked", "requests.Machine.revokeJudged", "{}"},
 	{"grant.revoked", "requests.Machine.revokeJudged", "{member_kind_unchecked}"},
 	{"grant.revoked", "requests.Machine.revokeJudged", "{withheld}"},
