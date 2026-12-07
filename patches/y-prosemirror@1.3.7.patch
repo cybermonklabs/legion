@@ -1,14 +1,88 @@
+diff --git a/dist/src/lib.d.ts b/dist/src/lib.d.ts
+index 1486f899000519d361cf728baeddcffbbf38b3c1..d1e5bdccc7a8cf371cc5143a58fbbed452f33d51 100644
+--- a/dist/src/lib.d.ts
++++ b/dist/src/lib.d.ts
+@@ -95,7 +95,7 @@ export function yDocToProsemirrorJSON(ydoc: Y.Doc, xmlFragment?: string): Record
+  */
+ export function yXmlFragmentToProsemirrorJSON(xmlFragment: Y.XmlFragment): Record<string, any>;
+ export function setMeta(view: any, key: any, value: any): void;
+-export function absolutePositionToRelativePosition(pos: number, type: Y.XmlFragment, mapping: ProsemirrorMapping): any;
++export function absolutePositionToRelativePosition(pos: number, type: Y.XmlFragment, mapping: ProsemirrorMapping, pmDoc?: Node): any;
+ export function relativePositionToAbsolutePosition(y: Y.Doc, documentType: Y.XmlFragment, relPos: any, mapping: ProsemirrorMapping): null | number;
+ export function yXmlFragmentToProseMirrorFragment(yXmlFragment: Y.XmlFragment, schema: Schema): Fragment;
+ export function yXmlFragmentToProseMirrorRootNode(yXmlFragment: Y.XmlFragment, schema: Schema): Node;
+diff --git a/dist/src/plugins/sync-plugin.d.ts b/dist/src/plugins/sync-plugin.d.ts
+index 1fcf63aae3d5ba0152566c584d3ed972b4ba1cce..83b20ddd249a98788684a6ddca979f4ec1b16c7a 100644
+--- a/dist/src/plugins/sync-plugin.d.ts
++++ b/dist/src/plugins/sync-plugin.d.ts
+@@ -1,7 +1,7 @@
+ export function createEmptyMeta(): BindingMetadata;
+ export function isVisible(item: Y.Item, snapshot?: Y.Snapshot): boolean;
+ export function ySyncPlugin(yXmlFragment: Y.XmlFragment, { colors, colorMapping, permanentUserData, onFirstRender, mapping }?: YSyncOpts): any;
+-export function getRelativeSelection(pmbinding: ProsemirrorBinding, state: import('prosemirror-state').EditorState): {
++export function getRelativeSelection(pmbinding: ProsemirrorBinding, state: import('prosemirror-state').EditorState, pmDoc?: PModel.Node): {
+     type: any;
+     anchor: any;
+     head: any;
+@@ -47,6 +47,12 @@ export class ProsemirrorBinding {
+     beforeAllTransactions: () => void;
+     afterAllTransactions: () => void;
+     _domSelectionInView: boolean;
++    /**
++     * The one range `_isDomSelectionInView` measures with, made at its first call.
++     *
++     * @type {Range | null}
++     */
++    _inViewRange: Range | null;
+     /**
+      * Create a transaction for changing the prosemirror state.
+      *
 diff --git a/dist/y-prosemirror.cjs b/dist/y-prosemirror.cjs
-index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..870e35ff8d6c0b21671af25ab56731a80ab87a74 100644
+index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..1c642876280e4efedc70c7b00987c0e07100cc8e 100644
 --- a/dist/y-prosemirror.cjs
 +++ b/dist/y-prosemirror.cjs
-@@ -371,6 +371,22 @@ const getRelativeSelection = (pmbinding, state) => ({
+@@ -354,23 +354,69 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
+ };
+ 
+ /**
++ * Patched by legion (patches/y-prosemirror@1.3.7.patch) to take `pmDoc`, the document the
++ * selection is in, and pass it on to `absolutePositionToRelativePosition`, whose walk then
++ * starts at the block that holds each position rather than at the first block. The answer equals
++ * upstream's wherever `pmbinding.mapping` matches `pmDoc`. Where it does not, as for the
++ * binding's own call at the start of `_prosemirrorChanged`'s transaction, whose value
++ * `_prosemirrorChanged` overwrites once it has written the document, it is the position in
++ * `pmDoc`. The binding's own calls pass `state.doc`, as they run on every Yjs transaction. The
++ * undo plugin's call passes none, and so walks as upstream's does: it also runs in the `apply`
++ * of `_typeChanged`'s dispatch, after the mapping holds the new nodes, where a start in
++ * `oldState.doc` would answer otherwise than upstream's, and the redo stack keeps that answer as
++ * where a Redo puts the caret.
++ *
+  * @param {ProsemirrorBinding} pmbinding
+  * @param {import('prosemirror-state').EditorState} state
++ * @param {import('prosemirror-model').Node} [pmDoc]
+  */
+-const getRelativeSelection = (pmbinding, state) => ({
++const getRelativeSelection = (pmbinding, state, pmDoc) => ({
+   type: /** @type {any} */ (state.selection).jsonID,
+   anchor: absolutePositionToRelativePosition(
+     state.selection.anchor,
+     pmbinding.type,
+-    pmbinding.mapping
++    pmbinding.mapping,
++    pmDoc
+   ),
+   head: absolutePositionToRelativePosition(
+     state.selection.head,
+     pmbinding.type,
+-    pmbinding.mapping
++    pmbinding.mapping,
++    pmDoc
    )
  });
  
 +/**
 + * Sets `range` over the one character of `text` at `offset`, or over the one before it when
-+ * `offset` is the end of `text`. Leaves `range` as it is when `text` is empty. Added by legion
++ * `offset` is the end of `text`; `text` is not empty. Added by legion
 + * (patches/y-prosemirror@1.3.7.patch) for `_isDomSelectionInView`.
 + *
 + * @param {Range} range
@@ -16,16 +90,57 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..870e35ff8d6c0b21671af25ab56731a8
 + * @param {number} offset
 + */
 +const selectCharacter = (range, text, offset) => {
-+  if (text.length === 0) return
 +  const start = math__namespace.min(offset, text.length - 1);
 +  range.setStart(text, start);
 +  range.setEnd(text, start + 1);
 +};
 +
++/**
++ * `node`, or else the first of its siblings after it (`forward`) or before it that is not an
++ * empty text node; null when there is none. Added by legion (patches/y-prosemirror@1.3.7.patch)
++ * for `_isDomSelectionInView`, because an empty text node has no box to measure.
++ *
++ * @param {Node | null} node
++ * @param {boolean} forward
++ * @return {Node | null}
++ */
++const skipEmptyText = (node, forward) => {
++  while (node !== null && node.nodeType === 3 && /** @type {Text} */ (node).length === 0) {
++    node = forward ? node.nextSibling : node.previousSibling;
++  }
++  return node
++};
++
  /**
   * Binding for prosemirror.
   *
-@@ -441,27 +457,45 @@ class ProsemirrorBinding {
+@@ -410,7 +456,8 @@ class ProsemirrorBinding {
+       if (this.beforeTransactionSelection === null && this.prosemirrorView != null) {
+         this.beforeTransactionSelection = getRelativeSelection(
+           this,
+-          this.prosemirrorView.state
++          this.prosemirrorView.state,
++          this.prosemirrorView.state.doc
+         );
+       }
+     };
+@@ -418,6 +465,15 @@ class ProsemirrorBinding {
+       this.beforeTransactionSelection = null;
+     };
+     this._domSelectionInView = null;
++    /**
++     * The one range `_isDomSelectionInView` measures with, made at its first call, as
++     * prosemirror-view's `textRange` keeps one. Added by legion
++     * (patches/y-prosemirror@1.3.7.patch): a range made on each remote change stays live, so the
++     * browser updates it on each change to the page until the page collects it.
++     *
++     * @type {Range | null}
++     */
++    this._inViewRange = null;
+   }
+ 
+   /**
+@@ -441,33 +497,71 @@ class ProsemirrorBinding {
      return this._domSelectionInView
    }
  
@@ -34,7 +149,9 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..870e35ff8d6c0b21671af25ab56731a8
 +   * (patches/y-prosemirror@1.3.7.patch): upstream's `_isDomSelectionInView` measured the range
 +   * from the selection's anchor to its focus, and widened a collapsed range that had no rect to
 +   * its container's whole contents, so a selection over a large document laid out and measured
-+   * all of it on each remote change. This one measures the focus point alone.
++   * all of it on each remote change. This one measures the focus point alone. It answers "out of
++   * view" when nothing it measures has a box, because a wrong "in view" makes `_typeChanged`
++   * scroll the reader's page to the selection on each remote change.
 +   */
    _isDomSelectionInView () {
      const selection = this.prosemirrorView._root.getSelection();
@@ -42,11 +159,13 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..870e35ff8d6c0b21671af25ab56731a8
 -    if (selection == null || selection.anchorNode == null) return false
 +    if (selection == null || selection.focusNode == null) return false
  
-+    const node = selection.focusNode;
-+    const offset = selection.focusOffset;
-     const range = this.prosemirrorView._root.createRange();
+-    const range = this.prosemirrorView._root.createRange();
 -    range.setStart(selection.anchorNode, selection.anchorOffset);
 -    range.setEnd(selection.focusNode, selection.focusOffset);
++    const node = selection.focusNode;
++    const offset = selection.focusOffset;
++    if (this._inViewRange == null) this._inViewRange = this.prosemirrorView._root.createRange();
++    const range = this._inViewRange;
 +    range.setStart(node, offset);
 +    range.setEnd(node, offset);
  
@@ -60,40 +179,279 @@ index de4d1e6609bba2ffbc2a57048023cdf5bad44b18..870e35ff8d6c0b21671af25ab56731a8
 -      // probably buggy newline behavior, explicitly select the node contents
 -      if (range.startContainer && range.collapsed) {
 -        range.selectNodeContents(range.startContainer);
-+    let bounding = rects.length > 0 ? rects[0] : null;
-+    if (bounding === null) {
-+      // A collapsed range has no rect at an element boundary or at the start of an empty line
-+      // (https://stackoverflow.com/a/59780954). Then measure the one character or node next to
-+      // the focus, never a container, which may hold the whole document.
-+      if (node.nodeType === 3) { // a text node
++    let box = rects.length > 0 ? rects[0] : null;
++    // When `box` is an element's, the edge of it the focus touches: the top edge of the element
++    // after the focus, or the bottom edge of the element before it. A tall list or block can
++    // straddle the viewport while the focus at its top or its bottom is out of it.
++    let edge = null;
++    if (box === null) {
++      // A collapsed range has no rect at an element boundary, at the start of an empty line
++      // (https://stackoverflow.com/a/59780954) or in an empty text node. Then measure the one
++      // character or node next to the focus, never a container, which may hold the whole
++      // document.
++      if (node.nodeType === 3 && /** @type {Text} */ (node).length > 0) { // a text node
 +        selectCharacter(range, node, offset);
++        box = range.getBoundingClientRect();
 +      } else {
-+        const after = node.childNodes[offset];
-+        const near = after || node.childNodes[offset - 1];
-+        if (near != null && near.nodeType === 1) { // an element: its own box, not its text
-+          bounding = near.getBoundingClientRect();
-+        } else if (near != null && near.nodeType === 3) {
-+          selectCharacter(range, near, near === after ? 0 : near.length);
++        // An empty text node has no box, so a focus in one is classed as a focus at its place
++        // in its parent would be: by the nearest node beside it that is not empty text.
++        const empty = node.nodeType === 3;
++        let near = skipEmptyText(empty ? node.nextSibling : (node.childNodes[offset] || null), true);
++        const after = near !== null;
++        if (!after) near = skipEmptyText(empty ? node.previousSibling : (node.childNodes[offset - 1] || null), false);
++        if (near !== null && near.nodeType === 1) { // an element: the edge of its box
++          box = near.getBoundingClientRect();
++          edge = after ? 'top' : 'bottom';
++        } else if (near !== null && near.nodeType === 3) {
++          selectCharacter(range, near, after ? 0 : near.length);
++          box = range.getBoundingClientRect();
 +        }
        }
-+      if (bounding === null) bounding = range.getBoundingClientRect();
      }
 -
 -    const bounding = range.getBoundingClientRect();
++    // The empty box is what a range with no rect gives: nothing was measured.
++    if (box === null || (box.top === 0 && box.bottom === 0 && box.left === 0 && box.right === 0)) {
++      return false
++    }
++    const top = edge === 'bottom' ? box.bottom : box.top;
++    const bottom = edge === 'top' ? box.top : box.bottom;
      const documentElement = dom__namespace.doc.documentElement;
  
-     return bounding.bottom >= 0 && bounding.right >= 0 &&
+-    return bounding.bottom >= 0 && bounding.right >= 0 &&
+-      bounding.left <=
++    return bottom >= 0 && box.right >= 0 &&
++      box.left <=
+         (window.innerWidth || documentElement.clientWidth || 0) &&
+-      bounding.top <= (window.innerHeight || documentElement.clientHeight || 0)
++      top <= (window.innerHeight || documentElement.clientHeight || 0)
+   }
+ 
+   /**
+@@ -724,7 +818,8 @@ class ProsemirrorBinding {
+       updateYFragment(this.doc, this.type, doc, this);
+       this.beforeTransactionSelection = getRelativeSelection(
+         this,
+-        this.prosemirrorView.state
++        this.prosemirrorView.state,
++        this.prosemirrorView.state.doc
+       );
+     }, ySyncPluginKey);
+   }
+@@ -1418,12 +1513,22 @@ const setMeta = (view, key, value) => {
+ /**
+  * Transforms a Prosemirror based absolute position to a Yjs Cursor (relative position in the Yjs model).
+  *
++ * Patched by legion (patches/y-prosemirror@1.3.7.patch) to take `pmDoc`, the ProseMirror
++ * document `pos` is in. Given it, the walk starts at the top-level block that holds `pos` rather
++ * than at the first block, so a head at the end of a long document (Mod+A) no longer reads the
++ * mapping and the size of every block before it on each Yjs transaction. The relative position
++ * equals upstream's wherever `mapping` matches `pmDoc`. Where it does not, as for the binding's
++ * own call at the start of `_prosemirrorChanged`'s transaction, whose answer that method
++ * overwrites, it is the position in `pmDoc`; for that reason the undo plugin's call passes no
++ * document and walks as upstream's does (`getRelativeSelection` says why).
++ *
+  * @param {number} pos
+  * @param {Y.XmlFragment} type
+  * @param {ProsemirrorMapping} mapping
++ * @param {Node} [pmDoc]
+  * @return {any} relative position
+  */
+-const absolutePositionToRelativePosition = (pos, type, mapping) => {
++const absolutePositionToRelativePosition = (pos, type, mapping, pmDoc) => {
+   if (pos === 0) {
+     // if the type is later populated, we want to retain the 0 position (hence assoc=-1)
+     return Y__namespace.createRelativePositionFromTypeIndex(type, 0, type.length === 0 ? -1 : 0)
+@@ -1432,6 +1537,26 @@ const absolutePositionToRelativePosition = (pos, type, mapping) => {
+    * @type {any}
+    */
+   let n = type._first === null ? null : /** @type {Y.ContentType} */ (type._first.content).type;
++  // A position outside `pmDoc`, which `resolve` refuses, walks from the first block.
++  if (pmDoc != null && pos > 0 && pos <= pmDoc.content.size) {
++    // Start at the block that holds `pos`, or, for a position between two top-level blocks, at
++    // the block before it with its whole size left to walk, so that the walk's own boundary rule
++    // returns the position before the next block, as it does coming from the first block. A
++    // position in text at the top level walks from the first block.
++    const $pos = pmDoc.resolve(pos);
++    const inside = $pos.depth > 0;
++    if (inside || $pos.textOffset === 0) {
++      const index = inside ? $pos.index(0) : $pos.index(0) - 1;
++      const block = inside ? $pos.node(1) : $pos.nodeBefore;
++      const child = type.get(index);
++      // Only where the Yjs child at that index maps to that very block: otherwise the two
++      // documents disagree there, and the walk starts at the first block as upstream's does.
++      if (child !== undefined && mapping.get(child) === block) {
++        n = child;
++        pos = inside ? pos - $pos.before(1) : block.nodeSize;
++      }
++    }
++  }
+   while (n !== null && type !== n) {
+     if (n instanceof Y__namespace.XmlText) {
+       if (n._length >= pos) {
+@@ -2006,13 +2131,17 @@ const yCursorPlugin = (
+         const current = awareness.getLocalState() || {};
+         if (view.hasFocus()) {
+           const selection = getSelection(view.state);
++          // Patched by legion (patches/y-prosemirror@1.3.7.patch) to pass the view's document,
++          // from which each walk starts at the block that holds its position: this runs on each
++          // view update while the editor has focus.
+           /**
+            * @type {Y.RelativePosition}
+            */
+           const anchor = absolutePositionToRelativePosition(
+             selection.anchor,
+             ystate.type,
+-            ystate.binding.mapping
++            ystate.binding.mapping,
++            view.state.doc
+           );
+           /**
+            * @type {Y.RelativePosition}
+@@ -2020,7 +2149,8 @@ const yCursorPlugin = (
+           const head = absolutePositionToRelativePosition(
+             selection.head,
+             ystate.type,
+-            ystate.binding.mapping
++            ystate.binding.mapping,
++            view.state.doc
+           );
+           if (
+             current.cursor == null ||
+diff --git a/src/lib.js b/src/lib.js
+index 3f484971b5daae6d81b17afb01e238b170d0b03b..5a0a0878f18f2186c15c3cf3e05db15861d71de6 100644
+--- a/src/lib.js
++++ b/src/lib.js
+@@ -46,12 +46,22 @@ export const setMeta = (view, key, value) => {
+ /**
+  * Transforms a Prosemirror based absolute position to a Yjs Cursor (relative position in the Yjs model).
+  *
++ * Patched by legion (patches/y-prosemirror@1.3.7.patch) to take `pmDoc`, the ProseMirror
++ * document `pos` is in. Given it, the walk starts at the top-level block that holds `pos` rather
++ * than at the first block, so a head at the end of a long document (Mod+A) no longer reads the
++ * mapping and the size of every block before it on each Yjs transaction. The relative position
++ * equals upstream's wherever `mapping` matches `pmDoc`. Where it does not, as for the binding's
++ * own call at the start of `_prosemirrorChanged`'s transaction, whose answer that method
++ * overwrites, it is the position in `pmDoc`; for that reason the undo plugin's call passes no
++ * document and walks as upstream's does (`getRelativeSelection` says why).
++ *
+  * @param {number} pos
+  * @param {Y.XmlFragment} type
+  * @param {ProsemirrorMapping} mapping
++ * @param {Node} [pmDoc]
+  * @return {any} relative position
+  */
+-export const absolutePositionToRelativePosition = (pos, type, mapping) => {
++export const absolutePositionToRelativePosition = (pos, type, mapping, pmDoc) => {
+   if (pos === 0) {
+     // if the type is later populated, we want to retain the 0 position (hence assoc=-1)
+     return Y.createRelativePositionFromTypeIndex(type, 0, type.length === 0 ? -1 : 0)
+@@ -60,6 +70,26 @@ export const absolutePositionToRelativePosition = (pos, type, mapping) => {
+    * @type {any}
+    */
+   let n = type._first === null ? null : /** @type {Y.ContentType} */ (type._first.content).type
++  // A position outside `pmDoc`, which `resolve` refuses, walks from the first block.
++  if (pmDoc != null && pos > 0 && pos <= pmDoc.content.size) {
++    // Start at the block that holds `pos`, or, for a position between two top-level blocks, at
++    // the block before it with its whole size left to walk, so that the walk's own boundary rule
++    // returns the position before the next block, as it does coming from the first block. A
++    // position in text at the top level walks from the first block.
++    const $pos = pmDoc.resolve(pos)
++    const inside = $pos.depth > 0
++    if (inside || $pos.textOffset === 0) {
++      const index = inside ? $pos.index(0) : $pos.index(0) - 1
++      const block = inside ? $pos.node(1) : $pos.nodeBefore
++      const child = type.get(index)
++      // Only where the Yjs child at that index maps to that very block: otherwise the two
++      // documents disagree there, and the walk starts at the first block as upstream's does.
++      if (child !== undefined && mapping.get(child) === block) {
++        n = child
++        pos = inside ? pos - $pos.before(1) : block.nodeSize
++      }
++    }
++  }
+   while (n !== null && type !== n) {
+     if (n instanceof Y.XmlText) {
+       if (n._length >= pos) {
+diff --git a/src/plugins/cursor-plugin.js b/src/plugins/cursor-plugin.js
+index fde71ca21d91fa5abb6c345db1991df1fc32865f..4881678e75bf0a22867a7eb5ad5dfe9feb6eac37 100644
+--- a/src/plugins/cursor-plugin.js
++++ b/src/plugins/cursor-plugin.js
+@@ -206,13 +206,17 @@ export const yCursorPlugin = (
+         const current = awareness.getLocalState() || {}
+         if (view.hasFocus()) {
+           const selection = getSelection(view.state)
++          // Patched by legion (patches/y-prosemirror@1.3.7.patch) to pass the view's document,
++          // from which each walk starts at the block that holds its position: this runs on each
++          // view update while the editor has focus.
+           /**
+            * @type {Y.RelativePosition}
+            */
+           const anchor = absolutePositionToRelativePosition(
+             selection.anchor,
+             ystate.type,
+-            ystate.binding.mapping
++            ystate.binding.mapping,
++            view.state.doc
+           )
+           /**
+            * @type {Y.RelativePosition}
+@@ -220,7 +224,8 @@ export const yCursorPlugin = (
+           const head = absolutePositionToRelativePosition(
+             selection.head,
+             ystate.type,
+-            ystate.binding.mapping
++            ystate.binding.mapping,
++            view.state.doc
+           )
+           if (
+             current.cursor == null ||
 diff --git a/src/plugins/sync-plugin.js b/src/plugins/sync-plugin.js
-index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..cc1c4faeb64e88540c6c89c42a1ec41a1278329e 100644
+index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..278c51bd216d5a4753d4fcdbaacd1540a2c72a33 100644
 --- a/src/plugins/sync-plugin.js
 +++ b/src/plugins/sync-plugin.js
-@@ -297,6 +297,22 @@ export const getRelativeSelection = (pmbinding, state) => ({
+@@ -280,23 +280,69 @@ const restoreRelativeSelection = (tr, relSel, binding) => {
+ }
+ 
+ /**
++ * Patched by legion (patches/y-prosemirror@1.3.7.patch) to take `pmDoc`, the document the
++ * selection is in, and pass it on to `absolutePositionToRelativePosition`, whose walk then
++ * starts at the block that holds each position rather than at the first block. The answer equals
++ * upstream's wherever `pmbinding.mapping` matches `pmDoc`. Where it does not, as for the
++ * binding's own call at the start of `_prosemirrorChanged`'s transaction, whose value
++ * `_prosemirrorChanged` overwrites once it has written the document, it is the position in
++ * `pmDoc`. The binding's own calls pass `state.doc`, as they run on every Yjs transaction. The
++ * undo plugin's call passes none, and so walks as upstream's does: it also runs in the `apply`
++ * of `_typeChanged`'s dispatch, after the mapping holds the new nodes, where a start in
++ * `oldState.doc` would answer otherwise than upstream's, and the redo stack keeps that answer as
++ * where a Redo puts the caret.
++ *
+  * @param {ProsemirrorBinding} pmbinding
+  * @param {import('prosemirror-state').EditorState} state
++ * @param {import('prosemirror-model').Node} [pmDoc]
+  */
+-export const getRelativeSelection = (pmbinding, state) => ({
++export const getRelativeSelection = (pmbinding, state, pmDoc) => ({
+   type: /** @type {any} */ (state.selection).jsonID,
+   anchor: absolutePositionToRelativePosition(
+     state.selection.anchor,
+     pmbinding.type,
+-    pmbinding.mapping
++    pmbinding.mapping,
++    pmDoc
+   ),
+   head: absolutePositionToRelativePosition(
+     state.selection.head,
+     pmbinding.type,
+-    pmbinding.mapping
++    pmbinding.mapping,
++    pmDoc
    )
  })
  
 +/**
 + * Sets `range` over the one character of `text` at `offset`, or over the one before it when
-+ * `offset` is the end of `text`. Leaves `range` as it is when `text` is empty. Added by legion
++ * `offset` is the end of `text`; `text` is not empty. Added by legion
 + * (patches/y-prosemirror@1.3.7.patch) for `_isDomSelectionInView`.
 + *
 + * @param {Range} range
@@ -101,16 +459,57 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..cc1c4faeb64e88540c6c89c42a1ec41a
 + * @param {number} offset
 + */
 +const selectCharacter = (range, text, offset) => {
-+  if (text.length === 0) return
 +  const start = math.min(offset, text.length - 1)
 +  range.setStart(text, start)
 +  range.setEnd(text, start + 1)
 +}
 +
++/**
++ * `node`, or else the first of its siblings after it (`forward`) or before it that is not an
++ * empty text node; null when there is none. Added by legion (patches/y-prosemirror@1.3.7.patch)
++ * for `_isDomSelectionInView`, because an empty text node has no box to measure.
++ *
++ * @param {Node | null} node
++ * @param {boolean} forward
++ * @return {Node | null}
++ */
++const skipEmptyText = (node, forward) => {
++  while (node !== null && node.nodeType === 3 && /** @type {Text} */ (node).length === 0) {
++    node = forward ? node.nextSibling : node.previousSibling
++  }
++  return node
++}
++
  /**
   * Binding for prosemirror.
   *
-@@ -367,27 +383,45 @@ export class ProsemirrorBinding {
+@@ -336,7 +382,8 @@ export class ProsemirrorBinding {
+       if (this.beforeTransactionSelection === null && this.prosemirrorView != null) {
+         this.beforeTransactionSelection = getRelativeSelection(
+           this,
+-          this.prosemirrorView.state
++          this.prosemirrorView.state,
++          this.prosemirrorView.state.doc
+         )
+       }
+     }
+@@ -344,6 +391,15 @@ export class ProsemirrorBinding {
+       this.beforeTransactionSelection = null
+     }
+     this._domSelectionInView = null
++    /**
++     * The one range `_isDomSelectionInView` measures with, made at its first call, as
++     * prosemirror-view's `textRange` keeps one. Added by legion
++     * (patches/y-prosemirror@1.3.7.patch): a range made on each remote change stays live, so the
++     * browser updates it on each change to the page until the page collects it.
++     *
++     * @type {Range | null}
++     */
++    this._inViewRange = null
+   }
+ 
+   /**
+@@ -367,33 +423,71 @@ export class ProsemirrorBinding {
      return this._domSelectionInView
    }
  
@@ -119,7 +518,9 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..cc1c4faeb64e88540c6c89c42a1ec41a
 +   * (patches/y-prosemirror@1.3.7.patch): upstream's `_isDomSelectionInView` measured the range
 +   * from the selection's anchor to its focus, and widened a collapsed range that had no rect to
 +   * its container's whole contents, so a selection over a large document laid out and measured
-+   * all of it on each remote change. This one measures the focus point alone.
++   * all of it on each remote change. This one measures the focus point alone. It answers "out of
++   * view" when nothing it measures has a box, because a wrong "in view" makes `_typeChanged`
++   * scroll the reader's page to the selection on each remote change.
 +   */
    _isDomSelectionInView () {
      const selection = this.prosemirrorView._root.getSelection()
@@ -127,11 +528,13 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..cc1c4faeb64e88540c6c89c42a1ec41a
 -    if (selection == null || selection.anchorNode == null) return false
 +    if (selection == null || selection.focusNode == null) return false
  
-+    const node = selection.focusNode
-+    const offset = selection.focusOffset
-     const range = this.prosemirrorView._root.createRange()
+-    const range = this.prosemirrorView._root.createRange()
 -    range.setStart(selection.anchorNode, selection.anchorOffset)
 -    range.setEnd(selection.focusNode, selection.focusOffset)
++    const node = selection.focusNode
++    const offset = selection.focusOffset
++    if (this._inViewRange == null) this._inViewRange = this.prosemirrorView._root.createRange()
++    const range = this._inViewRange
 +    range.setStart(node, offset)
 +    range.setEnd(node, offset)
  
@@ -145,26 +548,62 @@ index dccfb76918c8c70fe5a5b12372cdabcc9d8c58dd..cc1c4faeb64e88540c6c89c42a1ec41a
 -      // probably buggy newline behavior, explicitly select the node contents
 -      if (range.startContainer && range.collapsed) {
 -        range.selectNodeContents(range.startContainer)
-+    let bounding = rects.length > 0 ? rects[0] : null
-+    if (bounding === null) {
-+      // A collapsed range has no rect at an element boundary or at the start of an empty line
-+      // (https://stackoverflow.com/a/59780954). Then measure the one character or node next to
-+      // the focus, never a container, which may hold the whole document.
-+      if (node.nodeType === 3) { // a text node
++    let box = rects.length > 0 ? rects[0] : null
++    // When `box` is an element's, the edge of it the focus touches: the top edge of the element
++    // after the focus, or the bottom edge of the element before it. A tall list or block can
++    // straddle the viewport while the focus at its top or its bottom is out of it.
++    let edge = null
++    if (box === null) {
++      // A collapsed range has no rect at an element boundary, at the start of an empty line
++      // (https://stackoverflow.com/a/59780954) or in an empty text node. Then measure the one
++      // character or node next to the focus, never a container, which may hold the whole
++      // document.
++      if (node.nodeType === 3 && /** @type {Text} */ (node).length > 0) { // a text node
 +        selectCharacter(range, node, offset)
++        box = range.getBoundingClientRect()
 +      } else {
-+        const after = node.childNodes[offset]
-+        const near = after || node.childNodes[offset - 1]
-+        if (near != null && near.nodeType === 1) { // an element: its own box, not its text
-+          bounding = near.getBoundingClientRect()
-+        } else if (near != null && near.nodeType === 3) {
-+          selectCharacter(range, near, near === after ? 0 : near.length)
++        // An empty text node has no box, so a focus in one is classed as a focus at its place
++        // in its parent would be: by the nearest node beside it that is not empty text.
++        const empty = node.nodeType === 3
++        let near = skipEmptyText(empty ? node.nextSibling : (node.childNodes[offset] || null), true)
++        const after = near !== null
++        if (!after) near = skipEmptyText(empty ? node.previousSibling : (node.childNodes[offset - 1] || null), false)
++        if (near !== null && near.nodeType === 1) { // an element: the edge of its box
++          box = near.getBoundingClientRect()
++          edge = after ? 'top' : 'bottom'
++        } else if (near !== null && near.nodeType === 3) {
++          selectCharacter(range, near, after ? 0 : near.length)
++          box = range.getBoundingClientRect()
 +        }
        }
-+      if (bounding === null) bounding = range.getBoundingClientRect()
      }
 -
 -    const bounding = range.getBoundingClientRect()
++    // The empty box is what a range with no rect gives: nothing was measured.
++    if (box === null || (box.top === 0 && box.bottom === 0 && box.left === 0 && box.right === 0)) {
++      return false
++    }
++    const top = edge === 'bottom' ? box.bottom : box.top
++    const bottom = edge === 'top' ? box.top : box.bottom
      const documentElement = dom.doc.documentElement
  
-     return bounding.bottom >= 0 && bounding.right >= 0 &&
+-    return bounding.bottom >= 0 && bounding.right >= 0 &&
+-      bounding.left <=
++    return bottom >= 0 && box.right >= 0 &&
++      box.left <=
+         (window.innerWidth || documentElement.clientWidth || 0) &&
+-      bounding.top <= (window.innerHeight || documentElement.clientHeight || 0)
++      top <= (window.innerHeight || documentElement.clientHeight || 0)
+   }
+ 
+   /**
+@@ -650,7 +744,8 @@ export class ProsemirrorBinding {
+       updateYFragment(this.doc, this.type, doc, this)
+       this.beforeTransactionSelection = getRelativeSelection(
+         this,
+-        this.prosemirrorView.state
++        this.prosemirrorView.state,
++        this.prosemirrorView.state.doc
+       )
+     }, ySyncPluginKey)
+   }
