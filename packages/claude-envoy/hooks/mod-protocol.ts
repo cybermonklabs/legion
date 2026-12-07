@@ -100,7 +100,6 @@ const MOD_SOCKET_DIRECTORY = MOD_PLUGIN_NAME
 const MOD_HASH_PRIME_HIGH = 0x0100
 const MOD_HASH_PRIME_LOW = 0x0193
 
-/** Where the socket for `sessionId` is, or why there is none. One of the two, never both. */
 export type ModSocketResolution =
   | { readonly path: string; readonly refusal?: undefined }
   | { readonly path?: undefined; readonly refusal: string }
@@ -160,15 +159,12 @@ function isPathSegment(value: string): boolean {
   )
 }
 
-/** `base` with its trailing slashes dropped, so joining never doubles one; the root stays "". */
 function withoutTrailingSlash(base: string): string {
   let end = base.length
   while (end > 1 && base[end - 1] === "/") end -= 1
   return end === 1 ? "" : base.slice(0, end)
 }
 
-/** `value` as a base to join onto, or undefined when it names none: a variable that is unset,
- *  empty or relative names no directory this resolution can be sure of. */
 function absoluteBase(value: string | undefined): string | undefined {
   if (value === undefined || value.length === 0 || !value.startsWith("/")) return undefined
   return withoutTrailingSlash(value)
@@ -231,8 +227,6 @@ export function resolveModSocketPath(
   }
 }
 
-/** The socket path for `sessionId`, or undefined when there is none: the short view of
- *  `resolveModSocketPath`, whose `refusal` says why a caller has nothing to bind or connect to. */
 export function modSocketPath(
   sessionId: string,
   env: Readonly<Record<string, string | undefined>>,
@@ -334,12 +328,10 @@ export interface ModContentBlock {
   readonly [field: string]: unknown
 }
 
-/** One row of the conversation as `session.append` hands it (`SessionAppendMessage`). */
 export interface ModAppendMessage {
   readonly type: "user" | "assistant" | "attachment" | "system"
   /** An attachment's type or a notice's subtype; absent on user and assistant rows. */
   readonly name?: string
-  /** Under which role a request carries the row; absent when none does. */
   readonly role?: "user" | "assistant"
   /** True on a user-side row the person does not see as typed. */
   readonly isMeta?: true
@@ -357,9 +349,7 @@ export interface ModAppendOrigin {
   readonly asUser?: boolean
   /** `plugin`: the submitting plugin's name. */
   readonly name?: string
-  /** `model`: whose response it is. */
   readonly model?: string
-  /** `tool`: which tool was called. */
   readonly tool?: string
   /** `hook`: the settings hook event that produced it. */
   readonly event?: string
@@ -376,13 +366,21 @@ export type ModStepPart =
       readonly type: "tool-call"
       /** The call's `tool_use_id`. */
       readonly id: string
-      /** The tool's name (`Read`, `Bash`, `mcp__server__tool`). */
       readonly name: string
       /** The arguments as JSON text, the pieces that have arrived concatenated: partial while the
        *  block streams, whole once it closes. Text rather than a parsed object because a half
        *  arrived argument list does not parse, and the live view shows it as it arrives. */
       readonly args: string
     }
+
+/** The withdrawal the mod committed at the end of a turn that a guarded Esc aborted before its
+ *  deadline: the person's messages it withdrew, once the note telling the model of them is
+ *  appended, or the error that kept that note out, which withdraws none. */
+export interface ModWithdrawal {
+  readonly token: string
+  readonly withdrawn: readonly string[]
+  readonly error?: string
+}
 
 /** Something that happened in the session, sent by the mod. The server turns these into the
  *  Agents page's live view (`../src/agent-stream-runner.ts`); nothing here knows about that. */
@@ -408,7 +406,6 @@ export type ModEvent =
   | {
       readonly kind: "step"
       readonly turnId: string
-      /** The step's position in the turn, from 0. */
       readonly index: number
       readonly model: string
       /** The effort the request carried: what Claude Code named for its model, with the
@@ -416,13 +413,19 @@ export type ModEvent =
        *  effort for, which takes none however the pick stands (`./mod`, `turn.step`). */
       readonly effort?: ModEffort
       readonly parts: readonly ModStepPart[]
-      /** True on the one snapshot sent after the response is whole. */
       readonly done: boolean
-      /** Why the model stopped; only on the snapshot with `done`. */
       readonly stopReason?: ModStopReason
     }
   /** The turn ended. `stopReason` is `turn.complete`'s own `reason`. */
-  | { readonly kind: "turn-complete"; readonly turnId: string; readonly stopReason: ModTurnReason }
+  | {
+      readonly kind: "turn-complete"
+      readonly turnId: string
+      readonly stopReason: ModTurnReason
+      readonly stop?: ModWithdrawal
+    }
+  /** A token-bearing native command returned. Queued before its echo rows, independently of
+   *  the RPC result, so the server can claim those rows while that result is in flight. */
+  | { readonly kind: "command-complete"; readonly token: string }
   /**
    * One row of the conversation, as `session.append` handed it — or, for a row the mod itself
    * appended, as `$.session.append` answered: Claude Code does not re-enter a mod's own
@@ -452,11 +455,12 @@ export type ModEvent =
        * the prompt row of a card is drawn where the prompt row of a pointer is not.
        */
       readonly wrote?: "message" | "pointer"
+      /** Exact attribution for a Dispatch prompt submitted through the composer. */
+      readonly dispatchMessageId?: string
     }
   /** The session's model, as the mod last read it (`$.session.model()`). */
   | { readonly kind: "model"; readonly model: string }
 
-/** A `/config` row's value (`ConfigValue`). */
 export type ModConfigValue = boolean | string | number | readonly string[]
 
 /** One `/config` row as `$.config.list()` answers it (`ConfigRow`). `provider.tier` crosses as a
@@ -465,7 +469,6 @@ export interface ModConfigRow {
   readonly key: string
   readonly label: string
   readonly description?: string
-  /** How the row takes its value (`ConfigKind`). */
   readonly kind: "boolean" | "choice" | "text" | "number"
   readonly value: ModConfigValue
   readonly options?: readonly string[]
@@ -477,7 +480,6 @@ export interface ModConfigRow {
 export interface ModCommandInfo {
   readonly name: string
   readonly description: string
-  /** Where it comes from (`CommandSource`). */
   readonly source: "builtin" | "plugin" | "user" | "mcp"
   readonly plugin?: string
 }
@@ -584,6 +586,52 @@ export function unreadRowPrompt(unread: readonly ModUnreadMessage[]): string {
   ].join("\n\n")
 }
 
+export const WITHDRAWABLE_MESSAGE_LIMIT = 100
+export const HOST_STOPPED = "the session was stopped and nobody has sent input since"
+export const RECOVERY_MARKER_PREFIX = "claude-envoy-recovery-"
+const RECOVERY_MARKER = new RegExp(
+  `^${RECOVERY_MARKER_PREFIX}[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`,
+)
+
+/** Whether `text` is a guarded Send's recovery marker: the whole text is the prefix and one UUID
+ *  as `randomUUID` writes it. A prompt a person typed or pasted that only contains the prefix,
+ *  a log line or a question about this code, is no marker. */
+export function isRecoveryMarker(text: string): boolean {
+  return RECOVERY_MARKER.test(text)
+}
+
+export type ComposerRecovery =
+  | {
+      readonly kind: "prompt"
+      readonly marker: string
+      readonly text: string
+      readonly messageId: string
+      readonly eventId?: string
+    }
+  | {
+      readonly kind: "command"
+      readonly text: string
+      readonly command: string
+      readonly args: string
+    }
+
+export interface ModSessionState {
+  readonly interactive: boolean
+  readonly turnId?: string
+  readonly idle: boolean
+  readonly unread: readonly string[]
+}
+
+export type ComposerRecoveryResult =
+  | { readonly kind: "prompt"; readonly uuid: string }
+  | { readonly kind: "command"; readonly output: ModCallResults["command.run"] }
+  | { readonly kind: "refused"; readonly reason: string }
+
+/** Composer admission restores and releases the draft; running a command is a separate call. */
+export type ComposerAdmissionResult =
+  | Exclude<ComposerRecoveryResult, { readonly kind: "command" }>
+  | { readonly kind: "command" }
+
 /** The argument of each call the server may ask the mod to make. `undefined` for a call that takes
  *  none, so every request carries the key and no arm is special. */
 export interface ModCallArguments {
@@ -613,23 +661,37 @@ export interface ModCallArguments {
      * writes for itself.
      */
     readonly eventId?: string
-    /** The message as Claude Code's blocks: its words, and a picture as a block of its own. */
     readonly content: readonly ModContentBlock[]
     /** What the message is, which decides whether an idle session reads it as the person's own
      *  words (`asUser`) and how the prompt at a row no request read quotes it. */
     readonly message: ModUnreadMessage
   }
-  /** `$.command.run(args)` (`CommandRunArgs`). */
-  "command.run": { readonly command: string; readonly args?: string }
-  /** `$.model.fork(request)` (`ModelForkRequest`). */
+  "session.state": undefined
+  "session.withdraw": {
+    readonly turnId: string
+    readonly token: string
+    readonly deadline: number
+    readonly waiting: readonly string[]
+  }
+  "session.withdraw-cancel": { readonly token: string }
+  "composer.prepare": {
+    readonly token: string
+    readonly deadline: number
+    readonly recovery: ComposerRecovery
+  }
+  "composer.ready": { readonly token: string }
+  "composer.finish": { readonly token: string; readonly sent: boolean }
+  "composer.run": { readonly token: string }
+  "command.run": {
+    readonly command: string
+    readonly args?: string
+    /** Opt into the FIFO completion event, without passing this link token to the native API. */
+    readonly token?: string
+  }
   "model.fork": { readonly prompt: string }
-  /** `$.config.set(args)` (`ConfigSetArgs`). */
   "config.set": { readonly key: string; readonly value: ModConfigValue }
-  /** `$.session.model()`. */
   "session.model": undefined
-  /** `$.config.list()`. */
   "config.list": undefined
-  /** `$.command.list()`. */
   "command.list": undefined
   /** Not a `$` call: the effort the mod puts on every later `turn.step` request that names an
    *  effort of its own, or null to stop putting one on and leave the session's own. A request
@@ -637,7 +699,6 @@ export interface ModCallArguments {
   "set-effort": { readonly effort: ModEffort | null }
 }
 
-/** What each call answers with. */
 export interface ModCallResults {
   /**
    * What the message was written as, and the row where there is one, or why nothing was
@@ -664,28 +725,36 @@ export interface ModCallResults {
     | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
     | { readonly as: "prompt"; readonly uuid?: undefined; readonly deny?: undefined }
     | { readonly deny: string; readonly as: "row" | "prompt"; readonly uuid?: undefined }
-  /** The command's output and the notes it left the model (`CommandRunResult`). */
-  "command.run": { readonly text?: string; readonly context?: readonly string[] }
-  /** The fork's reply, or why there was none (`ModelForkResult`); its usage is not relayed. */
+  "session.state": ModSessionState
+  "session.withdraw": { readonly armed: boolean }
+  /** `cancelled` says the armed withdrawal was dropped before a turn's end took it. `stop` is
+   *  the withdrawal the mod already committed under this token, answered once its note is
+   *  appended: the one the turn's `turn-complete` event carries. An answer without `stop`, an
+   *  older mod's included, means nothing was committed. */
+  "session.withdraw-cancel": { readonly cancelled: boolean; readonly stop?: ModWithdrawal }
+  "composer.prepare": { readonly deny?: string }
+  "composer.ready": { readonly ready: boolean }
+  "composer.finish": ComposerAdmissionResult
+  "composer.run": ModCallResults["command.run"]
+  "command.run": {
+    readonly text?: string
+    readonly context?: readonly string[]
+    readonly stopped?: true
+  }
   "model.fork":
     | { readonly isAnswered: true; readonly text: string }
     | { readonly isAnswered: false; readonly reason: string }
-  /** The value once written, or why not (`ConfigSetResult`). */
   "config.set":
     | { readonly value: ModConfigValue; readonly deny?: undefined }
     | { readonly deny: string }
-  /** The session's model id. */
   "session.model": string
   "config.list": readonly ModConfigRow[]
   "command.list": readonly ModCommandInfo[]
-  /** The effort now in force, as the mod holds it. */
   "set-effort": { readonly effort: ModEffort | null }
 }
 
-/** The name of a call the server may ask the mod to make. */
 export type ModCallName = keyof ModCallArguments
 
-/** One piece of work for the mod: its id, which call, and that call's argument. */
 export type ModRequest = {
   readonly [N in ModCallName]: {
     readonly id: string
@@ -694,10 +763,8 @@ export type ModRequest = {
   }
 }[ModCallName]
 
-/** What any call may answer with, for a reader that does not know which call it was. */
 export type ModResultValue = ModCallResults[ModCallName]
 
-/** The mod's answer to one request: the call's own value, or why it has none. */
 export type ModResult =
   | { readonly id: string; readonly ok: true; readonly value: ModResultValue }
   | { readonly id: string; readonly ok: false; readonly error: string }

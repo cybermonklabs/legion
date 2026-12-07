@@ -25,7 +25,7 @@
  *   they are, which `printableJson` escapes.
  */
 
-const ESCAPED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
+export const ESCAPED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Cs}]/gu;
 
 /** The characters JSON.stringify writes as they are that `printable` escapes: DEL, the C1
  *  controls, each format character and the two separators. It writes C0 and a lone surrogate as
@@ -43,7 +43,8 @@ const SHORT_ESCAPES: Readonly<Partial<Record<string, string>>> = {
   "\v": "\\v",
 };
 
-function hex(value: number, digits: number): string {
+/** `value` in hexadecimal, padded with zeros to `digits` digits. */
+export function hex(value: number, digits: number): string {
   return value.toString(16).padStart(digits, "0");
 }
 

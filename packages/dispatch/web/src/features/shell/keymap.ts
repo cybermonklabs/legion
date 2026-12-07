@@ -26,7 +26,8 @@ export type KeymapScope =
   | "delivery"
   | "issue"
   | "document"
-  | "agents";
+  | "agents"
+  | "agent-live";
 
 /** What running a binding does to the reader: moves their place or their focus - a focus, a
  *  tab, a dialog or palette that takes the focus, another page - or moves neither. */

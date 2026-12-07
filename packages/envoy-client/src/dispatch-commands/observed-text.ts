@@ -5,7 +5,7 @@ import {
   SPEC_CHECK_OBSERVED_START,
 } from "@legion/contracts";
 
-function lengthOfFirst(text: string, count: number): number | undefined {
+export function lengthOfFirst(text: string, count: number): number | undefined {
   let at = 0;
   for (let seen = 0; seen < count && at < text.length; seen += 1) {
     at += (text.codePointAt(at) ?? 0) > 0xffff ? 2 : 1;

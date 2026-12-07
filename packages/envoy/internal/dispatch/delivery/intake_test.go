@@ -16,7 +16,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -112,7 +111,7 @@ func TestMain(m *testing.M) {
 }
 
 // deliveryTestPool returns the pool of a database of the test's own, with the test's context:
-// storetest.Open's clone of the template this test process migrated once, dropped after the test,
+// storetest.Open's clone of the template migrated once on the server, dropped after the test,
 // which skips the test (not fails it) when DISPATCH_TEST_DATABASE_URL is unset. A clone holds no
 // row another test or an earlier run wrote, so nothing is truncated or repaired first.
 //
@@ -138,9 +137,9 @@ const branchCommitsMigration = 20261107234701
 // (intakeHoldName, consumerLease), taken from the test's own pool. Each lease is held on a
 // connection of its own, so a test can hold the lease from one caller while an intake tries for it
 // from another.
-func deliveryTestLeases(t *testing.T, pool *store.Pool) *pgxpool.Pool {
+func deliveryTestLeases(t *testing.T, pool *store.Pool) DurableLeases {
 	t.Helper()
-	return storetest.Leases(t, pool)
+	return storetest.RawLeases(t, pool)
 }
 
 // deliveryTestIntakeLeases is the reservation StartIntakes takes in the server, made here on the

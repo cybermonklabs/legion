@@ -1,31 +1,4 @@
 #!/usr/bin/env bash
-# Tests for `harness_case_times.py`, the reader of the per-line times harness-pool.sh records: a
-# harness's case lines are one row each, in log order, each from the harness's case line before
-# it, or the harness's start, to its own; a `case:` head is a row, and a failing check under it
-# takes its name; the `ok N - name`, `not ok` and `<name>: PASS` forms are cases too; a harness
-# that exited other than 0 always has a failing harness row with its exit status, from its last
-# case line to its end, however its cases went, and one that exited 0 has a passing one when its
-# end, its `.ended`, is more than 0.05 s after its last case line; a log with no case line is one
-# harness row for the whole harness; a job that ran no pool wait step prints nothing, while every
-# other job is still read, and one still running, or cancelled with its cancelled-job step run,
-# counts as one that ran; a job whose pool held no harness, its `judged` 0, prints nothing either;
-# and whatever the record cannot tell is an UNKNOWN row and exit 1, never a row left out: a job
-# whose artifact is missing, holds no `judged` that is a whole number, or holds a number of
-# entries other than its `judged`, a harness that never took a slot or has no exit status, an
-# `.exit` with no `.ended`, an `.ended` that is no finite number or earlier than the harness's
-# start, records missing, unfinished by the stamper, torn or not adding up to the log, a record
-# that is not a time and a line, and times that are no finite number or run backwards; one such
-# row alone is enough for exit 1, and each UNKNOWN row of a harness whose `.exit` was read carries
-# that status, while a case row carries none. With no UNKNOWN row, a failing row is exit 3, and
-# only a run whose every row passed is exit 0. With --run it reads through gh, every page of 100
-# of the jobs and of the artifacts, and leaves no download behind.
-#
-# Every fixture is written here by hand, record by record, so each time and byte count a case
-# checks is one it chose. The reader's `--run` path is driven through a stand-in `gh` on PATH
-# that answers from files, so nothing here reaches the network.
-# Everything is written under $TMPDIR (mktemp -d honours it), never /tmp by name.
-#
-# Run from anywhere: .github/scripts/harness_case_times.test.sh
 set -euo pipefail
 shopt -s inherit_errexit
 
@@ -62,12 +35,10 @@ entry() {
   printf '%s\n' "$((bytes))" > "$d/$n.logbytes"
 }
 
-# ended <artifact dir> <NNN> <text>: sets an entry's .ended to <text>.
 ended() {
   printf '%s\n' "$3" > "$1/$2.ended"
 }
 
-# sizes <artifact dir> <NNN> <lines.end> <logbytes>: sets the two byte counts of an entry.
 sizes() {
   printf '%s\n' "$3" > "$1/$2.lines.end"
   printf '%s\n' "$4" > "$1/$2.logbytes"
@@ -98,7 +69,6 @@ job() {
 wait_step="Wait for the script harnesses and judge them"
 cancel_step="Name the script harnesses a cancelled job left"
 
-# read_run <argument>...: runs the reader; sets out (its stdout), err (its stderr) and status.
 read_run() {
   status=0
   out=$("$reader" "$@" 2> "$work/err") || status=$?
@@ -129,7 +99,6 @@ for line in sys.stdin:
 ' "$@" <<< "$out"
 }
 
-# count_rows: the number of lines of $out.
 count_rows() { grep -c . <<< "$out" || true; }
 
 # strict_json: `ok` when every line of $out is JSON with no Infinity or NaN in it, which most
@@ -192,15 +161,12 @@ entry "$a/harness-times-101" 003 .github/scripts/quiet.test.sh 1764000000.000000
 sizes "$a/harness-times-101" 003 13 13
 entry "$a/harness-times-101" 004 .github/scripts/quiet-fail.test.sh 1764000000.000000000 3 1.5 \
   1764000001.000000 'it broke'
-# It printed nothing, and its command returned 0.04 s after it started, which its wall seconds
-# round to 0.0.
 entry "$a/harness-times-101" 005 .github/scripts/instant.test.sh 1764000000.000000000 0 0.0
 ended "$a/harness-times-101" 005 1764000000.040000000
 entry "$a/harness-times-103" 000 .github/scripts/cancelled.test.sh 1764000010.000000000 143 1.0 \
   1764000010.500000 '  PASS: it ran before the cancel'
 judged "$a/harness-times-101" 6
 judged "$a/harness-times-103" 1
-# Job 105's change reached none of its harness steps: its wait found no entry, and said so.
 judged "$a/harness-times-105" 0
 read_run --from-dir "$a" --jobs-json "$m/jobs.json"
 
@@ -250,12 +216,9 @@ read_run --from-dir "$a" --jobs-json "$m/jobs.json" --job 999
 check "--job 999, which the run has not, exits 2" "$(is "$status" 2)"
 check "and names it" "$(contains "$err" 'the run has no job 999$')"
 
-# A run whose records are missing or incomplete in every way the reader must name.
 m="$work/broken"
 a="$m/artifacts"
 mkdir -p "$a/harness-times-203"
-# Job 204 is still running: its wait step has no conclusion yet, and it has uploaded nothing. Job
-# 209 was cancelled: its wait step never ran, its cancelled-job step did, and it uploaded nothing.
 printf '{"total_count":9,"jobs":[%s,%s,%s,%s,%s,%s,%s,%s,%s]}\n' \
   "$(job 201 'test (lost artifact)' "$wait_step" success)" \
   "$(job 202 'test (torn records)' "$wait_step" failure)" \
@@ -279,7 +242,6 @@ entry "$d" 002 .github/scripts/no-exit.test.sh 1764000100.000000000 0 1.0 \
 rm "$d/002.exit"
 entry "$d" 003 .github/scripts/after.test.sh 1764000100.000000000 0 1.0 \
   1764000100.750000 '  PASS: after the short read'
-# The stamper and the recorder agree on a log of 99 bytes, but its records stand for 38.
 entry "$d" 004 .github/scripts/lost-middle.test.sh 1764000100.000000000 2 1.0 \
   1764000100.250000 '  PASS: one record' \
   1764000100.500000 '  PASS: two record'
@@ -322,7 +284,6 @@ entry "$d" 014 .github/scripts/no-ended.test.sh 1764000100.000000000 1 1.0 \
   1764000100.250000 '  PASS: a case of a harness whose end was not written'
 rm "$d/014.ended"
 judged "$d" 15
-# Its wait found three harnesses; two arrived, each complete.
 entry "$a/harness-times-205" 000 .github/scripts/part-one.test.sh 1764000100.000000000 0 1.0 \
   1764000100.250000 '  PASS: a case of a part that arrived'
 entry "$a/harness-times-205" 001 .github/scripts/part-two.test.sh 1764000100.000000000 0 1.0 \
@@ -333,9 +294,6 @@ entry "$a/harness-times-206" 000 .github/scripts/judged-two.test.sh 1764000100.0
 judged "$a/harness-times-206" two
 entry "$a/harness-times-207" 000 .github/scripts/unjudged.test.sh 1764000100.000000000 0 1.0 \
   1764000100.250000 '  PASS: a case beside no judged'
-# Each of job 208's harnesses is complete but for its times. The first's second record is earlier
-# than its first, the second's first record earlier than its start, the third's time 400 digits
-# long, past any float, and the fourth's .started 400 digits too.
 d="$a/harness-times-208"
 huge=$(printf '1%0399d' 0)
 entry "$d" 000 .github/scripts/backwards.test.sh 1764000100.000000000 0 3.0 \
@@ -451,7 +409,6 @@ read_run --run 7 --from-dir "$a" --jobs-json "$m/jobs.json"
 check "--run with --from-dir exits 2" "$(is "$status" 2)"
 check "and says they do not go together" "$(contains "$err" 'not allowed with argument')"
 
-# A run of one job whose one harness lost its .lines.
 m="$work/single"
 a="$m/artifacts"
 mkdir -p "$a"
@@ -571,7 +528,6 @@ case "$1 ${2:-}" in
 esac
 EOF
 chmod +x "$g/bin/gh"
-# A full first page of jobs, 30, that ran no pool, so the pool jobs are on the second.
 jobs=""
 for i in $(seq 1 30); do
   jobs+="${jobs:+,}$(job "$i" "job $i" 'Set up job' success)"
@@ -581,7 +537,6 @@ printf '{"total_count":33,"jobs":[%s,%s,%s]}\n' \
   "$(job 301 'test (read)' "$wait_step" success)" \
   "$(job 302 'test (expired)' "$wait_step" success)" \
   "$(job 303 'test (download fails)' "$wait_step" success)" > "$g/fixture/jobs-2.json"
-# Artifacts on two pages: a full first page of the job's other artifacts and 301's, then the rest.
 artifacts=""
 for i in $(seq 1 99); do
   artifacts+="${artifacts:+,}{\"name\":\"playwright-report-$i\",\"expired\":false}"
@@ -591,7 +546,6 @@ printf '{"total_count":102,"artifacts":[%s,%s]}\n' "$artifacts" \
 printf '{"total_count":102,"artifacts":[%s,%s]}\n' \
   '{"name":"harness-times-302","expired":true}' \
   '{"name":"harness-times-303","expired":false}' > "$g/fixture/artifacts-2.json"
-# Job 303's artifact is listed but has no directory here, so its download fails.
 entry "$g/fixture/harness-times-301" 000 .github/scripts/remote.test.sh 1764000200.000000000 0 1.0 \
   1764000200.500000 '  PASS: read through gh'
 judged "$g/fixture/harness-times-301" 1

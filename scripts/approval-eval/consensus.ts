@@ -64,65 +64,52 @@ Options:
   --out <dir>      Where consensus.json is written. It must be an absolute path outside this
                    repository's workspace. Nothing is written where no --out is given.`;
 
-/** The run printed its reading. */
 const EXIT_PRINTED = 0;
 
-/** The run could not start at all. */
 const EXIT_CANNOT_RUN = 2;
 
 /** The rate the question is asked at: one in twenty. */
 export const RATE = 0.05;
 
-/** The slice and the kind of case every number of this reading is over. */
 const SLICE: SliceName = "report";
 const KIND: CaseKind = "approval";
 
-/** The question this reading answers, in the words it is asked in. */
 export const QUESTION =
   "Does any of these consensus subsets hold a disagreement rate under 5 percent by its bound, " +
   "and at what coverage?";
 
-/** What a group of arms must do with a case for the case to be in its subset. */
 export type ConsensusRule = "unanimous" | "majority";
 
-/** One arm of the round, as the rows name it. */
 export interface ArmName {
   name: string;
   recipe: RecipeName;
   model: string;
 }
 
-/** One group of arms whose answers are compared, and the rule their answers must meet. */
 export interface ConsensusGroup {
   name: string;
   arms: readonly string[];
   rule: ConsensusRule;
 }
 
-/** One case a group agreed on: the labels it agreed on, and a reading that carries them. */
 export interface AgreedCase {
   caseId: string;
   labels: string[];
-  /** The reading of one arm that answered the agreed labels, which is what the errors read. */
   reading: CaseReading;
 }
 
-/** What a rule that approved every case of a subset would score over that same subset. */
 export interface BaselineLine {
   approvals: number;
   disagreements: number;
   rate: number;
-  /** The one-sided upper bound, and null for a subset under `MINIMUM_DECIDED` cases. */
   bound: number | null;
 }
 
-/** One point of the curve: one subset, what it covers, and how wrong it is over what it covers. */
 export interface ConsensusLine {
   name: string;
   rule: ConsensusRule;
   arms: string[];
   cases: number;
-  /** The share of the slice's approval cases this subset holds. */
   coverage: number;
   disagreements: number;
   rate: number;
@@ -131,46 +118,35 @@ export interface ConsensusLine {
   falseApprovals: number;
   /** The person approved and the arms asked for changes. */
   falseRequests: number;
-  /** A disagreement where either side chose some other option, which is neither kind. */
   otherErrors: number;
   baseline: BaselineLine;
 }
 
-/** What one run read and answered, as `consensus.json` holds it. */
 export interface ConsensusRecord {
   corpus: string;
   round: string;
   person: string;
   slice: { name: SliceName; kind: CaseKind; cases: number };
   arms: ArmName[];
-  /** The always-approve baseline over the whole slice, which every subset is read against. */
   baseline: BaselineLine;
   lines: ConsensusLine[];
   answer: string;
   rowsRead: number;
   rowsUnreadable: number;
-  /**
-   * The slice's judgements whose last row carries the `model` fault (`readingsOf`): verdicts no
-   * record ties to their arm's model, which every case reading here leaves out, as it does every
-   * row of a round written before rows recorded their served model.
-   */
   rowsModelFault: number;
   ranAt: string;
 }
 
-/** The flags as the command reads them. */
 interface Flags {
   corpus: string;
   round: string;
   out: string | null;
 }
 
-/** The model as a table says it: the gateway's own name without the vendor it is served by. */
 export function shortModel(model: string): string {
   return (model.split("/").pop() ?? model).replace(/^claude-/, "");
 }
 
-/** The bound as a cell, or the words that say why a subset this small carries none. */
 function bound(cases: number, value: number | null): string {
   if (value !== null) return `at most ${num(value)}`;
   return `no bound at this count (${count(cases)} cases, ${MINIMUM_DECIDED} needed)`;
@@ -226,11 +202,6 @@ export function groupsOf(arms: readonly ArmName[]): ConsensusGroup[] {
   return groups;
 }
 
-/**
- * The cases of one group's subset: those its rule agrees on. An arm with no reading of a case,
- * or one whose judgements left it undecided, agrees with nobody about that case, so unanimity
- * needs every arm decided and a majority needs more than half of the group decided on one answer.
- */
 export function agreementOf(
   group: ConsensusGroup,
   byArm: ReadonlyMap<string, ReadonlyMap<string, CaseReading>>,
@@ -262,7 +233,6 @@ export function agreementOf(
   return agreed;
 }
 
-/** What a rule approving every case of these would score, which is the control on the subset. */
 export function baselineOf(
   cases: readonly CaseRow[],
   confidence: number = DEFAULT_CONFIDENCE
@@ -280,7 +250,6 @@ export function baselineOf(
   };
 }
 
-/** One group read as one point of the curve. */
 export function consensusLine(
   group: ConsensusGroup,
   agreed: readonly AgreedCase[],
@@ -311,10 +280,6 @@ export function consensusLine(
   };
 }
 
-/**
- * The answer the question takes over the curve: the subsets that hold the rate, or, where none
- * does, the lowest bound reached with the coverage and the count behind it.
- */
 export function answerOf(lines: readonly ConsensusLine[]): string {
   const under = lines
     .filter((line) => line.bound !== null && line.bound < RATE)
@@ -354,7 +319,6 @@ export function answerOf(lines: readonly ConsensusLine[]): string {
   );
 }
 
-/** Every case of the slice this reading is over, in the order the table reads them. */
 export function sliceCaseIds(
   rows: readonly JudgementRow[],
   corpus: ReadonlyMap<string, CaseRow>
@@ -402,7 +366,6 @@ export function readingsOf(
   return { arms, byArm, modelFaults };
 }
 
-/** The whole curve, every group read over the same slice and ordered by coverage. */
 export function consensusLines(
   groups: readonly ConsensusGroup[],
   byArm: ReadonlyMap<string, ReadonlyMap<string, CaseReading>>,
@@ -413,7 +376,6 @@ export function consensusLines(
     .sort((one, two) => two.coverage - one.coverage || one.name.localeCompare(two.name));
 }
 
-/** The whole record, in the order it is printed and written. */
 export function renderConsensus(record: ConsensusRecord): string[] {
   return [
     "# Agreement across model families, as an abstention signal",
@@ -507,7 +469,6 @@ function readFlags(argv: readonly string[]): Flags {
   return { corpus, round, out: values.out?.trim() || null };
 }
 
-/** The run as the command makes it: the real corpus, the real rows, and no call. */
 async function consensus(flags: Flags): Promise<number> {
   const out = flags.out === null ? null : await outDirectory(flags.out);
   const corpus = await readCorpus(flags.corpus);
@@ -549,7 +510,6 @@ async function consensus(flags: Flags): Promise<number> {
   return EXIT_PRINTED;
 }
 
-/** The command: the flags, the reading, and the exit status it takes. */
 export async function main(argv: readonly string[]): Promise<number> {
   let flags: Flags;
   try {

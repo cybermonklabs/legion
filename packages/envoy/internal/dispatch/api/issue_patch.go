@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -780,8 +782,8 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 		afterRow.labels = *labelsAfter
 	}
 	advice := s.writeAdviceBefore(ctx, tx, call.adviceRoute, key, actor, afterStatus, afterRow, adviceAsks{
-		excluded: askIDs(closingAsks.asks),
-		opened:   askIDs(restore.restored),
+		excluded: scopedAskIDs(closingAsks.asks),
+		opened:   scopedAskIDs(restore.restored),
 	})
 	// The external links' owners are read here, before the first write, in one statement: a URL
 	// that is no absolute HTTP(S) URL, one another issue holds, or one the request names twice is
@@ -961,6 +963,41 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 			payload.ThreadLogins = movedLogins(nil, movedAssignees...)
 		}
 	}
+	// An issue's own field write made for a run (store.WithRun, which withinGoingRun puts on a
+	// request naming its run) names the issue as changed by that run when it changed a field of
+	// it (spec requirement r-interaction), as changedFields, which compares every field
+	// this write core writes, says; a write that sent only values the issue already held appends
+	// its event with nothing changed and names no change. Nothing else it writes reaches the
+	// store but the comment a call leaves (queueIssueComment), which states its own node, so it
+	// writes the issue's node as the create and the backfill write it
+	// (graphstore.IssueNode), made by the issue's creator at its created_at, the two columns of the
+	// issue's row the backfill reads them from (graphcensus/projects_backfill.go's objectKinds),
+	// and names it changed now by its writer (graphstore.PlanChangedForRun, which plans nothing for
+	// no run).
+	// The node write is queued here, after every row and document write the patch queued above,
+	// and what it states right after the issue's own event (graphstore.QueueCaused over
+	// graphstore.LatestEvent), as the create's is.
+	var issueNode graphstore.Uncaused
+	if len(changedFields) > 0 {
+		issueNode, err = graphstore.PlanChangedForRun(ctx, time.Now().UTC(), actor, func() (graphstore.Node, error) {
+			// The backfill decodes created_by into a model.Actor, so a stored JSON null is the
+			// zero actor there, and here.
+			var creator model.Actor
+			if before.CreatedBy != nil {
+				creator = *before.CreatedBy
+			}
+			return graphstore.IssueNode(key, before.Project, creator, before.CreatedAt), nil
+		})
+		if err != nil {
+			return issueWriteResult{}, err
+		}
+		if err := ledger.Queue(func(b *store.WriteBatch) error {
+			graphstore.QueueNodes(b, issueNode)
+			return nil
+		}); err != nil {
+			return issueWriteResult{}, err
+		}
+	}
 	// A reparent that brings covered documents under a root of The Spec changes the order of the
 	// root's list of terms (spec_terms.go, approvedSpecTexts), which reads the move from this event.
 	// It takes the lock of the list it joins before its event, whose id then orders the arrival
@@ -1007,6 +1044,12 @@ func (s *server) writeIssue(ctx context.Context, call issueWriteCall) (issueWrit
 	}
 	event, err := s.queueLoggedEvent(ledger, issueOwner(key).event(eventType, actor, payload), logins, "", "")
 	if err != nil {
+		return issueWriteResult{}, err
+	}
+	if err := ledger.Queue(func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, issueNode, graphstore.LatestEvent)
+		return nil
+	}); err != nil {
 		return issueWriteResult{}, err
 	}
 	appended = append(appended, event)
@@ -1171,8 +1214,12 @@ const repoLabelPrefix = "repo:"
 // of links that names a GitHub issue, the label an import through the default project wrote
 // beside the link it recorded. That label is Dispatch's record of the issue's source repository,
 // and no caller limit binds it. An issue can also hold a repo: label a caller set, which is an
-// ordinary label, held to a caller's limits as any other. The web label editor reads the same
-// rule (ownRepoLabelKey, packages/dispatch/web/src/features/issue/IssueLabels.tsx).
+// ordinary label, held to a caller's limits as any other. The web label editor (ownRepoLabelKey,
+// packages/dispatch/web/src/features/issue/IssueLabels.tsx) exempts the label only beside a link
+// that is an issue's address exactly as an import records it, read by parseGitHubAddress of
+// @legion/contracts. Those links are a subset of what githubIssueLink takes, which also takes
+// /issues/0, /issues/07 and halves a GitHub address cannot hold, so the web can refuse a label
+// save this function would allow, but never allows one it refuses.
 func ownRepoLabel(labels []string, links []model.ExternalLink) string {
 	for _, label := range labels {
 		key := strings.ToLower(label)

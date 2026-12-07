@@ -114,6 +114,8 @@ describe.skipIf(!dispatchStackEnabled)(
         "pass",
         "--commit",
         COMMIT,
+        "--negative-control",
+        "Dropped the role check and the test failed.",
       ]);
 
       expect(run).toMatchObject({ code: 0 });
@@ -139,6 +141,7 @@ describe.skipIf(!dispatchStackEnabled)(
         check: "k1",
         verdict: "pass",
         commit: COMMIT,
+        negative_control: "Dropped the role check and the test failed.",
       });
       expect(recorded.result).toMatchObject({ role: "", session: NO_ROLE });
       expect(recorded.role_notice).toBe(daemon(issue));
@@ -167,6 +170,8 @@ describe.skipIf(!dispatchStackEnabled)(
         "pass",
         "--commit",
         COMMIT,
+        "--negative-control",
+        "Dropped the role check and the test failed.",
       ]);
 
       expect(run).toMatchObject({ code: 0 });

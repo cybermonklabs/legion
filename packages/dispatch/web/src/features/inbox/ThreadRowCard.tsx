@@ -1,7 +1,6 @@
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { myRepliesKey } from "../../api/queries";
@@ -12,6 +11,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, card, linkHoverText, linkText } from "../../theme/shell-classes";
 import { storeAgentState } from "../agents/unread";
 import { Timestamp } from "../refs/Timestamp";
+import { WorkspaceLink } from "../refs/WorkspaceLink";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { ThreadOwnerLine } from "./AskOwnerLink";
 import { DismissControl } from "./DismissControl";
@@ -78,13 +78,13 @@ export function ThreadRowCard({ thread }: { thread: MyReplyRow }): ReactNode {
       <div className="mt-2 flex flex-wrap items-center gap-4 text-sm">
         {/* The server's `ref` names the thread's root, never the reply: an anchored root
             redirects to its document, and a comment's thread opens as it lands. */}
-        <Link
+        <WorkspaceLink
           className={`font-medium ${linkText} ${linkHoverText}`}
           data-inbox-owner=""
           to={thread.ref}
         >
           Open
-        </Link>
+        </WorkspaceLink>
         <button
           className={`min-h-11 font-medium ${linkText} ${linkHoverText}`}
           {...heldPress(markRead.isPending, () => markRead.mutate(thread))}
