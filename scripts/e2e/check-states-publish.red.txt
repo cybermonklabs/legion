@@ -5,6 +5,10 @@
 # A go line names, after its test's own file, each test file of the package the test needs from the
 # head: a file that declares a helper it calls, anew or other than the base declares it, and the
 # files those need in turn, with the fixtures they read that the base lacks.
+# The e2e lines read their inputs from the run's environment: check-states-publish.sh needs
+# DATABASE_URL, a loopback PostgreSQL database each run resets, and LEGION_E2E_NATS_BIN; without
+# DATABASE_URL its prerequisites fail before any case starts, and the line reads NO-TEST.
+# check-states.sh needs LEGION_E2E_NATS_BIN, LEGION_TEST_PG_DSN and git and jj on PATH.
 go packages/envoy/internal/dispatch/api ^TestEveryWriteAStateIsComputedFromMarksTheIssue$ packages/envoy/internal/dispatch/api/check_states_marks_test.go packages/envoy/internal/dispatch/api/check_states_ci_test.go packages/envoy/internal/dispatch/api/check_states_former_heads_test.go packages/envoy/internal/dispatch/api/check_states_route_test.go packages/envoy/internal/dispatch/api/check_states_settle_test.go packages/envoy/internal/dispatch/api/check_states_subjects_test.go packages/envoy/internal/dispatch/api/check_states_test.go packages/envoy/internal/dispatch/api/server_test.go
 go packages/envoy/internal/dispatch/api ^TestAFormerHeadIsAHeadAPushEventNamed$ packages/envoy/internal/dispatch/api/check_states_former_heads_test.go packages/envoy/internal/dispatch/api/check_states_ci_test.go packages/envoy/internal/dispatch/api/check_states_marks_test.go packages/envoy/internal/dispatch/api/check_states_route_test.go packages/envoy/internal/dispatch/api/check_states_settle_test.go packages/envoy/internal/dispatch/api/check_states_subjects_test.go packages/envoy/internal/dispatch/api/check_states_test.go packages/envoy/internal/dispatch/api/server_test.go
 go packages/envoy/internal/dispatch/api ^TestAPullRequestsFormerHeadsEndWithItsOpenLifetime$ packages/envoy/internal/dispatch/api/check_states_former_heads_test.go packages/envoy/internal/dispatch/api/check_states_ci_test.go packages/envoy/internal/dispatch/api/check_states_marks_test.go packages/envoy/internal/dispatch/api/check_states_route_test.go packages/envoy/internal/dispatch/api/check_states_settle_test.go packages/envoy/internal/dispatch/api/check_states_subjects_test.go packages/envoy/internal/dispatch/api/check_states_test.go packages/envoy/internal/dispatch/api/server_test.go
@@ -87,7 +91,8 @@ bun packages/envoy-client 503.CHECK_STATES_UNSETTLED.settles.as.Dispatch.refusal
 bun packages/envoy-client handoff-write.reports.503.CHECK_STATES_UNSETTLED packages/envoy-client/src/__tests__/dispatch-cli.test.ts
 bun packages/envoy-client sendRoute.s.POST.answered.503.CHECK_STATES_UNSETTLED.is.not.sent.again.and.ends.as.Dispatch.s.refusal packages/envoy-client/src/__tests__/dispatch-http.test.ts
 bun packages/envoy-client every..state,.event..pair.goes.as.the.rule.says packages/envoy-client/src/__tests__/dispatch-write-outcomes.test.ts
-bun packages/envoy-client every.sequence.of.events.up.to.the.client.s.limits.goes.as.the.rule.says packages/envoy-client/src/__tests__/dispatch-write-outcomes.test.ts
+# This case runs in envoy-client's test:long, past a bun line's default 5 s timeout, so it runs with that script's own flags.
+cmd packages/envoy-client every-sequence-up-to-the-clients-limits packages/envoy-client/src/__tests__/dispatch-write-outcomes.test.ts -- bun test --no-install --timeout 120000 --preload @legion/test-fixtures/row-deadline ./src/__tests__/dispatch-write-outcomes.test.ts -t every.sequence.of.events.up.to.the.client.s.limits.goes.as.the.rule.says
 bun packages/dispatch writeUnderKey.stops.after.one.attempt.on.503.CHECK_STATES_UNSETTLED packages/dispatch/web/src/features/writes/keyed-write.test.ts
 e2e scripts/e2e/check-states-publish.sh open-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
 e2e scripts/e2e/check-states-publish.sh former-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
