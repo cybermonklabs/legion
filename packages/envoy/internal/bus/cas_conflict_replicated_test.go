@@ -236,7 +236,7 @@ func checkCursorWriteLosesIsCursorMoved(t *testing.T, cluster *testnats.Cluster)
 func TestATakeoverRecordWriteThatLosesToAReplicatingWriteIsMoved(t *testing.T) {
 	// Not parallel: routes frozen past the 4 s election timeout let a follower campaign.
 	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, WithReplicas(3))
+	client, err := ConnectOwningStream([]string{cluster.Servers[0].URL()}, answered(t, WithReplicas(3))...)
 	if err != nil {
 		t.Fatalf("start on member %s: %v", cluster.Name(0), err)
 	}
