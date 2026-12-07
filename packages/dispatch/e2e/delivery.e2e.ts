@@ -473,7 +473,7 @@ test("the list reaches a deploy's drill-down by keyboard, and Escape hands focus
   await expect(rows.first()).toBeFocused();
 
   // #1 shipped in run 500: its "deployed" opens that run's drill-down.
-  const deployed = page.getByRole("button", { name: "Open deploy run #500" });
+  const deployed = page.getByRole("button", { name: "deployed, open deploy run #500" });
   await deployed.focus();
   await page.keyboard.press("Enter");
   const details = page.getByRole("dialog", { name: "Details" });

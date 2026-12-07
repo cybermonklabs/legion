@@ -241,7 +241,7 @@ test("a deployed row's 'deployed' opens its deploy run, and the row's own click 
       ],
       { onSelect: (id) => opened.push(id), onSelectRun: (id) => runs.push(id) }
     );
-    await user.click(screen.getByRole("button", { name: "Open deploy run #500" }));
+    await user.click(screen.getByRole("button", { name: "deployed, open deploy run #500" }));
     expect(runs).toEqual([500]);
     expect(opened).toEqual([]);
   } finally {

@@ -265,10 +265,13 @@ function Deployed({
       {runId === null ? (
         label
       ) : (
-        // The list's way to a deploy's drill-down, which the chart offers only to a pointer.
+        // The list's way to a deploy's drill-down, which the chart offers only to a pointer. The
+        // cell's own word first, so the name contains the visible text and a voice user can press
+        // what they read (WCAG 2.5.3, axe's `label-content-name-mismatch`); the run's number says
+        // which deploy it opens.
         <button
           aria-haspopup="dialog"
-          aria-label={`Open deploy run #${runId}`}
+          aria-label={`${row.deployedLabel}, open deploy run #${runId}`}
           className="underline"
           onClick={(event) => {
             event.stopPropagation();

@@ -878,11 +878,13 @@ export function IssueBoard({
   ]);
   // One bar holds the Board's search and filtering (`ControlRow`), above whatever the board
   // itself is showing - its cards, the skeleton or a refusal - so a reader who has narrowed the
-  // list keeps the controls that did it: the search box, **Filters** over the labels and the
-  // three flags, and the chips, which the trigger's panel lists at its top too. Nothing they can
+  // list keeps the controls that did it: the search box, **Filters** over the three flags and the
+  // labels, and the chips, which the trigger's panel lists at its top too. Nothing they can
   // press here makes the header taller: the bar is one line that never wraps, the chips stand in
   // it, and the filter panel is portalled over the page (`AnchoredPanel`). Show Icebox & Done and
-  // Show lanes stay in the project's header.
+  // Show lanes stay in the project's header. The panel stacks its controls. The Labels picker
+  // comes last to keep its list clear of the flags. A list over the flags can leave only a thin,
+  // clickable strip of the Unclaimed chip.
   const controls = (
     <>
       <ControlRow
@@ -897,6 +899,13 @@ export function IssueBoard({
         trigger={{
           children: () => (
             <>
+              <IssueFlagChips />
+              <Chip
+                onClick={() => filters.setUnclaimed(!filters.unclaimed)}
+                selected={filters.unclaimed}
+              >
+                Unclaimed
+              </Chip>
               <MultiSelect
                 {...filterPanel("labels")}
                 emptyMessage="No labels yet."
@@ -906,13 +915,6 @@ export function IssueBoard({
                 searchLabel="Search labels"
                 selected={labels}
               />
-              <IssueFlagChips />
-              <Chip
-                onClick={() => filters.setUnclaimed(!filters.unclaimed)}
-                selected={filters.unclaimed}
-              >
-                Unclaimed
-              </Chip>
             </>
           ),
           count: activeFilterCount,

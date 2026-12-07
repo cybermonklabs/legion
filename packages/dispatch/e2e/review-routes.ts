@@ -1398,9 +1398,50 @@ const DRAWER_THREAD_REPLY_FIELD =
 const CREATE_ISSUE_SPEC_FIELD =
   '[role="dialog"][aria-label="Create issue"] textarea[data-picker-field~="references"]';
 
+/** The Create issue dialog's Project list (`CreateIssueDialog.tsx`, a single-pick `MultiSelect`),
+ *  the dialog's one listbox opener. */
+const CREATE_ISSUE_PROJECT_PICKER =
+  '[role="dialog"][aria-label="Create issue"] button[aria-haspopup="listbox"]';
+
+/** Opens the Create issue dialog from the rail's New issue button and waits for it. */
+async function openCreateIssue(page: Page): Promise<Locator> {
+  await pressTrigger(railNewIssueButton(page));
+  const dialog = page.getByRole("dialog", { exact: true, name: "Create issue" });
+  await expect(dialog).toBeVisible();
+  return dialog;
+}
+
+/** The Priority list's trigger wherever an issue's row or card draws it, by the mark
+ *  `PriorityControl.tsx` sets on it (`PRIORITY_TRIGGER_SELECTOR`), which no other control
+ *  carries. */
+const PRIORITY_TRIGGER = "button[data-issue-priority]";
+
+/** Every issue row's Priority in `project-issues`'s table (`issues-table-columns.tsx`'s Priority
+ *  cell, `PriorityControl.tsx`). */
+const LIST_ROW_PRIORITY = `#project-issues-panel [data-control="data-table"] tr[data-issue-row] ${PRIORITY_TRIGGER}`;
+
+/** Every board card's Priority (`IssueBoard.tsx`'s `IssueCard`, `PriorityControl.tsx`). */
+const BOARD_CARD_PRIORITY = `#project-issues-panel [data-board-card] ${PRIORITY_TRIGGER}`;
+
+/** Every group heading line's fold toggle in `project-issues`'s table (`DataTableGroupRow`,
+ *  `DataTable.tsx`): the first control of a line that spans the table's columns, before the
+ *  group's own slot (an epic's link and its Epic actions). An issue's row spans no columns and
+ *  carries no hand-off mark, so none of its controls is one. */
+const GROUP_ROW_TOGGLE =
+  '#project-issues-panel [data-control="data-table"] tr[data-hand-off-container][data-index] > td[colspan] > div > button[aria-expanded]:first-child';
+
+/** The seeded issue's card in the board's In progress column: `workspace.ts`'s workflow issue,
+ *  a parent in progress, whose Priority opens and which a drag can move. */
+function seededIssueCard(page: Page, seed: ReviewSeed): Locator {
+  return page
+    .getByRole("region", { exact: true, name: "In progress" })
+    .getByRole("article", { name: `${seed.issue} Local testing workflow for Dispatch` });
+}
+
 /** The `project-issues` states: host of the shell's shared parts (`coversOn: "every-route"`),
  *  host of the issues table's Filters, View and Pager, this page's own palette, shortcut list,
- *  columns, grouping, selection, epic flows, board states and reference pickers (W2). */
+ *  columns, rows' and cards' Priority, grouping, selection, epic flows, board states and
+ *  reference pickers (W2). */
 const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
   // --- Shell (`coversOn: "every-route"`) ---
   {
@@ -1411,6 +1452,19 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     ...pressing(railNewIssueButton),
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Create issue" }),
     opens: ["features/issue/CreateIssueDialog.tsx"],
+  },
+  {
+    // The Create issue dialog's Project list, whichever page's rail opened the dialog.
+    covers: [CREATE_ISSUE_PROJECT_PICKER],
+    coversOn: "every-route",
+    name: "create-issue-project-picker-open",
+    open: async (page) => {
+      await openCreateIssue(page);
+      await openMultiSelect(page, page.locator(CREATE_ISSUE_PROJECT_PICKER));
+    },
+    opened: (page) =>
+      openedMultiSelectPanel(page, "project-issues/create-issue-project-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
   },
   {
     // The rail's Peek button on every page that draws it (`Sidebar.tsx`; `inbox` draws none).
@@ -1795,9 +1849,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     focusInWitness: true,
     name: "create-issue-ref-picker-open",
     open: async (page) => {
-      await pressTrigger(railNewIssueButton(page));
-      const dialog = page.getByRole("dialog", { exact: true, name: "Create issue" });
-      await expect(dialog).toBeVisible();
+      const dialog = await openCreateIssue(page);
       await openRefPickerByTyping(dialog.locator('textarea[data-picker-field~="references"]'));
     },
     opened: (page) => focusedWhileReferencesShow(page, CREATE_ISSUE_SPEC_FIELD),
@@ -1871,29 +1923,33 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
   // by, Labels, Claimed by, Open asks, Created) ---
   ...tableColumnStates("project-issues", "#project-issues-panel"),
 
-  // --- `project-issues`'s own grouping, selection, epic and board states ---
+  // --- `project-issues`'s own rows' Priority, grouping, selection, epic and board states ---
   {
-    // Every group row toggle in the table is `DataTableGroupRow` (`DataTable.tsx`).
-    covers: [
-      '#project-issues-panel [data-control="data-table"] tr[data-index] td button[aria-expanded]',
-    ],
+    // Every issue row's Priority is the one single-pick `MultiSelect` (`PriorityControl.tsx`); a
+    // Done row's is held (`aria-disabled`), so its press opens nothing.
+    covers: [LIST_ROW_PRIORITY],
+    name: "row-priority-picker-open",
+    // The seeded issue's row, in progress, so its Priority opens.
+    open: async (page, { seed }) => {
+      await openMultiSelect(
+        page,
+        page.locator(`#project-issues-panel tr[data-issue-row="${seed.issue}"] ${PRIORITY_TRIGGER}`)
+      );
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-issues/row-priority-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
+    // Every group heading line's toggle in the table is `DataTableGroupRow` (`DataTable.tsx`).
+    covers: [GROUP_ROW_TOGGLE],
     name: "group-row-folded",
     open: async (page) => {
       await groupIssuesBy(page, "Status");
-      const toggle = page
-        .locator(
-          '#project-issues-panel [data-control="data-table"] tr[data-index] td button[aria-expanded="true"]'
-        )
-        .first();
+      const toggle = page.locator(`${GROUP_ROW_TOGGLE}[aria-expanded="true"]`).first();
       await expect(toggle).toBeVisible();
       await toggle.click();
     },
-    opened: (page) =>
-      page
-        .locator(
-          '#project-issues-panel [data-control="data-table"] tr[data-index] td button[aria-expanded="false"]'
-        )
-        .first(),
+    opened: (page) => page.locator(`${GROUP_ROW_TOGGLE}[aria-expanded="false"]`).first(),
     opens: [],
   },
   {
@@ -2056,6 +2112,18 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: [],
   },
   {
+    // Every board card's Priority is the one single-pick `MultiSelect` (`PriorityControl.tsx`); a
+    // Done card's is held (`aria-disabled`), so its press opens nothing.
+    covers: [BOARD_CARD_PRIORITY],
+    name: "board-priority-picker-open",
+    open: async (page, { seed }) => {
+      await openBoardView(page);
+      await openMultiSelect(page, seededIssueCard(page, seed).locator(PRIORITY_TRIGGER));
+    },
+    opened: (page) => openedMultiSelectPanel(page, "project-issues/board-priority-picker-open"),
+    opens: ["components/MultiSelect.tsx"],
+  },
+  {
     // The board's "Filters · N" trigger (`IssueBoard.tsx`, `PanelTrigger`).
     covers: [
       '#project-issues-panel > [data-control="control-row"] button[data-control="panel-trigger"]',
@@ -2090,11 +2158,11 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     name: "board-parent-status-open",
     open: async (page, { seed }) => {
       await openBoardView(page);
-      const inProgress = page.getByRole("region", { exact: true, name: "In progress" });
-      const parentCard = inProgress.getByRole("article", {
-        name: `${seed.issue} Local testing workflow for Dispatch`,
-      });
-      await mouseDrag(page, parentCard, page.getByRole("region", { name: "Done (collapsed)" }));
+      await mouseDrag(
+        page,
+        seededIssueCard(page, seed),
+        page.getByRole("region", { name: "Done (collapsed)" })
+      );
     },
     opened: (page) => page.getByRole("dialog", { name: /^Move [A-Z]+-\d+ to Done\?$/ }),
     opens: ["features/issue/parent-status/ParentStatusDialog.tsx"],
@@ -3737,11 +3805,12 @@ async function openDeliveryList(page: Page): Promise<Locator> {
   return rows;
 }
 
-/** Run #500's "Open deploy run #500" trigger in Delivery's List (`PRList.tsx`): `review-seed.ts`
- *  also seeds `seedPipelineRows` whose run #601 falls outside the 2024-06-01 timeline window, so
- *  pressing run #500 opens the full deploy details dialog (`e2e/delivery.e2e.ts`). */
+/** Run #500's "deployed, open deploy run #500" trigger in Delivery's List (`PRList.tsx`):
+ *  `review-seed.ts` also seeds `seedPipelineRows` whose run #601 falls outside the 2024-06-01
+ *  timeline window, so pressing run #500 opens the full deploy details dialog
+ *  (`e2e/delivery.e2e.ts`). */
 function deliveryDeployDetailsButton(page: Page): Locator {
-  return page.getByRole("button", { exact: true, name: "Open deploy run #500" });
+  return page.getByRole("button", { exact: true, name: "deployed, open deploy run #500" });
 }
 
 /** The Delivery page's states: Filter, its facets and Repository picker, Session groups editor,
@@ -3868,7 +3937,7 @@ const deliveryStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["features/delivery/DrillDown.tsx"],
   },
   {
-    // Every deployed pull request row's "Open deploy run #N" trigger (`PRList.tsx`,
+    // Every deployed pull request row's deploy run button (`PRList.tsx`'s `Deployed`,
     // `DrillDown.tsx`).
     covers: ['tbody tr[data-pr-row] button[aria-haspopup="dialog"]'],
     name: "deploy-details-open",
@@ -5581,7 +5650,7 @@ export const dialogTriggers: readonly DialogTrigger[] = [
     kind: "canvas",
     presses: false,
     reason:
-      'No: a canvas has no element to mark; the list\'s row and "Open deploy run #N" open the ' +
+      "No: a canvas has no element to mark; the list's row and its deploy run button open the " +
       "same dialog in the same mount (`DeliveryPage.tsx`).",
     states: ["delivery/pr-details-open", "delivery/deploy-details-open"],
     text: 'instance.on("click"',

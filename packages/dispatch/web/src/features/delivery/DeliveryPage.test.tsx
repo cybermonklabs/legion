@@ -703,7 +703,7 @@ test("the deploy drill-down writes job durations in minutes and hours beside the
       runs: [run],
     });
 
-    await user.click(await screen.findByRole("button", { name: "Open deploy run #500" }));
+    await user.click(await screen.findByRole("button", { name: "deployed, open deploy run #500" }));
     const details = within(await screen.findByRole("dialog", { name: "Details" }));
     expect(await details.findByText("success (5.0m)")).toBeInTheDocument();
     expect(details.getByText("success (2.0h)")).toBeInTheDocument();
