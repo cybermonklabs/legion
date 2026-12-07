@@ -154,6 +154,8 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           }
           return
         case "user": {
+          // A Dispatch message the hook delivered drops its `expect` entry, so a later terminal
+          // message with the same words is not tagged with it.
           if (event.dispatchMessageId !== undefined) {
             const index = expected.findIndex(
               (entry) => entry.dispatchMessageId === event.dispatchMessageId,
@@ -199,7 +201,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           record({
             content: [{ arguments: args, id: event.callId, name: event.name, type: "toolCall" }],
             role: "assistant",
-            streamId: event.id ?? event.callId,
+            streamId: event.id,
             timestamp: at(event.at),
           })
           return

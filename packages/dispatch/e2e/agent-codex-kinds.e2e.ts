@@ -32,8 +32,8 @@ const FRAMES: readonly AgentStreamFrame[] = JSON.parse(
 );
 
 /** A runtime event's id starts with this: `AGENT_STREAM_EVENT_ID_PREFIX` in
- *  `packages/contracts/src/agent-stream.ts`. Spelled out rather than imported, so this file also
- *  loads against a build whose contracts predate the constant, where it was seen failing. */
+ *  `packages/contracts/src/agent-stream.ts`. Spelled out rather than imported, since the case's
+ *  negative control runs this file in a checkout of main, whose contracts lack the constant. */
 const EVENT_ID_PREFIX = "e:";
 
 /** What a tool call's card says, word for word: `ToolCall` in
@@ -234,6 +234,13 @@ function readRows(rows: Locator): Promise<ShownRow[]> {
   });
 }
 
+/** The id of each of `rows`, in the order the page draws them. */
+function rowIds(rows: Locator): Promise<string[]> {
+  return rows.evaluateAll((elements) =>
+    elements.map((element) => (element as HTMLElement).dataset.messageId ?? "")
+  );
+}
+
 /** Opens what the rows in `rows` fold away, as a reader does: an event's body past its preview
  *  and each tool call's arguments and result. Called once the rows are drawn, since a row draws
  *  its controls in the render that draws it. */
@@ -312,10 +319,9 @@ test("a Codex session's live view shows each kind of its conversation under its 
       const row = expected.find((candidate) => candidate.row.id === changed);
       if (row === undefined) throw new Error(`frame ${index + 1} changes ${changed}, no row`);
       await expectRow(view, row, `live, frame ${index + 1}`);
-      softly(
-        (await readRows(rows)).map((shown) => shown.id),
-        `live, frame ${index + 1}: the rows, in order`
-      ).toEqual(expected.map((candidate) => candidate.row.id));
+      softly(await rowIds(rows), `live, frame ${index + 1}: the rows, in order`).toEqual(
+        expected.map((candidate) => candidate.row.id)
+      );
     }
     const all = expectedRows(FRAMES);
     softly(await readRows(rows), "live: every row once the last frame is in").toEqual(
@@ -326,10 +332,9 @@ test("a Codex session's live view shows each kind of its conversation under its 
     await publishAgentStreamFrame(codex.session_id, replay(FRAMES), "replay");
     await page.reload();
     await expect(rows, "after a reload: every row is drawn").toHaveCount(all.length);
-    softly(
-      (await readRows(rows)).map((shown) => shown.id),
-      "after a reload: the rows, in order"
-    ).toEqual(all.map((expected) => expected.row.id));
+    softly(await rowIds(rows), "after a reload: the rows, in order").toEqual(
+      all.map((expected) => expected.row.id)
+    );
     for (const expected of all) await expectRow(view, expected, "after a reload");
     expect(errors, "uncaught errors on the page").toEqual([]);
   } finally {

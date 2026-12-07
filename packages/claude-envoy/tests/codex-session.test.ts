@@ -335,6 +335,7 @@ describe("the Codex live view", () => {
       arguments: '{"cmd":"ls"}',
       at: 13,
       callId: "c1",
+      id: "c1",
       kind: "tool-call",
       name: "exec_command",
     })

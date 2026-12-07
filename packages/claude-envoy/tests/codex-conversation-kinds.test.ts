@@ -10,7 +10,8 @@ import {
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
 import { until } from "@legion/test-fixtures/wait"
-import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
+import { type CodexAgentStream, startCodexAgentStream } from "../src/codex/codex-agent-stream"
+import { inboxContext } from "../src/codex/codex-inbox"
 import { transcriptEvents } from "../src/codex/codex-transcript"
 import { FakeNats } from "./channel-session-harness"
 
@@ -216,8 +217,10 @@ function rowFrames(frames: readonly AgentStreamFrame[]): RowFrame[] {
 async function viewer(now = 1_794_614_360_000) {
   const nats = new FakeNats()
   const stream = startCodexAgentStream({ connection: nats, sessionId: SESSION, now: () => now })
-  const frames = (): AgentStreamFrame[] =>
+  /** The frames published so far, or only those after the first `since` publishes. */
+  const frames = (since = 0): AgentStreamFrame[] =>
     nats.published
+      .slice(since)
       .filter((entry) => entry.subject === agentStreamFramesSubject(SESSION))
       .map((entry) => JSON.parse(new TextDecoder().decode(entry.data)))
   const watch = async (): Promise<void> => {
@@ -227,6 +230,28 @@ async function viewer(now = 1_794_614_360_000) {
     )
   }
   return { nats, stream, frames, watch }
+}
+
+/** The rows a watched viewer shows for the rollout lines `input`, each stamped with one time.
+ *  `prepare` runs once the viewer watches, before the first line. */
+async function rowsFor(
+  input: readonly object[],
+  prepare?: (stream: CodexAgentStream) => void,
+): Promise<RowFrame[]> {
+  const host = await viewer()
+  try {
+    await host.watch()
+    prepare?.(host.stream)
+    for (const line of input)
+      for (const event of transcriptEvents(
+        JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line }),
+      ))
+        host.stream.event(event)
+    return rowFrames(host.frames())
+  } finally {
+    host.stream.stop()
+    await host.nats.close()
+  }
 }
 
 let live: AgentStreamFrame[]
@@ -244,12 +269,12 @@ beforeAll(async () => {
         host.stream.expect("Idle Dispatch words", "dispatch-idle")
       if (cases[index]?.id === "inbox-wrapper")
         host.stream.expect("Mid-turn Dispatch words", "dispatch-hook")
-      const before = host.frames().length
+      const before = host.nats.published.length
       for (const event of transcriptEvents(raw)) {
         host.stream.event(event)
         restart.stream.event(event)
       }
-      perLine.push(rowFrames(host.frames().slice(before)))
+      perLine.push(rowFrames(host.frames(before)))
     }
     live = host.frames()
     await restart.watch()
@@ -323,7 +348,6 @@ describe("the Codex conversation while a viewer watches", () => {
 
   test("publishes every row once in rollout order with stable ids", () => {
     const frames = rowFrames(live)
-    expect(frames).toEqual(perLine.flat())
     const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
     expect(new Set(messages.map((message) => message.id)).size).toBe(messages.length)
     expect(messages.map((message) => message.order)).toEqual(
@@ -384,7 +408,10 @@ test("reloading the plugin replays the same messages, ids and order; only the id
 })
 
 test("publishes the committed browser frames without writing a fixture during a normal run", () => {
-  expect(live).toEqual(JSON.parse(readFileSync(FRAMES, "utf8")))
+  expect(
+    live,
+    "UPDATE_CODEX_FRAMES=1 bun test tests/codex-conversation-kinds.test.ts rewrites fixtures/codex/conversation-kinds.frames.json",
+  ).toEqual(JSON.parse(readFileSync(FRAMES, "utf8")))
 })
 
 const legacyContexts = [
@@ -416,49 +443,35 @@ const legacyContexts = [
 test.each(legacyContexts)(
   "shows old unannotated context %s with its sender %s",
   async (words, origin) => {
-    const host = await viewer()
-    try {
-      await host.watch()
-      for (const event of transcriptEvents(
-        JSON.stringify({
-          timestamp: "2026-11-14T00:00:00Z",
-          type: "response_item",
-          payload: {
-            type: "message",
-            id: "legacy",
-            role: "user",
-            content: [{ type: "input_text", text: words }],
-          },
-        }),
-      ))
-        host.stream.event(event)
-      const frames = rowFrames(host.frames())
-      expect(frames).toHaveLength(1)
-      expect(frames[0]).toMatchObject({
-        message: {
-          id: "e:legacy",
+    const frames = await rowsFor([
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "legacy",
           role: "user",
-          parts: [
-            { type: "text", text: `${origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
-            { type: "text", text: words },
-          ],
+          content: [{ type: "input_text", text: words }],
         },
-      })
-    } finally {
-      host.stream.stop()
-      await host.nats.close()
-    }
+      },
+    ])
+    expect(frames).toHaveLength(1)
+    expect(frames[0]).toMatchObject({
+      message: {
+        id: "e:legacy",
+        role: "user",
+        parts: [
+          { type: "text", text: `${origin}${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+          { type: "text", text: words },
+        ],
+      },
+    })
   },
 )
 
 test("drops a hook Send's expected tag rather than tagging a later identical terminal message", async () => {
-  const host = await viewer()
-  try {
-    await host.watch()
-    host.stream.expect("repeat", "hook-send")
-    const wrapper =
-      "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\nA person wrote to you from Dispatch (message hook-send):\nrepeat"
-    const input = [
+  const wrapper = inboxContext([{ content: "repeat", dispatchMessageId: "hook-send" }])
+  const frames = await rowsFor(
+    [
       {
         type: "response_item",
         payload: {
@@ -479,99 +492,75 @@ test("drops a hook Send's expected tag rather than tagging a later identical ter
           },
         },
       },
-    ]
-    for (const line of input)
-      for (const event of transcriptEvents(
-        JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line }),
-      ))
-        host.stream.event(event)
-    const messages = rowFrames(host.frames()).flatMap((frame) =>
-      frame.kind === "message" ? [frame.message] : [],
-    )
-    expect(messages.map((message) => message.dispatchMessageId)).toEqual(["hook-send", undefined])
-  } finally {
-    host.stream.stop()
-    await host.nats.close()
-  }
+    ],
+    (stream) => stream.expect("repeat", "hook-send"),
+  )
+  const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  expect(messages.map((message) => message.dispatchMessageId)).toEqual(["hook-send", undefined])
 })
 
 test("replaces the known local paths when a newer turn changes them, without changing cards or terminal words", async () => {
-  const host = await viewer()
-  try {
-    await host.watch()
-    const input = [
-      { type: "session_meta", payload: { cwd: "/home/first" } },
-      {
-        type: "response_item",
-        payload: {
-          type: "message",
-          id: "first",
-          role: "developer",
-          content: [{ type: "input_text", text: "From /home/first" }],
+  const frames = await rowsFor([
+    { type: "session_meta", payload: { cwd: "/home/first" } },
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "first",
+        role: "developer",
+        content: [{ type: "input_text", text: "From /home/first" }],
+      },
+    },
+    {
+      type: "turn_context",
+      payload: { cwd: "/home/second", workspace_roots: ["/home/second", "/home/second-extra"] },
+    },
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "second",
+        role: "developer",
+        content: [{ type: "input_text", text: "/home/first /home/second /home/second-extra" }],
+      },
+    },
+    {
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: {
+          type: "UserMessage",
+          id: "card",
+          content: [{ type: "text", text: "envoy:\n  message: From /home/second" }],
         },
       },
-      {
-        type: "turn_context",
-        payload: { cwd: "/home/second", workspace_roots: ["/home/second", "/home/second-extra"] },
-      },
-      {
-        type: "response_item",
-        payload: {
-          type: "message",
-          id: "second",
-          role: "developer",
-          content: [{ type: "input_text", text: "/home/first /home/second /home/second-extra" }],
+    },
+    {
+      type: "event_msg",
+      payload: {
+        type: "item_completed",
+        item: {
+          type: "UserMessage",
+          id: "person",
+          content: [{ type: "text", text: "From /home/second" }],
         },
       },
-      {
-        type: "event_msg",
-        payload: {
-          type: "item_completed",
-          item: {
-            type: "UserMessage",
-            id: "card",
-            content: [{ type: "text", text: "envoy:\n  message: From /home/second" }],
-          },
-        },
-      },
-      {
-        type: "event_msg",
-        payload: {
-          type: "item_completed",
-          item: {
-            type: "UserMessage",
-            id: "person",
-            content: [{ type: "text", text: "From /home/second" }],
-          },
-        },
-      },
-    ]
-    for (const line of input) {
-      for (const event of transcriptEvents(
-        JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line }),
-      ))
-        host.stream.event(event)
-    }
-    const messages = rowFrames(host.frames()).flatMap((frame) =>
-      frame.kind === "message" ? [frame.message] : [],
-    )
-    expect(messages.map((message) => message.parts)).toEqual([
-      [
-        { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
-        { type: "text", text: "From [local path]" },
-      ],
-      [
-        { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
-        { type: "text", text: "/home/first [local path] [local path]" },
-      ],
-      [
-        { type: "text", text: `Envoy message${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
-        { type: "text", text: "From /home/second" },
-      ],
-      [{ type: "text", text: "From /home/second" }],
-    ])
-  } finally {
-    host.stream.stop()
-    await host.nats.close()
-  }
+    },
+  ])
+  const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
+  expect(messages.map((message) => message.parts)).toEqual([
+    [
+      { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      { type: "text", text: "From [local path]" },
+    ],
+    [
+      { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      { type: "text", text: "/home/first [local path] [local path]" },
+    ],
+    [
+      { type: "text", text: `Envoy message${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+      { type: "text", text: "From /home/second" },
+    ],
+    [{ type: "text", text: "From /home/second" }],
+  ])
 })

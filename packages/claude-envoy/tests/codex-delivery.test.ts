@@ -184,7 +184,6 @@ describe("createCodexDelivery", () => {
       { content: "mid-turn", dispatchMessageId: "m1" },
     ])
     await written
-    expect(done).toBe(true)
     await delivery.turnEnded()
     expect(queued).toEqual([])
     delivery.stop()

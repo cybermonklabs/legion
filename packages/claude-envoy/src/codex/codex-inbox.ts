@@ -184,8 +184,19 @@ export async function takeInbox(
 }
 
 /** The header of the PostToolUse context persisted in Codex's rollout. */
-export const INBOX_CONTEXT_HEADER =
+const INBOX_CONTEXT_HEADER =
   "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):"
+
+/** How a person's own message starts, before its Dispatch message id. */
+const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
+
+/** `DISPATCH_ITEM_PREFIX` as a pattern that matches only itself. */
+const DISPATCH_ITEM_PATTERN = DISPATCH_ITEM_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+/** Where one message of the context ends: a blank line before a person's message or an Envoy
+ *  card, never an arbitrary blank line inside a message's words. */
+const ITEM_BOUNDARY = new RegExp(`\\n\\n(?=${DISPATCH_ITEM_PATTERN}|envoy:\\n[ \\t])`)
+const DISPATCH_ITEM = new RegExp(`^${DISPATCH_ITEM_PATTERN}([^\\n)]+)\\):\\n`)
 
 /** The text a `PostToolUse` hook hands Codex for messages it took: each message whole, in order,
  *  under one line saying where they came from. A person's own message says it is theirs, since
@@ -196,7 +207,24 @@ export function inboxContext(items: readonly CodexInboxItem[]): string {
     ...items.map((item) =>
       item.dispatchMessageId === undefined
         ? item.content
-        : `A person wrote to you from Dispatch (message ${item.dispatchMessageId}):\n${item.content}`,
+        : `${DISPATCH_ITEM_PREFIX}${item.dispatchMessageId}):\n${item.content}`,
     ),
   ].join("\n\n")
+}
+
+/** The messages `inboxContext` wrote into `text`, in order, or undefined where `text` is no hook
+ *  context. An item read back holds no `eventId`, which the context does not carry. */
+export function readInboxContext(text: string): CodexInboxItem[] | undefined {
+  const header = `${INBOX_CONTEXT_HEADER}\n\n`
+  if (!text.startsWith(header)) return undefined
+  return text
+    .slice(header.length)
+    .split(ITEM_BOUNDARY)
+    .map((item): CodexInboxItem => {
+      const dispatch = DISPATCH_ITEM.exec(item)
+      const dispatchMessageId = dispatch?.[1]
+      return dispatch === null || dispatchMessageId === undefined
+        ? { content: item }
+        : { content: item.slice(dispatch[0].length), dispatchMessageId }
+    })
 }

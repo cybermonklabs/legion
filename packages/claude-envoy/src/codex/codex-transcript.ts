@@ -4,7 +4,7 @@ import { open } from "node:fs/promises"
 import { join } from "node:path"
 import { PICTURE_PLACEHOLDER } from "@legion/contracts"
 import { envoyCardEvent } from "../envoy-card-event"
-import { INBOX_CONTEXT_HEADER } from "./codex-inbox"
+import { readInboxContext } from "./codex-inbox"
 import { threadIdShape } from "./codex-thread-id"
 
 /**
@@ -14,8 +14,9 @@ import { threadIdShape } from "./codex-thread-id"
  * rollout-<time>-<session id>.jsonl`; every hook is handed its path as `transcript_path`). Each
  * line is `{timestamp, ordinal?, type, payload}`. Model-facing response items, inter-agent
  * messages and compaction summaries become conversation rows, including runtime instructions
- * and hook deliveries. Only the completed UserMessage supplies a person's turn. Turn boundaries
- * and settings update session state; bookkeeping and the system prompt never become rows.
+ * and hook deliveries. A person's turn comes from a completed UserMessage that is no Envoy card,
+ * or from a Dispatch message the plugin's hook delivered. Turn boundaries and settings update
+ * session state; bookkeeping and the system prompt never become rows.
  * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0.
  */
 export type CodexTranscriptEvent =
@@ -47,7 +48,7 @@ export type CodexTranscriptEvent =
   | { readonly kind: "reasoning"; readonly id: string; readonly text: string; readonly at: number }
   | {
       readonly kind: "tool-call"
-      readonly id?: string
+      readonly id: string
       readonly callId: string
       readonly name: string
       readonly arguments: string
@@ -173,36 +174,34 @@ function agentOrigin(author: unknown): string {
     : "Codex agent message"
 }
 
-/** A wrapper's blank-line item boundaries, never arbitrary occurrences inside its words. */
+/** The Envoy card `card` that the words `words` hold, as the row it becomes. */
+function cardEvent(
+  card: { readonly origin: string; readonly content: string | undefined },
+  words: string,
+  id: string,
+  at: number,
+): CodexTranscriptEvent {
+  return { at, card: true, content: card.content ?? words, id, kind: "event", origin: card.origin }
+}
+
+/** Each message of a hook's context as its row, or undefined where `words` is no hook context. */
 function inboxEvents(words: string, id: string, at: number): CodexTranscriptEvent[] | undefined {
-  const header = `${INBOX_CONTEXT_HEADER}\n\n`
-  if (!words.startsWith(header)) return undefined
-  return words
-    .slice(header.length)
-    .split(/\n\n(?=A person wrote to you from Dispatch \(message |envoy:\n[ \t])/)
-    .map((item, index): CodexTranscriptEvent => {
-      const itemId = `${id}:${index}`
-      const dispatch = /^A person wrote to you from Dispatch \(message ([^\n)]+)\):\n/.exec(item)
-      const dispatchMessageId = dispatch?.[1]
-      if (dispatch !== null && dispatchMessageId !== undefined) {
-        return {
-          at,
-          dispatchMessageId,
-          id: itemId,
-          kind: "user",
-          text: item.slice(dispatch[0].length),
-        }
-      }
-      const card = envoyCardEvent(item)
+  return readInboxContext(words)?.map((item, index): CodexTranscriptEvent => {
+    const itemId = `${id}:${index}`
+    if (item.dispatchMessageId !== undefined) {
       return {
         at,
-        content: card?.content ?? item,
+        dispatchMessageId: item.dispatchMessageId,
         id: itemId,
-        kind: "event",
-        origin: card?.origin ?? "Codex hook",
-        ...(card === undefined ? {} : { card: true }),
+        kind: "user",
+        text: item.content,
       }
-    })
+    }
+    const card = envoyCardEvent(item.content)
+    return card === undefined
+      ? { at, content: item.content, id: itemId, kind: "event", origin: "Codex hook" }
+      : cardEvent(card, item.content, itemId, at)
+  })
 }
 
 export function transcriptEvents(raw: string, now: number = Date.now()): CodexTranscriptEvent[] {
@@ -246,16 +245,7 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
         const card = envoyCardEvent(words)
         return card === undefined
           ? [{ at, id: itemId, kind: "user", text: words }]
-          : [
-              {
-                at,
-                content: card.content ?? words,
-                id: itemId,
-                kind: "event",
-                card: true,
-                origin: card.origin,
-              },
-            ]
+          : [cardEvent(card, words, itemId, at)]
       }
       return []
     }
@@ -279,9 +269,13 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
       return event("Codex compaction", text(payload["message"]))
     case "response_item": {
       if (kind === "message") {
-        const words = contentText(payload["content"])
         const kinds = contentKinds(payload)
-        if (payload["role"] === "developer") {
+        const role = payload["role"]
+        if (role === "user" && kinds?.includes("user.text")) return []
+        if (role !== "developer" && role !== "user" && role !== "assistant") return []
+        const words = contentText(payload["content"])
+        if (role === "developer") {
+          const start = words.trimStart()
           // These fragments contain the model's base/personality prompt, not public context.
           if (
             kinds?.some(
@@ -290,8 +284,8 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
                 kind === "model_switch.instructions" ||
                 kind === "personality.spec_instructions",
             ) ||
-            words.trimStart().startsWith("<model_switch>") ||
-            words.trimStart().startsWith("<personality_spec>")
+            start.startsWith("<model_switch>") ||
+            start.startsWith("<personality_spec>")
           ) {
             return event("Codex instructions changed")
           }
@@ -302,27 +296,23 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
             words,
           )
         }
-        if (payload["role"] === "user") {
-          if (kinds?.includes("user.text")) return []
+        if (role === "user") {
           const origin =
             kinds === undefined || kinds.length === 0
               ? legacyContextOrigin(words)
               : contextOrigin(kinds[0])
           return origin === undefined ? [] : event(origin, words)
         }
-        if (payload["role"] === "assistant") {
-          if (
-            kinds?.some(
-              (kind) =>
-                kind === "multi_agent.inter_agent_message" ||
-                kind === "multi_agent.inter_agent_completion_message",
-            )
-          ) {
-            return event(agentOrigin(payload["author"]), words)
-          }
-          return [{ at, id: id(), kind: "assistant", text: words }]
+        if (
+          kinds?.some(
+            (kind) =>
+              kind === "multi_agent.inter_agent_message" ||
+              kind === "multi_agent.inter_agent_completion_message",
+          )
+        ) {
+          return event(agentOrigin(payload["author"]), words)
         }
-        return []
+        return [{ at, id: id(), kind: "assistant", text: words }]
       }
       if (kind === "agent_message") {
         return event(agentOrigin(payload["author"]), contentText(payload["content"]))

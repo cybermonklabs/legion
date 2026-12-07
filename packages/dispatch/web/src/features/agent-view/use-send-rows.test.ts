@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import type { MessageDeliveryMode } from "@legion/contracts";
 
 import { sendRowId } from "../../lib/dispatch-turn-id";
 import type { HeldSend } from "../conversation/held-sends";
@@ -785,7 +786,7 @@ function mulberry32(seed: number): () => number {
   };
 }
 
-type SendKind = "steer" | "aside" | "btw" | "refused";
+type SendKind = MessageDeliveryMode | "refused";
 
 const turnTaking = (kind: SendKind) => kind === "steer" || kind === "aside";
 
