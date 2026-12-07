@@ -764,8 +764,9 @@ function asOfRefusalWords(
  * the message says why. Dispatch's no-route answer carries only a code, an error and a hint
  * (`staticHandler`, packages/envoy/internal/dispatch/routes/router.go) and names no build, so it
  * points at `/healthz`, whose `commit` member names the commit of the build that answers it when
- * that build was stamped with one and is null otherwise (`buildCommit` and `healthzHandler`,
- * packages/envoy/cmd/dispatch/main.go), rather than guessing.
+ * that build was stamped with one and is null otherwise (`buildCommit` in
+ * packages/envoy/cmd/dispatch/build.go and `healthzHandler` in
+ * packages/envoy/cmd/dispatch/startup_healthz.go), rather than guessing.
  */
 function reviewNoRouteRefusal(
   baseUrl: string,
