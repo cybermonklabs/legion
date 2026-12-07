@@ -677,7 +677,7 @@ func (f *forkRoute) credentialRead() {
 }
 
 // credentialWrite is the proof's second step: one write in the controller pane's environment, as
-// the procedure writes (fork-contributions-steps.md, "The journal of each unit" 4), a comment on
+// the procedure writes (fork-contributions-journal.md, "The journal of each unit" 5), a comment on
 // the drill pull request under `agent-secrets GITHUB_WRITE --target cybermonklabs/legion` through
 // `legion gh-journal curl`, which journals it.
 func (f *forkRoute) credentialWrite() {

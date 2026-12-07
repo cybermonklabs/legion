@@ -2,10 +2,10 @@ kind: Added
 body: |-
   The `legion-controller` skill has an opt-in procedure for pull requests from forks
   (`references/fork-contributions.md`, its commands in `references/fork-contributions-steps.md`,
-  its activation proof, due population, fork record and list reads in
-  `references/fork-contributions-lists.md`, its request bounds, journal units and spacing in
-  `references/fork-contributions-bounds.md`, and its run read with its time rules in
-  `references/fork-contributions-runs.md`).
+  the commands of each journal unit in `references/fork-contributions-journal.md`, its activation
+  proof, due population, fork record and list reads in `references/fork-contributions-lists.md`,
+  its request bounds, journal units and spacing in `references/fork-contributions-bounds.md`, and
+  its run read with its time rules in `references/fork-contributions-runs.md`).
   For a repository its deployment instructions name as active, the controller subscribes to the
   fork lane at each fresh start before triage, and reconciles the repository's fork pull requests at
   its start and on each tick, spaced by the journal it publishes on its report issue. It reads each
@@ -16,7 +16,13 @@ body: |-
   request with `legion gh-journal` and reads a head's runs with `legion fork-runs`. These writes, and
   `legion gh-journal` and `legion fork-runs` from bash, are the one exception to the controller's
   rules against GitHub writes, merges and `legion` from bash: it never posts an approving review,
-  bypasses a check or merges.
+  bypasses a check or merges. Before a unit's first GitHub request, the controller publishes the
+  unit's `unit_open` line to the day's journal on the report issue, then uploads the unit's local
+  journal file, which holds only that line, as version 1 of `fork-route-unit-<unit id>.jsonl`.
+  Version 1 of that file is the unit's registration, independent of the day's journal, and readers
+  use that fixed version, not a newer one. It makes no request for a unit when either upload fails.
+  Each registration file and each version of each day's journal stays at least 14 days, and the
+  procedure deletes none of them.
 time: 2026-12-07T04:49:57Z
 custom:
     Issue: pr7687

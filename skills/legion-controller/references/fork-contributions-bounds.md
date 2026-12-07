@@ -21,7 +21,7 @@ Read this for the GitHub reads of `skill://legion-controller/references/fork-con
 
 A reconcile is one list unit, with no subject, and one unit with `--subject` and `--reconcile` for each pull request it works.
 An event is one unit with `--subject`.
-Publish each unit's registration before its first request, and its journal after its close.
+Publish each unit's registration before its first request, and its journal after its close, with the commands of `skill://legion-controller/references/fork-contributions-journal.md`.
 An event turn skips an event whose unit the journal holds: the next reconcile covers it.
 
 The list unit holds the lists and the reads of route work.
