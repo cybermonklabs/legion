@@ -9368,7 +9368,7 @@ Each item below names a path with its method and identity, then its purpose.
     A stale node - a lens whose recorded `artifact_id` no longer stands at its document's address, and every node under it (`refs.StaleSQL`) - is a gone node to each of these writes: `409 NODE_GONE` on it or under it, and the `404 NOT_FOUND` as a far end (`goneNodeUnderIssueQuery`, `storedGone`).
 
   - `409 NODE_STATE_NOT_WRITABLE`, naming the node's kind, its state and the value asked for, refuses `settled` (the settle below writes it) and `gone` on a block of a document or on an issue, a document, an ask, a comment or a message.
-    A block of an ask, a comment or a message is no node the store holds, since no writer writes a `graph_nodes` row for one: every read answers it `live`, and every value on it is that `409`, saying so (`itemBlockRefusal`).
+    A block of an ask, a comment or a message is its item's: the item's index writes the block's node `live` at every write of the item, and no other writer moves it, so a state written on it would not stand, and every value on it is that `409`, saying so (`itemBlockRefusal`).
 
   - A write on the block of an `:::ask` block of a document returns `409 ASK_HOLDS_STATE` and writes nothing, naming the ask whose node holds the question's state (the block's own ask or the source ask for a copy) by its `dispatch://<KEY>/ask/<uuid>` address, or saying no ask holds the question yet (`askHoldsState`).
     A write by the ask's own address, `ask/<uuid>` or `dispatch://<KEY>/ask/<uuid>`, writes the ask's node as it writes any other, so one question holds one state.

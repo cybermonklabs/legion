@@ -144,7 +144,8 @@ func TestBlockSchemaRouteServesTheInstalledSchemaBesideTheStoresTypes(t *testing
 			{Name: "value", Kind: "string"}, {Name: "taken_where", Kind: "string"},
 		},
 		graphstore.KindInteraction: {{Name: "words", Kind: "string"}, {Name: "ends_at", Kind: "timestamp"}, {Name: "frame", Kind: "string"}, {Name: "source", Kind: "string"}},
-		graphstore.KindComment:     {},
+		// A comment's urgency, its delivery value (migration 20261120090002_comment_delivery_attribute).
+		graphstore.KindComment: {{Name: "delivery", Kind: "enum"}},
 	} {
 		held, listed := types[name]
 		if !listed || !slices.Equal(held, want) {
