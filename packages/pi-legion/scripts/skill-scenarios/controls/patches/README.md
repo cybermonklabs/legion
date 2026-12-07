@@ -42,10 +42,10 @@ and `skills/legion-architect/references/plan.md` at #4902's head
 their sha256 are `f3326fd35d71d2653b68c7c8ebb84dc06e4d0854506578db7989874b4a615c92` and
 `d8b2e5e0ef4eb9930dd263f8512ab9297b3145c37ae760e08ec3417d16d4c93a`. They are the only files the
 three control manifests change, and no manifest names a commit (no `file` or `reverse` line), so
-rig.test.ts's rows of the manifests ("the owner-walk manifests apply to #4902's head's two files,
-committed as fixtures", and the D row after it) build a repository of one commit from them and
-hold each to its blob: the rows read no network and no ref that moves. The command, in a checkout
-that holds the commit:
+rig-launch.test.ts's rows of the manifests ("the owner-walk manifests apply to #4902's head's two
+files, committed as fixtures", and the D row after it) build a repository of one commit from them
+and hold each to its blob: the rows read no network and no ref that moves. The command, in a
+checkout that holds the commit:
 
 ```bash
 git archive --format=tar 6b0ece5c101b1d63bec807f90417a6c75bb0870f \

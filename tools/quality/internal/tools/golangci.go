@@ -1,10 +1,12 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"maps"
@@ -212,11 +214,11 @@ type golangciCall struct {
 	GoWork   string
 }
 
-// golangciCalls groups the units of a plan that exist on side by the module that holds each
-// there, in the order of the modules' paths. A package directory exists on a side when it holds
-// a Go file there, and a module when golangciModules lists it at that side's commit. A module runs
-// in its go.work's workspace when the nearest go.work above it uses it, and with GOWORK=off
-// otherwise, so no workspace that leaves it out decides its packages.
+// golangciCalls groups the units of a plan that exist on side into candidate calls in module
+// path order. A package directory exists when it holds a Go file, regardless of build tags, and a
+// module exists when golangciModules lists it at that side's commit. A module runs in its
+// go.work's workspace when the nearest go.work above it uses it, and with GOWORK=off otherwise,
+// so no workspace that leaves it out decides its packages.
 func golangciCalls(ctx context.Context, env run.Env, side run.Side, units []string) ([]golangciCall, error) {
 	rev := env.Head
 	if side.Name == "base" {
@@ -325,19 +327,21 @@ func golangciGoWork(ctx context.Context, root, module string) (string, error) {
 	}
 }
 
-// Run installs golangci-lint once into env.Cache and runs it, for each module of the plan that
-// exists on side, over that module's units, with the base's configuration. Inputs is the count
-// of package patterns it passed, a whole module counting one.
+// Run drops explicit packages that Go says the default build tags exclude entirely, and
+// reports changed files those tags leave out as unread. If any calls remain, it installs
+// golangci-lint once into env.Cache and runs those calls with the base's configuration. Inputs
+// counts the patterns it passed, a whole module counting one.
 func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan run.Plan) (run.Result, error) {
 	calls, err := golangciCalls(ctx, env, side, plan.Units)
 	if err != nil {
 		return run.Result{}, err
 	}
-	// A changed file the default build tags leave out is one golangci-lint never reads: the side
-	// names it, for a PARTIAL row, and the packages still lint.
-	unread, err := golangciUnread(ctx, side.Root, side.Files, calls)
+	calls, unread, err := golangciFilterCalls(ctx, side.Root, side.Files, calls)
 	if err != nil {
 		return run.Result{}, err
+	}
+	if len(calls) == 0 {
+		return run.Result{Version: plan.Pin, Unread: unread}, nil
 	}
 	bin, err := golangciInstall(ctx, env)
 	if err != nil {
@@ -367,50 +371,132 @@ func (golangciTool) Run(ctx context.Context, env run.Env, side run.Side, plan ru
 	return result, nil
 }
 
-// golangciIgnored reads `go list -e -f '{{.Dir}}{{range .IgnoredGoFiles}}<TAB>{{.}}{{end}}'`: each
-// line a package directory and the Go files of it that its build constraints leave out under the
-// default tags. It returns the absolute path of each such file.
-func golangciIgnored(out []byte) map[string]bool {
-	ignored := map[string]bool{}
-	for _, line := range strings.Split(string(out), "\n") {
-		fields := strings.Split(line, "\t")
-		for _, name := range fields[1:] {
-			ignored[filepath.Join(fields[0], name)] = true
+// golangciListFormat asks go list for only the fields the filter needs. The JSON stream keeps
+// tabs and newlines in package errors from being mistaken for record or field separators.
+const golangciListFormat = "-json=Dir,IgnoredGoFiles,Error"
+
+// golangciReadGoList records excluded packages and ignored files by absolute path. It trusts
+// Go's build-constraints error rather than file lists, which can be incomplete if Go cannot
+// parse a constraint. Packages with other errors must reach golangci-lint.
+func golangciReadGoList(out []byte, ignored, excluded map[string]bool) error {
+	dec := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var pkg struct {
+			Dir            string
+			IgnoredGoFiles []string
+			Error          struct{ Err string }
+		}
+		if err := dec.Decode(&pkg); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		if pkg.Dir == "" {
+			continue
+		}
+		if dir, ok := strings.CutPrefix(pkg.Error.Err, "build constraints exclude all Go files in "); ok && dir == pkg.Dir {
+			excluded[pkg.Dir] = true
+			continue
+		}
+		for _, name := range pkg.IgnoredGoFiles {
+			ignored[filepath.Join(pkg.Dir, name)] = true
 		}
 	}
-	return ignored
 }
 
-// golangciUnread returns, sorted, each changed Go file of the side that its package's build
-// constraints leave out under the default tags, which golangci-lint loads packages with: a file
-// the tool would never read. It asks `go list` in each call's module, under the call's GOWORK.
-func golangciUnread(ctx context.Context, root string, files []string, calls []golangciCall) ([]string, error) {
-	real, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		return nil, err
+// golangciGoListArgs adds the directories of changed Go files to each module's go list args
+// when they hold a Go file and are not already explicit patterns. A nested module's packages
+// never appear in its parent's args, even when the nested module has no call.
+func golangciGoListArgs(root string, files []string, calls []golangciCall) (map[string][]string, error) {
+	if len(calls) == 0 {
+		return nil, nil
 	}
-	ignored := map[string]bool{}
+	args := make(map[string][]string, len(calls))
+	seen := map[string]bool{}
 	for _, call := range calls {
-		args := append([]string{"list", "-e", "-f", "{{.Dir}}{{range .IgnoredGoFiles}}\t{{.}}{{end}}"}, call.Patterns...)
-		out, err := command(ctx, filepath.Join(real, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, "go", args...)
+		args[call.Module] = append([]string{"list", "-e", golangciListFormat}, call.Patterns...)
+		for _, pattern := range call.Patterns {
+			if pattern != "./..." {
+				seen[path.Join(call.Module, pattern)] = true
+			}
+		}
+	}
+	isModule := func(dir string) bool {
+		if args[dir] != nil {
+			return true
+		}
+		info, err := os.Stat(filepath.Join(root, filepath.FromSlash(dir), "go.mod"))
+		return err == nil && info.Mode().IsRegular()
+	}
+	for _, file := range files {
+		if !strings.HasSuffix(file, ".go") {
+			continue
+		}
+		dir := path.Dir(file)
+		if seen[dir] {
+			continue
+		}
+		seen[dir] = true
+		module, ok := golangciModuleOf(dir, isModule)
+		if !ok || args[module] == nil {
+			continue
+		}
+		hasGo, err := golangciHoldsGo(filepath.Join(root, filepath.FromSlash(dir)))
 		if err != nil {
 			return nil, err
 		}
-		if out.Exit != 0 {
-			return nil, &run.Unreadable{Reason: fmt.Sprintf("go list in %s exited %d: %s", call.Module, out.Exit, lastLines(out.Stderr, 20))}
-		}
-		for file := range golangciIgnored(out.Stdout) {
-			ignored[file] = true
+		if hasGo {
+			args[module] = append(args[module], golangciPattern(module, dir))
 		}
 	}
+	return args, nil
+}
+
+// golangciFilterCalls lists packages once per module under the call's GOWORK and default build
+// tags. It names changed packages to go list even when ./... skips them, without adding patterns
+// to golangci-lint. It filters calls and their pattern slices in place, dropping explicit packages
+// that those tags leave out entirely and calls that have no pattern left. It also returns the
+// sorted changed Go files those tags leave out.
+func golangciFilterCalls(ctx context.Context, root string, files []string, calls []golangciCall) ([]golangciCall, []string, error) {
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, nil, err
+	}
+	listArgs, err := golangciGoListArgs(real, files, calls)
+	if err != nil {
+		return nil, nil, err
+	}
+	ignored := map[string]bool{}
+	excluded := map[string]bool{}
+	for i, call := range calls {
+		dir := filepath.Join(real, filepath.FromSlash(call.Module))
+		out, err := command(ctx, dir, []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, "go", listArgs[call.Module]...)
+		if err != nil {
+			return nil, nil, err
+		}
+		if out.Exit != 0 {
+			return nil, nil, &run.Unreadable{Reason: fmt.Sprintf("go list in %s exited %d: %s", call.Module, out.Exit, lastLines(out.Stderr, 20))}
+		}
+		if err := golangciReadGoList(out.Stdout, ignored, excluded); err != nil {
+			return nil, nil, &run.Unreadable{Reason: fmt.Sprintf("go list JSON in %s does not parse: %v", call.Module, err)}
+		}
+		calls[i].Patterns = slices.DeleteFunc(call.Patterns, func(pattern string) bool {
+			return pattern != "./..." && excluded[filepath.Join(dir, filepath.FromSlash(pattern))]
+		})
+	}
+	calls = slices.DeleteFunc(calls, func(call golangciCall) bool { return len(call.Patterns) == 0 })
 	var unread []string
 	for _, f := range files {
-		if strings.HasSuffix(f, ".go") && ignored[filepath.Join(real, filepath.FromSlash(f))] {
+		if !strings.HasSuffix(f, ".go") {
+			continue
+		}
+		abs := filepath.Join(real, filepath.FromSlash(f))
+		if ignored[abs] || excluded[filepath.Dir(abs)] {
 			unread = append(unread, f)
 		}
 	}
 	slices.Sort(unread)
-	return unread, nil
+	return calls, unread, nil
 }
 
 // golangciRunCall runs golangci-lint for one call and reads its JSON report.
@@ -445,10 +531,9 @@ func golangciRunCall(ctx context.Context, env run.Env, bin, config, root string,
 	return golangciParse(call.Module, out.Exit, data, out.Stderr)
 }
 
-// golangciParse turns what golangci-lint wrote in the directory of module into findings. An exit
-// other than 0 (no finding) or 1 (findings), a report that does not parse, a finding of the
-// linter typecheck (a package it could not load) and a file outside the module are each a run
-// that could not read its input.
+// golangciParse turns what golangci-lint wrote in the directory of module into findings. It
+// returns Unreadable for an exit other than 0 or 1, an invalid JSON report, a Report.Error
+// even when there are also findings, a typecheck finding, or a file outside the module.
 func golangciParse(module string, exit int, report, stderr []byte) ([]diag.Finding, error) {
 	if exit != 0 && exit != 1 {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint exited %d in %s: %s", exit, module, lastLines(stderr, 20))}
@@ -462,9 +547,15 @@ func golangciParse(module string, exit int, report, stderr []byte) ([]diag.Findi
 				Line     int
 			}
 		}
+		Report struct {
+			Error string
+		}
 	}
 	if err := json.Unmarshal(report, &parsed); err != nil {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint's JSON report in %s does not parse: %v", module, err)}
+	}
+	if parsed.Report.Error != "" {
+		return nil, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint in %s: %s", module, parsed.Report.Error)}
 	}
 	if parsed.Issues == nil {
 		return nil, &run.Unreadable{Reason: fmt.Sprintf("golangci-lint's JSON report in %s holds no Issues list", module)}

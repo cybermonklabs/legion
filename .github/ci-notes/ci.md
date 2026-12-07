@@ -1394,7 +1394,8 @@ The formal-models deep fuzz legs can save one on main. dispatch-two-builds resto
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
 ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
-included). The jobs that cache Go restore, in steps of their own, one of the families below with
+included). The jobs that cache Go restore, in steps of their own, one of the families below (two
+in pi-legion and in envoy-go-build) with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
 test binary with no race detector — step-models-chain, which compiles that
 package's test binary under the `e2e` tag, and pi-legion; the test job restored
@@ -1407,8 +1408,11 @@ builds the test binary of every package of the envoy module, envoy-go-claim-mode
 the API's of that set, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
-whose ceiling step and twobuild test step build out of it too, and dispatch-memory and
-dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
+whose ceiling step and twobuild test step build out of it too, the two jobs of
+ci-job-dispatch-memory.yaml, and dispatch-multiprocess
+(.github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
+and pi-legion, which restores it after go-daemon;
+.github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
 build: net and os/user build other files without cgo, so they and every package above them have
@@ -1742,9 +1746,18 @@ term fail it.
 ci.yaml hands the input to ci-job-dispatch-two-builds.yaml as `previous`, empty on every other
 run. Its step "Resolve the previous build's commit" resolves it with `build-dispatch-build.sh
 --commit <it> --resolve`, which refuses a commit outside the history of HEAD or older than
-legion-envoy-v30.11.0, and prints the release tags at it. The previous build's cache entry is the
-one ci-caches.yaml saved in main's scope when that release was tagged. The `if:` of
-dispatch-two-builds-same admits no dispatch, so the run skips it.
+legion-envoy-v30.11.0, the oldest build the two-build harness can boot beside this tree, and
+prints the release tags at it. A row that asserts a newer feature holds only beside a previous
+build that has the feature: the job's default previous build (the newest release in main's history)
+and release_publish's dispatch (the release before each tag) both do, and a dispatch that names an
+older build can fail such rows on a version gap. Dispatched beside edb69e0d (legion-envoy-v30.20.2)
+on 2026-12-04 (run 47377105606), TestTwoBuildsAnswerEachOthersCLI was refused `json: unknown field
+"new_document"`, TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt found elements this
+tree creates that that build's manifest does not declare, and
+TestTwoBuildsReadAndEditEachOthersDocuments waited until the test binary's deadline for an answer
+that build does not carry over. The previous build's cache entry is the one ci-caches.yaml saved
+in main's scope when that release was tagged. The `if:` of dispatch-two-builds-same admits no
+dispatch, so the run skips it.
 
 ## A dispatch can run the formal models at deep depth
 
@@ -3161,6 +3174,12 @@ Biome and no install moves it. These facts set the pin, and a move of it reads e
   .github/scripts/check-biome-tree.test.sh copies the script into its fixtures rather than linking
   it. 2.6.9 is not the pin yet: on this tree it checks 6,740 files in place of 3,155 and reports
   2,787 errors.
+- 2.5.15's launcher, the `bin/biome` script that `bunx biome` runs and that starts the native
+  binary, exits 0 when a signal kills that binary: it takes its exit code from the child's exit
+  status, which is null then, so a crash reads as a pass (biomejs/biome#12233, fixed by #12251 in
+  2.6.0, though Biome's changelog lists it under 2.6.2). The repository patches the launcher with
+  that fix (`patches/@biomejs%2Fbiome@2.5.15.patch`) until the pin moves; a move to 2.6.0 or later
+  deletes the patch.
 - From 2.4.12 the diagnostic for a file over `files.maxSize` is a warning (`!`), not an info
   (`i`) (biomejs/biome#9980), which .github/scripts/check-biome-tree.sh reads
   (.github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error).
@@ -3590,8 +3609,10 @@ service on a job whose other steps would start it for nothing.
 
 Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
-the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go and the go-daemon
-restore for daemon-pane's `go run`, and the NATS service controller-start-omp.test.ts's role
+the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go, the go-daemon
+restore for daemon-pane's `go run` and the go-envoy-test restore after it
+(.github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon), and
+the NATS service controller-start-omp.test.ts's role
 claim needs - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone. It is a slow
 suite (14.8 minutes at the 90th percentile as the one job it was), held back behind its
 `pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
@@ -4343,14 +4364,18 @@ tests a second time, envoy-go's unit step having run them already, so the -run c
 assignment is a line of its own: under bash -e it carries the script's exit status, so an
 empty or refused list fails the step instead of running -run "", which matches every test.
 
-The job's second step runs the CI store's memory test the same way, under the same tag and with
-its -run from the same script. The test, in packages/envoy/internal/cistore/heap_bound_test.go,
-fills a CI bucket of 53,232 and then 106,464 records of 116 check runs each, 3.3 GB on disk, on a
-NATS server it runs in a process of its own, and reads the store's live heap and the test
-process's resident memory at each count. Its bucket would hold up envoy-go's unit leg, which runs
-the package's untagged tests in about 25 s, for minutes; its fill fits this job's runner,
-ubuntu-24.04-arm, with 4 CPUs, 16 GB of memory and 14 GB of disk for a public repository, whose
-Dispatch tests have ended by then.
+The called file's second job, dispatch-memory-cistore, runs the CI store's memory test the same
+way, under the same tag and with its -run from the same script. The test, in
+packages/envoy/internal/cistore/heap_bound_test.go, fills a CI bucket of 53,232 and then 106,464
+records of 116 check runs each, 3.3 GB on disk, on a NATS server it runs in a child process, and
+reads the store's live heap and the test process's resident memory at each count. Its bucket
+would hold up envoy-go's unit leg, which runs the package's untagged tests in about 25 s, for
+minutes. Its fill fits ubuntu-24.04-arm, with 4 CPUs, 16 GB of memory and 14 GB of disk for a
+public repository, so the job runs on that runner, as dispatch-memory does, with no Postgres
+service, which the test does not use. It runs beside the server's memory tests rather than after
+them: run one after the other in one job, the two steps took dispatch-memory to a median of 10.1
+to 10.4 minutes in merge groups, over the 10-minute aim, and the CI store's step took 94 s of
+that (dispatch://INFRA-7847).
 
 ## The Dispatch server's two-process tests
 
@@ -4379,8 +4404,11 @@ an envoy-dispatch of an earlier build and one of this tree against one Postgres 
 which is what a rolling release runs, and drives each build's CLI, stored documents, document
 socket and bus traffic against the other (cmd/dispatch/README.md, "Two builds at once"). They
 build only under the `twobuild` tag and are a job of their own for the reason
-dispatch-multiprocess is: a row waits out durable hand-overs and settings polls, tens of seconds
-each, and the earlier builds are built here first. Most rows run the previous build, the newest
+dispatch-multiprocess is: a row waits out durable hand-overs, tens of seconds each, and the
+earlier builds are built here first. The rows run beside each other within the package's process
+slots (cmd/dispatch/process_slots_test.go), each reserving the most processes it runs at once
+before its first start, and two stay serial, since load from rows beside them could break their
+time bounds. Most rows run the previous build, the newest
 legion-envoy-v* release in the history of origin/main, or the commit a dispatch names
 (#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone); build-dispatch-build.sh resolves it,
 which needs main's history and the release tags, and builds it from `git archive`. The job checks
@@ -4417,14 +4445,17 @@ from the first-rollout build's, and each direction's page served by one build ag
 build's server. Playwright installs as it does for dispatch-browser-multiprocess, and the rows
 get a database of their own, since they truncate it. The called file's dispatch-two-builds-same
 job also runs the Go suite with this tree's own build as the previous build, beside this job and
-not after it, on the runs its own `if:` admits (that job's comment says why).
+not after it, on the runs its own `if:` admits (that job's comment says why). That job builds this
+tree with build-dispatch-build.sh --checkout in its own checkout (the script's checkout mode),
+after its `bun install`, with no `git archive` copy and no second install.
 
 ## Why the two-builds jobs restore go-envoy-test
 
 Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as
 envoy-go-claim-model and dispatch-browser.yaml's multiprocess job do. setup-go's own cache is off,
 so without a restore their Go steps start on an empty module cache and an empty build cache.
-When the two earlier builds come out of their own cache entries, the ceiling step's
+When the two earlier builds come out of their own cache entries, the earlier builds' step's
+compile of the twobuild test binary, the ceiling step's
 `go run ./internal/dispatch/store/cmd/connections` and the twobuild test step are the first
 go commands of the job, and they download and compile the set from nothing. In the 10 green
 merge groups after 2026-11-24T08:40Z, the ceiling step (then called the sizing step, which
@@ -4438,10 +4469,10 @@ at main 1b636f3193e, the steps need 626 packages of 80 modules, and `go list -de
 holds every one. go-envoy's build of the listener and natsd lacks 485 of the packages and 53
 of the modules, so a restore of go-envoy would still download and compile most of the set. The
 restore is a read of an entry that already exists: it adds no bytes to the repository's cache.
-dispatch-two-builds-same's "Build this tree as the previous build" reads the same caches: the
-modules and the compiled dependencies match, while the tree's own packages, built from the
-script's `git archive` directory, compile again, since without -trimpath Go keys a package
-outside the module cache on its directory.
+dispatch-two-builds-same's "Build this tree as the previous build" reads the same caches, and the
+modules and the compiled dependencies match. That build runs in the job's checkout, so the
+twobuild step's go test reuses its compile
+(.github/ci-notes/ci-job-dispatch-two-builds.md#the-same-build-job-builds-in-its-checkout).
 
 ## Why the envoy lanes with a database restore go-envoy-test
 
@@ -4463,6 +4494,9 @@ leaves as they are; the two race jobs reused its modules, and the ceiling step's
 since a `-race` build compiles every package again, which go-envoy-race now gives them. The
 restore costs the entry's download: 17 to 21 s in envoy-go on the same arm64 runner (12 jobs of
 that window, before #5600 took the module zips out of the entry, 676 MiB at 2026-11-26T02:56Z).
+dispatch-memory-cistore, which has no database, restores the same entry for the same reason: its
+CI store test compiles internal/cistore and nats-server under `-tags memory`, which the entry's
+modules and plain objects hold.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,
@@ -5197,6 +5231,11 @@ fills in a job of its own, envoy-test, which restores first and then builds the 
 natsd as the envoy job does and the test binaries, so its entry still holds go-envoy's objects,
 built on its own entry, and the chmod step is gone. A run-time check would pass both jobs.
 
+pi-legion's job has the third, on purpose: its go-envoy-test restore unpacks over its go-daemon
+restore, with the same chmod step between the two
+(.github/ci-notes/ci-job-pi-legion.md#why-pi-legion-restores-go-envoy-test-after-go-daemon), so a
+run-time check as above would have to admit that restore.
+
 ## Why the CI results workflows are a pair, and why their jobs hold no private input
 
 .github/workflows/ci-results.yaml runs the program checks of .dispatch/spec that name one of its
@@ -5248,22 +5287,12 @@ at deep (32 min 21 s) and 10 at ci (4 min 5 s), the
 runs named in the comment above it. The last line of its step summary names the minutes and
 seconds the job had run, its timeout and the depth, so each run shows how near its limit it came.
 
-No job of the pair holds a private input. The first form of the workflow wrote each result from
-the job, through the secrets broker: it read the private values that path needs (the tailnet
-identities, the broker's and Dispatch's addresses, the project) from one repository secret, masked
-each part of each value in the log before any step read one, joined the tailnet, and traded the
-job's GitHub ID token at the broker for a grant to write results. Its reasons held for that form:
-a push run runs the pushed branch's workflow files and code, and the log of a run of this public
-repository is public, so every value had to be masked, and rule 27 held each place a value could
-reach. .github/scripts/check-workflow-secrets.py refuses a repository secret for the same reason,
-that a push of any branch runs that branch's files: each stored secret lives in an Environment
-that admits main alone, which a push run of a branch cannot read, so the push could not carry the
-secret at all. With Dispatch reading the run, the private input stays on Dispatch's side, where no
-branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker, so those
-reasons no longer apply. The mask, the script that checked and masked the secret, and the steps
-that joined the tailnet and wrote the results are gone. Rule 27 (q) refuses in either file a read
-of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the
-results action, and check-workflow-secrets.py passes over both files with no exemption.
+No job of the pair holds a private input.
+The first form of the workflow wrote each result from the job, through the secrets broker: it read the private values that path needs (the tailnet identities, the broker's and Dispatch's addresses, the project) from one repository secret, masked each part of each value in the log before any step read one, joined the tailnet, and traded the job's GitHub ID token at the broker for a grant to write results.
+Its reasons held for that form: a push run runs the pushed branch's workflow files and code, and the log of a run of this public repository is public, so every value had to be masked, and rule 27 held each place a value could reach.
+With Dispatch reading the run, the private input stays on Dispatch's side, where no branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker, so those reasons no longer apply.
+The mask and the steps that joined the tailnet and wrote the results are gone.
+Rule 27 (q) refuses in either file a read of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the results action.
 
 What stays the same: a branch's test code still runs in the job that writes the report, and can
 still print a false verdict, as it could when the job wrote its results through the broker. The

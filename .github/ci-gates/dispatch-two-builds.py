@@ -17,6 +17,14 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
     pinned_step(TWO_BUILDS_JOB, "Build the Dispatch server", ENVOY, "go build -o ./dispatch-e2e ./cmd/dispatch", [
         (ENVOY, ["./cmd/dispatch"], "go build -o ./dispatch-e2e ./cmd/dispatch", {"mode": "build"}),
     ]),
+    # The earlier builds' step compiles the Go step's test binary beside them, and the compile's
+    # -c and -o are outside the simple form, so the step is pinned whole too. Its one go command
+    # compiles what the Go step's go test compiles.
+    pinned_step(TWO_BUILDS_JOB, TWO_BUILDS_BUILDS_STEP, ".", TWO_BUILDS_BUILDS_SCRIPT, [
+        (ENVOY, ["./cmd/dispatch"],
+         "go test -tags twobuild -c of ./cmd/dispatch in packages/envoy (env -C), the Go step's test binary",
+         {"tags": "twobuild"}),
+    ]),
     # The browser half's stack connection limit, read before its two browser steps, which
     # start the harness's own Postgres rather than using the service.
     pinned_step(TWO_BUILDS_JOB, TWO_BUILDS_CONNECTIONS_STEP, ENVOY, BROWSER_CONNECTIONS_SCRIPT, [
@@ -25,7 +33,9 @@ GATE = gate("dispatch_two_builds", TWO_BUILDS_JOB, runs=[
          {"mode": "build"}),
     ]),
 ], reads=reads(
-    ("packages/dispatch/**", at(TWO_BUILDS_JOB, "Build the dashboard") + " builds the SPA the rows read and "
+    ("packages/dispatch/**", at(TWO_BUILDS_JOB, TWO_BUILDS_BUILDS_STEP) + " starts the build of the SPA the rows read "
+     "and installs Chromium with the Playwright packages/dispatch pins, "
+     + at(TWO_BUILDS_JOB, "Wait for the dashboard build") + " waits for the SPA, and "
      + at(TWO_BUILDS_JOB, "Browser-test each build's page against the other build's server")
      + " runs them, in packages/dispatch"),
     ("packages/proof-editor/**", "build:web bundles the sources `packages/proof-editor/package.json#exports` names, and the upstream modules the tarball beside it installs"),

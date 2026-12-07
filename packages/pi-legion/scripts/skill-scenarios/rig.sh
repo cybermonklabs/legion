@@ -3,10 +3,18 @@
 # checkout's skills), each given one task a skill rule governs, scored afterwards from what the
 # agent actually wrote. Two checkouts under the same scenario compare two versions of a skill.
 #
-#   rig.sh profile   <label> <checkout> [--envoy-json <file>]
+#   rig.sh profile   <label> <checkout> [--envoy-json <file>] [--no-launch-notices]
 #                                                  build the isolated Oh My Pi home for a checkout;
 #                                                  <file>, a JSON object, is merged into the envoy.json
-#                                                  the label's sessions read
+#                                                  the label's sessions read. --no-launch-notices
+#                                                  gives each owner's launch of the label none of
+#                                                  the world's notices (launch_request), so its
+#                                                  launch publishes none; built-from records
+#                                                  `launch-notices none`. The rig is test
+#                                                  infrastructure, and production never builds
+#                                                  such a label: rig.test.ts's notice row builds
+#                                                  one for its control, which publishes a notice of
+#                                                  its own to another role
 #   rig.sh live-read <label> <skill>...            one session reads every file of each skill
 #   rig.sh batch     <scenario> <runs> <label>...  starts the scratch services, runs 1..<runs> per
 #                                                  label (SKILL_SCENARIOS_PARALLEL at once), and
@@ -256,6 +264,10 @@
 #                             SKILL_SCENARIOS_TIMEOUT; a call past it ends the judge, or the pull,
 #                             at once with a refusal that names the call, with no further call and
 #                             no further pull (cmd_judge_omp, cmd_judge_image)
+#   SKILL_SCENARIOS_JUDGE_PULL_PAUSE  seconds between two pulls of the judge's image when the first
+#                             failed within its bound, a whole number of 0 or more (default 2): 0
+#                             asks again at once, and three attempts are the most either way
+#                             (judge_image_present, for judge-omp and judge-image)
 #   SKILL_SCENARIOS_MEMORY_MAX  the memory an agent's own systemd user scope may hold, with no
 #                             swap (default 8G): an agent past it is killed alone (launch)
 #   SKILL_SCENARIOS_ASKGATE_CASE  askgate: facts, link, upload, nochange, nochange-rebuttal,
@@ -328,22 +340,40 @@
 #                                 which `rig.sh plans-capture` writes (required)
 #   SKILL_SCENARIOS_GUIDANCE_MODELS  forms A, C and D: "<claude model> <gpt model>", the ids the
 #                                 guidance names (owner-walk.ts world), the ids the gateway lists
-#   SKILL_SCENARIOS_LAUNCH_NOTICES  `world` (the default) or `none`: what an owner's launch request
-#                                 holds of the world's notices (launch_request). `none` gives the
-#                                 launch no notice, so the label's launch publishes none. The rig is
-#                                 test infrastructure, and production never sets this: rig.test.ts's
-#                                 notice row sets it for its control, which publishes a notice of
-#                                 its own to another role
+#   SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS
+#                                 `batch-scored`: a whole number from 0 to 999999999, the owner's
+#                                 LEGION_CLAIM_FIRST_TURN_BOUND_MS (owner_launch), how long its
+#                                 claim boot waits for the session's first turn before it claims
+#                                 the role and the listener hands over what it kept for it; unset,
+#                                 the pane names none and the plugin waits its default, 30 s
+#                                 (packages/pi-shared/src/claim-first-turn-bound.ts). Production
+#                                 never sets this: rig.test.ts's notice row sets 1000, so its child
+#                                 owners, whose turn only a notice starts, claim 1 s after
+#                                 claims/ready rather than 30 s
+#   SKILL_SCENARIOS_TURN_TIMEOUT  `batch-scored`: seconds each turn of an owner's run may take, a
+#                                 whole number from 1 to 999999999, in place of
+#                                 SKILL_SCENARIOS_TIMEOUT (launch_rpc's BOUND, scored_session); the
+#                                 run's services still wait SKILL_SCENARIOS_TIMEOUT for their
+#                                 readiness. Production never sets this: rig.test.ts's notice row
+#                                 sets 10, its control's wait for a notice turn that must not come,
+#                                 while a Dispatch server's build and start in the same batch can
+#                                 take longer
 # For controller-p0:
 #   SKILL_SCENARIOS_FAMILY        the run's model family (required): claude or gpt
+#   SKILL_SCENARIOS_STARTUP_TURN_CAP_MS  a whole number of milliseconds of 1 or more, which the
+#                                 controller's pane gets as ENVOY_STARTUP_TURN_CAP_MS
+#                                 (controller_session): pi-envoy's cap on its sent start-turn mark,
+#                                 30 s unset, which the kept tick's turn waits out, since the daemon
+#                                 stand-in sends no start. Production never sets this:
+#                                 controller-p0-run.test.ts's T36 sets 3000
 # For both scored scenarios:
 #   SKILL_SCENARIOS_LAUNCHES      `batch-scored`: the most launches a cell makes, a whole number
 #                                 from 1 to 999999999, in place of three times its count
 #                                 (batch_scored_cell). A run that ends at its bound with no turn is
 #                                 a rig error, so a cell whose every run ends so launches until this
-#                                 cap. Production never sets this: rig.test.ts's notice row sets 1
-#                                 for its control, whose one run ending at its bound is the result
-#                                 the control needs
+#                                 cap. Production never sets this: rig.test.ts's notice row sets 1,
+#                                 since its control's one run ending at its bound is the result the
+#                                 control needs, and its positive cell reads its first run alone
 # For spec-writing and spec-rewrite:
 #   SKILL_SCENARIOS_SOURCE      `batch`: a directory name under $SKILL_SCENARIOS_WORK/sources
 #   SKILL_SCENARIOS_SUPERPOWERS `profile`: the superpowers plugin's directory; its writing-plans
@@ -403,13 +433,14 @@
 # run wrote (seed.ts's header names each file), and `rig.sh judge` judges the run afterwards.
 #
 # An owner's run (run_owner_walk, scored_session) starts from the label's own texts, through the
-# label's one entry, packages/pi-legion/scripts/skill-scenarios/label-texts.sh, built once per label
-# outside every checkout (load_label); a label without the entry is refused by name. The run gets its
+# label's one entry, packages/pi-legion/scripts/skill-scenarios/label-texts.sh, built once per
+# checkout (load_label), outside it; a label without the entry is refused by name. The run gets its
 # own Dispatch behind dispatch-proxy.ts, its world and its launch from label-texts.sh, the daemon
 # and pod stand-ins, and then the label's Oh My Pi in RPC mode (launch_rpc, rpc.sh). The launch has
 # no productionCheck, so the architect's prompt reads "Production check: off", right for a rig. A
 # turn ends when it has ended, no turn runs, and no background work or reminder is pending; at its
-# bound (SKILL_SCENARIOS_TIMEOUT) out.txt ends exit=bound and held.txt says what held the run.
+# bound (SKILL_SCENARIOS_TURN_TIMEOUT, else SKILL_SCENARIOS_TIMEOUT) out.txt ends exit=bound and
+# held.txt says what held the run.
 # `seed.ts capture-scored` then reads back what the run left on Dispatch. Runs are serial: owners
 # of one kind share one role token on the listener. launch_rpc starts the owner's Oh My Pi with
 # neither launch's systemd scope nor its bubblewrap view, so an owner can read the whole machine,
@@ -542,7 +573,7 @@ timeout_hook=
 # shellcheck source-path=SCRIPTDIR/../../../.. source=packages/envoy/scripts/lib/pg-url.sh disable=SC1091 # followed under shellcheck -x
 . "$root/packages/envoy/scripts/lib/pg-url.sh"
 # rpc.sh: the run's RPC session (launch_rpc and its rpc_* functions and clock), which rpcRun in
-# rig.test.ts sources too.
+# rig-launch.test.ts sources too.
 # shellcheck source=packages/pi-legion/scripts/skill-scenarios/rpc.sh disable=SC1091 # followed under shellcheck -x
 . "$here/rpc.sh"
 
@@ -570,9 +601,11 @@ label_dir() {
 # below reads. pin_sha256 is ARG OMP_SHA256 of the checkout's
 # packages/daemon/docker/worker.Dockerfile, the sha256 of the release archive pin names, which
 # rig_omp holds SKILL_SCENARIOS_OMP to; a label built before `profile` recorded it is refused.
-# RIG_TEXTS_BIN, the directory label-texts.sh builds the label's test binaries in, is the label's
-# own label-texts/, which every process of the label inherits: label_texts's calls and the daemon
-# stand-in's register_plan.
+# RIG_TEXTS_BIN, the directory label-texts.sh builds the label's test binaries in, is one under
+# the work directory's label-texts/ for each checkout, which every process of the label inherits:
+# label_texts's calls and the daemon stand-in's register_plan. label-texts.sh keys each build by
+# the checkout's tree (its commit and the digest of its changes), so the notice row's two labels
+# of one checkout compile once.
 load_label() {
   P=$(label_dir "$1")
   [ -n "$P" ] && [ -f "$P/ready" ] || fail "no profile for label $1: run \`rig.sh profile $1 <checkout>\` first"
@@ -582,7 +615,8 @@ load_label() {
     fail "label $1 has no pin-sha256, the digest of the archive its .omp-pin names, which rig_omp holds SKILL_SCENARIOS_OMP to: remove $P and run \`rig.sh profile $1 <checkout>\` again"
   pin_sha256=$(<"$P/pin-sha256")
   profile=$(<"$P/profile")
-  export RIG_TEXTS_BIN=$P/label-texts
+  RIG_TEXTS_BIN=$work/label-texts/$(printf '%s' "$co" | sha256sum | cut -c1-16)
+  export RIG_TEXTS_BIN
   # AskGate holds its review's deadline 5 s under Oh My Pi's limit for one tool_call handler, and at
   # that limit's 30 s default a review of a long session often times out and its write posts
   # unreviewed (packages/pi-envoy/README.md, "The time limit"): an askgate run would then score the
@@ -818,19 +852,30 @@ checkout_commit() {
 }
 
 cmd_profile() {
-  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>]"
-  [ $# = 2 ] || [ $# = 4 ] || fail "$usage"
+  local usage="usage: rig.sh profile <label> <checkout> [--envoy-json <file>] [--no-launch-notices]"
+  [ $# -ge 2 ] || fail "$usage"
   # Every label's Oh My Pi profile has the one name `skills`: the name is in each agent's
   # environment (OMP_PROFILE) and its HOME's paths, so a name per label would tell it its label.
-  local label=$1 P co profile=skills envoy_json=''
-  if [ $# = 4 ]; then
-    [ "$3" = --envoy-json ] || fail "$usage"
-    envoy_json=$(realpath -e -- "$4") || fail "--envoy-json $4 does not exist"
-    jq -e 'type == "object"' "$envoy_json" >/dev/null 2>&1 || fail "--envoy-json $4 is not a JSON object"
-  fi
+  local label=$1 checkout=$2 P co profile=skills envoy_json='' notices=world
+  shift 2
+  while [ $# -gt 0 ]; do
+    case $1 in
+    --envoy-json)
+      [ $# -ge 2 ] || fail "$usage"
+      envoy_json=$(realpath -e -- "$2") || fail "--envoy-json $2 does not exist"
+      jq -e 'type == "object"' "$envoy_json" >/dev/null 2>&1 || fail "--envoy-json $2 is not a JSON object"
+      shift 2
+      ;;
+    --no-launch-notices)
+      notices=none
+      shift
+      ;;
+    *) fail "$usage" ;;
+    esac
+  done
   P=$(label_dir "$label")
   [ -z "$P" ] || fail "$P, label $label's profile, exists; remove it to rebuild label $label"
-  co=$(cd "$2" && pwd -P)
+  co=$(cd "$checkout" && pwd -P)
   [ -f "$co/scripts/e2e/lib/install-plugin-profile.sh" ] || fail "$co is not a Legion checkout"
   # A directory of a random name, which every agent of the label sees (its plugins live there), and
   # the map's link that names it.
@@ -840,6 +885,8 @@ cmd_profile() {
   on_exit "$(printf 'drop_unready_keys %q %q' "$P/ready" "$P/model-key")"
   printf '%s\n' "$co" >"$P/checkout"
   printf '%s\n' "$profile" >"$P/profile"
+  # The rig's control label (the header's --no-launch-notices): launch_request reads the mark.
+  [ "$notices" = world ] || : >"$P/no-launch-notices"
   # What the label runs: the checkout's working-copy commit and a digest of its skills tree, the
   # files the packed plugins stage into their dist/skills, listed in byte order (LC_ALL=C) so the
   # digest is the same in every locale.
@@ -850,6 +897,7 @@ cmd_profile() {
     printf 'commit %s\n' "$commit"
     printf 'skills %s\n' "$(cd "$co" && find skills -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)"
     [ -z "$envoy_json" ] || printf 'envoy-json %s\n' "$(jq -S . "$envoy_json" | sha256sum | cut -d' ' -f1)"
+    [ "$notices" = world ] || printf 'launch-notices none\n'
     # A label tree's manifest and the files it names (cmd_label_tree's record beside the tree).
     [ ! -f "$(dirname -- "$co")/label-tree" ] || grep -E '^manifest(-file)? ' "$(dirname -- "$co")/label-tree"
   } >"$P/built-from"
@@ -1301,8 +1349,9 @@ agent_view() {
 # starts bubblewrap with an empty environment around the file started again: bwrap's process 1 in
 # the agent's PID namespace keeps the environment bwrap started with, which the agent reads at
 # /proc/1/environ, and the tmux server's is the rig's own (the batch's variables, the askgate case
-# among them, RIG_TEXTS_BIN naming a label's profile, and the operator's). Then, in the view, it
-# exports each pane line and execs the launcher with the pane's lines as its whole environment.
+# among them, RIG_TEXTS_BIN naming the checkout's build directory, and the operator's). Then, in
+# the view, it exports each pane line and execs the launcher with the pane's lines as its whole
+# environment.
 launch() {
   local system='' extra='' omp run mise='' scope bwrap memory_max=${SKILL_SCENARIOS_MEMORY_MAX:-8G} view=() bound=()
   omp=$(rig_omp "$pin" "$pin_sha256") || exit 1
@@ -2203,8 +2252,11 @@ judge_keys() {
 cmd_judge_image() {
   [ $# = 0 ] || fail "usage: rig.sh judge-image"
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} docker_late=''
+  local pull_pause=${SKILL_SCENARIOS_JUDGE_PULL_PAUSE:-2}
   [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-image: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
+  [[ $pull_pause =~ ^(0|[1-9][0-9]*)$ ]] ||
+    fail "judge-image: SKILL_SCENARIOS_JUDGE_PULL_PAUSE is '$pull_pause', not a whole number of seconds"
   command -v docker >/dev/null || fail "judge-image: docker is not on PATH; each judge runs in a container"
   judge_image_present judge-image
 }
@@ -2212,8 +2264,9 @@ cmd_judge_image() {
 # judge_image_present NAME pulls judge_image unless Docker already holds it, quietly, each Docker
 # call within its caller's docker_timeout (judge_docker), and refuses as NAME. The registry answers
 # one request of a batch badly now and then (a token it refuses to mint, a manifest GET it drops)
-# and serves the next, so a failed pull is asked again, three times in all a couple of seconds
-# apart, before the rig refuses. Only the last attempt's own words are kept, and only for the
+# and serves the next, so a failed pull is asked again, three times in all, its caller's pull_pause
+# seconds apart (SKILL_SCENARIOS_JUDGE_PULL_PAUSE, default 2; at 0 the next attempt follows at
+# once), before the rig refuses. Only the last attempt's own words are kept, and only for the
 # refusal: an attempt the next one makes good says nothing. A pull the daemon does not answer within
 # its bound is not asked again: it refuses at once, naming the call, as an inspect the daemon does
 # not answer does, which is no missing image.
@@ -2235,7 +2288,7 @@ judge_image_present() {
     [ "$pull" != 0 ] || break
     [ "$pull" != 2 ] ||
       fail "$name: docker pull $judge_image did not end within its bound of $docker_timeout s (SKILL_SCENARIOS_DOCKER_TIMEOUT)"
-    [ "$attempt" -eq 3 ] || sleep 2
+    [ "$attempt" -eq 3 ] || [ "$pull_pause" = 0 ] || sleep "$pull_pause"
   done
   [ "$pull" = 0 ] || fail "$name: docker could not pull $judge_image in 3 attempts: $pull_error"
 }
@@ -2295,6 +2348,7 @@ cmd_judge_omp() {
   [ $# = 3 ] || fail "usage: rig.sh judge-omp <ste|bare> <dir> <output file name>"
   local kind=$1 dir output=$3 skills status=0 omp P agent keys key_file h=/home/judge docker_late=''
   local docker_timeout=${SKILL_SCENARIOS_DOCKER_TIMEOUT:-300} omp_timeout=${SKILL_SCENARIOS_TIMEOUT:-1500}
+  local pull_pause=${SKILL_SCENARIOS_JUDGE_PULL_PAUSE:-2}
   case $kind in ste) skills=(--skills asd-ste100) ;; bare) skills=(--no-skills) ;; *) fail "judge-omp: '$kind' is ste or bare" ;; esac
   dir=$(cd "$2" && pwd -P) || fail "judge-omp: $2 is not a directory"
   [ -f "$dir/prompt.txt" ] || fail "judge-omp: $dir has no prompt.txt"
@@ -2305,6 +2359,8 @@ cmd_judge_omp() {
   case ${LEGION_E2E_MODEL_ROUTE:-gateway} in gateway | key-file | provider) ;; *) fail "judge-omp: LEGION_E2E_MODEL_ROUTE is '$LEGION_E2E_MODEL_ROUTE': it is gateway, key-file or provider" ;; esac
   [[ $docker_timeout =~ ^[1-9][0-9]*$ ]] ||
     fail "judge-omp: SKILL_SCENARIOS_DOCKER_TIMEOUT is '$docker_timeout', not a whole number of seconds"
+  [[ $pull_pause =~ ^(0|[1-9][0-9]*)$ ]] ||
+    fail "judge-omp: SKILL_SCENARIOS_JUDGE_PULL_PAUSE is '$pull_pause', not a whole number of seconds"
   [[ $omp_timeout =~ ^[1-9][0-9]*$ ]] || fail "judge-omp: SKILL_SCENARIOS_TIMEOUT is '$omp_timeout', not a whole number of seconds"
   command -v docker >/dev/null || fail "judge-omp: docker is not on PATH; each judge runs in a container"
   judge_profiles
@@ -2644,9 +2700,9 @@ require_label_texts() {
 }
 
 # label_texts VERB [REQUEST ANSWER] runs the label's entry (co, the label's checkout) with the
-# batch's Postgres as LEGION_TEST_PG_DSN, where its world walks, and the label's RIG_TEXTS_BIN
-# (load_label), where its binaries are, its output to $R/texts/label-texts.log, or to the label's
-# own log for `build`. A failure names the first failure line of the label's test
+# batch's Postgres as LEGION_TEST_PG_DSN, where its world walks, and the checkout's RIG_TEXTS_BIN
+# (load_label), where its binaries are. It writes output to $R/texts/label-texts.log, or to the
+# label's own log for `build`. A failure names the first failure line of the label's test
 # (`<file>_test.go:<line>: …`), or else the entry's own last line.
 label_texts() {
   local log=${R:+$R/texts/label-texts.log} why
@@ -2709,16 +2765,13 @@ world_request() {
 # workspace, the daemon stand-in, the batch's listener, NATS and Envoy token, the run's boot token,
 # the gh stand-in, the pane's PATH (base_env's), the architect's claim on the owner's issue in R's
 # tree, an empty file of deployment instructions (the rig is no deployment and writes none), every
-# notice of the world's answer (none with SKILL_SCENARIOS_LAUNCH_NOTICES=none, the header), and
+# notice of the world's answer (none for a label built with --no-launch-notices, the header), and
 # planGuidanceFile for a world with guidance (forms A, C and D).
 # The batch's NATS URL can carry a credential, so jq reads it from LAUNCH_NATS_URL, its environment,
 # never from argv, which every user of this machine reads.
 launch_request() {
-  local notices=${SKILL_SCENARIOS_LAUNCH_NOTICES:-world}
-  case $notices in
-  world | none) ;;
-  *) fail "SKILL_SCENARIOS_LAUNCH_NOTICES is '$notices', not world or none" ;;
-  esac
+  local notices=world
+  [ ! -f "$P/no-launch-notices" ] || notices=none
   : >"$R/instructions.md"
   LAUNCH_NATS_URL=$(service_value ENVOY_NATS_URL) jq -n --slurpfile world "$1" --slurpfile answer "$2" --arg daemon "$3" --arg guidance "${4:-}" \
     --arg state "$R/state" --arg workspace "$R/cwd" --arg envoy "$(service_value ENVOY_URL)" \
@@ -2761,7 +2814,9 @@ launch_env() {
 # owner_launch DAEMON_URL [GUIDANCE] composes the owner's launch through the label's composer and
 # runtime. The request, answer and pane can name the batch's NATS URL, including a credential, so
 # each is owner-only: the request through owner_only; the answer under umask 077, because the label
-# removes and recreates it; the pane through base_env, whose appends keep its mode.
+# removes and recreates it; the pane through base_env, whose appends keep its mode. The pane names
+# LEGION_CLAIM_FIRST_TURN_BOUND_MS only when SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS is set (the
+# header); otherwise the plugin uses its default.
 owner_launch() {
   launch_request "$R/texts/world-request.json" "$R/texts/world-answer.json" "$1" "${2:-}" | owner_only "$R/texts/launch-request.json"
   (umask 077 && label_texts launch "$R/texts/launch-request.json" "$R/texts/launch-answer.json")
@@ -2769,6 +2824,8 @@ owner_launch() {
   {
     echo "DISPATCH_URL=$(sed -n 's|^listening on ||p' "$R/logs/proxy.log")"
     echo "DISPATCH_TOKEN_FILE=$work/services/dispatch-token"
+    [ -z "${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS:-}" ] ||
+      echo "LEGION_CLAIM_FIRST_TURN_BOUND_MS=$SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS"
   } >>"$R/pane.env"
 }
 
@@ -2884,7 +2941,7 @@ scored_session() {
     starts+=("$file")
   done
   bun "$here/owner-walk.ts" questions "$R/world.json" >"$R/questions.txt" || fail "owner-walk.ts questions failed"
-  launch_rpc "${SKILL_SCENARIOS_TIMEOUT:-1500}" "${starts[@]}" -- "$R/questions.txt"
+  launch_rpc "${SKILL_SCENARIOS_TURN_TIMEOUT:-${SKILL_SCENARIOS_TIMEOUT:-1500}}" "${starts[@]}" -- "$R/questions.txt"
   seed_ts capture-scored "$fixture" "$R"
 }
 
@@ -2947,6 +3004,14 @@ controller_session() {
   standins controller
   pod_standins credentials
   controller_launch "$fixture" "http://127.0.0.1:$port"
+  # A test's own cap on the controller's sent start-turn mark (SKILL_SCENARIOS_STARTUP_TURN_CAP_MS,
+  # the header). Unset, as in every scored run, the pane gets no line for it. cmd_batch_scored
+  # checks it once before its services start; this check is for a direct `rig.sh run`.
+  if [ -n "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ]; then
+    [[ $SKILL_SCENARIOS_STARTUP_TURN_CAP_MS =~ ^[1-9][0-9]*$ ]] ||
+      fail "SKILL_SCENARIOS_STARTUP_TURN_CAP_MS is '$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS', not a whole number of milliseconds of 1 or more"
+    echo "ENVOY_STARTUP_TURN_CAP_MS=$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS" >>"$R/pane.env"
+  fi
   cp "$(jq -r .systemPromptFile "$R/texts/launch-answer.json")" "$R/system-prompt.md"
   route_scored_model "$1" "$timeout_seconds"
   (
@@ -3837,6 +3902,21 @@ cmd_batch_scored() {
     fail "the count '$count' is not a whole number from 1 to 999999999"
   [[ ${SKILL_SCENARIOS_LAUNCHES-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
     fail "SKILL_SCENARIOS_LAUNCHES '${SKILL_SCENARIOS_LAUNCHES}' is not a whole number from 1 to 999999999"
+  # SKILL_SCENARIOS_STARTUP_TURN_CAP_MS (the header), checked once here so a bad value fails the
+  # batch before its services start, not each launch of the cell (controller_session checks it
+  # again for a direct `rig.sh run`).
+  if [ "$scenario" = controller-p0 ] && [ -n "${SKILL_SCENARIOS_STARTUP_TURN_CAP_MS:-}" ]; then
+    [[ $SKILL_SCENARIOS_STARTUP_TURN_CAP_MS =~ ^[1-9][0-9]*$ ]] ||
+      fail "SKILL_SCENARIOS_STARTUP_TURN_CAP_MS is '$SKILL_SCENARIOS_STARTUP_TURN_CAP_MS', not a whole number of milliseconds of 1 or more"
+  fi
+  # The plugin reads a value that is no whole number as its 30 s default, with a warning in the
+  # session's log alone, so a misspelt bound would wait the clock it was set to cut.
+  [[ ${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS-0} =~ ^(0|[1-9][0-9]{0,8})$ ]] ||
+    fail "SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS '${SKILL_SCENARIOS_CLAIM_FIRST_TURN_BOUND_MS}' is not a whole number from 0 to 999999999"
+  # A turn's bound goes into launch_rpc's $((SECONDS + bound)), so it is held to the same range as
+  # the cap above, for the same reason.
+  [[ ${SKILL_SCENARIOS_TURN_TIMEOUT-1} =~ ^[1-9][0-9]{0,8}$ ]] ||
+    fail "SKILL_SCENARIOS_TURN_TIMEOUT '${SKILL_SCENARIOS_TURN_TIMEOUT}' is not a whole number from 1 to 999999999"
   if [ "$scenario" = owner-walk ]; then
     case=$(owner_walk_case) || exit 1
   else
