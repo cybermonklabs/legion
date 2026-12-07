@@ -80,6 +80,8 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
   const { state, warn } = options
   // A queue can be repeated after a restart, but need not be flooded within this server lifetime.
   const submitted = new Set<string>()
+  /** The error reply on its way for each attempt this router refuses, by attempt key. */
+  const refusals = new Map<string, Promise<void>>()
   let recovering: Promise<void> | undefined
 
   /** Whether Codex wrote the Send the attempt `key` names: the write this session's state
@@ -112,7 +114,11 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     }
   }
   /** Posts `reason` as the attempt's error reply, then records with `confirm`, where given, that
-   *  Dispatch holds the attempt's outcome, so no recovery pass and no frame of it acts on it again. */
+   *  Dispatch holds the attempt's outcome, so no recovery pass and no frame of it acts on it again.
+   *  An attempt gets one error reply in this process: a frame or recovery pass that refuses it
+   *  while another's refusal is on its way waits for that refusal and posts nothing, and an
+   *  attempt whose outcome Dispatch holds (`receiptConfirmed`) is not refused again. A refusal
+   *  that fails leaves the attempt to the next frame or pass. */
   const refuse = async (
     delivery: DispatchDelivery,
     reason: string,
@@ -120,15 +126,26 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
     confirm?: (key: string) => Promise<void>,
   ): Promise<void> => {
     check()
-    try {
-      // An error reply is an explicit no-delivery outcome, never a command or write receipt.
-      await options.reply(delivery, { error: reason })
-    } catch (error) {
-      if (!(error instanceof DispatchWriteLandedError)) throw error
-      warn(replyWarning(delivery.id, error))
+    const key = handledAttemptKey(delivery.id, delivery.attempt)
+    if (state.receiptConfirmed(key)) return
+    let refusal = refusals.get(key)
+    if (refusal === undefined) {
+      const post = async (): Promise<void> => {
+        try {
+          // An error reply is an explicit no-delivery outcome, never a command or write receipt.
+          await options.reply(delivery, { error: reason })
+        } catch (error) {
+          if (!(error instanceof DispatchWriteLandedError)) throw error
+          warn(replyWarning(delivery.id, error))
+        }
+        check()
+        if (confirm !== undefined) await confirm(key)
+      }
+      // Recorded before the reply is awaited, so a frame or pass racing this refusal posts nothing.
+      refusal = post().finally(() => refusals.delete(key))
+      refusals.set(key, refusal)
     }
-    check()
-    if (confirm !== undefined) await confirm(handledAttemptKey(delivery.id, delivery.attempt))
+    await refusal
   }
 
   const handoff = async (

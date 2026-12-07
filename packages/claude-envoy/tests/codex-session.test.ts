@@ -1163,6 +1163,74 @@ test("a resumed Codex Send its hook cannot take is refused on Dispatch with its 
   }
 })
 
+// A Send a stopped process accepted and never wrote comes back twice to a resumed plugin whose
+// hook cannot take it: through the recovery pass and through the Send's redelivered frame. The
+// frame can reach the router while the pass's refusal is still on its way to Dispatch; the person
+// must read that refusal once, so the frame waits for the pass's and posts nothing of its own.
+test("a resumed Codex Send its recovery pass refuses while its redelivered frame arrives is refused once", async () => {
+  const file = userTurnStateFile(directory, "recovered-refusal-once")
+  const died = userTurnState(file, await readUserTurnState(file))
+  const key = `${MESSAGE}#1`
+  await died.handle(key)
+  const state = userTurnState(file, await readUserTurnState(file))
+  const replies: { body?: string; error?: string }[] = []
+  const warnings: string[] = []
+  const posting = Promise.withResolvers<void>()
+  const posted = Promise.withResolvers<void>()
+  const handing = Promise.withResolvers<void>()
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state,
+    nativeAdmission: { ready: () => false, held: () => false },
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          throw new Error("a reserved attempt takes no fresh accept")
+        },
+        recoverMessageDelivery: async () => ({
+          body: "stored words",
+          delivery: "steer",
+          message_id: MESSAGE,
+          write_receipt: "pending",
+        }),
+      }) as unknown as DispatchClient,
+    reply: async (_delivery, result) => {
+      replies.push(result)
+      // The first refusal waits on its way; any other reply answers at once.
+      if (replies.length > 1) return
+      posting.resolve()
+      await posted.promise
+    },
+    deliver: async () => {
+      throw new Error("a refused Send was queued")
+    },
+    expect: () => {
+      throw new Error("a refused Send expects no native row")
+    },
+    ask: async () => {
+      throw new Error("a plain Send has no side question")
+    },
+    warn: (text) => {
+      warnings.push(text)
+    },
+  })
+  const recovering = router.recover()
+  await posting.promise
+  const prepared = await router.prepare(
+    frame("steer", "frame"),
+    () => undefined,
+    () => handing.resolve(),
+  )
+  const refusing = prepared?.handoff()
+  await handing.promise
+  posted.resolve()
+  await Promise.all([recovering, refusing])
+  expect(replies).toEqual([{ error: CODEX_ADMISSION_REFUSAL }])
+  expect(state.receiptConfirmed(key)).toBe(true)
+  expect(state.receiptAttempts()).toEqual([])
+  expect(warnings).toEqual([])
+})
+
 // Dispatch keeps the write receipt apart from the reply or host error that settled an attempt: a
 // Send Codex already wrote, whose receipt never reached Dispatch, is posted as written when
 // Dispatch answers its attempt as settled, by a redelivered frame and by a recovery pass alike, so
