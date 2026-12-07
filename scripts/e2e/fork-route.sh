@@ -87,6 +87,10 @@
 #   FORK_ROUTE_EVIDENCE_DIR     the evidence directory, kept and printed (default a fresh one
 #                               under TMPDIR).
 #   LIVE_RIG_TEST_TIMEOUT       the driver's -test.timeout (default 11h30m, within the grants).
+#   LIVE_RIG_DRIVER, LIVE_RIG_DRIVER_COMMIT
+#                               a driver a build Job built from this checkout's commit, and that
+#                               commit, where the pod's memory holds no compile of the daemon
+#                               package (lib/live-rig.sh, the driver check).
 #   LEGION_E2E_NATS_BIN         the nats-server to run (lib/live-rig.sh installs its pin when
 #                               unset).
 # Any other argument is refused with exit 2.

@@ -53,7 +53,12 @@
 #                   candidate's user, since it mounts the candidate's GitHub webhook route. The
 #                   driver is handed the binary's absolute path in LEGION_E2E_LISTENER_BIN, and
 #                   LEGION_E2E_ENVOY_LISTENER unset.
-#   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver).
+#   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver),
+#                   unless LIVE_RIG_DRIVER names one that a build Job built from root's commit,
+#                   where the pod's memory holds no compile of that package: the check then
+#                   holds that LIVE_RIG_DRIVER_COMMIT, the commit the Job built, is root's HEAD
+#                   and that root's packages/daemon carries no change, copies the binary in place
+#                   of the build, notes its sha256, and builds nothing.
 #   proof           the driver with PATTERN as -test.run and LIVE_RIG_TEST_TIMEOUT (90m when unset)
 #                   as -test.timeout, its environment holding none of the caller's own Envoy,
 #                   Dispatch, NATS or Oh My Pi session variables, since this may run inside an
@@ -434,8 +439,20 @@ EOF
   pass
 
   begin driver
-  build_daemon_driver "$driver" || fail "the driver did not build"
-  note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
+  if [ -z "${LIVE_RIG_DRIVER:-}" ]; then
+    build_daemon_driver "$driver" || fail "the driver did not build"
+    note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
+  else
+    local driver_commit
+    [ -x "$LIVE_RIG_DRIVER" ] || refuse "LIVE_RIG_DRIVER names no executable file: $LIVE_RIG_DRIVER"
+    driver_commit=$(git -C "$root" rev-parse HEAD) || fail "read root's HEAD"
+    [ "${LIVE_RIG_DRIVER_COMMIT:-}" = "$driver_commit" ] ||
+      refuse "LIVE_RIG_DRIVER_COMMIT (${LIVE_RIG_DRIVER_COMMIT:-unset}) is not root's HEAD $driver_commit: the handed driver must be built from this checkout's commit"
+    [ -z "$(git -C "$root" status --porcelain -- packages/daemon)" ] ||
+      refuse "root's packages/daemon carries changes that the handed driver, built from $driver_commit, does not"
+    cp -- "$LIVE_RIG_DRIVER" "$driver" || fail "copy the handed driver"
+    note "the driver is the build of $driver_commit a caller handed in LIVE_RIG_DRIVER, sha256 $(sha256sum "$driver" | cut -d' ' -f1); this check builds nothing"
+  fi
   pass
 
   begin proof
