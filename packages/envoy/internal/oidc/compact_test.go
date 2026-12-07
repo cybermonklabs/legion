@@ -127,7 +127,7 @@ func TestTheSignInVerifierTakesOnlyTheCompactSerialization(t *testing.T) {
 	issuer := oidctest.New(t)
 	signing := oidctest.NewKey(t, "signing-key")
 	issuer.Publish(signing)
-	discovered, err := discoverCodeFlow(context.Background(), issuer.URL(), testAudience, "client-secret")
+	discovered, err := discoverCodeFlow(context.Background(), issuer.URL(), testAudience, "client-secret", nil)
 	if err != nil {
 		t.Fatalf("discoverCodeFlow(%s): %v", issuer.URL(), err)
 	}

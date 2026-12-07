@@ -103,6 +103,9 @@ type Keys struct {
 	Now func() time.Time
 
 	jwksURI string
+	// arm, when a test gave one (WithWaitArm), bounds each read in place of FetchTimeout
+	// (fetchContext).
+	arm WaitArm
 
 	mu       sync.Mutex
 	keys     []jose.JSONWebKey
@@ -129,8 +132,9 @@ type keysFetch struct {
 // names, so a caller configures an issuer and nothing else. It refuses, naming the issuer through
 // redact.URL and the failure as issuerError prints it, one whose discovery document cannot be
 // read or names no jwks_uri: an issuer a credential was pasted into prints none of it. No key is
-// fetched here: the first Key reads the set, and ctx bounds discovery alone.
-func NewKeys(ctx context.Context, issuer string) (*Keys, error) {
+// fetched here: the first Key reads the set, and ctx bounds discovery alone. Of options,
+// WithWaitArm arms each read of the key set (fetchContext).
+func NewKeys(ctx context.Context, issuer string, options ...LazyOption) (*Keys, error) {
 	provider, err := gooidc.NewProvider(ctx, issuer)
 	if err != nil {
 		return nil, fmt.Errorf("oidc: discovering issuer %s: %w", redact.URL(issuer), issuerError(issuer, err))
@@ -141,16 +145,19 @@ func NewKeys(ctx context.Context, issuer string) (*Keys, error) {
 	if err := provider.Claims(&discovery); err != nil {
 		return nil, fmt.Errorf("oidc: reading issuer %s discovery document: %w", redact.URL(issuer), issuerError(issuer, err))
 	}
-	return keysAt(issuer, discovery.JWKSURI)
+	return keysAt(issuer, discovery.JWKSURI, lazyOptionsOf(options).arm)
 }
 
 // keysAt is the key source for jwksURI, the key set issuer's discovery document names, refusing a
-// document that names none: NewKeys and the code flow's discovery read keys this way.
-func keysAt(issuer, jwksURI string) (*Keys, error) {
+// document that names none: NewKeys and the code flow's discovery read keys this way. arm, when a
+// test gave one (WithWaitArm), bounds each of its reads in place of FetchTimeout.
+func keysAt(issuer, jwksURI string, arm WaitArm) (*Keys, error) {
 	if jwksURI == "" {
 		return nil, fmt.Errorf("oidc: issuer %s names no jwks_uri in its discovery document", redact.URL(issuer))
 	}
-	return NewKeysAt(jwksURI), nil
+	keys := NewKeysAt(jwksURI)
+	keys.arm = arm
+	return keys, nil
 }
 
 // issuerError is err, a failure to read issuer's discovery document, as an error prints it: err
@@ -499,10 +506,16 @@ func (k *Keys) now() time.Time {
 	return k.Now()
 }
 
-// read fetches and parses the issuer's key set once, under FetchTimeout and the detached context
-// it is given (startReadLocked), never a caller's.
+// fetchContext is ctx bounded for one read of the key set: FetchTimeout from now, or what the arm
+// a test gave gives for FetchTimeout (WithWaitArm).
+func (k *Keys) fetchContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return k.arm.or(context.WithTimeout)(ctx, k.FetchTimeout)
+}
+
+// read fetches and parses the issuer's key set once, under FetchTimeout (fetchContext) and the
+// detached context it is given (startReadLocked), never a caller's.
 func (k *Keys) read(ctx context.Context) ([]jose.JSONWebKey, error) {
-	ctx, cancel := context.WithTimeout(ctx, k.FetchTimeout)
+	ctx, cancel := k.fetchContext(ctx)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, k.jwksURI, nil)
 	if err != nil {

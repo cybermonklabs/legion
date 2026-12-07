@@ -283,7 +283,7 @@ func newDocumentSocketRig(t *testing.T, heartbeat time.Duration, fake *clocktest
 	signing := documentSocketSigningKey(t)
 	rig.pool.Publish(signing)
 	rig.pool.EnableCodeFlow(signing, "dispatch-client", "dispatch-secret", redirect)
-	flow := oidc.NewCodeFlow(rig.pool.URL(), "dispatch-client", "dispatch-secret", "")
+	flow := oidc.NewCodeFlow(rig.pool.URL(), "dispatch-client", "dispatch-secret", "", oidc.WithWaitArm(testwait.BoundArm(t)))
 	rig.pool.SignInAs(map[string]any{
 		"sub":              "person-subject",
 		"cognito:username": "ExampleIdP_" + rig.email,

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -39,7 +40,7 @@ func TestCheckClientReadsTheIssuersAnswerAboutTheClient(t *testing.T) {
 		{"the client id with the wrong secret", checkClientID, "not-the-secret", ClientCheckRejected, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			check, err := CheckClient(ctx, issuer.URL(), c.clientID, c.secret)
+			check, err := CheckClient(ctx, issuer.URL(), c.clientID, c.secret, WithWaitArm(testwait.BoundArm(t)))
 			if check != c.want || (err != nil) != c.wantErr {
 				t.Fatalf("CheckClient = (%q, %v), want %q with an error: %t", check, err, c.want, c.wantErr)
 			}
@@ -198,7 +199,7 @@ func TestCheckClientIsOneTokenRequest(t *testing.T) {
 			if c.methods != nil {
 				issuer.AdvertiseTokenAuthMethods(c.methods...)
 			}
-			if check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, c.secret); check != c.want {
+			if check, err := CheckClient(context.Background(), issuer.URL(), checkClientID, c.secret, WithWaitArm(testwait.BoundArm(t))); check != c.want {
 				t.Fatalf("CheckClient = (%q, %v), want %q", check, err, c.want)
 			}
 			if got := issuer.TokenRequests(); !slices.Equal(got, []string{c.sent}) {
@@ -215,7 +216,7 @@ func TestCheckClientSpendsNoCodeOfItsOwnIssuer(t *testing.T) {
 	key := issuer.PublishKey(t, "signing-key")
 	redirectURL := "https://broker.example/signin/callback"
 	issuer.EnableCodeFlow(key, checkClientID, checkClientSecret, redirectURL)
-	flow := NewCodeFlow(issuer.URL(), checkClientID, checkClientSecret, "")
+	flow := NewCodeFlow(issuer.URL(), checkClientID, checkClientSecret, "", WithWaitArm(testwait.BoundArm(t)))
 	ctx := context.Background()
 	signIn := OnlineSignIn{State: "state", Nonce: "nonce", Verifier: "verifier-verifier-verifier-verifier-ve"}
 	authURL, err := flow.OnlineAuthURL(ctx, redirectURL, signIn)
@@ -228,7 +229,7 @@ func TestCheckClientSpendsNoCodeOfItsOwnIssuer(t *testing.T) {
 		t.Fatal("the issuer issued no code")
 	}
 
-	if check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret); check != ClientCheckReady || err != nil {
+	if check, err := CheckClient(ctx, issuer.URL(), checkClientID, checkClientSecret, WithWaitArm(testwait.BoundArm(t))); check != ClientCheckReady || err != nil {
 		t.Fatalf("CheckClient = (%q, %v), want ready", check, err)
 	}
 	if _, err := flow.OnlineExchange(ctx, redirectURL, code, signIn); err != nil {

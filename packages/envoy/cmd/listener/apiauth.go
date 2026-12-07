@@ -232,9 +232,10 @@ var listenerDiscoveryOptions = []oidc.LazyOption{
 // returned, before its caller answers. An error of the discovery wait matches
 // oidc.ErrIssuerUnavailable. The budget never ends the context verify runs on: a verification
 // whose context ends is oidc.ErrCancelled, which is a 401, while a key read cut short by the keys
-// deadline is oidc.ErrIssuerUnavailable, the 503.
+// deadline is oidc.ErrIssuerUnavailable, the 503. A verifier a test armed (oidc.WithWaitArm) gives
+// the budget its arm's end in place of identityBudget on clk (oidc.LazyVerifier.WaitWithin).
 func identityCheck(r *http.Request, clk clock.Clock, verifier *oidc.LazyVerifier, verify func(context.Context, string) (oidc.Claims, error), raw string) (oidc.Claims, error) {
-	budget, release := clk.WithTimeout(r.Context(), identityBudget)
+	budget, release := verifier.WaitWithin(r.Context(), clk, identityBudget)
 	defer release()
 	if !verifier.Discovered() {
 		if err := verifier.Discover(budget); err != nil {

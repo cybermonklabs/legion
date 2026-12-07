@@ -286,7 +286,7 @@ func newSignInRigFor(t *testing.T, serverURL string, rule identity.SignInRule, h
 	}
 	issuer := oidctest.New(t)
 	issuer.EnableCodeFlow(issuer.PublishKey(t, "signing-key"), rigClientID, "dispatch-secret", callback)
-	flow := oidc.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", hostedDomain)
+	flow := oidc.NewCodeFlow(issuer.URL(), rigClientID, "dispatch-secret", hostedDomain, oidc.WithWaitArm(testwait.BoundArm(t)))
 	rig := &signInRig{
 		issuer: issuer, people: newMemoryPeople(),
 		sessions: &memorySessionStore{generations: map[string]int64{}},
@@ -501,7 +501,7 @@ func TestSignInAgainstAnUndiscoveredIssuerAnswers503(t *testing.T) {
 
 	rig.issuer.FailDiscovery(http.StatusServiceUnavailable)
 	options := rig.options
-	options.SignIn = oidc.NewCodeFlow(rig.issuer.URL(), rigClientID, "dispatch-secret", "")
+	options.SignIn = oidc.NewCodeFlow(rig.issuer.URL(), rigClientID, "dispatch-secret", "", oidc.WithWaitArm(testwait.BoundArm(t)))
 	ctx, err := BuildAppContext(withDocuments(t, options))
 	if err != nil {
 		t.Fatalf("build the undiscovered process's context: %v", err)
