@@ -438,6 +438,7 @@ test("pending picture: each reader sees the words Uploading shot.png… in the e
     const past = peer.getByTestId("version-view").locator(mark);
     await openSpec(peer, document.owner.issue, "catXhat");
     await pastePending(page);
+    await readsWords(documentEditor(page).locator(mark));
     await expect.poll(uploads.posts).toBe(1);
     await expect(live).toBeVisible(withinFive);
     await readsWords(live);

@@ -97,6 +97,7 @@ afterEach(() => {
 test.each([
   ["shot.png", "shot.png"],
   ["  ", "picture"],
+  [" shot.png ", "shot.png"],
 ])("a pending picture with alt %p shows Uploading <caption>… with no image", (alt, caption) => {
   const latest = fakeWatch();
   const view = pictureView(

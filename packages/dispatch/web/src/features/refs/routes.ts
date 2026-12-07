@@ -638,15 +638,13 @@ export function pictureReference(attrs: {
   return { caption: alt === "" ? (named?.slug ?? "") : alt, named, route, source };
 }
 
-/** Draws a pending picture as the visible words "Uploading <caption>…", named
- *  "Uploading <caption>", without loading an image. */
 export function pendingPictureSpec(attrs: {
   readonly alt?: unknown;
   readonly src?: unknown;
 }): DOMOutputSpec | undefined {
   if (!isPendingPictureAddress(String(attrs.src ?? ""))) return;
-  const alt = String(attrs.alt ?? "");
-  const caption = alt.trim() === "" ? "picture" : alt;
+  const alt = String(attrs.alt ?? "").trim();
+  const caption = alt === "" ? "picture" : alt;
   const name = `Uploading ${caption}`;
   return [
     "span",

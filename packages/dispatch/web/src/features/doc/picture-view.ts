@@ -83,8 +83,6 @@ export type WatchPicture = (
  * comment in `fallbackLink` says why). Any other source - a picture on another website, a relative
  * path, a `dispatch://` string the reference grammar refuses - is drawn by the schema's own
  * `toDOM`, as today.
- * A pending source draws `pendingPictureSpec`'s placeholder, the words "Uploading <caption>…",
- * instead of loading an image.
  */
 export function pictureView(
   node: ProseMirrorNode,
