@@ -104,7 +104,7 @@ func TestLogJudgedWaitsForAnApprovalStillCommitting(t *testing.T) {
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 		const run = 200 * time.Millisecond
 		fake, ctx := judgeRun(t, run)
-		m.Clock = fake
+		onTheRunsClock(t, m, fake)
 		if wait := m.landedWait(ctx); wait != run/2 {
 			t.Fatalf("landedWait with %s of the run left = %s; want half of it, %s, so the other half is left to write the row", run, wait, run/2)
 		}

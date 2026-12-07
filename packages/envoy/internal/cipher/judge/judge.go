@@ -888,9 +888,10 @@ func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdi
 // (context.Canceled in what the approval answered), a COMMIT that failed and, by the row
 // LogJudged read, did not apply (requests.ErrCommitUncertain), Dispatch not answering the
 // approval's check, Dispatch not saying what kind of member the session's person is
-// (*projectaccess.MemberKindUncheckable), and the run's time running out before the approval
-// landed are no refusal either. Any other refusal is one the judge should not have reached at all,
-// and is an ERROR even while the broker stops.
+// (*projectaccess.MemberKindUncheckable), a broker process whose policy is behind the committed
+// revision (policy.ErrPolicyStale), and the run's time running out before the approval landed are
+// no refusal either. Any other refusal is one the judge should not have reached at all, and is an
+// ERROR even while the broker stops.
 func (r *Runner) notApplied(p requests.PendingRequest, modelID string, err error, wrote requests.JudgedWrite) {
 	attrs := []any{"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", err}
 	switch {
@@ -914,6 +915,9 @@ func (r *Runner) notApplied(p requests.PendingRequest, modelID string, err error
 	case errors.As(err, new(*projectaccess.MemberKindUncheckable)):
 		slog.Warn("broker judge: the judge's approval was not applied: Dispatch could not say whether the session's person is a restricted member; the request waits for its person",
 			attrs...)
+	case errors.Is(err, policy.ErrPolicyStale):
+		slog.Warn("broker judge: the judge's approval was not applied: this broker's policy is behind the committed revision; the request waits for its person",
+			attrs...)
 	default:
 		slog.Error("broker judge: the judge's grant was refused", attrs...)
 	}
@@ -934,17 +938,22 @@ func rowContext(ctx context.Context, c clock.Clock, end time.Time) (context.Cont
 
 // refuse ends a request the judge holds with its refusal, the reason in its detail, and answers
 // whether it did. A refusal the machine declines — the request was decided, expired or handed over
-// in the meantime — leaves the verdict to be written alone; one that failed for another reason is
-// logged as an error and does the same, so the trail keeps the verdict and the request goes to its
-// person.
+// in the meantime — leaves the verdict to be written alone, and so does one a broker whose policy
+// is behind the committed revision could not write (policy.ErrPolicyStale, a WARN line); one that
+// failed for another reason is logged as an error and does the same, so the trail keeps the
+// verdict and the request goes to its person.
 func (r *Runner) refuse(ctx context.Context, p requests.PendingRequest, row verdictRow) bool {
 	modelID := r.opts.Model.ID
 	why := refusalOf(row)
 	if _, err := r.opts.Requests.DenyJudged(ctx, p.RecordID, modelID, row.detail(modelID), why, row.scopeDigest); err != nil {
-		if errors.Is(err, requests.ErrTerminal) || errors.Is(err, requests.ErrExpired) || errors.Is(err, requests.ErrJudgeHoldEnded) || errors.Is(err, requests.ErrScopeChanged) {
+		switch {
+		case errors.Is(err, requests.ErrTerminal) || errors.Is(err, requests.ErrExpired) || errors.Is(err, requests.ErrJudgeHoldEnded) || errors.Is(err, requests.ErrScopeChanged):
 			slog.Info("broker judge: the request was decided, expired or handed over before the judge's refusal landed",
 				"record", p.RecordID, "request", p.RequestID, "model", modelID, "reason", err)
-		} else {
+		case errors.Is(err, policy.ErrPolicyStale):
+			slog.Warn("broker judge: the judge's refusal was not applied: this broker's policy is behind the committed revision; the request waits for its person",
+				"record", p.RecordID, "request", p.RequestID, "model", modelID, "err", err)
+		default:
 			slog.Error("broker judge: the judge's refusal was refused", "record", p.RecordID,
 				"request", p.RequestID, "model", modelID, "err", err)
 		}

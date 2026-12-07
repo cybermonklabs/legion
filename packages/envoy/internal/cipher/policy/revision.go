@@ -16,8 +16,11 @@ import (
 )
 
 // ErrHeadMoved is a refused publication, not a metadata-store failure. No candidate state or
-// validation stamp was committed. ErrPolicyStale is a partial reread that cannot adopt the head
-// after its one permitted catch-up, or whose immutable configuration cannot match it.
+// validation stamp was committed. ErrPolicyStale is a process that cannot use the committed head:
+// a partial reread that cannot adopt it after the operation's one catch-up (OneCatchUp), or whose
+// immutable configuration cannot match it; a catch-up that could not reach it (CatchUp); and, in
+// requests, a decision or release whose fence still finds it behind after that catch-up, or whose
+// shared full validation is 600 seconds old. The broker answers it 503 POLICY_STALE.
 var (
 	ErrHeadMoved   = store.ErrPolicyHeadMoved
 	ErrPolicyStale = errors.New("the policy is behind the committed head")
@@ -115,6 +118,25 @@ func sameSource(a, b *sourceMetadata) bool { return reflect.DeepEqual(a, b) }
 
 func (c *Current) sameConfiguration(head store.PolicyHead) bool {
 	return c.loader.Profiles.Generation() == head.ProfileGeneration && c.loader.Profiles.FileDigest() == head.ProfileFileDigest && c.configurationDigest == head.ConfigurationDigest
+}
+
+// reaches reports whether a full load of this process can commit over head or adopt it: an empty
+// head, a head of a lower generation, which this process's complete load activates, or a head of
+// this process's own generation, profile file and configuration. A head of a higher generation,
+// or of the same generation with another file or configuration digest, is one no load of this
+// process's immutable profile file and configuration reaches (store.ErrPolicyConfiguration).
+func (c *Current) reaches(head store.PolicyHead) bool {
+	return head.Revision == 0 || c.loader.Profiles.Generation() > head.ProfileGeneration || c.sameConfiguration(head)
+}
+
+// older reports whether head is older than the revision this process has published, which no
+// publish path takes: a full or catch-up load whose commit answers it (reloadFrom) and a partial
+// reread or a notified peer's that would adopt it (reread) both drop it, so the published set,
+// which requests' fences and its chain check read, never moves to an older revision. Revisions
+// only grow, so only a head row put back by hand, as in a restored database, is older than a set
+// this process published.
+func (c *Current) older(head store.PolicyHead) bool {
+	return c.base != nil && head.Revision < c.base.Head.Revision
 }
 
 func (c *Current) commit(ctx context.Context, set *Set, base int64, full bool, start time.Time) (store.PolicyHead, error) {

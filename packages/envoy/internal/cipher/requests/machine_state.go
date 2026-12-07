@@ -60,6 +60,28 @@
 // rows remain null. The older rules_version and per-name fingerprints retain their grant-recheck
 // semantics and are not the complete ordered identity.
 //
+// Each decision and release commits only under the latest committed policy revision. Every
+// person's, judge's and automatic decision, every reuse of a live grant and every release (Values,
+// ValuesNarrowed, AirlockValues) captures one policy set at its start and decides under it alone,
+// and each of its transactions that decides or writes first reads the policy head for share and
+// compares the head's revision, profile generation, profile-file digest and configuration digest
+// with that set's (fence), holding the lock until its writes commit, so no revision commits under
+// them. A policy-driven grant end commits its grant.revoked row only in such a transaction
+// (endGrant takes it), and a stale-policy refusal commits neither the end nor its row. A release
+// commits its fenced preflight before it reads or mints a value, reads and mints with no
+// transaction open, and fences again in the transaction that writes its grant.used row. The
+// approval chain and the reads of Dispatch run on their own connections before a fenced
+// transaction, deciding nothing until its head compare passes. A process behind the head rolls
+// back, loads the policy once outside any transaction (policy.Current.CatchUp) and runs the
+// operation again under the set that publishes; one still behind, or whose profile generation,
+// file or configuration cannot reach the head, answers policy.ErrPolicyStale, which the broker
+// answers 503 POLICY_STALE, having committed nothing. One operation runs at most one catch-up load
+// in all, a miss-path reread's included (policy.OneCatchUp). Approvals and releases also need the
+// head's shared full-validation observation to be of its revision and younger than
+// PolicyAgeLimit, 600 seconds by Machine.Clock: an absent one takes the one catch-up load, and an
+// old one refuses POLICY_STALE without a load. Create, reuse and denials are exempt from that age
+// bound alone.
+//
 // The committed head orders complete observed policy snapshots, not secret-store writes. An
 // eventually consistent List or Describe can still observe an older view and commit it as a new
 // revision. While replicas disagree, each inline catch-up may flip that head, write policy.changed
@@ -919,7 +941,12 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 	if !fresh {
 		return Request{}, fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 	}
-	req, err := m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names, narrowing)
+	// One run of the request under one captured policy set, fenced in each transaction that
+	// decides or reuses (fenced): a head that moved ahead of it takes the request's one catch-up
+	// load, its miss-path reread's included, and asks again under the new set.
+	req, err := fenced(ctx, m, func(ctx context.Context) (Request, error) {
+		return m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names, narrowing)
+	})
 	if narrowing != nil && err == nil {
 		profile := names[0]
 		if len(req.Secrets) > 0 {
@@ -1053,6 +1080,12 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		return Request{}, err
 	}
 	defer tx.Rollback(ctx)
+	// The head first, for share, held until this commits: the request decides, and writes, only
+	// under the committed head it captured its set from (fence). Create is exempt from the age
+	// bound alone.
+	if err := m.fence(ctx, tx, set, false); err != nil {
+		return Request{}, err
+	}
 	if err := lockPendingNames(ctx, tx, enrollmentID, sorted); err != nil {
 		return Request{}, err
 	}
@@ -1061,6 +1094,11 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	}
 	requester, err := m.requester(ctx, tx, enr, facts)
 	if err != nil {
+		return Request{}, err
+	}
+	// Dispatch's project answers, read before this transaction, keep their own bound at their use
+	// here (factsHeld): the wait for the head and the locks above must not age them past it.
+	if err := m.factsHeld(facts); err != nil {
 		return Request{}, err
 	}
 	e, err := m.evaluate(set, names, requester, obj.Reason)
@@ -2266,17 +2304,22 @@ func (m *Machine) judgeLifetime(set *policy.Set, names []string, signed, lifetim
 }
 
 // applyDecision is the retry loop both entry points share: one attempt, made again when the
-// request moves to another enrollment under it (applyDecisionAttempt's moved).
+// request moves to another enrollment under it (applyDecisionAttempt's moved), all of it one
+// fenced operation (fenced): an attempt whose fence finds the committed head ahead of the set it
+// captured rolls back, and the decision takes its one catch-up load and decides again under the
+// set that publishes, or answers policy.ErrPolicyStale.
 func (m *Machine) applyDecision(ctx context.Context, recordID string, approve bool, who decider) (Decision, error) {
-	const maxAttempts = 3
-	for range maxAttempts {
-		decision, moved, err := m.applyDecisionAttempt(ctx, recordID, approve, who)
-		if moved {
-			continue
+	return fenced(ctx, m, func(ctx context.Context) (Decision, error) {
+		const maxAttempts = 3
+		for range maxAttempts {
+			decision, moved, err := m.applyDecisionAttempt(ctx, recordID, approve, who)
+			if moved {
+				continue
+			}
+			return decision, err
 		}
-		return decision, err
-	}
-	return Decision{}, fmt.Errorf("decide record %s: exhausted retries while the request kept moving to another enrollment", recordID)
+		return Decision{}, fmt.Errorf("decide record %s: exhausted retries while the request kept moving to another enrollment", recordID)
+	})
 }
 
 // judgedKind is the audit kind of the model judge's own verdict on a record: what it was asked,
@@ -2885,7 +2928,14 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	if err := verifyObject(); err != nil {
 		return Decision{}, false, err
 	}
-	// The revision fence belongs here, between the state read and scope comparison.
+	// The revision fence, between the state read and the scope comparison: the head, for share and
+	// held until this commits, must be the one the decision captured its set from, so a decided
+	// request still answers ErrTerminal on any pod while an undecided one is decided, and its scope
+	// compared, under the committed head alone. An approval also needs the head's shared full
+	// validation younger than PolicyAgeLimit; a denial is exempt from that bound alone.
+	if err := m.fence(ctx, tx, set, approve); err != nil {
+		return Decision{}, false, err
+	}
 	scope := RecordDetail{RecordID: recordID, LifetimeSeconds: parsed.LifetimeSeconds,
 		Identifiers: make([]string, len(obj.Details))}
 	for i, detail := range obj.Details {
@@ -2924,6 +2974,11 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		}
 		requester, err := m.requester(ctx, tx, enr, facts)
 		if err != nil {
+			return Decision{}, false, err
+		}
+		// The project answers decisionFacts read before this transaction keep their own bound at
+		// this use (factsHeld), whatever the wait for the locks above took.
+		if err := m.factsHeld(facts); err != nil {
 			return Decision{}, false, err
 		}
 		if err := currentPolicyAdmits(requested, set, requester, who, parsed.Approver, lifetime); err != nil && !errors.As(err, &denied) {

@@ -1,6 +1,13 @@
 package policy
 
-import "github.com/sjawhar/envoy/internal/metrics"
+import (
+	"context"
+	"math"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/metrics"
+)
 
 // The read label of broker_policy_store_reads_total: what one call the policy made to the store
 // was.
@@ -36,10 +43,17 @@ func NewStoreReads(r *metrics.Registry) *metrics.Counter {
 // registered once NewCurrent has, after NewStoreReads, whose counter the first load already
 // counts through. The labels are store metadata the owners write, never a caller's text, and
 // never a value.
+//
+// Beside it go the two policy gauges: broker_policy_revision, the revision c has adopted, and
+// broker_policy_age_seconds, the age of the shared full-validation observation of that revision
+// (policyAge).
 func NewUnservableSecrets(r *metrics.Registry, c *Current) {
 	r.NewGaugeFunc("broker_policy_revision", "The complete policy revision this process has adopted; zero means none.", func() int64 {
 		return c.Get().Head.Revision
 	})
+	r.NewFloatGaugeFunc("broker_policy_age_seconds",
+		"Seconds since the listing start of the shared full-validation observation of the policy revision this process has adopted; NaN when no observation of that revision exists or the head could not be read.",
+		c.policyAge)
 	r.NewGaugeSetFunc("broker_unservable_secrets",
 		"Secrets under the namespace the policy refuses to serve, one series of value 1 each, by the secret's store id, the reason and its owner tag (empty when that tag is missing or malformed).",
 		func() []metrics.GaugeSample {
@@ -53,4 +67,30 @@ func NewUnservableSecrets(r *metrics.Registry, c *Current) {
 			}
 			return samples
 		})
+}
+
+// policyAgeRead bounds the scrape's read of the head (policyAge), so a database that does not
+// answer holds a scrape no longer.
+const policyAgeRead = 2 * time.Second
+
+// policyAge is broker_policy_age_seconds at one scrape: how long ago, by c's clock, the shared
+// full-validation observation began its listing (store.PolicyHead.ValidatedAt), read from the head
+// at the scrape within policyAgeRead, where that observation is of the revision c has adopted
+// (Set.Head). NaN, never a fresh zero, where freshness is unknown: an unbound Current, a process
+// that has adopted no revision, an observation of another revision (a partial reread's new
+// revision before its first full validation, or a head this process has not caught up with), and
+// a read that failed. Approvals and releases refuse at 600 seconds of this age (requests'
+// PolicyAgeLimit), read on their own clock in their own fence.
+func (c *Current) policyAge() float64 {
+	adopted := c.Get().Head.Revision
+	if c.loader.Revisions == nil || adopted == 0 {
+		return math.NaN()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), policyAgeRead)
+	defer cancel()
+	head, err := store.ReadPolicyIdentity(ctx, c.loader.Revisions.Pool)
+	if err != nil || head.ValidatedRevision != adopted {
+		return math.NaN()
+	}
+	return c.now().Sub(head.ValidatedAt).Seconds()
 }

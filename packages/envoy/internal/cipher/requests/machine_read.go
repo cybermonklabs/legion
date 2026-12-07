@@ -197,7 +197,7 @@ type grantRelease struct {
 // checkRelease is every check a release of a grant makes before it reads a value, shared by
 // Values and AirlockValues so that what the broker proxies and what it hands over are held to
 // one rule. It re-checks the enrollment and the grant, re-verifies the grant's whole approval
-// chain (verifyChainForRelease, which logs a chain that fails, and noteLapsedApprover, which logs
+// chain (chainVerdict, which logs a chain that fails, and noteLapsedApprover, which logs
 // a group approval whose decider the group does not admit now), and — when the policy has
 // changed since the grant's request was decided, any granted name is a service's
 // (anyServiceOwned: the policy's version does not cover which service BROKER_SERVICES' accounts
@@ -221,8 +221,8 @@ type grantRelease struct {
 // read in the last two hours is refused and not ended (policy.ReasonRequesterGroupUnread), and
 // releases again once a read lists the person.
 //
-// A session whose person Dispatch calls a restricted member (restrictedOperator, asked here
-// before anything is re-checked) has its grant ended for good there and then, before any name is
+// A session whose person Dispatch calls a restricted member (restrictedOperator, asked before
+// anything is re-checked) has its grant ended for good there and then, before any name is
 // re-checked (restrictedMember, errRestrictedMember): such a person's agents are released no
 // secret, whoever approved the grant and whenever it was made, whatever its names now are. While
 // that cannot be asked of Dispatch, the release is refused (*projectaccess.MemberKindUncheckable)
@@ -236,82 +236,61 @@ type grantRelease struct {
 // at is the release GrantChainInvalidMessage names when the chain fails: "values" from Values and
 // "airlock" from AirlockValues. The line's enrollment is the grant's own, read here, which is the
 // owner the caller proved wherever it proved one.
-func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (grantRelease, error) {
-	var enrollmentID, requestID, reason, policyVersion, decidedBy string
-	var expires *time.Time
-	var lifetime *int
+//
+// The checks run in two steps (preflight). The reads that today's release made on the pool and of
+// Dispatch, outside any transaction, come first: the grant's rows, the chain (verifyChain), what
+// Dispatch says of the session's person and the grant's projects, and the session's own rows
+// (releaseFacts). They decide nothing. checkRelease then decides on them inside the release's
+// fenced transaction, after its head compare (fence): the grant's eligibility read again there,
+// the chain's verdict, the restricted member's end and every policy re-check under set, the one
+// set the release captured, with every grant end committed under that fence. A process behind the
+// committed head so decides nothing and ends nothing under its old set, and the chain's verdict
+// is the captured revision's: the chain reads the judge tags of the live set (Current.Get), which
+// is published only once its revision has committed and never moves to an older revision, and is
+// no older than set, so a head compare that finds the head equal to set proves the live set the
+// chain read was set's revision too.
+func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Set, read releaseReads, grantID, owner, at string) (grantRelease, error) {
+	// The grant's eligibility as it stands under the fence: the row the reads before it found,
+	// still live, still the caller's and still held by the enrollment Dispatch was asked about.
+	var enrollmentID string
 	var live bool
-	var enr enrollmentRow
-	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
-		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, c.service, c.host, e.projects
-		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
-		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
-		Scan(&enrollmentID, &expires, &live, &requestID, &reason, &policyVersion, &decidedBy, &lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Service, &enr.Host, &enr.Projects)
+	err := tx.QueryRow(ctx, `select g.enrollment_id, `+grantAndEnrollmentLive("g", "e")+` from grants g join enrollments e on e.id=g.enrollment_id where g.id=$1`, grantID).
+		Scan(&enrollmentID, &live)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return grantRelease{}, ErrGrantNotLive
 	}
 	if err != nil {
 		return grantRelease{}, err
 	}
-	enr.ID = enrollmentID
 	if owner != "" && owner != enrollmentID {
 		return grantRelease{}, ErrNotYours
 	}
-	if !live {
+	if !live || enrollmentID != read.enrollmentID {
 		return grantRelease{}, ErrGrantNotLive
 	}
-	granted, err := requestedSecrets(ctx, m.Store.Pool, requestID)
-	if err != nil {
-		return grantRelease{}, err
-	}
-	if recordID, err := m.verifyChainForRelease(ctx, grantID, enrollmentID, at); err != nil {
-		m.noteLapsedApprover(grantID, recordID, at, granted, err)
-		return grantRelease{}, err
+	if read.chain != nil {
+		return grantRelease{}, m.chainVerdict(ctx, tx, set, grantID, read.enrollmentID, read.recordID, at, read.granted, read.chain)
 	}
 	// The grant's names, once the grant is the caller's and its chain verifies, so a refusal of
 	// the release from here on names them (answer.Recorder.NoteSecrets).
 	recorder := answer.FromContext(ctx)
-	for _, g := range granted {
+	for _, g := range read.granted {
 		recorder.NoteSecrets(g.name)
 	}
-	// One policy snapshot serves both the grant re-check and the minters' name, tier and owners.
-	// A grant of a project-tagged name is re-checked on every release as a service's is: whether
-	// its project is private, and whether the session's person may still see it, are Dispatch's
-	// and not in the policy version (anyProjectTagged), so they are read here, on the pool and
-	// outside any transaction (projectFacts), before the names are re-evaluated. A grant holding
-	// a project-channels name is read every time too (anyChannelLimited): which channels its
-	// credential may post to is Dispatch's as well, and the airlock hands the pod that list.
-	set := m.Policy.Get()
-	restricted, err := m.restrictedOperator(ctx, enr)
-	if err != nil {
-		return grantRelease{}, err
+	if read.restricted {
+		return grantRelease{}, m.endGrant(ctx, tx, grantID, restrictedMember())
 	}
-	if restricted {
-		return grantRelease{}, m.endGrant(ctx, grantID, restrictedMember())
-	}
-	names := make([]string, len(granted))
-	for i, g := range granted {
-		names[i] = g.name
-	}
-	var facts projectFacts
-	recheck := policyVersion != set.Version || anyServiceOwned(set, granted) || anyListed(set, granted) || anyGroupOwned(set, granted) || anyProjectTagged(set, granted) || anyChannelLimited(set, names) || personPodGrant(enr)
-	var requester policy.Requester
-	if recheck {
-		// The session's own rows are read before Dispatch is asked, so that nothing stands between
-		// Dispatch's answers and the rule that decides on them: projectFacts answers facts younger
-		// than projectaccess.CacheTTL as it returns (atDecision), and they are decided on then.
-		own, err := m.requester(ctx, m.Store.Pool, enr, projectFacts{})
-		if err != nil {
+	// Dispatch's project answers keep their own bound at their use (atDecision), which the head
+	// compare does not cover: answers that aged past it while the release waited for this
+	// transaction decide nothing, and end nothing (factsHeld).
+	if read.recheck {
+		if err := m.factsHeld(read.facts); err != nil {
 			return grantRelease{}, err
 		}
-		if facts, err = m.projectFacts(ctx, enr, names, set); err != nil {
-			return grantRelease{}, err
-		}
-		requester = facts.requester(own)
 	}
-	for _, g := range granted {
-		if recheck {
-			if err := stillAllowed(set, m.sourceRule(), g.name, g.source, g.decision, decidedBy, lifetime, requester); err != nil {
+	for _, g := range read.granted {
+		if read.recheck {
+			if err := stillAllowed(set, m.sourceRule(), g.name, g.source, g.decision, read.decidedBy, read.lifetime, read.requester); err != nil {
 				// A grant whose frozen source does not count as the one the name is served from
 				// now (sourceRule.counts: its type was changed or removed) ends for good: setting
 				// the type back serves the same source again, and the grant must not come back
@@ -322,15 +301,15 @@ func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (
 				// revive a grant no person ever approved — the session asks again, as a new
 				// request.
 				if errors.Is(err, errSourceMoved) || errors.Is(err, errRequesterNotListed) || errors.Is(err, errJudgedAdminSecret) || errors.Is(err, errProjectNotNamed) {
-					return grantRelease{}, m.endGrant(ctx, grantID, err)
+					return grantRelease{}, m.endGrant(ctx, tx, grantID, err)
 				}
 				return grantRelease{}, err
 			}
 			// A max-grant added or lowered since the request was decided ends this grant for
 			// good, as a raise later must not bring it back: the version covers the tag, so
 			// this runs whenever it moved.
-			if limit, over := overMaxGrant(set, g.name, lifetime); over {
-				return grantRelease{}, m.endGrant(ctx, grantID, fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit))
+			if limit, over := overMaxGrant(set, g.name, read.lifetime); over {
+				return grantRelease{}, m.endGrant(ctx, tx, grantID, fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit))
 			}
 		}
 		// A name whose profile is not the one its request recorded ends this grant for good:
@@ -340,83 +319,202 @@ func (m *Machine) checkRelease(ctx context.Context, grantID, owner, at string) (
 		// approval records the entry it was given under and leaves the request's version as it
 		// was (decidedUnder), so a file that rolls back to the entry the request was made under
 		// brings the version back to the request's while the grant was decided under another
-		// entry. During a roll the two pods may read different files for a moment, and since each
-		// compares on every release, either one ends a grant decided under the other's entry; such
-		// a grant is simply asked for again.
+		// entry. During a roll the two pods may read different files for a moment, but only the
+		// pod at the committed head decides (fence), so a grant decided under the head's entry is
+		// never ended by a pod behind it.
 		if held := set.Secrets[g.name].ProfileDigest; held != g.profileDigest {
-			return grantRelease{}, m.endGrant(ctx, grantID, profileChanged(set, g.name, decidedBy))
+			return grantRelease{}, m.endGrant(ctx, tx, grantID, profileChanged(set, g.name, read.decidedBy))
 		}
 		// Nor does a name whose kind has lost a host or a header the grant was decided under:
 		// the grant would reach less than it did, or travel where the request did not, and no
 		// fingerprint of the file says so, since a kind that only gains one must end nothing.
 		// It too runs on every release, for the same reason as the comparison above.
 		if lost := kindLost(set.ProxyRules(), g.name, g.kind); lost != nil {
-			return grantRelease{}, m.endGrant(ctx, grantID, kindNarrowed(g.name, lost))
+			return grantRelease{}, m.endGrant(ctx, tx, grantID, kindNarrowed(g.name, lost))
 		}
 	}
-	return grantRelease{enrollmentID: enrollmentID, requestID: requestID, reason: reason, expires: expires, granted: granted, set: set, facts: facts, enr: enr}, nil
+	checked := read.grantRelease
+	checked.set = set
+	return checked, nil
 }
 
-// verifyChainForRelease is verifyChain for a release of grantID, which enrollmentID holds: the
-// session's (Values) and the airlock proxy's (AirlockValues), both through checkRelease, and
-// Create's reuse of a live grant (reuseLiveGrant). A chain that fails, ErrGrantChainInvalid and
-// only that, writes GrantChainInvalidMessage naming at, the release, with the error's text as its
-// reason; any other error, a database failure inside the check among them, writes nothing, since
-// it is no failed chain. The error is returned as verifyChain answered it, beside the id of the
-// record the chain rests on, so each caller refuses or passes over as though no line were written.
-// ApplyDecision, which also answers ErrGrantChainInvalid, is a decision and no release, and does
-// not come through here.
+// releaseReads is what a release reads before its fenced transaction (releaseFacts), where its
+// release read it before there was one: on the pool and of Dispatch. It decides nothing on its
+// own; checkRelease decides on it under the fence.
+type releaseReads struct {
+	// grantRelease is the grant as the reads found it: its enrollment, request, reason, expiry,
+	// names, Dispatch's facts and the enrollment they were read for. checkRelease answers it
+	// with the captured set once every check passed.
+	grantRelease
+	// policyVersion, decidedBy and lifetime are the grant's request's rules_version, decider and
+	// lifetime, which no later write changes.
+	policyVersion, decidedBy string
+	lifetime                 *int
+	// recordID and chain are what the chain check read (verifyChain): the record the grant rests
+	// on and its refusal, nil when the chain verifies. A refusal asks Dispatch nothing more.
+	recordID string
+	chain    error
+	// restricted is whether Dispatch calls the session's person a restricted member.
+	restricted bool
+	// recheck is whether the policy re-checks every granted name under the captured set, and
+	// requester the session as it reads then: its own rows, read before Dispatch was asked, with
+	// the facts Dispatch answered.
+	recheck   bool
+	requester policy.Requester
+}
+
+// releaseFacts is a release's reads before its fenced transaction, in the order the release made
+// them before the fence existed, under set, the set the release captured: the grant's row and its
+// names on the pool, answering ErrGrantNotLive for a grant no row has or that is not live and
+// ErrNotYours for another session's; the chain (verifyChain), whose refusal ends the reads; whether
+// Dispatch calls the session's person a restricted member (restrictedOperator), which ends them
+// when it does; and, where set re-checks the grant (checkRelease), the session's own rows on the
+// pool and then the facts Dispatch holds of the grant's projects (projectFacts). A read that
+// fails, Dispatch's among them, answers its error, which decides nothing about the grant. Nothing
+// here holds a transaction, so no wait on the pool or on Dispatch holds the head's share lock or a
+// second connection.
+func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, owner string) (releaseReads, error) {
+	var r releaseReads
+	var live bool
+	enr := &r.enr
+	err := m.Store.Pool.QueryRow(ctx, `select g.enrollment_id, g.expires_at, `+grantAndEnrollmentLive("g", "e")+`,
+		g.request_id, r.reason, r.rules_version, coalesce(r.decided_by, ''), r.lifetime_seconds, e.kind, e.operator, e.subject, c.service, c.host, e.projects
+		from grants g join enrollments e on e.id=g.enrollment_id join requests r on r.id=g.request_id
+		left join launcher_credentials c on c.id = e.launcher_credential_id where g.id=$1`, grantID).
+		Scan(&r.enrollmentID, &r.expires, &live, &r.requestID, &r.reason, &r.policyVersion, &r.decidedBy, &r.lifetime, &enr.Kind, &enr.Operator, &enr.Subject, &enr.Service, &enr.Host, &enr.Projects)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return releaseReads{}, ErrGrantNotLive
+	}
+	if err != nil {
+		return releaseReads{}, err
+	}
+	enr.ID = r.enrollmentID
+	if owner != "" && owner != r.enrollmentID {
+		return releaseReads{}, ErrNotYours
+	}
+	if !live {
+		return releaseReads{}, ErrGrantNotLive
+	}
+	if r.granted, err = requestedSecrets(ctx, m.Store.Pool, r.requestID); err != nil {
+		return releaseReads{}, err
+	}
+	if r.recordID, r.chain = m.verifyChain(ctx, grantID); r.chain != nil {
+		return r, nil
+	}
+	// One policy snapshot serves both the grant re-check and the minters' name, tier and owners.
+	// A grant of a project-tagged name is re-checked on every release as a service's is: whether
+	// its project is private, and whether the session's person may still see it, are Dispatch's
+	// and not in the policy version (anyProjectTagged), so they are read here, on the pool and
+	// outside any transaction (projectFacts), before the names are re-evaluated. A grant holding
+	// a project-channels name is read every time too (anyChannelLimited): which channels its
+	// credential may post to is Dispatch's as well, and the airlock hands the pod that list.
+	if r.restricted, err = m.restrictedOperator(ctx, *enr); err != nil || r.restricted {
+		return r, err
+	}
+	names := make([]string, len(r.granted))
+	for i, g := range r.granted {
+		names[i] = g.name
+	}
+	r.recheck = r.policyVersion != set.Version || anyServiceOwned(set, r.granted) || anyListed(set, r.granted) || anyGroupOwned(set, r.granted) || anyProjectTagged(set, r.granted) || anyChannelLimited(set, names) || personPodGrant(*enr)
+	if r.recheck {
+		// The session's own rows are read before Dispatch is asked, so that nothing stands between
+		// Dispatch's answers and the rule that decides on them: projectFacts answers facts younger
+		// than projectaccess.CacheTTL as it returns (atDecision), and they are decided on then.
+		own, err := m.requester(ctx, m.Store.Pool, *enr, projectFacts{})
+		if err != nil {
+			return releaseReads{}, err
+		}
+		if r.facts, err = m.projectFacts(ctx, *enr, names, set); err != nil {
+			return releaseReads{}, err
+		}
+		r.requester = r.facts.requester(own)
+	}
+	return r, nil
+}
+
+// preflight is a release's checks of grantID under set, the set the release captured:
+// releaseFacts' reads, and then checkRelease in the release's fenced transaction, an approval's
+// or release's (fence's aged), which commits before the release reads or mints any value, so no
+// Secrets Manager call and no wait on Current's writer lock is made under the head's share lock.
+// A grant end checkRelease writes commits there while the release answers ErrGrantNotLive; a
+// fence that finds the head ahead of set answers errPolicyBehind, or policy.ErrPolicyStale, with
+// nothing committed.
+func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner, at string) (grantRelease, error) {
+	read, err := m.releaseFacts(ctx, set, grantID, owner)
+	if err != nil {
+		return grantRelease{}, err
+	}
+	tx, err := m.beginFenced(ctx, set, true, pgx.TxOptions{})
+	if err != nil {
+		return grantRelease{}, err
+	}
+	defer tx.Rollback(ctx)
+	checked, err := m.checkRelease(ctx, tx, set, read, grantID, owner, at)
+	return checked, tx.finish(ctx, m, err)
+}
+
+// chainVerdict is a release's or a reuse's answer, in its fenced transaction tx, to the chain's
+// refusal chainErr of grantID, which enrollmentID holds: the chain check (verifyChain) read it
+// before tx, on the pool, and decided nothing on it. A chain that fails, ErrGrantChainInvalid and
+// only that, writes GrantChainInvalidMessage naming at, the release ("values", "airlock") or
+// "reuse", with the error's text as its reason; any other error, a database failure inside the
+// check among them, writes nothing, since it is no failed chain. A group approval whose decider
+// the group does not admit now writes GrantApproverLapsedMessage (noteLapsedApprover). It answers
+// the chain's refusal, which each caller refuses or passes over. ApplyDecision, which also answers
+// ErrGrantChainInvalid, is a decision and no release, and does not come through here.
 //
 // A chain that fails because a key the judge decided is one its judge tag no longer admits
 // (record.JudgeTagRefusal: the tag taken off, or lowered below the grant's lifetime) also ends the
-// grant for good, in the same step (endJudgedGrant): the release, and every release after it, is
-// refused, and putting the tag back does not revive it, as a lowered max-grant does not. The
-// caller still answers the chain's refusal, which names the judge tag.
+// grant for good, in tx (endJudgedGrant), after its head compare: the release, and every release
+// after it, is refused, and putting the tag back does not revive it, as a lowered max-grant does
+// not. The caller still answers the chain's refusal, which names the judge tag. A process behind
+// the head never reaches here, so it ends no grant on a judge tag the committed head no longer
+// holds.
 //
-// A key the live policy does not serve at all gives the judge no seconds of it either, and the
-// chain refuses it the same way; but that is no judge tag taken away. A secret deleted before a
-// restore, a tag the load refuses or a value it cannot read pauses a person's grant
-// (noLongerServed, endGrant), so it pauses a judged one too: such a refusal answers
-// noLongerServed, writes no broken-chain line and ends nothing, and the grant releases again
-// once the key is served with a tag that admits it (unservedJudgeKey).
-func (m *Machine) verifyChainForRelease(ctx context.Context, grantID, enrollmentID, at string) (string, error) {
-	recordID, err := m.verifyChain(ctx, grantID)
-	if errors.Is(err, ErrGrantChainInvalid) {
-		if name, unserved := m.unservedJudgeKey(err); unserved {
-			return recordID, noLongerServed(name)
+// A key set does not serve at all gives the judge no seconds of it either, and the chain refuses
+// it the same way; but that is no judge tag taken away. A secret deleted before a restore, a tag
+// the load refuses or a value it cannot read pauses a person's grant (noLongerServed), so it
+// pauses a judged one too: such a refusal answers noLongerServed, writes no broken-chain line and
+// ends nothing, and the grant releases again once the key is served with a tag that admits it
+// (unservedJudgeKey).
+func (m *Machine) chainVerdict(ctx context.Context, tx *fencedTx, set *policy.Set, grantID, enrollmentID, recordID, at string, granted []requestedSecret, chainErr error) error {
+	if errors.Is(chainErr, ErrGrantChainInvalid) {
+		if name, unserved := unservedJudgeKey(set, chainErr); unserved {
+			return noLongerServed(name)
 		}
-		m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", recordID, "enrollment", enrollmentID, "at", at, "reason", err.Error())
-		if ended := m.endJudgedGrant(ctx, grantID, err); ended != nil {
-			return recordID, ended
+		m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", recordID, "enrollment", enrollmentID, "at", at, "reason", chainErr.Error())
+		if ended := m.endJudgedGrant(ctx, tx, grantID, chainErr); ended != nil {
+			chainErr = ended
 		}
 	}
-	return recordID, err
+	m.noteLapsedApprover(grantID, recordID, at, granted, chainErr)
+	return chainErr
 }
 
 // unservedJudgeKey answers the key a chain refusal names, and true, when chainErr is a judge-tag
-// refusal (record.JudgeTagRefusal) of a key the live policy does not serve: the chain read no
-// judge tag because there is no served secret to read one from. Any other refusal answers false.
-func (m *Machine) unservedJudgeKey(chainErr error) (string, bool) {
+// refusal (record.JudgeTagRefusal) of a key set does not serve: the chain read no judge tag
+// because there is no served secret to read one from. Any other refusal answers false.
+func unservedJudgeKey(set *policy.Set, chainErr error) (string, bool) {
 	var refusal record.JudgeTagRefusal
-	if !errors.As(chainErr, &refusal) || refusal.Tagged || m.Policy == nil {
+	if !errors.As(chainErr, &refusal) || refusal.Tagged || set == nil {
 		return "", false
 	}
-	_, served := m.Policy.Get().Secrets[refusal.Name]
+	_, served := set.Secrets[refusal.Name]
 	return refusal.Name, !served
 }
 
-// endJudgedGrant ends grantID for good (endGrant) when chainErr, the chain's refusal of it, is a
-// key's judge tag refusing the judge's approval (record.JudgeTagRefusal), recording the refusal's
-// own words as the reason, and answers nil once it is ended or when chainErr is no such refusal.
-// It answers an error only when the end itself fails (a database error), which the release
-// returns in place of the chain's refusal.
-func (m *Machine) endJudgedGrant(ctx context.Context, grantID string, chainErr error) error {
+// endJudgedGrant ends grantID for good in tx (endGrant) when chainErr, the chain's refusal of it,
+// is a key's judge tag refusing the judge's approval (record.JudgeTagRefusal), recording the
+// refusal's own words as the reason, and answers nil once it is ended or when chainErr is no such
+// refusal. It answers an error only when the end itself fails (a database error), which the
+// release returns in place of the chain's refusal.
+func (m *Machine) endJudgedGrant(ctx context.Context, tx *fencedTx, grantID string, chainErr error) error {
 	var refusal record.JudgeTagRefusal
 	if !errors.As(chainErr, &refusal) {
 		return nil
 	}
 	reason := fmt.Errorf("%w: %s's judge tag no longer admits this grant the model judge made: %s", ErrGrantNotLive, refusal.Name, refusal.Error())
-	if err := m.endGrant(ctx, grantID, reason); !errors.Is(err, ErrGrantNotLive) {
+	if err := m.endGrant(ctx, tx, grantID, reason); !errors.Is(err, ErrGrantNotLive) {
 		return err
 	}
 	return nil
@@ -444,6 +542,15 @@ func (m *Machine) endJudgedGrant(ctx context.Context, grantID string, chainErr e
 // row and its ReleasedMessage line (auditGrantUsed); nothing else reads them, and they decide
 // nothing about the release.
 //
+// The release decides under the one policy set it captures at its start, and only while that set
+// is the committed head's: its preflight's fenced transaction (preflight), which commits any
+// grant end its re-checks make, and the transaction that writes its grant.used row
+// (auditGrantUsed) each read the head for share first and compare it with that set, and each
+// needs the head's shared full validation to be younger than PolicyAgeLimit. A head that moved
+// ahead gives back what the release minted, takes the release's one catch-up load and runs the
+// release again under the set it publishes (fenced); still behind, or an observation that old, is
+// policy.ErrPolicyStale, and nothing is released.
+//
 // Before checkRelease's owner check, a session that does not hold the grant is refused as for a
 // grant id no grant has, ErrGrantNotLive and only that, when the grant touches a private project
 // it cannot see, and ErrProjectAccessUnavailable when Dispatch could not say
@@ -459,12 +566,19 @@ func (m *Machine) Values(ctx context.Context, grantID, enrollmentID string, call
 // airlock, and answered under the name of the stored secret it is a profile of. An App's JSON
 // Web Token is never handed to the session; only the proxy puts it into an upstream call.
 func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call ReleaseCall, narrowing *GitHubAppNarrowing) (Release, error) {
+	return fenced(ctx, m, func(ctx context.Context) (Release, error) {
+		return m.valuesUnder(ctx, m.Policy.Get(), grantID, enrollmentID, call, narrowing)
+	})
+}
+
+// valuesUnder is one run of values under set, the set it captured.
+func (m *Machine) valuesUnder(ctx context.Context, set *policy.Set, grantID, enrollmentID string, call ReleaseCall, narrowing *GitHubAppNarrowing) (Release, error) {
 	if err := m.hideGrantFromSession(ctx, grantID, enrollmentID); errors.Is(err, pgx.ErrNoRows) {
 		return Release{}, ErrGrantNotLive
 	} else if err != nil {
 		return Release{}, err
 	}
-	checked, err := m.checkRelease(ctx, grantID, enrollmentID, "values")
+	checked, err := m.preflight(ctx, set, grantID, enrollmentID, "values")
 	if err != nil {
 		return Release{}, err
 	}
@@ -562,15 +676,18 @@ func (m *Machine) readValue(ctx context.Context, grantID, enrollmentID string, g
 }
 
 // recheckStoredSources checks every name of grantID that releases its stored value (a source no
-// type froze) against the policy as it stands after Values read the store, since the policy Values
-// checked before its reads can be replaced while they run: a retag to a type, reread as a read
-// starts, makes the read return what the secret stores as that type (a GitHub App key, or a Google
-// refresh token stored once the reread served the type). A name now served from a source its
-// frozen one does not count as (sourceRule.counts), a type's included, ends the grant for good
+// type froze) against the policy as it stands after the release read the store, since the policy
+// the release checked before its reads can be replaced while they run: a retag to a type, reread
+// as a read starts, makes the read return what the secret stores as that type (a GitHub App key,
+// or a Google refresh token stored once the reread served the type). A name now served from a
+// source its frozen one does not count as (sourceRule.counts), a type's included, ends the grant
+// for good, in tx, the transaction that would write the grant.used row, after its head compare
 // (endGrant), as it does before the reads; a name the policy no longer serves pauses it, as before
-// the reads. Either way Values releases none of the values it read. A minted name needs no such
-// check: its minter returns only a token.
-func (m *Machine) recheckStoredSources(ctx context.Context, grantID string, granted []requestedSecret) error {
+// the reads. Either way the release releases none of the values it read. A reread that moved the
+// source committed a new revision, which that head compare finds first, so the release then runs
+// again and ends the grant in its preflight. A minted name needs no such check: its minter returns
+// only a token.
+func (m *Machine) recheckStoredSources(ctx context.Context, tx *fencedTx, grantID string, granted []requestedSecret) error {
 	now := m.Policy.Get()
 	rule := m.sourceRule()
 	for _, g := range granted {
@@ -582,7 +699,7 @@ func (m *Machine) recheckStoredSources(ctx context.Context, grantID string, gran
 			return noLongerServed(g.name)
 		}
 		if !rule.counts(g.source, current.Source) {
-			return m.endGrant(ctx, grantID, sourceMoved(g.name))
+			return m.endGrant(ctx, tx, grantID, sourceMoved(g.name))
 		}
 	}
 	return nil
@@ -748,48 +865,6 @@ func restrictedMember() error {
 // (errJudgedAdminSecret).
 func judgedAdminSecret(name string) error {
 	return fmt.Errorf("%w: %w: %s is an administrator's secret or an Anthropic federation secret, and a person approves every release of one", ErrGrantNotLive, errJudgedAdminSecret, name)
-}
-
-// GrantEndedActor is what a grant the broker itself ended at release records as having ended it,
-// as revoked_by and as its grant.revoked audit row's actor.
-const GrantEndedActor = "broker:release-recheck"
-
-// endGrant ends grantID for good in one transaction, revoking it and writing a grant.revoked audit
-// row naming GrantEndedActor and why (reason's text), then answers reason, an ErrGrantNotLive. A
-// release ends a grant this way when what it was granted cannot come back: its frozen source is
-// not the one served now (a type change), its lifetime is longer than the secret's max-grant
-// now, or the name's profile is not the one the request recorded; Create's reuse of a live grant
-// ends one for that last reason too, rather than hand back a grant whose release would end it
-// (reuseLiveGrant). A secret the policy merely stops serving (no value, a malformed tag) pauses
-// its grants instead, which release again once it is served. A grant another writer revoked
-// first is left as it is, with no second audit row.
-func (m *Machine) endGrant(ctx context.Context, grantID string, reason error) error {
-	tx, err := m.Store.Pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback(ctx)
-	var enrollmentID, requestID string
-	err = tx.QueryRow(ctx, `update grants set revoked_at=now(), revoked_by=$2 where id=$1 and revoked_at is null returning enrollment_id, request_id`, grantID, GrantEndedActor).
-		Scan(&enrollmentID, &requestID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return reason
-	}
-	if err != nil {
-		return err
-	}
-	rowDetail := auditDetail{"reason": reason.Error()}
-	if err := audit(ctx, tx, "grant.revoked", enrollmentID, requestID, &grantID, GrantEndedActor, rowDetail); err != nil {
-		return err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return err
-	}
-	// The grant's own release path reads no enrollment row here, so the line names the
-	// enrollment and nothing else of the session; the route's read fills the rest in
-	// (grantLogEvent).
-	m.logGrantRow("grant.revoked", GrantEndedActor, enrollmentRow{ID: enrollmentID}, requestID, grantID, rawJSON(rowDetail))
-	return reason
 }
 
 // release is one granted name's value, and when that value stops working for a type whose
@@ -1769,22 +1844,82 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 // ApplyDecision, whose attempt is abandoned when the request moved under it), and a grant whose own
 // row names another enrollment than the caller's is one its release refuses the caller anyway
 // (checkRelease, ErrNotYours).
+//
+// Reuse runs under set, the set Create captured, in two steps, as a release does (checkRelease).
+// The chain of each candidate is checked first, on the pool, where the chain check always ran
+// (verifyChain), and decides nothing on its own; Dispatch's answers (enr.Restricted, facts) came
+// before it, in Create. Then one fenced transaction (beginFenced) reads the head for share and
+// compares it with set before anything else, and holds that lock through the lookup, the
+// candidates' rows, the chain's verdict on each (chainVerdict) and every re-check, so every grant
+// end, a judge tag's included, commits under it, and a reuse answers only under the committed
+// head. A grant the lookup finds there that the chain check did not read, one made in between, is
+// passed over, and the ask is answered as if it were not there. A reuse writes no request, record
+// or decision, and leaves the grant's request with the revision it was decided under. A head
+// that moved ahead of set answers errPolicyBehind, or policy.ErrPolicyStale, with nothing
+// committed (Create's fenced). The chain check reads the live set's judge tags (Current.Get),
+// which is published only after its revision commits, never moves to an older revision, and is no
+// older than set, so a head compare that finds the head equal to set proves the chain read set's
+// revision too.
 func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, named bool, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
-	matches, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, named, sorted)
+	read, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, named, sorted)
+	if err != nil || len(read) == 0 {
+		return Request{}, false, err
+	}
+	chains := make(map[string]chainRead, len(read))
+	if !enr.Restricted {
+		for _, match := range read {
+			var c chainRead
+			c.recordID, c.err = m.verifyChain(ctx, match.grantID)
+			chains[match.grantID] = c
+		}
+	}
+	tx, err := m.beginFenced(ctx, set, false, pgx.TxOptions{})
 	if err != nil {
 		return Request{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	requestID, err := m.reuseUnder(ctx, tx, enr, sorted, lifetime, named, set, target, facts, narrowing, chains)
+	if err := tx.finish(ctx, m, err); err != nil || requestID == "" {
+		return Request{}, false, err
+	}
+	r, err := m.Get(ctx, requestID)
+	if err != nil {
+		return Request{}, false, err
+	}
+	return r, true, nil
+}
+
+// chainRead is what the chain check (verifyChain) read of one grant before the fenced
+// transaction: the record the grant rests on and the chain's refusal, nil where it verifies.
+type chainRead struct {
+	recordID string
+	err      error
+}
+
+// reuseUnder is reuseLiveGrant's checks in tx, its fenced transaction, over the candidates the
+// lookup finds there, newest first, each with the chain check chains read of it: the request the
+// first candidate that passes every check rests on, or "" where none does, with the grant ends the
+// checks made in tx.
+func (m *Machine) reuseUnder(ctx context.Context, tx *fencedTx, enr enrollmentRow, sorted []string, lifetime *int, named bool, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing, chains map[string]chainRead) (string, error) {
+	matches, err := matchingRequests(ctx, tx, reuseLookupQuery, enr.ID, lifetime, named, sorted)
+	if err != nil {
+		return "", err
 	}
 candidates:
 	for _, match := range matches {
 		if enr.Restricted {
-			if ended := m.endGrant(ctx, match.grantID, restrictedMember()); !errors.Is(ended, ErrGrantNotLive) {
-				return Request{}, false, ended
+			if ended := m.endGrant(ctx, tx, match.grantID, restrictedMember()); !errors.Is(ended, ErrGrantNotLive) {
+				return "", ended
 			}
-			return Request{}, false, nil
+			return "", nil
 		}
-		granted, err := requestedSecrets(ctx, m.Store.Pool, match.requestID)
+		chain, read := chains[match.grantID]
+		if !read {
+			continue
+		}
+		granted, err := requestedSecrets(ctx, tx, match.requestID)
 		if err != nil {
-			return Request{}, false, err
+			return "", err
 		}
 		if !sameTarget(granted, target) || !sameGitHubAppField(granted, narrowing) {
 			continue
@@ -1793,24 +1928,29 @@ candidates:
 		// its release does (checkRelease): the asked lifetime is only what the grant covers.
 		var rulesVersion, decidedBy string
 		var grantLifetime *int
-		if err := m.Store.Pool.QueryRow(ctx, `select rules_version, coalesce(decided_by, ''), lifetime_seconds from requests where id=$1`, match.requestID).Scan(&rulesVersion, &decidedBy, &grantLifetime); err != nil {
-			return Request{}, false, err
+		if err := tx.QueryRow(ctx, `select rules_version, coalesce(decided_by, ''), lifetime_seconds from requests where id=$1`, match.requestID).Scan(&rulesVersion, &decidedBy, &grantLifetime); err != nil {
+			return "", err
 		}
 		// The chain first, as a release checks it: one that fails, or a group approval that has
 		// lapsed, is passed over for the next candidate, its lines written as a release writes
 		// them.
-		if recordID, err := m.verifyChainForRelease(ctx, match.grantID, enr.ID, "reuse"); err != nil {
-			m.noteLapsedApprover(match.grantID, recordID, "reuse", granted, err)
+		if chain.err != nil {
+			err := m.chainVerdict(ctx, tx, set, match.grantID, enr.ID, chain.recordID, "reuse", granted, chain.err)
 			if errors.Is(err, ErrGrantChainInvalid) || errors.Is(err, ErrGrantNotLive) {
 				continue candidates
 			}
-			return Request{}, false, err
+			return "", err
 		}
 		recheck := rulesVersion != set.Version || anyServiceOwned(set, granted) || anyListed(set, granted) || anyGroupOwned(set, granted) || anyProjectTagged(set, granted) || personPodGrant(enr)
 		var requester policy.Requester
 		if recheck {
-			if requester, err = m.requester(ctx, m.Store.Pool, enr, facts); err != nil {
-				return Request{}, false, err
+			if requester, err = m.requester(ctx, tx, enr, facts); err != nil {
+				return "", err
+			}
+			// Create read Dispatch's project answers before this transaction: past their bound
+			// at this use they decide nothing (factsHeld).
+			if err := m.factsHeld(facts); err != nil {
+				return "", err
 			}
 		}
 		for _, g := range granted {
@@ -1824,14 +1964,14 @@ candidates:
 					// with: end the grant here as Values does, rather than leave it live and
 					// unrevoked, and answer no reusable grant so Create goes on to ask for the
 					// names afresh.
-					if ended := m.endGrant(ctx, match.grantID, err); !errors.Is(ended, ErrGrantNotLive) {
-						return Request{}, false, ended
+					if ended := m.endGrant(ctx, tx, match.grantID, err); !errors.Is(ended, ErrGrantNotLive) {
+						return "", ended
 					}
-					return Request{}, false, nil
+					return "", nil
 				case errors.Is(err, ErrGrantNotLive):
-					return Request{}, false, nil
+					return "", nil
 				case err != nil:
-					return Request{}, false, err
+					return "", err
 				}
 				// A max-grant added or lowered under the grant's own lifetime since its request
 				// was decided ends the grant for good at its next release (checkRelease): end it
@@ -1839,10 +1979,10 @@ candidates:
 				// lifetime takes a default the grant may only cover, shorter than the grant holds,
 				// which passed Create's own max-grant check, which reads the asked lifetime alone.
 				if limit, over := overMaxGrant(set, g.name, grantLifetime); over {
-					if ended := m.endGrant(ctx, match.grantID, fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit)); !errors.Is(ended, ErrGrantNotLive) {
-						return Request{}, false, ended
+					if ended := m.endGrant(ctx, tx, match.grantID, fmt.Errorf("%w: %w: %s now allows grants of at most %s", ErrGrantNotLive, ErrGrantRequiresLifetime, g.name, limit)); !errors.Is(ended, ErrGrantNotLive) {
+						return "", ended
 					}
-					return Request{}, false, nil
+					return "", nil
 				}
 			}
 			// The entry this name was granted under is not the one served now, or its kind has
@@ -1856,19 +1996,15 @@ candidates:
 				why = kindNarrowed(g.name, lost)
 			}
 			if why != nil {
-				if ended := m.endGrant(ctx, match.grantID, why); !errors.Is(ended, ErrGrantNotLive) {
-					return Request{}, false, ended
+				if ended := m.endGrant(ctx, tx, match.grantID, why); !errors.Is(ended, ErrGrantNotLive) {
+					return "", ended
 				}
-				return Request{}, false, nil
+				return "", nil
 			}
 		}
-		r, err := m.Get(ctx, match.requestID)
-		if err != nil {
-			return Request{}, false, err
-		}
-		return r, true, nil
+		return match.requestID, nil
 	}
-	return Request{}, false, nil
+	return "", nil
 }
 
 // RecordKind reads a credential-request record's own kind ("agent_secret" or

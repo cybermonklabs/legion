@@ -73,15 +73,41 @@ type PolicyQueryer interface {
 // ReadPolicyHead reads the head and its stored identity in one statement. A database whose first
 // complete load has not committed answers Revision zero, not an invented identity.
 func ReadPolicyHead(ctx context.Context, q PolicyQueryer) (PolicyHead, error) {
+	return readPolicyHead(ctx, q, true, "")
+}
+
+// ReadPolicyIdentity is ReadPolicyHead without the stored snapshot: the identity and the
+// validation pair alone, for a reader that compares the head rather than rebuilds it (the
+// broker_policy_age_seconds scrape).
+func ReadPolicyIdentity(ctx context.Context, q PolicyQueryer) (PolicyHead, error) {
+	return readPolicyHead(ctx, q, false, "")
+}
+
+// SharePolicyHead is ReadPolicyIdentity taking the head row for share, the first read of every
+// fenced decision and release transaction (requests' fence). The share lock lets fenced
+// operations run beside each other and makes CommitPolicyRevision, which locks the row for
+// update, wait until each of them has committed or rolled back; it holds until q's transaction
+// ends.
+func SharePolicyHead(ctx context.Context, q PolicyQueryer) (PolicyHead, error) {
+	return readPolicyHead(ctx, q, false, " for share of h")
+}
+
+// readPolicyHead is the one statement the three head reads make: the identity, the validation
+// pair and, with snapshot, the stored snapshot, followed by lock (empty for none).
+func readPolicyHead(ctx context.Context, q PolicyQueryer, snapshot bool, lock string) (PolicyHead, error) {
 	var h PolicyHead
 	var revision, validated *int64
 	var at *time.Time
+	columns := ""
+	dest := []any{&revision, &h.SnapshotDigest, &h.ProfileGeneration, &h.ProfileFileDigest, &h.ConfigurationDigest, &h.DescriptorVersion, &validated, &at}
+	if snapshot {
+		columns = ", r.snapshot"
+		dest = append(dest, &h.Snapshot)
+	}
 	err := q.QueryRow(ctx, `select h.revision, coalesce(r.snapshot_digest,''), coalesce(r.profile_generation,0),
 		coalesce(r.profile_file_digest,''), coalesce(r.configuration_digest,''), coalesce(r.descriptor_version,0),
-		h.validated_revision, h.validated_at, r.snapshot
-		from policy_head h left join policy_revisions r on r.revision=h.revision where h.singleton`).Scan(
-		&revision, &h.SnapshotDigest, &h.ProfileGeneration, &h.ProfileFileDigest, &h.ConfigurationDigest,
-		&h.DescriptorVersion, &validated, &at, &h.Snapshot)
+		h.validated_revision, h.validated_at`+columns+`
+		from policy_head h left join policy_revisions r on r.revision=h.revision where h.singleton`+lock).Scan(dest...)
 	if err != nil {
 		return PolicyHead{}, err
 	}

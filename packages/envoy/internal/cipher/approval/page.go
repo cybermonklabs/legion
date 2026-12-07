@@ -689,7 +689,10 @@ func firstRecordID(values []string) string {
 // whose token does not bind it to this session and to a printed set holding every record it
 // names, or whose token has expired. A POST whose session has lapsed decides nothing either, and
 // answers 200 with a page linking the first record the form names (writeSignedOut).
-// A signed scope that changed is refused for that record alone with SCOPE_CHANGED.
+// A signed scope that changed is refused for that record alone with SCOPE_CHANGED. A record the
+// broker process could not decide under the committed policy revision, after its one catch-up
+// (policy.ErrPolicyStale), stops the form there: it answers 503 POLICY_STALE naming the records it
+// committed before and every record it did not decide (writePolicyStale).
 // Each record is decided on its own by
 // requests.Machine.ApplyPageDecision under the session, so who may decide, the current policy and
 // RECORD_TERMINAL stay that function's: a replayed form decides nothing again. It answers 303 to
@@ -765,19 +768,28 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 	}
 	// A restricted member decides no secret request; refuse before any scope is disclosed.
 	restricted := approve && p.restrictedDecider(r.Context(), sess.Login)
-	var decided, ended bool
-	var refused []string
+	var decided, ended, stale bool
+	var refused, committed []string
 	for _, id := range decide {
 		outcome, code, made := "refused: "+requests.ErrRestrictedDecider.Error(), refusedRestricted, false
 		if !restricted {
 			outcome, code, made, ended = p.decide(r.Context(), id, approve, sess, digests[id])
 		}
 		decided = decided || made
-		if code != "" {
-			refused = append(refused, id+":"+code)
+		if made {
+			committed = append(committed, id)
 		}
 		slog.Info("approval page decision", "login", sess.Login, "record", id, "decision", form.Get("decision"),
 			"outcome", outcome)
+		if code == codePolicyStale {
+			// This broker process cannot use the committed policy revision, so no record after
+			// this one is decided either: the form stops here and answers which it decided.
+			stale = true
+			break
+		}
+		if code != "" {
+			refused = append(refused, id+":"+code)
+		}
 		if ended {
 			// The session ended after the route read it, so nothing after this record is
 			// decided either; what this POST did decide before it is recorded below all the same.
@@ -795,11 +807,35 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 		writeSignedOut(w, decide)
 		return
 	}
+	if stale {
+		writePolicyStale(w, decide, committed)
+		return
+	}
 	to := "/approve/" + decide[0] + "?decided=" + strings.Join(decide, ",")
 	if len(refused) > 0 {
 		to += "&refused=" + strings.Join(refused, ",")
 	}
 	redirect(w, http.StatusSeeOther, to)
+}
+
+// writePolicyStale answers a decision POST that stopped at a record the broker process could not
+// decide under the committed policy revision (requests' fence, policy.ErrPolicyStale): 503
+// POLICY_STALE, naming the records of decide this POST committed, each in its own transaction
+// before it stopped, and every other record of the form, which it did not decide. The person
+// sends the form again, or opens the requests again, once the broker has the revision.
+func writePolicyStale(w http.ResponseWriter, decide, committed []string) {
+	m := say("Policy behind", "The secrets broker's policy is behind the committed policy revision, so it stopped deciding this form. Try again shortly.")
+	if len(committed) > 0 {
+		m.Lines = append(m.Lines, "Decided: "+strings.Join(committed, ", ")+".")
+	}
+	var undecided []string
+	for _, id := range decide {
+		if !slices.Contains(committed, id) {
+			undecided = append(undecided, id)
+		}
+	}
+	m.Lines = append(m.Lines, "Not decided: "+strings.Join(undecided, ", ")+".")
+	writeMessage(w, http.StatusServiceUnavailable, codePolicyStale, m)
 }
 
 // refuseHeld asks the hold gate whether Dispatch holds login, the signed-in approver, and answers
@@ -885,6 +921,11 @@ const (
 	refusedTerminal    = "already-decided"
 )
 
+// codePolicyStale is what decide answers for a record the broker process could not decide under
+// the committed policy revision (policy.ErrPolicyStale), and the code of the form's 503 answer
+// (writePolicyStale): no per-record refusal, since it stops the whole form.
+const codePolicyStale = "POLICY_STALE"
+
 // decide decides one record under sess and answers what became of it, for the log, the code of
 // why the broker refused to decide it (refusalSentences), empty when it did not refuse or when the
 // page it lands on says why already, whether this POST decided it, and whether sess had ended: an
@@ -939,6 +980,8 @@ func (p *Page) decide(ctx context.Context, id string, approve bool, sess Session
 		return "already decided", refusedTerminal, false, false
 	case errors.Is(err, requests.ErrScopeChanged):
 		return "refused: " + err.Error(), refusedScope, false, false
+	case errors.Is(err, policy.ErrPolicyStale):
+		return "not decided: " + err.Error(), codePolicyStale, false, false
 	case errors.Is(err, requests.ErrGrantChainInvalid):
 		return "refused: " + err.Error(), refusedChain, false, false
 	case errors.Is(err, requests.ErrTargetRefused):

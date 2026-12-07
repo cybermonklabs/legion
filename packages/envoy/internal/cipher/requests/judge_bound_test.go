@@ -69,6 +69,17 @@ func judgeRun(t *testing.T, run time.Duration) (*clocktest.Fake, context.Context
 	return clocktest.New(end.Add(-run)), ctx
 }
 
+// onTheRunsClock sets fake as m's clock, as judgeRun's machine reads it, and gives m a policy on
+// the same clock, as cmd/cipherd gives the machine and its Current one clock: an approval's age
+// bound (PolicyAgeLimit) reads the policy's full-validation time on m's clock, and the fake stands
+// nearly an hour ahead of the wall clock the fixture's first policy loaded on. The new policy's
+// first load finds the fixture's revision unchanged and only validates it, at fake's time.
+func onTheRunsClock(t *testing.T, m *Machine, fake *clocktest.Fake) {
+	t.Helper()
+	m.Clock = fake
+	m.Policy = policytest.Bound(t, policytest.Loader(fixtureStore(m), fixtureService), m.Store, fake)
+}
+
 // TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow: the judge's approval asks Dispatch
 // again before its transaction, and the judge writes its request.judged row on what is left of its
 // run when that approval fails. The run is 2 seconds long (judgeRun): its end is its context's
@@ -100,7 +111,7 @@ func TestTheJudgedRowIsWrittenWhenTheDecisionsDispatchReadIsSlow(t *testing.T) {
 			const reason = "TEAM-7: rotate the deploy key"
 			req := pendingJudgeable(t, m, enr, key, reason, 600, "DEEL_API_KEY")
 			fake, ctx := judgeRun(t, run)
-			m.Clock = fake
+			onTheRunsClock(t, m, fake)
 			if private, err := m.JudgeProject(t.Context(), enr, "DEEL_API_KEY", reason); err != nil || private {
 				t.Fatalf("JudgeProject = %v, %v; want false: the run's own check passed", private, err)
 			}
