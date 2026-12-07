@@ -1,0 +1,56 @@
+package main
+
+import (
+	"context"
+	"log/slog"
+	"time"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotgithub"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+// mergeWindowEvaluator is the merge window's evaluator of repos the boot runs: it loads each
+// repository's snapshot from pool (delivery.LoadWindowSnapshot), asks the conflict worker the boot
+// names, posts the merge-window check run through gitHub at each repository's queue cap, and hands
+// each evaluation of a pass that judges a repository to bot (Evaluator.OnEvaluation), which only
+// keeps it.
+func mergeWindowEvaluator(boot bootConfig, pool *store.Pool, gitHub *githubapp.Client, repos []string, bot *mergebot.Bot) *mergewindow.Evaluator {
+	return &mergewindow.Evaluator{
+		Pool:      pool,
+		GitHub:    gitHub,
+		Worker:    conflicts.NewClient(boot.MergeWindowWorkerURL, nil),
+		Repos:     repos,
+		QueueCaps: boot.MergeWindowQueueCaps,
+		Log:       slog.Default(),
+		Load: func(ctx context.Context, repo string, now time.Time) (mergewindow.Snapshot, error) {
+			return delivery.LoadWindowSnapshot(ctx, pool, repo, now)
+		},
+		OnEvaluation: bot.OnEvaluation,
+	}
+}
+
+// newMergeBot is the merge bot the boot sets as the merge window evaluator's hook
+// (mergewindow.Evaluator.OnEvaluation): each repository in the mode modes gives it
+// (DISPATCH_MERGE_BOT_MODES), its records on pool (mergebotstore), its reads of GitHub through the
+// App's client (mergebotgithub), which hold no write, and each issue's results the gate's own
+// answer at a pull request's head, the read the results route makes (api.GateReader on the API's
+// Deps). Its loop (mergebot.Bot.Run) reads GitHub outside the window's passes.
+func newMergeBot(modes mergebot.Modes, pool *store.Pool, gitHub *githubapp.Client, deps api.Deps) *mergebot.Bot {
+	gate := api.NewGateReader(deps)
+	return &mergebot.Bot{
+		Modes:  modes,
+		Store:  mergebotstore.New(pool),
+		GitHub: mergebotgithub.New(gitHub),
+		Results: func(ctx context.Context, issueKey, head string) (mergebot.IssueResults, error) {
+			return gate.ResultsAt(ctx, issueKey, head)
+		},
+		Log: slog.Default(),
+	}
+}

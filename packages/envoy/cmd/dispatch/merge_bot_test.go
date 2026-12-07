@@ -1,0 +1,52 @@
+package main
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// The boot's merge window evaluator (mergeWindowEvaluator) hands each evaluation of a pass that
+// judges a repository to the boot's merge bot (newMergeBot): an evaluation of acme/widgets, which
+// the modes name print, that frees a pull request every fact of R1 holds for records one group
+// holding it at the bot's step, and the same evaluation of acme/gadgets, which they name off,
+// records nothing. An evaluator whose hook is not the bot fails, and so does a bot that records in
+// mode off.
+func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	repos := []string{"acme/widgets", "acme/gadgets"}
+	bot := newMergeBot(mergebot.Modes{"acme/widgets": mergebot.ModePrint, "acme/gadgets": mergebot.ModeOff}, database.Pool, nil, api.Deps{Store: database})
+	evaluator := mergeWindowEvaluator(bootConfig{MergeWindowWorkerURL: "http://merge-window.example:8780"}, database.Pool, nil, repos, bot)
+	if evaluator.OnEvaluation == nil {
+		t.Fatal("the boot's evaluator has no hook, so no pass reaches the merge bot")
+	}
+	head := strings.Repeat("1", 40)
+	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
+		Approvals: []mergewindow.Approval{{Reviewer: "alice", Commit: head}}, PassedChecks: []string{mergebot.CIOKCheck},
+		Mergeable: mergewindow.MergeableYes, Rank: mergewindow.DeliveryRank{Known: true}}
+	for _, repo := range repos {
+		evaluator.OnEvaluation(t.Context(), repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: strings.Repeat("b", 40),
+			PullRequests: []mergewindow.PullRequest{pr}}, mergewindow.Evaluation{Admissions: []mergewindow.Admission{{Number: 7, Head: head, Kind: mergewindow.Free}}})
+	}
+
+	bot.Step(t.Context())
+
+	records := mergebotstore.New(database.Pool)
+	group, held, err := records.LastGroup(t.Context(), "acme/widgets")
+	if err != nil || !held || len(group.Members) != 1 || group.Members[0].Number != 7 || group.Mode != mergebot.ModePrint {
+		t.Fatalf("the bot recorded %+v (%t, %v) for acme/widgets; want one group in print mode holding #7", group, held, err)
+	}
+	if group, held, err := records.LastGroup(t.Context(), "acme/gadgets"); err != nil || held {
+		t.Fatalf("the bot recorded %+v (%t, %v) for acme/gadgets, which is off; want nothing", group, held, err)
+	}
+	if !slices.Equal(evaluator.Repos, repos) {
+		t.Fatalf("the evaluator judges %v; want %v", evaluator.Repos, repos)
+	}
+}
