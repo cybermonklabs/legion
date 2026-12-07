@@ -5,11 +5,10 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
@@ -29,15 +28,12 @@ func runIssue(key string, at phase.Phase, status string) record.Issue {
 	return issue
 }
 
-// putRunIssue records issue through the record's own write (record.Postgres.PutIssue), the write
-// the workflow records every issue with, a root's next change among them.
+// putRunIssue records issue standing at its Phase (recordtest.SeedAt), through the record's own
+// write of an issue and the copy of where it stands (record.Postgres.PutStanding), the write the
+// workflow records every issue with, a root's next change among them.
 func putRunIssue(t *testing.T, st *Store, issue record.Issue) {
 	t.Helper()
-	if err := Transact(context.Background(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, issue)
-	}); err != nil {
-		t.Fatalf("record %s at generation %d: %v", issue.Key, issue.Generation, err)
-	}
+	recordtest.Seed(t, st.Pool(), issue, issue.Phase)
 }
 
 // runTreeGeneration is the tree_generation the record holds for key.

@@ -86,7 +86,7 @@ func (r *pauseRig) claim(role claim.Role, state supervise.ClaimState) supervise.
 	return c
 }
 
-// standAt moves LEGION-208 to at, as the workflow's moves leave it there (putOutboxIssue, seedAt):
+// standAt moves LEGION-208 to at, as the workflow's moves leave it there (putOutboxIssue):
 // its task at the place of at, with the runs of its places before and the open run there.
 func (r *pauseRig) standAt(at phase.Phase) {
 	r.t.Helper()

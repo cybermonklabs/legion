@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // The idle view reads the running steps of the issue as the issue's own record reads them
@@ -20,9 +21,10 @@ import (
 // the two to one answer. An issue whose two tasks stand at step 1 and at step 2 of `implementer
 // checker` reads both steps in both; one whose task stands at step 2 reads the checker's in both,
 // one at step 1 the implementer's, though it is a child of the issue at the checker's step, whose
-// steps a read over its tree root would answer; one held from step 2, its task running under the
-// issue's hold, reads the checker's held in both; and an issue with no plan rows reads the one
-// step of its phase in both.
+// steps a read over its tree root would answer; one held from step 2, its task held there for the
+// escalation, reads the checker's held in both; and an issue on the default plan of today's steps
+// reads the one step of its phase in both. Each issue is seeded over its plan's rows
+// (recordtest.SeedAt).
 //
 // The fault it catches is an idle view that reads one running step of several (its control: the
 // view's read of the single row of one step, which fails on the issue of two tasks).
@@ -74,14 +76,14 @@ func TestTheIdleViewReadsEachRunningStep(t *testing.T) {
 	child := issue("LEGION-209", phase.Implementing)
 	child.Tree = "LEGION-208"
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, seeded := range []record.Issue{issue("LEGION-208", phase.Step), child,
-			issue("LEGION-210", phase.Implementing), issue("LEGION-211", phase.Implementing), held} {
-			if err := records.PutIssue(ctx, tx, seeded); err != nil {
+		for key, positions := range map[string][]int{"LEGION-208": {2}, "LEGION-209": {1}, "LEGION-211": {1, 2}, "LEGION-212": {2}} {
+			if err := planAt(tx, key, positions...); err != nil {
 				return err
 			}
 		}
-		for key, positions := range map[string][]int{"LEGION-208": {2}, "LEGION-209": {1}, "LEGION-211": {1, 2}, "LEGION-212": {2}} {
-			if err := planAt(tx, key, positions...); err != nil {
+		for _, seeded := range []record.Issue{issue("LEGION-208", phase.Step), child,
+			issue("LEGION-210", phase.Implementing), issue("LEGION-211", phase.Implementing), held} {
+			if _, err := recordtest.SeedAt(ctx, tx, records, seeded, seeded.Phase); err != nil {
 				return err
 			}
 		}
@@ -133,10 +135,8 @@ func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 			}})
 	}
 	if err := Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Testing,
-			Generation: 1, Status: "testing", Rank: "A", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
-			return err
-		}
+		root := record.Issue{Key: "LEGION-208", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+			Generation: 1, Status: "testing", Rank: "A", LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
 		owner, err := claim.NewToken("legion", "LEGION-208", claim.RoleArchitect)
 		if err != nil {
 			return err
@@ -170,7 +170,12 @@ func TestTheIdleViewCarriesTheClaimOfEachOpenRun(t *testing.T) {
 		if _, err := start(tx, "a", 2, keyed); err != nil {
 			return err
 		}
-		_, err = start(tx, "b", 1, other)
+		if _, err = start(tx, "b", 1, other); err != nil {
+			return err
+		}
+		// The issue is seeded over its plan of two tasks and their runs, which the seed leaves as
+		// the test wrote them (recordtest.SeedAt).
+		_, err = recordtest.SeedAt(ctx, tx, records, root, phase.Testing)
 		return err
 	}); err != nil {
 		t.Fatalf("seed the issue, its plan and its runs: %v", err)

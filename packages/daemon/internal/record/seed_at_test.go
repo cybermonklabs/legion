@@ -176,9 +176,11 @@ func seedTodaysTask(t *testing.T, ctx context.Context, tx pgx.Tx, issue Issue, a
 	// The run of the task's own place stays open where the issue entered its phase and the run
 	// goes on: at a working phase, whose entry opened it (workflow's enter, startStep), and under a
 	// hold of the task, which keeps it open. A stop ended it, a wait on the children holds the
-	// start that would open it, and a done task ended every run.
+	// start that would open it, a hold for the children starts no retro (workflow's
+	// StartHeldRetro starts it once nothing holds it), and a done task ended every run.
 	stopped := at == phase.Held && issue.Hold.Reason == HoldTaskStopped
-	open := state == TaskRunning && at != phase.AwaitingChildren && !stopped
+	forChildren := at == phase.Held && issue.Hold.Reason == HoldForChildren
+	open := state == TaskRunning && at != phase.AwaitingChildren && !stopped && !forChildren
 	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)

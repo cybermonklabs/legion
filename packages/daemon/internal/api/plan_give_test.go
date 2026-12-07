@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -504,7 +505,7 @@ func TestAGiversGiveAgainAtGenerationZeroWritesNothing(t *testing.T) {
 // generation 2, recorded as having left the tree LEGION-208. With its run, its plan of generation 1
 // is carried to generation 2 with each task where it stood (record.Store.CarryPlan, carried), and
 // it stands over those rows in the phase it ran in; without, it stands at admitted and nothing is
-// carried (seedAtIn).
+// carried (recordtest.SeedAt).
 func (w planWorld) handedOver(t *testing.T, run bool) {
 	t.Helper()
 	at := phase.Admitted
@@ -517,9 +518,10 @@ func (w planWorld) handedOver(t *testing.T, run bool) {
 				return err
 			}
 		}
-		return seedAtIn(ctx, tx, record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main",
+		_, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: "LEGION-209", Repo: "acme/widgets", DefaultBranch: "main",
 			GitHubRepo: "acme/widgets", Tree: "LEGION-209", Project: testProject, Title: "LEGION-209", Generation: 2,
 			Status: "in_progress", HandedOver: true, HandedOverFrom: "LEGION-208"}, at)
+		return err
 	}); err != nil {
 		t.Fatalf("hand LEGION-209 over: %v", err)
 	}

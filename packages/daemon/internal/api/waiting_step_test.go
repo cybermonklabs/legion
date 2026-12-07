@@ -60,7 +60,7 @@ func seedAWaitsForTheTester(t *testing.T, h *harness, key string) {
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
-	// The issue is seeded over the plan's rows, which say where it stands (seedAt).
+	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
 	seedIssueAt(t, h, key, phase.Testing)
 	token, err := claim.NewToken(testProject, key, claim.RoleTester)
 	if err != nil {

@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -140,7 +141,7 @@ func TestTheRunsBeforeTheRetroBesideTheMergeKeepTheirLineAndItsWayBackDropsTheMa
 // that started after the migration, on the line of the retro beside the merge, and LEGION-209 from
 // retro on a run that started before it, on the line of the release before; the record's own
 // writers write both, the task's move (record.Postgres.MoveTask), its hold
-// (record.Postgres.HoldTask) and the issue's write (record.Postgres.PutIssue). The store holds
+// (record.Postgres.HoldTask) and the issue's seed over its task (recordtest.SeedAt). The store holds
 // every migration of this release, 20261204000100_task_held's plan_tasks_hold_reason_held_check
 // among them, as a rollback to the release of that migration keeps it, so the way back runs
 // against that check, which a move that wrote the task running with its hold reason kept would
@@ -192,8 +193,8 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 				}
 			}
 			hold := seed.hold
-			if err := records.PutIssue(ctx, tx, record.Issue{Key: seed.key, Tree: seed.key, Project: "LEGION", Title: seed.key, Phase: phase.Held, Hold: &hold,
-				Generation: seed.generation, Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}); err != nil {
+			if _, err := recordtest.SeedAt(ctx, tx, records, record.Issue{Key: seed.key, Tree: seed.key, Project: "LEGION", Title: seed.key, Hold: &hold,
+				Generation: seed.generation, Status: "in_progress", Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}, phase.Held); err != nil {
 				return err
 			}
 			if err := records.MarkRunStarted(ctx, tx, seed.key, seed.generation, seed.key, given); err != nil {
@@ -253,7 +254,8 @@ func TestTheWayBackOfTheRetroBesideTheMergeHoldsAParentForItsChildrenAsTheReleas
 // beside the merge, workflow's giveRetroBesideMerge), which the release before opens only at the
 // done that closes the issue and refuses to open on a run that holds one (its
 // OpenRetroAfterClose). The way back of 20261201090000 takes each such retro off its run, here as
-// the record's and the store's own writers seed them, each run at generation 1. LEGION-212's
+// the record's and the store's own writers seed them, each run at generation 1, each issue standing
+// at its phase (recordtest.SeedAt). LEGION-212's
 // retro ended in merging and keeps its retro's start, so the release before reads a run that had
 // its retro, whose close owes none. LEGION-213's ended on a parent held from merging for its
 // children, its task held for its children at its merge's place as this release holds it,
@@ -322,7 +324,7 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 		}
 		for _, seed := range seeds {
 			key := seed.issue.Key
-			if err := records.PutIssue(ctx, tx, seed.issue); err != nil {
+			if _, err := recordtest.SeedAt(ctx, tx, records, seed.issue, seed.issue.Phase); err != nil {
 				return err
 			}
 			if err := records.MarkRunStarted(ctx, tx, key, 1, key, given); err != nil {
@@ -409,7 +411,9 @@ func TestTheWayBackOfTheRetroBesideTheMergeTakesEachRetroOpenedInTheWorkflowOffI
 			from outbox where kind in ('retro_bound', 'supervise') order by issue, kind, payload->>'retroRun' nulls first`
 		served = `select c.issue || ' ' || c.serving_retro_run::text || ' ' || coalesce(d.retro_run::text, 'none')
 			from claims c left join pending_task_deliveries d on d.claim_token = c.token order by c.issue`
-		steps = `select issue || ' ' || kind || ' ' || run from step_starts order by issue, kind`
+		// The step rows the test wrote, of task a: the seeds' runs, of the task default, are the walk
+		// each seed stood its issue on.
+		steps = `select issue || ' ' || kind || ' ' || run from step_starts where task = 'a' order by issue, kind`
 	)
 	before := rowsByFirstWord(t, store, runs)
 	for _, run := range []string{"LEGION-212/1", "LEGION-213/1", "LEGION-214/1", "LEGION-215/1", "LEGION-216/1", "LEGION-217/1", "LEGION-218/1", "LEGION-219/1", "LEGION-220/1"} {

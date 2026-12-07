@@ -47,8 +47,9 @@ func seedStoredClaim(t *testing.T, pool *pgxpool.Pool, tree, issue string, token
 }
 
 // startRoleStep starts the run of key's running step that role works, as the issue stands in the
-// store, under token, as the daemon's start writes it (workflow's startStep): so the record names
-// token the claim of that step's open run.
+// store, under token, as the daemon's start writes it (workflow's startStep: the open run of its
+// own place, which the seed opened under the role's own claim, ended first, as the start's settle
+// ends it): so the record names token the claim of that step's open run.
 func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token claim.Token) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -64,6 +65,17 @@ func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role
 				continue
 			}
 			place := step.Place.StepPlace(step.Task)
+			open, err := records.OpenRuns(ctx, tx, []string{key})
+			if err != nil {
+				t.Fatalf("read the open runs of %s: %v", key, err)
+			}
+			for _, run := range open {
+				if run.Ref.Place() == place {
+					if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+						t.Fatalf("end the open run of %s at %+v: %v", key, place, err)
+					}
+				}
+			}
 			if _, err := records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: issue.Generation, StartedAt: at,
 				Record: func(record.StepRef) record.StepRecord {
 					return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(token), Generation: issue.Generation, StartedAt: &at}

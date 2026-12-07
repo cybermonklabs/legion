@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/projection"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
@@ -79,14 +80,14 @@ func waitingStore(t *testing.T) (*store.Store, record.Store, []record.DesignStep
 	return testpg.CloneStore(t, "legion_api_test"), record.NewStore(), config.DesignGateRootIssues.Steps()
 }
 
-// seedWaitIssue records one issue of this file's fixture standing at its Phase (seedAtIn), and its
+// seedWaitIssue records one issue of this file's fixture standing at its Phase (recordtest.SeedAt), and its
 // tree lifecycle when it is a root the daemon has started: a lifecycle open under the workflow is
 // what says the tree runs.
 func seedWaitIssue(t *testing.T, st *store.Store, records record.Store, issue record.Issue, lifecycle bool) {
 	t.Helper()
 	ctx := context.Background()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := api.SeedAtIn(ctx, tx, issue, issue.Phase); err != nil {
+		if _, err := recordtest.SeedAt(ctx, tx, record.NewStore(), issue, issue.Phase); err != nil {
 			return err
 		}
 		if !lifecycle {

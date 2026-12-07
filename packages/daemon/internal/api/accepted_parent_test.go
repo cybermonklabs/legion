@@ -18,7 +18,7 @@ import (
 )
 
 // acceptPhase moves the root of the status harness's tree into at, the phase that makes it an
-// ancestor the daemon has already accepted (setIssue, through seedAtIn).
+// ancestor the daemon has already accepted (setIssue, through recordtest.SeedAt).
 func acceptPhase(t *testing.T, h *harness, key string, at phase.Phase) {
 	t.Helper()
 	setIssue(t, h, key, func(issue *record.Issue) { issue.Phase = at })

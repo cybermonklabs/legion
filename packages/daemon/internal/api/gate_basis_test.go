@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -202,11 +203,11 @@ func gateEventsOf(t *testing.T, h *harness, issue string) int {
 	return count
 }
 
-// putBasisRecord records P as the daemon would record a tree root in phase at (seedAt), and takes
+// putBasisRecord records P as the daemon would record a tree root in phase at (recordtest.SeedAt), and takes
 // the record away, with its plan rows and its runs, when the test ends.
 func putBasisRecord(t *testing.T, h *harness, at phase.Phase) {
 	t.Helper()
-	seedAt(t, h.store.Pool(), record.Issue{
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
 		Key: basisP, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: basisP, Project: testProject,
 		Title: basisP, Status: "in_progress",
 	}, at)

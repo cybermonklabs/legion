@@ -31,9 +31,9 @@ func ownersArchitect(t *testing.T, key string) claim.Token {
 }
 
 // planByOwner writes key's plan `implementer tester` at its generation, in place of the plan of
-// one task its seed walked (replaceSeededPlan), with task a running at place, as the plan's walk
-// leaves it there: the seed again of key at the phase of place moves task a there, with its runs
-// (seedIssueAt).
+// one task its seed walked, which it deletes, with task a running at place, as the plan's walk
+// leaves it there: the seed again of key at the phase of place moves task a there, with its runs,
+// and ends the open run of the deleted plan's task (seedIssueAt).
 func planByOwner(t *testing.T, pool *pgxpool.Pool, key string, place record.TaskPlace) {
 	t.Helper()
 	inTx(t, pool, func(tx pgx.Tx) {
@@ -51,7 +51,7 @@ func planByOwner(t *testing.T, pool *pgxpool.Pool, key string, place record.Task
 		}
 		at := record.PhaseAt(record.Line(steps, true), place, record.TaskRunning)
 		for _, put := range []func() error{
-			func() error { return replaceSeededPlan(ctx, tx, records, *stored) },
+			func() error { return records.DeletePlan(ctx, tx, key, stored.Generation) },
 			func() error { return records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps) },
 			func() error { _, err := seedIssueAt(ctx, tx, records, *stored, at); return err },
 		} {
@@ -127,7 +127,6 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 	t.Run("a stopped task and a parent held for its children", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		planByOwner(t, pool, heldTesting, record.TaskPlace{Kind: record.PlaceStep, Position: 2})
-		countStart(t, pool, engine, heldTesting)
 		stopByOwner(t, pool, admission, engine, heldTesting)
 		planByOwner(t, pool, inRetro, record.TaskPlace{Kind: record.PlaceRetro})
 		holdForChildren(t, pool, inRetro)
@@ -137,7 +136,7 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 		if root := issue(t, pool, finishedRoot); root.Generation != 2 || root.Lingers() {
 			t.Fatalf("the reopened root = %#v, want generation 2, no longer lingering: the promotion this case reads did not run", root)
 		}
-		assertStepWrites(t, pool, heldTesting, start("step", 2, 1, 1).of("a"), end("stopped", "step", 2, 1, 1).of("a"))
+		assertStepWrites(t, pool, heldTesting, end("stopped", "step", 2, 1, 1).of("a"))
 		assertStepWrites(t, pool, inRetro)
 		for _, held := range []struct {
 			key    string
@@ -155,13 +154,11 @@ func TestAStoppedTaskAndAHeldParentGetNoWorkFromAPromotion(t *testing.T) {
 
 	t.Run("the same tree with no plan rows, as today", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
-		countStart(t, pool, engine, heldTesting)
-		countStart(t, pool, engine, inRetro)
 		closeFinishingTree(t, pool, admission, engine)
 		reopenFinishingTree(t, pool, admission, engine)
 
-		assertStepWrites(t, pool, heldTesting, start("step", 3, 1, 1), end("stopped", "step", 3, 1, 1), start("step", 3, 1, 2))
-		assertStepWrites(t, pool, inRetro, start("retro", 0, 1, 1), end("stopped", "retro", 0, 1, 1), start("retro", 0, 1, 2))
+		assertStepWrites(t, pool, heldTesting, end("stopped", "step", 3, 1, 1), start("step", 3, 1, 2))
+		assertStepWrites(t, pool, inRetro, end("stopped", "retro", 0, 1, 1), start("retro", 0, 1, 2))
 		if n := phaseStarts(t, pool, inRetro, claim.RoleImplementer, phase.Retro); n != 1 {
 			t.Fatalf("the promotion started %s's implementer in retro %d times, want once", inRetro, n)
 		}

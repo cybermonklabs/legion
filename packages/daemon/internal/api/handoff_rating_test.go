@@ -18,6 +18,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -675,7 +677,7 @@ func TestPlanRatingCasesGolden(t *testing.T) {
 
 // unholding is a handler the harness runs ahead of the workflow. For a completion of an issue it
 // names that stands held, it gives the issue back the phase it was held from inside the fact's own
-// transaction, as an architect's retry of the hold leaves it (workflow's retryPhase; seedAtIn,
+// transaction, as an architect's retry of the hold leaves it (workflow's retryPhase; recordtest.SeedAt,
 // which releases its task there): the retry committing after the completion route read the issue
 // held and before the fact took the lock every fact applies under. So the route reads one phase
 // and the workflow another.
@@ -690,7 +692,8 @@ func (u unholding) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (inta
 	if err != nil || issue == nil || issue.Phase != phase.Held || issue.Hold == nil {
 		return intake.Result{}, err
 	}
-	return intake.Result{}, seedAtIn(ctx, tx, *issue, issue.Hold.From)
+	_, err = recordtest.SeedAt(ctx, tx, record.NewStore(), *issue, issue.Hold.From)
+	return intake.Result{}, err
 }
 
 // ratedStepRecords is how many of the step records key's outbox holds carry a rating of the plan.
@@ -880,4 +883,25 @@ func TestALateCompletionWhileTheIssueStandsInRetroEndsNoRetro(t *testing.T) {
 	if got := ratedStepRecords(t, h, "LEGION-208"); got != 0 {
 		t.Fatalf("LEGION-208 has %d rated step records after the reviewer's late completion, want none", got)
 	}
+}
+
+// runPhaseOf is the phase a completion of token on key is of as the record reads it now: the
+// phase of the run token runs, or last ran, at the issue's generation (record.Store.RunPhase), and
+// whether it runs or ran one there.
+func runPhaseOf(t *testing.T, h *harness, key string, token claim.Token) (phase.Phase, bool) {
+	t.Helper()
+	var at phase.Phase
+	var ran bool
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return err
+		}
+		at, ran, err = records.RunPhase(ctx, tx, key, issue.Generation, token)
+		return err
+	}); err != nil {
+		t.Fatalf("read the phase of %s's run on %s: %v", token, key, err)
+	}
+	return at, ran
 }

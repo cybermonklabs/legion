@@ -79,7 +79,7 @@ func (r *awaitRig) made() []streamWait {
 // (workflow's startStep: the open run of its own place ended first, as the start's settle ends it,
 // then a run inserted at the place's next count, with the claim and the moment), so the record
 // names agent the claim of that step's open run, whichever claim the issue's seed opened it under
-// (seedAt).
+// (recordtest.SeedAt).
 func (r *awaitRig) runs(t *testing.T, issue string, place record.StepPlace, agent claim.Token) {
 	t.Helper()
 	at := time.Now().UTC().Truncate(time.Microsecond)

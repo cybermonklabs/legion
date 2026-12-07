@@ -48,7 +48,7 @@ func newRetroBesideMergeClaim(t *testing.T, h *harness) (liveClaim, uint64) {
 	}); err != nil {
 		t.Fatalf("stand the task of %s at its merge: %v", key, err)
 	}
-	// The issue is seeded over the plan's rows, which say where it stands (seedAt).
+	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
 	seedIssueAt(t, h, key, phase.Merging)
 	implementer := newLiveClaim(t, h, key, claim.RoleImplementer)
 	run := seedRetroAfterClose(t, h, key, implementer.token)

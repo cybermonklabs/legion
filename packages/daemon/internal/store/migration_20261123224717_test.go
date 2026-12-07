@@ -19,10 +19,10 @@ import (
 // through everything before it whatever lands beside it.
 const membersOwedVersion = 20261123224717
 
-// putIssueVersions are the migrations above this one that add a column PutIssue writes, or one it
-// reads to write it, each applied before the seed: the waiting line's issue priority
-// (issues.priority), the P0 start's resolved priority (issues.resolved_known, resolved_priority
-// and priority_from), the observed step role (issues.observed_step_role,
+// putIssueVersions are the migrations above this one that add a column the seed's other writes
+// write, or one they read to write it, each applied before the seed: the waiting line's issue
+// priority (issues.priority), the P0 start's resolved priority (issues.resolved_known,
+// resolved_priority and priority_from), the observed step role (issues.observed_step_role,
 // migration_20261130141611_test.go), the close wait's columns (the done-by-checks migration,
 // migration_20261201223437_test.go), the step wait (plan_tasks.step_wait, which the observed
 // step role reads to leave out a step that waits for its agent, pods.StepRoleSQL) and the
@@ -52,10 +52,9 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 	ctx := context.Background()
 	store := emptyStore(t)
 	migrateThrough(t, store, membersOwedVersion-1)
-	// The seed goes through this release's PutIssue, which writes a column each of
-	// putIssueVersions adds above this migration, or reads one to write it. Those are applied with
-	// the seed's schema, and Migrate, which decides each migration on its own row, then applies
-	// this one; none reads or writes another's column.
+	// The seed's writes write a column each of putIssueVersions adds above this migration, or read
+	// one to write it. Those are applied with the seed's schema, and Migrate, which decides each
+	// migration on its own row, then applies this one; none reads or writes another's column.
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
@@ -91,9 +90,17 @@ func TestTheMembersOwedMarkComesOnlyOnRootsWhoseReadmissionHasStillToRun(t *test
 		{Key: "LEGION-9", Tree: "LEGION-1", Project: "LEGION", Title: "child", Parent: &parent, Phase: phase.Admitted, Generation: 1,
 			Status: "todo", DispatchStatus: "todo", Rank: "B", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"},
 	}
+	// Each issue is written as the release before wrote it, its phase among its columns: this
+	// release's write of an issue (record.Postgres.PutStanding, recordtest.SeedAt) names the
+	// issue's own state (issues.issue_state) and its seed writes runs of the step-run row
+	// (20261207052831), neither of which this schema holds.
 	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range seed {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := tx.Exec(ctx, `insert into issues (key, tree, project, title, parent, phase, generation, status, dispatch_status, rank,
+				handed_over, linger_until, last_dispatch_seq, repo, default_branch, github_repo)
+				values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, 1, $13, $14, $15)`,
+				issue.Key, issue.Tree, issue.Project, issue.Title, issue.Parent, string(issue.Phase), int64(issue.Generation), issue.Status,
+				issue.DispatchStatus, issue.Rank, issue.HandedOver, issue.LingerUntil, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
 				return err
 			}
 		}

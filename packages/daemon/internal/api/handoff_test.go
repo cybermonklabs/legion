@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -233,10 +234,10 @@ func seedIssueAt(t *testing.T, h *harness, key string, at phase.Phase) {
 }
 
 // seedIssueOn records key as a root at the given phase on repo, the repository its record names
-// (seedAt).
+// (recordtest.SeedAt).
 func seedIssueOn(t *testing.T, h *harness, key string, at phase.Phase, repo string) {
 	t.Helper()
-	seedAt(t, h.store.Pool(), record.Issue{
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
 		Key: key, Repo: repo, DefaultBranch: "main", GitHubRepo: repo, Tree: key, Project: testProject, Title: key, Generation: 1, Status: "in_progress",
 	}, at)
 }

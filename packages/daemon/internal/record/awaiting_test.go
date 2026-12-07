@@ -58,7 +58,8 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		}
 
 		// The handout takes the highest sequence the record holds of the issue, every fence of its
-		// asks included, and clears what the architect handed back; a stale copy written over it
+		// asks included, and clears what the architect handed back; a stale copy written over it,
+		// as the daemon writes an issue (PutStanding, at the awaiting_person its wait stands it in),
 		// moves neither.
 		must(t, records.StartHandout(ctx, tx, "LEGION-1"))
 		after, err := records.Issue(ctx, tx, "LEGION-1")
@@ -66,7 +67,7 @@ func TestAWaitRoundTripsAndOnlyItsOwnWritersMoveTheSequences(t *testing.T) {
 		if after.HandoutSeq != 12 || after.DeclaredSeq != 0 {
 			t.Fatalf("handout_seq = %d, declared_seq = %d, want 12 and nothing declared", after.HandoutSeq, after.DeclaredSeq)
 		}
-		must(t, records.PutIssue(ctx, tx, waiting))
+		must(t, records.PutStanding(ctx, tx, waiting, PhaseCopy{Phase: phase.AwaitingPerson}))
 		kept, err := records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if kept.HandoutSeq != 12 || kept.DeclaredSeq != 0 {
@@ -159,7 +160,7 @@ func TestAnAnswersReviewedVersionIsReadOnlyBesideTheAnswerItWasWrittenWith(t *te
 		}
 
 		waiting.Awaiting = &Awaiting{Ask: "ask-q", AnsweredAt: &at, AnsweredBy: AnsweredByAsk, AnsweredDetail: "ask-q", Since: EventMark{Seq: 11, At: at}}
-		must(t, records.PutIssue(ctx, tx, waiting))
+		must(t, records.PutStanding(ctx, tx, waiting, PhaseCopy{Phase: phase.AwaitingPerson}))
 		read, err = records.Issue(ctx, tx, "LEGION-1")
 		must(t, err)
 		if read.Awaiting == nil || read.Awaiting.AnsweredDocument != nil {

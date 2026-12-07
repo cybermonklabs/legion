@@ -68,7 +68,7 @@ func seedImplementerPass(t *testing.T, h *harness, key string, pass int) {
 
 // holdForTheStop records key, whose plan rows stand its task stopped at the tester's step, held
 // from testing for the stop, as the owner's stop leaves it (workflow's stopTask holds the issue
-// from the phase the task stood in): seeded at testing over those rows, then held (seedAtIn).
+// from the phase the task stood in): seeded at testing over those rows, then held (recordtest.SeedAt).
 func holdForTheStop(t *testing.T, h *harness, key string) {
 	t.Helper()
 	seedIssueAt(t, h, key, phase.Testing)
@@ -81,7 +81,7 @@ func holdForTheStop(t *testing.T, h *harness, key string) {
 // that task's count of returns, never the implementer's phases row's: a new task at pass 0 takes no
 // key an earlier task of the issue used. The task is the plan's one task whatever its state
 // (record.StoredPlan.Task), a stopped one among them, whose issue is held for the stop. Each case
-// writes its plan rows first and seeds the issue over them (seedAt).
+// writes its plan rows first and seeds the issue over them (recordtest.SeedAt).
 func TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows(t *testing.T) {
 	h, _ := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	for _, tc := range []struct {

@@ -51,7 +51,7 @@ func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, p
 
 // keyedTester records LEGION-209, a child of LEGION-208 testing, and the open run of its tester's
 // step, step 2 of task a of `implementer:a tester:a reviewer`, under key a's claim, `…-implementer`:
-// the plan's rows and the run first, and the issue seeded over them (seedAt).
+// the plan's rows and the run first, and the issue seeded over them (recordtest.SeedAt).
 func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -124,7 +124,7 @@ const acmeImplementer claim.Token = "legion-acme-acme-7-implementer"
 
 // otherProjectsStep records ACME-7 and the open run of its implementer's step as ACME's daemon
 // writes them on the database the two projects share: the run of step 2 of task default, under
-// ACME's claim, which the claims table holds idle, and the issue over its plan's rows (seedAt). It
+// ACME's claim, which the claims table holds idle, and the issue over its plan's rows (recordtest.SeedAt). It
 // returns that claim as the store holds it.
 func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	t.Helper()

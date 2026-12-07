@@ -45,7 +45,7 @@ func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", root, err)
 	}
-	// The issue is seeded over the plan's rows, which say where it stands (seedAt), and its
+	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt), and its
 	// architect, the plan's giver, is live.
 	h.recordIssue(record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
 		Project: testProject, Title: root, Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true,

@@ -376,11 +376,15 @@ func resumeTaskOf(t testing.TB, pool *pgxpool.Pool, engine *workflow.Engine, key
 	return task
 }
 
-// putIssue seeds issue standing at its Phase (seedAt): a seed again of an issue the test seeded
+// putIssue seeds issue standing at its Phase (seedPut): a seed again of an issue the test seeded
 // before moves it there.
 func putIssue(t *testing.T, pool *pgxpool.Pool, issue record.Issue) {
 	t.Helper()
-	seedAt(t, pool, issue, issue.Phase)
+	inTx(t, pool, func(tx pgx.Tx) {
+		if err := seedPut(context.Background(), tx, record.NewStore(), issue); err != nil {
+			t.Fatalf("seed %s at %s: %v", issue.Key, issue.Phase, err)
+		}
+	})
 }
 
 // seedSlotted records key as a running root of its own tree: its record, its admission slot and

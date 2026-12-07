@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 )
 
 // A sub-architect holds a grant for the whole tree, so it can name any issue of it, but
@@ -43,7 +44,7 @@ func TestASubArchitectReleasesAndRerunsOnlyIssuesUnderItsOwn(t *testing.T) {
 		{siblingRunning, sibling, "in_progress", phase.Implementing}, {siblingDone, sibling, "done", phase.Done},
 	} {
 		parent := grandchild.parent
-		seedAt(t, h.store.Pool(), record.Issue{
+		recordtest.Seed(t, h.store.Pool(), record.Issue{
 			Key: grandchild.key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: grandchild.key, Parent: &parent,
 			Status: grandchild.status, DispatchStatus: grandchild.status,
 		}, grandchild.at)

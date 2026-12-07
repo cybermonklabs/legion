@@ -217,18 +217,6 @@ func assertNoRunOpenWhereItsIssueNoLongerStands(t *testing.T, pool *pgxpool.Pool
 	})
 }
 
-// runningFinishingTree is the finishing tree (seedFinishingTree) with each issue that stands in a
-// step running it: a start of this release counted for each, as the transition or the promotion
-// that started it writes.
-func runningFinishingTree(t *testing.T) (*pgxpool.Pool, *Admission, intake.Handler) {
-	t.Helper()
-	pool, admission, engine := seedFinishingTree(t)
-	for _, key := range []string{finishedRoot, planning, heldTesting, inRetro, awaiting, inAccepting} {
-		countStart(t, pool, engine, key)
-	}
-	return pool, admission, engine
-}
-
 // The end of a step's run reads what the fact changed and no other issue's runs: a fact that takes
 // one issue out of its step makes as many statements reading as many rows with 200 runs open in
 // the store, each of an issue of its own tree standing in its step, as with 2. The fact ends the
@@ -238,7 +226,7 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 	type cost struct{ statements, rows int64 }
 	measure := func(t *testing.T, others int) cost {
 		t.Helper()
-		pool, _, engine := runningFinishingTree(t)
+		pool, _, engine := seedFinishingTree(t)
 		inTx(t, pool, func(tx pgx.Tx) {
 			ctx, records := context.Background(), record.NewStore()
 			for i := range others {
@@ -265,7 +253,7 @@ func TestTheEndOfARunReadsNoOtherIssuesRuns(t *testing.T) {
 			t.Fatalf("park %s: %v", planning, err)
 		}
 		measured := cost{counter.sent.Load(), counter.rows.Load()}
-		assertStepWrites(t, pool, planning, start("step", 1, 1, 1), end("stopped", "step", 1, 1, 1))
+		assertStepWrites(t, pool, planning, end("stopped", "step", 1, 1, 1))
 		var open int
 		if err := pool.QueryRow(context.Background(), `select count(*) from step_starts where run = 'open' and issue ~ '^LEGION-6[0-9]{3}$'`).Scan(&open); err != nil || open != others {
 			t.Fatalf("open runs of the other issues = %d, %v; want all %d still open", open, err, others)
@@ -407,7 +395,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 	for _, kind := range kinds {
 		for _, tc := range moves[kind] {
 			t.Run(kind+"/"+tc.name, func(t *testing.T) {
-				pool, admission, engine := runningFinishingTree(t)
+				pool, admission, engine := seedFinishingTree(t)
 				tc.arrange(t, pool, admission, engine)
 				var before, kept record.Issue
 				if tc.leaves != "" {
@@ -457,7 +445,7 @@ func TestEveryWayOutOfAStepEndsItsRun(t *testing.T) {
 		}
 	}
 	t.Run("a way out neither the workflow nor admission knows", func(t *testing.T) {
-		pool, admission, engine := runningFinishingTree(t)
+		pool, admission, engine := seedFinishingTree(t)
 		if _, err := applyRankedFact(t, context.Background(), pool, "controller", "the-unknown-way-out", intake.ControllerTick{}, engine, admission, wayOut{}); err != nil {
 			t.Fatalf("apply the unknown way out: %v", err)
 		}

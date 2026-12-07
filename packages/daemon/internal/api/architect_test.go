@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -673,12 +674,12 @@ func newArchitectHarnessGating(t *testing.T, steps []record.DesignStep, grants *
 
 func seedTree(t *testing.T, h *harness, root string, children ...string) {
 	t.Helper()
-	seedAt(t, h.store.Pool(), record.Issue{
+	recordtest.Seed(t, h.store.Pool(), record.Issue{
 		Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Status: "in_progress",
 	}, phase.Planning)
 	for _, child := range children {
 		parent := root
-		seedAt(t, h.store.Pool(), record.Issue{
+		recordtest.Seed(t, h.store.Pool(), record.Issue{
 			Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent,
 			Status: "in_progress",
 		}, phase.Planning)
@@ -1011,7 +1012,7 @@ func TestABrokenParentChainIsTheTreeRootArchitects(t *testing.T) {
 		{Key: "LEGION-211", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "no parent", Status: "needs_review"},
 		{Key: "LEGION-212", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: testProject, Title: "unrecorded parent", Parent: &unrecorded, Status: "needs_review"},
 	} {
-		seedAt(t, h.store.Pool(), child, phase.Accepting)
+		recordtest.Seed(t, h.store.Pool(), child, phase.Accepting)
 	}
 	root := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	subArchitect := newLiveClaimIn(t, h, "LEGION-208", "LEGION-209", claim.RoleArchitect)
@@ -1351,7 +1352,7 @@ func TestRerunMovesAChildOfTheTreeByItsDispatchStatus(t *testing.T) {
 }
 
 // setIssue rewrites one recorded issue in place, standing where its Phase says after change
-// (seedAtIn).
+// (recordtest.SeedAt).
 func setIssue(t *testing.T, h *harness, key string, change func(*record.Issue)) {
 	t.Helper()
 	err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -1363,7 +1364,8 @@ func setIssue(t *testing.T, h *harness, key string, change func(*record.Issue)) 
 			return fmt.Errorf("%s is not recorded", key)
 		}
 		change(issue)
-		return seedAtIn(ctx, tx, *issue, issue.Phase)
+		_, err = recordtest.SeedAt(ctx, tx, record.NewStore(), *issue, issue.Phase)
+		return err
 	})
 	if err != nil {
 		t.Fatalf("set issue %s: %v", key, err)
@@ -1888,7 +1890,7 @@ func TestOwnerActsNameTheirTask(t *testing.T) {
 		t.Helper()
 		h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 			Steps: config.DesignGateRootIssues.Steps()})
-		// The plan's rows first, so the issue is seeded standing over them (seedAt).
+		// The plan's rows first, so the issue is seeded standing over them (recordtest.SeedAt).
 		seedOwnerActPlan(t, h, key, seeds...)
 		h.recordIssue(record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Tree: key, Project: testProject, Title: key, Phase: issuePhase, Hold: hold, Generation: 1, Status: "in_progress", Rank: "U"})

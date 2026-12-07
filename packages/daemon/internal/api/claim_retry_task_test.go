@@ -89,7 +89,7 @@ func heldTasksOfTwoRoles(t *testing.T, aRuns bool) (*harness, *factRecorder, cla
 	}); err != nil {
 		t.Fatalf("seed the plan of %s: %v", key, err)
 	}
-	// The issue is seeded over the plan's rows, which say where it stands (seedAt).
+	// The issue is seeded over the plan's rows, which say where it stands (recordtest.SeedAt).
 	h.recordIssue(issue)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/stop", nil); recorder.Code != http.StatusOK {
 		t.Fatalf("stop = %d, want 200; body %s", recorder.Code, recorder.Body)

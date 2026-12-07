@@ -2968,12 +2968,17 @@ func TestLookHoldsAnswersFromTheCheckRecord(t *testing.T) {
 	}
 }
 
-// putOutboxIssue seeds issue standing at its Phase through records, with the run of its place
-// opened as the start the outbox runs opened it (seedStartedAtWith): a seed again of an issue the
-// test seeded before moves it there.
+// putOutboxIssue seeds issue standing at its Phase through records (seedIssueAt), in a transaction
+// of its own, the run of its place open as the entry into its phase opened it: a seed again of an
+// issue the test seeded before moves it there.
 func putOutboxIssue(t *testing.T, pool *store.Pool, records record.Store, issue record.Issue) {
 	t.Helper()
-	seedStartedAtWith(t, pool, records, issue, issue.Phase)
+	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := seedIssueAt(ctx, tx, records, issue, issue.Phase)
+		return err
+	}); err != nil {
+		t.Fatalf("seed %s at %s: %v", issue.Key, issue.Phase, err)
+	}
 }
 
 // readmitOutboxRoot records root at the generation a re-admission gave it and raises its tree's run
