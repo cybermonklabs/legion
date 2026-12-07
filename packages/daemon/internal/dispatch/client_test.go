@@ -1034,9 +1034,11 @@ func TestReviewsReadsEveryReviewOfADocumentNewestFirst(t *testing.T) {
 	}
 }
 
-// One version of a document is read for the markdown Dispatch stored for it. A version the
-// document does not have is Dispatch's 404 (Missing); a version of an image, which Dispatch
-// answers with its bytes, and an answer carrying no markdown are errors, never an empty document.
+// One version of a document is read for the markdown Dispatch stored for it, "" included. A version
+// the document does not have is Dispatch's 404 (Missing); a version of an image, which Dispatch
+// answers with its bytes, a file saved as JSON that Dispatch answers as an attachment, whose bytes
+// spell a document version holding "", and an answer carrying no markdown are errors, never an
+// empty document.
 func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	const markdown = ":::requirement{#r1}\nThe requirement.\n:::\n"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1055,6 +1057,12 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 			_, _ = w.Write([]byte("\x89PNG\r\n\x1a\n"))
 		case "/api/v1/artifacts/artifact-8/versions/1":
 			writeJSON(t, w, map[string]any{"number": 1})
+		case "/api/v1/artifacts/artifact-9/versions/1":
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("Content-Disposition", `attachment; filename="plan-v1.md"; filename*=UTF-8''plan-v1.md`)
+			_, _ = w.Write([]byte(`{"markdown":"","number":1,"version":{"number":1},"blocks":[]}`))
+		case "/api/v1/artifacts/artifact-9/versions/2":
+			writeJSON(t, w, map[string]any{"markdown": "", "number": 2})
 		default:
 			writeJSONStatus(t, w, http.StatusNotFound, map[string]string{"code": "NOT_FOUND", "error": "not found"})
 		}
@@ -1074,6 +1082,12 @@ func TestDocumentVersionReadsTheMarkdownOfOneVersion(t *testing.T) {
 	}
 	if got, err := client.DocumentVersion(context.Background(), "artifact-8", 1); err == nil {
 		t.Fatalf("an answer with no markdown = %q, want an error", got)
+	}
+	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 1); err == nil || !strings.Contains(err.Error(), "Content-Disposition: attachment") {
+		t.Fatalf("a file saved as JSON = %q, %v; want the error naming its attachment, never a document", got, err)
+	}
+	if got, err := client.DocumentVersion(context.Background(), "artifact-9", 2); err != nil || got != "" {
+		t.Fatalf("a version that holds \"\" = %q, %v; want \"\"", got, err)
 	}
 }
 
