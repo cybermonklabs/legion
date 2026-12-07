@@ -24,6 +24,13 @@
 // than firstRolloutRelease. The current side is this tree: its server from cmdtest.Build, its CLI
 // run as `bun packages/envoy-client/bin/dispatch.ts`, its corpus read from the working tree.
 //
+// An explicit supersede run (twobuild_supersede_fixture_test.go) names a fixture of a superseded
+// migration L and the migration N that supersedes it, with DISPATCH_SUPERSEDE_MANIFEST,
+// DISPATCH_SUPERSEDE_BUILDS and DISPATCH_SUPERSEDE_HISTORY: then DISPATCH_PREVIOUS_BUILD must be
+// that fixture's landed build, the base's server holding L and not N, and the lane's database is
+// prepared in the selected history before either build boots on it (supersedeLaneDatabase). The
+// first-rollout build keeps its own build and the lane's ordinary preparation in such a run too.
+//
 // Its own build tag and its own CI job, dispatch-two-builds in .github/workflows/ci.yaml, for the
 // reason the multiprocess suite has its own: a row waits for durable hand-overs and settings
 // polls, tens of seconds each. That job builds the previous release and the first-rollout release
@@ -47,6 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 )
 
 // ───── the previous build ───────────────────────────────────────────────────
@@ -69,33 +77,38 @@ const firstRolloutBuildVariable = "DISPATCH_FIRST_ROLLOUT_BUILD"
 // which that job gives the browser run against the first-rollout build.
 const firstRolloutRelease = "edb69e0d7588ec037847182e74a04a343a0664c9"
 
-// previousBuildParts is every part of a previous build's directory a row reads, as
-// build-dispatch-build.sh lays it out.
-var previousBuildParts = []struct {
-	path string
-	dir  bool
-}{
-	{"COMMIT", false},
-	{"envoy-dispatch", false},
-	{"dispatch.js", false},
-	{"web/index.html", false},
-	{"pmdoc/testdata/corpus", true},
-	{"pmdoc/schema/blocks.json", false},
-	{"text/testdata/dispatch-text-references.json", false},
-	{"text/testdata/dispatch-href-references.json", false},
-}
-
-// previousBuild is the directory of the previous build and the commit it was built from.
+// previousBuild is the directory of the previous build and the commit it was built from, and, in
+// an explicit supersede run, the fixture whose landed build it is (supersedeSelection): nil for an
+// ordinary previous build and for the first-rollout build in every run.
 type previousBuild struct {
-	dir    string
-	commit string
+	dir       string
+	commit    string
+	supersede *supersedeSelection
 }
 
 // openPreviousBuild reads DISPATCH_PREVIOUS_BUILD, and openFirstRolloutBuild
-// DISPATCH_FIRST_ROLLOUT_BUILD (openBuild).
+// DISPATCH_FIRST_ROLLOUT_BUILD (openBuild). In an explicit supersede run the previous build must be
+// named, and must be the selected fixture's landed build (SupersedeFixture.VerifyBuild): an unset
+// one fails the row there rather than skipping it, so no fixture run passes with the suite
+// skipped.
 func openPreviousBuild(t *testing.T) previousBuild {
 	t.Helper()
-	return openBuild(t, previousBuildVariable, "--previous-release")
+	selection := selectedSupersede(t)
+	if selection != nil {
+		if dir, set := os.LookupEnv(previousBuildVariable); !set || dir == "" {
+			t.Fatalf("%s=%s selects the supersede fixture %s, and %s names no build: an explicit supersede run names the fixture's landed build there, %s",
+				supersedeManifestVariable, selection.manifest, selection.fixture.ID, previousBuildVariable, selection.path(pgmigratetest.SupersedeLanded))
+		}
+	}
+	build := openBuild(t, previousBuildVariable, "--previous-release")
+	if selection != nil {
+		if selection.previousErr != nil {
+			t.Fatalf("%s=%s is not the landed build of the supersede fixture %s (%s=%s): %v",
+				previousBuildVariable, build.dir, selection.fixture.ID, supersedeManifestVariable, selection.manifest, selection.previousErr)
+		}
+		build.supersede = selection
+	}
+	return build
 }
 
 // openFirstRolloutBuild also fails the test when the build's COMMIT is another commit than
@@ -125,16 +138,20 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 		t.Fatalf("%s is set but empty. Set it to the directory build-dispatch-build.sh wrote.", variable)
 	}
 	var missing []string
-	for _, part := range previousBuildParts {
-		info, err := os.Stat(filepath.Join(dir, part.path))
+	// The parts are the server parts a supersede fixture's server variant holds too
+	// (pgmigratetest.SupersedeServerParts): each a file, or, with a trailing "/", a directory that
+	// holds at least one entry.
+	for _, part := range pgmigratetest.SupersedeServerParts {
+		name, isDir := strings.CutSuffix(part, "/")
+		info, err := os.Stat(filepath.Join(dir, name))
 		switch {
 		case err != nil:
-			missing = append(missing, part.path)
-		case part.dir && !info.IsDir(), !part.dir && info.IsDir():
-			missing = append(missing, part.path+" (wrong kind of file)")
-		case part.dir:
-			if entries, err := os.ReadDir(filepath.Join(dir, part.path)); err != nil || len(entries) == 0 {
-				missing = append(missing, part.path+" (empty)")
+			missing = append(missing, name)
+		case isDir && !info.IsDir(), !isDir && info.IsDir():
+			missing = append(missing, name+" (wrong kind of file)")
+		case isDir:
+			if entries, err := os.ReadDir(filepath.Join(dir, name)); err != nil || len(entries) == 0 {
+				missing = append(missing, name+" (empty)")
 			}
 		}
 	}
@@ -151,6 +168,17 @@ func openBuild(t *testing.T, variable, buildArguments string) previousBuild {
 
 func (b previousBuild) path(parts ...string) string {
 	return filepath.Join(append([]string{b.dir}, parts...)...)
+}
+
+// laneKey names the lane's database for b and its owner lock probe's answer: b's directory and,
+// in an explicit supersede run, the fixture, its history and its builds (supersedeSelection.key),
+// so no template or answer of one fixture, history or build is another's.
+func (b previousBuild) laneKey() string {
+	key := "two builds after " + b.dir
+	if b.supersede != nil {
+		key += " on " + b.supersede.key()
+	}
+	return key
 }
 
 // ───── the two builds ───────────────────────────────────────────────────────
@@ -177,7 +205,7 @@ func newFirstRolloutBuilds(t *testing.T) *twoBuilds {
 }
 
 // newTwoBuildsOf's pair runs on the lane's database for build (laneDatabaseAfter), and fails the
-// test unless build booted on it first (requireEarlierBuildFirst).
+// test unless the application the lane boots first booted on it first (requireEarlierBuildFirst).
 func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 	t.Helper()
 	binary := cmdtest.Build(t, "envoy-dispatch")
@@ -187,10 +215,15 @@ func newTwoBuildsOf(t *testing.T, build previousBuild) *twoBuilds {
 }
 
 // laneDatabaseAfter is the lane's database for build, the earlier side, and current, this tree's
-// envoy-dispatch: what each row of build and its owner lock probe run on.
+// envoy-dispatch: what each row of build and its owner lock probe run on. For an explicit supersede
+// run's landed build it is prepared in the fixture's history (supersedeLaneDatabase); for every
+// other build, the first-rollout build among them, in production's order (laneDatabase).
 func laneDatabaseAfter(t *testing.T, build previousBuild, current string) *store.Store {
 	t.Helper()
-	return laneDatabase(t, "two builds after "+build.dir, build.path("envoy-dispatch"), current)
+	if build.supersede != nil {
+		return supersedeLaneDatabase(t, build, current)
+	}
+	return laneDatabase(t, build.laneKey(), build.path("envoy-dispatch"), current)
 }
 
 // laneDatabase is the database a row's two builds share: a clone of a template made once per key
@@ -293,22 +326,32 @@ func lanePage(t *testing.T) string {
 	return dir
 }
 
-// requireEarlierBuildFirst fails the test unless b's earlier build booted first on b's database,
-// before this tree did, which is production's order. The database's row of lanePage keeps the
-// commit of the first process that published it (laneBoots), and of the two only the earlier
-// build's binary carries a commit (build-dispatch-build.sh stamps it; cmdtest.Build stamps none).
-// A database the earlier build never booted on, as storetest.Open's, holds no such row, and one
-// this tree booted first names the empty commit.
+// requireEarlierBuildFirst fails the test unless the application b's lane boots first booted first
+// on b's database: b's earlier build, before this tree, which is production's order and the order
+// of an explicit supersede run's before-l history, whose landed build boots first; or this tree,
+// before the landed build, in such a run's from-empty history, whose head boots first. The
+// database's row of lanePage keeps the commit of the first process that published it (laneBoots),
+// and of the two only the earlier build's binary carries a commit (build-dispatch-build.sh stamps
+// it, and the supersede-fixture command stamps a landed build with the base, which VerifyBuild
+// holds its COMMIT to; cmdtest.Build stamps none). A database the earlier build never booted on, as
+// storetest.Open's, holds no such row, and one this tree booted first names the empty commit.
 func requireEarlierBuildFirst(t *testing.T, b *twoBuilds) {
 	t.Helper()
+	want, first, order := b.build.commit, "the "+b.previousName(), "the build that boots first in production's order (laneDatabase)"
+	if s := b.build.supersede; s != nil {
+		order = "the application the supersede fixture's " + s.history + " history boots first (supersedeLaneDatabase)"
+		if s.history == pgmigratetest.SupersedeFromEmpty {
+			want, first = "", "the "+b.currentName()+", whose cmdtest.Build stamps no commit"
+		}
+	}
 	var commits []string
 	if err := b.database.Pool.QueryRow(context.Background(),
 		"select coalesce(array_agg(commit order by commit), '{}') from dashboard_builds where entry = $1", lanePageEntry).Scan(&commits); err != nil {
 		t.Fatalf("read which build published the lane's page first: %v", err)
 	}
-	if len(commits) != 1 || commits[0] != b.build.commit {
-		t.Fatalf("the database the rows run on was not migrated first by the %s: its rows of the lane's page (%s in dashboard_builds) name the commits %q; want exactly %s, the build that boots first in production's order (laneDatabase)",
-			b.previousName(), lanePageEntry, commits, b.build.commit)
+	if len(commits) != 1 || commits[0] != want {
+		t.Fatalf("the database the rows run on was not migrated first by %s: its rows of the lane's page (%s in dashboard_builds) name the commits %q; want exactly %q, %s",
+			first, lanePageEntry, commits, want, order)
 	}
 }
 
@@ -435,12 +478,13 @@ func registeredOwnerLockProtocol(t *testing.T, database *store.Store, process *d
 }
 
 // probedOwnerLockProtocols is the owner lock protocol each previous build registered when
-// previousBuildOwnerLockProtocol booted it, by the build's directory. It lasts as long as the test
-// binary, so the rows that ask boot one probe between them.
+// previousBuildOwnerLockProtocol booted it, by the build's lane (previousBuild.laneKey: its
+// directory and, in an explicit supersede run, the fixture, its history and its builds). It lasts
+// as long as the test binary, so the rows that ask boot one probe between them.
 var probedOwnerLockProtocols = struct {
 	sync.Mutex
-	byDir map[string]int
-}{byDir: map[string]int{}}
+	byLane map[string]int
+}{byLane: map[string]int{}}
 
 // previousBuildOwnerLockProtocol answers the owner lock protocol build registers, for a row that
 // must know it before build boots on the row's own database. A probe there would be the very thing
@@ -448,16 +492,19 @@ var probedOwnerLockProtocols = struct {
 // which stamps the database's mark of an earlier build (owner_lock_legacy_mark) for an hour
 // (store.OwnerLockMarkWindow) and puts every process of this tree on it in the mode beside an
 // earlier build. So the probe boots build once alone, on a database of its own (laneDatabaseAfter, a
-// clone the row's database is not, at this tree's schema in production's order, which build boots
-// on) and a NATS server of its own, reads the protocol its process registers
-// (registeredOwnerLockProtocol), and kills the process. The answer is kept by the build's directory
-// for the rest of the test binary, and a later row reads it without a boot.
+// clone the row's database is not, at this tree's schema, which build boots on: in production's
+// order, or, for a supersede fixture's landed build, the fixture's preparation in its history, so
+// the probe never boots L's release where N has not installed its schema) and a NATS server of its
+// own, reads the protocol its process registers (registeredOwnerLockProtocol), and kills the
+// process. The answer is kept by the build's lane for the rest of the test binary, and a later row
+// reads it without a boot.
 func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
 	t.Helper()
 	probed := &probedOwnerLockProtocols
 	probed.Lock()
 	defer probed.Unlock()
-	if protocol, known := probed.byDir[build.dir]; known {
+	lane := build.laneKey()
+	if protocol, known := probed.byLane[lane]; known {
 		return protocol
 	}
 	name := "probe of the previous build (" + shortCommit(build.commit) + ")"
@@ -474,6 +521,6 @@ func previousBuildOwnerLockProtocol(t *testing.T, build previousBuild) int {
 	case <-time.After(30 * time.Second):
 		t.Fatalf("the %s was still running 30s after it was killed:\n%s", name, probe.Output.String())
 	}
-	probed.byDir[build.dir] = protocol
+	probed.byLane[lane] = protocol
 	return protocol
 }

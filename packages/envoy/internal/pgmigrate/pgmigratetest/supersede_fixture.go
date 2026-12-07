@@ -649,9 +649,9 @@ func (f SupersedeFixture) VerifyBuild(dir, variant string) (SupersedeBuildRecord
 }
 
 // SupersedeServerParts are what a server variant's directory holds that a two-build suite reads,
-// laid out as the ordinary build lays them out (build-dispatch-build.sh; previousBuildParts in
-// cmd/dispatch/twobuild_harness_test.go): each a file, or, with a trailing "/", a directory that
-// holds at least one.
+// laid out as the ordinary build lays them out (build-dispatch-build.sh): each a file, or, with a
+// trailing "/", a directory that holds at least one. The two-build harness holds every previous
+// build to the same list (openBuild in cmd/dispatch/twobuild_harness_test.go).
 var SupersedeServerParts = []string{
 	"COMMIT", "envoy-dispatch", "dispatch.js", "web/index.html", "pmdoc/testdata/corpus/", "pmdoc/schema/blocks.json",
 	"text/testdata/dispatch-text-references.json", "text/testdata/dispatch-href-references.json",
