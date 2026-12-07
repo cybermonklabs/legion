@@ -192,6 +192,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	if o.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, o.profiles)
 	}
+	loader = policytest.Bind(loader, st)
 	reloads := clocktest.New(time.Now())
 	current, err := policy.NewCurrentOn(ctx, loader, reloadInterval, reloads)
 	if err != nil {
@@ -201,6 +202,7 @@ func newE2EServerWith(t *testing.T, o e2eOptions) *e2eServer {
 	reqMachine := &requests.Machine{
 		Store: st, Policy: current, Secrets: local,
 		PendingTTL: 12 * time.Hour,
+		Clock:      reloads,
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay,
 		Groups:          reader,
 		AirlockProxyURL: e2eProxyURL,

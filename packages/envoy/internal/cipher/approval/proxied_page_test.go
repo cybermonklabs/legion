@@ -52,7 +52,7 @@ func TestTheApprovalPagePrintsTheKindOfASecretWithNoProfile(t *testing.T) {
 			r := newRig(t)
 			local := r.machine.Secrets.(*memory.Store)
 			local.Put(proxiedSecret(c.kind))
-			r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFileOf(proxiedKinds))
+			r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFileOf(proxiedKinds))
 			served := r.machine.Policy.Get().Secrets["DEEL_TOKEN"]
 			if served.Proxy != c.kind || served.Profile != nil || served.ProfileDigest == "" {
 				t.Fatalf("DEEL_TOKEN is served behind %q with profile %v and fingerprint %q; want behind %s by its tag alone, with a fingerprint", served.Proxy, served.Profile, served.ProfileDigest, c.kind)
@@ -106,7 +106,7 @@ func TestAnApprovalIsBoundToTheKindOfASecretWithNoProfile(t *testing.T) {
 			r := newRig(t)
 			local := r.machine.Secrets.(*memory.Store)
 			local.Put(proxiedSecret(c.printed))
-			r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFileOf(proxiedKinds))
+			r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFileOf(proxiedKinds))
 			enrollmentID, key := r.benSession(t, "ben-box")
 			p := r.request(t, enrollmentID, key, "export the payroll", nil, "", "DEEL_TOKEN")
 

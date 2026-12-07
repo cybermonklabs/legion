@@ -139,7 +139,7 @@ func TestAMachineLoginCreatesDecidesAndExpiresItsRecordThroughTheRecordWriter(t 
 	}
 	writer := &noted{}
 	svc, err := machine.New(machine.Service{
-		Store: st, Enroll: enr, Policy: policytest.Current(t, memory.New()),
+		Store: st, Enroll: enr, Policy: policytest.BoundCurrent(t, memory.New(), st),
 		Audience: writerAudience, Skew: time.Minute, PendingTTL: 10 * time.Minute, CredentialLifetime: 24 * time.Hour,
 		Replay: enr.Replay,
 	}, writer)

@@ -27,7 +27,7 @@ func TestTheApprovalPagePrintsTheProfilesScope(t *testing.T) {
 	r := newRig(t)
 	local := r.machine.Secrets.(*memory.Store)
 	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFile(
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFile(
 		`{"name": "GITHUB_WRITE", "source": "ADA_APP", "github": {"accounts": ["acme", "ada"], "repositories": ["acme/site", "ada/lean", "ada/proofs"], "permissions": {"pull_requests": "write", "contents": "write", "metadata": "read"}}, "proxy": "github"}`,
 	))
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -84,7 +84,7 @@ func TestTheApprovalPagePrintsWhatAnAppProfileGrants(t *testing.T) {
 			r := newRig(t)
 			local := r.machine.Secrets.(*memory.Store)
 			local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-			r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFile(
+			r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFile(
 				`{"name": "GITHUB_VALUE", "source": "ADA_APP", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "`+c.value+`"}, "proxy": "github"}`,
 			))
 			enrollmentID, key := r.benSession(t, "ben-box")
@@ -116,7 +116,7 @@ func TestTheApprovalPagePrintsAGoogleProfilesScopes(t *testing.T) {
 	source := policytest.TypeSecret("GCP_FLEET", ben, policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
 	source.Tags[policy.TagScopes] = "bigquery cloud-platform devstorage.read_only"
 	local.Put(source)
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.ProfilesFile(
 		`{"name": "GCP_FLEET_READ", "source": "GCP_FLEET", "google": {"scopes": ["devstorage.read_only", "bigquery"]}}`,
 	))
 	enrollmentID, key := r.benSession(t, "ben-box")
@@ -173,7 +173,7 @@ func TestTheApprovalPagePrintsTheHostsANarrowedProfileReaches(t *testing.T) {
 			r := newRig(t)
 			local := r.machine.Secrets.(*memory.Store)
 			local.Put(policytest.Narrowed(policytest.Proxied(policytest.Secret("ENTERPRISE_ADMIN", ada, policy.TierHuman, "enterprise-v1"), "github")))
-			r.machine.Policy = policytest.ProfiledCurrent(t, local, policytest.KindsFile(`{"name": "ENTERPRISE_ADMIN", "allow": [`+c.allow+`]}`))
+			r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, policytest.KindsFile(`{"name": "ENTERPRISE_ADMIN", "allow": [`+c.allow+`]}`))
 			enrollmentID, key := r.benSession(t, "ben-box")
 			p := r.request(t, enrollmentID, key, "raise the cache limit", nil, "", "ENTERPRISE_ADMIN")
 			b := r.browser(t)
@@ -198,7 +198,7 @@ func TestAnApprovalIsBoundToTheProfileItsPagePrinted(t *testing.T) {
 	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	read := policytest.ProfilesFile(`{"name": "GITHUB_WRITE", "source": "ADA_APP", "github": {"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}}}`)
 	write := policytest.ProfilesFile(`{"name": "GITHUB_WRITE", "source": "ADA_APP", "github": {"accounts": ["ada"], "permissions": {"contents": "write", "metadata": "read"}}}`)
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, read)
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, read)
 	enrollmentID, key := r.benSession(t, "ben-box")
 	p := r.request(t, enrollmentID, key, "read the proofs", nil, "", "GITHUB_WRITE")
 
@@ -213,7 +213,7 @@ func TestAnApprovalIsBoundToTheProfileItsPagePrinted(t *testing.T) {
 		t.Fatalf("the decision form carries scope digests %q; want [%q]", got, printed)
 	}
 
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, write)
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, write)
 	if res := b.FromPage(t, "/approve", decision(form, "approve")); res.Status != http.StatusSeeOther || !strings.Contains(res.Header.Get("Location"), p.recordID+":SCOPE_CHANGED") {
 		t.Fatalf("an approval before the profile changed = %d to %q; want 303 SCOPE_CHANGED", res.Status, res.Header.Get("Location"))
 	}
@@ -242,7 +242,7 @@ func TestAnApprovalWhoseTargetARollTookOutIsARefusal(t *testing.T) {
 	const block = `"permissions": {"contents": "read", "metadata": "read"}`
 	before := policytest.ProfilesFile(`{"name": "GITHUB_READ", "source": "ADA_APP", "github": {"accounts": ["ada"], "repositories": ["ada/lean", "ada/proofs"], ` + block + `}}`)
 	after := policytest.ProfilesFile(`{"name": "GITHUB_READ", "source": "ADA_APP", "github": {"accounts": ["ada"], "repositories": ["ada/lean"], ` + block + `}}`)
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, before)
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, before)
 	enrollmentID, key := r.benSession(t, "ben-box")
 	compact, err := record.Sign(key, r.url, []record.AuthorizationDetail{
 		{Type: record.KindAgentSecret, Identifier: "GITHUB_READ", Actions: []string{"inject"}, Locations: []string{"https://github.com/ada/proofs"}},
@@ -260,7 +260,7 @@ func TestAnApprovalWhoseTargetARollTookOutIsARefusal(t *testing.T) {
 	}
 	recordID := *created.RecordID
 
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, after)
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, after)
 	b := r.browser(t)
 	b.SignIn(t, recordID, person(ada))
 	form := decisionForm(t, b.Page(t, recordID).Body, recordID)
@@ -315,7 +315,7 @@ func TestARestrictedMembersApprovalOfAProfileIsRefusedBeforeAnyProfileCheck(t *t
 	local.Put(policytest.TypeSecret("ADA_APP", ada, policy.TierHuman, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
 	read := policytest.ProfilesFile(`{"name": "GITHUB_READ", "source": "ADA_APP", "github": {"accounts": ["ada"], "permissions": {"contents": "read", "metadata": "read"}}}`)
 	write := policytest.ProfilesFile(`{"name": "GITHUB_READ", "source": "ADA_APP", "github": {"accounts": ["ada"], "permissions": {"contents": "write", "metadata": "read"}}}`)
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, read)
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, read)
 	enrollmentID, key := r.benSession(t, "ben-box")
 	p := r.request(t, enrollmentID, key, "read the proofs", nil, "", "GITHUB_READ")
 
@@ -332,7 +332,7 @@ func TestARestrictedMembersApprovalOfAProfileIsRefusedBeforeAnyProfileCheck(t *t
 		{"as the page printed it", read},
 		{"after a roll changed it", write},
 	} {
-		r.machine.Policy = policytest.ProfiledCurrent(t, local, profile.file)
+		r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, profile.file)
 		res := b.FromPage(t, "/approve", decision(form, "approve"))
 		to := res.Header.Get("Location")
 		if want := "&refused=" + p.recordID + ":restricted"; res.Status != http.StatusSeeOther || !strings.Contains(to, want) {

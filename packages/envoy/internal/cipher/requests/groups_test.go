@@ -75,6 +75,7 @@ func newGroupFixture(t *testing.T) *groupFixture {
 	directory.Set(approversGroup, groupMember, secondMember)
 	loader := policytest.Loader(local)
 	loader.Groups = directory
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("NewCurrent: %v", err)

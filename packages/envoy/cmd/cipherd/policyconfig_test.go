@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
@@ -376,6 +377,23 @@ func TestAnImageDefaultChangesTheDescriptor(t *testing.T) {
 		if !slices.Contains(line.Defaulted, "BROKER_UPPERCASE_NAMES") {
 			t.Errorf("defaulted %v does not name BROKER_UPPERCASE_NAMES, given \"\"", line.Defaulted)
 		}
+	}
+}
+
+// The image-default seam must reach both the export and the actual serving process through
+// config.LoadPolicyInputs, not through a second exporter-owned default.
+func TestTheExportedDescriptorIsTheBootDescriptor(t *testing.T) {
+	t.Parallel()
+	binary := buildBrokerWithUppercaseDefault(t, "off")
+	values := withSettings(map[string]string{"BROKER_MEMORY_SECRETS_FILE": emptyMemoryFile(t), "BROKER_UPPERCASE_NAMES": ""})
+	_, exported := describe(t, binary, values)
+	broker := startBroker(t, brokerOptions{Binary: binary, Env: configurationBrokerEnv(t, storetest.URL(t), values)})
+	identity := adoptedIdentity(t, broker)
+	if identity.ConfigurationDigest != exported.Digest || identity.DescriptorVersion != exported.Version {
+		t.Fatalf("boot configuration %s version %d; export %s version %d", identity.ConfigurationDigest, identity.DescriptorVersion, exported.Digest, exported.Version)
+	}
+	if string(exported.Inputs["uppercase_names_off"]) != "true" {
+		t.Fatal("the image-default seam was not exercised")
 	}
 }
 

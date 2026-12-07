@@ -445,6 +445,9 @@ func releasedNames(read []releasedName) []string {
 // The line follows the commit, so a release whose row or commit failed logs nothing.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
 	fields := use.recorded(checked.reason)
+	if checked.set.Head.Revision != 0 {
+		fields = append(fields, recordedField{"policy_revision", checked.set.Head.RevisionString()})
+	}
 	detail := make(auditDetail, len(fields))
 	attrs := make([]any, 0, 6+2*len(fields))
 	attrs = append(attrs, "grant", grantID, "request", checked.requestID, "enrollment", checked.enrollmentID)

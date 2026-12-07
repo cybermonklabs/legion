@@ -37,6 +37,9 @@ func NewStoreReads(r *metrics.Registry) *metrics.Counter {
 // counts through. The labels are store metadata the owners write, never a caller's text, and
 // never a value.
 func NewUnservableSecrets(r *metrics.Registry, c *Current) {
+	r.NewGaugeFunc("broker_policy_revision", "The complete policy revision this process has adopted; zero means none.", func() int64 {
+		return c.Get().Head.Revision
+	})
 	r.NewGaugeSetFunc("broker_unservable_secrets",
 		"Secrets under the namespace the policy refuses to serve, one series of value 1 each, by the secret's store id, the reason and its owner tag (empty when that tag is missing or malformed).",
 		func() []metrics.GaugeSample {

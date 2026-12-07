@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -353,12 +354,16 @@ func ValidGroupOwner(owner string) bool {
 // its owner and tier tags, whether it is on the agent-secrets key, and whether it has a current
 // value.
 type Loader struct {
+	// Revisions binds publication to the database head before the first load. Nil is reserved
+	// for parser/policy-only fixtures. Configuration is the boot's shared resolved descriptor.
+	Revisions     *store.Store
+	Configuration Configuration
 	// Store lists, describes and reads the secrets: the store the registry opened for
 	// BROKER_SECRETS_STORE (secretstore/backends), the memory store in local runs and tests. Its
-	// metadata may answer a write's previous state for up to its ListLag, for which Current keeps
-	// and re-describes what a single-name read settled. Secrets Manager's DescribeSecret shows a
-	// write at once; Secret Manager documents its GetSecret as eventually consistent too, so
-	// there a reread settles a name only once Secret Manager does.
+	// metadata can answer an older view; Current keeps and re-describes local reread anchors
+	// within the driver's ListLag window. Google documents List and Get as eventually consistent
+	// without a maximum convergence time, so the driver's chosen window establishes no order
+	// between provider writes.
 	Store secretstore.Store
 	// Prefix is the namespace every agent secret's name starts with: a Secrets Manager name
 	// prefix ending in "/", or a Secret Manager one, projects/<number>/secrets/<id prefix>-.
@@ -430,6 +435,7 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 		return nil, err
 	}
 	served, refused, pending, versions := map[string]Secret{}, map[string]Refusal{}, map[string]Pending{}, map[string]string{}
+	observed := make(map[string]*sourceMetadata, len(listings))
 	for _, ls := range listings {
 		// The namespace is the prefix as written: a name outside it is skipped, whatever the
 		// lister answered.
@@ -437,6 +443,9 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 		if !ok {
 			continue
 		}
+		var observation *sourceMetadata
+		ls, observation = observeSource(ls)
+		observed[ls.ID] = observation
 		secret, reason, detail, err := l.secret(ctx, slug, ls, now)
 		if err != nil {
 			return nil, err
@@ -455,7 +464,9 @@ func (l Loader) Load(ctx context.Context) (*Set, error) {
 			versions[secret.Name] = ls.Version
 		}
 	}
-	return setOf(l.Profiles, served, refused, pending, versions), nil
+	set := setOf(l.Profiles, served, refused, pending, versions)
+	set.observed = observed
+	return set, nil
 }
 
 // refusalOf is the Refusal of the secret ls lists for reason, with detail: its owner tag as the
@@ -497,6 +508,8 @@ type Lookup struct {
 	supersededBy string
 	// detail is, for a refusal, its Detail, as Refusal carries it.
 	detail string
+	// observed is raw metadata and the actual lazy key-check outcome, never a value.
+	observed *sourceMetadata
 }
 
 // refusal is the Refusal lk answers, and the zero Refusal for a secret served, absent or pending.
@@ -536,10 +549,17 @@ func (l Loader) secretName(name string) (slug, id string, err error) {
 // it writes no line but LegacyTypeTagMessage. A name no secret can carry (secretName) is
 // ErrNameInvalid, with no call made; a failed store call is an error.
 func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
-	slug, id, err := l.secretName(name)
+	_, id, err := l.secretName(name)
 	if err != nil {
 		return Lookup{}, err
 	}
+	return l.loadID(ctx, id)
+}
+
+// loadID also reads a malformed source id returned by List: its raw metadata and refusal must
+// be re-described when they differ from the head, even though no request can name that source.
+func (l Loader) loadID(ctx context.Context, id string) (Lookup, error) {
+	slug := strings.TrimPrefix(id, l.Prefix)
 	l.StoreReads.Inc(readDescribe)
 	ls, err := l.Store.Describe(ctx, id, secretstore.ReadOptions{})
 	switch {
@@ -548,19 +568,20 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 	case err != nil:
 		return Lookup{}, err
 	}
+	ls, observation := observeSource(ls)
 	secret, reason, detail, err := l.secret(ctx, slug, ls, l.clock())
 	if err != nil {
 		return Lookup{}, err
 	}
 	if reason == ReasonPendingValue {
 		waiting := pendingOf(ls)
-		return Lookup{Reason: reason, Owner: waiting.Owner, created: waiting.Created, supersededBy: waiting.SupersededBy}, nil
+		return Lookup{Reason: reason, Owner: waiting.Owner, created: waiting.Created, supersededBy: waiting.SupersededBy, observed: observation}, nil
 	}
 	if reason != "" {
 		refusal := refusalOf(ls, reason, detail)
-		return Lookup{Reason: refusal.Reason, Owner: refusal.Owner, supersededBy: refusal.SupersededBy, detail: refusal.Detail}, nil
+		return Lookup{Reason: refusal.Reason, Owner: refusal.Owner, supersededBy: refusal.SupersededBy, detail: refusal.Detail, observed: observation}, nil
 	}
-	lk := Lookup{Secret: secret, Served: true}
+	lk := Lookup{Secret: secret, Served: true, observed: observation}
 	if secret.Type() != "" {
 		lk.version = ls.Version
 	}
@@ -570,8 +591,8 @@ func (l Loader) LoadOne(ctx context.Context, name string) (Lookup, error) {
 // secret reads one secret under the prefix at now, answering the reason it is refused when it is,
 // and that refusal's detail where it has one: the namespace rule's (namespaceFault), or a proxy
 // tag's or the kind rule's (proxyTags). It asks the store whether the secret is on the
-// agent-secrets key only after every tag check, so a secret refused for its name or tags costs no
-// key lookup; a failed lookup is an error.
+// agent-secrets key after the name, owner, namespace and tier checks, before later tag rules.
+// It preserves that lazy order; a failed key lookup fails the load.
 func (l Loader) secret(ctx context.Context, slug string, ls secretstore.Listing, now time.Time) (Secret, string, string, error) {
 	s, reason, detail, err := l.storedSecret(ctx, slug, ls)
 	if err != nil || reason != "" {

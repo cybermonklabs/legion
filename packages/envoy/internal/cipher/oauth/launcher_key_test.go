@@ -214,7 +214,7 @@ func newLauncherAPI(t *testing.T, pool *pgxpool.Pool) *launcherAPI {
 	if err != nil {
 		t.Fatalf("enroll.New: %v", err)
 	}
-	rules := policytest.Current(t, memory.New())
+	rules := policytest.BoundCurrent(t, memory.New(), st)
 	provider := ciphertest.NewOAuthProvider(t, st, issuer)
 	logins, err := machine.New(machine.Service{
 		Store: st, Enroll: enr, Policy: rules, Audience: srv.URL, Skew: time.Minute,

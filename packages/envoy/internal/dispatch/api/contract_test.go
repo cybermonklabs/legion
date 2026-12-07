@@ -121,7 +121,7 @@ func newContractRig(t *testing.T, introspection ...*ciphertokentest.StubBroker) 
 		// Any signed-in person approves a request for it.
 		policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1"),
 	)
-	cur := policytest.Current(t, local)
+	cur := policytest.Bound(t, policytest.Loader(local), brokerStore, stamps)
 
 	brokerMux := http.NewServeMux()
 	brokerServer := httptest.NewServer(brokerMux)

@@ -186,6 +186,9 @@ const MaxSupportedReplicas = 4
 // pod (the fan-out, Deps.NotifyReread), so the fleet spends replicas² × this rate, and the
 // budget is divided by that square. A count below MinReplicas is counted as MinReplicas. The
 // burst is the budget's own, undivided.
+// A peer normally adopts an equal complete reread candidate without listing. An unequal candidate
+// costs that peer one catch-up full listing as well, plus the describes needed to rebuild it; the
+// rare path is not included in the simple per-name cost above. The rate and burst stay unchanged.
 func RereadOverallFor(budget ratelimit.Limit, replicas int) ratelimit.Limit {
 	n := max(replicas, MinReplicas)
 	return ratelimit.Limit{Every: budget.Every * time.Duration(n*n), Burst: budget.Burst}

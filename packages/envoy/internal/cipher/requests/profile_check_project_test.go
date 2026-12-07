@@ -39,6 +39,7 @@ func newPrivateProfileCheckFixture(t *testing.T, named ...string) *profileFixtur
 	loader.ProjectChecks = true
 	loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(
 		`{"name": "PRIV_APP_READ", "source": "PRIV_APP_KEY", "github": {"accounts": ["`+otherOwner+`"], "permissions": {"contents": "read", "metadata": "read"}}}`))
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)

@@ -141,6 +141,7 @@ func newRig(t *testing.T, setups ...func(*rigSetup)) *rig {
 		loader.Profiles = policytest.Profiles(t, setup.profiles)
 	}
 	loader.Groups = setup.groups
+	loader = policytest.Bind(loader, st)
 	current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 	if err != nil {
 		t.Fatalf("policy.NewCurrent: %v", err)

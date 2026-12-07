@@ -420,6 +420,8 @@ func main() {
 	groupReader := newGroupReader(cfg, "", &secrets.OwnGoogleCredential{})
 	loader := policyLoader(cfg, secretStore, profiles, registry, groupReader)
 	loader.ProjectChecks = projectAccess != nil
+	loader.Revisions = st
+	loader.Configuration = cfg.PolicyConfiguration
 	// The broker's identity providers (internal/cipher/identity/boot), one registry built from the
 	// settings each provider reads: the issuers whose key sets it reads, once each, the pod
 	// verifiers, the API's and the NATS auth service's caller verifiers, the RFC 8693 exchange's
@@ -1691,6 +1693,9 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 	groupReader.Start(serving)
 	current, err := policy.NewCurrent(serving, loader, policyRefresh)
 	if err != nil {
+		if errors.Is(err, policy.ErrHeadMoved) {
+			return nil, fmt.Errorf("broker: the policy head moved on all three initial loads; startup refused: %w", err)
+		}
 		return nil, err
 	}
 	firstReads, cancel := context.WithTimeout(serving, wait)

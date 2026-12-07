@@ -48,10 +48,10 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 			secret.Tags[policy.TagScopes] = "cloud-platform.read-only"
 			local := memory.New(secret)
 			profile := `{"name":"GOOGLE_READ","source":"GOOGLE_TOKEN","google":{"scopes":["cloud-platform.read-only"]}}`
-			cur := policytest.Current(t, local)
+			cur := policytest.BoundCurrent(t, local, st)
 			keyName := "GOOGLE_TOKEN"
 			if name == "deny_after_profile_change" {
-				cur = policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(profile))
+				cur = policytest.Roll(t, cur, local, st, policytest.ProfilesFile(profile))
 				keyName = "GOOGLE_READ"
 			}
 			service, err := enroll.New(enroll.Service{Store: st}, requests.PendingEnder{})
@@ -91,7 +91,7 @@ func TestAJudgeDecisionOfAScopeThatChangedAfterItsReviewWritesNothing(t *testing
 					t.Error("model called before RecordScope read the reviewed digest")
 				}
 				if name == "deny_after_profile_change" {
-					m.Policy = policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(strings.Replace(profile, "cloud-platform.read-only", "cloud-platform", 1)))
+					m.Policy = policytest.Roll(t, m.Policy, local, st, policytest.ProfilesFile(strings.Replace(profile, "cloud-platform.read-only", "cloud-platform", 1)))
 				} else {
 					secret.Tags[policy.TagScopes] = "cloud-platform"
 					local.Put(secret)

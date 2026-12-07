@@ -30,3 +30,28 @@ func NewSetWithGroups(secrets map[string]Secret, groups record.Directory) *Set {
 func GrantAndType(s *Secret, tags map[string]string, typeOf func() string) (secretType, reason string) {
 	return grantAndType(s, tags, typeOf)
 }
+
+// RevisionDigestForTest exposes the complete raw-metadata identity to input-inventory tests.
+func RevisionDigestForTest(loader Loader, set *Set) (string, error) {
+	descriptor, digest, err := loader.Configuration.Descriptor()
+	if err != nil {
+		return "", err
+	}
+	candidate, err := revisionCandidate(loader, set, descriptor, digest)
+	return candidate.SnapshotDigest, err
+}
+
+// SetPublicationConfigurationForTest isolates each immutable-identity preflight without
+// bypassing startup's conflict check in production. The fixture models an already-running pod
+// with a different immutable image/file; no revision or published snapshot is changed here.
+func SetPublicationConfigurationForTest(c *Current, profiles Profiles, configuration Configuration) error {
+	descriptor, digest, err := configuration.Descriptor()
+	if err != nil {
+		return err
+	}
+	c.mu <- struct{}{}
+	defer c.unlock()
+	c.loader.Profiles, c.loader.Configuration = profiles, configuration
+	c.descriptor, c.configurationDigest = descriptor, digest
+	return nil
+}

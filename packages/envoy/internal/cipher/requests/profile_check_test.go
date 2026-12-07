@@ -193,7 +193,7 @@ func newProfileFixture(t *testing.T, installations map[string]int64, github map[
 	stand := newGitHubStand(t, installations)
 	machine := &requests.Machine{
 		Store:      st,
-		Policy:     policytest.ProfiledCurrent(t, local, policytest.ProfilesFile(profiles...)),
+		Policy:     policytest.BoundProfiled(t, local, st, policytest.ProfilesFile(profiles...)),
 		Secrets:    local,
 		PendingTTL: 12 * time.Hour,
 		Audience:   checkAudience,

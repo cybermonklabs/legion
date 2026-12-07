@@ -324,7 +324,11 @@ func (s *server) rereadAfterAnswer(ctx context.Context, name string) {
 			slog.Error("broker: reread panicked", "name", name, "error", err, "stack", stack)
 		}()
 		if _, err := s.refreshAndTell(ctx, name, func() { notifying = true }); err != nil {
-			slog.Error("broker: reread secret failed", "name", name, "error", err)
+			if errors.Is(err, policy.ErrPolicyStale) {
+				slog.Warn("broker: reread secret deferred until the policy catches up", "name", name, "error", err)
+			} else {
+				slog.Error("broker: reread secret failed", "name", name, "error", err)
+			}
 		}
 	}()
 }

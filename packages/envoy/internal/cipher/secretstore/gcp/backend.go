@@ -32,6 +32,11 @@ import (
 // The whole fleet's transient at that depth is 2 pods × 10 rereads × 2 store reads × 2 metadata
 // reads = 80 metadata reads, eight seconds of the shared 600 a minute, after which the rate above
 // holds the traffic down again.
+//
+// A notified peer whose complete reread candidate equals the committed head makes no listing.
+// When another name differs too, its one catch-up additionally lists the whole prefix: one call
+// per page and one version read per listed secret, plus two metadata reads per re-described
+// source. This rarer unequal-candidate path does not change these rate or burst values.
 var RereadBudget = ratelimit.Limit{Every: time.Second, Burst: 10}
 
 // Backend is the GCP store's registry entry.

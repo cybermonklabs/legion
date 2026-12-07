@@ -12,15 +12,16 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // Current is the live policy. The first load must succeed; a later load that fails keeps the
 // previous set, so a Secrets Manager outage never turns into deny-everything. A secret refused for
 // its own tags leaves only that secret out. Refresh re-describes each name it holds an anchor for
-// (recent) for as long as the store's metadata may lag a write (Store.ListLag), so a lagging
-// listing neither undoes what a single-name read settled nor undoes a change that reload's own
-// re-describe caught. Each set it makes live is compared with the live one before it (publish),
+// (recent) within the driver's chosen Store.ListLag window, so a lagging listing does not undo
+// that pod's reread while the anchor remains. A bound load also describes every source differing
+// from the committed head. Each set it makes live is compared with the live one before it (publish),
 // and only a change of a secret's state writes a line: a load that finds what the one before
 // found writes nothing, however often it runs. Every set it makes live has the deployment's
 // profiles applied to what the store holds (withhold, Profiles.apply), and its first writes
@@ -59,8 +60,10 @@ type Current struct {
 	// value: the version and type a read now decodes under, the ones it last decoded under,
 	// whether that value is refused, and whether its reads are failing (valueState). A secret base
 	// stops serving as a type secret leaves it, with whatever refusal it held.
-	values map[string]*valueState
-	now    func() time.Time
+	values              map[string]*valueState
+	now                 func() time.Time
+	descriptor          []byte
+	configurationDigest string
 }
 
 // valueKey is what a type secret's value is decoded under: the version of the value the listing
@@ -122,21 +125,34 @@ func NewCurrent(ctx context.Context, loader Loader, every time.Duration) (*Curre
 	return NewCurrentOn(ctx, loader, every, clock.Real())
 }
 
-// NewCurrentOn is NewCurrent with its reload ticker and each reload's bound on clk: clock.Real
-// from NewCurrent, and a test's clocktest.Fake, on which the policy reloads only where the test
-// moves it. A nil clk is clock.Real. The ticker is clock.Ticker, whose ticks fall on a grid one
-// interval apart and which arms the next of them once a reload has returned.
+// NewCurrentOn is NewCurrent with one clock for listing starts, validation observations, pending
+// values, the reload ticker and each reload's bound. A nil clk is clock.Real. A test's fake moves
+// all of these together. The ticker falls on a grid one interval apart and arms the next tick
+// once a reload has returned.
 func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk clock.Clock) (*Current, error) {
 	if clk == nil {
 		clk = clock.Real()
 	}
-	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: time.Now}
+	c := &Current{loader: loader, mu: make(chan struct{}, 1), recent: map[string]time.Time{}, values: map[string]*valueState{}, now: clk.Now}
+	if loader.Revisions != nil {
+		var err error
+		c.descriptor, c.configurationDigest, err = loader.Configuration.Descriptor()
+		if err != nil {
+			return nil, err
+		}
+	}
 	// The loader weighs a secret waiting for its value by c's clock, which PendingValue reads too,
 	// so the two never answer differently. Load and LoadOne run under the writer lock, which SetNow
 	// holds while it changes the clock.
 	c.loader.now = func() time.Time { return c.now() }
-	if err := c.Refresh(ctx); err != nil {
-		return nil, err
+	for attempt := 0; ; attempt++ {
+		err := c.Refresh(ctx)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, ErrHeadMoved) || attempt == 2 {
+			return nil, err
+		}
 	}
 	go func() {
 		ticks := clock.NewTicker(clk, every, false)
@@ -153,6 +169,8 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 				cancel()
 				switch {
 				case ctx.Err() != nil:
+				case errors.Is(err, ErrHeadMoved):
+					slog.Info("broker: policy head moved during load", "error", err)
 				case err != nil && !failing:
 					slog.Error(LoadFailedMessage, "error", err)
 					failing = true
@@ -213,53 +231,80 @@ func (c *Current) reload(ctx context.Context) (reads []valueRead, first bool, er
 		return nil, false, err
 	}
 	defer c.unlock()
-	// The window is measured from before the listing is fetched: a listing read inside it may lag
-	// a reread however long Load takes to return.
+	return c.reloadUnlocked(ctx)
+}
+
+// reloadUnlocked is the full-load body shared by Refresh and the one catch-up a reread may run.
+// The caller already holds the writer lock. All bookkeeping is staged until commit succeeds.
+func (c *Current) reloadUnlocked(ctx context.Context) (reads []valueRead, first bool, err error) {
+	var head store.PolicyHead
+	if c.loader.Revisions != nil {
+		head, err = store.ReadPolicyHead(ctx, c.loader.Revisions.Pool)
+		if err != nil {
+			return nil, false, err
+		}
+	}
 	now := c.now()
-	lag := c.loader.Store.ListLag()
 	set, err := c.loader.Load(ctx)
 	if err != nil {
 		return nil, false, err
 	}
-	if len(c.recent) > 0 {
-		for name, at := range c.recent {
-			if now.Sub(at) > lag {
-				delete(c.recent, name)
-				continue
-			}
-			lk, err := c.loader.LoadOne(ctx, name)
-			if err != nil {
-				return nil, false, err
-			}
-			id := c.storeID(name)
-			merge(set, name, id, lk)
-			// A change this read catches that no reread did - a console delete, a tag that now
-			// refuses the secret - is as new to the listing as a reread's answer, so it is kept for
-			// the store's ListLag from now; the policy before, not this listing, is what it changed.
-			if !answers(c.base, name, id, lk) {
-				c.recent[name] = c.now()
+	recent := maps.Clone(c.recent)
+	describes := make(map[string]string, len(recent))
+	for name, at := range recent {
+		if now.Sub(at) > c.loader.Store.ListLag() {
+			delete(recent, name)
+		} else {
+			describes[c.storeID(name)] = name
+		}
+	}
+	if c.loader.Revisions != nil && head.Revision != 0 {
+		previous, err := sourcesIn(head)
+		if err != nil {
+			return nil, false, err
+		}
+		for id, observation := range set.observed {
+			if !sameSource(observation, previous[id]) {
+				name, _ := NameOfSlug(strings.TrimPrefix(id, c.loader.Prefix))
+				describes[id] = name
 			}
 		}
-		set = setOf(c.loader.Profiles, set.Secrets, set.Refused, set.Pending, set.versions)
+		for id := range previous {
+			if _, exists := set.observed[id]; !exists {
+				name, _ := NameOfSlug(strings.TrimPrefix(id, c.loader.Prefix))
+				describes[id] = name
+			}
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(describes)) {
+		name := describes[id]
+		lk, err := c.loader.loadID(ctx, id)
+		if err != nil {
+			return nil, false, err
+		}
+		merge(set, name, id, lk)
+		if name != "" && (c.base == nil || !answers(c.base, name, id, lk)) {
+			recent[name] = c.now()
+		}
+	}
+	if len(describes) != 0 {
+		set = c.rebuild(set)
+	}
+	if c.loader.Revisions != nil {
+		set.Head, err = c.commit(ctx, set, head.Revision, true, now)
+		if err != nil {
+			return nil, false, err
+		}
 	}
 	first = c.base == nil
-	c.base = set
+	c.base, c.recent = set, recent
 	reads = c.list()
 	c.publish(c.withhold(), first)
-	// Each profile the live set serves behind its own proxy string whose source's proxy tag names
-	// the same kind is a string the file can drop now: one line for each, at each full load, so
-	// it stands out until the file drops it, and no reread repeats it. The loop goes with the
-	// proxy string, once every source a profile names carries its own proxy tag.
 	live := c.Get()
 	for _, name := range live.redundantProxy {
 		served := live.Secrets[name]
 		slog.Warn(ProxyKindRedundantMessage, "profile", name, "source", served.Profile.Source, "kind", served.Proxy)
 	}
-	// A full load, and only a full load, names its groups to the reader: a group it names for
-	// the first time is read at once, and a reread's new group (RefreshOne) waits for the next
-	// load, admitting nobody until then. The groups are those of the stored secrets with the
-	// profiles applied, before any value refusal: a profile's requesters may name a group its
-	// source's do not, and a secret whose value is refused now still names its groups.
 	if c.loader.Groups != nil {
 		c.loader.Groups.Want(c.loader.Profiles.apply(c.base, c.loader.Prefix, c.loader.UppercaseNamesOff).GroupNames())
 	}
@@ -352,7 +397,8 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 	// A profile's or access word's name is no secret in the store: the secret a reread of it reads
 	// is its source, and the answer is the profile or word as the policy then serves or refuses it.
 	read, profile := rereadSource(c.Get().profiles, name)
-	lk, err := c.rereadAndRead(ctx, read)
+	caughtUp := false
+	lk, err := c.rereadAndRead(ctx, read, &caughtUp)
 	if err != nil {
 		return Lookup{}, err
 	}
@@ -372,7 +418,7 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 		// App's reread has merged and published by now, so a failure here is not one that merged
 		// nothing (ErrWordNameUnread). A word's shape is never served as a stored secret (the load
 		// refuses it), so what that reread answers needs no check against the live set.
-		own, err := c.rereadAndRead(ctx, name)
+		own, err := c.rereadAndRead(ctx, name, &caughtUp)
 		if err != nil && !errors.Is(err, ErrValueUnchecked) {
 			err = fmt.Errorf("%w: %w", ErrWordNameUnread, err)
 		}
@@ -392,8 +438,8 @@ func (c *Current) refreshOne(ctx context.Context, name string) (Lookup, error) {
 // rereadAndRead is reread of name and the value read it calls for (readValues), on ctx: the
 // reread's Lookup once both are recorded; its error where the reread merged nothing; and
 // ErrValueUnchecked wrapping ctx's error where the reread merged and the value read was cut.
-func (c *Current) rereadAndRead(ctx context.Context, name string) (Lookup, error) {
-	lk, reads, err := c.reread(ctx, name)
+func (c *Current) rereadAndRead(ctx context.Context, name string, caughtUp *bool) (Lookup, error) {
+	lk, reads, err := c.reread(ctx, name, caughtUp)
 	if err != nil {
 		return Lookup{}, err
 	}
@@ -493,7 +539,7 @@ func (c *Current) movedByReread(name string, before *Set) []string {
 // reread is RefreshOne up to its value read, under the writer lock: the reread, its merge into
 // base and the publish of a change, answering the reread's Lookup and the value read it calls for
 // (listOne), if any.
-func (c *Current) reread(ctx context.Context, name string) (Lookup, []valueRead, error) {
+func (c *Current) reread(ctx context.Context, name string, caughtUp *bool) (Lookup, []valueRead, error) {
 	if err := c.lock(ctx); err != nil {
 		return Lookup{}, nil, err
 	}
@@ -504,14 +550,86 @@ func (c *Current) reread(ctx context.Context, name string) (Lookup, []valueRead,
 	}
 	id := c.storeID(name)
 	changed := !answers(c.base, name, id, lk)
+	recent := c.recent
 	if changed {
-		merged := &Set{Secrets: maps.Clone(c.base.Secrets), Refused: maps.Clone(c.base.Refused), Pending: maps.Clone(c.base.Pending), versions: maps.Clone(c.base.versions)}
-		merge(merged, name, id, lk)
-		c.base = setOf(c.loader.Profiles, merged.Secrets, merged.Refused, merged.Pending, merged.versions)
-		c.recent[name] = c.now()
+		recent = maps.Clone(c.recent)
+		recent[name] = c.now()
 	}
-	read, unread := c.listOne(name)
+	set := c.base
 	if changed {
+		set = &Set{Secrets: maps.Clone(c.base.Secrets), Refused: maps.Clone(c.base.Refused), Pending: maps.Clone(c.base.Pending), versions: maps.Clone(c.base.versions), observed: maps.Clone(c.base.observed), Head: c.base.Head}
+		merge(set, name, id, lk)
+		set = c.rebuild(set)
+	}
+	if c.loader.Revisions != nil {
+		head, err := store.ReadPolicyHead(ctx, c.loader.Revisions.Pool)
+		if err != nil {
+			return Lookup{}, nil, err
+		}
+		if !c.sameConfiguration(head) {
+			c.recent = recent
+			return Lookup{}, nil, ErrPolicyStale
+		}
+		candidate, err := revisionCandidate(c.loader, set, c.descriptor, c.configurationDigest)
+		if err != nil {
+			return Lookup{}, nil, err
+		}
+		candidate.Base = c.base.Head.Revision
+		if head.Revision == c.base.Head.Revision {
+			head, err = c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
+		}
+		if errors.Is(err, store.ErrPolicyConfiguration) || errors.Is(err, store.ErrPolicyIncomplete) {
+			c.recent = recent
+			return Lookup{}, nil, ErrPolicyStale
+		}
+		if errors.Is(err, ErrHeadMoved) {
+			head, err = store.ReadPolicyHead(ctx, c.loader.Revisions.Pool)
+		}
+		if err != nil {
+			return Lookup{}, nil, err
+		}
+		if !c.sameConfiguration(head) {
+			c.recent = recent
+			return Lookup{}, nil, ErrPolicyStale
+		}
+		if candidate.SnapshotDigest != head.SnapshotDigest {
+			if *caughtUp {
+				c.recent = recent
+				return Lookup{}, nil, ErrPolicyStale
+			}
+			*caughtUp = true
+			beforeRecent := c.recent
+			c.recent = recent
+			reads, _, err := c.reloadUnlocked(ctx)
+			if errors.Is(err, ErrHeadMoved) {
+				err = ErrPolicyStale
+			}
+			if err != nil && !errors.Is(err, ErrPolicyStale) {
+				c.recent = beforeRecent
+			}
+			if err != nil {
+				return Lookup{}, nil, err
+			}
+			if secret, served := c.base.Secrets[name]; served {
+				lk = Lookup{Secret: secret, Served: true, version: c.base.versions[name], observed: c.base.observed[id]}
+			} else if refusal, refused := c.base.Refused[id]; refused {
+				lk = Lookup{Reason: refusal.Reason, Owner: refusal.Owner, detail: refusal.Detail}
+			} else if waiting, pending := c.base.Pending[id]; pending {
+				lk = Lookup{Reason: ReasonPendingValue, Owner: waiting.Owner, created: waiting.Created}
+			} else {
+				lk = Lookup{Reason: ReasonAbsent}
+			}
+			return lk, reads, nil
+		}
+		// Always copy the shell: an unchanged candidate can still adopt a different head or
+		// observation, and no field of a set already visible to readers is mutated.
+		adopted := *set
+		set = &adopted
+		set.Head = head
+	}
+	c.base, c.recent = set, recent
+	read, unread := c.listOne(name)
+	if changed || c.loader.Revisions != nil {
 		c.publish(c.withhold(), false)
 	}
 	if !unread {
@@ -551,6 +669,14 @@ func (c *Current) PendingValue(set *Set, name string) bool {
 // entry in Refused, and its wait for a value or no entry in Pending. set's Version is not
 // recomputed.
 func merge(set *Set, name, id string, lk Lookup) {
+	if set.observed == nil {
+		set.observed = make(map[string]*sourceMetadata)
+	}
+	if lk.observed == nil {
+		delete(set.observed, id)
+	} else {
+		set.observed[id] = lk.observed
+	}
 	if lk.Served {
 		set.Secrets[name] = lk.Secret
 	} else {
@@ -581,7 +707,7 @@ func merge(set *Set, name, id string, lk Lookup) {
 // value, or none of them.
 func answers(set *Set, name, id string, lk Lookup) bool {
 	secret, served := set.Secrets[name]
-	return served == lk.Served && secret == lk.Secret && set.versions[name] == lk.version && set.Refused[id] == lk.refusal() && set.Pending[id] == lk.pending()
+	return served == lk.Served && secret == lk.Secret && set.versions[name] == lk.version && set.Refused[id] == lk.refusal() && set.Pending[id] == lk.pending() && sameSource(set.observed[id], lk.observed)
 }
 
 // list records, for each type secret base serves, the key a read of its value decodes under now
@@ -786,6 +912,7 @@ func (c *Current) withhold() *Set {
 	}
 	if served != nil {
 		set = setOf(c.loader.Profiles, served, refused, c.base.Pending, c.base.versions)
+		set.observed, set.Head = c.base.observed, c.base.Head
 	}
 	return c.loader.Profiles.apply(set, c.loader.Prefix, c.loader.UppercaseNamesOff)
 }
@@ -809,9 +936,18 @@ func (c *Current) withhold() *Set {
 // The first publish of c, the one with no live set before it, writes ProfilesAppliedMessage after
 // those lines, once: c is the process's one policy, so that is once per process.
 func (c *Current) publish(next *Set, first bool) {
+	published := *next
+	next = &published
 	var before map[string]Refusal
 	var waited map[string]Pending
 	live := c.set.Load()
+	if next.Head.Revision != 0 && (live == nil || live.Head.Revision != next.Head.Revision) {
+		identity, err := NewHeadIdentity(next.Head).Canonical()
+		if err != nil {
+			panic(err)
+		} // The identity contains only strings and small integers.
+		slog.Info("broker: policy revision", "identity", string(identity))
+	}
 	if live != nil {
 		before, waited = live.Refused, live.Pending
 	}

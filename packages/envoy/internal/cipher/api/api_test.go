@@ -162,12 +162,11 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 		policytest.Secret("WORKER_TOKEN", policy.OwnerShared, policy.TierAgent, "worker-v1"),
 		policytest.Secret("SHARED_KEY", policy.OwnerShared, policy.TierHuman, "shared-v1"),
 	)
-	var cur *policy.Current
-	if file == "" {
-		cur = policytest.Current(t, local)
-	} else {
-		cur = policytest.ProfiledCurrent(t, local, file)
+	loader := policytest.Loader(local)
+	if file != "" {
+		loader.Profiles = policytest.Profiles(t, file)
 	}
+	cur := policytest.Bound(t, loader, st, clk)
 
 	mux := http.NewServeMux()
 	// Behind the answer recorder (answer.Middleware), which cmd/cipherd wraps the mux in, inside

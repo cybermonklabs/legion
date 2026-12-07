@@ -52,6 +52,21 @@
 // writer. The only other writers are test support: store/storetest, which forges the records a
 // test of the chain check tampers with, and scripts/judge-check.sh. one_writer_test.go holds the
 // rule.
+//
+// Each creation and terminal policy decision records its captured complete policy_revision in
+// requests and the audit detail. A release records its own captured revision in grant.used and
+// ReleasedMessage. JSON carries the exact bigint as a decimal string. Successful reuse writes
+// neither a decision nor a revision and preserves the original request's revision; pre-migration
+// rows remain null. The older rules_version and per-name fingerprints retain their grant-recheck
+// semantics and are not the complete ordered identity.
+//
+// The committed head orders complete observed policy snapshots, not secret-store writes. An
+// eventually consistent List or Describe can still observe an older view and commit it as a new
+// revision. While replicas disagree, each inline catch-up may flip that head, write policy.changed
+// rows and require another replica to list again. A full load additionally describes each source
+// whose listing differs from the head (two metadata reads per source on Google), including removed
+// and refused sources. The driver's six-hour ListLag is its chosen anchor window, not a maximum
+// Google promises. Revisions alone recover no unseen edit and establish no provider write order.
 package requests
 
 import (
@@ -1127,7 +1142,8 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		id: uuid.NewString(), enrollmentID: enrollmentID, reason: obj.Reason, state: e.state,
 		approver: e.approver, rulesVersion: set.Version, sessionID: sessionID, lifetime: lifetime, decisions: e.decisions,
 		requester: requester, denials: e.denials, unexplained: e.unexplained, projectMissing: e.projectMissing,
-		narrowing: narrowing,
+		policyRevision: set.Head.Revision,
+		narrowing:      narrowing,
 	}
 	if e.state == "pending" && e.approver == record.AnyoneApprover {
 		r.notify = m.responsiblePerson(enr, requester, assignee)
@@ -1350,6 +1366,9 @@ func (m *Machine) rereadMissing(ctx context.Context, enrollmentID string, names 
 			return set, nil
 		}
 		if _, err := m.Policy.RefreshOne(ctx, name); err != nil {
+			if errors.Is(err, policy.ErrPolicyStale) {
+				return nil, err
+			}
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return nil, ctxErr
 			}
@@ -1516,6 +1535,7 @@ func (m *Machine) evaluate(set *policy.Set, names []string, requester policy.Req
 type newRequest struct {
 	id, enrollmentID, reason, state, approver, rulesVersion, sessionID, recordID string
 	lifetime                                                                     *int
+	policyRevision                                                               int64
 	decisions                                                                    []SecretDecision
 	// narrowing is the github_app field an earlier agent-secrets made the request with
 	// (CreateNarrowed), nil for every other request. Each name of the request records whether it
@@ -1614,6 +1634,9 @@ func (r newRequest) decisionDetail() string {
 // also names pending_expires_at, the deadline its row holds, after which the sweep expires it.
 func (r newRequest) auditDetail() auditDetail {
 	detail := auditDetail{"state": r.state, "secrets": r.names(), "target": r.target().String(), "github_narrowing": r.narrowing}
+	if r.policyRevision != 0 {
+		detail["policy_revision"] = strconv.FormatInt(r.policyRevision, 10)
+	}
 	if r.requester.Operator != "" {
 		detail["person"] = r.requester.Operator
 	}
@@ -1639,6 +1662,9 @@ func (r newRequest) auditDetail() auditDetail {
 func (r newRequest) createdRequestLogEvent(enr enrollmentRow, created auditDetail) store.GrantLogEvent {
 	ev := grantLogEvent("request.created", "session:"+r.enrollmentID, enr)
 	ev.RequestID = r.id
+	if r.policyRevision != 0 {
+		ev.PolicyRevision = strconv.FormatInt(r.policyRevision, 10)
+	}
 	ev.Service = r.requester.Service
 	ev.Secrets = make([]store.GrantLogSecret, len(r.decisions))
 	for i, d := range r.decisions {
@@ -1671,9 +1697,9 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, cr
 		}
 	}
 	detail := r.decisionDetail()
-	if _, err := tx.Exec(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second')`,
-		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds); err != nil {
+	if _, err := tx.Exec(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until, policy_revision)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second', $13)`,
+		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds, nullableRevision(r.policyRevision)); err != nil {
 		return err
 	}
 	for _, d := range r.decisions {
@@ -2952,8 +2978,8 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// this attempt: it answers ErrTerminal, and the deferred Rollback undoes it before it writes an
 	// event, a grant or an audit row.
 	tag, err := tx.Exec(ctx, `update requests set state=$2, decided_at=now(), decided_by=$3, decision_detail=$4,
-		lifetime_seconds = case when $2 = 'granted' then $5::int else lifetime_seconds end where id=$1 and state='pending'`,
-		requestID, next, decidedBy, nullable(detail), lifetime)
+		lifetime_seconds = case when $2 = 'granted' then $5::int else lifetime_seconds end, policy_revision=$6 where id=$1 and state='pending'`,
+		requestID, next, decidedBy, nullable(detail), lifetime, nullableRevision(set.Head.Revision))
 	if err != nil {
 		return Decision{}, false, err
 	}
@@ -2975,6 +3001,9 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		}
 	}
 	rowDetail := auditDetail{"detail": detail, "record_id": recordID, "scope_digest": digest}
+	if set.Head.Revision != 0 {
+		rowDetail["policy_revision"] = set.Head.RevisionString()
+	}
 	if err := audit(ctx, tx, "request."+next, enr.ID, requestID, nullable(grantID), by, rowDetail); err != nil {
 		return Decision{}, false, err
 	}
@@ -3013,6 +3042,9 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// the route's read (grantLogEvent).
 	ev := grantLogEvent("request."+next, by, enr)
 	ev.RequestID, ev.GrantID, ev.State = requestID, grantID, next
+	if set.Head.Revision != 0 {
+		ev.PolicyRevision = set.Head.RevisionString()
+	}
 	ev.Approver, ev.DecidedBy = parsed.Approver, decidedBy
 	// lifetime_seconds is what the update above left on the row: the lifetime the grant was
 	// given, and for every other answer the one the record froze, which is what the request row
@@ -3495,4 +3527,12 @@ func sortedCopy(s []string) []string {
 	sorted := append([]string(nil), s...)
 	sort.Strings(sorted)
 	return sorted
+}
+
+// nullableRevision leaves legacy/unbound records null rather than inventing revision zero.
+func nullableRevision(revision int64) *int64 {
+	if revision == 0 {
+		return nil
+	}
+	return &revision
 }

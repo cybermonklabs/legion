@@ -68,7 +68,7 @@ func newFixture(t *testing.T) *Service {
 	enr.Chain = enroll.NewChainVerifier(st, testAudience, time.Minute)
 
 	svc, err := New(Service{
-		Store: st, Enroll: enr, Policy: policytest.Current(t, memory.New()),
+		Store: st, Enroll: enr, Policy: policytest.BoundCurrent(t, memory.New(), st),
 		Audience: testAudience, Skew: time.Minute, PendingTTL: 10 * time.Minute, CredentialLifetime: 24 * time.Hour,
 		Replay: enr.Replay,
 	}, RequestsRecordWriter)

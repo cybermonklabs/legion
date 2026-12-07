@@ -75,7 +75,7 @@ func changeScope(t *testing.T, r *rig, what string) {
 		r.retag(t, secret)
 		return
 	}
-	r.machine.Policy = policytest.ProfiledCurrent(t, local, file)
+	r.machine.Policy = policytest.Roll(t, r.machine.Policy, local, r.st, file)
 }
 
 func requireScopeRefused(t *testing.T, r *rig, p pending, status int, to string) {
@@ -136,7 +136,7 @@ func TestADecisionOfAScopeThatChangedAfterThePageIsRefused(t *testing.T) {
 			}
 			switch row.change {
 			case "replica":
-				replica := &requests.Machine{Store: r.st, Policy: policytest.ProfiledCurrent(t, r.machine.Secrets.(*memory.Store), policytest.KindsFileOf(scopeKinds, `{"name":"READ_TOKEN","source":"TEST_SECRET","proxy":"example","maxGrant":"1h"}`)), Audience: r.machine.Audience, Skew: r.machine.Skew}
+				replica := &requests.Machine{Store: r.st, Policy: policytest.BoundProfiled(t, r.machine.Secrets.(*memory.Store), r.st, policytest.KindsFileOf(scopeKinds, `{"name":"READ_TOKEN","source":"TEST_SECRET","proxy":"example","maxGrant":"1h"}`)), Audience: r.machine.Audience, Skew: r.machine.Skew}
 				page, err := approval.ReplicaWithMachine(r.page, replica)
 				if err != nil {
 					t.Fatal(err)

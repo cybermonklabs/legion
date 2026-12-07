@@ -19,6 +19,24 @@
 //   - a secret a person withheld from a session, by revoking a grant of it the session got
 //     without asking, is human tier to that session: it asks its owner, or anyone for a shared
 //     secret, and a service's own secret is refused.
+//
+// A bound Current commits each complete observed snapshot before publishing it. Postgres orders
+// these commits, including profile generations and the canonical boot configuration; it does not
+// order the secret store's writes. List and Describe can both return older metadata on Google
+// Secret Manager. A stale observed view can therefore commit as another revision, indistinguishable
+// from a console rollback. Each committed change of a served name's owner, tier, requesters,
+// max-grant or judge writes one policy.changed row across the fleet, not one row per provider edit.
+// Unseen intermediate edits cannot be recovered.
+//
+// A full load re-describes its local reread anchors and each source whose listing differs from
+// the head, including additions, removals and refusals, before rebuilding the configured set.
+// Each differing source costs one Describe (two Google metadata reads); a matching source costs
+// none unless anchored. These reads narrow a lagging observation but establish no provider order.
+// Google's convergence time has no stated maximum; the driver's six-hour ListLag is its own
+// operational choice. While replicas disagree, the head can alternate on each catch-up operation,
+// each flip writing change rows and costing other replicas a full inline listing. The shared
+// validation pair records only a successful full load's listing start for its resulting revision.
+// Partial rereads, matching follower reads and failed or conflicting commits refresh no observation.
 package policy
 
 import (
@@ -37,6 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -851,6 +870,12 @@ func (secret Secret) approver() string {
 
 // Set is the policy as one load read it, or as a single name's reread left it (NewSet builds both).
 type Set struct {
+	// Head is the committed complete identity. Revision zero means this set has no committed
+	// revision and cannot be used by a serving request machine.
+	Head store.PolicyHead
+	// observed is every source's raw metadata, including refused and pending sources. It
+	// excludes value versions and local value-read outcomes.
+	observed map[string]*sourceMetadata
 	// Version is the SHA-256 of every served secret's name, owner, tier, source, max-grant,
 	// github-owners, requesters, scopes, admin, project, project-channels and judge, and of the
 	// fingerprint of each profile it serves and of each name it serves behind the proxy

@@ -61,7 +61,7 @@ func newDevrelayTestServer(t *testing.T) (brokerURL, callerToken string, issuer 
 	t.Helper()
 	st := storetest.Open(t)
 	local := memory.New(policytest.Secret("AGENT_SECRETS_PROOF_APPROVAL", testApprover, policy.TierHuman, testValue))
-	cur := policytest.Current(t, local)
+	cur := policytest.BoundCurrent(t, local, st)
 
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)

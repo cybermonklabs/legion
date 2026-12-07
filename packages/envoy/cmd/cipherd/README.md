@@ -225,6 +225,24 @@ For the first fence rollout, when the running broker exports nothing, the old de
 image's on the old settings file.
 `policy-config` opens no database, network connection or credential and binds nothing.
 
+Before serving, the broker commits its complete observed policy under one database head.
+The head binds each profile generation to the exact profile-file and configuration digests;
+a lower generation or equal-generation conflicting digest refuses startup and prints both identities.
+Only a successful complete full load may activate a greater generation, including a rollback.
+Three first loads whose starting head moves all refuse startup with the moved-head reason.
+Each adoption writes `broker: policy revision` with one `identity` field holding the canonical
+nine-member identity string; a later validation of that same revision writes no new adoption line.
+`broker_policy_revision` is the exact integer revision this process adopted.
+The committing transaction writes one `policy.changed` audit row per served name whose effective
+owner, tier, requesters, max-grant or judge changed; the first revision writes none.
+Creation, terminal policy decisions and releases record their captured revision as a decimal string;
+existing request rows stay null, and successful reuse keeps the original decision revision.
+The head orders observed snapshots, not provider writes, so an older store observation can commit.
+A full load describes each source whose listing differs from the head before it rebuilds the set.
+On Google that costs two metadata reads per differing source, in addition to the listing.
+While replicas disagree, the head can alternate with each catch-up operation and each flip is audited.
+Google states no maximum convergence time; the driver's six-hour `ListLag` is its chosen anchor window.
+
 For a local stack (Postgres in Docker, or one you run named by `DEV_BROKER_POSTGRES_URL`, the
 memory store over a file the script writes, and the clients), run
 `packages/envoy/scripts/dev-broker.sh`.

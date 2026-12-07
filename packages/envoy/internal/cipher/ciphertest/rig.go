@@ -466,7 +466,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	if config.profiles != "" {
 		loader.Profiles = policytest.Profiles(t, config.profiles)
 	}
-	cur := policytest.Metered(t, loader, registry)
+	cur := policytest.BoundMetered(t, loader, st, registry, nil)
 
 	mux := http.NewServeMux()
 	srv := httptest.NewServer(mux)

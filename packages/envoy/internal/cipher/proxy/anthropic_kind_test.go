@@ -177,7 +177,7 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 	file := policytest.KindsFileOf(anthropicKindJSON, `{"name": "`+secretN.name+`", "allow": `+adminRowsJSON+`}`)
 	local := memory.New(secretN.stored(), secretK.stored())
 	k.machine = &requests.Machine{
-		Store: k.st, Policy: policytest.ProfiledCurrent(t, local, file), Secrets: local,
+		Store: k.st, Policy: policytest.BoundProfiled(t, local, k.st, file), Secrets: local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
 		Replay: (&enroll.Service{Store: k.st}).Replay,
 		Minters: map[string]requests.Minter{policy.TypeAnthropicFederation: (&secrets.AnthropicFederation{

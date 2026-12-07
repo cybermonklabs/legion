@@ -132,7 +132,7 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 		shared.Tags[policy.TagGitHubOwners] = policytest.FixtureGitHubOwners + " cybermonklabs"
 		local.Put(shared)
 		local.Put(policytest.TypeSecret("GITHUB_APP_ADA", boxPerson, policy.TierAgent, policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)))
-		cur := policytest.ProfiledCurrent(t, local, oldClientProfiles, oldClientService, otherService)
+		cur := policytest.Roll(t, d.Machine.Policy, local, d.Machine.Store, oldClientProfiles, oldClientService, otherService)
 		d.Policy, d.Machine.Policy, d.MachineLogin.Policy = cur, cur, cur
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService, otherAccount: otherService}
 		d.Machine.AirlockProxyURL = "http://airlock.example:3128"
@@ -875,8 +875,9 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 		app.Tags[policy.TagProject] = "PUB"
 		local.Put(app)
 		loader := policytest.Loader(local, oldClientService)
-		loader.Profiles = policytest.Profiles(t, profiles, oldClientService)
+		loader.Profiles = policytest.Profiles(t, policytest.NextGeneration(t, d.Machine.Policy, profiles), oldClientService)
 		loader.ProjectChecks = true
+		loader = policytest.Bind(loader, d.Machine.Store)
 		current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
 		if err != nil {
 			t.Fatalf("policy.NewCurrent: %v", err)

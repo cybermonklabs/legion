@@ -110,9 +110,9 @@ type Store interface {
 	// one past its length limit, or outside its character set. The error names the rule and never
 	// wraps a lookup's failure.
 	ValidName(id string) error
-	// ListLag is how long the store documents its metadata reads may answer a write's previous
-	// state: the policy keeps what a single-name read settled, and re-describes it on every
-	// reload, for that long.
+	// ListLag is the driver's operational window for keeping and re-describing single-name
+	// reread anchors. It is not a provider-order guarantee; a provider may state no maximum
+	// convergence time.
 	ListLag() time.Duration
 }
 
@@ -126,11 +126,16 @@ type Listing struct {
 	Source string
 	// Tags carry the policy's owner and tier, and every other tag the policy reads.
 	Tags map[string]string
+	// KeyReference is the key evidence already returned with this metadata: AWS's KmsKeyId,
+	// GCP's current version's key-version name (or replication key without a version), or the
+	// memory store's OffKey state. It causes no key lookup. The loader separately records the
+	// actual lazy OnKey result, since an AWS alias can retarget without changing this string.
+	KeyReference string
 	// OnKey answers whether the secret is encrypted with the agent-secrets key the store was
 	// built with; a store with no key of its own answers true but for a secret its writer marked
 	// off the key. It may make a call (the AWS store resolves the key's aliases, at most once per
-	// List or Describe), so the policy asks it only after every tag check, and a failed call fails
-	// the whole load.
+	// List or Describe). The policy asks after its name, owner, namespace and tier checks and
+	// before later tag rules; a failed call fails the whole load.
 	OnKey func(ctx context.Context) (bool, error)
 	// HasCurrentValue is whether a read would answer a value.
 	HasCurrentValue bool
