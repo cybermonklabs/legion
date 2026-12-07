@@ -702,6 +702,64 @@ So the three scenarios and the two loads of one seed draw the same value for eve
 The run keeps a record of each transition in memory, in the order it made them: each ready arrival, queue entry and stay's end with its causes and re-entry, each group created, replaced, removed, merged and resolved, each conflict question, each jump, and each copy's one terminal outcome.
 Its report also says whether it read jumps and why not, and counts the predecessor links dropped, the conflict questions by reason and source, the re-entries, the timeouts, the stale resolutions and the inputs it lacked.
 
+## Select each event's runs and jobs
+
+A capacity replay asks, for each event, which workflow runs, jobs, matrix legs and concurrency groups a workload starts.
+The selection reads the workflows, each run's provenance and the generator's filters as data: it runs no workflow code, no filter generator and no program, and git's answers come from the collector over the clone, with no transport.
+
+### Prove each run's workflow revision
+
+`capacity inputs` proves each recorded run's revisions with the clone and writes them into the capacity input's `selection`, beside each run's changed paths and the simulated workloads, under `workflow_input_digest`.
+A run has up to four revisions, kept apart: the workflow revision GitHub ran (the run context's `workflow_sha`), the execution tree its `github.sha` names, the pull request head (the REST run's `head_sha`) and the event base; each names the captured source it came from and its evidence:
+
+- a `push`, `merge_group`, `workflow_dispatch`, `schedule`, `workflow_run` or `delete` run ran its `head_sha`, which the clone holds and which, for the last three, is on the default branch's first-parent history; a merge group's queue branch names its parent commit, which is no filter base;
+
+- a `pull_request`, `pull_request_review` or `pull_request_target` run's revision comes, in order, from its referenced-workflows entry of the event's ref, from the checkout lines kept of one of its jobs, or from a sibling run of the same event (same name, head and second), and the merge commit's second parent must be the run's head (`second_parent_mismatch` otherwise);
+
+- where none names a commit, the selection is proven instead across every base GitHub could have merged the head onto: the base tips from the one in force at the head push (or, for `pull_request_target`, at the event, on the default branch) through the run's creation second, each from an activity entry that moves the branch's tip, whatever its type.
+  One input set across the bound is `content_proven`; two or more that all select the same jobs are `selection_determined`; different selections are `workflow_revision_ambiguous`.
+  Neither proof names a commit.
+
+A run no source proves is `incomplete` with its reason (`workflow_revision_unrecoverable`, `workflow_revision_ambiguous`, `base_branch_unknown`, `sources_disagree`, `workflow_file_unreadable`, `second_parent_mismatch`, `not_on_default_branch`, `target_event_time_unknown`), never a trigger fault, and no workflow of the head or of today is read for it.
+`--selection-input <file>` gives the generator captures a source-(4) candidate whose workflow reads the generator needs; without it, such a candidate is incomplete.
+
+### The selection input
+
+`ci.yaml`'s `changes` job computes its filters when it runs, so the filters are an input.
+`capacity selection-input` writes the generator runs under a directory, one directory with a `run.json` apiece, as one strict JSON file, each run kept whole and keyed by the need it answers:
+
+```sh
+"$TMPDIR/legion-sim" capacity selection-input --filters-dir filters --out w1.selection.json
+```
+
+It prints the file's sha256, the `selection_input_digest`.
+It refuses a `self` run whose two commits differ, an `event` run whose base is its head, a run with no precision label or one its `<out>`'s first line does not state, and two runs of one need.
+A `fail_open` run is kept but never replayed, and a `committed` file (a revision before the generator) answers its recorded run alone.
+
+### Write each event's selection
+
+```sh
+"$TMPDIR/legion-sim" capacity select --capacity-input w1.capacity.json.gz --selection-input w1.selection.json \
+  --workload historical --out w1.historical.json
+"$TMPDIR/legion-sim" capacity select --capacity-input w1.capacity.json.gz --selection-input w1.selection.json \
+  --workload <final head> --out w1.candidate.json
+```
+
+Each recorded event (the runs GitHub made of one delivery) is listed with its runs, their provenance and each incomplete selection with its reason; the command prints how many events run, are incomplete, or hold a fault.
+With `historical`, each recorded run keeps the jobs GitHub recorded and is checked against the workflow at its proven revision: a run that file would not start is a `fault` that names it.
+Each run also keeps three things apart: the jobs GitHub materialized (`recorded_jobs`), whether the run ended `cancelled`, and, for a run whose revision is exact, the jobs its workflow logic selects (`selection`) with its recorded jobs' conclusions as its needs' results.
+Status functions retain established failure and cancellation ancestry through skipped jobs.
+The direct `needs.<job>.result` remains `skipped`, so `success()` stays false for that need and `always()` stays true.
+A run's final cancelled state does not establish when a job evaluated its condition.
+A cancelled job conclusion alone is not evidence of workflow cancellation before a descendant's condition.
+A condition that differs before and after cancellation stays `incomplete` with `cancelled_job_condition_unknown`, even when GitHub materialized the job.
+Recorded outcomes still establish direct needs results, but never choose an ambiguous condition's answer.
+`reproduced` is `exact` only where that selection is complete and selects exactly the materialized jobs, `differs` where it selects others, and `incomplete` otherwise.
+In a run that ended cancelled, a selected job GitHub did not materialize had not started by the cancel, and the record holds neither the cancel's time against the job's needs nor its actor or API request, so that job is `incomplete` with `cancelled_job_materialization_unknown`: never counted as a match, and never read as a kind of cancel.
+With a commit, each event is evaluated over that commit's own workflows: their triggers, activity types and `branches`, `paths`, `tags` and `workflows` filters, then each job's condition, name, matrix legs, reusable calls (`<caller> / <job>`) and concurrency group with its `cancel-in-progress`.
+The `changes` job is modeled step by step: its scope rule, its generator step's base and run, and the paths filter over the event's changed paths; its label is named (`precise`, `forced`, `fail_open` or `committed`).
+A value the record does not hold for an event, a path set git did not read, a dynamic matrix whose generating step no recorded run of that revision expanded, and a merge group built from several entries (`aggregate_group_capture_unresolved`) make that job's selection `incomplete`, named, and never true or false.
+
 ## Read a window's own measures
 
 `score` reads each measure from the record alone.

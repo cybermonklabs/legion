@@ -49,6 +49,10 @@
 //
 // `legion-sim capacity inputs --raw <dir> --window <file> --git-dir <clone> --out <file>`
 // binds the collected facts to that window, reads local immutable files without transport,
-// and writes a strict versioned gzip JSON input. It performs no network reads and makes
-// no workflow-selection or readiness decision. Unavailable evidence remains explicit.
+// and writes a strict versioned gzip JSON input. It performs no network reads. Its selection
+// facts are the one decision it makes: SelectionGit answers the capacity selection's git
+// questions of each clone (internal/sim/capacity/selection's Repository) with the same
+// transport-free reads, so the selection itself runs no program, and the only objects it writes
+// into a clone are the ones a selection prepares locally: a merge's tree, a model commit with a
+// fixed identity and a copy's reversed base. Unavailable evidence remains explicit.
 package collect

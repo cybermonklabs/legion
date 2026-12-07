@@ -6,17 +6,19 @@ import (
 	"io"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/daemon/internal/sim/capacity"
+	"github.com/sjawhar/legion/daemon/internal/sim/capacity/selection"
 	"github.com/sjawhar/legion/daemon/internal/sim/collect"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 func newCapacityCommand(stdout io.Writer) *cobra.Command {
-	var rawDir, windowPath, out string
+	var rawDir, windowPath, out, selectionInput string
 	var clones []string
 	inputs := &cobra.Command{
 		Use:   "inputs",
@@ -62,9 +64,33 @@ func newCapacityCommand(stdout io.Writer) *cobra.Command {
 			if err := collect.LocalCapacitySources(cmd.Context(), &facts, gitDirs); err != nil {
 				return err
 			}
+			var input *selection.SelectionInput
+			if selectionInput != "" {
+				read, _, err := selection.ReadSelectionInput(selectionInput)
+				if err != nil {
+					return err
+				}
+				input = &read
+			}
+			// Each project repository's runs are proven, their changed paths read and the simulated
+			// workloads prepared in its clone, before the input is bound, so the workflow files a
+			// proof reads are among the input's sources.
+			prepared := map[string]*selection.Facts{}
+			readAt := time.Now().UTC().Truncate(time.Second)
+			for repo, dir := range gitDirs {
+				r := facts.Repositories[repo]
+				if r == nil || r.Coverage == nil || r.Coverage.OccupancyOnly {
+					continue
+				}
+				f := selection.PrepareFacts(repo, r, collect.NewSelectionGit(cmd.Context(), dir), input, r.Coverage.CandidateRevision, readAt)
+				prepared[repo] = &f
+			}
 			in, err := capacity.BuildInputs(facts, w, windowDigest)
 			if err != nil {
 				return err
+			}
+			if len(prepared) > 0 {
+				in.Selection = prepared
 			}
 			digest, size, err := capacity.WriteInputs(out, in)
 			if err != nil {
@@ -78,7 +104,9 @@ func newCapacityCommand(stdout io.Writer) *cobra.Command {
 	inputs.Flags().StringVar(&windowPath, "window", "", "the format-3 window built from this raw directory")
 	inputs.Flags().StringArrayVar(&clones, "git-dir", nil, "a local clone, or <owner>/<repo>=<clone> (repeatable); no fetching is allowed")
 	inputs.Flags().StringVar(&out, "out", "", "the gzip JSON capacity input file to write atomically")
-	return group(&cobra.Command{Use: "capacity", Short: "prepare recorded capacity replay inputs"}, inputs, newManifestCommand(stdout))
+	inputs.Flags().StringVar(&selectionInput, "selection-input", "", "the selection input a source-(4) candidate's generator capture is read from (optional)")
+	return group(&cobra.Command{Use: "capacity", Short: "prepare recorded capacity replay inputs"}, inputs, newManifestCommand(stdout),
+		newSelectionInputCommand(stdout), newSelectCommand(stdout))
 }
 
 // newManifestCommand is `legion-sim capacity manifest --census <file> --seed <n> --target <n>
@@ -130,5 +158,88 @@ func newManifestCommand(stdout io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&seed, "seed", "", "the remainder draw's seed, a decimal from 0 to 18446744073709551615; required, 0 included")
 	cmd.Flags().StringVar(&target, "target", "", "the copies the manifest makes in all, such as 9440 for a recorded week")
 	cmd.Flags().StringVar(&out, "out", "", "the JSON arrival manifest to write atomically")
+	return cmd
+}
+
+// newSelectionInputCommand is `legion-sim capacity selection-input --filters-dir <dir> --out
+// <file>`: one strict JSON file holding each generator run under <dir> whole, keyed by the need
+// it answers (selection.BuildSelectionInput), whose SHA-256 is the run's selection_input_digest.
+// It runs no generator and reads no network.
+func newSelectionInputCommand(stdout io.Writer) *cobra.Command {
+	var filtersDir, out string
+	cmd := &cobra.Command{
+		Use:   "selection-input",
+		Short: "write the generator runs under a directory as one strict selection input, without network reads",
+		Args:  noArguments,
+		RunE: func(*cobra.Command, []string) error {
+			for _, field := range []struct{ flag, value string }{{"--filters-dir", filtersDir}, {"--out", out}} {
+				if field.value == "" {
+					return usageError{fmt.Errorf("%s is required", field.flag)}
+				}
+			}
+			in, err := selection.BuildSelectionInput(filtersDir)
+			if err != nil {
+				return err
+			}
+			digest, err := selection.WriteSelectionInput(out, in)
+			if err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "selection_input_digest: %s\nentries: %d\n", digest, len(in.Entries))
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&filtersDir, "filters-dir", "", "the directory of generator runs, one directory with a run.json each")
+	cmd.Flags().StringVar(&out, "out", "", "the selection input to write atomically")
+	return cmd
+}
+
+// newSelectCommand is `legion-sim capacity select --capacity-input <file> --selection-input <file>
+// --workload <historical|sha> --out <file>`: each recorded event's runs, jobs, concurrency groups,
+// the provenance each used and each incomplete selection with its reason (selection.SelectRecorded).
+// It reads workflows as data and runs none of them, nor any generator, and reads no network.
+func newSelectCommand(stdout io.Writer) *cobra.Command {
+	var capacityInput, selectionInput, workload, out string
+	cmd := &cobra.Command{
+		Use:   "select",
+		Short: "write which runs, jobs and concurrency groups each recorded event starts, without network reads",
+		Args:  noArguments,
+		RunE: func(*cobra.Command, []string) error {
+			for _, field := range []struct{ flag, value string }{{"--capacity-input", capacityInput},
+				{"--selection-input", selectionInput}, {"--workload", workload}, {"--out", out}} {
+				if field.value == "" {
+					return usageError{fmt.Errorf("%s is required", field.flag)}
+				}
+			}
+			in, inputDigest, err := capacity.ReadInputs(capacityInput, "")
+			if err != nil {
+				return err
+			}
+			filters, filtersDigest, err := selection.ReadSelectionInput(selectionInput)
+			if err != nil {
+				return err
+			}
+			doc, err := selection.SelectRecorded(in.Repositories, in.Selection, filters, workload)
+			if err != nil {
+				return err
+			}
+			doc.CapacityInputDigest, doc.SelectionInputDigest = inputDigest, filtersDigest
+			digest, err := selection.WriteDocument(out, doc)
+			if err != nil {
+				return err
+			}
+			counts := map[string]int{}
+			for _, event := range doc.Events {
+				counts[event.Status]++
+			}
+			fmt.Fprintf(stdout, "sha256: %s\nevents: %d\nrun: %d\nincomplete: %d\nfault: %d\n", digest, len(doc.Events),
+				counts[selection.StatusRun], counts[selection.StatusIncomplete], counts[selection.StatusFault])
+			return nil
+		},
+	}
+	cmd.Flags().StringVar(&capacityInput, "capacity-input", "", "the capacity input that capacity inputs wrote, with its prepared selection facts")
+	cmd.Flags().StringVar(&selectionInput, "selection-input", "", "the selection input that capacity selection-input wrote")
+	cmd.Flags().StringVar(&workload, "workload", "", "historical, or the candidate's final head commit")
+	cmd.Flags().StringVar(&out, "out", "", "the selection document to write atomically")
 	return cmd
 }

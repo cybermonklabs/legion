@@ -16,10 +16,10 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// cr-select binds this test-only adapter to its real evaluator. A parser/AST is
-// not an evaluation result. The tests-first change intentionally leaves it nil;
-// every real expression then fails by workflow/job/field, not by a compile error.
-var inventoryEvaluateExpression func(expressionMember, expressionContext) (any, error)
+// The adapter binds the inventory to the real evaluator (evaluateInventoryMember, in
+// selection_test.go): a parser/AST is not an evaluation result, so every inventoried expression
+// and every hand-worked oracle below is evaluated, not merely parsed.
+var inventoryEvaluateExpression = evaluateInventoryMember
 
 type expressionMember struct {
 	Workflow     string

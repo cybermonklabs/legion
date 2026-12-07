@@ -1,0 +1,35 @@
+{
+  "tree_commit": "d2be904b3782997453a94aa02f696d46a20c3af4",
+  "tree_hash": "e25862f8d1a6d9061f7bb14257a6da5e578afcf4",
+  "base_commit": "d2be904b3782997453a94aa02f696d46a20c3af4",
+  "base_tree_hash": "e25862f8d1a6d9061f7bb14257a6da5e578afcf4",
+  "base_kind": "self",
+  "generator_blobs": {
+    "ci-filters-generate.sh": "156ac579a48c9f74a9a482c21feab7549a4fc1dd",
+    "check-ci-filters.sh": "fb281badc6d6468a20bf794228f36f6e73f802d3",
+    "ci_filter_coverage.py": "dc7b2a5f6593dee1eefff3130e9295d9f71bdadf"
+  },
+  "toolchain": {
+    "go_version": "go version go1.27.3 linux/amd64",
+    "bun_version": "1.4.4",
+    "python3_version": "Python 3.12.3",
+    "runner_image": "mirror.gcr.io/library/ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 (Ubuntu 24.04.5 LTS, x86_64); Go from go.dev by the tree's go-install-archive.sh, Bun bun-linux-x64 release asset, Node.js v22.23.5 from nodejs.org as the ubuntu-24.04-arm 20261129.199 image carries it, python3, python3-yaml and build-essential from apt"
+  },
+  "environment": {
+    "CI_FILTERS_BASE": "d2be904b3782997453a94aa02f696d46a20c3af4",
+    "CI_FILTERS_LIMIT": "1",
+    "CI_FILTERS_BASE_COMPUTED": null
+  },
+  "exit_status": 0,
+  "precision_label": "fail_open",
+  "seconds": 1,
+  "need": {
+    "kind": "fail_open_fixture",
+    "repository": "cybermonklabs/legion",
+    "run": null,
+    "attempt": null,
+    "input_set": null,
+    "tree": "d2be904b3782997453a94aa02f696d46a20c3af4",
+    "base": "d2be904b3782997453a94aa02f696d46a20c3af4"
+  }
+}

@@ -1,0 +1,19 @@
+# final-head-self
+
+One run of the tree's own `.github/scripts/ci-filters-generate.sh`, made in Job `infra-8194-crsel-self-86l72` (a Kubernetes build Job, end condition `Complete`), pod `infra-8194-crsel-self-86l72-mp7xr`.
+
+| Command | Job | UTC time (`date -u +%FT%TZ`) | Seconds |
+| --- | --- | --- | --- |
+| `git -C /w/clone worktree add --detach /w/head d2be904b3782997453a94aa02f696d46a20c3af4 && (cd /w/head && bun install --frozen-lockfile) && mkdir -p /w/filters && GITHUB_OUTPUT=/w/filters/github-output CI_FILTERS_BASE=d2be904b3782997453a94aa02f696d46a20c3af4 /w/head/.github/scripts/ci-filters-generate.sh /w/filters/ci-filters.yaml >/w/filters/generator.log 2>&1; echo "exit $?" >>/w/filters/generator.log` | `infra-8194-crsel-self-86l72` | 2026-12-07T01:44:55Z | 56 |
+
+- The command is cr-select's task line 32 with this run's commits, run by the Job's script (`job.sh`, sha256 `041d982859b308c6654645e1f7a4e8c8c2822223b4cd5fb47056dc2f40ef640c`) in a scratch worktree under `/w`. The script left CI_FILTERS_BASE_COMPUTED, GITHUB_STEP_SUMMARY, CI_FILTERS_LIMIT unset (`env -u`), set GOTOOLCHAIN=local as the changes job's Go install does, and ran the generator whatever `bun install` exited (here it exited 0, in 8 s). The UTC time is `date -u +%FT%TZ` just before the generator started; the seconds are the generator's alone.
+- The clone: `git clone --filter=blob:none --no-checkout --depth=1 --no-tags https://github.com/cybermonklabs/legion.git /w/clone`, then `git fetch --filter=blob:none --depth=1 --no-tags origin <tree> <base>` by SHA (one commit deep, as the changes job's checkout is).
+- Tree `d2be904b3782997453a94aa02f696d46a20c3af4` (tree hash `e25862f8d1a6d9061f7bb14257a6da5e578afcf4`); base `d2be904b3782997453a94aa02f696d46a20c3af4` (tree hash `e25862f8d1a6d9061f7bb14257a6da5e578afcf4`); base kind `self`.
+- Exit status 0; precision label `precise`, from `ci-filters.yaml`'s first line: `` # Every filter of .github/workflows/ci.yaml's changes job, computed by `.github/scripts/check-ci-filters.sh generate` from ``.
+- Toolchain: `go version go1.27.3 linux/amd64`, Bun 1.4.4, Python 3.12.3; image mirror.gcr.io/library/ubuntu@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391 (Ubuntu 24.04.5 LTS, x86_64); Go from go.dev by the tree's go-install-archive.sh, Bun bun-linux-x64 release asset, Node.js v22.23.5 from nodejs.org as the ubuntu-24.04-arm 20261129.199 image carries it, python3, python3-yaml and build-essential from apt. CI's changes job runs on GitHub's `ubuntu-24.04-arm` runner (image version 20261129.199.1 in the Dec 6 changes-job logs; its readme lists Node.js 22.23.5 and Python 3.12.3) with the same Go and Bun versions, on arm64. The build pool offers no arm64 class with a use rule, so this ran on x86_64; at the final head every Go architecture build constraint names amd64 and arm64 together (`(amd64 || arm64)` or its negation), so the two select the same Go files there.
+- The Job printed the directory as a base64 tar.gz (sha256 `4ca99f53f7b37e8fb858ebf039f737bdefff1a8f43e159ad74215c1737c0d774`) in its log, which was followed into the issue pod while the pod ran, and kept the same bytes in a build bucket. The Job wrote `run.json` with its own evidence under `need`; that `need` was then replaced in the issue pod by the contract's `need` member, and the evidence is the text of this file.
+- `run.json` `need`: `{"kind": "final_head", "repository": "cybermonklabs/legion", "run": null, "attempt": null, "input_set": null, "tree": "d2be904b3782997453a94aa02f696d46a20c3af4", "base": "d2be904b3782997453a94aa02f696d46a20c3af4"}`.
+
+The tree: the final workload head named by the fixture contract (cr-select-fixture-contract.json final_head).
+
+The base: self: CI_FILTERS_BASE is the final head itself (cr-select, 'The runs the replay needs').

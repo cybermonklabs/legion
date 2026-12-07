@@ -1,0 +1,47 @@
+{
+  "action": "closed",
+  "activity": [
+    {
+      "activity_type": "merge_queue_merge",
+      "after": "5d3e9b84219b208592b54698029b0c8360aceed1",
+      "before": "b38d7da9582b244958c3445efe2934c221e6c0d2",
+      "id": 51896870321,
+      "ref": "refs/heads/main",
+      "timestamp": "2026-11-25T23:37:15Z"
+    },
+    {
+      "activity_type": "push",
+      "after": "d54aec73446d862ef7af390521c2bdc092417788",
+      "before": "fd24384c3da204ee2da6d737c0a95a3f009069a9",
+      "id": 51898134880,
+      "ref": "refs/heads/fix/freed-port-sites-after-rule",
+      "timestamp": "2026-11-25T23:51:23Z"
+    }
+  ],
+  "blobs": {
+    "e7080b7bc88530d7169a47bf4acc7586bcf97b80": "name: CI (closed pull request)\n\n# Cancels a closed pull request's CI run (ci.yaml) still waiting or running, every job in it\n# included: the worker-image build its worker-image job calls, too. This workflow joins ci.yaml's\n# concurrency group, ci-<pull request number>, with cancel-in-progress, so that CI run ends\n# `cancelled`. What that cancelled run leaves on the head is a verdict, not a skipped pass:\n# `.github/workflows/ci.yaml#ci-ok` job is gated on `always()`, which runs a job in a cancelled run too (a\n# force-cancel is the one that does not, as\n# .github/ci-notes/ci.md#the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top says),\n# so the verdict job takes a runner there and judges the jobs it needs, and a cancelled job is no\n# success to ci-ok.sh. One runner is the price of that rule, and the rule is why it is paid: a\n# cancelled run on a head that is still live must not leave a passing ci-ok behind it.\n# No paths filter, because ci.yaml has none.\n#\n# The group is set at workflow level, and this workflow's one job is always skipped. A run whose\n# jobs all skip still enters its workflow's group when GitHub creates it, and cancels the older\n# run there. So the close itself takes no runner and reports neither check main's ruleset\n# requires, ci-ok and pr-title: this workflow's one job is cancel-ci, and the runner above is the\n# cancelled CI run's own.\n#\n# It is a workflow of its own because a `closed` run inside ci.yaml would post skipped jobs, which\n# GitHub and the Legion daemon count as passing, at a head another run tested, and so could turn a\n# failure there green.\n#\n# The quick-reopen race: when a pull request is reopened within about a minute of its close, GitHub\n# can create this closed run after the reopened pull request's CI run. This run then cancels it,\n# and that run's ci-ok job judges its cancelled jobs, so the reopened head carries a failing ci-ok\n# rather than a pass nothing tested. To refresh a pull request's runs, push, or wait a minute\n# between close and reopen. If the CI run shows cancelled after a quick reopen, push or reopen\n# again.\non:\n  pull_request:\n    types: [closed]\n\nconcurrency:\n  group: ci-${{ github.event.pull_request.number }}\n  cancel-in-progress: true\n\n# The job reads and writes nothing.\npermissions: {}\n\njobs:\n  cancel-ci:\n    if: ${{ false }}\n    runs-on: ubuntu-24.04-arm\n    timeout-minutes: 30\n    steps:\n      - name: Do nothing; joining the group is what cancels the CI run\n        run: \"true\"\n"
+  },
+  "branch": "main",
+  "candidates": [
+    {
+      "clean": true,
+      "merged_tree": "c76126f95f8690d204868de5933acca39addc164",
+      "tip": "5d3e9b84219b208592b54698029b0c8360aceed1"
+    }
+  ],
+  "controlled": false,
+  "created_at": "2026-11-25T23:53:58Z",
+  "event": "pull_request",
+  "files": {
+    "c76126f95f8690d204868de5933acca39addc164": {
+      ".github/workflows/tests-closed.yaml": "e7080b7bc88530d7169a47bf4acc7586bcf97b80"
+    }
+  },
+  "fork_point": null,
+  "head": "d54aec73446d862ef7af390521c2bdc092417788",
+  "head_branch": "fix/freed-port-sites-after-rule",
+  "label": null,
+  "number": 5554,
+  "run": 45724793949,
+  "workflow": ".github/workflows/tests-closed.yaml"
+}

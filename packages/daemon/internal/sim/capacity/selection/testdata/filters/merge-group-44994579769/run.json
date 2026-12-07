@@ -1,0 +1,22 @@
+{
+  "tree_commit": "58f30a673a598aa1a7f8be5d1e7c351cbb149335",
+  "tree_hash": "9b0a8f2457a47a2f34b2b00a5c2e8d9898a8caf9",
+  "base_commit": null,
+  "base_tree_hash": null,
+  "base_kind": "committed",
+  "generator_blobs": null,
+  "toolchain": null,
+  "environment": null,
+  "exit_status": null,
+  "precision_label": "committed",
+  "seconds": null,
+  "need": {
+    "kind": "recorded_run",
+    "repository": "cybermonklabs/legion",
+    "run": 44994579769,
+    "attempt": 1,
+    "input_set": null,
+    "tree": "58f30a673a598aa1a7f8be5d1e7c351cbb149335",
+    "base": null
+  }
+}

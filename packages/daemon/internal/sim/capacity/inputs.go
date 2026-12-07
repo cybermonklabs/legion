@@ -15,6 +15,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/sim/capacity/selection"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -25,7 +26,11 @@ const InputVersion = 1
 // Inputs is collection evidence, not a selection, readiness or runner-model
 // verdict. Unknown source facts remain absent and are named in Missing.
 // CensusRepository is the raw manifest's census repository, the one repository
-// PullRequestDiscovery describes; empty, no population was collected.
+// PullRequestDiscovery describes; empty, no population was collected. Selection
+// is each project repository's facts a selection reads that `capacity inputs`
+// prepared with its clone (selection.PrepareFacts): every run's provenance, its
+// changed paths and the simulated workloads, under workflow_input_digest; it is
+// absent from an input prepared without them.
 type Inputs struct {
 	SchemaVersion         int                                `json:"schema_version"`
 	SourceDigest          string                             `json:"source_digest"`
@@ -38,6 +43,7 @@ type Inputs struct {
 	Missing               []InputGap                         `json:"missing"`
 	CensusRepository      string                             `json:"census_repository"`
 	PullRequestDiscovery  *PullRequestDiscovery              `json:"pull_request_discovery"`
+	Selection             map[string]*selection.Facts        `json:"selection,omitempty"`
 }
 
 type InputGap struct {
@@ -168,6 +174,15 @@ func (in Inputs) validate() error {
 	for _, occupancy := range in.OccupancyRepositories {
 		if slices.Contains(in.PullRequestDiscovery.Repositories, occupancy.Repository) {
 			return fmt.Errorf("capacity inputs: occupancy-only repository %s is a census source", occupancy.Repository)
+		}
+	}
+	for repo, facts := range in.Selection {
+		if facts == nil || in.Repositories[repo] == nil {
+			return fmt.Errorf("capacity inputs: selection facts of %s, a repository the input does not hold", repo)
+		}
+		digest, err := facts.Digest()
+		if err != nil || digest != facts.WorkflowInputDigest {
+			return fmt.Errorf("capacity inputs: the selection facts of %s do not match their workflow_input_digest", repo)
 		}
 	}
 	for repo, r := range in.Repositories {
