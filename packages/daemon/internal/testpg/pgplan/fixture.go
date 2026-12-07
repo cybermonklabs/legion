@@ -3,9 +3,7 @@ package pgplan
 import _ "embed"
 
 // The fixtures of the plan rows, each one statement over a database the daemon's migrations built,
-// followed by `analyze claims`. Their SQL is in testdata/: the claims walk
-// (internal/textcheck/claimwalk) holds each string literal of the daemon's non-test source that
-// names claims as a relation to a statement the daemon sends, and only tests send these.
+// followed by `analyze claims`. Each fixture's SQL is embedded from its file in testdata/.
 
 // historyClaims are the claims of a long-running deployment's finished work: 10,000 retired claims
 // of project legion on 2,000 issues (LEGION-1000 to LEGION-2999, five roles each) under 500 trees

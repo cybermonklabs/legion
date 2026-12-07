@@ -48,8 +48,8 @@
 -- transaction, and it reads a sample of the table, so it adds little to the boot.
 --
 -- It carries no way back: claimSelect and upsertClaim name their columns, and no production code
--- inserts into claims another way, so a release before this one reads and writes claims the same
--- with the column and the indexes in place, and a rollback leaves them standing.
+-- inserts into claims another way, so a daemon built without this migration reads and writes
+-- claims the same with the column and the indexes in place, and a rollback leaves them standing.
 alter table claims add column retired boolean generated always as (state = 'retired') stored;
 create index claims_issue on claims (issue, project);
 create index claims_live on claims (project, tree) where not retired;

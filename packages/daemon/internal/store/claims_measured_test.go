@@ -179,14 +179,14 @@ func measuredFailures(pairs []measuredPair, now, atMain map[string][]string, mar
 // marks agree with it. A statement whose texts changed while its mark did not, a text added
 // beside a statement's own included, and a marked statement with no pair, each fail it.
 //
-// testdata/claims-statements-at-main.txt holds each text of each statement of main at the merge
-// base of the change that measures, a line for each, made with `go test ./internal/textcheck/ -run
+// testdata/claims-statements-at-main.txt holds each text of each statement of the measurement's
+// main source, 8e961beb11c11a026ebb7451afc514909a70033c, one line per text. Regenerate it with
+// historical walker a68109f6b4d313c483be319289e8779be8dfbdee and `go test ./internal/textcheck/ -run
 // '^TestEveryStatementThatReadsClaimsIsInTheInventory$' -args -root=<main's packages/daemon>
-// -dump-statements=<file>`. Where the walk of main's tree fails only on uses of claims text it
-// read into no statement (claimwalk.UnreadUses), the dump is still written, whole, and logs each
-// unread use; a readable use elsewhere hides none. Any other failure of the walk writes no file.
-// The file for main 8684184e55 was made by the walk at a68109f6b4, the last walk that reads that
-// tree whole; since then the walk refuses main's tree, which reads package variables the linker can set.
+// -dump-statements=<file>`. The current walk refuses main's untyped package string variables,
+// which the linker can set; the historical walker can generate this measurement fixture.
+// Where that walk fails only on claims text read into no statement (claimwalk.UnreadUses), the
+// dump is still written, whole, and logs each unread use. Any other failure writes no file.
 // So the test is evidence for that change's measurement, not a lasting rule: main moves on, and
 // a later change that measures writes the file again. It runs beside the measurement and skips
 // without LEGION_CLAIMS_MEASURE, as TestClaimsStatementsAtTenTimesProduction does.
@@ -321,16 +321,16 @@ func parameters(sql string) int {
 	return most
 }
 
-// seededBeforeClaimsReads is a database of the release before this change holding seed, a store on
-// it, and how many claims it holds and how many of those are live. The pages of claims keep the
-// free room a production table's updates leave, so a claim's write stays HOT as a turn's does
-// there, before the migration and after it alike. analyze reads every claim, as it reads
-// production's 14,052 at the default target: it samples 300 rows for each unit of the largest
-// statistics target of a table's columns, and failure, which no statement filters on, takes 1000,
-// so 300,000 rows, while token keeps the default. So main's copy and the migrated one, which the
-// migration's analyze reads again, plan from the same statistics; from a sample of 30,000 rows the
-// read of every claim planned an index scan on one copy, 37,700 shared blocks a call, and a
-// sequential scan on the other, 18,000 (builds Job infra-7786-cd-measured-gv8vm).
+// seededBeforeClaimsReads is a database migrated through every embedded migration but claims_reads
+// (beforeClaimsReads) holding seed, a store on it, and how many claims it holds and how many of
+// those are live. The pages of claims keep the free room a production table's updates leave, so a
+// claim's write stays HOT as a turn's does there, before the migration and after it alike. analyze
+// reads every claim, as it reads production's 14,052 at the default target: it samples 300 rows
+// for each unit of the largest statistics target of a table's columns, and failure, which no
+// statement filters on, takes 1000, so 300,000 rows, while token keeps the default. So main's copy
+// and the migrated one, which the migration's analyze reads again, plan from the same statistics;
+// from a sample of 30,000 rows the read of every claim planned an index scan on one copy, 37,700
+// shared blocks a call, and a sequential scan on the other, 18,000.
 //
 // Before the seed's vacuum full and analyze it sets every table of the database, as that
 // database's catalog lists them, out of autovacuum's reach, with its TOAST table
@@ -439,12 +439,12 @@ type liveReadRow struct {
 	read, alone pgplan.Measurement
 }
 
-// measureSpreadSeed writes measuredSpreadSeed on a database of the release before this change,
-// migrates it as the first seed's copy is migrated, and measures each live read on it twice: sent
-// through its store function, and the same statement with the same values sent in a plain
-// transaction with no planner setting changed, through the same meter. It fails where the
-// function's read takes more shared blocks (hits and reads) a call than the plain one, in either
-// plan form, naming the read, the form and both counts.
+// measureSpreadSeed writes measuredSpreadSeed on a database migrated through every embedded
+// migration but claims_reads (seededBeforeClaimsReads), migrates it as the first seed's copy is
+// migrated, and measures each live read on it twice: sent through its store function, and the
+// same statement with the same values sent in a plain transaction with no planner setting changed,
+// through the same meter. It fails where the function's read takes more shared blocks (hits and
+// reads) a call than the plain one, in either plan form, naming the read, the form and both counts.
 func measureSpreadSeed(t *testing.T) spreadSeed {
 	t.Helper()
 	ctx := context.Background()
@@ -507,7 +507,7 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // The problem statements and each statement whose texts this change writes, main's and the new
 // one, measured on a test Postgres seeded with ten times production's claims: shared hits, shared
 // reads, rows read and heap rows fetched (pgplan's counters) and time a call, each in the plan
-// PostgreSQL chooses; and the time this change's migration takes on that seed. No autovacuum
+// PostgreSQL chooses; and the time the claims_reads migration takes on that seed. No autovacuum
 // worker vacuums or analyzes a table of the seed or of a copy of it, so no copy's visibility map
 // or statistics move during the run (seededBeforeClaimsReads). main's statements
 // run on main's storage and indexes, a copy of the seeded database before the migration, with the
@@ -523,9 +523,8 @@ func measureSpreadSeed(t *testing.T) spreadSeed {
 // adds widens each row, and such a read's cost is the whole table. That pair is also measured in
 // both plan forms with max_parallel_workers_per_gather = 0, local to each measurement's own
 // transaction, and only these serial counts are bounded. main's 2-worker plan counted 17,993 and
-// 18,000 blocks in two runs at one head
-// (https://github.com/cybermonklabs/legion/pull/7268#issuecomment-7455598770). Both the ordinary
-// measurements, without a bound, and the serial measurements have their own rows in the table.
+// 18,000 blocks in two runs of the same code. Both the ordinary measurements, without a bound,
+// and the serial measurements have their own rows in the table.
 // A migration that leaves claims fewer pages than main's fails it too.
 //
 // The reads of the project's live claims (liveReads) plan with liveReadPageCost, and two bounds
@@ -839,9 +838,9 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 		// The seed holds one project's claims, as a production database holds almost only its own
 		// project's claims. Its every-claim read answers main's whole read, so its bound is main's
 		// count plus the pages the migration adds, not below main's. Compare only their serial
-		// measurements: main's 2-worker plan counted 17,993 and 18,000 blocks at one head
-		// (https://github.com/cybermonklabs/legion/pull/7268#issuecomment-7455598770). Keep the
-		// ordinary measurements in the table without a bound. Other pairs keep their usual bounds.
+		// measurements: main's 2-worker plan counted 17,993 and 18,000 blocks in two runs of the
+		// same code. Keep the ordinary measurements in the table without a bound. Other pairs keep
+		// their usual bounds.
 		if row.pair.now == everyClaimOfProject && !row.noWorkers {
 			continue
 		}
@@ -855,7 +854,7 @@ func TestClaimsStatementsAtTenTimesProduction(t *testing.T) {
 			t.Errorf("%s, %s plan: %d shared blocks a call, above %s", row.pair.now, plan, nowTotal, named)
 		}
 		// The problem row everyClaimOfProject stands for is below main's through the reads its
-		// other callers now make (the live claims, one issue's, one tree's), each its own pair.
+		// other callers make in its place (the live claims, one issue's, one tree's), each its own pair.
 		if row.pair.kind == "problem" && row.pair.now != everyClaimOfProject && nowTotal >= mainTotal {
 			t.Errorf("%s, %s plan: %d shared blocks a call, not below main's %d", row.pair.now, row.now.Form, nowTotal, mainTotal)
 		}

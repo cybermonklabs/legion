@@ -239,6 +239,7 @@ func TestTheClaimsWalkFindsEveryForm(t *testing.T) {
 		"type Store struct{}\n\n" +
 		"func (s *Store) Claims() {}\n\n" +
 		"func (s *Store) EveryClaimOfProject() { s.EveryClaimOfProjectTx() }\n\n" +
+		"func (s *Store) EveryClaimOfProjectTx() {}\n\n" +
 		"func (s *Store) IssueClaims() { s.EveryClaimOfProjectTx() }\n\n" +
 		"func forms(ctx any, tx querier) {\n" +
 		"\ttx.Query(ctx, `select 1 " + "from claims c`)\n" +
@@ -357,8 +358,8 @@ func boundedPage(ctx any, tx querier) {
 	if !maps.EqualFunc(got, want, sameTexts) {
 		t.Fatalf("the walk read the planted sends as %v, want %v", got, want)
 	}
-	// Even an independently supplied Result must not let an unread part supply a SQL clause.
-	// The source walker now refuses this unknown map suffix before producing such a Result.
+	// An unread part never supplies a clause, even in a Result the walk did not produce: each
+	// Statement planted below holds a where, a token range or a limit only inside an unread part.
 	result.Statements = append(result.Statements,
 		claimwalk.Statement{
 			Package: "internal/store", Function: "indexed", Order: 1,
@@ -400,11 +401,11 @@ func boundedPage(ctx any, tx querier) {
 // holds it as one line of the kind migration, so a missing line, a line of another kind, a
 // statement read at run time that a line calls a migration, and a migration line that names no send
 // each fail. A field SQL of another type or package is not a migration and is refused at its send.
-// A reassigned migration parameter is not exempt either: its incoming field remains unknown, so
-// even an alternative containing readable claims SQL cannot make the send pass.
+// A reassigned migration parameter is not exempt either. When an unconditional
+// replacement proves its exact SQL, that text is a runtime statement instead.
 func TestTheWalkListsAMigrationByItsTypeAlone(t *testing.T) {
 	t.Parallel()
-	const head = "package store\n\nimport \"example/%s\"\n\ntype querier interface{ Exec(any, string, ...any) (any, error) }\n\ntype Store struct{}\n\n"
+	const head = "package store\n\nimport \"example/%s\"\n\nvar _ migrations.Migration\n\ntype querier interface{ Exec(any, string, ...any) (any, error) }\n\ntype Store struct{}\n\n"
 	plant := func(t *testing.T, imported, body string) (string, string, string) {
 		t.Helper()
 		source := fmt.Sprintf(head, imported) + body
@@ -515,10 +516,9 @@ func (s *Store) apply(ctx any, tx querier, migration job) {
 			t.Parallel()
 			root, source, path := plant(t, tc.imported, tc.body)
 			result, err := claimwalk.Walk(root, "claims")
-			want := "internal/store Store.apply sends at " + plantedAt(t, source, path, "tx.Exec(ctx, migration.SQL)") +
-				" a text that holds no table text the walk can see, but holds {migration.SQL}"
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("the walk returned %v and the migrations %v, want it to fail holding %q", err, result.Migrations, want)
+			at := plantedAt(t, source, path, "tx.Exec(ctx, migration.SQL)")
+			if err == nil || !strings.Contains(err.Error(), "internal/store Store.apply sends at "+at+" ") || !strings.Contains(err.Error(), "{migration.SQL}") {
+				t.Fatalf("the walk returned %v and the migrations %v, want it to refuse the send at %s naming {migration.SQL}", err, result.Migrations, at)
 			}
 		})
 	}
@@ -531,8 +531,15 @@ func (s *Store) apply(ctx any, tx querier, migration job) {
 `)
 		result, err := claimwalk.Walk(root, "claims")
 		at := plantedAt(t, source, path, "tx.Exec(ctx, migration.SQL)")
-		if err == nil || !strings.Contains(err.Error(), "sends at "+at) || !strings.Contains(err.Error(), "{migration.SQL}") {
-			t.Fatalf("the walk returned %v and %v, want a refusal at %s for the unknown incoming SQL field", err, result, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Statements) != 1 {
+			t.Fatalf("the overwritten parameter must yield one runtime statement, not its incoming field: %v", result.Statements)
+		}
+		statement := result.Statements[0]
+		if statement.Key() != "internal/store Store.apply 1" || statement.Text != "update claims set state = 'x' where token = $1" || fmt.Sprintf("%s:%d", statement.File, statement.Line) != at {
+			t.Fatalf("the replacement must be listed exactly at %s: %v", at, statement)
 		}
 		if len(result.Migrations) != 0 {
 			t.Errorf("a reassigned runtime value was classified as a migration: %v", result.Migrations)

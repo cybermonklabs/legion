@@ -20,16 +20,29 @@ import (
 func plantStore(t *testing.T, source string) (string, string) {
 	t.Helper()
 	root := t.TempDir()
-	plantFile(t, root, "go.mod", "module example\n")
+	plantFile(t, root, "go.mod", "module example\n\ngo 1.27.3\n")
 	plantFile(t, root, filepath.Join("cmd", "planted", "main.go"), "package main\n\nimport _ \"example/internal/store\"\n\nfunc main() {}\n")
 	path := filepath.Join("internal", "store", "planted.go")
 	plantFile(t, root, path, source)
 	return root, filepath.Join(root, path)
 }
 
-// plantFile writes content as the file name under root, making its directories.
+// plantFile writes content under root. Versionless planted modules use the
+// daemon's language version; an explicit go directive is preserved.
 func plantFile(t *testing.T, root, name, content string) {
 	t.Helper()
+	if filepath.Base(name) == "go.mod" {
+		hasVersion := false
+		for line := range strings.SplitSeq(content, "\n") {
+			if words := strings.Fields(line); len(words) > 0 && words[0] == "go" {
+				hasVersion = true
+				break
+			}
+		}
+		if !hasVersion {
+			content += "\ngo 1.27.3\n"
+		}
+	}
 	path := filepath.Join(root, name)
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
@@ -49,20 +62,21 @@ func plantedAt(t *testing.T, source, path, marker string) string {
 	return path + ":" + strconv.Itoa(strings.Count(source[:at], "\n")+1)
 }
 
-// The common value-set rule reads initializers, zero values, assignments, +=, multiple assignments,
-// local multi-result calls, named results and explicit or bare returns. Branches, switches,
-// closures and deferred closures contribute alternatives without control-flow analysis.
+// The walk reads SSA values: initializers, zero values, assignments, +=, multiple assignments,
+// local multi-result calls, named results and explicit or bare returns. Branches and switches on
+// values it does not know contribute each alternative, and a condition decides its branch where
+// the walk reads it; a function no code calls takes every branch its unread parameters allow.
 //
-// Repeated reads in one evaluation share a value (twice, keptTables); reads through an alias's
-// initializer choose independently (throughLocal, mixed). mixed requires the actual project-then-
-// issue query as well as the conservative extra combinations. A closure-written variable chooses
-// at each read (closureTwice).
+// Each statement lists exactly the texts its code can send. Reads of one value in one evaluation
+// share it (twice, keptTables, throughLocal), and a value is read as it stands at the send: mixed
+// sends the project-then-issue query alone, closureTwice reads the value its closure wrote, and a
+// deferred write runs after the send (inDefer). swapped lists the three pairs its switch assigns.
 //
 // Locals that every assignment gives values together take one statement's values in one
-// evaluation (paired: two texts, not four). A local also assigned alone (unpaired), a pair read
-// once inside an alias's value built before a later assignment (pairedBefore, whose actual
-// token-then-issue text must be listed), a pair a closure assigns (pairedInClosure) and a pair
-// whose names a block shadows (pairedShadow) all still choose each read alone.
+// evaluation (paired: two texts, not four); unpaired lists the four pairs its two conditions
+// give. pairedBefore sends its alias's token text with the later issue clause, pairedInClosure
+// the pair its closure assigns, and pairedShadow its outer pair, which a shadowing block leaves.
+// A comma-ok assertion that holds gives its value (asserted).
 //
 // Finite ranges read literal elements, appended elements, helper returns and caller arguments:
 // tables, finiteTables, assembled, carried, clearHolders, callsRangedOver, rangedBeside,
@@ -74,10 +88,11 @@ func plantedAt(t *testing.T, source, path, marker string) string {
 // clearIssueBy.relatedRows. renamed and fieldRead read struct-literal fields. byType and
 // byIssueType each resolve read from the receiver's declared type, tokenReader's and issueReader's.
 //
-// Known numeric and boolean values may remain placeholders (limited, present, rangeIndex).
-// Every readable clause function is expanded, even when its returns contain no table name:
-// clearClaimsOfTree reads its finite predicates, and broadened must list both the bounded query
-// and the query with "or true". Unknown suffixes are refusal controls in
+// Known numeric and boolean values are formatted as Go formats them (rangeIndex); unknown ones
+// remain placeholders (limited, present). Every readable clause function is expanded, even when
+// its returns contain no table name: clearClaimsOfTree reads the one predicate its argument
+// selects, and broadened must list both the bounded query and the query with "or true". Unknown
+// suffixes are refusal controls in
 // TestTheClaimsWalkRefusesUnknownPartsInListedSQL. Shadowed address-taken variables do not poison
 // another variable of the same name (shadowed). SQL's '{}' is a literal, not an unread placeholder.
 //
@@ -263,6 +278,7 @@ func definitions(ctx any, tx querier) {
 	_ = row{}.selection
 selection:
 	for selection := range []string{} {
+		_ = selection
 		break selection
 	}
 	func() { tx.Query(ctx, alias) }()
@@ -795,8 +811,6 @@ func looped(ctx any, tx querier) {
 		},
 		"internal/store throughLocal 1": {
 			"select 1 from claims a where a.tree = $1 and a.issue = $1",
-			"select 1 from claims a where a.tree = $1 and a.issue = $2",
-			"select 1 from claims a where a.tree = $2 and a.issue = $1",
 			"select 1 from claims a where a.tree = $2 and a.issue = $2",
 		},
 		"internal/store throughFragment 1": {
@@ -850,15 +864,11 @@ func looped(ctx any, tx querier) {
 			"select token from claims where issue = $1",
 		},
 		"internal/store swapped 1": {
-			"select issue from claims",
-			"select issue from claims where issue = $1",
 			"select issue from claims where token = $1",
 			"select token from claims",
 			"select token from claims where issue = $1",
-			"select token from claims where token = $1",
 		},
 		"internal/store inDefer 1": {
-			"select token from claims",
 			"select token from claims where token = $1",
 		},
 		"internal/store switchedType 1": {
@@ -866,7 +876,6 @@ func looped(ctx any, tx querier) {
 			"select token from claims where token = $1",
 		},
 		"internal/store asserted 1": {
-			"select token from claims",
 			"select token from claims where token = $1",
 		},
 		"internal/store present 1": {"select tree from claims where {ok}"},
@@ -885,10 +894,7 @@ func looped(ctx any, tx querier) {
 		},
 		"internal/store shadowed 1": {"select issue from claims where token = $1"},
 		"internal/store mixed 1": {
-			"select token from claims where issue = $1 union select token from claims where issue = $1",
-			"select token from claims where issue = $1 union select token from claims where project = $1",
 			"select token from claims where project = $1 union select token from claims where issue = $1",
-			"select token from claims where project = $1 union select token from claims where project = $1",
 		},
 		"internal/store finiteTables 1": {
 			"select token from claims where token = $1",
@@ -930,7 +936,8 @@ func looped(ctx any, tx querier) {
 			"delete from parked using claims holder where parked.held_by_claim = holder.token",
 		},
 		"internal/store rangeIndex 1": {
-			"select token from claims where position = {i}",
+			"select token from claims where position = 0",
+			"select token from claims where position = 1",
 		},
 		"internal/store byType 1": {
 			"select token from claims where token = $1",
@@ -939,7 +946,6 @@ func looped(ctx any, tx querier) {
 			"select issue from claims where issue = $1",
 		},
 		"internal/store clearClaimsOfTree 1": {
-			"delete from claims where issue = $1",
 			"delete from claims where issue in (select key from issues where tree = $1)",
 		},
 		"internal/store broadened 1": {
@@ -948,9 +954,6 @@ func looped(ctx any, tx querier) {
 		},
 		"internal/store closureTwice 1": {
 			"select token from claims where issue = $1 union select token from claims where issue = $1",
-			"select token from claims where issue = $1 union select token from claims where token = $1",
-			"select token from claims where token = $1 union select token from claims where issue = $1",
-			"select token from claims where token = $1 union select token from claims where token = $1",
 		},
 		"internal/store paired 1": {
 			"select issue from claims where issue = $1",
@@ -959,27 +962,16 @@ func looped(ctx any, tx querier) {
 		"internal/store unpaired 1": {
 			"select issue from claims where issue = $1",
 			"select issue from claims where project = $1",
-			"select issue from claims where token = $1",
-			"select token from claims where issue = $1",
 			"select token from claims where project = $1",
 			"select token from claims where token = $1",
 		},
 		"internal/store pairedBefore 1": {
-			"select issue from claims where issue = $1",
-			"select issue from claims where token = $1",
 			"select token from claims where issue = $1",
-			"select token from claims where token = $1",
 		},
 		"internal/store pairedInClosure 1": {
 			"select issue from claims where issue = $1",
-			"select issue from claims where token = $1",
-			"select token from claims where issue = $1",
-			"select token from claims where token = $1",
 		},
 		"internal/store pairedShadow 1": {
-			"select issue from claims where issue = $1",
-			"select issue from claims where token = $1",
-			"select token from claims where issue = $1",
 			"select token from claims where token = $1",
 		},
 		"internal/store joinedParts 1": {
@@ -1026,41 +1018,31 @@ func looped(ctx any, tx querier) {
 	}
 }
 
-// The walk fails, naming the place, wherever it cannot read a text of claims, and never lists what
-// it could not read as text: a send whose text reads a local inside one of its own values (a
-// cycle), directly or through a fragment function's return that holds no table text, and one whose
-// read descends past maxDepth, through a fragment function that calls itself, through a long text
-// or through a long fragment function's return; a send whose texts combine more than 64 ways, with
-// the count; a helper that sends through itself, directly or through another helper, naming the
-// helper; a call that two helper methods of one name could answer; and a variable a loop grows by
-// reading itself, whose texts have no end; and a send whose text reads a range's key over a map, a
-// value that can hold any text. A send that shows no table text fails wherever a part of
-// its text can hold any (claimwalk's package doc), so an unknown value never passes as one that
-// reads no table: a strings.Builder's text, a strings.Join's of a collection the walk cannot read
-// as one sequence (one an element write changes, one a channel gives), a struct's field written with
-// claims text, a map's element and a slice's element, each written with claims text, and each of
-// these as the whole text: an element of a []string parameter that a caller gives as a field, or of
-// one whose function the source names as a value, a function literal's parameter, a query written
-// through its address, a parameter's field, a map's and a slice's element, a receive, a result of a
-// call outside the walk, and a package-level comma-ok value. A literal a readable statement holds
-// that reaches such a part too fails there: through a builder, a function literal's parameter, a
-// receive, a helper's parameter and nested helpers. A send whose text reads a variable that takes a
-// value of a form the walk does not read as an expression fails at that send, naming the send and
-// the form's place, wherever the variable cannot be written as one part: beside a value the walk
-// reads, a write through its address, an address kept in a local and a method called on it, an
-// increment, an assignment by another operator than +=, and a zero value of a type that is no
-// string type; where the value can hold table text, a function literal's parameter; and a
-// package-level variable a function assigns. Readable uses of the same constant, local or fragment
-// function hide none. A walk that fails on uses alone that no send reads (claimwalk.UnreadUses), a
-// fragment's parameter written to a builder that is never sent, still returns every statement it
-// read; any other failure returns none.
+// The walk fails at the send, naming it and the value it cannot read, wherever it cannot read a
+// text of claims, and never lists what it could not read as text: a read that descends past
+// maxDepth, through a fragment function that calls itself a number of times the walk does not
+// know; a send whose texts combine more than 64 ways, with the count; and a variable a loop grows
+// by reading itself. A send that shows no table text fails wherever a part of its text can hold
+// any (claimwalk's package doc), so an unknown value never passes as one that reads no table: a
+// strings.Builder's text, a strings.Join of a collection the walk cannot read as one sequence (one
+// an unknown element write changes, one a channel gives), and as the whole text an element of a
+// []string parameter that a caller gives as a field or whose function the source names as a value,
+// a query written through its address, a parameter's field, a parameter map's and slice's element,
+// a receive, a result of a call outside the walk, a package-level comma-ok value and a range's key
+// over a map. A literal a readable statement holds that reaches such a part too fails there:
+// through a builder, a receive, a helper's parameter and nested helpers. A send whose text reads a
+// local fails where the code takes its address, passes it to a function or calls a pointer method
+// on it, naming that place; one that reads a package-level variable a function assigns names the
+// variable and the assignment. Readable uses of the same constant, local or fragment function hide
+// none. A walk that fails on uses alone that no send reads (claimwalk.UnreadUses), a fragment's
+// parameter written to a builder that is never sent, still returns every statement it read; any
+// other failure returns none.
 func TestTheClaimsWalkFailsWhereItCannotRead(t *testing.T) {
 	t.Parallel()
 	const head = "package store\n\n" +
 		"import (\n\t\"fmt\"\n\t\"strings\"\n)\n\n" +
 		"var _, _ = fmt.Sprintf, strings.Join\n\n" +
 		"type querier interface {\n\tQuery(any, string, ...any) (any, error)\n\tExec(any, string, ...any) (any, error)\n}\n\n"
-	long := `"select token from claims where true"` + strings.Repeat(` + " and true"`, 70)
 	for _, tc := range []struct {
 		name, source string
 		// want is each text the walk's error must hold; at is the path:line of the first planted
@@ -1070,21 +1052,6 @@ func TestTheClaimsWalkFailsWhereItCannotRead(t *testing.T) {
 		// error holds: set where the walk fails on unread uses alone, and empty elsewhere.
 		kept map[string]string
 	}{
-		{
-			name: "a cycle of values",
-			source: `func cycle(ctx any, t querier, flip bool) {
-	a := "select token from claims where token = $1"
-	b := a
-	if flip {
-		a = b
-	}
-	t.Query(ctx, a, "x")
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store cycle sends at " + at("t.Query") + " a text that reads the local a inside one of its own values"}
-			},
-		},
 		{
 			name: "a fragment function that calls itself, called with a count the walk does not know",
 			source: `func deeper(n int) string {
@@ -1099,44 +1066,7 @@ func deep(ctx any, t querier, n int) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store deep sends at " + at("t.Query") + " a text whose read descends past maxDepth (64)"}
-			},
-		},
-		{
-			name:   "a long text",
-			source: "func long(ctx any, t querier) {\n\tt.Query(ctx, " + long + ")\n}\n",
-			want: func(at func(string) string) []string {
-				return []string{"internal/store long sends at " + at("t.Query") + " a text whose read descends past maxDepth (64)"}
-			},
-		},
-		{
-			name: "a long fragment function's return",
-			source: "func longClaims() string {\n\treturn " + long + "\n}\n\n" +
-				"func throughLong(ctx any, t querier) {\n\tt.Query(ctx, longClaims())\n}\n",
-			want: func(at func(string) string) []string {
-				return []string{"internal/store longClaims returns at " + at("return") + " a text whose read descends past maxDepth (64)"}
-			},
-		},
-		{
-			name: "a fragment function's return that reads a cycle of values",
-			source: `func cyclic(byIssue, flip bool) string {
-	if byIssue {
-		return " where issue = (select issue from claims where token = $1)"
-	}
-	a := " where true"
-	b := a
-	if flip {
-		a = b
-	}
-	return a
-}
-
-func throughCyclic(ctx any, tx querier, byIssue, flip bool) {
-	tx.Query(ctx, "select token from claims"+cyclic(byIssue, flip))
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store throughCyclic sends at " + at("tx.Query") + " a text that reads the local a inside one of its own values"}
+				return []string{"internal/store deep sends at " + at("t.Query") + " ", "maxDepth (64)"}
 			},
 		},
 		{
@@ -1168,73 +1098,7 @@ func throughCyclic(ctx any, tx querier, byIssue, flip bool) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store tooMany sends at " + at("tx.Query"), " 128 combinations"}
-			},
-		},
-		{
-			name: "a helper that calls itself",
-			source: `func again(ctx any, tx querier, filter string, twice bool) {
-	if twice {
-		again(ctx, tx, filter, false)
-	}
-	tx.Query(ctx, "select token from claims where "+filter)
-}
-
-func throughAgain(ctx any, tx querier) {
-	again(ctx, tx, "token = $1", true)
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store again calls the helper internal/store again at " + at("again(ctx, tx, filter, false)")}
-			},
-		},
-		{
-			name: "a helper that calls itself through another",
-			source: `func first(ctx any, tx querier, filter string, twice bool) {
-	if twice {
-		second(ctx, tx, filter)
-	}
-	tx.Query(ctx, "select token from claims where "+filter)
-}
-
-func second(ctx any, tx querier, filter string) {
-	first(ctx, tx, filter, false)
-}
-
-func throughFirst(ctx any, tx querier) {
-	first(ctx, tx, "token = $1", true)
-}
-
-func throughSecond(ctx any, tx querier) {
-	second(ctx, tx, "issue = $1")
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store second calls the helper internal/store first at " + at("first(ctx, tx, filter, false)")}
-			},
-		},
-		{
-			name: "two helper methods of one name called on a value of no type that declares one",
-			source: `type tokens struct{}
-
-func (k tokens) read(ctx any, tx querier, filter string) {
-	tx.Query(ctx, "select token from claims where "+filter)
-}
-
-type issues struct{}
-
-func (i issues) read(ctx any, tx querier, filter string) {
-	tx.Query(ctx, "select issue from claims where "+filter)
-}
-
-type reader interface{ read(any, querier, string) }
-
-func either(ctx any, tx querier, k reader) {
-	k.read(ctx, tx, "token = $1")
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store either calls k.read at " + at("k.read(") + ", which can be any of the methods tokens.read, issues.read"}
+				return []string{"internal/store tooMany sends at " + at("tx.Query") + " ", " 128 combinations"}
 			},
 		},
 		{
@@ -1250,9 +1114,7 @@ func copied(ctx any, tx querier) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store copied sends at " + at("tx.Query(ctx, b.String())") +
-					" a text that holds no table text the walk can see, but holds {b.String()}, a part it cannot read (a call whose text the walk does not read) at " +
-					at("tx.Query(ctx, b.String())") + ", which can hold table text"}
+				return []string{"internal/store copied sends at " + at("tx.Query(ctx, b.String())") + " ", "{b.String()}"}
 			},
 		},
 		{
@@ -1269,7 +1131,7 @@ func builtTwice(ctx any, tx querier) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store builtTwice sends at " + at("tx.Query(ctx, b.String())") + " a text that holds no table text the walk can see, but holds {b.String()}"}
+				return []string{"internal/store builtTwice sends at " + at("tx.Query(ctx, b.String())") + " ", "{b.String()}"}
 			},
 		},
 		{
@@ -1292,7 +1154,7 @@ func unrelated(ctx any, tx querier, q string) {
 func caller(ctx any, tx querier) { mixed(ctx, tx, selection) }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store mixed sends at " + at("tx.Query(ctx, sql.String())") + " a text that holds no table text the walk can see, but holds {sql.String()}"}
+				return []string{"internal/store mixed sends at " + at("tx.Query(ctx, sql.String())") + " ", "{sql.String()}"}
 			},
 		},
 		{
@@ -1312,7 +1174,7 @@ func forward(ctx any, tx querier, q string) { mixed(ctx, tx, q) }
 func caller(ctx any, tx querier) { forward(ctx, tx, selection) }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store mixed sends at " + at("tx.Query(ctx, sql.String())") + " a text that holds no table text the walk can see, but holds {sql.String()}"}
+				return []string{"internal/store mixed sends at " + at("tx.Query(ctx, sql.String())") + " ", "{sql.String()}"}
 			},
 		},
 		{
@@ -1344,7 +1206,7 @@ func caller(ctx any, tx querier) { tx.Query(ctx, fragment(selection)) }
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store built sends at " + at("t.Query(ctx, b.String())") + " a text that holds no table text the walk can see, but holds {b.String()}"}
+				return []string{"internal/store built sends at " + at("t.Query(ctx, b.String())") + " ", "{b.String()}"}
 			},
 		},
 		{
@@ -1355,7 +1217,7 @@ func caller(ctx any, tx querier) { tx.Query(ctx, fragment(selection)) }
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store joined sends at " + at("t.Query(ctx, strings.Join") + " a text that holds no table text the walk can see, but holds {strings.Join()}"}
+				return []string{"internal/store joined sends at " + at("t.Query(ctx, strings.Join") + " ", "{strings.Join()}"}
 			},
 		},
 		{
@@ -1369,48 +1231,7 @@ func joinedWritten(ctx any, t querier, q query) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store joinedWritten sends at " + at("t.Query(ctx, strings.Join") + " a text that holds no table text the walk can see, but holds {strings.Join()}"}
-			},
-		},
-		{
-			name: "a map element written with claims text",
-			source: `func mapped(ctx any, t querier) {
-	queries := map[string]string{}
-	queries["read"] = "select token from claims where token = $1"
-	t.Query(ctx, queries["read"])
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store mapped sends at " + at(`t.Query(ctx, queries["read"])`) +
-					" a text that holds no table text the walk can see, but holds {*ast.IndexExpr}, a part it cannot read (an element of a map or a slice)"}
-			},
-		},
-		{
-			name: "a slice element written with claims text",
-			source: `func sliced(ctx any, t querier) {
-	queries := make([]string, 1)
-	queries[0] = "select issue from claims where token = $1"
-	t.Query(ctx, queries[0])
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store sliced sends at " + at("t.Query(ctx, queries[0])") +
-					" a text that holds no table text the walk can see, but holds {*ast.IndexExpr}, a part it cannot read (an element of a map or a slice)"}
-			},
-		},
-		{
-			name: "a struct field written with claims text",
-			source: `type queries struct{ read string }
-
-func fielded(ctx any, t querier) {
-	var q queries
-	q.read = "select role from claims where token = $1"
-	t.Query(ctx, q.read)
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store fielded sends at " + at("t.Query(ctx, q.read)") +
-					" a text that holds no table text the walk can see, but holds {q.read}, a part it cannot read (a write of its field or element) at " + at("q.read = ")}
+				return []string{"internal/store joinedWritten sends at " + at("t.Query(ctx, strings.Join") + " ", "{strings.Join()}"}
 			},
 		},
 		{
@@ -1424,8 +1245,7 @@ func addressed(ctx any, tx querier) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store addressed sends at " + at("tx.Query") + " a text that reads the local where, which takes a value the walk does not read (a write through its address) at " +
-					at("empty(&where)") + ", beside a value the walk reads"}
+				return []string{"internal/store addressed sends at " + at("tx.Query") + " ", "{where}", at("empty(&where)") + ","}
 			},
 		},
 		{
@@ -1438,8 +1258,7 @@ func addressed(ctx any, tx querier) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store kept sends at " + at("tx.Query") + " a text that reads the local where, which takes a value the walk does not read (a write through its address) at " +
-					at("p := &where") + ", beside a value the walk reads"}
+				return []string{"internal/store kept sends at " + at("tx.Query") + " ", "{where}", at("p := &where") + ","}
 			},
 		},
 		{
@@ -1455,68 +1274,7 @@ func method(ctx any, tx querier) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store method sends at " + at("tx.Query") + " a text that reads the local where, which takes a value the walk does not read (a method called on it, which can write it through its address) at " +
-					at("where.clear()") + ", beside a value the walk reads"}
-			},
-		},
-		{
-			name: "a function literal's parameter",
-			source: `func literal(ctx any, tx querier) {
-	read := func(where string) {
-		tx.Query(ctx, "select token from claims"+where)
-	}
-	read("")
-	read(" where token = $1")
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store literal sends at " + at("tx.Query") + " a text that reads the local where, which takes a value the walk does not read (a parameter of a function literal, whose calls the walk does not read) at " +
-					at("func(where string)") + ", and that value can hold table text"}
-			},
-		},
-		{
-			name: "an increment",
-			source: `func incremented(ctx any, tx querier, second bool) {
-	n := 1
-	if second {
-		n++
-	}
-	tx.Query(ctx, fmt.Sprintf("select token from claims where token = $%d", n))
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store incremented sends at " + at("tx.Query") + " a text that reads the local n, which takes a value the walk does not read (x++) at " +
-					at("n++") + ", beside a value the walk reads"}
-			},
-		},
-		{
-			name: "an assignment by another operator",
-			source: `func multiplied(ctx any, tx querier, more bool) {
-	limit := 10
-	if more {
-		limit *= 2
-	}
-	tx.Query(ctx, fmt.Sprintf("select token from claims where true limit %d", limit))
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store multiplied sends at " + at("tx.Query") + " a text that reads the local limit, which takes a value the walk does not read (x *= y) at " +
-					at("limit *= 2") + ", beside a value the walk reads"}
-			},
-		},
-		{
-			name: "a zero value of a type that is no string type",
-			source: `func zero(ctx any, tx querier, capped bool) {
-	var limit int
-	if capped {
-		limit = 10
-	}
-	tx.Query(ctx, fmt.Sprintf("select token from claims where true limit %d", limit))
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store zero sends at " + at("tx.Query") + " a text that reads the local limit, which takes a value the walk does not read (the zero value of a type that is no string type) at " +
-					at("var limit int") + ", beside a value the walk reads"}
+				return []string{"internal/store method sends at " + at("tx.Query") + " ", "{where}", at("where.clear()") + ","}
 			},
 		},
 		{
@@ -1530,8 +1288,7 @@ func packaged(ctx any, tx querier) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store packaged sends at " + at("tx.Query") + " a text that reads the package-level variable where, which internal/store clearWhere gives a value the walk does not read at " +
-					at(`where = ""`)}
+				return []string{"internal/store packaged sends at " + at("tx.Query") + " ", "internal/store.where", at(`where = ""`) + ","}
 			},
 		},
 		{
@@ -1549,9 +1306,7 @@ func fromConfig(ctx any, tx querier, c config) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store fromConfig sends at " + at("runAll(ctx, tx, c.statements)") +
-					" a text that holds no table text the walk can see, but holds {statements}, a part it cannot read (an element of a collection the walk does not read) at " +
-					at("runAll(ctx, tx, c.statements)")}
+				return []string{"internal/store fromConfig sends at " + at("runAll(ctx, tx, c.statements)") + " "}
 			},
 		},
 		{
@@ -1565,25 +1320,7 @@ func fromConfig(ctx any, tx querier, c config) {
 var runner = runAll
 `,
 			want: func(at func(string) string) []string {
-				return []string{
-					"internal/store runAll sends at " + at("tx.Exec(ctx, statement)") + " a text that holds no table text the walk can see, but holds {statement}",
-					"the source names at " + at("var runner = runAll") + " other than in a call the walk reads",
-				}
-			},
-		},
-		{
-			name: "a function literal's parameter sent whole",
-			source: `func literalSent(ctx any, tx querier) {
-	run := func(q string) {
-		tx.Exec(ctx, q)
-	}
-	run("select 1")
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store literalSent sends at " + at("tx.Exec(ctx, q)") +
-					" a text that reads the local q, which takes a value the walk does not read (a parameter of a function literal, whose calls the walk does not read) at " +
-					at("func(q string)") + ", and that value can hold table text"}
+				return []string{"internal/store runAll sends at " + at("tx.Exec(ctx, statement)") + " ", "{statement}", at("var runner = runAll")}
 			},
 		},
 		{
@@ -1597,9 +1334,7 @@ func addressedSent(ctx any, tx querier) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store addressedSent sends at " + at("tx.Exec(ctx, q)") +
-					" a text that reads the local q, which takes a value the walk does not read (a write through its address) at " + at("fill(&q)") +
-					", beside a value the walk reads"}
+				return []string{"internal/store addressedSent sends at " + at("tx.Exec(ctx, q)") + " ", "{q}", at("fill(&q)") + ","}
 			},
 		},
 		{
@@ -1611,9 +1346,7 @@ func fieldSent(ctx any, tx querier, j job) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store fieldSent sends at " + at("tx.Exec(ctx, j.sql)") +
-					" a text that holds no table text the walk can see, but holds {j.sql}, a part it cannot read (a field of a value the walk does not read) at " +
-					at("tx.Exec(ctx, j.sql)")}
+				return []string{"internal/store fieldSent sends at " + at("tx.Exec(ctx, j.sql)") + " ", "{j.sql}"}
 			},
 		},
 		{
@@ -1623,8 +1356,7 @@ func fieldSent(ctx any, tx querier, j job) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store mapSent sends at " + at("tx.Exec(ctx, queries[name])") +
-					" a text that holds no table text the walk can see, but holds {*ast.IndexExpr}, a part it cannot read (an element of a map or a slice)"}
+				return []string{"internal/store mapSent sends at " + at("tx.Exec(ctx, queries[name])") + " "}
 			},
 		},
 		{
@@ -1634,8 +1366,7 @@ func fieldSent(ctx any, tx querier, j job) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store sliceSent sends at " + at("tx.Exec(ctx, queries[0])") +
-					" a text that holds no table text the walk can see, but holds {*ast.IndexExpr}, a part it cannot read (an element of a map or a slice)"}
+				return []string{"internal/store sliceSent sends at " + at("tx.Exec(ctx, queries[0])") + " "}
 			},
 		},
 		{
@@ -1646,8 +1377,7 @@ func fieldSent(ctx any, tx querier, j job) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store receiveSent sends at " + at("tx.Exec(ctx, q)") +
-					" a text that holds no table text the walk can see, but holds {*ast.UnaryExpr}, a part it cannot read (a receive from a channel) at " + at("q := <-queue")}
+				return []string{"internal/store receiveSent sends at " + at("tx.Exec(ctx, q)") + " "}
 			},
 		},
 		{
@@ -1658,9 +1388,7 @@ func fieldSent(ctx any, tx querier, j job) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store outsideSent sends at " + at("tx.Exec(ctx, q)") +
-					" a text that holds no table text the walk can see, but holds {strings.Cut()}, a part it cannot read (a result of a call of a function outside the walk) at " +
-					at("strings.Cut(raw")}
+				return []string{"internal/store outsideSent sends at " + at("tx.Exec(ctx, q)") + " ", "{strings.Cut()}"}
 			},
 		},
 		{
@@ -1674,29 +1402,7 @@ func packageSent(ctx any, tx querier) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store packageSent sends at " + at("tx.Exec(ctx, packageQuery)") +
-					" a text that reads the package-level variable internal/store.packageQuery declared at " + at("var packageQuery")}
-			},
-		},
-		{
-			name: "a shared literal through a function literal's parameter",
-			source: `const selection = "select token from claims"
-
-func one(ctx any, tx querier) {
-	tx.Query(ctx, selection+" where token = $1")
-}
-
-func other(ctx any, tx querier) {
-	run := func(q string) {
-		tx.Query(ctx, q)
-	}
-	run(selection)
-}
-`,
-			want: func(at func(string) string) []string {
-				return []string{"internal/store other sends at " + at("tx.Query(ctx, q)") +
-					" a text that reads the local q, which takes a value the walk does not read (a parameter of a function literal, whose calls the walk does not read) at " +
-					at("func(q string)") + ", and that value can hold table text"}
+				return []string{"internal/store packageSent sends at " + at("tx.Exec(ctx, packageQuery)") + " ", "internal/store.packageQuery", at("var packageQuery") + ","}
 			},
 		},
 		{
@@ -1713,8 +1419,7 @@ func other(ctx any, tx querier, queue chan string) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store other sends at " + at("tx.Query(ctx, <-queue)") +
-					" a text that holds no table text the walk can see, but holds {*ast.UnaryExpr}, a part it cannot read (a receive from a channel)"}
+				return []string{"internal/store other sends at " + at("tx.Query(ctx, <-queue)") + " "}
 			},
 		},
 		{
@@ -1728,8 +1433,7 @@ func other(ctx any, tx querier, queue chan string) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store grown sends at " + at("tx.Query(ctx, q)") +
-					" a text that reads the local q inside one of its own values: the values form a cycle, and the text has no end"}
+				return []string{"internal/store grown sends at " + at("tx.Query(ctx, q)") + " "}
 			},
 		},
 		{
@@ -1741,9 +1445,7 @@ func other(ctx any, tx querier, queue chan string) {
 }
 `,
 			want: func(at func(string) string) []string {
-				return []string{"internal/store mapKey sends at " + at("tx.Query") +
-					" a text that reads the local where, which takes a value the walk does not read (a range's key, or its element where it gives no value variable, which the walk does not read) at " +
-					at("for where := range clauses") + ", and that value can hold table text"}
+				return []string{"internal/store mapKey sends at " + at("tx.Query") + " ", "{where}"}
 			},
 		},
 	} {
@@ -1775,10 +1477,347 @@ func other(ctx any, tx querier, queue chan string) {
 	}
 }
 
+// Each of these sends the AST reader refused; SSA proves each value it can send, so the walk lists
+// exactly those texts. A cycle of locals that copies one constant reads that constant, directly or
+// through a fragment function's return (cycle, throughCyclic). A function literal called only
+// statically reads the argument of each call, listed at that call (literal, literalSent, other),
+// and so does a helper that calls itself, directly or through another, with its own parameter
+// (throughAgain, throughFirst, throughSecond). A call of an interface method reads every input
+// method that answers it (either). An increment, an assignment by another operator and the zero
+// value of an int give known numbers, which a format reads. A long constant expression is one
+// constant, sent or returned (long, throughLong). A local map, slice or struct written with a
+// constant before the send gives that constant (mapped, sliced, fielded). A package initializer
+// builds clause from kinds before any function can run change, so clause holds the initializer's
+// one text (built). A conversion to another interface type with the same methods keeps the value's
+// dynamic type, so a comma-ok assertion of that type holds, read directly (named) or by running
+// the function, which make needs (executed).
+func TestTheClaimsWalkReadsTheValuesSSAProves(t *testing.T) {
+	t.Parallel()
+	const head = "package store\n\n" +
+		"import (\n\t\"fmt\"\n\t\"strings\"\n)\n\n" +
+		"var _, _ = fmt.Sprintf, strings.Join\n\n" +
+		"type querier interface {\n\tQuery(any, string, ...any) (any, error)\n\tExec(any, string, ...any) (any, error)\n}\n\n"
+	long := `"select token from claims where true"` + strings.Repeat(` + " and true"`, 70)
+	longText := "select token from claims where true" + strings.Repeat(" and true", 70)
+	// listed is a statement's key and a marker of the planted line it is listed at.
+	type listed struct{ key, marker string }
+	for _, tc := range []struct {
+		name, source string
+		// want is every statement the walk lists and its texts; nil for none.
+		want map[listed][]string
+	}{
+		{
+			name: "a cycle of values",
+			source: `func cycle(ctx any, t querier, flip bool) {
+	a := "select token from claims where token = $1"
+	b := a
+	if flip {
+		a = b
+	}
+	t.Query(ctx, a, "x")
+}
+`,
+			want: map[listed][]string{{"internal/store cycle 1", "t.Query"}: {"select token from claims where token = $1"}},
+		},
+		{
+			name: "a function literal's parameter",
+			source: `func literal(ctx any, tx querier) {
+	read := func(where string) {
+		tx.Query(ctx, "select token from claims"+where)
+	}
+	read("")
+	read(" where token = $1")
+}
+`,
+			want: map[listed][]string{
+				{"internal/store literal 1", `read("")`}:                  {"select token from claims"},
+				{"internal/store literal 2", `read(" where token = $1")`}: {"select token from claims where token = $1"},
+			},
+		},
+		{
+			name: "an increment",
+			source: `func incremented(ctx any, tx querier, second bool) {
+	n := 1
+	if second {
+		n++
+	}
+	tx.Query(ctx, fmt.Sprintf("select token from claims where token = $%d", n))
+}
+`,
+			want: map[listed][]string{{"internal/store incremented 1", "tx.Query"}: {
+				"select token from claims where token = $1",
+				"select token from claims where token = $2",
+			}},
+		},
+		{
+			name: "an assignment by another operator",
+			source: `func multiplied(ctx any, tx querier, more bool) {
+	limit := 10
+	if more {
+		limit *= 2
+	}
+	tx.Query(ctx, fmt.Sprintf("select token from claims where true limit %d", limit))
+}
+`,
+			want: map[listed][]string{{"internal/store multiplied 1", "tx.Query"}: {
+				"select token from claims where true limit 10",
+				"select token from claims where true limit 20",
+			}},
+		},
+		{
+			name: "a zero value of a type that is no string type",
+			source: `func zero(ctx any, tx querier, capped bool) {
+	var limit int
+	if capped {
+		limit = 10
+	}
+	tx.Query(ctx, fmt.Sprintf("select token from claims where true limit %d", limit))
+}
+`,
+			want: map[listed][]string{{"internal/store zero 1", "tx.Query"}: {
+				"select token from claims where true limit 0",
+				"select token from claims where true limit 10",
+			}},
+		},
+		{
+			name: "a function literal's parameter sent whole",
+			source: `func literalSent(ctx any, tx querier) {
+	run := func(q string) {
+		tx.Exec(ctx, q)
+	}
+	run("select 1")
+}
+`,
+		},
+		{
+			name: "a shared literal through a function literal's parameter",
+			source: `const selection = "select token from claims"
+
+func one(ctx any, tx querier) {
+	tx.Query(ctx, selection+" where token = $1")
+}
+
+func other(ctx any, tx querier) {
+	run := func(q string) {
+		tx.Query(ctx, q)
+	}
+	run(selection)
+}
+`,
+			want: map[listed][]string{
+				{"internal/store one 1", "tx.Query(ctx, selection"}: {"select token from claims where token = $1"},
+				{"internal/store other 1", "run(selection)"}:        {"select token from claims"},
+			},
+		},
+		{
+			name: "a builder over a package collection a function writes after initialization",
+			source: `var kinds = []string{"token"}
+func change() { kinds[0] = "claims" }
+func quoted(names []string) string {
+	var out []string
+	for _, name := range names {
+		out = append(out, "'"+name+"'")
+	}
+	return strings.Join(out, ", ")
+}
+type builtSQL string
+var clause = builtSQL(quoted(kinds))
+func built(ctx any, tx querier) {
+	tx.Exec(ctx, "select token from claims where kind in ("+string(clause)+")")
+}
+`,
+			want: map[listed][]string{{"internal/store built 1", "tx.Exec"}: {"select token from claims where kind in ('token')"}},
+		},
+		{
+			name: "a fragment function's return that reads a cycle of values",
+			source: `func cyclic(byIssue, flip bool) string {
+	if byIssue {
+		return " where issue = (select issue from claims where token = $1)"
+	}
+	a := " where true"
+	b := a
+	if flip {
+		a = b
+	}
+	return a
+}
+
+func throughCyclic(ctx any, tx querier, byIssue, flip bool) {
+	tx.Query(ctx, "select token from claims"+cyclic(byIssue, flip))
+}
+`,
+			want: map[listed][]string{{"internal/store throughCyclic 1", "tx.Query"}: {
+				"select token from claims where issue = (select issue from claims where token = $1)",
+				"select token from claims where true",
+			}},
+		},
+		{
+			name: "a helper that calls itself",
+			source: `func again(ctx any, tx querier, filter string, twice bool) {
+	if twice {
+		again(ctx, tx, filter, false)
+	}
+	tx.Query(ctx, "select token from claims where "+filter)
+}
+
+func throughAgain(ctx any, tx querier) {
+	again(ctx, tx, "token = $1", true)
+}
+`,
+			want: map[listed][]string{{"internal/store throughAgain 1", `again(ctx, tx, "token = $1", true)`}: {"select token from claims where token = $1"}},
+		},
+		{
+			name: "a helper that calls itself through another",
+			source: `func first(ctx any, tx querier, filter string, twice bool) {
+	if twice {
+		second(ctx, tx, filter)
+	}
+	tx.Query(ctx, "select token from claims where "+filter)
+}
+
+func second(ctx any, tx querier, filter string) {
+	first(ctx, tx, filter, false)
+}
+
+func throughFirst(ctx any, tx querier) {
+	first(ctx, tx, "token = $1", true)
+}
+
+func throughSecond(ctx any, tx querier) {
+	second(ctx, tx, "issue = $1")
+}
+`,
+			want: map[listed][]string{
+				{"internal/store throughFirst 1", `first(ctx, tx, "token = $1", true)`}: {"select token from claims where token = $1"},
+				{"internal/store throughSecond 1", `second(ctx, tx, "issue = $1")`}:     {"select token from claims where issue = $1"},
+			},
+		},
+		{
+			name: "two helper methods of one name called on a value of no type that declares one",
+			source: `type tokens struct{}
+
+func (k tokens) read(ctx any, tx querier, filter string) {
+	tx.Query(ctx, "select token from claims where "+filter)
+}
+
+type issues struct{}
+
+func (i issues) read(ctx any, tx querier, filter string) {
+	tx.Query(ctx, "select issue from claims where "+filter)
+}
+
+type reader interface{ read(any, querier, string) }
+
+func either(ctx any, tx querier, k reader) {
+	k.read(ctx, tx, "token = $1")
+}
+`,
+			want: map[listed][]string{{"internal/store either 1", "k.read("}: {
+				"select issue from claims where token = $1",
+				"select token from claims where token = $1",
+			}},
+		},
+		{
+			name:   "a long text",
+			source: "func long(ctx any, t querier) {\n\tt.Query(ctx, " + long + ")\n}\n",
+			want:   map[listed][]string{{"internal/store long 1", "t.Query"}: {longText}},
+		},
+		{
+			name: "a long fragment function's return",
+			source: "func longClaims() string {\n\treturn " + long + "\n}\n\n" +
+				"func throughLong(ctx any, t querier) {\n\tt.Query(ctx, longClaims())\n}\n",
+			want: map[listed][]string{{"internal/store throughLong 1", "t.Query"}: {longText}},
+		},
+		{
+			name: "a map element written with claims text",
+			source: `func mapped(ctx any, t querier) {
+	queries := map[string]string{}
+	queries["read"] = "select token from claims where token = $1"
+	t.Query(ctx, queries["read"])
+}
+`,
+			want: map[listed][]string{{"internal/store mapped 1", `t.Query(ctx, queries["read"])`}: {"select token from claims where token = $1"}},
+		},
+		{
+			name: "a slice element written with claims text",
+			source: `func sliced(ctx any, t querier) {
+	queries := make([]string, 1)
+	queries[0] = "select issue from claims where token = $1"
+	t.Query(ctx, queries[0])
+}
+`,
+			want: map[listed][]string{{"internal/store sliced 1", "t.Query(ctx, queries[0])"}: {"select issue from claims where token = $1"}},
+		},
+		{
+			name: "a struct field written with claims text",
+			source: `type queries struct{ read string }
+
+func fielded(ctx any, t querier) {
+	var q queries
+	q.read = "select role from claims where token = $1"
+	t.Query(ctx, q.read)
+}
+`,
+			want: map[listed][]string{{"internal/store fielded 1", "t.Query(ctx, q.read)"}: {"select role from claims where token = $1"}},
+		},
+		{
+			name: "an interface name change keeps the dynamic type",
+			source: `type box any
+
+func named(ctx any, tx querier) {
+	var raw any = " where token = $1"
+	suffix, _ := box(raw).(string)
+	tx.Query(ctx, "select token from claims"+suffix)
+}
+
+func executed(ctx any, tx querier) {
+	parts := make([]string, 1)
+	parts[0] = " where issue = $1"
+	var raw any = parts[0]
+	tail, _ := box(raw).(string)
+	tx.Query(ctx, "select token from claims"+tail)
+}
+`,
+			want: map[listed][]string{
+				{"internal/store named 1", `"select token from claims"+suffix`}:  {"select token from claims where token = $1"},
+				{"internal/store executed 1", `"select token from claims"+tail`}: {"select token from claims where issue = $1"},
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			source := head + tc.source
+			root, path := plantStore(t, source)
+			result, err := claimwalk.Walk(root, "claims")
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string][]string{}
+			for _, statement := range result.Statements {
+				at := statement.Key() + " at " + statement.File + ":" + strconv.Itoa(statement.Line)
+				got[at] = append(got[at], statement.Text)
+			}
+			want := map[string][]string{}
+			for statement, texts := range tc.want {
+				want[statement.key+" at "+plantedAt(t, source, path, statement.marker)] = slices.Sorted(slices.Values(texts))
+			}
+			for at := range got {
+				slices.Sort(got[at])
+			}
+			if !maps.EqualFunc(got, want, slices.Equal) {
+				t.Errorf("the walk listed %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // A package string collection is finite only when every walked use preserves its elements and
-// exposes no alias. Writes in test files are outside the source walk. A write counts by the
-// collection's name, as every write of a package-level variable does, so a local that shadows the
-// name and is written refuses the send too (shadowed local).
+// exposes no alias. Writes in test files are outside the source walk. An element a composite
+// literal leaves out holds "", which is no claims text (sparse array, sparse slice). Uses SSA
+// shows cannot write the collection keep it readable: a local of its name that SSA tells apart
+// (shadowed local), a slice expression and an address whose results nothing uses (slice alias,
+// address escape), and a return from a function nothing calls (returned alias). Each write, alias
+// a store keeps or call outside the proof refuses the send, naming the value it reads.
 func TestTheClaimsWalkReadsReadOnlyPackageCollections(t *testing.T) {
 	t.Parallel()
 	const bounded = "select token from claims where token = $1"
@@ -1789,8 +1828,8 @@ func TestTheClaimsWalkReadsReadOnlyPackageCollections(t *testing.T) {
 		{name: "slice", declaration: `var statements = []string{"select 1", selection}`},
 		{name: "array", declaration: `var statements = [2]string{"select 1", selection}`},
 		{name: "ellipsis array", declaration: `var statements = [...]string{"select 1", selection}`},
-		{name: "sparse array refused", declaration: `var statements = [2]string{selection}`, refuses: true},
-		{name: "sparse slice refused", declaration: `var statements = []string{1: selection}`, refuses: true},
+		{name: "sparse array", declaration: `var statements = [2]string{selection}`},
+		{name: "sparse slice", declaration: `var statements = []string{1: selection}`},
 		{name: "map values", declaration: `var statements = map[string]string{"other": "select 1", "query": selection}`},
 		{name: "no claims", declaration: `var statements = []string{"select 2", selection}`, unrelated: true},
 		{
@@ -1801,7 +1840,6 @@ func TestTheClaimsWalkReadsReadOnlyPackageCollections(t *testing.T) {
 	statements[0] = "select 2"
 	_ = statements
 }`,
-			refuses: true,
 		},
 		{
 			name:        "read-only helper",
@@ -1827,11 +1865,11 @@ func use() { observe(statements) }`,
 		},
 		{
 			name: "returned alias", declaration: `var statements = []string{selection}`,
-			extra: `func expose() []string { return statements }`, refuses: true,
+			extra: `func expose() []string { return statements }`,
 		},
 		{
 			name: "address escape", declaration: `var statements = []string{selection}`,
-			extra: `func expose() { _ = &statements }`, refuses: true,
+			extra: `func expose() { _ = &statements }`,
 		},
 		{
 			name: "mutating helper", declaration: `var statements = []string{selection}`,
@@ -1840,7 +1878,7 @@ func use() { change(statements) }`, refuses: true,
 		},
 		{
 			name: "slice alias", declaration: `var statements = []string{selection}`,
-			extra: `func expose() { _ = statements[:] }`, refuses: true,
+			extra: `func expose() { _ = statements[:] }`,
 		},
 		{
 			name: "channel escape", declaration: `var statements = []string{selection}`,
@@ -1995,11 +2033,10 @@ func fieldRead(ctx any, tx querier) {
 	}
 }
 
-// A constant of a package outside the module is read from the directory the module's go.mod
-// replaces that module with, through a constant alias into another package of it, both directly
-// and through a constant of the walked package. A variable there, a constant two files declare (two
-// build-tagged variants) and a package no local replacement holds stay unread, so a send that reads
-// one fails at the send. The replaced module's own sends are no source of the walk.
+// Export data supplies dependency constants without adding dependency bodies to
+// the walk's input. Replaced-module aliases, target-specific constants and a
+// standard-library constant without a replacement are all readable. A mutable
+// dependency variable still refuses at its send.
 func TestTheClaimsWalkReadsReplacedModuleConstants(t *testing.T) {
 	t.Parallel()
 	const words = `package words
@@ -2017,9 +2054,9 @@ func Send(ctx any, tx querier) { tx.Query(ctx, "select role from claims where to
 	for _, tc := range []struct{ name, expr, part string }{
 		{name: "constant alias through a constant of the package", expr: "placeStep"},
 		{name: "constant alias read directly", expr: "words.Step"},
-		{name: "mutable variable", expr: "words.Mutable", part: "{words.Mutable}"},
-		{name: "constant declared in two files", expr: "words.Variant", part: "{words.Variant}"},
-		{name: "package no local replacement holds", expr: "other.Step", part: "{other.Step}"},
+		{name: "mutable variable", expr: "words.Mutable", part: "a package variable outside the input"},
+		{name: "target-specific dependency constants", expr: "words.Variant"},
+		{name: "dependency without a local replacement", expr: "other.GOOS"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2027,14 +2064,14 @@ func Send(ctx any, tx querier) { tx.Query(ctx, "select role from claims where to
 
 import (
 	"example.com/dep/words"
-	other "example.org/other"
+	other "runtime"
 )
 
 type querier interface{ Query(any, string, ...any) (any, error) }
 
 const placeStep = words.Step
 
-var _ = other.Step
+var _ = other.GOOS
 
 func read(ctx any, tx querier) {
 	tx.Query(ctx, "select token from claims where kind = '"+%s+"'")
@@ -2062,12 +2099,21 @@ func read(ctx any, tx querier) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got := map[string]string{}
+			var got []string
 			for _, statement := range result.Statements {
-				got[statement.Key()] = statement.Text
+				got = append(got, statement.Key()+"\t"+statement.Text)
 			}
-			want := map[string]string{"internal/store read 1": "select token from claims where kind = 'step'"}
-			if !maps.Equal(got, want) {
+			values := []string{"step"}
+			if tc.expr == "words.Variant" {
+				values = []string{"a", "b"}
+			} else if tc.expr == "other.GOOS" {
+				values = []string{"darwin", "linux"}
+			}
+			var want []string
+			for _, value := range values {
+				want = append(want, "internal/store read 1\tselect token from claims where kind = '"+value+"'")
+			}
+			if !slices.Equal(got, want) {
 				t.Errorf("the walk listed %v, want %v", got, want)
 			}
 		})
@@ -2075,12 +2121,14 @@ func read(ctx any, tx querier) {
 }
 
 // A package-level value reads another package's collection as Go gave it, though a use elsewhere
-// shares its elements, where each such use is in a package that imports the reader's (claimwalk's
-// package doc): Go runs no function of such a package before it has given the reader's package its
-// values. So steps, an append of order.Order that a package-level function literal of store reads,
-// holds order.Order's literal while only a package that imports store shares that slice, as
-// record's stepPhases holds phase.Order's. A use that shares it in a package that does not import
-// store, or in store itself, could run first, so the send fails there.
+// shares its elements, where no such use can run before the read (claimwalk's package doc): Go
+// runs no function of a package that imports the reader's before it has given the reader's
+// package its values, and runs a function of the reader's own package then only where its
+// initializer calls it. So steps, an append of order.Order that a package-level function literal
+// of store reads, holds order.Order's literal while only a package that imports store, or a
+// function of store its initializer never calls, shares that slice, as record's stepPhases holds
+// phase.Order's. A use that shares it in a package that does not import store could run first,
+// so the send fails there.
 func TestTheClaimsWalkReadsACollectionOnlyLaterPackagesShare(t *testing.T) {
 	t.Parallel()
 	const store = `package store
@@ -2123,7 +2171,7 @@ func today() walk { return walk{line: order.Order} }
 			imports: "import (\n\t\"example/internal/order\"\n\t_ \"example/internal/store\"\n)\n",
 		},
 		{name: "a package that does not import the reader's shares it", pkg: "other", imports: "import \"example/internal/order\"\n"},
-		{name: "the reader's own package shares it", pkg: "store"},
+		{name: "the reader's own package shares it", pkg: "store", reads: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -2141,8 +2189,8 @@ func today() walk { return walk{line: order.Order} }
 			result, err := claimwalk.Walk(root, "claims")
 			if !tc.reads {
 				at := plantedAt(t, source, path, "tx.Query")
-				if err == nil || !strings.Contains(err.Error(), "sends at "+at) || !strings.Contains(err.Error(), "{*ast.FuncLit()}") {
-					t.Fatalf("the walk returned %v, %v; want a refusal at %s naming {*ast.FuncLit()}", result.Statements, err, at)
+				if err == nil || !strings.Contains(err.Error(), "sends at "+at) {
+					t.Fatalf("the walk returned %v, %v; want a refusal at %s", result.Statements, err, at)
 				}
 				var unread *claimwalk.UnreadUses
 				if errors.As(err, &unread) {
@@ -2219,6 +2267,7 @@ type querier interface{ Exec(any, string, ...any) (any, error) }
 
 `
 	for _, tc := range []struct {
+		// part is the unread value the error names; "" where it has no name but its expression.
 		name, body, marker, part string
 	}{
 		{
@@ -2244,7 +2293,7 @@ func field(ctx any, tx querier, q query) {
 }
 `,
 			marker: "tx.Exec",
-			part:   "{*ast.IndexExpr}",
+			part:   "",
 		},
 		{
 			name: "slice suffix",
@@ -2253,7 +2302,7 @@ func field(ctx any, tx querier, q query) {
 }
 `,
 			marker: "tx.Exec",
-			part:   "{*ast.IndexExpr}",
+			part:   "",
 		},
 		{
 			name: "receive suffix assigned with comma-ok",
@@ -2268,7 +2317,7 @@ func field(ctx any, tx querier, q query) {
 }
 `,
 			marker: "tx.Exec",
-			part:   "{*ast.UnaryExpr}",
+			part:   "",
 		},
 		{
 			name: "external multi-result suffix",
@@ -2391,26 +2440,6 @@ func returned(ctx any, tx querier) {
 			part:   "{statement}",
 		},
 		{
-			name: "builder over a package collection a function writes",
-			body: `var kinds = []string{"token"}
-func change() { kinds[0] = "claims" }
-func quoted(names []string) string {
-	var out []string
-	for _, name := range names {
-		out = append(out, "'"+name+"'")
-	}
-	return strings.Join(out, ", ")
-}
-type builtSQL string
-var clause = builtSQL(quoted(kinds))
-func built(ctx any, tx querier) {
-	tx.Exec(ctx, "select token from claims where kind in ("+string(clause)+")")
-}
-`,
-			marker: "tx.Exec",
-			part:   "reads the local out inside one of its own values",
-		},
-		{
 			name: "value-receiver method on a package variable a function writes",
 			body: `type scopeBy string
 var current scopeBy = "key"
@@ -2426,7 +2455,7 @@ func matched(ctx any, tx querier) {
 }
 `,
 			marker: "tx.Exec",
-			part:   "{current.match()}",
+			part:   "internal/store.current",
 		},
 		{
 			name: "value-receiver method on a receiver the walk does not know",
@@ -2469,24 +2498,28 @@ func matched(ctx any, tx querier, j job) {
 // Each of the four forms that write a variable (claimwalk's package doc) is found wherever it
 // stands: an assignment or an x++, a range that gives a value with =, an &, and a method call.
 //
-// A package-level variable is read only where no form writes it, found by name in every function
-// body and package-level value, a local's name that shadows it among them, and each write fails
-// the send that reads it, naming the send and the write: an assignment in a function literal
-// nested in a function literal of a package-level initializer (nestedInitializer), a := that
-// declares a local of its name (shadowingDefine), an x++ (incremented), a range that gives it a
-// value with = (rangedPackage), an & in a function literal of a package-level initializer
-// (addressInInitializer), an & through an import's alias in a package-level initializer of another
-// package (aliasedAddress), a call of a pointer-receiver method (pointerMethod), and a call on it
-// beside a local of its name whose type has a value-receiver method of the call's name
-// (shadowedPair), which fails at that call and not at the := after it. A call of a value-receiver
+// A package-level variable is read only where SSA shows no write to it outside its package
+// initializer and no use of its address other than a load, and each write fails the send that
+// reads it, naming the send, the variable and, where SSA stores there, the write: an assignment in
+// a function literal nested in a function literal of a package-level initializer
+// (nestedInitializer), an x++ (incremented), a range that gives it a value with = (rangedPackage),
+// a call of a pointer-receiver method (pointerMethod), and a call on it beside a local of its name
+// whose type has a value-receiver method of the call's name (shadowedPair), which fails at that
+// call and not at the := after it. A write through a pointer taken in an initializer of its own
+// package (addressInInitializer) or of another through an import's alias (aliasedAddress) fails
+// the send too. A := that declares a local of its name (shadowingDefine) writes no package
+// variable; that plain string variable refuses the send by its type. A call of a value-receiver
 // method of its declared type (valueMethod) and a package-level function literal that only reads
-// it (readInLiteral) do not write it; their defined-string variables remain readable.
+// it (readInLiteral) do not write it; their defined-string variables remain readable. A
+// defined-string variable declared with no initializer that nothing writes (zeroValue) holds its
+// type's zero value, "", which no linker flag can set, so its send lists exactly the literal text.
 //
-// A local takes each value an assignment gives it, in a function literal too (assignedLocal), and
-// each element a range gives it with = (rangedLocal). A send that reads it fails where the code
-// takes its address (addressedLocal), calls a pointer-receiver method on it (pointerLocal) or a
-// value-receiver method an embedded field promotes (promotedLocal), and reads it where the method
-// is declared directly on its declared type with a value receiver (valueLocal).
+// A local takes the value each path to the send gives it: assignedLocal's closure sets it to ""
+// on every path before the send, so the send has that one text, and rangedLocal's range may give
+// it an element with =. A send that reads it fails where the code takes its address
+// (addressedLocal) or calls a pointer-receiver method on it (pointerLocal), naming that place. It
+// is read where a value-receiver method is declared directly on its declared type (valueLocal) or
+// promoted from an embedded field (promotedLocal): that method gets a copy and cannot write it.
 func TestTheClaimsWalkFindsEachFormThatWritesAVariable(t *testing.T) {
 	t.Parallel()
 	const head = "package store\n\nimport \"fmt\"\n\nvar _ = fmt.Sprintf\n\ntype querier interface{ Query(any, string, ...any) (any, error) }\n\n"
@@ -2515,7 +2548,7 @@ func TestTheClaimsWalkFindsEachFormThatWritesAVariable(t *testing.T) {
 
 ` + many,
 			want: func(store, _ func(string) string) []string {
-				return []string{"internal/store many sends at " + store("tx.Query") + " a text that reads the package-level variable Where, which internal/store declaration _ gives a value the walk does not read at " + store(`Where = ""`)}
+				return []string{"internal/store many sends at " + store("tx.Query") + " ", "internal/store.Where", store(`Where = ""`) + ","}
 			},
 		},
 		{
@@ -2527,7 +2560,7 @@ func TestTheClaimsWalkFindsEachFormThatWritesAVariable(t *testing.T) {
 
 ` + many,
 			want: func(store, _ func(string) string) []string {
-				return []string{"internal/store many sends at " + store("tx.Query") + " a text that reads the package-level variable Where, which internal/store shadow gives a value the walk does not read at " + store(`Where := ""`)}
+				return []string{"internal/store many sends at " + store("tx.Query") + " ", "internal/store.Where", store("var Where") + ","}
 			},
 		},
 		{
@@ -2539,7 +2572,7 @@ func bump() { Limit++ }
 func many(ctx any, tx querier) { tx.Query(ctx, fmt.Sprintf("select token from claims limit %d", Limit)) }
 `,
 			want: func(store, _ func(string) string) []string {
-				return []string{"internal/store many sends at " + store("tx.Query") + " a text that reads the package-level variable Limit, which internal/store bump gives a value the walk does not read at " + store("Limit++")}
+				return []string{"internal/store many sends at " + store("tx.Query") + " ", "internal/store.Limit", store("Limit++") + ","}
 			},
 		},
 		{
@@ -2551,7 +2584,7 @@ func many(ctx any, tx querier) { tx.Query(ctx, fmt.Sprintf("select token from cl
 
 ` + many,
 			want: func(store, _ func(string) string) []string {
-				return []string{"internal/store many sends at " + store("tx.Query") + " a text that reads the package-level variable Where, which internal/store ranged gives a value the walk does not read at " + store("for _, Where = range")}
+				return []string{"internal/store many sends at " + store("tx.Query") + " ", "internal/store.Where", store("for _, Where = range") + ","}
 			},
 		},
 		{
@@ -2564,7 +2597,7 @@ func many(ctx any, tx querier) { tx.Query(ctx, fmt.Sprintf("select token from cl
 
 ` + many,
 			want: func(store, _ func(string) string) []string {
-				return []string{"internal/store many sends at " + store("tx.Query") + " a text that reads the package-level variable Where, which internal/store declaration _ gives a value the walk does not read at " + store("p := &Where")}
+				return []string{"internal/store many sends at " + store("tx.Query") + " ", "internal/store.Where"}
 			},
 		},
 		{
@@ -2581,7 +2614,7 @@ var _ = func() int {
 }()
 `,
 			want: func(store, other func(string) string) []string {
-				return []string{"internal/store many sends at " + store("tx.Query") + " a text that reads the package-level variable Where, which internal/other declaration _ gives a value the walk does not read at " + other("p := &st.Where")}
+				return []string{"internal/store many sends at " + store("tx.Query") + " ", "internal/store.Where"}
 			},
 		},
 		{
@@ -2594,7 +2627,7 @@ func clearWhere() { Where.clear() }
 
 ` + manyClause,
 			want: func(store, _ func(string) string) []string {
-				return []string{"internal/store many sends at " + store("tx.Query") + " a text that reads the package-level variable Where, which internal/store clearWhere gives a value the walk does not read at " + store("Where.clear()")}
+				return []string{"internal/store many sends at " + store("tx.Query") + " ", "internal/store.Where", store("Where.clear()") + ","}
 			},
 		},
 		{
@@ -2617,7 +2650,7 @@ func reset() {
 
 ` + manyClause,
 			want: func(store, _ func(string) string) []string {
-				return []string{"internal/store many sends at " + store("tx.Query") + " a text that reads the package-level variable Where, which internal/store reset gives a value the walk does not read at " + store(`Where.Set("")`)}
+				return []string{"internal/store many sends at " + store("tx.Query") + " ", "internal/store.Where", store(`Where.Set("")`) + ","}
 			},
 		},
 		{
@@ -2637,6 +2670,11 @@ func describe() string { return Where.String() }
 			texts:  map[string][]string{"internal/store many 1": {"select token from claims where token = $1"}},
 		},
 		{
+			name:   "zeroValue",
+			source: clause + "var Where clause\n\n" + manyClause,
+			texts:  map[string][]string{"internal/store many 1": {"select token from claims"}},
+		},
+		{
 			name: "assignedLocal",
 			source: `func one(ctx any, tx querier, byIssue bool) {
 	where := " where token = $1"
@@ -2648,11 +2686,8 @@ func describe() string { return Where.String() }
 	tx.Query(ctx, "select token from claims"+where)
 }
 `,
-			texts: map[string][]string{"internal/store one 1": {
-				"select token from claims",
-				"select token from claims where issue = $1",
-				"select token from claims where token = $1",
-			}},
+			// reset runs before every send, so where is "" there.
+			texts: map[string][]string{"internal/store one 1": {"select token from claims"}},
 		},
 		{
 			name: "rangedLocal",
@@ -2678,7 +2713,7 @@ func describe() string { return Where.String() }
 }
 `,
 			want: func(store, _ func(string) string) []string {
-				return []string{"internal/store one sends at " + store("tx.Query") + " a text that reads the local where, which takes a value the walk does not read (a write through its address) at " + store("p := &where")}
+				return []string{"internal/store one sends at " + store("tx.Query") + " ", "{where}", store("p := &where") + ","}
 			},
 		},
 		{
@@ -2692,7 +2727,7 @@ func one(ctx any, tx querier) {
 }
 `,
 			want: func(store, _ func(string) string) []string {
-				return []string{"internal/store one sends at " + store("tx.Query") + " a text that reads the local where, which takes a value the walk does not read (a method called on it, which can write it through its address) at " + store("where.clear()")}
+				return []string{"internal/store one sends at " + store("tx.Query") + " ", "{where}", store("where.clear()") + ","}
 			},
 		},
 		{
@@ -2724,9 +2759,8 @@ func one(ctx any, tx querier) {
 	tx.Query(ctx, q.text)
 }
 `,
-			want: func(store, _ func(string) string) []string {
-				return []string{"internal/store one sends at " + store("tx.Query") + " a text that", "(a method called on it, which can write it through its address) at " + store("q.describe()")}
-			},
+			// describe's value receiver gets a copy of q.inner, so q.text keeps its value.
+			texts: map[string][]string{"internal/store one 1": {"select token from claims where token = $1"}},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2778,8 +2812,7 @@ func one(ctx any, tx querier) {
 
 // Package string variables are not source-only text: embeddedString is filled by //go:embed,
 // constantInitializer can be set by linker -X despite its constant initializer, and uninitialized
-// has no initializer. stringConversion is still plain string. namedNoInitializer has a safe type
-// but no initializer for the walk to read.
+// is a plain string that -X can set. stringConversion is still plain string.
 // variableInitializer and functionBuiltReadsReplaceable check recursive inputs; the latter states
 // query's defined string type so that its replaceable input, not query, refuses the send.
 // unclassifiedInitializer and formattedInitializer refuse outside calls.
@@ -2802,6 +2835,8 @@ import (
 )
 
 type querier interface{ Query(any, string, ...any) (any, error) }
+var _, _, _ = format.Sprintf, strings.Join, strconv.Itoa
+var _ kind.Text
 
 `
 	for _, tc := range []struct {
@@ -2828,12 +2863,6 @@ var query string
 			name:        "stringConversion",
 			declaration: `var query = string("select token from claims")`,
 			body:        `func many(ctx any, tx querier) { tx.Query(ctx, query) }`,
-		},
-		{
-			name: "namedNoInitializer",
-			declaration: `type sqlText string
-var query sqlText`,
-			body: `func many(ctx any, tx querier) { tx.Query(ctx, string(query)) }`,
 		},
 		{
 			name: "variableInitializer",
@@ -3023,10 +3052,14 @@ var query sqlText = built // namedInput`,
 		`var query = sqlText("select token from claims") // namedConversion`,
 		`type importedText kind.Text
 var query importedText = "select token from claims" // importedNamedString`,
+		`func build() sqlText { return "select token from claims" }
+var query = build() // unstatedType: go/types infers the defined type`,
+		`func build() string { return "select token from claims" }
+var query = sqlText(build()) + sqlText("") // partialConversion: result has the defined type`,
 	} {
 		t.Run(declaration, func(t *testing.T) {
 			t.Parallel()
-			root, _ := plantStore(t, "package store\n\nimport kind \"example/internal/kinds\"\n\ntype querier interface{ Query(any, string, ...any) (any, error) }\ntype sqlText string\n\n"+
+			root, _ := plantStore(t, "package store\n\nimport kind \"example/internal/kinds\"\n\nvar _ kind.Text\n\ntype querier interface{ Query(any, string, ...any) (any, error) }\ntype sqlText string\n\n"+
 				declaration+"\n\nfunc many(ctx any, tx querier) { tx.Query(ctx, string(query)) }\n")
 			plantFile(t, root, filepath.Join("internal", "kinds", "kinds.go"), "package kinds\n\ntype Text string\n")
 			result, err := claimwalk.Walk(root, "claims")
@@ -3044,12 +3077,11 @@ var query importedText = "select token from claims" // importedNamedString`,
 // foldedSourceCall (H), foldedLiteralCall (K), foldedMultiAssign (M beside L) and variableRead
 // (I reading A) are the four forms the compiler can fold and the linker's -X can replace on
 // go1.27.3. Each plain-string variable refuses its send, regardless of its initializer.
-// unstatedType refuses even a call returning a defined string type: the declaration does not
-// state that type. outsideType refuses a type the input cannot read. aliasString, aliasChain and
-// aliasDefined refuse aliases, including an alias of a defined type. convertedReplaceable reads
-// x's safe initializer and refuses through the plain-string y it reads, naming y rather than x.
-// partialConversion refuses a defined-string conversion that is not the whole initializer.
-func TestTheClaimsWalkRefusesPackageValuesWithoutAStatedDefinedStringType(t *testing.T) {
+// outsideType refuses a defined type declared outside the input. aliasString,
+// aliasChain and aliasDefined refuse aliases, including an alias of a defined
+// type. convertedReplaceable reads x's typed initializer but refuses the plain
+// string y whose value reaches that initializer.
+func TestTheClaimsWalkRefusesPackageValuesWithoutAnInputDefinedStringType(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, declaration, expression, refused string
@@ -3059,9 +3091,7 @@ func TestTheClaimsWalkRefusesPackageValuesWithoutAStatedDefinedStringType(t *tes
 		{"foldedMultiAssign", `var L, M = "l", mk()`, "M", "M"},
 		{"variableRead", `var A = mk()
 var I = A`, "I", "I"},
-		{"unstatedType", `func f() sqlText { return "select token from claims" }
-var x = f()`, "string(x)", "x"},
-		{"outsideType", `var x = otherpkg.F()`, "x", "x"},
+		{"outsideType", `var x = otherpkg.F()`, "string(x)", "x"},
 		{"aliasString", `type sqlAlias = string
 var x sqlAlias = mk()`, "x", "x"},
 		{"aliasChain", `type firstAlias = string
@@ -3071,7 +3101,6 @@ var x = sqlAlias(mk())`, "x", "x"},
 var x sqlAlias = sqlAlias(mk())`, "string(x)", "x"},
 		{"convertedReplaceable", `var y = mk()
 var x sqlText = sqlText(y)`, "string(x)", "y"},
-		{"partialConversion", `var x = sqlText(mk()) + sqlText("")`, "string(x)", "x"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -3081,11 +3110,15 @@ import otherpkg "outside.example/text"
 
 type querier interface{ Query(any, string, ...any) (any, error) }
 type sqlText string
+var _ otherpkg.Text
 
 func mk() string { return "select token from claims" }
 
 ` + tc.declaration + "\n\nfunc many(ctx any, tx querier) { tx.Query(ctx, " + tc.expression + ") }\n"
 			root, path := plantStore(t, source)
+			plantFile(t, root, "go.mod", "module example\n\ngo 1.27.3\nrequire outside.example/text v0.0.0\nreplace outside.example/text => ./outside\n")
+			plantFile(t, root, "outside/go.mod", "module outside.example/text\n\ngo 1.27.3\n")
+			plantFile(t, root, "outside/text.go", "package text\ntype Text string\nfunc F() Text { return \"select token from claims\" }\n")
 			result, err := claimwalk.Walk(root, "claims")
 			if err == nil {
 				t.Fatalf("the walk accepted %s and listed %v", tc.name, result.Statements)

@@ -24,16 +24,14 @@ import (
 const claimsReadsVersion = 20261205105245
 
 // beforeClaimsReads is a database that records every embedded migration but claims_reads, each
-// applied in version order and recorded as it ran, and a store on it: the database main's daemon
-// leaves, the release before this change. main holds every embedded migration but claims_reads,
-// those whose versions are above claims_reads' among them, such as
+// applied in version order and recorded as it ran, and a store on it. Those it records include
+// the migrations whose versions are above claims_reads', such as
 // 20261205154717_claim_starting_since, which adds the claims.starting_since that upsertClaim
 // writes and internal/record's Postgres.HolderClaims reads. A migration's version is the time its
-// file was written, not the time it merged: main merged those later versions while this change
-// was open, so a database already at main has run them before it meets claims_reads, and Migrate then
-// applies claims_reads after them, since it applies each version a database has not recorded
-// wherever that version stands in the order (Store.migrate). A cutoff before claims_reads would
-// omit main's newer migrations and would not model this fixture's pre-change schema.
+// file was written, not the time it merged, so a database can record versions above one it has
+// not run, and Migrate applies each version a database has not recorded, wherever that version
+// stands in the order (Store.migrate): on such a database it applies claims_reads after them. A
+// database migrated only through the versions below claims_reads' would lack those migrations.
 // A test applies claims_reads with migrateThrough(t, st, claimsReadsVersion), which finds every
 // version below it recorded and runs claims_reads alone.
 func beforeClaimsReads(t *testing.T) (string, *Store) {
@@ -287,8 +285,9 @@ update claims set locator = '{"runtime": "sandbox", "claim": "legion-legion-legi
 analyze claims`
 
 // Of the boot's two reads of the whole database, the store's is one statement a call and keeps
-// main's answers: HasLegacySandboxClaims, on a database of the release before this one and on one
-// migrated through it, finds the legacy locator of a legion claim, and none among other's claims.
+// main's answers: HasLegacySandboxClaims, on a database that records every embedded migration but
+// claims_reads (beforeClaimsReads) and on one migrated through every embedded migration, finds the
+// legacy locator of a legion claim, and none among other's claims.
 // The other, internal/record's RecentClaimIssues, is held there
 // (TestRecentClaimIssuesKeepsMainsAnswerInOneStatement).
 func TestTheBootsDatabaseReadsAreOneStatementEach(t *testing.T) {
@@ -392,10 +391,10 @@ func TestTheGrantClaimOfAnUnstorableKeyIsNoClaim(t *testing.T) {
 }
 
 // The widest token a Dispatch key makes fits claims_project's entry beside its project: on a
-// database of the release before this one, a claim whose token has a 10-character project, a
-// 10-character issue project, a 19-digit number and the longest agent name the role grammar
-// admits, written incompressible, then this change's migration builds claims_project, and the
-// claim reads back through it.
+// database that records every embedded migration but claims_reads (beforeClaimsReads), a claim
+// whose token has a 10-character project, a 10-character issue project, a 19-digit number and the
+// longest agent name the role grammar admits, written incompressible, then claims_reads builds
+// claims_project, and the claim reads back through it.
 func TestTheMigrationIndexesTheWidestTokenADispatchKeyMakes(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
