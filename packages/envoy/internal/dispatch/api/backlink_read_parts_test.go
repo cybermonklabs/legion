@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -15,35 +14,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-// reserveForItsAuthor moves the store's node of kind and id to visibility author and keeps its
-// author, so a count the node links into holds a part of that author's own. The store's writers
-// take no issue, comment or block reserved for its author (graphstore.ErrVisibilityNotAdmitted),
-// so the move is seeded straight into the store as such a write would store it, the visibility
-// tuple beside it (graphseedtest.SeedAuthorOnly), as reserveAskForItsAuthor reserves an ask.
-func reserveForItsAuthor(t *testing.T, database *store.Store, kind, id string) {
-	t.Helper()
-	ctx := context.Background()
-	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
-		node, found, err := graphstore.ReadNode(ctx, tx, kind, id)
-		if err != nil {
-			return err
-		}
-		if !found {
-			return fmt.Errorf("the store holds no node of %s %s", kind, id)
-		}
-		return graphseedtest.SeedAuthorOnly(ctx, tx, node)
-	}); err != nil {
-		t.Fatalf("reserve %s %s for its author: %v", kind, id, err)
-	}
-}
 
 // TestTheStoredReadAddsTheReadersPart holds R4's "a read answers the reader's sum" through the
 // route: over project BRK, target's count has two parts beside its first: one of alice's, for a

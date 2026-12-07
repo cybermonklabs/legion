@@ -75,7 +75,7 @@ func (s *server) writeInsertSuggestionMark(w http.ResponseWriter, r *http.Reques
 		Kind:  docs.MarkSuggestion,
 		ID:    input.MarkID,
 		By:    actor,
-		Attrs: pmdoc.Attrs{"id": input.MarkID, "by": docs.ActorRef(actor), "kind": "insert"},
+		Attrs: &pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{ID: pmdoc.Some(input.MarkID), By: pmdoc.Some(docs.ActorRef(actor)), Kind: pmdoc.Some("insert")}},
 	}, input.Quote, nil)
 	var ambiguous *pmdoc.ErrTargetAmbiguous
 	if errors.Is(err, pmdoc.ErrTargetNotFound) || errors.As(err, &ambiguous) {

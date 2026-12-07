@@ -389,6 +389,17 @@ function collectIssueKeyVars(sourceFile: ts.SourceFile): Set<string> {
         if (param !== undefined && ts.isIdentifier(param.name)) vars.add(param.name.text);
       }
     }
+    // An array an issue key is pushed onto (`keys.push(["issue", key])`) holds that key, so a
+    // loop over it binds one (the `for … of` rule above).
+    if (
+      ts.isCallExpression(node) &&
+      ts.isPropertyAccessExpression(node.expression) &&
+      node.expression.name.text === "push" &&
+      ts.isIdentifier(node.expression.expression) &&
+      node.arguments.some((arg) => isIssueKeyExpr(arg, vars))
+    ) {
+      vars.add(node.expression.expression.text);
+    }
     ts.forEachChild(node, visit);
   };
   visit(sourceFile);

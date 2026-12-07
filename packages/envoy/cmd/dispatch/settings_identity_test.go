@@ -15,8 +15,29 @@ import (
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_AGENT_TOKEN": func(t *testing.T) {
-		refusedWith(t, map[string]string{"DISPATCH_AGENT_TOKEN": ""}, "DISPATCH_AGENT_TOKEN required")
-		refusedWith(t, map[string]string{"DISPATCH_AGENT_TOKEN": " \n "}, "DISPATCH_AGENT_TOKEN required")
+		// Unset, empty or nothing but whitespace, the boot succeeds with no shared agent
+		// token, and the router takes a bearer that was the shared token as an unknown one.
+		unset := signInEnvironment(nil)
+		delete(unset, "DISPATCH_AGENT_TOKEN")
+		for name, values := range map[string]map[string]string{
+			"unset":      unset,
+			"empty":      signInEnvironment(map[string]string{"DISPATCH_AGENT_TOKEN": ""}),
+			"whitespace": signInEnvironment(map[string]string{"DISPATCH_AGENT_TOKEN": " \n "}),
+		} {
+			t.Run(name, func(t *testing.T) {
+				boot, err := resolveBootConfig(envGetter(values))
+				if err != nil {
+					t.Fatalf("resolveBootConfig: %v, want a boot with no shared agent token", err)
+				}
+				if boot.AgentTokens != nil {
+					t.Errorf("AgentTokens = %v, want none", boot.AgentTokens)
+				}
+				handler := routerFor(t, boot, routes.AppContextOptions{Store: storetest.Open(t)})
+				if response := whoamiAs(handler, "agent-token", ""); response.Code != http.StatusUnauthorized {
+					t.Errorf("GET /api/v1/whoami with agent-token, the shared token's value when it was set, answered %d %s, want 401", response.Code, response.Body.String())
+				}
+			})
+		}
 		// A refusal names the entry by its position and never by its value: the boot log
 		// carries it.
 		for setting, naming := range map[string]string{
