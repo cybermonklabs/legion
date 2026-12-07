@@ -1,0 +1,72 @@
+{
+  "id": 129012,
+  "issue_key": "ACME-1",
+  "artifact_id": null,
+  "project": "ACME",
+  "seq": 1549,
+  "type": "artifact.created",
+  "actor": {
+    "kind": "session",
+    "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+    "origin": {
+      "host": "lor",
+      "machine": "lorem ipsum d",
+      "cwd": "lorem ipsum dolor sit amet l",
+      "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem "
+    },
+    "owner": "alice@example.com"
+  },
+  "notify": false,
+  "created_at": "2026-10-31T03:47:16.347267Z",
+  "payload": {
+    "artifact": {
+      "id": "7e928aa0-c7de-4e4a-adf7-5063a8e70a7e",
+      "kind": "doc",
+      "name": "lorem ipsu",
+      "slug": "lorem ipsu",
+      "primary": false,
+      "project": "ACME",
+      "ref_key": "lorem ipsum dolor s",
+      "versions": [
+        {
+          "size": 29973,
+          "named": true,
+          "number": 1,
+          "authors": [
+            {
+              "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+              "kind": "session",
+              "owner": "alice@example.com",
+              "origin": {
+                "cwd": "lorem ipsum dolor sit amet l",
+                "host": "lor",
+                "machine": "lorem ipsum d",
+                "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem "
+              }
+            }
+          ],
+          "summary": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem ipsum dolo",
+          "created_at": "2026-10-31T03:47:16.347267Z"
+        }
+      ],
+      "issue_key": "ACME-1",
+      "created_at": "2026-10-31T03:47:16.347267Z",
+      "created_by": {
+        "id": "01a18903-2ce7-7724-ac5c-6b936cb776d7",
+        "kind": "session",
+        "owner": "alice@example.com",
+        "origin": {
+          "cwd": "lorem ipsum dolor sit amet l",
+          "host": "lor",
+          "machine": "lorem ipsum d",
+          "session_title": "lorem ipsum dolor sit amet lorem ipsum dolor sit amet lorem "
+        }
+      },
+      "session_id": null
+    },
+    "references_changed_truncated": true,
+    "references_changed_truncated_kinds": [
+      "artifact"
+    ]
+  }
+}
