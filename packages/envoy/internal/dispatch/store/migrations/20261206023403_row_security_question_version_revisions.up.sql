@@ -1,50 +1,39 @@
--- 20261206023400_row_security_question_map_revision_tables.up.sql — row security on the question map's kept revisions (20261203165018), and its bump and trigger functions run as their owner (INFRA-6168).
+-- 20261206023403_row_security_question_version_revisions.up.sql — row security on question_version_revisions, a kept revision of the question map (20261203165018), and the thirteen bump and trigger functions of the four revision tables run as their owner (class D of plan D4, INFRA-6168).
 --
--- The four tables, each with the class of what its rows name (plan D4):
---   - question_document_revisions (artifact_id) and question_version_revisions (artifact_id,
---     number): class D, through the document each row names, via dispatch_artifact_visible, as
---     every other row of a document (its table's own class D migration, 20261128165710 to
---     20261128165727) and
---     reference_excerpt_freshness (20261204150511).
---   - question_owner_revisions (issue_key, else artifact_id, exactly one of them): class O, through
---     the issue when issue_key is set, else through the document no issue owns, via
---     dispatch_issue_or_document_visible, as comment_watermarks, whose rows name an owner the same
---     way (20261128165707_row_security_comment_watermarks). Class I alone would pass no row of a document
---     owner (a project document, an agent conversation's document) to any viewer the fast path
---     does not pass.
---   - question_project_revisions (project_key): class P, its own project column, through
---     dispatch_sees_project, as project_access (20261128165643_row_security_project_access).
+-- Class D: question_version_revisions (artifact_id, number) follows the document each row names,
+-- via dispatch_artifact_visible, as every other row of a document (its table's own class D
+-- migration, 20261128165710 to 20261128165727) and reference_excerpt_freshness (20261204150511).
 --
--- Who reads and writes them. A request reads them under its viewer: the question map
--- (refs.QuestionMap, refs.QuestionMapCopies, refs.ScopeOf) reads the revision of the map's
--- document, of its owner, of its project and of each document a copy is read from, and the stamp
--- of the document's newest version, beside the map, on the request store (api's
--- readSourceQuestionMap); the validator's check (refs.ReadQuestionMapRevisions) reads the
--- revisions a held tag names, on the request store (api's checkQuestionMapNotModified); and the
--- index-time resolver (refs.Reader.Questions) reads the same statements inside the transaction of
--- the write that indexes a text, a request's write under its viewer or a pass on the system pool,
--- and uses only the questions. A tag of kept revisions is sealed and checked only for a reader
--- that sees every project, whom the fast path passes every row (api's getReferenceQuestions,
--- sightBound). No statement of Go writes a row: only the four bumps do, and only the trigger
--- functions call them, after a write of artifact_versions, artifacts, asks, comments,
--- document_blocks, graph_nodes, graph_tuples, messages, project_access or projects, a request's
--- write among them. So each policy holds every request-role statement on these tables to the
--- viewer: a viewer who does not see a document, an issue or a project reads no revision of it.
+-- Who reads and writes it. A request reads it under its viewer: the question map
+-- (refs.QuestionMap, refs.QuestionMapCopies, refs.ScopeOf) reads the stamp of the document's newest
+-- version, beside the map, on the request store (api's readSourceQuestionMap); the validator's
+-- check (refs.ReadQuestionMapRevisions) reads the revisions a held tag names, on the request store
+-- (api's checkQuestionMapNotModified); and the index-time resolver (refs.Reader.Questions) reads
+-- the same statements inside the transaction of the write that indexes a text, a request's write
+-- under its viewer or a pass on the system pool, and uses only the questions. A tag of kept
+-- revisions is sealed and checked only for a reader that sees every project, whom the fast path
+-- passes every row (api's getReferenceQuestions, sightBound). No statement of Go writes a row:
+-- only question_version_bump does, called by artifact_versions' trigger function. So the policy
+-- holds every request-role statement on the table to the viewer: a viewer who does not see a
+-- document reads no revision of it. The other three revision tables take their policies in
+-- 20261206023400 to 20261206023402, one table each.
 --
--- Each table gets row security, not forced, and one policy named viewer, for all commands and to
--- public, whose USING and WITH CHECK are the same three arms: the statement does not run as the
--- request role (dispatch_request_role), or the viewer is open while no project is private (the R5
--- fast path), or the class's non-inlined owner-run predicate. Only dispatch_app meets the
--- predicate. The table's owner bypasses row security, which is not forced, so the migrations, the
--- system pool, the functions below and the release before this one, which run as the owner, read
--- and write every row as before, and every other role (the read login) passes the first arm. A
--- policy names no role, so it is made before dispatch_app exists (the last migration of this
--- release makes it, and its grant covers these tables). store.RowSecurityClasses names each
--- table's class and reason, and store.TestEveryTableIsClassedForRowSecurity holds them to the
--- catalog. store's TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee reads each table as
--- a viewer who does not see every project.
+-- question_version_revisions gets row security, not forced, and one policy named viewer, for all
+-- commands and to public, whose USING and WITH CHECK are the same three arms: the statement does
+-- not run as the request role (dispatch_request_role), or the viewer is open while no project is
+-- private (the R5 fast path), or the class's non-inlined owner-run predicate. Only dispatch_app
+-- meets the predicate. The table's owner bypasses row security, which is not forced, so the
+-- migrations, the system pool, the functions below and the release before this one, which run as
+-- the owner, read and write every row as before, and every other role (the read login) passes the
+-- first arm. A policy names no role, so it is made before dispatch_app exists
+-- (20261207104634_dispatch_app_role, the last migration of this release, makes it, and its grant
+-- covers this table). store.RowSecurityClasses names the table's class and reason,
+-- store.TestEveryTableIsClassedForRowSecurity holds it to the catalog, and store's
+-- TestARestrictedViewerReadsNoQuestionMapRevisionItDoesNotSee reads it as a viewer who does not
+-- see every project.
 --
--- The thirteen functions. A request's write fires the triggers, which run as the request role
+-- The thirteen functions, after the policy and in the order of the migration they were part of
+-- when it held the four tables. A request's write fires the triggers, which run as the request role
 -- under row security, and each bump reads, deletes and inserts rows of its key: as its invoker, a
 -- bump for a key whose row the writer may not see (a project's revision after its access list
 -- changes, a document a raw rename left holding a block address of another document) read none of
@@ -74,41 +63,18 @@
 -- row of each trigger's table.
 --
 -- ENABLE ROW LEVEL SECURITY and CREATE POLICY change the catalog alone: each takes ACCESS
--- EXCLUSIVE on its table for the moment it runs, bounded by the runner's lock_timeout and tried
--- again as every lock wait is, and reads no row. CREATE OR REPLACE FUNCTION writes the function's
--- row of pg_proc alone. So the census admits the migration at any table size (pgmigrate's
--- catalog-only kinds). No row is read, rewritten or refused, and the census answers 0. Rollback is
--- an image rollback: the release before this one runs as the owner and meets no policy, and its
--- writes fire the triggers, for which the functions write the rows they wrote before.
+-- EXCLUSIVE on question_version_revisions for the moment it runs, bounded by the runner's
+-- lock_timeout and tried again as every lock wait is, and reads no row. CREATE OR REPLACE FUNCTION
+-- writes the function's row of pg_proc alone and locks no table. So the census admits the
+-- migration at any table size (pgmigrate's catalog-only kinds). The table has a migration of its
+-- own because each of these migrations takes at most one lock of SHARE or stronger (plan v140,
+-- rd-merge condition 10): the migration holds no table while it waits for another, so no request
+-- can close a lock cycle with it. No row is read, rewritten or refused, and the census answers 0.
+-- Rollback is an image rollback: the release before this one runs as the owner and meets no
+-- policy, and its writes fire the triggers, for which the functions write the rows they wrote
+-- before.
 --
 -- It names no role, so it comes before 20261207104634_dispatch_app_role.
-
-alter table public.question_document_revisions enable row level security;
-create policy viewer on public.question_document_revisions for all to public
-	using ((select not dispatch_request_role())
-		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or dispatch_artifact_visible(question_document_revisions.artifact_id))
-	with check ((select not dispatch_request_role())
-		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or dispatch_artifact_visible(question_document_revisions.artifact_id));
-
-alter table public.question_owner_revisions enable row level security;
-create policy viewer on public.question_owner_revisions for all to public
-	using ((select not dispatch_request_role())
-		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or dispatch_issue_or_document_visible(question_owner_revisions.issue_key, question_owner_revisions.artifact_id))
-	with check ((select not dispatch_request_role())
-		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or dispatch_issue_or_document_visible(question_owner_revisions.issue_key, question_owner_revisions.artifact_id));
-
-alter table public.question_project_revisions enable row level security;
-create policy viewer on public.question_project_revisions for all to public
-	using ((select not dispatch_request_role())
-		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or (question_project_revisions.project_key = any((select dispatch_viewer_sees())::text[]) or dispatch_sees_project(question_project_revisions.project_key)))
-	with check ((select not dispatch_request_role())
-		or (select dispatch_viewer_open() and not dispatch_viewer_private())
-		or (question_project_revisions.project_key = any((select dispatch_viewer_sees())::text[]) or dispatch_sees_project(question_project_revisions.project_key)));
 
 alter table public.question_version_revisions enable row level security;
 create policy viewer on public.question_version_revisions for all to public

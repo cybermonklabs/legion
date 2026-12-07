@@ -66,12 +66,12 @@ var reviewedCallees = map[string][]string{
 // the order of the function's set clauses. A bump's bound of 17 rows is the bound of an ordered
 // index scan that stops at its limit, and with sequential or bitmap scans on, a planner can read
 // every row of a key, or of the table, for each bump, so a bump without both is not the one
-// reviewed. Each bump runs as its owner (20261206023400_row_security_question_map_revision_tables), so
+// reviewed. Each bump runs as its owner (20261206023403_row_security_question_version_revisions), so
 // it pins its search_path last, as reviewedOwnerRunSettings does.
 var reviewedBumpSettings = []string{"enable_seqscan=off", "enable_bitmapscan=off", "search_path=pg_catalog, public"}
 
 // reviewedOwnerRunSettings are the settings of graph_nodes_question_revisions, which runs as its
-// owner (20261206023400_row_security_question_map_revision_tables): its search_path pinned to
+// owner (20261206023403_row_security_question_version_revisions): its search_path pinned to
 // pg_catalog, public, so a writer's search_path cannot hand it a table or a bump of another schema.
 var reviewedOwnerRunSettings = []string{"search_path=pg_catalog, public"}
 

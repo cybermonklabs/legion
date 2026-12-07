@@ -29,12 +29,15 @@ const (
 // they make, so no build holds one of them without those versions and a database where those
 // versions are pending holds these pending too (pgmigrate applies pending versions in version
 // order):
-//   - 20261206023400_row_security_question_map_revision_tables enables row security on the four
-//     revision tables 20261203165018 creates, makes the policy of each, and replaces the four bumps
-//     and the trigger functions that version creates;
+//   - 20261206023400_row_security_question_document_revisions,
+//     20261206023401_row_security_question_owner_revisions,
+//     20261206023402_row_security_question_project_revisions and
+//     20261206023403_row_security_question_version_revisions each enable row security on one of
+//     the four revision tables 20261203165018 creates and make its policy, and the last replaces
+//     the four bumps and the trigger functions that version creates;
 //   - 20261207104634_dispatch_app_role takes PUBLIC's EXECUTE from the four bumps and grants
 //     dispatch_app EXECUTE on question_owner_bump, all of which 20261203165018 creates.
-var questionMapRevisionsDependents = []string{"20261206023400", "20261207104634"}
+var questionMapRevisionsDependents = []string{"20261206023400", "20261206023401", "20261206023402", "20261206023403", "20261207104634"}
 
 // questionMapRevisionsFirstText is the exact forward migration main shipped at e46dcf5c. The
 // runner accepts its recorded row only while the embedded migration names these bytes' checksum

@@ -57,7 +57,7 @@
 -- message's owner; and, on a database that ran that migration's first text, messages_question_revisions,
 -- the function of its two triggers on messages, which no later migration replaces). Only trigger
 -- functions that run as their owner call recompute_issue_session, issue_resolved_recompute and the
--- three other bumps (the nine *_question_revisions functions, 20261206023400), so dispatch_app gets
+-- three other bumps (the nine *_question_revisions functions, 20261206023403), so dispatch_app gets
 -- no grant on them. The owner keeps EXECUTE on all ten, so the system pool, the fills and those
 -- triggers run as before. store's TestEveryOwnerRunFunctionThatPublicMayCallWritesNoTable refuses
 -- any other function that runs as its owner, is no trigger function and that PUBLIC may call,
@@ -65,11 +65,12 @@
 -- itself.
 --
 -- The question map's four revision tables (20261203165018) take the grant on every table, as every
--- other table does: a request reads them under their policies (20261206023400), and no request
--- statement writes them, since only the owner-run bumps do, so the role migration revokes nothing
--- on them. main's refs_store_forms_owed (20261206140000), class N as the other reference queues
--- are, takes it too: a request's index of a text settles its row (refs.queueSettleSourceOwed), and
--- the relay of 20261206140100, which runs as its invoker, writes it.
+-- other table does: a request reads them under their policies (20261206023400 to 20261206023403),
+-- and no request statement writes them, since only the owner-run bumps do, so the role migration
+-- revokes nothing on them. main's refs_store_forms_owed (20261206140000), class N as the other
+-- reference queues are, takes it too: a request's index of a text settles its row
+-- (refs.queueSettleSourceOwed), and the relay of 20261206140100, which runs as its invoker, writes
+-- it.
 --
 -- A DO block, a GRANT, a REVOKE and ALTER DEFAULT PRIVILEGES are no statements the census reads,
 -- so the census exempts no pending migration after this one from pgmigrate.CensusTableLimit: a

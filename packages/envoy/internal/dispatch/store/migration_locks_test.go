@@ -25,18 +25,18 @@ import (
 // how long each transactional migration holds its locks. No migration of this change takes
 // ACCESS EXCLUSIVE on a relation of the held list, the 28 tables that long reads hold and that
 // the pre-deploy census refuses that lock on, but an admitted pair. Each table of this branch's
-// row security but the four of 20261206023400_row_security_question_map_revision_tables has a
-// migration of its own, so each of those migrations takes one lock of SHARE or stronger and holds
-// no table while it waits for another (plan v140, rd-merge condition 10). Each admission is one
-// exact pair, a migration and the one held table it locks (admittedHeldLocks), with the reason a
-// sample of the production database's locks measured for that table (heldTableWaits), and the
-// pair must be in the migration's exact list; a later migration that locks an admitted table is
-// still refused. Each of main's eleven migrations, each of the branch's row-security migrations of
-// one table and each other migration of an admitted pair has an exact list of locks above ACCESS
-// SHARE; a later migration added to migrations/ enters the selected set without an edit to this
-// test and is held to the held-list check. The two restatements take ACCESS EXCLUSIVE on
-// graph_edges, which the held list leaves out, because a sample of the production database's locks
-// found graph_edges with no holder in 66.5% of samples, with gaps up to 9.2 s.
+// row security has a migration of its own, so each of those migrations takes one lock of SHARE or
+// stronger and holds no table while it waits for another (plan v140, rd-merge condition 10). Each
+// admission is one exact pair, a migration and the one held table it locks (admittedHeldLocks),
+// with the reason a sample of the production database's locks measured for that table
+// (heldTableWaits), and the pair must be in the migration's exact list; a later migration that
+// locks an admitted table is still refused. Each of main's eleven migrations, each of the branch's
+// row-security migrations of one table and each other migration of an admitted pair has an exact
+// list of locks above ACCESS SHARE; a later migration added to migrations/ enters the selected set
+// without an edit to this test and is held to the held-list check. The two restatements take
+// ACCESS EXCLUSIVE on graph_edges, which the held list leaves out, because a sample of the
+// production database's locks found graph_edges with no holder in 66.5% of samples, with gaps up
+// to 9.2 s.
 //
 // Apart from that check, it logs each migration's all-table inventory (lockInventory): every
 // relation lock of the migration's connection, each relation named by its OID through the
@@ -262,13 +262,22 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261202191856_projects_private_since": {
 			"projects": {"AccessExclusiveLock", "RowExclusiveLock", "ShareRowExclusiveLock"},
 		},
-		"20261202234015_limited_member_own_writes":               {"projects": {"AccessExclusiveLock"}},
-		"20261206023410_row_security_artifact_retirements":       {"artifact_retirements": {"AccessExclusiveLock"}},
-		"20261206023413_row_security_merge_window_queues":        {"merge_window_queues": {"AccessExclusiveLock"}},
-		"20261206113005_row_security_issue_role_session_holders": {"issue_role_session_holders": {"AccessExclusiveLock"}},
-		"20261206113006_row_security_pull_request_deploys":       {"pull_request_deploys": {"AccessExclusiveLock"}},
-		"20261206113007_row_security_search_text_versions_spec":  {"search_text_versions_spec": {"AccessExclusiveLock"}},
-		"20261206140000_refs_store_forms_owed":                   {},
+		"20261202234015_limited_member_own_writes": {"projects": {"AccessExclusiveLock"}},
+		// main's 20261203165018_question_map_revisions, which creates the four revision tables, is
+		// one of this change's migrations (its digest differs from testdata/older_migrations.txt's),
+		// so none of the four existed before this change's migrations, and the check of those
+		// relations reads no lock of the four migrations that give them their policies; the
+		// inventory counts each one's lock on its table.
+		"20261206023400_row_security_question_document_revisions": {},
+		"20261206023401_row_security_question_owner_revisions":    {},
+		"20261206023402_row_security_question_project_revisions":  {},
+		"20261206023403_row_security_question_version_revisions":  {},
+		"20261206023410_row_security_artifact_retirements":        {"artifact_retirements": {"AccessExclusiveLock"}},
+		"20261206023413_row_security_merge_window_queues":         {"merge_window_queues": {"AccessExclusiveLock"}},
+		"20261206113005_row_security_issue_role_session_holders":  {"issue_role_session_holders": {"AccessExclusiveLock"}},
+		"20261206113006_row_security_pull_request_deploys":        {"pull_request_deploys": {"AccessExclusiveLock"}},
+		"20261206113007_row_security_search_text_versions_spec":   {"search_text_versions_spec": {"AccessExclusiveLock"}},
+		"20261206140000_refs_store_forms_owed":                    {},
 		"20261206140100_refs_forms_store_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
