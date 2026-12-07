@@ -32,11 +32,12 @@ import (
 )
 
 // loggedEvent is one event of an issue's Dispatch event log, as Dispatch serves it
-// (dispatch.Client.EventsAfter) and the daemon's catch-up reads it (decodeEventLog): its sequence,
+// (dispatch.Client.EventsAfter): its sequence as the daemon's catch-up reads it (decodeEventLog),
 // its type, and the fact the Dispatch consumer decodes it to (intake.DecodeDispatchEvent), nil for
 // an event the consumer applies nothing of. An issue event's fact is the issue fact the catch-up
-// reads. The catch-up reads no other event's payload, so the fact of any other event is decoded
-// here, for a test that delivers it as the consumer does.
+// reads. The catch-up keeps neither the type of an event nor the payload of any other event, so
+// both are read here, for a test that names an event by its type or delivers it as the consumer
+// does.
 type loggedEvent struct {
 	seq  int64
 	kind string
@@ -57,14 +58,20 @@ func loggedEventsAfter(t *testing.T, client *dispatch.HTTPClient, key string, af
 	}
 	events := make([]loggedEvent, len(entries))
 	for i, entry := range entries {
-		events[i] = loggedEvent{seq: entry.seq, kind: entry.kind}
+		var head struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal(raw[i], &head); err != nil {
+			t.Fatalf("read the type of the event %d of %s: %v", entry.seq, key, err)
+		}
+		events[i] = loggedEvent{seq: entry.seq, kind: head.Type}
 		if entry.issue != nil {
 			events[i].fact = *entry.issue
 			continue
 		}
 		fact, _, err := intake.DecodeDispatchEvent(project, key, raw[i])
 		if err != nil {
-			t.Fatalf("decode the event %d of %s (%s) as the consumer does: %v", entry.seq, key, entry.kind, err)
+			t.Fatalf("decode the event %d of %s (%s) as the consumer does: %v", entry.seq, key, head.Type, err)
 		}
 		events[i].fact = fact
 	}

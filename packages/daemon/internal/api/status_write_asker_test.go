@@ -544,7 +544,7 @@ func TestKeyCommittedClaimsNeitherARefusalNorAWrite(t *testing.T) {
 	statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the request under this key already ran"}
 	want := "Dispatch answered the status write of " + statusChild + " to todo KEY_COMMITTED: an earlier request under its key committed, " +
 		"which alone does not show whether the status was written: the request under this key already ran. " +
-		"Read " + statusChild + " again before you decide again; the same set_status call at the same reading sends the same write again under its key."
+		"Read " + statusChild + " again before you decide again; the same set_status call at the same reading, where Dispatch still shows that reading, sends the same write again under its key."
 	refusedSaying(t, setStatusOfChild(h, h.controllerSession(), "todo", 4), http.StatusBadGateway, dispatch.IdempotencyKeyCommitted, want)
 	if sent := []string{earlier.Operation}; !slices.Equal(statuses.statusKeys, sent) {
 		t.Fatalf("Dispatch was sent the keys %v, want the standing write's own, %v", statuses.statusKeys, sent)

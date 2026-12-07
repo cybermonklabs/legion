@@ -34,14 +34,14 @@ package api
 // `KEY_COMMITTED`'s says that an earlier request under its key committed, which alone does not show
 // whether the status was written), claims neither that Dispatch refused it nor that nothing was
 // written, names, for `release_children`, each child the request wrote todo before it, and tells
-// the caller to read the issue again before deciding again, since the same call at the same reading
-// sends the same write again under its key; and its log line is the one of a write whose outcome
-// the daemon cannot tell. `set_status`'s read before its write that fails is answered `502` naming
-// that read, with its code or `DISPATCH_FAILED`. An acceptance's write back that Dispatch leaves
-// unsettled is named in `sign_off`'s and `close_root`'s answer as one that may have landed, and the
-// act's set-back stands; a fence of another status write that holds an acceptance's reading, and a
-// read after such a reading, that fail are answered `502 DISPATCH_FAILED` naming that fence or that
-// read.
+// the caller to read the issue again before deciding again, since the same call at the same
+// reading, where Dispatch still shows that reading, sends the same write again under its key; and
+// its log line is the one of a write whose outcome the daemon cannot tell. `set_status`'s read
+// before its write that fails is answered `502` naming that read, with its code or
+// `DISPATCH_FAILED`. An acceptance's write back that Dispatch leaves unsettled is named in
+// `sign_off`'s and `close_root`'s answer as one that may have landed, and the act's set-back stands;
+// a fence of another status write that holds an acceptance's reading, and a read after such a
+// reading, that fail are answered `502 DISPATCH_FAILED` naming that fence or that read.
 // The record of a route's own write now also reads the issue's Dispatch event log, so `set_status`
 // and `rerun_child` answer a failed preparation of that record `502 DISPATCH_FAILED` where they
 // answered `502 REPOSITORY_READ_FAILED`, and `release_children` logs that code. No request or

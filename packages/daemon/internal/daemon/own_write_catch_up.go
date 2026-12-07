@@ -122,12 +122,11 @@ func (w *workflowRuntime) applyOwnWriteLog(ctx context.Context, key string, pend
 }
 
 // eventLogEntry is one event of an issue's Dispatch event log as decodeEventLog reads it: its
-// sequence, its type, and, for an issue event (intake.IsIssueEvent), the issue fact the Dispatch
-// consumer decodes it to (intake.DecodeDispatchEvent). issue is nil for every other event, and for
-// an issue event the consumer decodes to no issue fact.
+// sequence and, for an issue event (intake.IsIssueEvent), the issue fact the Dispatch consumer
+// decodes it to (intake.DecodeDispatchEvent). issue is nil for every other event, and for an issue
+// event the consumer decodes to no issue fact.
 type eventLogEntry struct {
 	seq   int64
-	kind  string
 	issue *intake.DispatchIssue
 }
 
@@ -150,7 +149,7 @@ func decodeEventLog(project, key string, log []json.RawMessage) ([]eventLogEntry
 		if err := json.Unmarshal(raw, &head); err != nil {
 			return nil, &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("read event %d of %d of %s: %w", i+1, len(log), key, err)}
 		}
-		entry := eventLogEntry{seq: head.Seq, kind: head.Type}
+		entry := eventLogEntry{seq: head.Seq}
 		if intake.IsIssueEvent(head.Type) {
 			fact, _, err := intake.DecodeDispatchEvent(project, key, raw)
 			if err != nil {

@@ -148,7 +148,7 @@ func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t
 		{name: "rerun_child's write that a 5xx answers", run: unsettledRoute("rerun_child", failedAfterCommit),
 			status: http.StatusBadGateway, code: "INTERNAL",
 			says: []string{"Dispatch's answer to the status write of " + statusChild + " to todo at sequence 5 leaves it unsettled (INTERNAL: the server failed after its commit), so the write may have landed.",
-				"Read " + statusChild + " again before you decide again; the same rerun_child call at the same reading sends the same write again under its key."},
+				"Read " + statusChild + " again before you decide again; the same rerun_child call at the same reading, where Dispatch still shows that reading, sends the same write again under its key."},
 			line: statusWriteUnsettled, cause: "the server failed after its commit", notLines: []string{statusNotWrittenLine, statusWrittenLine}},
 		{name: "release_children's write that a 5xx answers", run: unsettledRoute("release_children", failedAfterCommit),
 			status: http.StatusBadGateway, code: "INTERNAL",

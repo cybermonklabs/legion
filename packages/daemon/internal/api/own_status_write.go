@@ -119,10 +119,12 @@ func unsettledStatusWriteWhy(reading dispatch.Issue, status string, cause error)
 
 // unsettledStatusWriteRetry is the next step a route's caller takes after a write of reading's
 // issue that may have landed: read the issue again before deciding again. The write's row stands
-// at the reading, so the same call at the same reading sends the same write again under the row's
-// key (sendOwnWrite), and Dispatch's keyed layer answers how the first one ended.
+// at the reading, so the same call at the same reading, where Dispatch still shows that reading,
+// sends the same write again under the row's key (sendOwnWrite), and Dispatch's keyed layer
+// answers how the first one ended. Where the first write landed, Dispatch shows the issue past
+// that reading, so set_status's own read answers first that the issue changed.
 func unsettledStatusWriteRetry(reading dispatch.Issue, route string) string {
-	return fmt.Sprintf(" Read %s again before you decide again; the same %s call at the same reading sends the same write again under its key.",
+	return fmt.Sprintf(" Read %s again before you decide again; the same %s call at the same reading, where Dispatch still shows that reading, sends the same write again under its key.",
 		reading.Key, route)
 }
 
@@ -190,16 +192,17 @@ func callerOf(grant credential.Grant) statusWriteCaller {
 // a caller's reading that fails is answered 502 with the read's code, or DISPATCH_FAILED where it
 // names none, in words that name that read: no status write was sent, so nothing was written. A
 // read at another sequence is answered 409 ISSUE_CHANGED. A refusal of Dispatch that settles the
-// write, one whose row sendOwnWrite drops, is answered as a write that never lands: ISSUE_CHANGED
-// 409 ISSUE_CHANGED with the route's own text, since its caller reads again rather than sending the
-// same request again, and any other 502 with Dispatch's code, or DISPATCH_FAILED where it names
-// none, and its message. Every other answer leaves the write unsettled (ownWriteUnsettled): a
-// 5xx, an answer lost or naming no key back, a refusal that settles nothing of the row's first
-// request, KEY_COMMITTED. That write may have landed, so its answer says so, claims neither that
-// Dispatch refused it nor that nothing was written, and tells the caller to read the issue again
-// before deciding again, since the same call at the same reading sends the same write again under
-// its key: 502 with Dispatch's code, or DISPATCH_FAILED where it names none, and 409 ISSUE_CHANGED
-// for an ISSUE_CHANGED, each naming the issue, the status and Dispatch's answer. Among them,
+// write, one whose row sendOwnWrite drops, is answered as a write that never lands: an
+// ISSUE_CHANGED as 409 ISSUE_CHANGED with the route's own text, since its caller reads again
+// rather than sending the same request again, and any other refusal as 502 with Dispatch's code,
+// or DISPATCH_FAILED where it names none, and its message. Every other answer leaves the write
+// unsettled (ownWriteUnsettled): a 5xx, an answer lost or naming no key back, a refusal that
+// settles nothing of the row's first request, KEY_COMMITTED. That write may have landed, so its
+// answer says so, claims neither that Dispatch refused it nor that nothing was written, and tells
+// the caller to read the issue again before deciding again, since the same call at the same
+// reading, where Dispatch still shows that reading, sends the same write again under its key: 502
+// with Dispatch's code, or DISPATCH_FAILED where it names none, and 409 ISSUE_CHANGED for an
+// ISSUE_CHANGED, each naming the issue, the status and Dispatch's answer. Among them,
 // KEY_COMMITTED says only that an earlier request under the write's key committed, which does not
 // show whether its status was written, so its text claims neither. A record of the asker that
 // fails is answered 500 RECORD_UNAVAILABLE, and nothing is written. Every write leaves one line in
