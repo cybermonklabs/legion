@@ -34,7 +34,24 @@
         "null"
       ]
     },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
     "title": {
+      "type": "string"
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
       "type": "string"
     }
   },

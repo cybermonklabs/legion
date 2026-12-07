@@ -37,6 +37,12 @@
       "format": "date-time",
       "type": "string"
     },
+    "frames": {
+      "items": {
+        "$ref": "#/components/schemas/GraphFrame"
+      },
+      "type": "array"
+    },
     "id": {
       "type": "string"
     },
@@ -44,6 +50,28 @@
       "type": "string"
     },
     "kind": {
+      "enum": [
+        "artifact",
+        "ask",
+        "ask_block",
+        "block",
+        "comment",
+        "comment_block",
+        "component",
+        "constraint",
+        "interaction",
+        "issue",
+        "lens",
+        "lens_block",
+        "lens_kind",
+        "message",
+        "message_block",
+        "page",
+        "person",
+        "risk",
+        "role",
+        "session"
+      ],
       "type": "string"
     },
     "made_at": {
@@ -87,6 +115,16 @@
     "ref": {
       "type": "string"
     },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
     "text": {
       "type": "string"
     },
@@ -102,6 +140,13 @@
         "type"
       ],
       "type": "object"
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
     }
   },
   "required": [

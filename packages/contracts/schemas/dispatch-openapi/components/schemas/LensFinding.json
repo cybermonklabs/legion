@@ -1,0 +1,62 @@
+{
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "author": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReasoningAuthor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "block_id": {
+      "type": "string"
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "lens": {
+      "type": "string"
+    },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "text": {
+      "type": "string"
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "address",
+    "id",
+    "block_id",
+    "lens",
+    "text",
+    "author",
+    "created_at",
+    "state",
+    "visibility"
+  ],
+  "type": "object"
+}

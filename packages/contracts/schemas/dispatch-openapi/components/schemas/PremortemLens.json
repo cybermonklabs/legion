@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "address": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "on": {
+      "type": "string"
+    },
+    "verdict": {
+      "type": [
+        "null",
+        "string"
+      ]
+    }
+  },
+  "required": [
+    "address",
+    "kind",
+    "on",
+    "verdict"
+  ],
+  "type": "object"
+}

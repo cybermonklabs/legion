@@ -22,6 +22,16 @@
     "ref": {
       "type": "string"
     },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
     "text": {
       "type": "string"
     },

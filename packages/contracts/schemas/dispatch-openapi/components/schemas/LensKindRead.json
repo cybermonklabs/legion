@@ -1,0 +1,29 @@
+{
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "sources": {
+      "items": {
+        "$ref": "#/components/schemas/LensKindSourceRead"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "words": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "ref",
+    "words",
+    "sources"
+  ],
+  "type": "object"
+}

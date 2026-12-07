@@ -1,0 +1,85 @@
+{
+  "properties": {
+    "address": {
+      "type": "string"
+    },
+    "author": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReasoningAuthor"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "created_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "measurement": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "reference": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "standard": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "state": {
+      "enum": [
+        "live",
+        "gone",
+        "proposed",
+        "settled",
+        "overtaken"
+      ],
+      "type": "string"
+    },
+    "taken_where": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "value": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
+    }
+  },
+  "required": [
+    "address",
+    "id",
+    "standard",
+    "reference",
+    "measurement",
+    "value",
+    "taken_where",
+    "author",
+    "created_at",
+    "state",
+    "visibility"
+  ],
+  "type": "object"
+}

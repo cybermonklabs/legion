@@ -674,6 +674,34 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 			t.Errorf("DELETE untouched artifact: doc rev=%d, want > %d", gotRev, beforeRemRev)
 		}
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", untouchedDoc, tagRem, "DELETE untouched doc")
+
+		// 2u. Message moved between issues (raw SQL), each with a primary spec alice may see.
+		messageFrom := qmCreateIssue(t, handler, db, "QMC1", "Message from", "# Message from")
+		messageTo := qmCreateIssue(t, handler, db, "QMC1", "Message to", "# Message to")
+		movedMessage := uuid.NewString()
+		seedExec(t, db, "message before move", `insert into messages (id, issue_key, author, body) values ($1::uuid, $2, '{"kind":"user","id":"alice"}'::jsonb, 'Which issue?')`, movedMessage, messageFrom.Key)
+		movedMessageTag, _ := requireFreshTag(t, srv, "alice", "message", movedMessage, "kind message before move")
+		t.Run("2u message moved between issues", func(t *testing.T) {
+			seedExec(t, db, "move message between issues", `update messages set issue_key = $1 where id = $2::uuid`, messageTo.Key, movedMessage)
+			requireInvalidatedMatchesNoTag(t, srv, "alice", "message", movedMessage, movedMessageTag, "2u kind message moved between issues")
+			_, moved := requireFreshTag(t, srv, "alice", "message", movedMessage, "kind message after move")
+			if moved.Document != messageTo.PrimaryArtifactID {
+				t.Fatalf("kind message after move document=%q, want %q", moved.Document, messageTo.PrimaryArtifactID)
+			}
+		})
+
+		// 2v. Message deleted (raw SQL) -> 404 with no ETag.
+		movedMessageTag, _ = requireFreshTag(t, srv, "alice", "message", movedMessage, "kind message before delete")
+		t.Run("2v message deleted", func(t *testing.T) {
+			seedExec(t, db, "delete moved message", `delete from messages where id = $1::uuid`, movedMessage)
+			if tag := requireInvalidatedMatchesNoTag(t, srv, "alice", "message", movedMessage, movedMessageTag, "2v kind message deleted"); tag != "" {
+				t.Errorf("kind message deleted ETag=%q, want none", tag)
+			}
+			deleted, _ := srv.poll(t, "alice", "message", movedMessage)
+			if deleted.Code != http.StatusNotFound || deleted.Header().Get("ETag") != "" {
+				t.Fatalf("kind message deleted status=%d ETag=%q body=%s, want 404 with no ETag", deleted.Code, deleted.Header().Get("ETag"), deleted.Body.String())
+			}
+		})
 	})
 
 	// 3. Stay-304 rows.

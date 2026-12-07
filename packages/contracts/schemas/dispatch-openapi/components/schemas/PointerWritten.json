@@ -1,0 +1,39 @@
+{
+  "properties": {
+    "action": {
+      "enum": [
+        "append",
+        "retract",
+        "retarget"
+      ],
+      "type": "string"
+    },
+    "from": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/ReasoningEnd"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "kind": {
+      "type": "string"
+    },
+    "node": {
+      "$ref": "#/components/schemas/ReasoningEnd"
+    },
+    "to": {
+      "$ref": "#/components/schemas/ReasoningEnd"
+    }
+  },
+  "required": [
+    "node",
+    "kind",
+    "action",
+    "to",
+    "from"
+  ],
+  "type": "object"
+}

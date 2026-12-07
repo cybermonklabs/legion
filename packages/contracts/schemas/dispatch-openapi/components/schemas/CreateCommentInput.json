@@ -92,6 +92,13 @@
         "null",
         "string"
       ]
+    },
+    "visibility": {
+      "enum": [
+        "project",
+        "author"
+      ],
+      "type": "string"
     }
   },
   "type": "object"
