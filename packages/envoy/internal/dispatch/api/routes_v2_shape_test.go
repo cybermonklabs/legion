@@ -742,7 +742,7 @@ func TestTheShapeRulesRefuseTheV1Rows(t *testing.T) {
 	}
 	slices.Sort(actions)
 	t.Logf("action words, %d:\n%s", len(actions), strings.Join(actions, "\n"))
-	t.Logf("a bare array at a path the map keeps, %d:\n%s", len(bare), strings.Join(bare, "\n"))
+	t.Logf("a bare array at a path the route map keeps, %d:\n%s", len(bare), strings.Join(bare, "\n"))
 	t.Logf("a lookup by a slug, %d:\n%s", len(slugs), strings.Join(slugs, "\n"))
 	if !slices.Equal(actions, v1ActionWordPaths) {
 		t.Errorf("the action-word rule refuses %v, want the paths v1ActionWordPaths lists %v", actions, v1ActionWordPaths)
