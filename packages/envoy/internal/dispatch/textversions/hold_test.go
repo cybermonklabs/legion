@@ -460,26 +460,41 @@ func (w *caughtUpWatch) requireQuiet(t *testing.T, fill *fillProcess, what strin
 // keptRoundRows bounds a batch of the pass (Config.sweepRows) in
 // TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep, and keptRoundLeft is how many replaced
 // versions of its issue name a spec version with markdown and no vector: more than two batches'
-// worth.
+// worth. keptRoundBatches is one more than the batches its round over the issue's kept key takes:
+// that round can take one row, the version the new spec version replaced, and one row in batches
+// of keptRoundRows rows, rounded up, is one batch, which leaves no row for another and ends the
+// round. A count of batches over the kept keys that reaches keptRoundBatches is a round that did
+// not end.
 const (
-	keptRoundRows = 2
-	keptRoundLeft = 5
+	keptRoundRows    = 2
+	keptRoundLeft    = 5
+	keptRoundBatches = (1+keptRoundRows-1)/keptRoundRows + 1
 )
 
 // TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep writes an issue whose replaced versions
 // name spec versions that have markdown and no vector, keptRoundLeft of them, past the trigger
 // that makes the vector: the pass can decide none of them and leaves each for a later first
-// sweep. It runs the fill and its pass as TestACaughtUpFillSendsNoStatement runs them
-// (startWatchedFill), with batches of keptRoundRows rows. The first sweep leaves those rows
-// unmarked. Then a new spec version of the issue replaces its latest version, and the round over
-// the issue's kept key takes that version alone, in one batch that leaves no row, marks it as the
-// rule decides, and ends: a round that took the left rows would take them again in each batch and
-// never end. The left rows stay unmarked, and the fill, caught up, sends no statement
-// (caughtUpWatch.requireQuiet).
+// sweep. It runs the fill and its pass on a fake clock that stands still (Config.Clock), so a
+// batch's rest takes no time and no timer of the fill fires, with batches of keptRoundRows rows.
+// The first sweep leaves those rows unmarked. Then a new spec version of the issue replaces its
+// latest version, and the round over the issue's kept key takes that version alone, in one batch
+// that leaves no row, marks it as the rule decides, and ends.
+//
+// The left rows come before that version in the key's order, in which the round reads its issue's
+// rows (sweepKeysQuery), and there are more of them than a batch takes: a round that took them
+// would fill each batch with them, take them again in the next, and never mark the version or
+// end. Each batch of the pass tells the test what it did before it commits (Config.sweepWritten),
+// and a batch over the kept keys that left a row for a later sweep raises leftBehind, which the
+// wait for the mark reads at each try: such a round fails the test at its first batch, naming it.
+// A round that marks the version and goes on, its batches taking no row, would never end either.
+// The test counts the batches of the pass once the first sweep has ended, and then waits until the
+// fill reports that it waits for its next pass (Config.waiting) with no batch since the last it
+// counted, which a fill whose round does not end never does, or until that count reaches
+// keptRoundBatches, which a round that ends never does. On the fake, which never moves, a round
+// that does not end runs its batches one after another with no rest, and reaches that count at
+// once. The left rows stay unmarked, and no batch over the kept keys took one.
 func TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep(t *testing.T) {
-	// Not parallel: it holds a span of 19 s of real time over every statement of the fill
-	// (caughtUpWhy), in which a statement the parallel tests' load delayed past the span would
-	// pass.
+	t.Parallel()
 	database := storetest.Open(t)
 	textversionstest.SeedProject(t, database)
 	broker := events.NewBroker()
@@ -515,17 +530,28 @@ func TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep(t *testing.T) {
 		}
 	})
 
-	var leftBehind atomic.Int64
-	fill, watch := startWatchedFill(t, database, func(config *Config) {
+	// The hooks run on the fill's goroutine alone. keptBatches counts the batches of the pass once
+	// the first sweep has ended (sweptAll, which only the hook reads), which here are the batches
+	// over the kept keys, and restedAfter is that count as the fill last began to wait for its next
+	// pass.
+	var leftBehind, keptBatches, restedAfter atomic.Int64
+	sweptAll := false
+	fill := startFillWith(t, database, nil, true, func(config *Config) {
+		config.Clock = clocktest.New(fakeStart)
 		config.sweepRows = keptRoundRows
 		config.sweepWritten = func(_ context.Context, _ pgx.Tx, result sweepResult) {
 			if result.keys == 0 && result.left > 0 {
 				leftBehind.Add(1)
 			}
+			if sweptAll {
+				keptBatches.Add(1)
+			}
+			sweptAll = sweptAll || result.done
 		}
+		config.waiting = func(time.Duration) { restedAfter.Store(keptBatches.Load()) }
 	})
-	// The fake does not move to the hold's renewals until requireQuiet, so the hold is kept live
-	// on the database's clock however long the sweep takes.
+	// The fake never moves to the hold's renewals, so the hold is kept live on the database's
+	// clock however long the sweep takes.
 	plantHoldExpiry(t, database, awaitLiveHolder(t, database, "a fill to take the hold"), 24*time.Hour)
 	fill.AwaitLine(t, sweptMessage)
 	var left int
@@ -560,8 +586,19 @@ func TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep(t *testing.T) {
 			}
 			return "marked " + mark, mark != ""
 		})
+	// The mark came from a batch over the kept keys, so the fill waits for its next pass once the
+	// round has ended with a count of at least one, and no batch since.
+	testwait.Until(t, fmt.Sprintf("the round over %s's kept key to end, the fill waiting for its next pass", issue.Key),
+		func() (string, bool) {
+			batches, rested := keptBatches.Load(), restedAfter.Load()
+			return fmt.Sprintf("%d batches over the kept keys; the fill last began to wait after %d", batches, rested),
+				batches >= keptRoundBatches || (rested > 0 && rested == batches)
+		})
+	if batches := keptBatches.Load(); batches >= keptRoundBatches {
+		t.Fatalf("%d batches over the kept keys ran once the first sweep ended; the round over %s's key takes %d, so it did not end:\n%s",
+			batches, issue.Key, keptRoundBatches-1, fill.Log())
+	}
 	requireSweptRows(t, issueRowsUnderTheRule(t, database), "once the round over the kept key ended")
-	watch.requireQuiet(t, fill, "a fill caught up whose round over a kept key met rows left for a later sweep")
 	if n := leftBehind.Load(); n > 0 {
 		t.Errorf("%d batches over the kept keys took rows they leave for a later sweep", n)
 	}
