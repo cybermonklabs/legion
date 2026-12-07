@@ -11,10 +11,10 @@ import type { DeliveryRequest } from "@legion/envoy-client/transport"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
+import { until } from "@legion/test-fixtures/wait"
 import { modSocketPath } from "../hooks/mod-protocol"
 import { codexSessionRecordFile, writeCodexSessionRecord } from "../src/codex/codex-session-record"
 import { processStartedLater } from "../src/session-identity"
-import { waitFor } from "./channel-session-harness"
 import { type FakeMod, startFakeMod } from "./fake-mod"
 import { FakeNatsServer } from "./fake-nats-server"
 import { type NatsGate, natsGate } from "./nats-gate"
@@ -53,8 +53,8 @@ export function count(text: string, part: string): number {
 }
 
 /**
- * A probe for a wait on a whole server process (`until` of `@legion/test-fixtures/wait`, or
- * `startReopenServer`'s `waitForStart`): whether `condition` holds while `run`'s server runs.
+ * A probe for a wait on a whole server process (`until` of `@legion/test-fixtures/wait`):
+ * whether `condition` holds while `run`'s server runs.
  * Once the server exits, the probe drains stderr. It checks `afterExit`, if supplied, for a fact
  * that can still appear while stderr drains. If that check does not pass, the probe throws
  * `ended` with the server's state.
@@ -179,9 +179,6 @@ export interface ReopenServerOptions {
    *  (the default), or once the server has written its first stderr line: a row that stops the
    *  server while it starts never sees the registration. */
   readonly awaitRegistration?: boolean
-  /** The wait for the start's two facts: the shared `until`, for a row on the command's guard;
-   *  left out, `waitFor` at `PROCESS_WAIT_MS` each. */
-  readonly waitForStart?: (what: string, probe: () => Promise<boolean>) => Promise<unknown>
   /** Whether the gate in front of the hub starts open (the default), or shut: the server's first
    *  dial is then refused, and dialed again, until the row opens it. */
   readonly gateOpen?: boolean
@@ -321,14 +318,14 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     )
     return `this server is pid ${server.pid}; ${seen.join("; ")}`
   }
-  const waitForStart =
-    options.waitForStart ?? ((what, probe) => waitFor(probe, what, state, PROCESS_WAIT_MS))
   const serving = { server, stderrEnded, state }
   try {
-    // A server that ends first is named with its exit and stderr. A server writing Bun's
-    // transpiler cache into its empty HOME (`./transpiler-cache.ts`) had written nothing in 30 s
-    // at a load near 1,000.
-    await waitForStart(
+    // The start's facts, each awaited until the row's deadline (`@legion/test-fixtures/wait`) with
+    // no clock of its own: a start a loaded machine slows takes what it takes, and a server that
+    // ends first is named with its exit and stderr at once. A fixed 120 s failed a start that wrote
+    // nothing for longer while its row had time left; a server writing Bun's transpiler cache into
+    // its empty HOME (`./transpiler-cache.ts`) had written nothing in 30 s at a load near 1,000.
+    await until(
       "the server's first stderr line",
       whileServing(
         serving,
@@ -339,7 +336,7 @@ export async function startReopenServer(options: ReopenServerOptions): Promise<R
     )
     if (options.awaitRegistration !== false) {
       // A server that printed its first line and then ended is named with its end at once too.
-      await waitForStart(
+      await until(
         "the session's first registration and its relay subscription",
         whileServing(
           serving,
