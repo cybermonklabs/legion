@@ -13,4 +13,4 @@ body: |-
   No answer changes: the five routes only declare what they already answered.
 time: 2026-12-06T20:05:51Z
 custom:
-  Issue: v2-comment-retirement-refusals
+  Issue: pr7345

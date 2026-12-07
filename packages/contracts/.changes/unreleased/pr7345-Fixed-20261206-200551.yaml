@@ -8,4 +8,4 @@ body: |-
   accept or the reject of a suggestion in one. Each operation's description says so.
 time: 2026-12-06T20:05:51Z
 custom:
-  Issue: v2-comment-retirement-refusals
+  Issue: pr7345

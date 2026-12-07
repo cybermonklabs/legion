@@ -12,4 +12,4 @@ body: |-
   `QUOTE_PLACE_NOT_FOUND`, `QUOTE_PLACE_AMBIGUOUS` and `QUOTE_NOT_IN_VERSION` refusals.
 time: 2026-12-05T18:39:04Z
 custom:
-  Issue: INFRA-7714
+  Issue: pr7345

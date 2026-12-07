@@ -14,4 +14,4 @@ body: |-
   display-tree retention prunes old parser versions' sources with their trees.
 time: 2026-12-05T18:39:04Z
 custom:
-  Issue: INFRA-7714
+  Issue: pr7345
