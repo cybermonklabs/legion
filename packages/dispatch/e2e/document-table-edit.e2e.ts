@@ -183,7 +183,7 @@ test("insert: slash filters to Table and typing starts in its first header cell"
   await expect(item(insertMenu(page), "Table")).toBeVisible();
   await expect(item(insertMenu(page), "Image")).toBeVisible();
   await page.keyboard.type("ta");
-  await expect(insertMenu(page).getByRole("menuitem")).toHaveText(["Table"]);
+  await expect(insertMenu(page).getByRole("menuitem")).toHaveText(["Table", "Task list"]);
   await page.keyboard.press("Enter");
   await expectGrid(page, blankTable);
   await page.keyboard.type("H1");

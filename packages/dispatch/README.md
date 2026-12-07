@@ -26,6 +26,20 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+In a document's editor, an empty line opens the insert menu three ways: the `+` beside the line, a
+`/` typed at its start, or Ctrl+/ (Cmd+/ on a Mac); in a table, Ctrl+/ opens the table menu. The
+menu offers Table, Image, Bullet list, Numbered list, Task list, Heading 1, Heading 2, Heading 3,
+Quote, Code block, Divider and Link, each where the line's place admits it. A pointer picks an
+item, and so does typing the start of its name, which filters the list, and then Enter; a letter
+typed into the menu that `+` or the key opened starts that query after a `/`. Each block takes the
+empty line's place as typing its Markdown there does (`- `, `1. `, `- [ ] `, `# ` to `### `, `> `,
+three backticks and a space, `---`), stores the same Markdown, reaches the other readers as typing
+does, and is one undo step, with the caret in the block's text. Link opens the link address box,
+where Enter writes a link whose text is the address and Escape closes the box. While the box is
+open, another reader's change leaves it open with the typed address, and the link's place moves
+with the text; only a change that removes or rewrites that text, or the empty line, closes it.
+Escape closes the menu, and a `/` typed as text stays text.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.

@@ -144,6 +144,7 @@ import {
   setEditorInsertHost,
 } from "./file-insertion";
 import { insertMenuPlugin } from "./insert-menu";
+import { linkBoxPlugin } from "./link-box";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
@@ -872,6 +873,7 @@ async function theConstruction(
     .use(tableRepairPlugin)
     .use(tableMenuPlugin)
     .use(insertMenuPlugin)
+    .use(linkBoxPlugin(opts.blockSchema))
     .use(fileIntakePlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {

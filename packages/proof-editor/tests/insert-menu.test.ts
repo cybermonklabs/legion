@@ -8,7 +8,7 @@ import type { FileInsertion } from "../src/lib";
 import { blockIdOf } from "../src/lib-headless";
 import { serverBlockSchema as blockSchema } from "./block-schema-fixture";
 import { keyEvent, type MarksEditor, typeText, withMarksEditor } from "./marks-editor";
-import { HOST, labels, menu } from "./menu-dom";
+import { HOST, INSERT_ITEMS, labels, menu } from "./menu-dom";
 import { placeCaret } from "./paste";
 import { placeInCell } from "./table-actions";
 import { endOfParagraph, withTwoEditors } from "./two-editors";
@@ -197,7 +197,7 @@ test("a host kept when access changes to comment shows no Insert and takes no fi
   );
 });
 
-test("A5: pressing Insert opens both items without moving focus or selection", async () => {
+test("A5: pressing Insert opens every item without moving focus or selection", async () => {
   await inEmptyLine(({ view }) => {
     const button = control(view, "Insert");
     expect(button).not.toBeNull();
@@ -208,16 +208,16 @@ test("A5: pressing Insert opens both items without moving focus or selection", a
       expect(down.defaultPrevented).toBe(true);
     }
     button?.click();
-    expect(labels(view)).toEqual(["Table", "Image"]);
+    expect(labels(view)).toEqual(INSERT_ITEMS);
     expect(view.hasFocus()).toBe(true);
     expect(view.state.selection.eq(before)).toBe(true);
   });
 });
 
-test("A6: typing slash into an empty paragraph opens both items", async () => {
+test("A6: typing slash into an empty paragraph opens every item", async () => {
   await inEmptyLine(({ view }) => {
     typeText(view, "/");
-    expect(labels(view)).toEqual(["Table", "Image"]);
+    expect(labels(view)).toEqual(INSERT_ITEMS);
     expect(view.state.selection.$head.parentOffset).toBe(1);
   });
 });
@@ -225,7 +225,7 @@ test("A6: typing slash into an empty paragraph opens both items", async () => {
 test("A7: slash opens on the empty line, not at the start of an existing line", async () => {
   await inEmptyLine(({ view }) => {
     typeText(view, "/");
-    expect(labels(view)).toEqual(["Table", "Image"]);
+    expect(labels(view)).toEqual(INSERT_ITEMS);
     placeCaret(view, 1);
     typeText(view, "/");
     expect(menu(view)).toBeNull();
@@ -238,14 +238,14 @@ test("A8: the query matches the start of an item's name regardless of case", asy
     typeText(view, "/");
     typeText(view, "T");
     typeText(view, "a");
-    expect(labels(view)).toEqual(["Table"]);
+    expect(labels(view)).toEqual(["Table", "Task list"]);
   });
 });
 
 test("A9: an unmatched query closes the menu and leaves its text", async () => {
   await inEmptyLine(({ view }) => {
     typeText(view, "/");
-    expect(labels(view)).toEqual(["Table", "Image"]);
+    expect(labels(view)).toEqual(INSERT_ITEMS);
     typeText(view, "z");
     typeText(view, "z");
     expect(menu(view)).toBeNull();
@@ -283,10 +283,12 @@ test("A11: arrows change only the active item", async () => {
 test("A11b: the Image menu in a one-line cell takes ArrowDown and Enter before GFM", async () => {
   await inEmptyCell(({ view }) => {
     typeText(view, "/");
-    expect(labels(view)).toEqual(["Image"]);
+    expect(labels(view)).toEqual(["Image", "Link"]);
     const click = spyOn(chooser(view), "click");
     const before = view.state.selection.from;
     view.endOfTextblock = (dir) => dir === "down";
+    expect(key(view, "ArrowDown")).toBe(true);
+    expect(active(view)).toBe("Link");
     expect(key(view, "ArrowDown")).toBe(true);
     expect(active(view)).toBe("Image");
     expect(view.state.selection.from).toBe(before);
@@ -302,7 +304,7 @@ for (const gesture of ["Enter", "click"] as const) {
     await inEmptyLine(({ press, view }) => {
       typeText(view, "/");
       typeText(view, "ta");
-      expect(labels(view)).toEqual(["Table"]);
+      expect(labels(view)).toEqual(["Table", "Task list"]);
       expect(view.state.doc.child(1).textContent).toBe("/ta");
       if (gesture === "Enter") expect(key(view, "Enter")).toBe(true);
       else menu(view)?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.click();
@@ -317,16 +319,16 @@ for (const gesture of ["Enter", "click"] as const) {
   });
 }
 
-test("A13: a table cell offers Image alone", async () => {
+test("A13: a table cell offers Image and Link, and no block", async () => {
   await inEmptyCell(({ view }) => {
     typeText(view, "/");
-    expect(labels(view)).toEqual(["Image"]);
+    expect(labels(view)).toEqual(["Image", "Link"]);
   });
 });
 
 for (const [kind, items] of [
-  ["requirement", ["Image"]],
-  ["callout", ["Table", "Image"]],
+  ["requirement", ["Image", "Link"]],
+  ["callout", INSERT_ITEMS],
 ] as const) {
   test(`${kind === "requirement" ? "A13" : "A14"}: slash in a ${kind} respects its schema`, async () => {
     await withMarksEditor(
@@ -460,7 +462,7 @@ test("A18: Tab and Shift-Tab reach the existing key bindings", async () => {
     });
     view.updateState(view.state.reconfigure({ plugins: [binding, ...view.state.plugins] }));
     typeText(view, "/");
-    expect(labels(view)).toEqual(["Table", "Image"]);
+    expect(labels(view)).toEqual(INSERT_ITEMS);
     expect(key(view, "Tab")).toBe(true);
     const shiftTab = new window.KeyboardEvent("keydown", {
       key: "Tab",

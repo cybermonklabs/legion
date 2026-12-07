@@ -194,13 +194,13 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
 
 64. `src/directive-factories.ts`'s `valueUnquoted` stands between a `jscpd:ignore-start` mark, whose line says why, and a `jscpd:ignore-end` mark: micromark repeats `shortcut`'s code there, and the clone gate (`bun run check:clones` in `packages/dispatch`) reads a repeat of 50 tokens and 5 lines as a new copy unless it is marked.
 
-65. The insert menu, the table menu, the table repair and the pending picture.
+65. The insert menu, the table menu, the table repair, the pending picture and the link address box.
     `src/lib.ts` calls `relaxTableContentCheck(schema)` from `./table-repair` after `relaxAskContentCheck` and before binding the shared document, and installs `.use(tableRepairPlugin)`.
-    It installs `.use(tableMenuPlugin)`, `.use(insertMenuPlugin)` and `.use(fileIntakePlugin)`.
+    It installs `.use(tableMenuPlugin)`, `.use(insertMenuPlugin)`, `.use(linkBoxPlugin(opts.blockSchema))` from `./link-box`, and `.use(fileIntakePlugin)`.
     The direct `handleKeyDown` asks `menuKeyDown` before shared Undo and the ask guard.
     The handle adds `setInsertHost`, `resolvePendingPicture` (using the editor's `parserCtx`), `removePendingPicture` and `insertPendingPicture`.
     `src/lib.ts` re-exports `EditorInsertHost`, `FileInsertion`, `PendingPicture` and `RetryPlace`.
-    `src/lib.css` positions and styles the editor menu and its gutter buttons.
+    `src/lib.css` positions and styles the editor menu, its gutter buttons and the link address box (`.proof-link-box`).
 
 66. Shared Undo in `src/lib.ts`, through `./shared-undo`.
     `CreateProofEditorOptions.undo` defaults to `'local'`; `'shared'` installs `sharedUndoBatchPlugin` and composes the direct `handleKeyDown` and `handleDOMEvents.beforeinput` props to give shared Undo priority over the ask guards.
