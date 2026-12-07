@@ -78,14 +78,19 @@ type SpanPosition struct {
 // a caller-owned descriptor buffer, with at most MaxProjectionPayloadBytes per
 // payload. Data remains valid until the next ReadSpans call. A batch boundary is
 // not EOF: return (0,io.EOF) only beyond SpanEndSegment, and never (0,nil).
-// On any error, all records of that call are discarded. A native source's
-// resources live for one caller fill, not one Projection.Window call: its
-// cursor and transaction stay open across every early Window return, lookahead
-// replay and descriptor prepass until the caller's buffer is full, the row ends
-// or an error, and are closed, with the connection released, before that fill
-// returns (the store's AuditProjection). This interface exports no live reader,
-// database handle, or public trusted cursor. Replays within a fill reposition
-// that same source and never look the audit row up again.
+// On any error, all records of that call are discarded. The store has two
+// native sources, and neither selects the audit row again for a replay. A
+// caller fill's (the store's AuditProjection) resources live for one caller
+// fill, not one Projection.Window call: its cursor and transaction stay open
+// across every early Window return, lookahead replay and descriptor prepass
+// until the caller's buffer is full, the row ends or an error, and are closed,
+// with the connection released, before that fill returns; replays reposition
+// that same cursor. A run (the store's AuditProjectionRun) reads a bounded
+// sequence of rows through one transaction and one forward-only cursor, each
+// row's spans once into a bounded buffer that answers all of that row's reads,
+// replays included; it ends its transaction at a row boundary, before any of
+// its caller's output is written out. This interface exports no live reader,
+// database handle, or public trusted cursor.
 type ProjectionSpanSource interface {
 	ReadSpans(context.Context, SpanPosition, []ProjectionSpan) (int, error)
 }

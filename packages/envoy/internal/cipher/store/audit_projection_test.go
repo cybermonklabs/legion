@@ -326,16 +326,17 @@ type fillProbe struct {
 	ended                bool
 }
 
-// probeFills makes every fill's DECLARE and CLOSE run, in the fill's own transaction and before
-// that statement, a read of pg_current_xact_id_if_assigned(), of the transaction's
+// probeFills makes the DECLARE and CLOSE of cursor (a fill's auditProjectionCursor or a run's
+// auditProjectionRunCursor) run, in the source operation's own transaction and before that
+// statement, a read of pg_current_xact_id_if_assigned(), of the transaction's
 // idle_in_transaction_session_timeout and of its scan counts of audit and its partitions
 // (pg_stat_xact_user_tables, which also holds what the backend has not flushed of earlier
 // transactions, so a fill's own scans are the difference).
-func (h *projectionHarness) probeFills() *[]fillProbe {
+func (h *projectionHarness) probeFills(cursor string) *[]fillProbe {
 	probes := &[]fillProbe{}
 	var mu sync.Mutex
 	h.trace.setStart(func(ctx context.Context, conn *pgx.Conn, sql string) {
-		declare, closing := strings.HasPrefix(sql, "declare "), sql == "close "+auditProjectionCursor
+		declare, closing := strings.HasPrefix(sql, "declare "+cursor+" "), sql == "close "+cursor
 		if !declare && !closing {
 			return
 		}
@@ -727,7 +728,7 @@ func TestProjectionFillHasOneSelectedAuditRow(t *testing.T) {
 		t.Fatal("the fixture's token is not redacted in the in-memory source's row")
 	}
 
-	probes := h.probeFills()
+	probes := h.probeFills(auditProjectionCursor)
 	h.trace.reset()
 	got, sizes, p := h.read(identity, audit.Redactor{}, 0, 0, 32<<10)
 	h.trace.setStart(nil)

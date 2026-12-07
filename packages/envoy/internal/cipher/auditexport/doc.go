@@ -12,9 +12,9 @@
 // Archive writes and verifies the forms archive.go describes: batch indexes of at most
 // MaxIndexRows logical rows and MaxObjectSize bytes, each record an inline redacted projection
 // or a reference to a row manifest, and an oversized row's fragments and its bounded manifest. A
-// Batch fills each row's projection (a Window: the store's AuditProjection, one source operation
-// per call, or an audit.Projection over a source that holds no database handle) once into one
-// reusable stage of the inline record budget, then
+// Batch fills each row's projection (a Window: a row of the store's AuditProjectionRun, the
+// store's AuditProjection, one source operation per call, or an audit.Projection over a source
+// that holds no database handle) once into one reusable stage of the inline record budget, then
 // packs it into its reusable MaxObjectSize index: a row that only exceeds a nonempty batch's
 // remaining space stays staged for the next batch, and a row whose inline record exceeds the
 // budget is cut into audit.ProjectionFragmentBytes fragments of the redacted bytes, its staged
@@ -33,8 +33,11 @@
 //
 // Neither Archive nor Batch opens a database. The Exporter reads and advances export progress
 // through the store on the work pool, each discovery, range read, compare-and-set and lag sample a
-// short transaction of its own that ends before any storage call, and each row's Window call opens
-// its source operation and ends it, its connection released, before the call returns. It commits a
-// batch's end cursor only after Publish confirmed the index and, for another writer's index, the
-// local rows of its range.
+// short transaction of its own that ends before any storage call. With a RunSource, a batch's
+// rows come from runs, each one source operation for a bounded run of its candidates, ended at a
+// row boundary, its connection released, before the batch is published and before a fill returns
+// short of its row's end. A row above a run's bound, each recheck of a stored row, and without a
+// RunSource every row, comes from its RowSource: one source operation for each Window call,
+// ended before the call returns. It commits a batch's end cursor only after Publish confirmed the
+// index and, for another writer's index, the local rows of its range.
 package auditexport

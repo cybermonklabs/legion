@@ -29,10 +29,18 @@ const (
 // returns is one source operation: it selects that one immutable row by identity, fills as much of
 // the caller's buffer as the row has left, and closes every cursor, transaction and connection it
 // opened before it returns, so no database handle is open while the archive writes an object.
-// It refuses a version it has no codec for. The exporter opens a row once for each batch that
-// packs or fragments it and once for each recheck of a stored object's row, under the version the
-// batch or the stored object records.
+// It refuses a version it has no codec for. Without a RunSource, the exporter opens a row once for
+// each batch that packs or fragments it; with one, once for each batch whose run the row left.
+// It also opens a row once for each recheck of a stored object's row, under the version the batch
+// or the stored object records.
 type RowSource func(identity audit.ProjectionIdentity, version uint32) (Window, error)
+
+// RunSource opens a run (store.AuditProjectionRun) under version over identities, a batch's
+// candidates from one of them on, in export order: one source operation that serves a bounded
+// run of them, each row's projection byte for byte its RowSource projection. It refuses a version
+// it has no codec for. The exporter hands it only identities it does not change while the run is
+// open, and closes every run before the batch's Publish.
+type RunSource func(identities []audit.ProjectionIdentity, version uint32) (*store.AuditProjectionRun, error)
 
 // ExporterConfig is what an Exporter runs on.
 type ExporterConfig struct {
@@ -43,6 +51,9 @@ type ExporterConfig struct {
 	Archive *Archive
 	// Rows opens each selected row's source.
 	Rows RowSource
+	// Runs, if set, opens the runs a batch's rows are filled from; a row that left a run, and
+	// each recheck of a stored row, still opens through Rows. Without it every row does.
+	Runs RunSource
 	// Log receives a line for each round that left a generation unexported and each archive-only
 	// row range it preserved. It names keys, positions and codes, never row content.
 	Log *slog.Logger
@@ -54,21 +65,29 @@ type ExporterConfig struct {
 // A batch starts from one short REPEATABLE READ discovery snapshot (store.DiscoverAuditExport):
 // the generation's state, its full committed cursor and at most MaxIndexRows candidate
 // identities after it, read in keyset subpages, the snapshot ended and its connection released
-// before anything else. Each candidate's projection, a Window its RowSource opens, is added to
-// one Batch until the batch is full: an ordinary row in one fill of the batch's reused stage, a
-// row that only overflows a nonempty index kept staged for the next batch and not filled again,
-// and a row above the inline bound cut from its staged prefix into its confirmed manifest. The
-// batch is published by conditional create, and the line it logs counts the discovery's keyset
-// reads and the batch's source fills. A created index, or a stored index of the same bytes read
-// back and verified, advances the generation's cursor from exactly the discovered one to its end
-// by a short READ COMMITTED compare-and-set (store.AdvanceAuditExport); a loser of that
-// compare-and-set rediscovers from the committed cursor. A stored index with other content (a
-// winner from the same start) is verified completely and then checked against a fresh snapshot
-// of the local rows its range claims (store.ReadAuditExportRange): every local row must appear in
-// it with the same projection under the object's recorded projection version, recomputed here. An
-// active generation's index may hold no other row; a sealed generation's may hold rows the
-// database no longer does, which are preserved and reported, never claimed as local. Only then
-// does the cursor advance to the winner's end.
+// before anything else. Each candidate's projection is added to one Batch until the batch is
+// full: an ordinary row in one fill of the batch's reused stage, a row that only overflows a
+// nonempty index kept staged for the next batch and not filled again, and a row above the inline
+// bound cut from its staged prefix into its confirmed manifest. With a RunSource, the batch's rows
+// come from runs, each one source operation for a bounded run of the candidates in order; a row
+// above a run's bound leaves the run and is filled through the RowSource, and a row the run did
+// not reach starts a new run. Every run is closed, its transaction ended and its connection
+// released, before the batch is published and before a row's fill returns short of its end, so
+// no source transaction is open during an upload. Without a RunSource each row's projection is a
+// Window its RowSource opens, one source operation for each fill. The batch is published by
+// conditional create, and the line it logs counts the discovery's keyset reads, the batch's
+// caller fills and pure Window calls, its runs and the rows they served or that left them, and
+// its per-row fills, each one selection of its row. A created index, or a stored index of the
+// same bytes read back and verified, advances the generation's cursor from exactly the
+// discovered one to its end by a short READ COMMITTED compare-and-set
+// (store.AdvanceAuditExport); a loser of that compare-and-set rediscovers from the committed
+// cursor. A stored index with other content (a winner from the same start) is verified
+// completely and then checked against a fresh snapshot of the local rows its range claims
+// (store.ReadAuditExportRange): every local row must appear in it with the same projection under
+// the object's recorded projection version, recomputed here through the RowSource. An active
+// generation's index may hold no other row; a sealed generation's may hold rows the database no
+// longer does, which are preserved and reported, never claimed as local. Only then does the
+// cursor advance to the winner's end.
 //
 // An unsupported projection version, a malformed or conflicting object, a local row an object
 // leaves out, and an active generation whose cursor is ahead of its database's transactions or
@@ -84,6 +103,7 @@ type Exporter struct {
 	pool    *pgxpool.Pool
 	archive *Archive
 	rows    RowSource
+	runs    RunSource
 	log     *slog.Logger
 
 	// round serializes rounds; it guards the fields below it, the reused batch and buffers.
@@ -92,7 +112,13 @@ type Exporter struct {
 	candidates []store.AuditExportCandidate
 	witnesses  []Witness
 	scratch    []byte
-	// calls counts source fills and observable pure Window calls for the batch being built.
+	// identities are the batch's candidates' identities, which its runs read; at is the index of
+	// the candidate the batch's last run started at, and run its open run, nil once closed.
+	identities []audit.ProjectionIdentity
+	at         int
+	run        *store.AuditProjectionRun
+	// calls counts the caller fills, observable pure Window calls, runs and per-row fills of the
+	// batch being built (windowCounts).
 	calls windowCounts
 
 	// mu guards what the lag sample reads beside a round, and the published lag.
@@ -122,7 +148,7 @@ func NewExporter(cfg ExporterConfig) (*Exporter, error) {
 		log = slog.Default()
 	}
 	return &Exporter{
-		pool: cfg.Pool, archive: cfg.Archive, rows: cfg.Rows, log: log,
+		pool: cfg.Pool, archive: cfg.Archive, rows: cfg.Rows, runs: cfg.Runs, log: log,
 		stopped: map[audit.SourceGeneration]audit.Cursor{},
 	}, nil
 }
@@ -233,6 +259,14 @@ func (e *Exporter) exportBatch(ctx context.Context, found store.AuditExportDisco
 		return false, err
 	}
 	e.calls = windowCounts{observed: true}
+	if e.runs != nil {
+		e.identities, e.at = e.identities[:0], 0
+		for _, candidate := range found.Candidates {
+			e.identities = append(e.identities, identityOf(candidate))
+		}
+		// A batch that fails leaves no run open; one that goes on closes its run before Publish.
+		defer func() { _ = e.endRun(ctx) }()
+	}
 	full := len(found.Candidates) == MaxIndexRows
 	for _, candidate := range found.Candidates {
 		added, err := e.batch.Add(ctx, Row{Cursor: candidate.Cursor, Open: e.opener(candidate)})
@@ -243,6 +277,9 @@ func (e *Exporter) exportBatch(ctx context.Context, found store.AuditExportDisco
 			full = true
 			break
 		}
+	}
+	if err := e.endRun(ctx); err != nil {
+		return false, err
 	}
 	e.witnesses = e.witnesses[:0]
 	summary, err := e.batch.Publish(ctx, func(w Witness) error {
@@ -269,15 +306,58 @@ func (e *Exporter) exportBatch(ctx context.Context, found store.AuditExportDisco
 	e.log.Info("audit export batch confirmed", "generation", start.Generation.String(), "index", summary.Key,
 		"start", start.Position(), "end", summary.End.Position(), "rows", summary.Rows, "fragmented", summary.Fragmented,
 		"adopted", summary.Adopted, "discovery_reads", found.Reads, "source_fills", e.calls.fills,
-		"window_calls", e.calls.windows, "window_calls_observed", e.calls.observed)
+		"window_calls", e.calls.windows, "window_calls_observed", e.calls.observed, "runs", e.calls.runs,
+		"run_rows", e.calls.runRows, "run_rows_left", e.calls.runLeft, "per_row_selections", e.calls.perRow)
 	return full || summary.Adopted, nil
 }
 
-// opener is a batch row's Open: the candidate's projection under the version the batch passes.
+// opener is a batch row's Open: the candidate's projection under the version the batch passes,
+// from the batch's runs when the exporter has a RunSource (servedWindow).
 func (e *Exporter) opener(candidate store.AuditExportCandidate) func(uint32) (Window, error) {
 	return func(version uint32) (Window, error) {
+		if e.runs != nil {
+			return &servedWindow{e: e, candidate: candidate, version: version}, nil
+		}
 		return e.open(candidate, version)
 	}
+}
+
+// fromRun hands out candidate's row from the batch's open run, or, once that run serves it not
+// and is closed, from a new run over the batch's candidates from candidate on.
+func (e *Exporter) fromRun(ctx context.Context, candidate store.AuditExportCandidate, version uint32) (*store.AuditProjectionRunRow, error) {
+	identity := identityOf(candidate)
+	if e.run != nil {
+		row, err := e.run.Row(identity)
+		if !errors.Is(err, store.ErrAuditProjectionRunEnded) {
+			return row, err
+		}
+		if err := e.endRun(ctx); err != nil {
+			return nil, err
+		}
+	}
+	for e.at < len(e.identities) && (e.identities[e.at].AuditID != identity.AuditID || e.identities[e.at].SourceGeneration != identity.SourceGeneration) {
+		e.at++
+	}
+	if e.at == len(e.identities) {
+		return nil, fmt.Errorf("audit row %s is not a candidate of the batch after the last one its runs read", candidate.Cursor.Position())
+	}
+	run, err := e.runs(e.identities[e.at:], version)
+	if err != nil {
+		return nil, err
+	}
+	e.run = run
+	e.calls.runs++
+	return run.Row(identity)
+}
+
+// endRun closes the batch's open run, if any: its transaction ends and its connection goes back.
+func (e *Exporter) endRun(ctx context.Context) error {
+	run := e.run
+	if run == nil {
+		return nil
+	}
+	e.run = nil
+	return run.Close(ctx)
 }
 
 // open opens candidate's projection under version through the row source, counting each fill.
@@ -289,33 +369,85 @@ func (e *Exporter) open(candidate store.AuditExportCandidate, version uint32) (W
 	return countedWindow{inner: window, counts: &e.calls}, nil
 }
 
-// windowCounts counts a batch's caller fills and their pure Window calls. observed is true only
-// when every contributing source exposes its cumulative PureWindowCalls count.
+// windowCounts counts a batch's caller fills and their pure Window calls, and how its rows were
+// served: the runs it opened, the rows they served and the rows that left them, and the per-row
+// fills (RowSource), each one source operation and one selection of its row. observed is true
+// only when every contributing source exposes its cumulative PureWindowCalls count.
 type windowCounts struct {
-	fills, windows int
-	observed       bool
+	fills, windows                 int
+	observed                       bool
+	runs, runRows, runLeft, perRow int
 }
 
-// countedWindow counts each source operation and the pure Window calls it makes, when exposed.
+// window makes one Window call of inner into dst and counts the pure Window calls it makes, when
+// exposed.
+func (c *windowCounts) window(ctx context.Context, inner Window, dst []byte) (int, bool, error) {
+	stats, observed := inner.(interface{ PureWindowCalls() int })
+	before := 0
+	if observed {
+		before = stats.PureWindowCalls()
+	}
+	n, done, err := inner.Window(ctx, dst)
+	if observed {
+		c.windows += stats.PureWindowCalls() - before
+	} else {
+		c.observed = false
+	}
+	return n, done, err
+}
+
+// countedWindow is a per-row source's Window: it counts each fill, one source operation and one
+// selection of its row, and the pure Window calls it makes, when exposed.
 type countedWindow struct {
 	inner  Window
 	counts *windowCounts
 }
 
 func (w countedWindow) Window(ctx context.Context, dst []byte) (int, bool, error) {
-	stats, observed := w.inner.(interface{ PureWindowCalls() int })
-	before := 0
-	if observed {
-		before = stats.PureWindowCalls()
-	}
 	w.counts.fills++
-	n, done, err := w.inner.Window(ctx, dst)
-	if observed {
-		w.counts.windows += stats.PureWindowCalls() - before
-	} else {
-		w.counts.observed = false
+	w.counts.perRow++
+	return w.counts.window(ctx, w.inner, dst)
+}
+
+// servedWindow is a batch row's Window with a RunSource. Its first call takes the row from the
+// batch's run (fromRun); a row that left its run, above the run bound, is filled from then on
+// through the RowSource, in that same call, since the run kept no output of it. A run's error is
+// the fill's error, never a reason to fill the row another way. Each call is one caller fill.
+type servedWindow struct {
+	e         *Exporter
+	candidate store.AuditExportCandidate
+	version   uint32
+	row       *store.AuditProjectionRunRow
+	perRow    Window
+}
+
+func (w *servedWindow) Window(ctx context.Context, dst []byte) (int, bool, error) {
+	e := w.e
+	e.calls.fills++
+	if w.row == nil && w.perRow == nil {
+		row, err := e.fromRun(ctx, w.candidate, w.version)
+		if err != nil {
+			return 0, false, err
+		}
+		w.row = row
 	}
-	return n, done, err
+	if w.row != nil {
+		n, done, err := e.calls.window(ctx, w.row, dst)
+		if !errors.Is(err, store.ErrAuditProjectionRunLeft) {
+			if done && err == nil {
+				e.calls.runRows++
+			}
+			return n, done, err
+		}
+		e.calls.runLeft++
+		window, err := e.rows(identityOf(w.candidate), w.version)
+		if err != nil {
+			return 0, false, err
+		}
+		w.row, w.perRow = nil, window
+	}
+	e.calls.perRow++
+	return e.calls.window(ctx, w.perRow, dst)
 }
 
 // identityOf is the identity a candidate's projection states and its source selects it by.

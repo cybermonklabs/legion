@@ -102,6 +102,10 @@ var ErrAuditProjectionRowMissing = errors.New("store: no audit row has the proje
 // after a confirmed ROLLBACK, discarding it otherwise. Any error fails the projection for good, as
 // audit.Projection's does: the row starts again from a new AuditProjection. An AuditProjection is
 // not safe for concurrent use.
+//
+// The exporter reads its ordinary rows through runs (AuditProjectionRun), many rows to one
+// source operation, and reads here, one fill at a time, a row that left a run, being above the
+// run bound, and each recheck of a stored row.
 type AuditProjection struct {
 	store      *Store
 	projection *audit.Projection
@@ -259,8 +263,9 @@ func (s *projectionSource) ReadSpans(ctx context.Context, at audit.SpanPosition,
 	return n, err
 }
 
-// projectionFill is one caller fill's source operation: its connection, transaction and cursor,
-// the header's counts, and where the cursor stands.
+// projectionFill is one source operation's native state: its connection, transaction and cursor,
+// and, for a caller fill, the header's counts and where the cursor stands. A run
+// (AuditProjectionRun) uses its connection, transaction, cursor and cleanup alone.
 type projectionFill struct {
 	conn *pgxpool.Conn
 	tx   pgx.Tx
@@ -269,6 +274,9 @@ type projectionFill struct {
 	// cut ends it, which makes pgx close the connection under a statement still running.
 	statements context.Context
 	cut        context.CancelFunc
+	// cursor is the portal the transaction declares: auditProjectionCursor, or a run's
+	// auditProjectionRunCursor.
+	cursor string
 	// stopWatch stops the caller's cancellation watch. cancelOnce shares a single native cancel
 	// request and cleanup deadline between that watch and a failed read; watched closes when
 	// the request finishes.
@@ -297,11 +305,24 @@ func watchFill(ctx context.Context, conn *pgxpool.Conn, identity audit.Projectio
 	if fetchRows <= 0 {
 		fetchRows = auditProjectionFetchRows
 	}
-	statements, cut := context.WithCancel(context.WithoutCancel(ctx))
-	f := &projectionFill{conn: conn, statements: statements, cut: cut, watched: make(chan struct{}),
-		identity: identity, fetchRows: int64(fetchRows), position: -1}
-	f.stopWatch = context.AfterFunc(ctx, f.cancelNative)
+	f := newFill(ctx, conn, auditProjectionCursor)
+	f.identity, f.fetchRows, f.position = identity, int64(fetchRows), -1
+	f.watch(ctx)
 	return f
+}
+
+// newFill is a source operation on conn whose statements run on ctx's values without its
+// cancellation, and whose transaction declares cursor. Nothing watches a context yet.
+func newFill(ctx context.Context, conn *pgxpool.Conn, cursor string) *projectionFill {
+	statements, cut := context.WithCancel(context.WithoutCancel(ctx))
+	return &projectionFill{conn: conn, statements: statements, cut: cut, cursor: cursor, watched: make(chan struct{})}
+}
+
+// watch makes ctx's end start the operation's native cancellation (cancelNative) until
+// stopWatch. A fill watches its one caller's context; a run watches each call's in turn, and
+// stops each watch before the call returns.
+func (f *projectionFill) watch(ctx context.Context) {
+	f.stopWatch = context.AfterFunc(ctx, f.cancelNative)
 }
 
 // cancelNative starts a five-second cleanup bound (pgmigrate.LockTimeout) and sends a native
@@ -346,22 +367,33 @@ func (f *projectionFill) open() error {
 	return nil
 }
 
-// header takes the header row's counts: each segment holds at least its value's descriptor and
-// its end, and the native rows they number, 1 for the header and the counts' sum, fit an int64.
+// header takes the header row's counts (projectionHeader).
 func (f *projectionFill) header(row *projectionRow) error {
+	counts, bases, err := projectionHeader(row)
+	if err != nil {
+		return err
+	}
+	f.counts, f.bases = counts, bases
+	return nil
+}
+
+// projectionHeader checks a header row and answers its counts and the native row of each
+// segment's first span, counted from the header, 1: each segment holds at least its value's
+// descriptor and its end, and the native rows they number, 1 for the header and the counts' sum,
+// fit an int64.
+func projectionHeader(row *projectionRow) (counts, bases [auditProjectionSegments]int64, err error) {
 	if row.recordKind != 0 || row.spanColumns != 0 || row.data != nil || row.countColumns != auditProjectionSegments {
-		return errors.New("store: the projection's first native row is not its header")
+		return counts, bases, errors.New("store: the projection's first native row is not its header")
 	}
 	total := int64(1)
 	for segment, count := range row.counts {
 		if count < 2 || count > math.MaxInt64-total {
-			return fmt.Errorf("store: the projection header counts %d spans in segment %d", count, segment)
+			return counts, bases, fmt.Errorf("store: the projection header counts %d spans in segment %d", count, segment)
 		}
-		f.bases[segment] = total + 1
+		bases[segment] = total + 1
 		total += count
 	}
-	f.counts = row.counts
-	return nil
+	return row.counts, bases, nil
 }
 
 // readSpans is ReadSpans on the fill's cursor: at most len(dst) spans of at's segment from at,
@@ -420,6 +452,20 @@ func (f *projectionFill) readSpans(ctx context.Context, at audit.SpanPosition, d
 // span checks one native span row against its place, at ordinal of segment, and the row's own
 // rules, and answers it, its payload copied into the fill's data.
 func (f *projectionFill) span(r *projectionRow, segment audit.ProjectionSegment, ordinal int64) (audit.ProjectionSpan, error) {
+	span, err := projectionSpan(r, segment, ordinal)
+	if err != nil || span.Data == nil {
+		return span, err
+	}
+	start := len(f.data)
+	f.data = append(f.data, span.Data...)
+	span.Data = f.data[start:len(f.data):len(f.data)]
+	return span, nil
+}
+
+// projectionSpan checks one native span row against its place, at ordinal of segment, and the
+// row's own rules, and answers it. A payload piece's Data is the row's own, valid only until the
+// next native row is read.
+func projectionSpan(r *projectionRow, segment audit.ProjectionSegment, ordinal int64) (audit.ProjectionSpan, error) {
 	if r.recordKind != 1 || r.spanColumns != spanCoordinates || r.countColumns != 0 {
 		return audit.ProjectionSpan{}, errors.New("store: a projection span row has a header's columns")
 	}
@@ -458,9 +504,7 @@ func (f *projectionFill) span(r *projectionRow, segment audit.ProjectionSegment,
 			int64(len(r.data)) > width {
 			return audit.ProjectionSpan{}, errors.New("store: a projection payload piece breaks the piece rules")
 		}
-		start := len(f.data)
-		f.data = append(f.data, r.data...)
-		span.Data = f.data[start:len(f.data):len(f.data)]
+		span.Data = r.data[:len(r.data):len(r.data)]
 	}
 	return span, nil
 }
@@ -524,10 +568,23 @@ func checkSpanContinuity(spans []audit.ProjectionSpan, first, count int64) error
 	return nil
 }
 
-// fetch runs one FETCH or the header's in binary and hands each row to each, in order, and
-// answers how many rows came. Every complete encoded DataRow is held to
-// maxAuditProjectionRowBytes and every column to its type.
-func (f *projectionFill) fetch(sql string, each func(int, *projectionRow) error) (n int, err error) {
+// fetch runs one FETCH or the header's in binary and hands each row, decoded and held to the
+// fill's identity, to each, in order, and answers how many rows came (fetchRaw).
+func (f *projectionFill) fetch(sql string, each func(int, *projectionRow) error) (int, error) {
+	var row projectionRow
+	return f.fetchRaw(sql, func(n int, raw [][]byte) error {
+		if err := row.decode(raw, f.identity); err != nil {
+			return err
+		}
+		return each(n, &row)
+	})
+}
+
+// fetchRaw runs one FETCH or the header's in binary and hands each row's binary values to each,
+// in order, and answers how many rows came. Every complete encoded DataRow is held to
+// maxAuditProjectionRowBytes and every column to its type. An error, each's included, starts
+// the operation's native cancellation before the rest of the answer is drained.
+func (f *projectionFill) fetchRaw(sql string, each func(int, [][]byte) error) (n int, err error) {
 	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeDescribeExec, pgx.QueryResultFormats{pgx.BinaryFormatCode})
 	if err != nil {
 		return 0, err
@@ -538,7 +595,6 @@ func (f *projectionFill) fetch(sql string, each func(int, *projectionRow) error)
 		}
 		rows.Close()
 	}()
-	var row projectionRow
 	for rows.Next() {
 		// Query can defer a server error until Next. Check the description only after a row
 		// arrives, so a cancelled FETCH reports its server error, not an absent description.
@@ -557,10 +613,7 @@ func (f *projectionFill) fetch(sql string, each func(int, *projectionRow) error)
 		if size := encodedDataRowBytes(raw); size > maxAuditProjectionRowBytes {
 			return 0, fmt.Errorf("store: a projection native row encodes in %d bytes, over the %d-byte bound", size, maxAuditProjectionRowBytes)
 		}
-		if err := row.decode(raw, f.identity); err != nil {
-			return 0, err
-		}
-		if err := each(n, &row); err != nil {
+		if err := each(n, raw); err != nil {
 			return 0, err
 		}
 		n++
@@ -683,11 +736,11 @@ func wantWidth(oid uint32) int {
 }
 
 // end ends the fill's source operation. A fill that completed, whose caller's context is still
-// live, closes its cursor and commits. Any other rolls back, within the cleanup bound its watch
-// started, or else within a new pgmigrate.LockTimeout. The connection goes back to the pool only
-// once the transaction ended with an answer and left the session idle, outside any transaction;
-// otherwise it is closed and taken out of the pool. end answers the error of a completed fill's
-// close or commit.
+// live, closes its cursor (f.cursor) and commits. Any other rolls back, within the cleanup bound
+// its watch started, or else within a new pgmigrate.LockTimeout. The connection goes back to the
+// pool only once the transaction ended with an answer and left the session idle, outside any
+// transaction; otherwise it is closed and taken out of the pool. end answers the error of a
+// completed fill's close or commit. The watch it stops is the one armed last (watch).
 func (f *projectionFill) end(ctx context.Context, completed bool) error {
 	defer f.cut()
 	f.data = nil
@@ -695,7 +748,7 @@ func (f *projectionFill) end(ctx context.Context, completed bool) error {
 	var err error
 	committed := false
 	if completed && ctx.Err() == nil {
-		if _, err = f.conn.Exec(f.statements, "close "+auditProjectionCursor); err == nil {
+		if _, err = f.conn.Exec(f.statements, "close "+f.cursor); err == nil {
 			err = f.tx.Commit(f.statements)
 			committed = err == nil
 		}

@@ -43,8 +43,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
-	"github.com/sjawhar/envoy/internal/cipher/audit"
-	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -402,16 +400,9 @@ func main() {
 	registry := metrics.New()
 	registerDatabasePools(registry, st.Pool, workPool)
 	// The audit export's two series on that registry, and with BROKER_AUDIT_EXPORT_BUCKET set the
-	// exporter itself, on the work pool and the signal's context (startAuditExport). Each row's
-	// versioned projection comes from the store, which closes its native resources before a fill
-	// returns.
-	fatal(startAuditExport(ctx, cfg, registry, workPool, func(identity audit.ProjectionIdentity, version uint32) (auditexport.Window, error) {
-		projection, err := store.NewAuditProjection(st, version, identity, audit.Redactor{})
-		if err != nil {
-			return nil, err
-		}
-		return projection, nil
-	}))
+	// exporter itself, on the work pool and the signal's context, each row's projection from the
+	// store (startAuditExport).
+	fatal(startAuditExport(ctx, cfg, registry, workPool, st))
 	// The broker's two clients of the Dispatch at BROKER_PROJECT_ACCESS_URL, both nil when it is
 	// unset. Project access is read by the token exchange, every enrollment and secret request, an
 	// approval, a release and every airlock connection, so one cache of Dispatch's answers serves

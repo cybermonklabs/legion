@@ -15,11 +15,14 @@ import (
 )
 
 // Window is one logical row's projection stream, read from its first byte: the store's
-// AuditProjection, or an audit.Projection over a source that holds no database handle. Each call
-// is one caller fill of at most len(dst) bytes; done reports the row's last byte, in the call that
-// returns it. A database source opens its cursor, query and transaction inside the call and closes
-// them, releasing its connection, before the call returns, so no source handle is open while the
-// archive writes an object.
+// AuditProjection, a row of its AuditProjectionRun, or an audit.Projection over a source that
+// holds no database handle. Each call is one caller fill of at most len(dst) bytes; done reports
+// the row's last byte, in the call that returns it. No source transaction is open while the
+// archive writes an object. An AuditProjection opens its cursor, query and transaction inside the
+// call and closes them, releasing its connection, before the call returns. A run's transaction
+// may stay open after a call that returned its row's last byte, for the run's next row; a call
+// that returns before its row's end closes it first, and the exporter closes its run before the
+// batch is published.
 type Window interface {
 	Window(ctx context.Context, dst []byte) (n int, done bool, err error)
 }

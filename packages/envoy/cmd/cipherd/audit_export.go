@@ -17,10 +17,12 @@ import (
 	"google.golang.org/api/option"
 	storage "google.golang.org/api/storage/v1"
 
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/backends"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -201,9 +203,12 @@ func oneLine(text string) string { return strings.Join(strings.Fields(text), " "
 // process's shutdown context, over work, the work pool, never the request pool: it drains once at
 // once, then every 60 seconds, and samples its lag every 30 seconds (auditexport.Exporter.Run).
 // cipher_audit_export_enabled reads 1 then, and 0 with the bucket unset, when the lag series is
-// not registered at all and nothing reaches for Cloud Storage. rows opens each selected row's
-// projection (auditexport.RowSource).
-func startAuditExport(ctx context.Context, cfg config.Config, registry *metrics.Registry, work *pgxpool.Pool, rows auditexport.RowSource) error {
+// not registered at all and nothing reaches for Cloud Storage. Each row's versioned projection
+// comes from st: a batch's ordinary rows from runs (store.AuditProjectionRun), each a bounded run
+// of rows in one source operation, and a row above a run's bound and each recheck of a stored row
+// from its own fills (store.AuditProjection); each closes its native resources before anything
+// is uploaded.
+func startAuditExport(ctx context.Context, cfg config.Config, registry *metrics.Registry, work *pgxpool.Pool, st *store.Store) error {
 	enabled := cfg.AuditExportBucket != ""
 	registry.NewGaugeFunc(auditExportEnabledSeries, "1 when BROKER_AUDIT_EXPORT_BUCKET is set and the broker exports its audit rows, 0 when it is unset and nothing is exported.", func() int64 {
 		if enabled {
@@ -223,7 +228,17 @@ func startAuditExport(ctx context.Context, cfg config.Config, registry *metrics.
 	if err != nil {
 		return err
 	}
-	exporter, err := auditexport.NewExporter(auditexport.ExporterConfig{Pool: work, Archive: auditexport.NewArchive(gcs), Rows: rows, Log: slog.Default()})
+	rows := func(identity audit.ProjectionIdentity, version uint32) (auditexport.Window, error) {
+		projection, err := store.NewAuditProjection(st, version, identity, audit.Redactor{})
+		if err != nil {
+			return nil, err
+		}
+		return projection, nil
+	}
+	runs := func(identities []audit.ProjectionIdentity, version uint32) (*store.AuditProjectionRun, error) {
+		return store.NewAuditProjectionRun(st, version, identities, audit.Redactor{})
+	}
+	exporter, err := auditexport.NewExporter(auditexport.ExporterConfig{Pool: work, Archive: auditexport.NewArchive(gcs), Rows: rows, Runs: runs, Log: slog.Default()})
 	if err != nil {
 		return err
 	}
