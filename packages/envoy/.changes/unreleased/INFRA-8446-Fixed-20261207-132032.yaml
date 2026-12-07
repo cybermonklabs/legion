@@ -1,0 +1,40 @@
+kind: Fixed
+body: |-
+  A send or publish of a message past the NATS server's max payload as the listener's route builds
+  it - the envelope, with the `Nats-Msg-Id` header its publish carries where that publish takes
+  JetStream - is answered `413` naming the size, headers included, and the server's max payload,
+  with no `Retry-After`, whatever is left of the request's deadline. Before, the size was refused
+  only inside the publish, after the publish had read the route's 3.5 s deadline, so a large message
+  whose reading spent that deadline on a busy listener was answered `503 {"error":"envoy: the
+  message bus did not answer: context deadline exceeded"}` with `Retry-After: 1`, which
+  `envoy-client` sends again. Both routes now check the size once the request's own fields are
+  checked, before any read, the sender limit and the role's resolution, and the publish route
+  checks it before its budget and its `400` of a topic no stream subject captures. So such a message
+  is that `413` where it was the `429` of a sender at its limit, the `404` of a session neither
+  store knows or of a role no live session holds, the `400` of a topic no stream subject captures,
+  or the `503` of a read that ran out; and a send of one to a stopped session reports no wake. A
+  message within the bound as the route built it, and past it only with what the listener adds
+  after that check - the sender stamp, a role forward's own dedupe key and header, a hand-off's
+  wrapping, or a keep's own message id - gets whatever the route answers before that send, and
+  otherwise `413` from that send, after any wake the route reported. On the publish route, a role
+  message that no live session holds and no hand-off takes gets its keep's answer instead: `202`
+  kept for a keep within the bound, even where a forward of the message would be too large, and
+  `404` (`unclaimed` or `holder_lapsed`) for one past it.
+
+  Every send of the bus - a stored or core publish, a role forward, a raw stored write, a publish
+  window's send and a relay frame - now checks the size, headers included, before it waits on a
+  reconnect or reads its context, and a publish checks it before it reads the deployed stream's
+  subjects. So a webhook whose envelope is past the max payload is answered `422` and logged
+  `<source> publish refused` whatever its deadline has left, while NATS reconnects, and on a topic
+  the deployed stream does not capture, where each was a `503` logged `<source> publish failed`. A
+  client that has not yet connected to the bus knows no bound, and its checks refuse nothing for
+  size until it connects. A publish window reads its own deadline first, so a send past that
+  deadline is the `ErrWindowDeadline` on which its caller stops and counts nothing. The size
+  refusal of each of those sends now reads `too large to publish whole: a message of <n> bytes,
+  its headers included, against the server's max payload of <m> bytes`, where a publish's read
+  `an envelope of <n> bytes against the server's max payload of <m> bytes` and a relay frame's
+  `a frame of <n> bytes, headers included, …`; one nats.go makes while the client holds no bound
+  the message is past names the size alone.
+time: 2026-12-07T13:20:32Z
+custom:
+  Issue: INFRA-8446

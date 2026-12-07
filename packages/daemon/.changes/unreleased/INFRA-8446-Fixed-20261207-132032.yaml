@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+    A role message the Envoy listener refuses for itself, a `400` or a `413` with the listener's own
+    error such as a message too large for NATS to take whole, now ends its outbox row, logged at
+    ERROR as `outbox role message refused by the listener and dropped`. Before, the row retried the
+    refusal on its backoff, and each retry met the same refusal. The listener, from the release that
+    carries the same change, counts a message's size before it resolves the role, so a role message
+    past the server's max payload as the daemon sends it meets that `413` whether or not anyone holds
+    the role, where a role nobody held answered `404` before.
+time: 2026-12-07T13:20:32Z
+custom:
+    Issue: INFRA-8446
