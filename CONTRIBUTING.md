@@ -12,7 +12,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   An ordinary pull-request run requests the configured targets except the sixteen held-back slow suites.
   A `lane:<suite>` label enables that suite's held-back targets; a trusted approval of a large pull request requests them all.
   The remote cache decides which requested targets run, with the same flags and keys in each event.
-  `.github/ci-notes/ci.md` lists the lanes, their request rules and the cache contract.
+  The runs that each push to a pull request starts, and the merge queue's run, are the checks.
+  Start no run of `ci.yaml` on a branch by hand (`gh workflow run ci.yaml`) for a result they give.
+  `.github/ci-notes/ci.md` explains the lane policy, its request rules and the cache contract, and names the few results that only a run started by hand gives and who decides on one.
 
 - Every tracked path has a class, the attribute `quality-class` of the root `.gitattributes`: the `lint` job refuses a path with no class, and a ShellCheck error in a shell file the change adds or edits.
   The `quality-report` check lists each standard linter's new and fixed findings on the change and refuses nothing; the repository variable `QUALITY_REPORT=off` turns it off.
