@@ -58,6 +58,8 @@ func TestOneGUIDWithTwoInstallationsIsOneStreamMessage(t *testing.T) {
 		}},
 		{name: "merge_group asking for checks", event: "merge_group", body: mergeGroupBody()},
 		{name: "pull_request opened", event: "pull_request", body: githubFixture(t, "pull-request-opened")},
+		{name: "pull_request opened from a fork, published on its fork lane too", event: "pull_request", body: githubFixture(t, "pull-request-fork-opened")},
+		{name: "pull_request of a deleted fork, published on its fork lane too", event: "pull_request", body: githubFixture(t, "pull-request-fork-deleted")},
 		{name: "pull_request_review submitted", event: "pull_request_review", body: githubFixture(t, "pull-request-review-submitted")},
 		{name: "pull_request_review_comment created", event: "pull_request_review_comment", body: githubFixture(t, "pull-request-review-comment-created")},
 		{name: "push to a branch", event: "push", body: githubFixture(t, "push")},

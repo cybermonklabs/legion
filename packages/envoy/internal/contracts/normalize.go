@@ -54,6 +54,9 @@ const (
 // GithubEnvelopes is the envelopes the listener publishes for one GitHub delivery, in the order it
 // publishes them, and none for a delivery it publishes nowhere.
 //
+// A pull_request event of a pull request whose head is not a branch of the repository itself is
+// published on its fork lane first (githubForkPullRequestCopy), then on its pr.<n> topic.
+//
 // A workflow_run that names a pull request is published nowhere, since the pull request's checks
 // settlement carries it, unless it is a run of CIResultsPath or CIResultsPushPath: Dispatch hears of
 // a CI-results run from its workflow_run event, and a push run of a branch that an open pull
@@ -87,6 +90,12 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 		// session that follows both topics takes the copy first, and its client writes one event id
 		// and dedupe key once, so the session is handed the run once, on the topic that names its
 		// event.
+		return []Envelope{copied, item}
+	}
+	if copied, ok := githubForkPullRequestCopy(input, item); ok {
+		// The fork lane's copy goes first and keeps the envelope's event id and dedupe key, as the
+		// default-branch copy above does: a session that follows both topics takes the copy first,
+		// and its client writes one event id and dedupe key once.
 		return []Envelope{copied, item}
 	}
 	if !githubCommentEvent(input.Event) {
@@ -152,6 +161,31 @@ func githubDefaultBranchWorkflowCopy(input GithubEnvelopeInput, item Envelope) (
 		return Envelope{}, false
 	}
 	item.Topic = topic
+	return item, true
+}
+
+// githubForkPullRequestCopy is item, the envelope of a pull_request event, on its pull request's
+// fork lane (GithubForkPullRequestSubject), and whether the pull request has one. It has one when
+// the event names the pull request's number and its head repository
+// (pull_request.head.repo.full_name) is not the event's repository (githubFullName), compared
+// without case as GitHub compares names. A head repository the event does not name has the copy
+// too: GitHub sends a null head.repo once a fork is deleted, and such a head is no branch of the
+// repository's own. A pull request whose head is a branch of the repository itself has none. GitHub
+// bounds an owner at 39 characters and a name at 100, so the topic is far inside SubjectMaxBytes.
+func githubForkPullRequestCopy(input GithubEnvelopeInput, item Envelope) (Envelope, bool) {
+	if input.Event != "pull_request" {
+		return Envelope{}, false
+	}
+	number := githubNumber(input.Event, input.Body)
+	if number == "" {
+		return Envelope{}, false
+	}
+	head := nestedString(input.Body, "pull_request", "head", "repo", "full_name")
+	if head != "" && strings.EqualFold(head, githubFullName(input.Body)) {
+		return Envelope{}, false
+	}
+	owner, repo := githubRepo(input.Body)
+	item.Topic = GithubForkPullRequestSubject(owner, repo, number)
 	return item, true
 }
 
@@ -541,6 +575,21 @@ func githubRepo(body map[string]any) (string, string) {
 	return owner, repo
 }
 
+// githubFullName is the event's repository as `<owner>/<name>`: repository.full_name, else the
+// owner and the name githubRepo reads, and "" when the body names neither. The payload's repo
+// (githubPayload) and the fork lane's comparison (githubForkPullRequestCopy) both read it, so a
+// consumer compares a payload's head_repo with the repository the copy was decided against.
+func githubFullName(body map[string]any) string {
+	if repo := nestedString(body, "repository", "full_name"); repo != "" {
+		return repo
+	}
+	owner, name := githubRepo(body)
+	if owner == "unknown" || name == "unknown" {
+		return ""
+	}
+	return owner + "/" + name
+}
+
 func ContainsMention(body string, trigger string) bool {
 	body = strings.ToLower(body)
 	trigger = strings.ToLower(strings.TrimSpace(trigger))
@@ -753,14 +802,18 @@ const githubMentionKind = "mention"
 // repository (GithubDefaultBranchWorkflowSubject, githubDefaultBranchWorkflowCopy).
 const githubDefaultBranchKind = "default_branch"
 
+// githubForkKind is the token a pull request's fork-lane copy is published under after the
+// repository (GithubForkPullRequestSubject, githubForkPullRequestCopy).
+const githubForkKind = "fork"
+
 // GithubTopicKinds are the tokens that follow a GitHub topic's owner and name, sorted: every kind
-// and parent kind the two tables name, githubMentionKind, githubJobKind and githubDefaultBranchKind
-// (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A token there that is
-// none of these is not a GitHub topic kind.
+// and parent kind the two tables name, githubMentionKind, githubJobKind, githubDefaultBranchKind
+// and githubForkKind (the push, workflow and checks topics begin `push`, `workflow` and `pr`). A
+// token there that is none of these is not a GitHub topic kind.
 var GithubTopicKinds = githubTopicKinds()
 
 func githubTopicKinds() []string {
-	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind}
+	kinds := []string{githubMentionKind, githubJobKind, githubDefaultBranchKind, githubForkKind}
 	for _, kind := range githubEventKinds {
 		kinds = append(kinds, kind)
 	}
@@ -1082,13 +1135,7 @@ func githubSummary(event string, body map[string]any) string {
 // normalizes. Every event githubEventKinds names has a case here but check_suite, and a check run
 // has one only as a finished Actions job: a pull request's CI folds into the CI store instead.
 func githubPayload(event string, body map[string]any) string {
-	repo := nestedString(body, "repository", "full_name")
-	if repo == "" {
-		owner, name := githubRepo(body)
-		if owner != "unknown" && name != "unknown" {
-			repo = owner + "/" + name
-		}
-	}
+	repo := githubFullName(body)
 	action := stringValue(body["action"])
 	number := githubNumber(event, body)
 

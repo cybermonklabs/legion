@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `githubForkPullRequestSubject(owner, repo, number)` builds a pull request's fork lane,
+  `notifications.github.<owner>.<repo>.fork.pr.<n>`, the owner and the name each written as
+  `sanitizeSubjectSegment` writes them and the number as given, so `"*"` builds the lane's
+  subscription; its type `GithubForkPullRequestSubject` joins the `Subject` union, and
+  `isGithubForkPullRequestSubject(subject)` says whether a subject is one, that wildcard included.
+  The Go side's `contracts.GithubForkPullRequestSubject` is generated from it, and
+  `fixtures/subject-project.json`'s `builders` holds both to one name.
+time: 2026-12-07T03:35:53Z
+custom:
+    Issue: pr7687

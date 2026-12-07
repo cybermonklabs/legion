@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A resumed controller unregisters every fork-lane topic of its stored row
+  (`notifications.github.<owner>.<repo>.fork.pr.*`, `isGithubForkPullRequestSubject`) before it
+  restores the rest, as it does a watched workflow's default-branch topic, so an edge listener that
+  cannot read the project's repositories does not refuse its role claim over it; the controller
+  subscribes to the lane again at its start.
+time: 2026-12-07T03:35:53Z
+custom:
+    Issue: pr7687

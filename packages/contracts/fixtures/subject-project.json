@@ -41,7 +41,17 @@
       "want": "notifications.role._.lead-reviewer"
     },
     { "fn": "legionWakeSubject", "args": ["priv"], "want": "notifications.legion.priv.wake" },
-    { "fn": "legionStateSubject", "args": ["infra"], "want": "notifications.legion.infra.state" }
+    { "fn": "legionStateSubject", "args": ["infra"], "want": "notifications.legion.infra.state" },
+    {
+      "fn": "githubForkPullRequestSubject",
+      "args": ["acme.co", "site.io", "7"],
+      "want": "notifications.github.acme_co.site_io.fork.pr.7"
+    },
+    {
+      "fn": "githubForkPullRequestSubject",
+      "args": ["cybermonklabs", "legion", "*"],
+      "want": "notifications.github.cybermonklabs.legion.fork.pr.*"
+    }
   ],
   "issueProject": [
     { "key": "INFRA-12", "project": "INFRA", "ok": true },
@@ -147,6 +157,12 @@
     },
     {
       "subject": "notifications.github.acme.site_io.default_branch.workflow.ci_yml.completed.schedule",
+      "project": "",
+      "repo": "acme/site_io",
+      "ok": true
+    },
+    {
+      "subject": "notifications.github.acme.site_io.fork.pr.7",
       "project": "",
       "repo": "acme/site_io",
       "ok": true

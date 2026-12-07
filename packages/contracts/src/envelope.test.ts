@@ -6,12 +6,14 @@ import {
   GHOSTWISPR_TOPIC_PREFIX,
   ghostWisprSubject,
   githubDefaultBranchWorkflowSubject,
+  githubForkPullRequestSubject,
   githubJobSubject,
   githubPushSubject,
   githubResourceSubject,
   githubSubject,
   githubWorkflowSubject,
   isGithubDefaultBranchWorkflowSubject,
+  isGithubForkPullRequestSubject,
   legacyAgentSubject,
   SUBJECT_MAX_BYTES,
   sanitizeSubjectSegment,
@@ -530,6 +532,61 @@ describe("githubDefaultBranchWorkflowSubject", () => {
       "notifications.slack.acme.widgets.default_branch.workflow.ci_yml.completed.schedule",
     ]) {
       expect([subject, isGithubDefaultBranchWorkflowSubject(subject)]).toEqual([subject, false]);
+    }
+  });
+});
+
+// A pull request whose head is not a branch of the repository itself is published on its fork lane
+// too, first. The owner and the name are each one segment, sanitized; the number is written as
+// given, so `*` builds the lane's subscription. The Go side's GithubForkPullRequestSubject builds
+// the same subject from the dotted row below (TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment
+// in packages/envoy/internal/contracts), and fixtures/subject-project.json holds both sides to it.
+describe("githubForkPullRequestSubject", () => {
+  test("names the pull request after fork.pr", () => {
+    // The type names the subject too, so a caller that builds one holds its literal.
+    const subject: "notifications.github.cybermonklabs.legion.fork.pr.7169" =
+      githubForkPullRequestSubject("cybermonklabs", "legion", 7169);
+    expect(subject).toBe("notifications.github.cybermonklabs.legion.fork.pr.7169");
+  });
+
+  test("writes a dotted owner and repository each as one segment", () => {
+    expect(githubForkPullRequestSubject("acme.co", "site.io", "7")).toBe(
+      "notifications.github.acme_co.site_io.fork.pr.7"
+    );
+  });
+
+  test("writes the number as given, so a wildcard names every fork pull request", () => {
+    expect(githubForkPullRequestSubject("cybermonklabs", "legion", "*")).toBe(
+      "notifications.github.cybermonklabs.legion.fork.pr.*"
+    );
+  });
+
+  test("is consistent with githubSubject prefix and sits beside the pull request's own subject", () => {
+    const lane = githubForkPullRequestSubject("acme", "widgets", 42);
+    expect(lane.startsWith(`${githubSubject("acme", "widgets", "fork")}.pr.`)).toBe(true);
+    expect(lane).not.toBe(githubResourceSubject("acme", "widgets", "pr", 42));
+  });
+
+  test("isGithubForkPullRequestSubject holds for what it builds and for nothing else", () => {
+    for (const subject of [
+      githubForkPullRequestSubject("acme.co", "site.io", 7),
+      githubForkPullRequestSubject("cybermonklabs", "legion", "*"),
+    ]) {
+      expect([subject, isGithubForkPullRequestSubject(subject)]).toEqual([subject, true]);
+    }
+    for (const subject of [
+      githubResourceSubject("acme", "widgets", "pr", 7),
+      githubSubject("acme", "widgets", "pr.7.review"),
+      githubSubject("acme", "widgets", "fork"),
+      "notifications.github.acme.widgets.fork.pr",
+      "notifications.github.acme.widgets.fork.pr.7.review",
+      "notifications.github.acme.widgets.fork.pr.",
+      "notifications.github.acme..fork.pr.7",
+      "notifications.github.acme.widgets.fork.issue.7",
+      "notifications.slack.acme.widgets.fork.pr.7",
+      githubDefaultBranchWorkflowSubject("acme", "widgets", "ci.yml", "completed", "schedule"),
+    ]) {
+      expect([subject, isGithubForkPullRequestSubject(subject)]).toEqual([subject, false]);
     }
   });
 });

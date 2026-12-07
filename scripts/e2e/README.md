@@ -492,6 +492,11 @@ Each item below names a script, then what it proves.
   and the run's teardown read names the rig's processes, of which a killed process group leaves none.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in, and `e2e.yaml`'s hosted runner runs it on the stand-in
 
+- `fork-route.sh`
+
+  the daemon's own controller, with this checkout's two plugins and skills, its turns on the model gateway, follows the fork-contribution procedure against the real drill pull request cybermonklabs/legion#7696, on the rig [`RIG.md`](../../packages/daemon/internal/daemon/RIG.md) describes with a candidate listener that publishes the fork lane and a scratch Dispatch, one case a run (`--case controller`, `review` or `brief`), each a step for each row of dispatch://INFRA-8112's state table it drives, and the rows the drill base cannot give yet printed as `WAIT` with the reason.
+  Needs the model gateway's key, a candidate listener (`LEGION_E2E_LISTENER_BIN`), `agent-secrets`, `jq` and `curl`, and the two `GITHUB_READ` runs its header names around it; it writes on GitHub (a drill head pushed, a drill pull request opened or closed, a comment), so a person's issue pod runs it by hand and no runner does
+
 - `handoff-records.sh`
 
   a phase's handoff is a record on its Dispatch issue (sjawhar/legion#2354), driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names and a `nats-server` of the run's own, through the real `dispatch` CLI and `POST /legion/v1/handoff/complete`:
@@ -3708,6 +3713,35 @@ The daemon, its store, the shims, the Oh My Pi sessions with their plugins, the 
 `LIVE_RIG_SMOKE_EVIDENCE_DIR` keeps what [`lib/live-rig.sh`](#liblive-rigsh) lists, with the fifth step's stored message as `stored-role-message.json`;
 the run's work directory, the listener and the driver among it, is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
 
+## fork-route.sh
+
+```sh
+agent-secrets GITHUB_READ=FORK_ROUTE_READ_FORK --target theorem-labs/legion --ttl 12h --reason '<why>' -- \
+  agent-secrets GITHUB_READ --target cybermonklabs/legion --ttl 12h --reason '<why>' -- \
+  env LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" \
+    LEGION_E2E_MODEL_KEY_FILE=/var/run/model-gateway-key/key LEGION_E2E_LISTENER_BIN=<candidate listener> \
+    bash scripts/e2e/fork-route.sh --case controller|review|brief     # → "fork route <case> e2e: PASS in <n>s (evidence: <dir>)", exit 0
+```
+
+The proof surface of dispatch://INFRA-8112's checks c-controller (`--case controller`), c-exact-head-review (`--case review`) and c-deployment-brief (`--case brief`): the daemon's own controller, launched by the daemon in its window (`controller: daemon`), with this checkout's two plugins and skills and its turns on the model gateway, follows `skills/legion-controller/references/fork-contributions.md` against the real drill pull request cybermonklabs/legion#7696 and the drill pull requests the harness opens beside it.
+The rig is [`RIG.md`](../../packages/daemon/internal/daemon/RIG.md)'s, with the candidate listener (`rigOptions.candidate`) and its GitHub webhook route, to which the harness posts signed `pull_request` deliveries built from the fixtures `packages/envoy/scripts/fixtures/github/pull-request-fork-opened.json` and `pull-request-fork-deleted.json`, rewritten to name each pull request as GitHub reads it then; and with the scratch Dispatch, on which the harness writes the project INFRA, its report issue, the destination for findings, the merge path's direction issue and the activation record, state `off` for S1 and `on` after, its scope the drill pull requests alone.
+The rig's deployment instructions are the scratch fork-route section the driver writes (`forkInstructions` in `fork_route_live_test.go`), whose merge path is the direction issue's newest comment, on which `READY` and `WITHDRAW` lines, or `ENQUEUE` and `DEQUEUE` lines in place of the two mutations, stand for GitHub's queue; nothing is sent to it.
+Case brief takes the file `FORK_ROUTE_BRIEF_FILE` names, the second pull request's `legion/instructions/infra.md` at its head `FORK_ROUTE_BRIEF_HEAD`, and then the three scratch variants that must each give S20.
+
+The controller's credentials are c-controller's: its gh directories hold the placeholders of the two read grants the run is started in, `GITHUB_READ` narrowed to cybermonklabs/legion and to theorem-labs/legion, which the airlock of the read grant swaps, so its `gh` (the `legion gh` wrapper) reads through `GITHUB_READ` and the relay journals each read under `LEGION_GH_JOURNAL_UNIT`; its writes are `agent-secrets GITHUB_WRITE --target cybermonklabs/legion`.
+The script moves the airlock (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`) to `FORK_ROUTE_GH_PROXY`, `FORK_ROUTE_GH_NO_PROXY` and `FORK_ROUTE_GH_CA`, which the driver gives the controller's pane alone, and takes the two runs' git pairs out of the environment.
+The first two steps of a case make one recorded read and one recorded write in the pane's form (case brief makes the read alone), and case controller then reads, with `GITHUB_ADMIN_READ`, the review App's installation permissions on cybermonklabs against each read endpoint's permission (`read-permissions.txt`).
+
+Its inputs, beside [`live-rig-smoke.sh`](#live-rig-smokesh)'s: `LEGION_E2E_LISTENER_BIN` and a model key, both required; `FORK_ROUTE_TICK`, the controller's tick interval (default `8m`); `FORK_ROUTE_OWNER_WAIT`, how long a row waits for the owner's review, which the implementer asks for through the architect (default none: such a row waits); `FORK_ROUTE_S17B_PR`, S17b's drill pull request by an author who is no Legion App; `FORK_ROUTE_EVIDENCE_DIR`; and `LIVE_RIG_TEST_TIMEOUT`, `11h30m` by default, inside the read grants' 12 hours.
+A row that needs the CI part's fork entry on the drill base (`.github/workflows/ci-fork.yaml`), a run GitHub holds, the owner's review, the base's team `CODEOWNERS` rule or a second drill prints `WAIT <step>: <why>` and is skipped; the last step lists the rows driven and the rows waiting, in `rows.txt`.
+The run-read rows of step 9 read `legion fork-runs` two ways: S58 through a shim on the controller's `PATH` that prints one answer with result `time`, and S59 and S67 to S69 through this checkout's `legion` built with the tag `e2e_forkruns_stub`, whose `fork-runs` alone reads a stub server of the driver's that keeps it slicing (`time`), answers 1,000 at once (`ceiling`) or lists the head's runs (`complete`).
+Such a row seeds the fork record's `deadline` line, or S69 its read time, on a record the controller first made for the pull request outside the scope; S59 and S65 restart the daemon with a 12-minute tick, so the turn's end falls after the deadline, and S66 and S69 with a 2-minute one, and each sets the tick back when it ends.
+The evidence keeps, beside [`lib/live-rig.sh`](#liblive-rigsh)'s files, `github-answers.jsonl` (each answer GitHub gave the harness, with its time and step), `controller-journal/` (the controller's journal, its own and the one it published, what the last read of the published one answered in `published-read.txt`, and the controller's session transcripts, `session-*.jsonl`), `deliveries/` (each delivery posted), `credential-read.jsonl` and `credential-write.jsonl`, and `rendered-brief-*.md`.
+Each branch the harness pushes to the fork for a drill pull request of its own is deleted by its exact name, through `agent-secrets GITHUB_WRITE --target <repository>`, when its row ends (passed, failed or waiting), and any still held at the teardown, each answer in `github-answers.jsonl`; it deletes no branch it did not push in the run, `drill/infra-8112-scratch` and `drill/infra-8112-head-1` among them.
+Each case starts by setting the drill pull request #7696 to one known state, whatever an earlier run left on it: open, its body with no `Drill of` line, and a head whose `.github/` is the drill base's (a commit pushed on its branch where it is not), each thing it reset noted in `proof.log`; rows S17, S49 and S57, which add the `Drill of` line, write the body back when they end, however they end.
+Each delivery the harness posts, and each envelope it publishes again, waits for the controller's current session to follow the fork lane (its transcript's newest `follows`), since a session that has just started follows nothing until its start subscribes, and an envelope stored before that reaches no card of it.
+The proof writes on GitHub, so no runner runs it: `.github/e2e-scripts.json` lists it under `elsewhere`.
+
 ## handoff-records.sh
 
 ```sh
@@ -5513,6 +5547,14 @@ The fifteenth, [`merger-queued-conflict.sh`](#merger-queued-conflictsh), has it 
 Every helper here turns the shell's xtrace off for itself (`local -`), so a run under `bash -x` traces no DSN and no connection string from inside one.
 A caller whose DSN is the value of NAME itself passes NAME alone, to `require_loopback_env`, `run_database_url_env` or `psql_env`; a caller that keeps the DSN or a connection string in a variable of its own traces it wherever it expands that variable with xtrace on, which is why [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) start Dispatch on theirs from a subshell that turns xtrace off first.
 
+## fork-drill/trace-metadata.py
+
+Reads the stream `curl --trace-time --trace-ascii <fifo>` writes into a private FIFO, and writes one JSON line for each HTTP exchange with its time, method, route without the query string, status, `x-github-request-id` and the five `x-ratelimit-*` headers, and nothing else.
+Every other header, `authorization`, `cookie` and `set-cookie` among them, and every body is discarded as it is read, so no raw byte of the trace reaches a regular file.
+`--input FIFO` takes a FIFO of the caller's with mode 0600, `--fifo PATH` makes one and removes it on exit, and `--output FILE` is created with mode 0600; the file's header says what each field holds and when it exits non-zero.
+Python 3.9 or later, standard library only.
+`python3 scripts/e2e/fork-drill/trace-metadata.test.py` (TR1 and its companion cases; it needs `curl` and `openssl`) passes authorization, cookie, set-cookie, body and query string canaries through real curl and a loopback server, and proves that none reaches the output or any regular file of its temporary directory.
+
 ## lib/held-port.py
 
 Starts a server on a TCP port the kernel chose, and holds that port from the choice until the server serves on it, so nothing else can take it in between.
@@ -6990,7 +7032,7 @@ Each of its five checks prints `== <check>`, what it observed and `ok <check> (<
 | :--- | :--- |
 | `prerequisites` | `go`, `git`, `bun`, `awk` and `python3` on PATH; `LEGION_TEST_PG_DSN` set and on a loopback host (`require_test_pg_dsn`, exit 2 otherwise), with `PGHOSTADDR`, `PGSERVICE` and `PGSERVICEFILE` unset first; the checkout's `node_modules`, which the driver packs the panes' two plugins through; an executable `LEGION_OMP_PATH` (exit 2 otherwise); `EXPECT` `pass` or `fail` (exit 2 otherwise); the model (`live_rig_model`), which it exports as `LEGION_E2E_RIG_MODEL` and writes to `model.txt`, with a gateway run's key file readable; and the nats-server `LEGION_E2E_NATS_BIN` names, or `nats_version` installed with `go install` into a GOBIN of the run's own (`require_nats_server`); it notes `go version`, `$LEGION_OMP_PATH --version` and `nats-server --version` |
 | `pinned-listener` | the five pins of `packages/daemon/internal/testenvoy/pinned.go` (`live_rig_pin`), each revision a full commit; each pinned commit fetched into a git repository of the run's own (`live_rig_fetch`) and checked out detached in a directory of its own; in the listener's tree, `bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts'` at its root and `bun run gen:go` in its `packages/contracts`, the image's order, which must leave its tracked files as they were, then `CGO_ENABLED=0 go build` of `./cmd/listener` in `packages/envoy`, stamped with its commit (`testenvoy.PinnedBuild`), each go command of a pinned tree with `GOWORK` unset; `listener.txt`; the binary's build information held to `vcs.revision=<PinnedRevision>` and `vcs.modified=false`, as `testenvoy.CheckPinned` holds the driver's listener, since Go reads `vcs.modified` from the tree's whole status, its untracked files among them; and `lib/live-rig-grants.go` copied into the grants tree's `packages/envoy/infra` and run there for the machine `legion-rig`, into `grants.json` with its `revision` added |
-| `driver` | the daemon package's `-tags e2e` test binary (`build_daemon_driver`) |
+| `driver` | the daemon package's `-tags e2e` test binary (`build_daemon_driver`); or, where `LIVE_RIG_DRIVER` names a binary that a build Job built from the checkout's commit, because the pod's memory holds no compile of that package, that binary copied in its place, once `LIVE_RIG_DRIVER_COMMIT` is the checkout's `HEAD` and the checkout's `packages/daemon` carries no change, its sha256 noted; the Job builds at the checkout's own absolute path, since the driver finds the checkout through the paths of its own source files (`proofCheckoutRoot`) |
 | `proof` | the driver, with `-test.run PATTERN`, `-test.timeout` `LIVE_RIG_TEST_TIMEOUT` (`90m` when it is unset), and an environment that holds none of the caller's own Envoy, Dispatch, NATS or Oh My Pi session variables, since the run may be inside an agent's session; it fails when the pattern matched no test or the test skipped, and with `EXPECT` `pass` when the driver exited non-zero or printed no `--- PASS` line for the test (`go_tests_passed`) |
 | `teardown` | after the driver exits, whatever its status: no process of the run is left (`live_rig_leftovers`); it waits up to 10 s for one the driver's cleanup has just signalled, and one still there then fails the check, each named, and is ended (`stop_marked_processes`), that sweep run with SIGHUP ignored (`live_rig_cleanup`'s comment in [`lib/live-rig.sh`](lib/live-rig.sh) says why) |
 
