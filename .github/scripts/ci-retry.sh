@@ -244,13 +244,13 @@ fi
 #                  GitHub API its github backend reads. 403 is not in it: api.github.com answers a
 #                  rate limit with a 403.
 #   gcloud         the Google Cloud SDK's install.sh, run under CLOUDSDK_CORE_VERBOSITY=debug by the
-#                  gcloud RUN of packages/daemon/docker/worker.Dockerfile: the line the SDK's
-#                  urllib3 logs from the status of its component list's read,
-#                  `DEBUG: http://127.0.0.1:<port> "GET /components-2.json HTTP/1.1" 404 40` (SDK
-#                  594.0.0, 2026-12-06, from a stand-in for the list), and 401, 403, 410, a size of
-#                  `None`, and `https://dl.google.com:443 "GET /dl/cloudsdk/channels/rapid/
-#                  components-2.json …`, the list's own address. Its `ERROR:` line is the same for
-#                  a 404 as for a 504; the `DEBUG:` line is not, and it holds no header or body.
+#                  gcloud RUN of packages/daemon/docker/worker.Dockerfile. A checksum-verified fresh
+#                  594.0.0 archive, with no installation properties or snapshot override, ran the
+#                  CI flags on 2026-12-06 through a TLS stand-in for the production list. urllib3
+#                  logged `DEBUG: https://dl.google.com:443 "GET /dl/cloudsdk/channels/rapid/
+#                  components-2.json HTTP/1.1" 404 40` for four requests, exit 1; 504 made one,
+#                  exit 1. The pattern also reads 401, 403 and 410 from that status field and a
+#                  numeric size. Neither capture holds a header or the stand-in's body marker.
 # gh is not in it: gh writes a server's message in front of its own `(HTTP 404)`, and a message
 # holding a newline puts a whole `gh: Not Found (HTTP 404)` line in a 504's error, which
 # .github/scripts/check-private-names-keys.test.sh drives and requires five reads of. gh's answer
@@ -349,8 +349,8 @@ retry_fetch() {
   permanent_default=$permanent_default'|^error: no such release: '
   # mise
   permanent_default=$permanent_default'|^mise ERROR Failed to install [^ ]+: HTTP status client error \((401|404) [^)]*\) for url \('
-  # Google Cloud SDK install.sh, under CLOUDSDK_CORE_VERBOSITY=debug
-  permanent_default=$permanent_default'|^DEBUG: https?://(dl\.google\.com|127\.0\.0\.1):[0-9]+ "GET (/dl/cloudsdk/channels/rapid)?/components-2\.json HTTP/1\.1" (401|403|404|410) ([0-9]+|None)$'
+  # gcloud install.sh, under CLOUDSDK_CORE_VERBOSITY=debug
+  permanent_default=$permanent_default'|^DEBUG: https://dl\.google\.com:443 "GET /dl/cloudsdk/channels/rapid/components-2\.json HTTP/1\.1" (401|403|404|410) [0-9]+$'
 
   if [ "$#" -lt 3 ]; then
     echo "::error::retry_fetch takes <what> <per-attempt bound in seconds> -- <command...>, and got $# argument(s)" >&2

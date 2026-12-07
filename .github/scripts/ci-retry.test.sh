@@ -285,7 +285,7 @@ check "and its last line is the error annotation, naming the download and the at
 
 echo "case: a hostile body stays inside the stop block, under each caller's own shell options"
 # A branch of the helper can pass when driven bare and KILL THE CALLER when driven under the
-# flags a caller really sets (round 22 of dispatch://INFRA-1545 found one), so this case drives
+# flags a caller really sets, so this case drives
 # the helper under both: `bash --noprofile --norc -eo pipefail`, GitHub's `shell: bash` for every
 # composite action, and `dash -eu`, which scripts/go-third-party-notices.sh uses. dash sets no
 # BASH_SOURCE, so its caller sources ci-log-guard.sh before the helper, as that script does.
@@ -293,6 +293,9 @@ echo "case: a hostile body stays inside the stop block, under each caller's own 
 mkdir -p "$work/stub"
 cat > "$work/stub/sleep" <<'STUB'
 #!/usr/bin/env bash
+if [ -n "${CI_RETRY_SLEEP_LOG:-}" ]; then
+  printf '%s\n' "$*" >> "$CI_RETRY_SLEEP_LOG"
+fi
 exit 0
 STUB
 chmod +x "$work/stub/sleep"
@@ -1021,6 +1024,10 @@ repository, out = sys.argv[1:3]
 os.makedirs(out)
 files = ["packages/daemon/docker/worker.Dockerfile", "packages/envoy/docker/Dockerfile",
          "packages/envoy/infra/host/heldportwrapper/Dockerfile", ".github/docker/browser.Dockerfile"]
+# Each RUN must hold exactly its tools' pieces of the helper's default, in the same order.
+with open(os.path.join(repository, ".github/scripts/ci-retry.sh")) as handle:
+    pieces = [(tool.split()[0].lower(), pattern.removeprefix("|")) for tool, pattern in re.findall(
+        r"^  # ([^\n]+)\n  permanent_default=(?:\$permanent_default)?'([^'\n]*)'", handle.read(), re.M)]
 # The tool of each retried command: its command word, the first that is no `env` and no
 # assignment, by its base name (corepack's shims, the loop's "$shim" among them, are corepack's),
 # or Playwright where any word of the command ends playwright-core/cli.js, the installer node runs.
@@ -1065,6 +1072,8 @@ for name in files:
                 f.write(text[begin:end] + "\n")
             with open(base + ".pattern", "w") as f:
                 f.write("MISSING\n" if pattern is None else pattern.group(1) + "\n")
+            with open(base + ".expected", "w") as f:
+                f.write("|".join(piece for tool, piece in pieces if tool in ran) + "\n")
             with open(base + ".tools", "w") as f:
                 f.write(" ".join(sorted(ran - {"none"})) + "\n")
         start = None
@@ -1086,6 +1095,8 @@ for (( n = 1; n <= copies; n++ )); do
   pattern=$(cat "$work/copies/$n.pattern")
   check "$where: its RUN sets its pattern in one shell variable before retry()" \
     "$(is "$([ "$pattern" = MISSING ] && echo missing || echo set)" set)"
+  check "$where: its pattern equals its tools' pieces of permanent_default, character for character" \
+    "$(cmp -s "$work/copies/$n.pattern" "$work/copies/$n.expected" && echo true || echo false)"
   read -r -a ran < "$work/copies/$n.tools" || ran=()
   samples=()
   for tool in ${ran[@]+"${ran[@]}"}; do
@@ -1141,7 +1152,8 @@ done
 # gh_raw_url that names the origin, under the stand-in curl's cut ladder below, and the mise
 # archive's status-reading loop. Each must fail a 404 at its one request with no file left, fetch a
 # 503 and then the file, fail a 503 that lasts, ask five times for a 501 or a 505 that lasts, and
-# fetch a 501 then the file. Only the shell's added waits are stubbed; curl's ladder is cut.
+# fetch a 501 then the file. The sleep stub records the shell's waits without sleeping; curl's
+# ladder is cut. Each 501/505 failure must request exactly 10, 20, 40 and 80 seconds of sleep.
 mkdir -p "$work/cut-curl"
 printf '#!/bin/sh\nexec %q "$@" --retry-max-time 1\n' "$(command -v curl)" > "$work/cut-curl/curl"
 chmod +x "$work/cut-curl/curl"
@@ -1151,16 +1163,18 @@ import sys
 
 path, out = sys.argv[1:3]
 text = open(path).read().replace("\\\n", "")
-notices = re.search(r"    (?:ask|fetch)\(\) \{.*?    head_check\(\) \{.*?; \};", text).group(0)
+notices = re.search(r"    ask\(\) \{.*?    head_check\(\) \{.*?; \};", text).group(0)
 notices = notices.replace('"/in/$4"', '"$NOTICES_IN/$4"')
 mise = re.search(r"(?:n=1; while :; do )?code=\$\(curl [^\n]*?mise\.tar\.gz.*?(?:exit 22 ;; esac;|exit 22; done;)", text).group(0)
 open(out + "/notices.sh", "w").write(notices + "\n")
 open(out + "/mise.sh", "w").write(mise + "\n")
 PY
 run_notices() {
+  sleep_log="$work/notices-$1.sleep"
+  : > "$sleep_log"
   set +e
   mkdir -p "$work/in"
-  out=$(PATH="$work/cut-curl:$work/stub:$PATH" NOTICES_IN="$work/in" dash -c '
+  out=$(CI_RETRY_SLEEP_LOG="$sleep_log" PATH="$work/cut-curl:$work/stub:$PATH" NOTICES_IN="$work/in" dash -c '
     gh_raw_url() { printf "%s/%s" "$1" "$3"; }
     . "$2/notices.sh"
     "$3" "$1" tag "$4" got' notices "$origin" "$work" "$1" "$2" 2>&1)
@@ -1168,8 +1182,10 @@ run_notices() {
   set -e
 }
 run_mise() {
+  sleep_log="$work/mise.sleep"
+  : > "$sleep_log"
   set +e
-  out=$(PATH="$work/cut-curl:$work/stub:$PATH" t="$work/mise" u="$origin/$1" dash -c 'set -eu; mkdir -p "$t"; . "$1/mise.sh"' mise "$work" 2>&1)
+  out=$(CI_RETRY_SLEEP_LOG="$sleep_log" PATH="$work/cut-curl:$work/stub:$PATH" t="$work/mise" u="$origin/$1" dash -c 'set -eu; mkdir -p "$t"; . "$1/mise.sh"' mise "$work" 2>&1)
   status=$?
   set -e
 }
@@ -1212,6 +1228,8 @@ for operation in fetch head_check mise; do
     if [ "$operation" = mise ]; then run_mise "${path#/}"; else run_notices "$operation" "${path#/}"; fi
     check "$operation HTTP $code: returns 22 after five requests, naming the status" \
       "$(is "$status|$(requests "$path")|$(contains "$out" "answered HTTP $code\$")" '22|5|true')"
+    check "$operation HTTP $code: sleeps exactly 10, 20, 40 and 80 s" \
+      "$(is "$(cat "$sleep_log")" "$(printf '10\n20\n40\n80')")"
     if [ "$operation" = fetch ]; then
       check "$operation HTTP $code: no file left" "$(is "$([ -e "$work/in/got" ] && echo left || echo none)" none)"
     elif [ "$operation" = mise ]; then
@@ -1233,10 +1251,12 @@ awk '/^pinned_omp_sha256\(\) \{$/ { on = 1 } on { print } on && /^}$/ { exit }' 
 omp_digest=$(sha256sum "$work/omp.tar.gz" | cut -d ' ' -f 1)
 omp_binary=$(sha256sum "$work/omp-archive/omp-v1.2.3/bin/omp" | cut -d ' ' -f 1)
 run_pinned() {
+  sleep_log="$work/pinned-omp.sleep"
+  : > "$sleep_log"
   rm -rf "$work/rig-work"
   mkdir -p "$work/rig-work"
   set +e
-  out=$(PATH="$work/cut-curl:$work/stub:$PATH" SKILL_SCENARIOS_OMP_RELEASES="$origin" work="$work/rig-work" bash -c '
+  out=$(CI_RETRY_SLEEP_LOG="$sleep_log" PATH="$work/cut-curl:$work/stub:$PATH" SKILL_SCENARIOS_OMP_RELEASES="$origin" work="$work/rig-work" bash -c '
     fail() { echo "fail: $*" >&2; exit 1; }
     . "$1"
     pinned_omp_sha256 github:o/r@1.2.3 "$2"' rig "$work/pinned-omp.sh" "$1" 2>&1)
@@ -1270,6 +1290,8 @@ for code in 501 505; do
   run_pinned "$omp_digest"
   check "rig HTTP $code: fails after five requests, naming the status" \
     "$(is "$status|$(requests "$omp_path")|$(contains "$out" "it answered HTTP $code\$")" '1|5|true')"
+  check "pinned_omp_sha256 HTTP $code: sleeps exactly 10, 20, 40 and 80 s" \
+    "$(is "$(cat "$sleep_log")" "$(printf '10\n20\n40\n80')")"
   check "rig HTTP $code: no archive left" \
     "$(is "$(find "$work/rig-work/pinned-omp" -name '*.tar.gz' -print)" '')"
 done

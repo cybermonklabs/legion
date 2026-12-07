@@ -350,7 +350,9 @@ The proof job runs the branch's scripts, the binaries it builds and a kind clust
 
 The step's limit is 42 minutes, set while the script waited for the whole run: worker-image.yaml's build job allows 30 and its attest job 10, which left 2 for runners when both jobs ran to their limits.
 The script now waits for the build job alone, so the limit leaves 12 for runners.
-Each of the script's reads goes through `retry_fetch`'s ladder, which outlasts a minute of 504s in its first three waits, 10 + 20 + 40 = 70 s, so such an outage takes about a minute of those 12.
+Each read uses `retry_fetch`.
+Its first three waits total 10 + 20 + 40 = 70 s, which outlasts a minute of 504s.
+That delay fits within the 12-minute margin.
 A reused run was dispatched before the step started, so waiting on it takes no longer than waiting on a run the step dispatches.
 The dispatch that captured .github/scripts/testdata/dispatch-worker-image, run 47550988866, had completed when it was read 19 minutes after it was dispatched (17:59Z and 18:18Z on 2026-12-05).
 The job's 45 minutes add the checkout's 3.

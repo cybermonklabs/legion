@@ -71,8 +71,9 @@ images jobs as the third term above says:
   that build and no other fetch but the ci-ok report: 1800 s, the 30 minutes the job carried,
   which holds its build, plus the `go mod download` that packages/daemon/docker/worker.Dockerfile
   runs in its `go` stage, 5 x 900 + 150 = 4650 s. That key names no measured build of its own, so
-  its 1800 s is the measured term here too. Its Dockerfile makes 43 inline retries in 20 RUN lines
-  and 25 curl ladders in two (mise's tarball, and the notices stage's 17 reads and 7 HEAD checks).
+  its 1800 s is the measured term here too. For these 60 s outages its Dockerfile makes 43 inline
+  retries in 20 RUN lines and 25 curl ladders in two (mise's tarball, and the notices stage's
+  17 reads and 7 HEAD checks).
   The failed attempts of all but four took 337.0 s in job 138409597020, 338 s rounded up: the go-modules
   download's four, 133.2 s; the plugin workspace install's one, 56.8 s; the runtime-base RUN's apt
   and pgdg calls, 45.9 s; the three other `apt-get update` calls' three each, 64.2 s; the
@@ -82,7 +83,11 @@ images jobs as the third term above says:
   stage's `apk add` failed an attempt in 0.753 s on a 504 for Alpine's index in job
   143681402394, which 1 s rounds up, and a curl attempt that met the proxy's 504 failed in
   0.142 s in job 143681402503 (the toolchain stage's uv download). That is 4 x 4 x 1 = 16 s, and
-  338 + 16 = 354 s.
+  338 + 16 = 354 s. The merged tar RUNs use `retry 65` for each file address, not 300 s attempts.
+  `fetch()` tries the next address only after the current address's ladder gives up.
+  That ladder's 150 s of sleeps alone outlasts a 60 s outage, so no arm reaches a fallback address.
+  The three file downloads therefore still count as three calls in the 43, and their failed
+  attempts keep the 1 s charge. Neither the call count nor the 16 s addition changes.
   1800 + 4650 + 20 + 43 x 150 + 25 x 127 + 354 = 16449 s.
 - The Envoy image: the key of `.github/workflows/ci-job-envoy-smoke.yaml`'s job, whose comment
   names this build's own 203 s (job 133743044741), plus the `bun install` and the `go mod
@@ -335,8 +340,18 @@ modernc.org's, and the ones codeberg.org, git.sr.ht, dmitri.shuralyov.com and go
 themselves. The go-notices stage's go-licenses report reads the same pages unretried, and a page
 it cannot read leaves only that module's license URL unknown, which the notices do not print. The
 tar stage's three fetching RUNs retry too: its `apk add` reads Alpine's index and its packages
-from dl-cdn.alpinelinux.org, as go-base's does, and its two downloads after it are musl's release
-from musl.libc.org and Ubuntu's two tar source files from launchpad.net and launchpadlibrarian.net.
+from dl-cdn.alpinelinux.org, as go-base's does. The next RUN fetches
+`https://musl.libc.org/releases/musl-${MUSL_VERSION}.tar.gz`, then tries
+`https://distfiles.alpinelinux.org/distfiles/edge/musl-${MUSL_VERSION}.tar.gz` and
+`https://distfiles.alpinelinux.org/distfiles/v${branch}/musl-${MUSL_VERSION}.tar.gz`, in that order,
+where `branch` is the first two fields of `/etc/alpine-release`.
+The third RUN fetches each of `tar_${TAR_VERSION%-*}.orig.tar.xz` and `tar_${TAR_VERSION}.debian.tar.xz`
+from `https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/${TAR_VERSION}/${file}`,
+which redirects to launchpadlibrarian.net, then tries
+`https://snapshot.ubuntu.com/ubuntu/${UBUNTU_SNAPSHOT}/pool/main/t/tar/${file}` and
+`https://archive.ubuntu.com/ubuntu/pool/main/t/tar/${file}`, in that order.
+Each address goes through the canonical `retry 65`: curl has a 15 s connect timeout and a
+60 s transfer limit, inside the retry's 65 s per-attempt bound.
 And Oh My Pi's model catalog, which images job 138228770096 showed passing (round 62):
 api.commandcode.ai (commandcode.ai), api.kilo.ai (kilo.ai), api.venice.ai (venice.ai),
 catalog.stencil.so (stencil.so), coding-intl.dashscope.aliyuncs.com (aliyuncs.com),
@@ -406,7 +421,10 @@ comes in a clean no-cache build:
   that faults them with raw.githubusercontent.com opens its outage there and leaves the notices
   stage's fetches outside it: in job 143866572349, launchpad.net, first requested at 66.7 s, opened
   that run's only outage, and raw.githubusercontent.com came at 144.3 s, after it ended, not
-  faulted.
+  faulted. Each source file now has snapshot.ubuntu.com and archive.ubuntu.com fallback addresses,
+  as the tar RUNs above describe. No arm reaches those addresses, or musl's distfiles.alpinelinux.org
+  fallback paths, in a 60 s outage: the first address's ladder outlasts the outage and recovers
+  before `fetch()` can try the next address.
 
 THE STATED LIMIT. Six RUN lines met no faulted request in any run at c7939327bc14, read from its
 run 45590427437 (dispatch://INFRA-1545/artifact/r67-image-run-coverage-md). Five of them stay this

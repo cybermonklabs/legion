@@ -1,5 +1,5 @@
-verifying example.com/x@v1.0.0/go.mod: checksum mismatch
-	downloaded: h1:cq1Wlc5Q/3TKMd9Nt+I/D/H5kAJrHbzSCzH20/f7O0w=
+verifying github.com/nats-io/nats-server/v2@v2.15.1/go.mod: checksum mismatch
+	downloaded: h1:yeuYRtKVKIFtmMz2/YPk+6hvmNBnk+WwTUzErBdH6IE=
 	go.sum:     h1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=
 
 SECURITY ERROR

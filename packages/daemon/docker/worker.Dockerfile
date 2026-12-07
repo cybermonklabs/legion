@@ -1102,18 +1102,18 @@ RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)
 # The RUN's `permanent` holds curl's piece, for the archive, and the SDK's, for its component
 # list. install.sh's `ERROR:` line is the same for a 404 as for a 504, so the RUN runs it under
 # CLOUDSDK_CORE_VERBOSITY=debug, which sets the SDK's verbosity for that one command and writes no
-# configuration. The SDK's urllib3 then logs each read of the list with its status, as `DEBUG:
-# https://dl.google.com:443 "GET /dl/cloudsdk/channels/rapid/components-2.json HTTP/1.1" 404
-# <size>`, and no header or body (CLOUDSDK_CORE_LOG_HTTP would log both, and stays unset).
-# Measured on 2026-12-06 with this ARG's 594.0.0 and the flags below, the list read from a
-# stand-in on 127.0.0.1 through CLOUDSDK_COMPONENT_MANAGER_SNAPSHOT_URL, whose body held a fake
-# `HTTP/1.1 404` that no line printed: answered 404, install.sh asked four times, logging `"GET
-# /components-2.json HTTP/1.1" 404 40` each time, and exited 1, so the retry stops there; answered
-# 504, it asked once, logged `… 504 40` and exited 1, and the retry goes on
+# configuration. The SDK's urllib3 logs the response's status and numeric size without headers or
+# bodies (CLOUDSDK_CORE_LOG_HTTP would log both, and stays unset).
+# Measured on 2026-12-06 with a checksum-verified fresh 594.0.0 archive and the CI flags below,
+# with no installation properties or snapshot override, through a TLS stand-in for dl.google.com:443.
+# For a 404 it made four requests, each logged as
+# `DEBUG: https://dl.google.com:443 "GET /dl/cloudsdk/channels/rapid/components-2.json HTTP/1.1" 404 40`,
+# and exited 1, so the outer retry stops there. For a 504 it made one request, logged `... 504 40`,
+# and exited 1, so the outer retry goes on. Neither capture holds the body marker or credentials
 # (.github/scripts/testdata/permanent-answers/gcloud-install-*).
 ARG GCLOUD_VERSION
 ARG GCLOUD_SHA256
-RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^DEBUG: https?://(dl\.google\.com|127\.0\.0\.1):[0-9]+ "GET (/dl/cloudsdk/channels/rapid)?/components-2\.json HTTP/1\.1" (401|403|404|410) ([0-9]+|None)$'; \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)|^DEBUG: https://dl\.google\.com:443 "GET /dl/cloudsdk/channels/rapid/components-2\.json HTTP/1\.1" (401|403|404|410) [0-9]+$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
   echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
