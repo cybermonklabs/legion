@@ -72,9 +72,11 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatal("no embedded migration differs from testdata/older_migrations.txt")
 	}
 
-	// wantAboveAccessRead is each of this change's eleven migrations' exact locks above ACCESS
+	// wantAboveAccessRead is each of this change's fourteen migrations' exact locks above ACCESS
 	// SHARE on relations that existed before this change, keyed by migration stem, with each
-	// relation's lock modes in ascending alphabetical order.
+	// relation's lock modes in ascending alphabetical order. The last three hold issues to SHARE
+	// UPDATE EXCLUSIVE, which no read or write of an issue waits on: the fillfactor change, the
+	// concurrent build of issues_in_flight_projects, and the concurrent drop of issues_in_flight.
 	wantAboveAccessRead := map[string]map[string][]string{
 		"20261116081010_block_pointer_targets_present": {},
 		"20261116172615_graph_nodes_proposed_index": {
@@ -105,6 +107,15 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		"20261206140000_refs_store_forms_owed": {},
 		"20261206140100_refs_forms_store_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
+		},
+		"20261205093459_issues_fillfactor": {
+			"issues": {"ShareUpdateExclusiveLock"},
+		},
+		"20261207080200_issues_in_flight_projects": {
+			"issues": {"ShareUpdateExclusiveLock"},
+		},
+		"20261207080201_drop_issues_in_flight": {
+			"issues": {"ShareUpdateExclusiveLock"},
 		},
 	}
 
@@ -307,12 +318,20 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			continue
 		}
 
-		// A non-transactional migration builds its index concurrently. A third connection holds
-		// ROW EXCLUSIVE on every table pgmigrate.TouchedTables names for the migration, so the
-		// build waits on that transaction after it takes its own lock. The test reads pg_locks
-		// from db.Pool while the build waits, then releases the holder and waits for the
-		// migration to finish.
-		tables := pgmigrate.TouchedTables(m.SQL)
+		// A non-transactional migration builds or drops an index concurrently. A third connection
+		// holds ROW EXCLUSIVE on every table the census reads for the migration
+		// (pgmigrate.CensusTables), the table of an index a drop drops among them, so the statement
+		// waits on that transaction after it takes its own lock. The test reads pg_locks from
+		// db.Pool while the statement waits, then releases the holder and waits for the migration
+		// to finish.
+		reading, err := pgmigrate.CensusTables(ctx, db.Pool, m.SQL)
+		if err != nil {
+			t.Fatalf("read the tables %s locks: %v", m.Name, err)
+		}
+		tables := make([]string, 0, len(reading))
+		for _, table := range reading {
+			tables = append(tables, table.Name)
+		}
 		if len(tables) == 0 {
 			t.Fatalf("non-transactional migration %s names no table to lock", m.Name)
 		}
