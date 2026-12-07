@@ -788,3 +788,168 @@ test("a kept Change discarded from Pending changes while the card's Send reads t
     documentText.mockRestore();
   }
 });
+
+/** The read of the decision's document a Change's Send makes, as Dispatch answers it. */
+const documentAnswer = (): ArtifactText => ({
+  markdown: words,
+  markdown_tree: displayTree(words),
+  token: "token",
+  unsettled: false,
+  version: 1,
+});
+
+/** `card` as the comments margin draws it, over `client`. */
+function drawnCard(client: QueryClient, card: DecisionMarginItem) {
+  return renderPlain(
+    <QueryClientProvider client={client}>
+      <MemoryRouter>
+        <DecisionCard
+          isClosed={false}
+          issueKey="CORE-1"
+          item={card}
+          onSelect={() => {}}
+          selected={false}
+          statementExcerpt={NO_EXCERPT}
+        />
+      </MemoryRouter>
+    </QueryClientProvider>
+  );
+}
+
+/** Page 1 of a reload that keeps the card's Change: its form sends "Keep one table.", whose
+ *  request goes out, or, where `held`, which another tab's sign-out holds, so that it never goes
+ *  out. Answers the key it was pressed under and what the tab keeps of it, which page 2 takes up
+ *  (`reloadWith`). */
+async function keptCardChange(
+  card: DecisionMarginItem,
+  { held = false }: { held?: boolean } = {}
+): Promise<{ key: string; kept: Record<string, unknown> }> {
+  const before = signedInClient();
+  const beforeWrites = writesOf(before);
+  if (held) beforeWrites.holdFor("alice");
+  const first = drawnCard(before, card);
+  try {
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Change" }));
+    await user.type(screen.getByLabelText("Your change", { exact: false }), "Keep one table.");
+    await user.click(screen.getByRole("button", { name: "Send change" }));
+    await waitFor(() => expect(beforeWrites.rows()[0]?.sent).toBe(!held));
+    const key = beforeWrites.rows()[0]?.key ?? "";
+    return { key, kept: keptWriteOf(key) };
+  } finally {
+    first.unmount();
+    beforeWrites.clear();
+  }
+}
+
+// A kept Change's Send on the card that Dispatch refuses leaves the reader's words where the card
+// sends them again: the Send opens the form with the kept words in its field, and the refusal
+// leaves them there, with the refusal said under them.
+test("a kept Change's Send on the card that Dispatch refuses keeps its words in the form", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
+    documentAnswer()
+  );
+  const card = item({});
+  try {
+    const { key, kept } = await keptCardChange(card);
+
+    // Page 2, after the reload: the kept Change's Send, which Dispatch refuses.
+    const { client, writes } = reloadWith(key, kept);
+    const second = drawnCard(client, card);
+    try {
+      const user = userEvent.setup();
+      const send = await screen.findByRole("button", { name: "Send change" });
+      posted.mockRejectedValue(
+        new ApiError(409, { code: "QUOTE_NOT_FOUND", error: "the quote is not in the document" })
+      );
+      await user.click(send);
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe("the quote is not in the document");
+      expect(screen.getByLabelText("Your change", { exact: false })).toHaveValue("Keep one table.");
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    documentText.mockRestore();
+  }
+});
+
+// A Change the reader cancels while its send is out is not lost with the form: where Dispatch
+// refuses it, the form opens again with the reader's words and the refusal, to send them again.
+test("a Change cancelled on the card while its send is out opens again with its words when Dispatch refuses it", async () => {
+  const refusal = Promise.withResolvers<never>();
+  const posted = answerIssueComments().mockImplementation(() => refusal.promise);
+  const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
+    documentAnswer()
+  );
+  const client = signedInClient();
+  const view = drawnCard(client, item({}));
+  try {
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Change" }));
+    await user.type(screen.getByLabelText("Your change", { exact: false }), "Keep one table.");
+    await user.click(screen.getByRole("button", { name: "Send change" }));
+    await waitFor(() => expect(posted).toHaveBeenCalledTimes(1));
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("form")).toBeNull();
+
+    await act(async () =>
+      refusal.reject(
+        new ApiError(409, { code: "QUOTE_NOT_FOUND", error: "the quote is not in the document" })
+      )
+    );
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toBe("the quote is not in the document");
+    expect(screen.getByLabelText("Your change", { exact: false })).toHaveValue("Keep one table.");
+  } finally {
+    view.unmount();
+    writesOf(client).clear();
+    documentText.mockRestore();
+  }
+});
+
+// Every surface of a decision's Change is busy while any write of it is out: while the card's
+// form reads the document for its Send, the Retry of a kept Change that never went out holds, so
+// the kept Change does not go out under its own key beside the form's.
+test("nothing went out: a kept Change's Retry on the card holds while its form's Send reads the document", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const documentText = spyOn(api, "getArtifactText").mockImplementation(async () =>
+    documentAnswer()
+  );
+  const card = item({});
+  try {
+    const { key, kept } = await keptCardChange(card, { held: true });
+
+    // Page 2, after the reload: the form's Send pressed while the document's text read is held,
+    // then the kept Change's Retry pressed.
+    const { client, writes } = reloadWith(key, kept);
+    const second = drawnCard(client, card);
+    try {
+      const user = userEvent.setup();
+      const retry = await screen.findByRole("button", { name: "Retry" });
+      await user.click(screen.getByRole("button", { name: "Change" }));
+      await user.type(screen.getByLabelText("Your change", { exact: false }), "Keep two tables.");
+      const reread = Promise.withResolvers<ArtifactText>();
+      documentText.mockImplementation(() => reread.promise);
+      const reads = documentText.mock.calls.length;
+      await user.click(screen.getByRole("button", { name: "Send change" }));
+      await waitFor(() => expect(documentText.mock.calls.length).toBeGreaterThan(reads));
+      await user.click(retry);
+
+      await act(async () => reread.resolve(documentAnswer()));
+      await waitFor(() => expect(posted).toHaveBeenCalled());
+      expect(
+        posted.mock.calls.map((call) => call[2].key),
+        "the kept Change went out under its own key beside the form's Send"
+      ).not.toContain(key);
+      expect(posted.mock.calls[0]?.[1].body).toBe("Keep two tables.");
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    documentText.mockRestore();
+  }
+});

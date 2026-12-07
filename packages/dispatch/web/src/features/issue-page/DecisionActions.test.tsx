@@ -37,6 +37,8 @@ import {
   pageMutedText,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { DecisionCard } from "../margin/DecisionCard";
+import type { DecisionMarginItem } from "../margin/useMarginItems";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
@@ -1424,6 +1426,236 @@ test("a kept Change's Retry holds the form's Send while it is out", async () => 
       await waitFor(() => expect(send).not.toHaveAttribute("aria-disabled"));
       expect(send).toBeEnabled();
       expect(posted).toHaveBeenCalledTimes(1);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+/** Page 1 of a reload that keeps the decision's Change: the form sends `CHANGE_INPUT.body`, whose
+ *  request goes out, or, where `held`, which another tab's sign-out holds, so that it never goes
+ *  out. Answers the key it was pressed under and what the tab keeps of it, which page 2 takes up
+ *  (`reloadWith`). */
+async function keptChangeOf({ held = false }: { held?: boolean } = {}): Promise<{
+  key: string;
+  kept: Record<string, unknown>;
+}> {
+  const before = signedInClient();
+  before.setQueryData(["decisions", KEY], read);
+  const beforeWrites = writesOf(before);
+  if (held) beforeWrites.holdFor("alice");
+  const first = render(changePage(before));
+  try {
+    await sendChange(CHANGE_INPUT.body);
+    await waitFor(() => expect(beforeWrites.rows()[0]?.sent).toBe(!held));
+    const key = beforeWrites.rows()[0]?.key ?? "";
+    return { key, kept: keptWriteOf(key) };
+  } finally {
+    first.unmount();
+    beforeWrites.clear();
+  }
+}
+
+/** The decision as the comments margin draws it beside a block of the spec, with Keep and Change
+ *  of its own (`margin/DecisionCard.tsx`), over the decisions read the controls read. */
+const MARGIN_ITEM: DecisionMarginItem = {
+  blockId: "p-plan",
+  decision: entryOf(decision),
+  documentId: document_.id,
+  id: `decision:${document_.ref_key}#${decision.block_id}:p-plan`,
+  kind: "decision",
+};
+
+// A kept Change is one write however many surfaces draw it. The issue page's controls and the
+// decision's card in the margin both offer its Send, and a Send pressed on each while the one
+// read of the document is out posts the Change once: the store says which Send stands for the
+// kept write, the other sends nothing, and the tab keeps no record of the Change once it lands.
+test("unknown outcome: a kept Change sent from the issue page and from its card during one read of the document is posted once", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  // Every record of a Change of this decision the tab keeps, which a reload takes up.
+  const keptChanges = () =>
+    Object.keys(window.sessionStorage)
+      .filter((name) => name.startsWith("dispatch.write:"))
+      .map(
+        (name) => JSON.parse(window.sessionStorage.getItem(name) ?? "{}") as { subject?: string }
+      )
+      .filter((record) => record.subject === `change:${decision.ref}`);
+  try {
+    const { key, kept } = await keptChangeOf();
+
+    // Page 2, after the reload: the decision's controls, and its card in the comments margin.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <div data-testid="controls">
+            <DecisionActions document={document_} isClosed={false} nodeReference={REFERENCE} />
+          </div>
+          <DecisionCard
+            isClosed={false}
+            issueKey={KEY}
+            item={MARGIN_ITEM}
+            onSelect={() => {}}
+            selected={false}
+            statementExcerpt={() => ({})}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    );
+    try {
+      const user = userEvent.setup();
+      const line = (
+        await within(screen.getByTestId("controls")).findByText(ANSWER_LINES.change_not_confirmed)
+      ).parentElement as HTMLElement;
+      const cardSend = await within(screen.getByRole("article")).findByRole("button", {
+        name: "Send change",
+      });
+      expect(keptChanges()).toHaveLength(1);
+      const reread = Promise.withResolvers<ArtifactText>();
+      documentText.mockImplementation(() => reread.promise);
+      const reads = documentText.mock.calls.length;
+      const landed = Promise.withResolvers<Comment>();
+      posted.mockImplementation(() => landed.promise);
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(documentText.mock.calls.length).toBeGreaterThan(reads));
+      // The card's Send, pressed while the controls' Send reads the document, waits on that read.
+      await user.click(cardSend);
+      expect(posted.mock.calls[1]).toBeUndefined();
+
+      await act(async () => reread.resolve(artifactTextOf(DOCUMENT_TEXT)));
+      await waitFor(() => expect(posted.mock.calls.length).toBeGreaterThan(1));
+      await act(async () => landed.resolve({} as Comment));
+      await waitFor(() => expect(writes.rows()).toEqual([]));
+      expect(posted, "each surface's Send posted the kept Change").toHaveBeenCalledTimes(2);
+      expect(keptChanges()).toEqual([]);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+// A kept Change's Send that Dispatch refuses leaves its words where the form sends them again:
+// pressed beside the open form with nothing typed in it, the Send writes the kept words in its
+// field, and the refusal leaves them there under the form's word for it.
+test("unknown outcome: a kept Change's Send that Dispatch refuses keeps its words in the open form", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const { key, kept } = await keptChangeOf();
+
+    // Page 2, after the reload: the form open and empty beside the kept Change's line.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const user = userEvent.setup();
+      const line = (await screen.findByText(ANSWER_LINES.change_not_confirmed))
+        .parentElement as HTMLElement;
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
+      posted.mockRejectedValue(
+        new ApiError(409, { code: "QUOTE_NOT_FOUND", error: "the quote is not in the document" })
+      );
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(ANSWER_LINES.change_not_sent);
+      expect(screen.getByLabelText(CONTROL_LABELS.your_change)).toHaveValue(CHANGE_INPUT.body);
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+// The same Send pressed while the open form holds words the reader typed leaves those words in
+// the field, and a refusal puts the kept words above them, a blank line between: neither text is
+// lost, and the reader edits the one field.
+test("unknown outcome: a kept Change's Send that Dispatch refuses puts its words above the words typed in the open form", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const { key, kept } = await keptChangeOf();
+
+    // Page 2, after the reload: the form open beside the kept Change's line, with words typed.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const user = userEvent.setup();
+      const line = (await screen.findByText(ANSWER_LINES.change_not_confirmed))
+        .parentElement as HTMLElement;
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
+      await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
+      posted.mockRejectedValue(
+        new ApiError(409, { code: "QUOTE_NOT_FOUND", error: "the quote is not in the document" })
+      );
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      const alert = await screen.findByRole("alert");
+      expect(alert.textContent).toBe(ANSWER_LINES.change_not_sent);
+      expect(screen.getByLabelText(CONTROL_LABELS.your_change)).toHaveValue(
+        `${CHANGE_INPUT.body}\n\nSay where.`
+      );
+    } finally {
+      second.unmount();
+      writes.clear();
+    }
+  } finally {
+    decisions.mockRestore();
+    documentText.mockRestore();
+  }
+});
+
+// Every surface of a decision's Change is busy while any write of it is out: while the form's
+// Send reads the document, the Retry of a kept Change that never went out holds, so the kept
+// Change does not go out under its own key beside the form's, and only the form's words go out.
+test("nothing went out: a kept Change's Retry holds while the form's Send reads the document", async () => {
+  const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
+  const decisions = spyOn(api, "getIssueDecisions").mockResolvedValue(read);
+  const documentText = spyDocumentText(DOCUMENT_TEXT);
+  try {
+    const { key, kept } = await keptChangeOf({ held: true });
+
+    // Page 2, after the reload: the form's Send pressed beside the kept Change's line, while the
+    // spec's text read is held, then the line's Retry pressed.
+    const { client, writes } = reloadWith(key, kept);
+    client.setQueryData(["decisions", KEY], read);
+    const second = render(changePage(client));
+    try {
+      const user = userEvent.setup();
+      const line = (await screen.findByText(ANSWER_LINES.change_interrupted))
+        .parentElement as HTMLElement;
+      await user.click(screen.getByRole("button", { name: CONTROL_LABELS.change_decision }));
+      await user.type(screen.getByLabelText(CONTROL_LABELS.your_change), "Say where.");
+      const reread = Promise.withResolvers<ArtifactText>();
+      documentText.mockImplementation(() => reread.promise);
+      const reads = documentText.mock.calls.length;
+      const form = screen.getByRole("form");
+      await user.click(within(form).getByRole("button", { name: CONTROL_LABELS.send_change }));
+      await waitFor(() => expect(documentText.mock.calls.length).toBeGreaterThan(reads));
+      await user.click(within(line).getByRole("button", { name: CONTROL_LABELS.retry }));
+
+      await act(async () => reread.resolve(artifactTextOf(DOCUMENT_TEXT)));
+      await waitFor(() => expect(posted).toHaveBeenCalled());
+      expect(
+        posted.mock.calls.map((call) => call[2].key),
+        "the kept Change went out under its own key beside the form's Send"
+      ).not.toContain(key);
+      expect(posted.mock.calls[0]?.[1]).toEqual({ ...CHANGE_INPUT, body: "Say where." });
     } finally {
       second.unmount();
       writes.clear();

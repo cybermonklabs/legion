@@ -176,8 +176,10 @@ export interface KeptSurfaceWrite {
   /** Makes this kept write again through `Writes.retry(id)` (under its own key while
    *  `retriesUnderItsKey` holds). */
   readonly retry: () => void;
-  /** Drops this kept write through `Writes.discard(id)`. */
-  readonly discard: () => void;
+  /** Drops this kept write through `Writes.discard(id)` and answers what that answers: `true`
+   *  where it dropped the refused write, `false` where the store holds it no more or it is out
+   *  again. */
+  readonly discard: () => boolean;
 }
 
 /** A store row that ended without Dispatch's verdict (`SendStoppedError`: stopped, interrupted,
@@ -864,7 +866,7 @@ export function useSubjectWrites<TData>({
       body: keptRequest.body,
       discard: () => {
         setAlertedKeptId(undefined);
-        writes.discard(id);
+        return writes.discard(id);
       },
       id,
       method: keptRequest.method,

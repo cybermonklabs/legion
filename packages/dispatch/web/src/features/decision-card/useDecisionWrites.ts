@@ -90,8 +90,8 @@ export function useDecisionWrites({
     label: () => `${DECISION_ACT_WORDS.change_to} ${name}`,
     ...changeWrite(issueKey, documentId, decision.ref),
   });
-  // Whether the send is reading its anchor, and the send itself (`useChangeSend`): Send change
-  // and a kept Change's Discard are off while it reads, as they are while the comment is out.
+  // Whether the send is reading its anchor, and the send itself (`useChangeSend`): Send change and
+  // a kept Change's Retry and Discard are held while it reads, as they are while a Change is out.
   const { reading, sendChange } = useChangeSend({ decision, documentId, queryClient, quote, send });
   const { kept } = send;
   return {

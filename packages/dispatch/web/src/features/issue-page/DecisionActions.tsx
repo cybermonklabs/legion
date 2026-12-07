@@ -40,7 +40,12 @@ import {
   decisionBlockId,
   keptDecisions,
 } from "../decision-card/change-anchor";
-import { useChangeSend } from "../decision-card/useChangeSend";
+import {
+  fieldAfterChangeError,
+  useChangeField,
+  useChangeSend,
+  writeKeptWords,
+} from "../decision-card/useChangeSend";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { usePlainHeadline } from "../refs/plain-text";
@@ -215,6 +220,9 @@ function DecisionControls({
   // A form that comes back with the body takes no caret: the reader came back to the row, and a
   // press on Change is what puts the caret in the field.
   const [restored, setRestored] = useState(changing);
+  // The form's words, which the controls' Sends write as well as the reader (`ChangeField`): the
+  // words the reader typed before the body last closed, if it did.
+  const field = useChangeField(drafts?.get(decision.ref) ?? "");
   // Read once per answer of the decisions read, which is when the decision is a new object: the
   // block a Change is anchored to, and its words, which the write anchors to.
   const block = useMemo(() => anchorBlock(decision), [decision]);
@@ -270,13 +278,16 @@ function DecisionControls({
     onSuccess: () => {
       void queryClient.invalidateQueries({ exact: true, queryKey: ["comments", issueKey] });
     },
-    // A send Dispatch refused, or one the reader stopped, gives the words back to the draft and
-    // opens the form, which says so, once: the form keeps them while it is drawn, and a body that
-    // closed before the refusal, or closes after it, opens again with the Change and its words.
-    // The mutation runs this after the controls have gone too, as it runs `onSuccess`. The form
-    // that opens takes no caret: the reader pressed nothing in it.
+    // A send that ends without landing, refused by Dispatch or stopped by the reader, puts its
+    // words in the field (`fieldAfterChangeError`) and in the draft, and opens the form, which
+    // says so, once: the form keeps them while it is drawn, and a body that closed before the
+    // refusal, or closes after it, opens again with the Change and its words. The mutation runs
+    // this after the controls have gone too, as it runs `onSuccess`. The form that opens takes no
+    // caret: the reader pressed nothing in it.
     onError: (_error, input) => {
-      drafts?.set(decision.ref, input.body);
+      const words = fieldAfterChangeError(field.now(), input.body);
+      drafts?.set(decision.ref, words);
+      field.write(words);
       setChanging(true);
       setRestored(true);
     },
@@ -288,14 +299,16 @@ function DecisionControls({
   // Whether a Send is reading its anchor, and the Send itself, which the form and the kept line
   // press (`useChangeSend`).
   const { reading, sendChange } = useChangeSend({ decision, documentId, queryClient, quote, send });
-  // Holds every Send, and a kept Change's Discard, while a Send's read, this surface's press or
-  // any kept Change of this decision is out (`keptPending`).
+  // Holds every Send, and a kept Change's Retry and Discard, while a Send's read, this surface's
+  // press or any kept Change of this decision is out (`keptPending`).
   const pending = reading || send.isPending || send.keptPending;
-  // Opens or closes the form. A form the reader closes takes the outcome of the Change it sent
-  // with it, as a form drawn anew holds none; one still out keeps it, and says it once it ends.
+  // Opens or closes the form, its field empty either way, as a form drawn anew holds none. A form
+  // the reader closes takes the outcome of the Change it sent with it; one still out keeps it,
+  // and says it once it ends.
   const change = (open: boolean) => {
     setChanging(open);
     setRestored(false);
+    field.write("");
     if (open) drafts?.set(decision.ref, "");
     else drafts?.delete(decision.ref);
     if (!open && !pending) send.reset();
@@ -348,8 +361,9 @@ function DecisionControls({
         // One sentence, as every answer of the page is (R22): not sent, with Retry, which sends
         // what never went out; or not confirmed, with Send, a new comment, since the first may
         // have been posted. A line a reader acts on, as the open form is, so its controls take
-        // the tab order while it is drawn. Its Discard holds as its Send does, so a Change whose
-        // replacement is about to go out is never discarded.
+        // the tab order while it is drawn. Its Retry and Discard hold as its Send does, so a kept
+        // Change never goes out beside another write of the decision, and one whose replacement
+        // is about to go out is never discarded.
         <div
           className="flex min-w-0 flex-wrap items-baseline gap-2"
           role={kept.alert ? "alert" : undefined}
@@ -360,7 +374,13 @@ function DecisionControls({
               : ANSWER_LINES.change_not_confirmed}
           </p>
           {kept.refusal instanceof SendInterruptedError ? (
-            <button className={lineButton} onClick={kept.retry} type="button" {...pageChrome}>
+            <button
+              className={lineButton}
+              disabled={pending}
+              onClick={kept.retry}
+              type="button"
+              {...pageChrome}
+            >
               {CONTROL_LABELS.retry}
             </button>
           ) : keptInput === undefined || sendChange === undefined ? null : (
@@ -372,8 +392,24 @@ function DecisionControls({
                 // read, as the new comment is sent, and only while it is still the kept Change
                 // (`replacing`), so the tab keeps one record of the Change all along; the new
                 // comment is anchored over the document as it is now, as the form's is, and how
-                // the send ends is the form's to say, as its own send's is.
-                sendChange(keptInput.body, undefined, kept);
+                // the send ends is the form's to say, as its own send's is. An open form takes the
+                // kept words in its field while they are out (`writeKeptWords`); they go from it
+                // once the Change lands, the form with them, or once nothing is sent. A closed form
+                // stays closed until the send ends.
+                const takeBack = changing ? writeKeptWords(field, keptInput.body) : undefined;
+                if (takeBack !== undefined) drafts?.delete(decision.ref);
+                sendChange(
+                  keptInput.body,
+                  () => {
+                    if (takeBack?.()) change(false);
+                  },
+                  {
+                    dropped: () => {
+                      if (takeBack?.()) drafts?.set(decision.ref, "");
+                    },
+                    replacing: kept,
+                  }
+                );
               }}
               type="button"
               {...pageChrome}
@@ -395,13 +431,23 @@ function DecisionControls({
       {changing && quote !== undefined && sendChange !== undefined ? (
         <ChangeComposer
           block={block}
-          decision={decision}
+          body={field.words}
           error={send.error}
           issueKey={issueKey}
           focusField={!restored}
           name={name}
+          onBody={(words) => {
+            field.write(words);
+            drafts?.set(decision.ref, words);
+          }}
           onDone={() => change(false)}
-          onSend={sendChange}
+          onSend={() => {
+            // The draft goes while the send is out: a body that closes then comes back with
+            // Change closed, and the shell's pending-writes indicator holds the send, so a second
+            // press cannot write the change twice. A refusal gives the words back to the draft.
+            drafts?.delete(decision.ref);
+            sendChange(field.words, () => change(false));
+          }}
           pending={pending}
           quote={quote}
           source={source}
@@ -417,11 +463,12 @@ function DecisionControls({
  *  `decisions-change`). */
 function ChangeComposer({
   block,
-  decision,
+  body,
   error,
   focusField,
   issueKey,
   name,
+  onBody,
   onDone,
   onSend,
   pending,
@@ -430,7 +477,8 @@ function ChangeComposer({
 }: {
   /** The block the change is anchored to (`anchorBlock`), whose words the form quotes. */
   block: DisplayTree | undefined;
-  decision: DecisionEntry;
+  /** The words in the field, which the decision's controls hold (`ChangeField`). */
+  body: string;
   /** How the decision's last Change ended, where Dispatch refused it or the reader stopped it:
    *  the form says so, once, for every Send of the decision's (`DecisionControls`). */
   error: Error | null;
@@ -441,10 +489,11 @@ function ChangeComposer({
   /** The decision's heading as plain words (`useDecisionHeadingWords`), which the form is named
    *  after. */
   name: string;
+  onBody: (body: string) => void;
   onDone: () => void;
-  /** Posts `body` as a Change through the decision's one write, which reads its anchor first
-   *  (`useChangeSend`); `sent` runs once it lands. */
-  onSend: (body: string, sent: () => void) => void;
+  /** Posts the field's words as a Change through the decision's one write, which reads its
+   *  anchor first (`useChangeSend`). */
+  onSend: () => void;
   /** Whether a Send of the decision is reading its anchor or a Change of the decision is out,
    *  which holds Send. */
   pending: boolean;
@@ -463,9 +512,6 @@ function ChangeComposer({
     source,
     surface: "decision-change-quote",
   });
-  const drafts = useContext(ChangeDrafts);
-  // The words the reader typed before the body last closed, if it did.
-  const [body, setBody] = useState(() => drafts?.get(decision.ref) ?? "");
   const tones = TONES[useTooltips() ? "main" : "page"];
   const field = useRef<MentionFieldHandle | null>(null);
   // The one place inside a row that takes the tab order, and only while it is open: this is a
@@ -492,16 +538,9 @@ function ChangeComposer({
         if (body.trim() === "" || pending) return;
         // Send is held while a Send of the decision reads the document and while a Change of the
         // decision is out (`pending`), and this sends nothing then; the form goes once the
-        // comment lands. The draft goes while the send is out: a body that closes then comes back
-        // with Change closed, and the shell's pending-writes indicator holds the send, so a
-        // second press cannot write the change twice. A refusal gives the words back to the
-        // draft (`DecisionControls`).
+        // comment lands.
         keepFocusOnRow(event.currentTarget);
-        drafts?.delete(decision.ref);
-        onSend(body, () => {
-          setBody("");
-          onDone();
-        });
+        onSend();
       }}
     >
       <blockquote
@@ -520,10 +559,7 @@ function ChangeComposer({
         issueKey={issueKey}
         label={CONTROL_LABELS.your_change}
         labelClassName={`block text-xs ${tones.muted}`}
-        onChange={(change) => {
-          setBody(change.body);
-          drafts?.set(decision.ref, change.body);
-        }}
+        onChange={(change) => onBody(change.body)}
         rows={3}
         writing={dispatchWritingBox("decisions-change", "comment")}
       />
