@@ -604,6 +604,9 @@ const rules: Record<string, Rule> = {
     refreshes: ["projects"],
     spares: ["replies", "inbox"],
   },
+  // Moving CORE-1 can change its approval gate, which the Inbox's row of its open ask shows: its
+  // view reads it again (`inboxMarkRules` in the server's live_list_inbox.go), so the Inbox's read
+  // is spared.
   "a reparent refreshes every issue detail and the panels of the old parent and the new": {
     event: event(
       "issue.updated",
@@ -1656,6 +1659,9 @@ const rules: Record<string, Rule> = {
   },
   // An update can move the project's default repository, which every issue of the project that
   // names no repository resolves to: every loaded issue list and issue detail reads again.
+  // The project's gated steps can also change, which the Inbox's rows of CORE show: their view
+  // reads them again (`inboxMarkRules` in the server's live_list_inbox.go), so the Inbox's read is
+  // spared.
   "a project's update refreshes the project list and every issue list and detail, and leaves the defaults read alone":
     {
       event: event(

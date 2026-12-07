@@ -21,10 +21,12 @@ interface HeldSendInput {
   readonly onClose: () => void;
   readonly onSent: (answer: unknown) => void;
   readonly outlined: boolean;
-  /** Whether a send holds the draft, as of the last render: one that is out, or a press of Send
-   *  that waits to go (`useWaitingSend`), whose draft must not change under it either. */
+  /** Whether the composer holds its draft, as of the last render: while a send is out, while a
+   *  press of Send waits to go (`useWaitingSend`), whose draft must not change under it either,
+   *  and for an Inbox reply through the read after it lands (`ComposerSend.readHeld`). */
   readonly sending: boolean;
-  /** The same, now, from Send's own task on, before React has rendered it. */
+  /** Whether a send is out or a press of Send waits, now, from Send's own task on, before React
+   *  has rendered it. */
   readonly sendingNow: () => boolean;
 }
 
@@ -49,15 +51,16 @@ export function createHeldSend({
     if (!inline && sentEdit === undefined && !outlined) onClose();
   };
   /** Capture blocks any click, input, change, paste or drop from Send's own task on, before React
-   *  draws the held fieldset. The key handler lets focus and caret movement through. It blocks the
-   *  browser's action only for keys the composer acts on or keys that would type. */
+   *  draws the held fieldset, and through an Inbox reply's read. The key handler lets focus and
+   *  caret movement through. It blocks the browser's action only for keys the composer acts on or
+   *  keys that would type. */
   const stopHeldComposerInput = (event: SyntheticEvent) => {
-    if (!sendingNow()) return;
+    if (!sending && !sendingNow()) return;
     event.preventDefault();
     event.stopPropagation();
   };
   const stopHeldComposerKey = (event: KeyboardEvent) => {
-    if (MOVING_KEYS[event.key] === true || !sendingNow()) return;
+    if (MOVING_KEYS[event.key] === true || (!sending && !sendingNow())) return;
     event.stopPropagation();
     if (heldFromBrowser(event)) event.preventDefault();
   };

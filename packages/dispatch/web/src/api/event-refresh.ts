@@ -396,14 +396,17 @@ function askThreadsDecidedByAssignee(key: string): RefreshTarget {
   };
 }
 
-/** The thread rows one of the Inbox's two reads holds: its own unpaged list, or the pages of
- *  what the reader has dismissed (`dismissedThreadsQuery`, an infinite read, whose data is its
- *  pages). */
-function threadRowsOf(data: unknown): readonly MyReplyRow[] {
-  const read = data as { pages?: readonly MyRepliesResponse[]; rows?: unknown } | undefined;
-  const pages = read?.pages;
-  if (Array.isArray(pages)) return pages.flatMap((page) => rowsOf<MyReplyRow>(page.rows));
-  return rowsOf<MyReplyRow>(read?.rows);
+/** Match the Inbox's unpaged thread read and the Dismissed view's cached pages independently. */
+function inboxThreadRowsWhere(matches: (row: MyReplyRow) => boolean): RefreshTarget {
+  return {
+    queryKey: inboxThreadsKey,
+    when: (data) => {
+      const read = data as { pages?: readonly MyRepliesResponse[]; rows?: unknown } | undefined;
+      return Array.isArray(read?.pages)
+        ? read.pages.some((page) => rowsOf<MyReplyRow>(page.rows).some(matches))
+        : rowsOf<MyReplyRow>(read?.rows).some(matches);
+    },
+  };
 }
 
 /** The Inbox's own thread reads (`inboxThreadsQuery` and `dismissedThreadsQuery`, so both the
@@ -413,12 +416,38 @@ function threadRowsOf(data: unknown): readonly MyReplyRow[] {
  *  that waits on the reader, which the Inbox lists under Waiting on you instead), which an
  *  assignee move changes for every ask nobody has handed on. It needs no field of the event's,
  *  so an older server's event reaches it too. */
-function inboxThreadRowsOf(key: string): RefreshTarget {
-  return {
-    queryKey: inboxThreadsKey,
-    when: (data) =>
-      threadRowsOf(data).some((row) => row.kind !== "agent" && row.issue?.key === key),
-  };
+function inboxThreadRowsOf(key: string, matches?: (row: MyReplyRow) => boolean): RefreshTarget {
+  return inboxThreadRowsWhere(
+    (row) => row.kind !== "agent" && row.issue?.key === key && (matches?.(row) ?? true)
+  );
+}
+
+/** Whether a request or review can move the approval gate of its owning issue. The Inbox's own
+ *  ask rows carry the gate too, and its view reads them again for these writes (`inboxMarkRules`
+ *  in the server's live_list_inbox.go). */
+function movesApprovalGate(event: DispatchEvent): boolean {
+  switch (event.type) {
+    case "artifact.approved":
+    case "artifact.changes_requested":
+      return true;
+    case "ask.opened":
+    case "ask.edited":
+    case "ask.resolved":
+      return payloadString(event, "kind") === "approval";
+    default:
+      return false;
+  }
+}
+
+/** A version can move only a gate that names its document, or that has a line with no document.
+ *  A row read before its gate's document existed holds such a line, and a later version of that
+ *  document can change the approval the row shows: a new version makes an approval stale. That
+ *  version's id matches no line, so the row is refreshed. The document's first version comes as
+ *  `artifact.created`, which refreshes no thread read. A row with no gate shows no approval. */
+function gateMayUse(artifactId: string) {
+  return ({ approval_gate }: Pick<MyReplyRow, "approval_gate">): boolean =>
+    approval_gate?.some((line) => line.artifact_id == null || line.artifact_id === artifactId) ===
+    true;
 }
 
 /** The Architecture page's tree of `project`, when it lists issue `key`: in a component's work
@@ -929,12 +958,10 @@ function issueWriteTargets(
   if (!created && titleOrStatus) {
     targets.push(pinnedRow(key));
   }
-  // An Inbox thread row shows its thread's issue title and its priority, and an assignee move
-  // decides whether the thread of an open ask nobody has handed on is listed here at all. The
-  // assignee rule is the conditional half of the belt `movesInboxThreads` describes: it needs no
-  // field the server only recently writes, so it catches a reassignment an older server's event
-  // says nothing of, in the one direction a listed row can be tested for.
-  if (!created && (moved("title") || priorityMoved || moved("assignee"))) {
+  // Thread rows show their issue's title, priority and approval gate. A parent move can
+  // put the issue into or out of its project's gate. The assignee move can change membership;
+  // this also catches a listed row when an older event omits the viewer from thread_logins.
+  if (!created && (moved("title") || priorityMoved || moved("assignee") || moved("parent"))) {
     targets.push(inboxThreadRowsOf(key));
   }
 
@@ -1365,6 +1392,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
             // changes only when a person or a daemon changes one of its settings, which is rare.
             { queryKey: ["issues"] },
             { queryKey: ["issue"] },
+            // The issue detail also carries the gate, and so do the thread rows, which need a
+            // target of their own. The Inbox's ask rows are its view's, which Dispatch reads again
+            // for a project's update (`inboxMarkRules` in the server's live_list_inbox.go).
+            inboxThreadRowsWhere((row) => row.kind !== "agent" && row.project === event.project),
           ]),
     ];
   }
@@ -1522,6 +1553,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   ];
   if (movesInboxThreads(event, viewer)) {
     targets.push({ queryKey: myRepliesKey });
+  } else if (event.type === "artifact.version") {
+    targets.push(inboxThreadRowsOf(key, gateMayUse(event.payload.artifact_id)));
+  } else if (movesApprovalGate(event)) {
+    targets.push(inboxThreadRowsOf(key));
   }
   if (changesReferenceGraph(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "references"] });

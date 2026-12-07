@@ -122,18 +122,23 @@ function ShellInboxCount(): null {
  *  each commit's `host` is null. `pane: false` is the list of cards, mounted as the Peek drawer
  *  mounts it (`DrawerHostedInbox`): the one screen that draws a question's card in its row, where
  *  it is answered, snoozed and assigned. The page reads one row at a time at every width, and the
- *  rows that drive a card in its row drive that list. `shellCount` mounts beside the Inbox the
- *  shell's hold on the Inbox number's reads (`ShellInboxCount`), for a test that waits for a
- *  write to read the counts again. */
+ *  rows that drive a card in its row drive that list. `main` draws the Inbox inside the app's own
+ *  `<main id="main-content" tabIndex={-1}>` (`app.tsx`), the element a pointer press on a spot of
+ *  the page that takes no focus focuses, for a test whose press lands where it lands in the page;
+ *  every other test draws no `main`. `shellCount` mounts beside the Inbox the shell's hold on the
+ *  Inbox number's reads (`ShellInboxCount`), for a test that waits for a write to read the counts
+ *  again. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
     commits,
+    main = false,
     pane = true,
     runtime,
     shellCount = false,
   }: {
     commits?: Commits<null>;
+    main?: boolean;
     pane?: boolean;
     runtime?: DocumentRuntimeValue;
     shellCount?: boolean;
@@ -143,7 +148,14 @@ export function renderInbox(
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
-  const list = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const page = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const list = main ? (
+    <main id="main-content" tabIndex={-1}>
+      {page}
+    </main>
+  ) : (
+    page
+  );
   const inbox = (
     <KeymapProvider>
       <RouteProbe />

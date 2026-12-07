@@ -9,10 +9,11 @@ import { askArtifactId } from "./ask-comment";
  * - its issue, or the project document it is written on. The Inbox's rows are its view's, which
  * Dispatch reads again after the write (`inbox-query.ts`).
  */
-export function ownerReadKeys(ask: Ask): QueryKey[] {
-  return ask.issue_key === null
-    ? [["artifact", askArtifactId(ask)], projectsQuery().queryKey]
-    : [["asks", ask.issue_key], ["issue", ask.issue_key], ["issues"]];
+export function ownerListKeys(ask: Ask): QueryKey[] {
+  if (ask.issue_key === null) {
+    return [["artifact", askArtifactId(ask)], projectsQuery().queryKey];
+  }
+  return [["asks", ask.issue_key], ["issue", ask.issue_key], ["issues"]];
 }
 
 /**
@@ -20,7 +21,7 @@ export function ownerReadKeys(ask: Ask): QueryKey[] {
  * the issue page, document margin and ask block show the same turn.
  */
 export function invalidateOwnerReads(queryClient: QueryClient, ask: Ask): void {
-  for (const queryKey of ownerReadKeys(ask)) {
+  for (const queryKey of ownerListKeys(ask)) {
     void queryClient.invalidateQueries({ queryKey });
   }
 }

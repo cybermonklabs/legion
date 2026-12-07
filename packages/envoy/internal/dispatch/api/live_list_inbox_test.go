@@ -383,7 +383,7 @@ func TestAnInboxViewEqualsTheRouteForTheSameReader(t *testing.T) {
 // package writes beside them.
 func TestEveryEventTypeHasAnInboxMarkRule(t *testing.T) {
 	t.Parallel()
-	rules := []string{inboxRuleAsk, inboxRuleIssue, inboxRuleDocument, inboxRuleProjectDefault, inboxRuleOwnSnooze, inboxRuleNone}
+	rules := []string{inboxRuleAsk, inboxRuleIssue, inboxRuleDocument, inboxRuleProject, inboxRuleOwnSnooze, inboxRuleNone}
 	for _, eventType := range contracts.DispatchEventTypes {
 		rule, ruled := inboxMarkRules[eventType]
 		if access := slices.Contains(listAccessEvents, eventType); ruled == access {
@@ -433,6 +433,13 @@ func TestAnInboxViewTakesAMarkOnlyForAnEventThatCanMoveItsRows(t *testing.T) {
 	document := createProjectDocument(t, handler, "TEST", "Design notes", "# Design notes\n")
 	openDocumentAsk(t, handler, document.ID, "Is this right?")
 	unasked := createProjectDocument(t, handler, "TEST", "Other notes", "# Other notes\n")
+	// An issue with a spec of its own, which a review row below approves.
+	createdReviewed := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
+		"project": "TEST", "title": "Reviewed work", "spec": "# Spec\n\nReviewed work.\n", "force": true,
+	}, inboxReader)
+	requireStatus(t, "create the reviewed issue", createdReviewed, http.StatusCreated)
+	reviewed := decodeBody[model.Issue](t, createdReviewed)
+	openAskAs(t, handler, reviewed.Key, "session-reviewed", "Is the spec ready?")
 	createInboxProject(t, handler, "PRIV", inboxOther)
 	hidden := createInboxIssue(t, handler, inboxOther, map[string]any{"project": "PRIV", "title": "Hidden work"})
 	createInboxProject(t, handler, "HID", inboxOther)
@@ -521,6 +528,16 @@ func TestAnInboxViewTakesAMarkOnlyForAnEventThatCanMoveItsRows(t *testing.T) {
 			requireStatus(t, "upload a version", dispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/TEST/artifacts", map[string]any{
 				"name": "Other notes", "content": "# Other notes, again\n", "precondition": uploadBase(t, handler, unasked.ID),
 			}, "alice"), http.StatusCreated)
+		}},
+		// A review names no listed ask, and moves the approval gate each row of its issue shows
+		// (approvalGate), so it marks by the issue, as the route's rows of that issue move.
+		{"a review of the spec of a listed ask's issue", 1, func(t *testing.T) {
+			reviewDocument(t, handler, reviewed.PrimaryArtifactID, inboxReader, "approved", "")
+		}},
+		// A write of a project's gated steps appends project.updated, and moves the approval gate
+		// of each of its rows.
+		{"a write of the gated steps of a listed ask's project", 1, func(t *testing.T) {
+			publishGatedSteps(t, handler, "TEST", []string{model.GatedStepSpec})
 		}},
 		{"an access change that moves another reader", 0, func(t *testing.T) {
 			accessChange(t, handler, inboxOther, accessHookInput{Op: accessHookAdd, Project: "HID", Kind: "person", Principal: inboxOther})

@@ -9,6 +9,7 @@ export type {
   Anchor,
   AnchorInput,
   AnswerAskInput,
+  ApprovalGateLine,
   ApproverGrantResp,
   ApproverGrantsResponse,
   ArchitectureComponentRead,

@@ -36,13 +36,17 @@ const listInboxFloor = 2 * time.Second
 
 // The rules by which an event marks an inbox view (inboxMarkRules, inboxTakesMark), each tested
 // against the sets the view's last read kept (inboxViewState):
-//   - ask: the event names an ask the view lists (an ask event's own id; a comment, follower or
-//     approval event's ask_id), or, for ask.opened, it opens one in a project the reader sees;
+//   - ask: the event names an ask the view lists (an ask event's own id; a comment or follower
+//     event's ask_id), or, for ask.opened, it opens one in a project the reader sees;
 //   - issue: the event names an issue a listed ask is on, or, for an issue.updated whose changed
 //     holds closed_at, it reopens one in a project the reader sees;
 //   - document: the event names a document a listed ask is on, or the issue that owns it, which
-//     an event of an issue's document names in its place (events.Broker: one owner an event);
-//   - project-default: a move of the default assignee of a project a listed ask is in;
+//     an event of an issue's document names in its place (events.Broker: one owner an event); a
+//     review of an issue's document names that issue, and moves the approval gate each row of the
+//     issue shows (approvalGate), whatever ask the review names;
+//   - project: the event names a project a listed ask is in: a move of its default assignee, or
+//     an update of the project, which moves the gated steps the approval gate of each of its rows
+//     shows;
 //   - own-snooze: the reader's own snooze or un-snooze (askSnoozeEvent);
 //   - none: no event of the type can move an Inbox row, for the reason its rule gives.
 //
@@ -52,12 +56,12 @@ const listInboxFloor = 2 * time.Second
 // CitedCut). An access change (accessChanged) has no rule and marks no view: the hub resolves each
 // view's viewer again and moves each subscription whose viewer moved (listKind.reresolve).
 const (
-	inboxRuleAsk            = "ask"
-	inboxRuleIssue          = "issue"
-	inboxRuleDocument       = "document"
-	inboxRuleProjectDefault = "project-default"
-	inboxRuleOwnSnooze      = "own-snooze"
-	inboxRuleNone           = "none"
+	inboxRuleAsk       = "ask"
+	inboxRuleIssue     = "issue"
+	inboxRuleDocument  = "document"
+	inboxRuleProject   = "project"
+	inboxRuleOwnSnooze = "own-snooze"
+	inboxRuleNone      = "none"
 )
 
 // inboxMarkRule is the rule one event type marks an inbox view by, and why, for the rule none, no
@@ -72,8 +76,8 @@ type inboxMarkRule struct {
 var inboxMarkRules = map[string]inboxMarkRule{
 	"architecture.sync_failed":                  {inboxRuleNone, "a failed architecture sync writes no ask, issue or document"},
 	"architecture.synced":                       {inboxRuleNone, "an architecture sync records its project's components, which no Inbox row shows"},
-	"artifact.approved":                         {inboxRuleAsk, ""},
-	"artifact.changes_requested":                {inboxRuleAsk, ""},
+	"artifact.approved":                         {inboxRuleDocument, ""},
+	"artifact.changes_requested":                {inboxRuleDocument, ""},
 	"artifact.created":                          {inboxRuleNone, "a new document holds no ask yet: an ask on it opens with an ask.opened of its own"},
 	"artifact.human_edited":                     {inboxRuleDocument, ""},
 	"artifact.removed":                          {inboxRuleDocument, ""},
@@ -123,12 +127,12 @@ var inboxMarkRules = map[string]inboxMarkRule{
 	"message.withdrawn":                         {inboxRuleNone, "a message is no part of an Inbox row"},
 	"priority.updated":                          {inboxRuleNone, "a priority of the priorities page is no issue's priority"},
 	"project.controller_changed":                {inboxRuleNone, "a project's controller is no part of an Inbox row"},
-	"project.updated":                           {inboxRuleNone, "a project's name and settings are no part of an Inbox row; its default assignee has an event of its own"},
+	"project.updated":                           {inboxRuleProject, ""},
 	"result.recorded":                           {inboxRuleNone, "a check result is no part of an Inbox row"},
 	"result.retracted":                          {inboxRuleNone, "a check result is no part of an Inbox row"},
 	"role.undelivered":                          {inboxRuleNone, "a role's delivery is no part of an Inbox row"},
 	"settings.architecture_source.updated":      {inboxRuleNone, "an architecture source is no part of an Inbox row"},
-	"settings.project_default_assignee.updated": {inboxRuleProjectDefault, ""},
+	"settings.project_default_assignee.updated": {inboxRuleProject, ""},
 	"settings.repo_project.updated":             {inboxRuleNone, "a repository's project is no part of an Inbox row"},
 	"settings.spec_source.updated":              {inboxRuleNone, "a spec source is no part of an Inbox row"},
 	"subscription.remove_requested":             {inboxRuleNone, "a subscription is no part of an Inbox row"},
@@ -286,7 +290,7 @@ func inboxTakesMark(view *listView, mark listMark) bool {
 		if state != nil {
 			takes = inboxSetHolds(state.documents, mark.Document) || inboxSetHolds(state.issues, mark.Issue)
 		}
-	case inboxRuleProjectDefault:
+	case inboxRuleProject:
 		project = cmp.Or(mark.PayloadProject, project)
 		key = project
 		if state != nil {

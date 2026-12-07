@@ -28,7 +28,7 @@ import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { answerAskInput } from "./answer-ask";
 import type { AskPress } from "./ask-writes";
 import { AskAnswerWritesContext, useOutstandingAnswerWrite } from "./outstanding-answers";
-import { ownerReadKeys } from "./owner-reads";
+import { ownerListKeys } from "./owner-reads";
 import { artifactQueryOptions } from "./PaneDocument";
 import { formRefusalVersionsOf } from "./useAskAnswerForm";
 
@@ -160,7 +160,7 @@ function approvalFailureMessage(error: Error): string {
 /** Refresh the ask owner's reads and each reviewed document's reads once per key.
  *  Use the lead document's owner for any document that is not cached. */
 function invalidateRequestReviewReads(queryClient: QueryClient, ask: Ask, lead: Artifact): void {
-  const keys = ownerReadKeys(ask);
+  const keys = ownerListKeys(ask);
   for (const { artifact_id: id } of approvalDocuments(ask.approval)) {
     const document =
       queryClient.getQueryData<Artifact>(["artifact", id]) ??
