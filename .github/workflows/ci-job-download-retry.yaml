@@ -1051,12 +1051,12 @@ jobs:
         id: report-worker
         continue-on-error: true
         # why: .github/ci-notes/ci-job-download-retry.md#each-image-builds-budget-the-gates-price-for-that-build
-        # 1800 + 4650 + 20 + 43 x 150 + 25 x 127 + 354 = 16449 s: worker-image.yaml's build job key, the probe's 20 s, and its 68 retried calls' sleeps and failed attempts.
+        # 1800 + 4650 + 20 + 68 x 150 + 354 = 17024 s: worker-image.yaml's build job key, the probe's 20 s, and its 68 retried calls' sleeps and failed attempts.
         run: |
-          echo "download-retry: budget 16449 s = the gate's price for this build, 1800 + 4650 s (worker-image.yaml, the build job's key: the 1800 s that hold its build and its Dockerfile's longest single ladder), + the probe's 20 s, + 43 x 150 + 25 x 127 + 354 s, the sleeps of each of its 43 inline retries and 25 curl ladders, the 338 s their failed attempts took in job 138409597020, and 16 s for the four tar-stage calls' four failed attempts each"
+          echo "download-retry: budget 17024 s = the gate's price for this build, 1800 + 4650 s (worker-image.yaml, the build job's key: the 1800 s that hold its build and its Dockerfile's longest single ladder), + the probe's 20 s, + 68 x 150 + 354 s, the sleeps of each of its 68 inline retries, the 338 s their failed attempts took in job 138409597020, and 16 s for the four tar-stage calls' four failed attempts each"
           .github/scripts/download-retry-proof.sh report ${{ matrix.run }} \
             --what "the worker image (packages/daemon/docker/worker.Dockerfile)" \
-            --outcome ${{ steps.worker-build.outcome }} --attempts 5 --floor 0 --budget 16449
+            --outcome ${{ steps.worker-build.outcome }} --attempts 5 --floor 0 --budget 17024
 
       - name: Leave no proxy behind the ci-ok report
         if: always()

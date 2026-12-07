@@ -43,9 +43,8 @@ What the fault costs a build:
 - docker build stops at the first RUN that fails, so at most one ladder runs out, and the build
   has failed by then. The longest single ladder in the first term pays for that.
 - A retried call that passes spends at most its ladder's sleeps, however many listed hosts it
-  meets: 10 + 20 + 40 + 80 = 150 s for the inline `retry()`, and 1 + 2 + 4 + 8 + 16 + 32 + 64 =
-  127 s for a curl that makes its own eight attempts (`--retry 7`: the worker image's mise
-  download and its notices stage's 24 reads). Under `--mode recover` a faulted host answers 504
+  meets: 10 + 20 + 40 + 80 = 150 s for the inline `retry()`, which every retried call of the four
+  Dockerfiles runs. Under `--mode recover` a faulted host answers 504
   at once, so a failed attempt costs the work it did before it met that host, not its
   per-attempt bound, and the attempt that passed is in the build's measured time already. So the
   term is every retried call's sleeps plus its failed attempts' time, read from BuildKit's own
@@ -71,9 +70,9 @@ images jobs as the third term above says:
   that build and no other fetch but the ci-ok report: 1800 s, the 30 minutes the job carried,
   which holds its build, plus the `go mod download` that packages/daemon/docker/worker.Dockerfile
   runs in its `go` stage, 5 x 900 + 150 = 4650 s. That key names no measured build of its own, so
-  its 1800 s is the measured term here too. For these 60 s outages its Dockerfile makes 43 inline
-  retries in 20 RUN lines and 25 curl ladders in two (mise's tarball, and the notices stage's
-  17 reads and 7 HEAD checks).
+  its 1800 s is the measured term here too. For these 60 s outages its Dockerfile makes 68 inline
+  retries in 22 RUN lines: 43 in 20, and the 25 curls of two more (mise's tarball, and the notices
+  stage's 17 reads and 7 HEAD checks).
   The failed attempts of all but four took 337.0 s in job 138409597020, 338 s rounded up: the go-modules
   download's four, 133.2 s; the plugin workspace install's one, 56.8 s; the runtime-base RUN's apt
   and pgdg calls, 45.9 s; the three other `apt-get update` calls' three each, 64.2 s; the
@@ -88,7 +87,7 @@ images jobs as the third term above says:
   That ladder's 150 s of sleeps alone outlasts a 60 s outage, so no arm reaches a fallback address.
   The three file downloads therefore still count as three calls in the 43, and their failed
   attempts keep the 1 s charge. Neither the call count nor the 16 s addition changes.
-  1800 + 4650 + 20 + 43 x 150 + 25 x 127 + 354 = 16449 s.
+  1800 + 4650 + 20 + 68 x 150 + 354 = 17024 s.
 - The Envoy image: the key of `.github/workflows/ci-job-envoy-smoke.yaml`'s job, whose comment
   names this build's own 203 s (job 133743044741), plus the `bun install` and the `go mod
   download` that packages/envoy/docker/Dockerfile runs, at 5 x 600 + 150 = 3150 s each. Its six
@@ -227,8 +226,8 @@ the next outage. Each arm's G:
 
 THE COVERAGE CRITERION. Every RUN line of an arm's Dockerfile that reaches a listed host meets a
 faulted request in some run of that arm, but for the lines THE STATED LIMIT below names. It is
-read from each build log's attempt lines: `retry: <what>: attempt <k> of 5 failed` for an inline
-`retry()`, or a `curl: (N)` line for a curl that makes its own attempts. The inline `retry()`
+read from each build log's attempt lines, `retry: <what>: attempt <k> of 5 failed`, which every
+inline `retry()` prints. The inline `retry()`
 retries a transient fault at R1's floor and fails after its fifth attempt where one lasts; where
 an attempt meets an answer its RUN's `permanent` pattern names, an answer no retry changes, it
 prints `retry: <what>: attempt <k> of 5 failed with an answer no retry changes (exit <s>)` and
@@ -484,7 +483,7 @@ In job 138996340654 of run 45551940814 (at c9788e014f22), outage 2 ran from 305.
 those hosts were first reached at 366.4 s and 395.6 s, within 230 s of its end, so they were not
 faulted. The runtime stage's retried corepack calls, on registry.npmjs.org, met no fault in either
 run. A run that faults the catalog's hosts alone drives no retry, so the report's attempt check
-refuses it: the build log holds no attempt line and no `curl: (N)` line at all
+refuses it: the build log holds no attempt line at all
 (`.github/scripts/download-retry-proof.sh#report`). A worker run that lists those seven hosts
 alone faults them and fails the attempt check: in job 138996340757 of run 45551940814 it faulted
 all seven, 8 requests in all, in one outage from 246.5 s to 306.5 s, and the build reached its

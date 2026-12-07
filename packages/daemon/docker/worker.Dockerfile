@@ -637,28 +637,30 @@ RUN permanent='^E: Failed to fetch [^ ]+ +(401|403|404|410) '; \
     && retry 120 "apt-get update" apt-get update -o APT::Update::Error-Mode=any \
     && retry 300 "apt-get install" apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
-# The one fetch here is curl's, so it carries curl's own retry rather than the wrapper: 8 attempts
-# whose waits double from a second, the last starting 127 s after the first, each transfer bounded
-# at 120 s for a release archive of a few tens of megabytes. No -f: curl repeats a drop, a
-# timeout, a 408, a 429 and a 500, 502, 503 or 504, and a 404 or a 403 is one request
-# (cybermonklabs/legion#7157's shape, dispatch://INFRA-1545 R1); `-w '%{http_code}'` prints the
-# status. Any other 5xx (501, 505, ...), which curl does not repeat once it holds the answer, is
-# asked again after 10, 20, 40 and 80 s, retry_fetch's waits, up to five requests in all, as
-# .github/scripts/ci-tools.sh's ci_tools_curl asks it. Any other status, or a 5xx, 408 or 429
-# still answered when curl's ladder or those five requests are spent, removes what curl wrote,
-# names the status and fails the build, so no error body reaches the file the checksum then
-# reads. The checksum, the
+# The one fetch here goes through the file's inline retry(), as the RUN after this one fetches:
+# curl -f makes one request an attempt, with no --retry of its own, and an HTTP error fails that
+# attempt. 5 attempts, with waits of 10, 20, 40 and 80 s between them, each bounded by `timeout`
+# at 130 s: curl's own 120-second --max-time, for a release archive of a few tens of megabytes,
+# and 10 s more. A 401, 403, 404 or 410 ends the attempts at once, an answer no retry changes
+# (root R1, dispatch://INFRA-1310/spec#b-6bdd4a97-9689-4377-a29a-a0e889a60c1b); every other
+# failure, a 5xx, a 408, a 429, a drop or a timeout, is tried again. curl -f writes no error body,
+# so none reaches the file the checksum then reads. The checksum, the
 # unpack and the install are local and stay bare. `mise --version` asks https://mise.jdx.dev/VERSION
 # for a newer release unless its environment names CI: mise's show_latest (src/cli/version.rs at
 # v2026.8.12) returns before that read when ci_info's is_ci() is true, and ci_info 0.14.15 reads any
 # CI, CONTINUOUS_INTEGRATION, BUILD_NUMBER or RUN_ID variable as CI. So CI=true keeps the version
 # print local and the RUN fetches nothing past the curl (dispatch://INFRA-1545, round 68).
-RUN set -eu; \
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    set -eu; \
     t=/tmp/mise; mkdir -p "$t"; \
     u="https://github.com/jdx/mise/releases/download/${MISE_VERSION}/mise-${MISE_VERSION}-linux-x64.tar.gz"; \
-    n=1; while :; do code=$(curl -sSL --retry 7 --retry-all-errors --max-time 120 -w '%{http_code}' -o "$t/mise.tar.gz" "$u"); \
-      case "$code" in 2??) break ;; 408|429|500|502|503|504) ;; 5??) if [ "$n" -lt 5 ]; then sleep "$((10 << (n - 1)))"; n=$((n + 1)); continue; fi ;; esac; \
-      rm -f "$t/mise.tar.gz"; echo "mise: $u answered HTTP $code" >&2; exit 22; done; \
+    retry 130 "mise download from $u" curl -fsSL --max-time 120 -o "$t/mise.tar.gz" "$u"; \
     printf '%s  %s\n' "$MISE_SHA256" "$t/mise.tar.gz" > "$t/SHA256SUMS"; \
     sha256sum --check --strict "$t/SHA256SUMS"; \
     tar -xzf "$t/mise.tar.gz" -C "$t" --no-same-owner; \
@@ -1756,18 +1758,23 @@ COPY packages/daemon/docker/codegraph/package.json /in/codegraph/package.json
 # the stage comment above describes (a source change, not a pin bump, reuses it, so it rebuilds
 # rarely), and running unauthenticated GitHub raw-content requests in parallel risks tripping its
 # secondary rate limit for a build-time saving that doesn't matter on a layer this cold.
-# Every one of the twenty-four is a curl, so they carry curl's own retry rather than the wrapper and
-# the RUN reads one way: 8 attempts whose waits double from a second, the last starting 127 s after
-# the first, each transfer bounded at 60 s — a LICENSE file is a few kilobytes and a HEAD check is
-# a set of headers. No -f: curl repeats a drop, a timeout, a 408, a 429 and a 500, 502, 503 or
-# 504, and a 404 or a 403 is one request (cybermonklabs/legion#7157's shape, dispatch://INFRA-1545
-# R1); `-w '%{http_code}'` prints the status, which `ask` reads for both. Any other 5xx (501, 505,
-# ...), which curl does not repeat once it holds the answer, is asked again after 10, 20, 40 and
-# 80 s, retry_fetch's waits, up to five requests in all, as .github/scripts/ci-tools.sh's
-# ci_tools_curl asks it. Any other status, or a 5xx, 408 or 429 still answered when curl's ladder
-# or those five requests are spent, names the status and fails the build, and a fetch removes what
-# curl wrote, so no error body reaches a notices file.
-RUN set -eu; \
+# Every one of the twenty-four is a curl through the file's inline retry(), each fetch and each
+# HEAD check a call of its own: curl -f makes one request an attempt, with no --retry of its own,
+# and an HTTP error fails that attempt. 5 attempts, with waits of 10, 20, 40 and 80 s between them,
+# each bounded by `timeout` at 70 s: curl's own 60-second --max-time, for a LICENSE file of a few
+# kilobytes or a HEAD check's set of headers, and 10 s more. A 401, 403, 404 or 410 ends the
+# attempts at once, an answer no retry changes (root R1,
+# dispatch://INFRA-1310/spec#b-6bdd4a97-9689-4377-a29a-a0e889a60c1b); every other failure, a 5xx,
+# a 408, a 429, a drop or a timeout, is tried again. curl -f writes no error body, and a fetch
+# whose attempts fail removes what curl wrote, so no error body reaches a notices file.
+RUN permanent='^curl: \(22\) The requested URL returned error: (401|403|404|410)([^0-9]|$)'; \
+  retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
+  cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
+  echo "retry: $what: attempt $i of 5 failed with an answer no retry changes (exit $s)" >&2; return "$s"; fi; \
+  echo "retry: $what: attempt $i of 5 failed" >&2; \
+  [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
+  sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; }; \
+    set -eu; \
     omp_pin="$(cat /omp-pin)"; omp_repo="${omp_pin#github:}"; omp_repo="${omp_repo%@*}"; \
     omp_tag="v${omp_pin##*@}"; \
     jj_repo="${JJ_TOOL#github:}"; jj_repo="${jj_repo%@*}"; jj_tag="v${JJ_TOOL##*@}"; \
@@ -1782,11 +1789,8 @@ RUN set -eu; \
       "$omp_repo" "$omp_tag" "$jj_repo" "$jj_tag" "$gh_tag" "$stack_repo" "$stack_tag" "$codegraph_node_tag" "$codegraph_version" \
       "$typescript_version" "$tsls_version" "$pyright_version" > /in/tags.env; \
     gh_raw_url() { printf 'https://raw.githubusercontent.com/%s/%s/%s' "$1" "$2" "$3"; }; \
-    ask() { n=1; while :; do c=$(curl -sS --retry 7 --retry-all-errors --max-time 60 -w '%{http_code}' "$@" "$u") || return; \
-      case "$c" in 2??) return 0 ;; 408|429|500|502|503|504) ;; 5??) if [ "$n" -lt 5 ]; then sleep "$((10 << (n - 1)))"; n=$((n + 1)); continue; fi ;; esac; \
-      echo "notices: $u answered HTTP $c" >&2; return 22; done; }; \
-    fetch() { u="$(gh_raw_url "$1" "$2" "$3")"; ask -L -o "/in/$4" || { s=$?; rm -f "/in/$4"; return "$s"; }; }; \
-    head_check() { u="$(gh_raw_url "$1" "$2" "$3")"; ask -I -o /dev/null; }; \
+    fetch() { u="$(gh_raw_url "$1" "$2" "$3")"; retry 70 "notices: $4 from $u" curl -fsSL --max-time 60 -o "/in/$4" "$u" || { s=$?; rm -f "/in/$4"; return "$s"; }; }; \
+    head_check() { u="$(gh_raw_url "$1" "$2" "$3")"; retry 70 "notices: HEAD $u" curl -fsSL -I --max-time 60 -o /dev/null "$u"; }; \
     fetch oven-sh/bun "bun-v${BUN_VERSION}" LICENSE.md bun-LICENSE.md; \
     fetch "$omp_repo" "$omp_tag" LICENSE omp-LICENSE; \
     fetch "$omp_repo" "$omp_tag" packages/coding-agent/THIRD-PARTY-NOTICES.txt omp-coding-agent-THIRD-PARTY-NOTICES.txt; \

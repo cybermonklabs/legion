@@ -42,9 +42,8 @@
 #       log, --build-log or else `build`'s own $state_dir/<name>.build.log where it exists, has
 #       each retried call that failed an attempt printed with its RUN and the last attempt it
 #       reached, read from the `retry: <what>: attempt <k> of <n> failed` lines the Dockerfiles'
-#       inline retry() prints, and each RUN's count of `curl: (N)` lines. Then it checks what the
-#       mode promises (below) and stops the proxy. The two counts by host and the hosts' decisions
-#       are checked against nothing.
+#       inline retry() prints. Then it checks what the mode promises (below) and stops the proxy.
+#       The two counts by host and the hosts' decisions are checked against nothing.
 #
 #   build <name|none> --file <Dockerfile> --tag <tag> [--build-arg K=V]... [--secret <spec>]...
 #       `docker buildx build` of one committed Dockerfile, the file itself and never a copy of it,
@@ -139,15 +138,11 @@
 #            attempt to spare, where a call that passed at once met no fault it had to retry,
 #            and one that passed on its last attempt would have failed had its fault lasted one
 #            attempt longer. With a build log (`report` above), no retried call of the build
-#            failed attempt n-1 of its n, so none ran its last attempt; no ladder printed `<what>
-#            failed after <n> attempts`; and no RUN printed 7 `curl: (N)` lines that are not a
-#            retry() attempt's own (THE ATTEMPT CHECK of an image build). A call that ran its
-#            last attempt passed with none to spare or ran out, and the log cannot tell which.
-#            curl's own --retry 7 ladders print one such line for each of their 8 attempts that
-#            fails and are counted by RUN, which is exact for the two RUNs that hold them and
-#            fails closed elsewhere (the comment above `report`'s reading of the log says why). A
-#            build log that holds no attempt line and no `curl: (N)` line at all fails too, since
-#            then the fault reached no retried call of the build.
+#            failed attempt n-1 of its n, so none ran its last attempt, and no ladder printed
+#            `<what> failed after <n> attempts` (THE ATTEMPT CHECK of an image build). A call that
+#            ran its last attempt passed with none to spare or ran out, and the log cannot tell
+#            which. A build log that holds no attempt line at all fails too, since then the fault
+#            reached no retried call of the build.
 #            One call that ran out is let through: an address of a fetch() that tries several
 #            addresses in turn (the worker image's tar stage), on a host this arm did not fault
 #            (the proxy refused or stalled no request of this site for it), where its RUN printed
@@ -670,25 +665,11 @@ report() {
   # it in what this prints. A `what` can hold the URL it fetches (`"uv download from $u"`), so
   # every URL in a `what` or a header is printed as <url>.
   #
-  # curl's own `--retry 7` ladders (the worker image's mise download and its notices stage's
-  # reads) print no attempt line: under -sS curl prints one `curl: (N)` line for each attempt
-  # that fails short of an answer and none for the one that passes. Those reads carry no `-f`, so
-  # an HTTP status curl retries prints no line, but the lanes' fault is the proxy's refusal of
-  # the CONNECT, which curl prints as `curl: (56)` for each attempt it meets. The log does not say
-  # which call printed a line,
-  # so they are counted by RUN, and 7 in one RUN fails. 7 is the limit because curl's own backoff
-  # (1, 2, 4, 8, 16, 32 s) starts its 7th attempt about 63 s after its first, so one 60 s outage
-  # costs a `curl --retry 7` call about 6 failed lines, under the limit; a 7th line means attempt
-  # 8 of 8, its last, may have run. Counting by RUN is exact for those two RUNs: the mise download
-  # is the one curl call of its RUN, and the notices stage's 24 calls run one after another
-  # against one host. In a RUN where several curl calls fail it fails closed. A curl that retry()
-  # wraps is -sS too, so each of its failed attempts prints a `curl: (N)` line, just before the
-  # attempt line retry() prints for it. A `curl: (N)` line that is its step's line directly
-  # before a `retry: <what>: attempt <k> of <n> failed` line of the same step, xtrace's `+ `
-  # lines passed over, is that attempt's own failure, read above as its attempt line, and it is
-  # counted apart and not toward the 7. Without that, the worker image's toolchain RUN, seven
-  # retried curls whose hosts the worker arms' outages can fault, could print more than 7 and fail
-  # a build whose retries held. No `curl --retry 7` of the tree runs inside retry().
+  # A curl that retry() wraps runs under -sS, so each of its failed attempts prints a `curl: (N)`
+  # line just before the attempt line retry() prints for it. A `curl: (N)` line that is its
+  # step's line directly before a `retry: <what>: attempt <k> of <n> failed` line of the same
+  # step, xtrace's `+ ` lines passed over, is that attempt's cause, which an address let through
+  # below prints beside that attempt's seconds.
   #
   # A fetch() that tries several addresses in turn (the worker image's tar stage) runs one
   # retry() call for each address, its `what` being `<name> from <url>`. When that call runs
@@ -708,9 +689,9 @@ report() {
   # a fetch(), which no later address follows; and an address whose later address passed on
   # its last attempt, which fails by its own F line too.
   #
-  # Each line out of the awk opens with P, an attempt line to print, C, a count of curl's lines
-  # to print, S, an address let through to print, or F, a failure for `fail` below.
-  local build_read="" attempt_prints="" curl_counts="" spared_addresses="" attempt_failures="" faulted_set=""
+  # Each line out of the awk opens with P, an attempt line to print, S, an address let through to
+  # print, or F, a failure for `fail` below.
+  local build_read="" attempt_prints="" spared_addresses="" attempt_failures="" faulted_set=""
   if [ -n "$build_log" ]; then
     faulted_set=$(awk -v skip="${probe_lines:-0}" "$request_host"'
                     NR > skip && ($3 == "504" || $3 == "stall") {
@@ -727,10 +708,6 @@ report() {
       function plain(text) {
         gsub(/[A-Za-z][A-Za-z0-9+.-]*:\/\/[^ "]*/, "<url>", text)
         return text
-      }
-      function settle(step) {
-        if (pending[step]) bare[step]++
-        pending[step] = 0
       }
       function last_from(what,    i, at) {
         at = 0
@@ -793,7 +770,6 @@ report() {
       substr(text, 1, 7) == "retry: " && match(text, /: attempt [0-9]+ of [0-9]+ failed with an answer no retry changes \(exit [0-9]+\)$/) {
         split(substr(text, RSTART + 10), number, " ")
         stopped[++stops] = step SUBSEP substr(text, 8, RSTART - 8) SUBSEP number[1] SUBSEP number[3]
-        if (pending[step]) wrapped[step]++
         pending[step] = 0
         next
       }
@@ -805,18 +781,15 @@ report() {
         of[call] = number[3] + 0
         when[call, number[1] + 0] = seconds
         cause[call, number[1] + 0] = pending[step] ? said[step] : ""
-        if (pending[step]) wrapped[step]++
         pending[step] = 0
         next
       }
       text ~ /^curl: \([0-9]+\)/ {
-        settle(step)
-        if (!(step in counted)) { counted[step] = 1; curl_order[++curl_steps] = step }
         pending[step] = 1
         said[step] = text
         next
       }
-      { settle(step) }
+      { pending[step] = 0 }
       match(text, / failed after [0-9]+ attempts \(last exit [0-9]+\)$/) {
         split(substr(text, RSTART + 14), number, " ")
         ran_out[++outs] = step SUBSEP substr(text, 1, RSTART - 1) SUBSEP number[1]
@@ -832,7 +805,6 @@ report() {
         landed[++lands] = step SUBSEP substr(text, RLENGTH + 1, cut - RLENGTH - 1) SUBSEP substr(text, cut + 6) SUBSEP NR
       }
       END {
-        for (step in pending) settle(step)
         for (i = 1; i <= calls; i++)
           if (failed[order[i]] >= of[order[i]]) excuse(order[i], of[order[i]])
         for (i = 1; i <= outs; i++) {
@@ -864,18 +836,10 @@ report() {
         }
         for (i = 1; i <= spares; i++)
           printf "S     %s\n", spare_line[spared[i]]
-        for (i = 1; i <= curl_steps; i++) {
-          step = curl_order[i]
-          printf "C     %s: %d counted toward the 7, and %d that retry() attempt lines account for\n", where(step), bare[step], wrapped[step]
-          if (bare[step] >= 7)
-            printf "F the attempt check: %s printed %d `curl: (N)` lines that no retry() attempt line accounts for, and curl --retry 7 prints one for each failed attempt of its 8, so a curl call of that RUN may have reached attempt 8 of 8, its last (read by RUN, which is exact where one curl call of the RUN meets the fault and fails closed where several do); its RUN: %s\n",
-              where(step), bare[step], run_of(step)
-        }
-        if (!calls && !curl_steps && !stops)
-          print "F the attempt check: the build log holds no `retry: <what>: attempt <k> of <n> failed` line and no `curl: (N)` line at all, so the fault reached no retried call of this build"
+        if (!calls && !stops)
+          print "F the attempt check: the build log holds no `retry: <what>: attempt <k> of <n> failed` line at all, so the fault reached no retried call of this build"
       }' "$build_log")
     attempt_prints=$(sed -n 's/^P //p' <<<"$build_read")
-    curl_counts=$(sed -n 's/^C //p' <<<"$build_read")
     spared_addresses=$(sed -n 's/^S //p' <<<"$build_read")
     attempt_failures=$(sed -n 's/^F //p' <<<"$build_read")
   fi
@@ -909,8 +873,6 @@ report() {
   if [ -n "$build_log" ]; then
     echo "  the retried calls of $build_log that failed an attempt, each with its RUN, the last attempt it reached and how many failed (a call that passed on its first attempt prints no line):"
     if [ -n "$attempt_prints" ]; then printf '%s\n' "$attempt_prints"; else echo "    none at all"; fi
-    echo "  the \`curl: (N)\` lines of each RUN, one for each failed attempt of a curl call: curl's own (curl --retry 7: the worker image's mise archive and its notices stage's reads), held under 7 a RUN, and a retry() attempt's own, which its attempt line above accounts for:"
-    if [ -n "$curl_counts" ]; then printf '%s\n' "$curl_counts"; else echo "    none at all"; fi
     echo "  the addresses of a fetch() call that ran out on a host this arm did not fault, let through because a later address of the same call then passed with an attempt to spare, each with its host, each failed attempt's seconds and the curl line before it, and the host and attempt the later address passed on:"
     if [ -n "$spared_addresses" ]; then printf '%s\n' "$spared_addresses"; else echo "    none at all"; fi
   fi

@@ -7,8 +7,8 @@
 # `.github/scripts/download-retry-proof.sh#report` makes of the requests the proxy logged as
 # passed on and as faulted; for a run that faults one host, the window the rig's probe opens and
 # the report's faulted-host and attempt checks; and for an image build, the attempt check
-# `report` reads from a build log, the Dockerfiles' retry() attempt lines and curl's own
-# `curl: (N)` lines, and the address of a fetch() that ran out that the check lets through.
+# `report` reads from a build log, the Dockerfiles' retry() attempt lines, and the address of a
+# fetch() that ran out that the check lets through.
 #
 # Nothing here touches the real internet. The host that is passed on is an origin this test
 # starts, a `python3 -m http.server` on a loopback port, and the host that is faulted is either
@@ -805,7 +805,7 @@ onehost_report - fetch.invalid
 check "and so does a site that logged no attempt at all" \
   "$(is "$rig_report:$(contains "$rig_out" '::error::download-retry: the one-host case: the attempt check: the attempt log .* holds no attempt that passed')" 1:true)"
 
-echo "case: an image build's log: the report reads each retried call's attempt lines and each RUN's curl lines, and checks them"
+echo "case: an image build's log: the report reads each retried call's attempt lines, and checks them"
 # The rig as the download-retry-images jobs use it, without the build: `report --build-log`
 # reads a log written here as BuildKit's plain progress writes one. A RUN's header is
 # `#<step> [<stage> k/m] RUN <command>`, the command the Dockerfile's text with its continuations
@@ -865,7 +865,7 @@ image_report '#1 [internal] load build definition from worker.Dockerfile' '#1 DO
   "$(apt_attempts 3)" '#12 71.20 Get:1 http://deb.debian.org/debian trixie InRelease [140 kB]' '#12 DONE 75.3s'
 check "a call whose highest failed attempt is 3 of 5 passes the report" "$(is "$rig_report:$rig_errors" 0:)"
 check "which prints the call, and that call alone, with its step, its stage and the attempt it reached, 4 of 5, after 3 failed" \
-  "$(is "$(sed -n '/^  the retried calls of .* that failed an attempt, /,/^  the `curl: (N)` lines of each RUN, /p' <<<"$rig_out" | sed '1d;$d')" \
+  "$(is "$(sed -n '/^  the retried calls of .* that failed an attempt, /,/^  the addresses of a fetch() call /p' <<<"$rig_out" | sed '1d;$d')" \
     '    #12 (build 2/5) apt-get update: attempt 4 of 5 reached, 3 failed')"
 
 image_report "$apt_header" "$(apt_attempts 4)" '#12 151.2 Get:1 http://deb.debian.org/debian trixie InRelease [140 kB]'
@@ -881,7 +881,7 @@ check "a call that printed \`failed after 5 attempts\` fails the attempt check b
 
 image_report "$apt_header" '#12 DONE 4.2s'
 check "a RUN header that holds the attempt line's echo is not read as an attempt, so a log of it alone holds none and fails" \
-  "$(is "$rig_report:$rig_errors" '1:::error::download-retry: the image case: the attempt check: the build log holds no `retry: <what>: attempt <k> of <n> failed` line and no `curl: (N)` line at all, so the fault reached no retried call of this build')"
+  "$(is "$rig_report:$rig_errors" '1:::error::download-retry: the image case: the attempt check: the build log holds no `retry: <what>: attempt <k> of <n> failed` line at all, so the fault reached no retried call of this build')"
 image_report "$apt_header" 'retry: apt-get update: attempt 4 of 5 failed' \
   "#12 0.4 + echo 'retry: apt-get update: attempt 4 of 5 failed'" "$(apt_attempts 1)"
 check "nor is a line with no step prefix or the shell's xtrace of the echo: the call reads attempt 1 of 5 failed and passes" \
@@ -890,15 +890,15 @@ check "nor is a line with no step prefix or the shell's xtrace of the echo: the 
 
 image_report '#1 [internal] load build definition from worker.Dockerfile' '#1 DONE 0.0s' "$apt_header" \
   '#12 3.1 Get:1 http://deb.debian.org/debian trixie InRelease [140 kB]' '#12 DONE 4.2s'
-check "a log with no attempt line and no curl line at all fails: the fault reached no retried call" \
-  "$(is "$rig_report:$rig_errors" '1:::error::download-retry: the image case: the attempt check: the build log holds no `retry: <what>: attempt <k> of <n> failed` line and no `curl: (N)` line at all, so the fault reached no retried call of this build')"
+check "a log with no attempt line at all fails: the fault reached no retried call" \
+  "$(is "$rig_report:$rig_errors" '1:::error::download-retry: the image case: the attempt check: the build log holds no `retry: <what>: attempt <k> of <n> failed` line at all, so the fault reached no retried call of this build')"
 
 # A call whose attempt met an answer no retry changes prints retry()'s last line for it, `retry:
 # <what>: attempt <k> of 5 failed with an answer no retry changes (exit <s>)`, and its RUN fails
 # there (packages/daemon/docker/worker.Dockerfile, THE INLINE retry()). A fault lane injects
 # transient faults alone, so the report fails the attempt check on that line, naming the call,
-# and reads it as a retried call of the build, not as a log that holds none. A curl's own
-# `curl: (22)` line just before it is that attempt's own and counts nothing toward the 7.
+# and reads it as a retried call of the build, not as a log that holds none. A curl's
+# `curl: (22)` line just before it is that attempt's own and adds no failure of its own.
 image_report "$apt_header" '#12 0.5 E: Failed to fetch http://deb.debian.org/debian/dists/trixie/InRelease  404  Not Found' \
   '#12 0.5 retry: apt-get update: attempt 1 of 5 failed with an answer no retry changes (exit 100)' \
   '#12 ERROR: process "/bin/sh -c permanent=..." did not complete successfully: exit code: 100'
@@ -906,24 +906,15 @@ check "an attempt that met an answer no retry changes fails the attempt check by
   "$(is "$rig_report:$rig_errors" "1:::error::download-retry: the image case: the attempt check: apt-get update in #12 (build 2/5) failed attempt 1 of 5 with an answer no retry changes, so its RUN failed there; its RUN: $apt_run")"
 image_report "$apt_header" '#12 0.5 curl: (22) The requested URL returned error: 404' \
   '#12 0.5 retry: pgdg key: attempt 1 of 5 failed with an answer no retry changes (exit 22)'
-check "and a curl line just before it is that attempt's own, counted apart from the 7" \
-  "$(is "$rig_report:$(grep -c '^    #12 (build 2/5): 0 counted toward the 7, and 1 that retry() attempt lines account for$' <<<"$rig_out")" 1:1)"
+check "and a curl line just before it is that attempt's own, adding no failure of its own" \
+  "$(is "$rig_report:$rig_errors" "1:::error::download-retry: the image case: the attempt check: pgdg key in #12 (build 2/5) failed attempt 1 of 5 with an answer no retry changes, so its RUN failed there; its RUN: $apt_run")"
 
-# A RUN of curl's own `--retry 7` reads, as the worker image's notices stage holds them: each
-# failed attempt prints one `curl: (N)` line and no attempt line follows it.
-notices_header='#20 [notices 3/4] RUN set -eu;     fetch() { curl -fsSL --retry 7 --retry-all-errors --max-time 60 "$(gh_raw_url "$1" "$2" "$3")" -o "/in/$4"; }'
-notices_run=${notices_header:0:80}
-# curl_lines <step> <count>: that many `curl: (22)` lines of the step.
-curl_lines() {
-  local k
-  for k in $(seq "$2"); do printf '#%s %d.1 curl: (22) The requested URL returned error: 504\n' "$1" "$k"; done
-}
-image_report "$notices_header" "$(curl_lines 20 7)" '#20 DONE 130.4s'
-check "a RUN with 7 \`curl: (N)\` lines that no attempt line follows fails the attempt check, naming the RUN" \
-  "$(is "$rig_report:$rig_errors" "1:::error::download-retry: the image case: the attempt check: #20 (notices 3/4) printed 7 \`curl: (N)\` lines that no retry() attempt line accounts for, and curl --retry 7 prints one for each failed attempt of its 8, so a curl call of that RUN may have reached attempt 8 of 8, its last (read by RUN, which is exact where one curl call of the RUN meets the fault and fails closed where several do); its RUN: $notices_run")"
-image_report "$notices_header" "$(curl_lines 20 6)" '#20 DONE 66.4s'
-check "and one with 6 passes, its count printed" \
-  "$(is "$rig_report:$rig_errors:$(grep -c '^    #20 (notices 3/4): 6 counted toward the 7, and 0 that retry() attempt lines account for$' <<<"$rig_out")" 0::1)"
+# A `curl: (N)` line that no attempt line follows is no retried call's: no RUN of the four
+# Dockerfiles runs a curl that makes attempts of its own, so a log of such lines alone holds no
+# attempt line.
+image_report "$apt_header" '#12 1.1 curl: (56) CONNECT tunnel failed, response 504' '#12 DONE 1.2s'
+check "a log whose only failures are \`curl: (N)\` lines fails: the fault reached no retried call" \
+  "$(is "$rig_report:$rig_errors" '1:::error::download-retry: the image case: the attempt check: the build log holds no `retry: <what>: attempt <k> of <n> failed` line at all, so the fault reached no retried call of this build')"
 
 # A RUN of seven curls each wrapped in retry(), as the worker image's toolchain stage writes
 # them: each failed attempt prints curl's `curl: (N)` line and then retry()'s attempt line, the
@@ -937,8 +928,8 @@ for tool in uv node awscli go kubectl yq chromium; do
     "#14 1.0 retry: $tool download from https://fetch.invalid/$tool.tar.gz: attempt 1 of 5 failed")
 done
 image_report "$toolchain_header" "${toolchain_lines[@]}" '#14 DONE 98.0s'
-check "7 \`curl: (N)\` lines each followed by a retry() attempt line do not count toward the 7, and the RUN passes" \
-  "$(is "$rig_report:$rig_errors:$(grep -c '^    #14 (toolchain 3/9): 0 counted toward the 7, and 7 that retry() attempt lines account for$' <<<"$rig_out")" 0::1)"
+check "7 calls whose failed attempts each print a \`curl: (N)\` line before their attempt line pass the report" \
+  "$(is "$rig_report:$rig_errors" 0:)"
 check "and each call is printed with the URL its \`what\` names taken out" \
   "$(is "$(grep -c '^    #14 (toolchain 3/9) [a-z]* download from <url>: attempt 2 of 5 reached, 1 failed$' <<<"$rig_out"):$(contains "$rig_out" 'download from https://')" 7:false)"
 

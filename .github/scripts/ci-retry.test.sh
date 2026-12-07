@@ -24,8 +24,8 @@
 # default pattern, curl against a stand-in that counts its requests, install-frozen-bun.sh,
 # the run text of .github/actions/install-omp, pull-test-images and install-tmux, each copy of
 # the Dockerfiles' inline retry() read off its file and run under dash and BusyBox's sh, the
-# worker image's direct curls, and the pi-legion skill-scenarios rig's fetch of the Oh My Pi
-# archive.
+# worker image's notices reads and mise download through their RUNs' retry(), and the pi-legion
+# skill-scenarios rig's fetch of the Oh My Pi archive.
 #
 # Everything is written under $TMPDIR (mktemp -d honours it), never /tmp by name.
 #
@@ -1147,100 +1147,150 @@ for (( n = 1; n <= copies; n++ )); do
   done
 done
 
-# The worker image's direct curls, which carry curl's own ladder rather than retry(): the
-# notices stage's fetch and head_check, read off the RUN that defines them, and run with a
-# gh_raw_url that names the origin, under the stand-in curl's cut ladder below, and the mise
-# archive's status-reading loop. Each must fail a 404 at its one request with no file left, fetch a
-# 503 and then the file, fail a 503 that lasts, ask five times for a 501 or a 505 that lasts, and
-# fetch a 501 then the file. The sleep stub records the shell's waits without sleeping; curl's
-# ladder is cut. Each 501/505 failure must request exactly 10, 20, 40 and 80 seconds of sleep.
-mkdir -p "$work/cut-curl"
-printf '#!/bin/sh\nexec %q "$@" --retry-max-time 1\n' "$(command -v curl)" > "$work/cut-curl/curl"
-chmod +x "$work/cut-curl/curl"
-PYTHONDONTWRITEBYTECODE=1 python3 - "$repository/packages/daemon/docker/worker.Dockerfile" "$work" <<'PY'
+# The worker image's notices reads and mise download, each a curl through its RUN's own retry():
+# the notices stage's fetch and head_check, and the tools stage's `retry 130 "mise download from
+# $u" curl ...` line, each read off its RUN with that RUN's `permanent` and retry() before it, and
+# run under dash with `set -eu`, as the RUNs set it, against the origin above and the sleep stub,
+# which records each wait and sleeps none. gh_raw_url names the origin, fetch writes under
+# $NOTICES_IN, and each call's bound, `retry 70` or `retry 130`, is cut to `retry 2`, so an
+# attempt that hangs ends in 2 s. Each must end a 404 at its one request, an answer no retry
+# changes, with no file left; fail a 501 that lasts after five requests and exactly 10, 20, 40
+# and 80 s of sleep; end each attempt at its bound against a host that takes the request and
+# answers nothing, five attempts in all; and fetch a 503 and then the file in two requests.
+cut=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$repository/packages/daemon/docker/worker.Dockerfile" "$work" <<'PY'
 import re
 import sys
 
 path, out = sys.argv[1:3]
 text = open(path).read().replace("\\\n", "")
-notices = re.search(r"    ask\(\) \{.*?    head_check\(\) \{.*?; \};", text).group(0)
-notices = notices.replace('"/in/$4"', '"$NOTICES_IN/$4"')
-mise = re.search(r"(?:n=1; while :; do )?code=\$\(curl [^\n]*?mise\.tar\.gz.*?(?:exit 22 ;; esac;|exit 22; done;)", text).group(0)
+ladder = r"permanent='[^']*'; *retry\(\) \{.*?done; \};"
+notices_run = re.search(r"^RUN .*    head_check\(\) \{.*$", text, re.M).group(0)
+notices = re.search(ladder, notices_run).group(0) + "\n" + re.search(
+    r"    fetch\(\) \{.*?    head_check\(\) \{.*?; \};", notices_run).group(0)
+notices = notices.replace('"/in/$4"', '"$NOTICES_IN/$4"').replace('retry 70 "', 'retry 2 "')
+mise_run = re.search(r'^RUN .*retry [0-9]+ "mise download from \$u" curl .*$', text, re.M).group(0)
+mise = re.search(ladder, mise_run).group(0) + "\n" + re.search(
+    r'retry [0-9]+ "mise download from \$u" curl [^;]*;', mise_run).group(0)
+mise = mise.replace('retry 130 "', 'retry 2 "')
 open(out + "/notices.sh", "w").write(notices + "\n")
 open(out + "/mise.sh", "w").write(mise + "\n")
+print(notices.count('retry 2 "'), mise.count('retry 2 "'))
 PY
-run_notices() {
-  sleep_log="$work/notices-$1.sleep"
-  : > "$sleep_log"
-  set +e
-  mkdir -p "$work/in"
-  out=$(CI_RETRY_SLEEP_LOG="$sleep_log" PATH="$work/cut-curl:$work/stub:$PATH" NOTICES_IN="$work/in" dash -c '
-    gh_raw_url() { printf "%s/%s" "$1" "$3"; }
-    . "$2/notices.sh"
-    "$3" "$1" tag "$4" got' notices "$origin" "$work" "$1" "$2" 2>&1)
-  status=$?
-  set -e
-}
-run_mise() {
-  sleep_log="$work/mise.sleep"
-  : > "$sleep_log"
-  set +e
-  out=$(CI_RETRY_SLEEP_LOG="$sleep_log" PATH="$work/cut-curl:$work/stub:$PATH" t="$work/mise" u="$origin/$1" dash -c 'set -eu; mkdir -p "$t"; . "$1/mise.sh"' mise "$work" 2>&1)
-  status=$?
-  set -e
-}
-echo "case: the notices stage's fetch: a 404 is one request, its file removed and the status named"
-rm -f "$work/in/got"
-plan '/LICENSE 404'
-run_notices fetch LICENSE
-check "returns 22 after one request, its file removed" \
-  "$(is "$status|$(requests /LICENSE)|$([ -e "$work/in/got" ] && echo left || echo none)" '22|1|none')"
-check "names the 404" "$(contains "$out" "^notices: $origin/LICENSE answered HTTP 404\$")"
-echo "case: the notices stage's head_check: a 404 is one request; a 503 and then the file is two; a 503 that lasts fails"
-plan '/go.mod 404'
-run_notices head_check go.mod
-check "a 404: returns 22 after one request" "$(is "$status|$(requests /go.mod)" '22|1')"
-plan '/go.mod 503 200'
-run_notices head_check go.mod
-check "a 503 and then the file: returns 0 after two requests" "$(is "$status|$(requests /go.mod)" '0|2')"
-plan '/go.mod 503'
-run_notices head_check go.mod
-check "a 503 that lasts: returns 22, naming it" "$(is "$status|$(contains "$out" 'answered HTTP 503$')" '22|true')"
-echo "case: the mise archive: a 404 is one request and fails the RUN, its file removed; a 503 and then the archive is two"
-plan '/mise.tar.gz 404'
-run_mise mise.tar.gz
-check "a 404: exit 22 after one request, nothing left" \
-  "$(is "$status|$(requests /mise.tar.gz)|$([ -e "$work/mise/mise.tar.gz" ] && echo left || echo none)" '22|1|none')"
-plan '/mise.tar.gz 503 200'
-run_mise mise.tar.gz
-check "a 503 and then the archive: exit 0 after two requests, the bytes on disk" \
-  "$(is "$status|$(requests /mise.tar.gz)|$(cat "$work/mise/mise.tar.gz" 2> /dev/null)" '0|2|the bytes')"
+)
+check "the notices RUN's fetch and head_check and the mise RUN's download are read off the file, each bound cut to 2 s" \
+  "$(is "$cut" '2 1')"
+# A host that takes each request and answers nothing: each connection is a line of its log, held
+# open until the client closes it.
+cat > "$work/silent.py" <<'PY'
+import os
+import socketserver
+import sys
 
+port_file, log_file = sys.argv[1:3]
+
+
+class Handler(socketserver.BaseRequestHandler):
+    def handle(self):
+        with open(log_file, "a") as log:
+            log.write("connection\n")
+        while self.request.recv(65536):
+            pass
+
+
+socketserver.ThreadingTCPServer.daemon_threads = True
+server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+with open(port_file + ".tmp", "w") as handle:
+    handle.write(str(server.server_address[1]))
+os.rename(port_file + ".tmp", port_file)
+server.serve_forever()
+PY
+: > "$work/silent.log"
+python3 "$work/silent.py" "$work/silent.port" "$work/silent.log" &
+silent_pid=$!
+trap 'kill "$origin_pid" "$silent_pid" 2> /dev/null || true; rm -rf "$work"' EXIT
+for _ in $(seq 100); do
+  [ -s "$work/silent.port" ] && break
+  sleep 0.05
+done
+silent="http://127.0.0.1:$(cat "$work/silent.port")"
+# run_download <host> <fetch|head_check|mise> <path>: that call of <host>/<path> under dash, its
+# output in $out, its status in $status, its waits in $sleep_log and its wall time in $elapsed.
+# The 30 s around it is this harness's own: five attempts of 2 s end long before it, and a call
+# whose attempts no bound ends is cut there rather than holding the suite for minutes.
+run_download() {
+  local start
+  sleep_log="$work/download.sleep"
+  : > "$sleep_log"
+  rm -rf "$work/in" "$work/mise"
+  mkdir -p "$work/in" "$work/mise"
+  start=$(date +%s)
+  set +e
+  if [ "$2" = mise ]; then
+    CI_RETRY_SLEEP_LOG="$sleep_log" PATH="$work/stub:$PATH" t="$work/mise" u="$1/$3" \
+      timeout 30 dash -c 'set -eu; . "$1/mise.sh"' mise "$work" > "$work/download.out" 2>&1
+  else
+    CI_RETRY_SLEEP_LOG="$sleep_log" PATH="$work/stub:$PATH" NOTICES_IN="$work/in" timeout 30 dash -c '
+      set -eu
+      gh_raw_url() { printf "%s/%s" "$1" "$3"; }
+      . "$2/notices.sh"
+      "$3" "$1" tag "$4" got' notices "$1" "$work" "$2" "$3" > "$work/download.out" 2>&1
+  fi
+  status=$?
+  set -e
+  elapsed=$(($(date +%s) - start))
+  out=$(cat "$work/download.out")
+}
 for operation in fetch head_check mise; do
   case $operation in
-    fetch) path=/LICENSE ;;
-    head_check) path=/go.mod ;;
-    mise) path=/mise.tar.gz ;;
+    fetch) path=LICENSE file="$work/in/got" ;;
+    head_check) path=go.mod file='' ;;
+    mise) path=mise.tar.gz file="$work/mise/mise.tar.gz" ;;
   esac
-  for code in 501 505; do
-    echo "case: $operation: a $code that lasts is five requests, then failure"
-    plan "$path $code"
-    if [ "$operation" = mise ]; then run_mise "${path#/}"; else run_notices "$operation" "${path#/}"; fi
-    check "$operation HTTP $code: returns 22 after five requests, naming the status" \
-      "$(is "$status|$(requests "$path")|$(contains "$out" "answered HTTP $code\$")" '22|5|true')"
-    check "$operation HTTP $code: sleeps exactly 10, 20, 40 and 80 s" \
-      "$(is "$(cat "$sleep_log")" "$(printf '10\n20\n40\n80')")"
-    if [ "$operation" = fetch ]; then
-      check "$operation HTTP $code: no file left" "$(is "$([ -e "$work/in/got" ] && echo left || echo none)" none)"
-    elif [ "$operation" = mise ]; then
-      check "$operation HTTP $code: no file left" "$(is "$([ -e "$work/mise/mise.tar.gz" ] && echo left || echo none)" none)"
-    fi
-  done
-  echo "case: $operation: a 501 then the file succeeds after two requests"
-  plan "$path 501 200"
-  if [ "$operation" = mise ]; then run_mise "${path#/}"; else run_notices "$operation" "${path#/}"; fi
-  check "$operation HTTP 501 then 200: returns 0 after two requests" "$(is "$status|$(requests "$path")" '0|2')"
+  echo "case: $operation: a 404 is one request, an answer no retry changes, and leaves no file"
+  plan "/$path 404"
+  run_download "$origin" "$operation" "$path"
+  indent "$out"
+  check "$operation HTTP 404: exit 22 after one request, which retry() names an answer no retry changes" \
+    "$(is "$status|$(requests "/$path")|$(contains "$out" ': attempt 1 of 5 failed with an answer no retry changes (exit 22)$')" '22|1|true')"
+  if [ -n "$file" ]; then
+    check "$operation HTTP 404: no file left" "$(is "$([ -e "$file" ] && echo left || echo none)" none)"
+  fi
+
+  echo "case: $operation: a 501 that lasts is five requests, after waits of 10, 20, 40 and 80 s, and fails"
+  plan "/$path 501"
+  run_download "$origin" "$operation" "$path"
+  check "$operation HTTP 501: exit 22 after five requests, and retry()'s line of the five" \
+    "$(is "$status|$(requests "/$path")|$(contains "$out" ' failed after 5 attempts (last exit 22)$')" '22|5|true')"
+  check "$operation HTTP 501: sleeps exactly 10, 20, 40 and 80 s" \
+    "$(is "$(cat "$sleep_log")" "$(printf '10\n20\n40\n80')")"
+  if [ -n "$file" ]; then
+    check "$operation HTTP 501: no file left" "$(is "$([ -e "$file" ] && echo left || echo none)" none)"
+  fi
+
+  echo "case: $operation: against a host that answers nothing, each attempt ends at its bound, five in all"
+  : > "$work/silent.log"
+  run_download "$silent" "$operation" "$path"
+  silent_requests=$(grep -c . "$work/silent.log" || true)
+  indent "$out"
+  echo "  measured: $silent_requests requests, ${elapsed}s in all, exit $status"
+  check "$operation hang: retry() printed attempt 1 of 5 failed" "$(contains "$out" ': attempt 1 of 5 failed$')"
+  check "$operation hang: five attempts, each ended by its bound's kill, exit $kill_status" \
+    "$(is "$silent_requests|$status|$(contains "$out" " failed after 5 attempts (last exit $kill_status)\$")" "5|$kill_status|true")"
+
+  echo "case: $operation: a 503 and then the file is two requests"
+  plan "/$path 503 200"
+  run_download "$origin" "$operation" "$path"
+  check "$operation HTTP 503 then 200: exit 0 after two requests" "$(is "$status|$(requests "/$path")" '0|2')"
+  if [ -n "$file" ]; then
+    check "$operation HTTP 503 then 200: the bytes on disk" "$(is "$(cat "$file" 2> /dev/null)" 'the bytes')"
+  fi
 done
+
+# The rig's fetch below carries curl's own ladder, which this stand-in curl cuts to a second:
+# `--retry-max-time 1` after the caller's words, which curl reads as the last word on it.
+mkdir -p "$work/cut-curl"
+printf '#!/bin/sh\nexec %q "$@" --retry-max-time 1\n' "$(command -v curl)" > "$work/cut-curl/curl"
+chmod +x "$work/cut-curl/curl"
 
 # packages/pi-legion/scripts/skill-scenarios/rig.sh's pinned_omp_sha256 fetches the pinned Oh My
 # Pi archive with curl's own ladder and holds it to its digest once, after the fetch. The
