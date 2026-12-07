@@ -686,7 +686,7 @@ func requireRetirementsReadThroughKey(t testing.TB, subject string, plan json.Ra
 // MarkStaleExcerpts' walk and statement (staleExcerptDocumentsQuery, markStaleDocumentStatement)
 // read artifact_retirements only through probes of its primary key on artifact_id
 // (documentRetired), whose test leaves a retired document out of the drift, its backoff row out of
-// the retry reads' count, and its rows out of the marking (R1, R3, dispatch://INFRA-8239). The
+// the retry reads' count, and its rows out of the marking. The
 // fixture holds a retired document that owes in both arms, a mention row owed and an owed row
 // above its freshness, beside the two documents that owe, and a backoff row for each of the three,
 // so the planner reads each relation over rows. The drift lists the two and not the retired one.

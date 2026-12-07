@@ -11,9 +11,9 @@ body: |-
   Any other read, an empty one included, writes nothing and leaves the document owed, and a later pass reads it again.
   The block index's window pass writes the windows of the version's own stored rendering for an empty read too, where it took the version's text with no blocks.
   Only an unreadable document, or one with no stored state, is indexed or windowed from the version's text with no blocks.
-  A retired document keeps its typing with no version, so where, with no settlement pending, its read is not its latest version's text, the block index now clears its owed mark at the version its blocks stand at and writes nothing, rather than leaving it in the backlog for ever.
-  The reference forms drain settles a retired document's row without owing it a block index.
-  The reference excerpt reconciliation now leaves a retired document out of its batches, its retry timer and its marking of stale excerpts at a process start, writing none of its mention rows, rather than reading its typing and deferring it for ever.
+  A retired document keeps its typing with no version, so no read of it need be its latest version's text: the block index now leaves a retired document out of its owed listing and its backlog and writes nothing for it, rather than leaving it in the backlog for ever.
+  The reference forms drains settle a retired document's rows without owing it a block index.
+  The reference excerpt reconciliation now leaves a retired document out of its batches, its retry timer and its marking of stale excerpts at a process start, rather than reading its typing and deferring it for ever, and the reconciliation's record and the marking read the retirement again under the document owner's lock, so they write nothing for a document retired after they listed it.
 time: 2026-12-06T12:01:59Z
 custom:
     Issue: INFRA-8239

@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"maps"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -13,8 +14,10 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -357,7 +360,7 @@ func TestAnExcerptReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOn
 // of its latest version for ever with no settlement pending, so no read the reconciliation takes
 // of it is that version's text. Owed an excerpt then, the document must leave the drift within
 // one pass, store no cut of the typing, which no version holds, and change no excerpt recorded at
-// any of its versions, and the retry reads must hold no timer for it (R1, c-version-text-ci).
+// any of its versions, and the retry reads must hold no timer for it.
 //
 // Each case's document cites three issues in version 1, a paragraph each, indexed with each
 // mention's excerpt recorded, stamped 1, and its freshness 1. Its debt is (a) a mention row owed,
@@ -574,6 +577,234 @@ func retiredDocumentLeavesTheExcerptDrift(t *testing.T, debt retiredExcerptDebt)
 	}
 }
 
+// threeCitations is a document of three paragraphs, each citing one of CORE-101, CORE-102 and
+// CORE-103 in words.
+func threeCitations(words string) string {
+	var b strings.Builder
+	for _, target := range []string{"CORE-101", "CORE-102", "CORE-103"} {
+		fmt.Fprintf(&b, "This paragraph cites dispatch://%s %s.\n\n", target, words)
+	}
+	return b.String()
+}
+
+// The reconciliation's runner lists a document that owes excerpts and is not retired, and makes its
+// first read of it; between that read and the record (afterExcerptRead) the document is retired,
+// in a transaction of its own that commits (retireAsItStands). The drift's listing, read before the
+// owner lock, does not decide whether the document is retired: the record reads the retirement
+// again under that lock (lockArtifactOwner), which RetireDocument takes too, and writes nothing.
+//
+// The document cites three issues in version 1, a paragraph each, indexed with each mention's
+// excerpt recorded, stamped 1, and its freshness 1. Each of its mention rows is then owed, set null
+// as MarkStaleExcerpts owes a row, its excerpt kept, so no row is stamped at version 1, the version
+// the drift lists. A backoff row at version 1 stands, already due on the loop's fake clock
+// (Deps.Clock), and the loop runs on its own, with no wake.
+//
+// Once its first pass has ended and the loop rests (excerptSchedule.idle), holding no timer, every
+// mention row is as it was before the loop ran, none stamped at version 1, the freshness and the
+// owed row are as they were, the drift lists the document no more, the backoff row is gone and both
+// retry reads answer none. The loop ran one pass in all, read the document once and recorded
+// nothing.
+//
+// A record that reads no retirement under the owner lock finds the read to be version 1's text,
+// which it is, and stamps each mention row 1 with its cut: that fails at the mention rows after the
+// first pass.
+func TestTheReconciliationWritesNothingForADocumentRetiredBetweenItsReadAndItsRecord(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const listed = 1
+
+	database, writer := blockIndexService(t)
+	document := writeIndexedDocument(t, database, writer, "retired-before-its-record", threeCitations(olderReadWords))
+	settle(t, database, document)
+	// As MarkStaleExcerpts owes a row: its stamp set null, its excerpt kept.
+	if _, err := database.Pool.Exec(ctx, `
+		update refs set excerpt_version = null where from_kind = 'artifact' and from_id = $1
+	`, document); err != nil {
+		t.Fatalf("owe the document's mentions: %v", err)
+	}
+	fake := clocktest.New(time.Date(2026, time.December, 1, 9, 0, 0, 0, time.UTC))
+	failed := fake.Now().Add(-time.Hour)
+	if err := refs.DeferExcerptsAt(ctx, database.Pool, document, listed, time.Minute, time.Hour, &failed); err != nil {
+		t.Fatalf("defer the document at version %d: %v", listed, err)
+	}
+
+	// What the record must leave as it is.
+	stored := readStoredRefs(t, database, document)
+	rows := shownMentions(stored)
+	freshness := excerptFreshnessOf(t, database, document)
+	owed := owedVersionOfDocument(t, database, document)
+	if len(stored) != 3 {
+		t.Fatalf("version %d indexed %d mentions, want 3: %v", listed, len(stored), rows)
+	}
+	for target, row := range stored {
+		if row.ExcerptVersion != nil || row.ExcerptText == nil {
+			t.Fatalf("the mention of %v is stamped %v holding %v, want it owed with its excerpt kept: this test proves nothing of the record",
+				target, derefOrNil(row.ExcerptVersion), derefOrNil(row.ExcerptText))
+		}
+	}
+	if freshness == nil || *freshness != listed || owed != 0 {
+		t.Fatalf("the document's freshness is %v and its owed row %d, want freshness %d and no owed row", derefOrNil(freshness), owed, listed)
+	}
+
+	logs, logger := testLogger(slog.LevelInfo)
+	deps := testServiceDeps(database)
+	deps.Logger, deps.Clock, deps.Settle = logger, fake, time.Hour
+	reconciler := newSeamService(t, deps)
+	moment := reconciler.excerptMoment()
+	if drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, referenceExcerptBatch, moment); err != nil ||
+		len(drifted) != 1 || drifted[0].FromID != document || drifted[0].Version != listed || !drifted[0].BackedOff {
+		t.Fatalf("the drift lists %+v (%v), want %s at version %d with its backoff row", drifted, err, document, listed)
+	}
+	// The runner's first read of the document waits at the seam until the retirement has committed.
+	var reads atomic.Int64
+	read, release := make(chan struct{}), make(chan struct{})
+	reconciler.afterExcerptRead = func(artifactID string) {
+		if artifactID != document || reads.Add(1) != 1 {
+			return
+		}
+		close(read)
+		<-release
+	}
+	var releaseOnce sync.Once
+	releaseRecord := func() { releaseOnce.Do(func() { close(release) }) }
+	rested := runRestingExcerpts(t, database, reconciler)
+	// Registered after the loop's cleanup, so it runs first: a test that fails before the release
+	// leaves no read waiting at the seam while that cleanup waits for the loop to return.
+	testcleanup.Add(t, releaseRecord)
+	testwait.Receive(t, "the runner's first read of the document to reach afterExcerptRead", read)
+	retireAsItStands(t, database, document, "the document")
+	releaseRecord()
+	const passRan, recordedDocuments = `msg="dispatch duty: leased pass ran"`, `msg="dispatch: reconciled reference excerpts"`
+	testwait.Next(t, "the reconciliation's first pass to end", logs.Stream(),
+		loggedLine("dispatch duty: leased pass ran", "lease="+ReferenceExcerptLease))
+	testwait.Receive(t, "the loop to rest once its first pass has ended", rested)
+
+	if held := shownMentions(readStoredRefs(t, database, document)); !maps.Equal(held, rows) {
+		t.Fatalf("after the first pass the mention rows are %v, want them as they were before the loop ran: %v", held, rows)
+	}
+	for target, cut := range heldCuts(t, database, document) {
+		if cut.version == listed {
+			t.Errorf("after the first pass the mention of %v holds %+v, a cut stamped at version %d", target, cut, listed)
+		}
+	}
+	if after := excerptFreshnessOf(t, database, document); derefOrNil(after) != derefOrNil(freshness) {
+		t.Errorf("after the first pass the freshness is %v, want it left at %v", derefOrNil(after), derefOrNil(freshness))
+	}
+	if after := owedVersionOfDocument(t, database, document); after != owed {
+		t.Errorf("after the first pass the owed row holds %d, want it left at %d", after, owed)
+	}
+	// The backoff row is read before any retry read of the test's own, which would delete it too.
+	if version, attempts := backoffAttempts(t, database, document); attempts != 0 {
+		t.Errorf("after the first pass the backoff row holds version %d, %d attempts, want none", version, attempts)
+	}
+	if drifted, err := refs.DriftedExcerptsAt(ctx, database.Pool, referenceExcerptBatch, moment); err != nil || len(drifted) != 0 {
+		t.Errorf("after the first pass the drift lists %+v (%v), want nothing", drifted, err)
+	}
+	if wait, due, err := refs.NextExcerptRetryAt(ctx, database.Pool, moment); err != nil || due {
+		t.Errorf("after the first pass the retry read of a wait from %v answers %v (owed %t), %v; want none", moment, wait, due, err)
+	}
+	if next, err := refs.NextExcerptRetry(ctx, database.Pool); err != nil || !next.IsZero() {
+		t.Errorf("after the first pass the next retry is %v (%v), want the zero time", next, err)
+	}
+
+	if passes := strings.Count(logs.Lines(passRan), "\n"); passes != 1 {
+		t.Errorf("the loop ran %d passes, want 1: it rested after its first and holds no timer\n%s", passes, logs.Lines(passRan))
+	}
+	if lines := logs.Lines(recordedDocuments); lines != "" {
+		t.Errorf("the loop recorded a document:\n%s", lines)
+	}
+	if n := reads.Load(); n != 1 {
+		t.Errorf("the loop read the document %d times, want once", n)
+	}
+}
+
+// MarkStaleExcerpts' walk selects a document it would mark, and the document is retired after that
+// walk and before the walk's batch holds the document owner's lock: the test holds that lock in a
+// transaction of its own (lockArtifactOwner), runs MarkStaleExcerpts until its batch waits on the
+// lock (waitForHeldOwnerLock), which a batch takes only for the documents its walk listed, then
+// retires the document in that transaction (RetireDocument) and commits. The walk's listing does
+// not decide whether the document is retired: the batch's statement reads the retirement again
+// under the lock (markStaleDocumentStatement) and writes nothing for it.
+//
+// The document cites three issues in version 1, a paragraph each, indexed with each mention's
+// excerpt recorded, stamped 1, and its freshness 1; a version 2 is then written with no record, as
+// a build that records no excerpt writes one (nextVersionRow), so every mention row is stamped
+// below version 2, the freshness is below it too and no owed row stands: the state the marking owes
+// the rows of. The call owes none of the document's mentions, and its mention rows, its freshness
+// and its owed row are as they were before the call.
+//
+// A statement that reads no retirement under the lock owes each of the three rows: that fails at
+// the call's count and at the mention rows.
+func TestTheMarkingWritesNothingForADocumentRetiredBetweenItsWalkAndItsOwnerLock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database, writer := blockIndexService(t)
+	document := writeIndexedDocument(t, database, writer, "retired-before-its-marking", threeCitations(olderReadWords))
+	settle(t, database, document)
+	latest := nextVersionRow(t, database, document, threeCitations(newerReadWords))
+	if latest != 2 {
+		t.Fatalf("the version written with no record is version %d, want 2", latest)
+	}
+
+	// What the marking must leave as it is.
+	stored := readStoredRefs(t, database, document)
+	rows := shownMentions(stored)
+	freshness := excerptFreshnessOf(t, database, document)
+	owed := owedVersionOfDocument(t, database, document)
+	if len(stored) != 3 {
+		t.Fatalf("version 1 indexed %d mentions, want 3: %v", len(stored), rows)
+	}
+	for target, row := range stored {
+		if row.ExcerptVersion == nil || *row.ExcerptVersion >= latest {
+			t.Fatalf("the mention of %v is stamped %v, want it below version %d: this test proves nothing of the marking", target, derefOrNil(row.ExcerptVersion), latest)
+		}
+	}
+	if freshness == nil || *freshness >= latest || owed != 0 {
+		t.Fatalf("the document's freshness is %v and its owed row %d, want the freshness below version %d and no owed row: this test proves nothing of the marking",
+			derefOrNil(freshness), owed, latest)
+	}
+
+	hold, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that holds the owner lock: %v", err)
+	}
+	defer hold.Rollback(ctx)
+	owner, _, err := lockArtifactOwner(ctx, hold, document)
+	if err != nil || owner.Retired || owner.IssueKey == nil {
+		t.Fatalf("the owner lock read %+v (%v), want the standing document of an issue", owner, err)
+	}
+	type marking struct {
+		owed int64
+		err  error
+	}
+	marked := make(chan marking, 1)
+	go func() {
+		owed, err := refs.MarkStaleExcerpts(ctx, database.Pool)
+		marked <- marking{owed: owed, err: err}
+	}()
+	waitForHeldOwnerLock(t, writer, store.IssueOwner(*owner.IssueKey), marked)
+	if _, err := RetireDocument(ctx, hold, document, model.Actor{Kind: "user", ID: "alice"}, "The test retires it."); err != nil {
+		t.Fatalf("retire the document: %v", err)
+	}
+	if err := hold.Commit(ctx); err != nil {
+		t.Fatalf("commit the retirement: %v", err)
+	}
+	result := testwait.Receive(t, "the marking to return once the retirement has committed", marked)
+	if result.err != nil || result.owed != 0 {
+		t.Errorf("the marking owed %d mentions (%v), want none: the document was retired before its batch held the owner lock", result.owed, result.err)
+	}
+
+	if held := shownMentions(readStoredRefs(t, database, document)); !maps.Equal(held, rows) {
+		t.Errorf("after the marking the mention rows are %v, want them as they were before it: %v", held, rows)
+	}
+	if after := excerptFreshnessOf(t, database, document); derefOrNil(after) != derefOrNil(freshness) {
+		t.Errorf("after the marking the freshness is %v, want it left at %v", derefOrNil(after), derefOrNil(freshness))
+	}
+	if after := owedVersionOfDocument(t, database, document); after != owed {
+		t.Errorf("after the marking the owed row holds %d, want it left at %d", after, owed)
+	}
+}
+
 // The reconciliation lists a document at version 2, and its first read of that document is the
 // stored state of version 1, whose text was empty: a document made empty, then given its text in
 // a version too large to cut. An empty document renders no text and no blocks, so that read is
@@ -655,20 +886,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 		t.Fatalf("the drift lists %+v (%v), want %s at version %d", drifted, err, document, listed)
 	}
 
-	rested := make(chan struct{}, 1)
-	leases := excerptLeases(t, database)
-	runExcerpts(t, func(ctx context.Context) {
-		reconciler.runReferenceExcerptReconciliation(ctx, leases, nil, excerptSchedule{
-			minGap:    50 * time.Millisecond,
-			retryBase: 200 * time.Millisecond,
-			idle: func() {
-				select {
-				case rested <- struct{}{}:
-				default:
-				}
-			},
-		})
-	})
+	rested := runRestingExcerpts(t, database, reconciler)
 	lines := logs.Stream()
 	passEnded := loggedLine("dispatch duty: leased pass ran", "lease="+ReferenceExcerptLease)
 	testwait.Next(t, "the reconciliation's first pass to end", lines, passEnded)
@@ -685,11 +903,7 @@ func TestAnEmptyReadOfAnOlderVersionIsDeferredAndRetriedUntilItCutsTheListedOne(
 	if backoff, attempts := backoffAttempts(t, database, document); backoff != listed || attempts != 1 {
 		t.Fatalf("after the first pass the backoff row holds version %d, %d attempts, want version %d, 1 attempt", backoff, attempts, listed)
 	}
-	var retry time.Time
-	if err := database.Pool.QueryRow(ctx,
-		`select next_attempt_at from reference_excerpt_backoff where artifact_id = $1::uuid`, document).Scan(&retry); err != nil {
-		t.Fatalf("read the document's retry: %v", err)
-	}
+	retry := backoffRetryAt(t, database, document)
 
 	fake.Advance(retry.Sub(fake.Now()) + time.Microsecond)
 	testwait.Next(t, "a pass of the loop's own retry to record the document", lines,

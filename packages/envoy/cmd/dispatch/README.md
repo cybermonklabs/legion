@@ -2483,7 +2483,7 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   It parses and renders that text again only when the bytes differ.
   If the version does not hold the read text, the reconciliation writes no mention or freshness row and defers the document.
   The loop reads a deferred document again when it is due, without another wake.
-  A retired document is listed by no pass, whatever it owes, since a save of it can keep typing no version holds and writes no version: its mention rows, freshness and owed row stay as they are, `refs.MarkStaleExcerpts` owes none of them, and the retry read deletes its backoff row.
+  A retired document, whose save can keep typing no version holds, is left out of the batches, the retry read and `refs.MarkStaleExcerpts` whatever it owes, and the reconciliation and the marking write nothing for it under the owner lock, so they stamp none of its rows and end none of its owed rows.
 
   An unreadable document, or one with no stored state, represents that version's markdown with no blocks.
   No block holds a mention, so these reads record no excerpt.

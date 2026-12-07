@@ -885,7 +885,8 @@ func (s *Service) ReconcileReferenceExcerpts(ctx context.Context) (documents int
 // has replaced the one it was deferred at. A document skipped for a newer version leaves it where
 // that version recorded its rows; where that version was too large to cut, or unrendered, the
 // document stays owed whole at that version (refs.OweExcerpts), and the next batch lists it again
-// at that version.
+// at that version. A document retired after the drift listed it is skipped as a removed one is,
+// under the owner's lock (recordReconciledExcerpts), and leaves the drift with nothing written.
 //
 // What this pass leaves out as not yet due (refs.DriftedExcerptsAt) is judged at the pass's start,
 // and each deferral (refs.DeferExcerptsAt) counts its wait from the moment it is made, both on the
@@ -995,15 +996,18 @@ type excerptRecordOutcome int
 const (
 	// excerptRecorded: the record rule committed the document's excerpts and freshness.
 	excerptRecorded excerptRecordOutcome = iota
-	// excerptSkipped: the document was removed or a newer version passed the listed one.
+	// excerptSkipped: the document was removed or retired, or a newer version passed the listed
+	// one; nothing was written.
 	excerptSkipped
 	// excerptReadMismatch: the listed version has no text or does not hold the cut; nothing was written.
 	excerptReadMismatch
 )
 
 // recordReconciledExcerpts records a document's reconciled excerpts under its owner's lock
-// (lockArtifactOwner). A removed document or one whose latest version passed document.Version
-// rolls back with nothing written and reports excerptSkipped.
+// (lockArtifactOwner). A removed document, a retired one (artifactOwner.Retired, read under that
+// lock, which RetireDocument takes too, so a retirement that committed after the drift listed the
+// document or after its read is seen) or one whose latest version passed document.Version rolls
+// back with nothing written and reports excerptSkipped.
 //
 // Otherwise one keyed read checks the listed version (readVersionText). With a non-nil cut, it
 // reads that version's text and renderer stamp. The stored text must hold the cut's rendering
@@ -1023,7 +1027,8 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 		return excerptRecorded, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if _, _, err := lockArtifactOwner(ctx, tx, document.FromID); err != nil {
+	owner, _, err := lockArtifactOwner(ctx, tx, document.FromID)
+	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return excerptSkipped, nil
 		}
@@ -1031,6 +1036,9 @@ func (s *Service) recordReconciledExcerpts(ctx context.Context, document refs.Ex
 	}
 	if s.afterExcerptLock != nil {
 		s.afterExcerptLock(document.FromID)
+	}
+	if owner.Retired {
+		return excerptSkipped, nil
 	}
 	latest, err := savedVersionNumber(ctx, tx, document.FromID)
 	if err != nil {

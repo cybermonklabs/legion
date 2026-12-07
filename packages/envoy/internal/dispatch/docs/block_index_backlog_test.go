@@ -100,7 +100,7 @@ func TestTheBlockIndexTickReportsTheBacklogAndTheAgeOfItsOldestDocument(t *testi
 	// pending settlement goes, and the live text it served is inserted as the next version with no
 	// reference index, so the insert owes the document a block index at that version, as
 	// createOwedDocument's version 1 does. The block index indexes a version only from that
-	// version's own text (R5): a settlement that wrote no version would leave the live text ahead
+	// version's own text: a settlement that wrote no version would leave the live text ahead
 	// of version 1 with none pending, and each document owed. With the version written, the next
 	// tick indexes all three from text their latest version holds, and there is no debt left to
 	// date.
