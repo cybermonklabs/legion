@@ -531,6 +531,9 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	// A delete's settle of its post's pending send attempts (queueDeletedPostSettlement):
 	// comment_deliveries or message_deliveries, neither of them projected.
 	"packages/envoy/internal/dispatch/api/post_history.go#api.queueDeletedPostSettlement: update read.table": {},
+	// The row of a project's delivery-rank setting its create writes (createProjectFrom):
+	// project_rank_orders (deliveryrank.SettingTable), not projected.
+	"packages/envoy/internal/dispatch/api/projects.go#api.*server.createProjectFrom: insert into deliveryrank.SettingTable": {},
 	// The stamp of an item's block links (refs.Stamp): comment_block_refs, message_block_refs or
 	// ask_block_refs, never block_refs, whose stamp is a statement of its own beside it.
 	"packages/envoy/internal/dispatch/refs/refs.go#refs.queueStamp: update tables.refs": {},

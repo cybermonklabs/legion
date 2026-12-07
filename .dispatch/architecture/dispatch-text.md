@@ -1,6 +1,6 @@
 ---
 title: Text extraction and diff
-parent: dispatch-server
+parent: dispatch-lib
 paths: [packages/envoy/internal/dispatch/text]
 ---
 Mention extraction, the one count of UTF-16 code units, the one fence rule, the component-id slug pattern the file names in this directory must match, rune-safe truncation for previews, and Markdown diffing. A leaf: it imports no package of the server, and outside the server only `packages/envoy/dispatchwire`, the one rule of an issue key and a project key (`envoy`), which the reference grammar (`parseDispatch`, `parseServer`) and the mention reader's `keyAt` take a key's shape from.
