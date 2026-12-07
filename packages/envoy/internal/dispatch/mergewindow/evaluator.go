@@ -139,7 +139,8 @@ func (e *Evaluator) Pass(ctx context.Context) time.Time {
 
 // pass judges each repository and posts its new runs as soon as it is judged (publish), then posts
 // every repository's patches (patch), so every create of every repository posts before any patch,
-// then ends each repository's pass (end).
+// then ends each repository's pass (end). It reads no stored delivery-rank setting: the window
+// ranks every issue by deliveryrank's one order (CompareRank).
 func (e *Evaluator) pass(ctx context.Context, lease *pgxpool.Conn) time.Time {
 	now := e.clock().Now()
 	next := now.Add(PassInterval)
