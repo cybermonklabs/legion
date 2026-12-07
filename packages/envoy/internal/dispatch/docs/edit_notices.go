@@ -183,10 +183,12 @@ const nextEditNoticeDue = `
 // pglisten.Hub wake on EditNoticesChannel, which a trigger on document_edit_notices notifies each
 // time a writer gives a notice a due time, and which the hub also signals after each successful
 // LISTEN - and at the earliest due time of any notice, which each sweep reads after it sends
-// (nextEditNoticeDue). Sweeps start at least five seconds apart, so a notice goes within five
-// seconds of its due time, and a notice still due after a sweep - past a full batch, or one whose
-// send failed - is swept again five seconds later. With no notice due or pending it holds no
-// timer and makes no statement. A nil wake leaves the loop with its start and its due times.
+// (nextEditNoticeDue). With a zero interval, sweeps start at least five seconds apart, so a notice
+// goes within five seconds of its due time, and a notice still due after a sweep - past a full
+// batch, or one whose send failed - is swept again five seconds later. A nonzero interval, which
+// only a test sets (the server's DISPATCH_TEST_LEASE_INTERVAL), replaces those five seconds
+// (editNoticeSweepSchedule). With no notice due or pending it holds no timer and makes no
+// statement. A nil wake leaves the loop with its start and its due times.
 //
 // The window is a row, not a timer, so a notice still pending when a process stops is sent by
 // the next sweep of any process: each process's boot sweep reads the earliest due time.

@@ -129,10 +129,9 @@ func reserveLeases(boot bootConfig) (runner jobRunner, leaseCallers *store.Lease
 	//     process).
 	//   - a boot one-shot already serialised by an advisory lock or idempotent: the migrations,
 	//     the drain of the delivery change log's outbox (two drains take turns on the change
-	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings and
-	//     renameRepositories, which main runs after prepareServices, repairIssueAsks after the
-	//     parent status fix in buildAppContext, and the embedding coverage pass (two processes'
-	//     passes at once leave what one leaves).
+	//     log's lock and move each row once), retirePlainRefreshTokens, restoreDecidedWordings,
+	//     renameRepositories, repairIssueAsks after the parent status fix in buildAppContext, and
+	//     the embedding coverage pass (two processes' passes at once leave what one leaves).
 	leaseCallers = store.NewLeaseCallers(boot.Roles)
 	var err error
 	leases, err = reserveBootLeases(boot.Roles, leaseCallers)
