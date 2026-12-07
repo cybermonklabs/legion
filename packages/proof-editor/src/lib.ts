@@ -143,6 +143,7 @@ import {
   resolvePendingPicture,
   setEditorInsertHost,
 } from "./file-insertion";
+import { breakBeforeHtmlHandler, htmlAfterBreakHandler } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
 import { configureListTab, listTabPlugin } from "./list-tab";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
@@ -881,6 +882,10 @@ async function theConstruction(
           ...(prev.handlers ?? {}),
           proofMark: proofMarkHandler,
           dispatchMark: dispatchMarkHandler,
+          // A hard break right before inline HTML keeps its line ending, as the Go renderer
+          // writes it (./hard-break-before-html.ts).
+          break: breakBeforeHtmlHandler,
+          html: htmlAfterBreakHandler,
         },
         // A blank line goes between an item's paragraph holding text and a sublist right after it
         // that cannot interrupt it (./empty-list-paragraph.ts).

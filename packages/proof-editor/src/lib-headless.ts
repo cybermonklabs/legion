@@ -25,6 +25,7 @@ import { dispatchMarkHandler } from "./dispatch-marks.js";
 import { type BlockIdGenerator, mintBlockId, withBlockIds } from "./editor/schema/block-ids";
 import { withoutLeafMarks } from "./editor/schema/leaf-marks";
 import { nonInterruptingSublistJoin } from "./empty-list-paragraph.js";
+import { breakBeforeHtmlHandler, htmlAfterBreakHandler } from "./hard-break-before-html.js";
 import type { RawHtml, SoftBreaks } from "./markdown-policies.js";
 import { createProofSchema, type MarkdownParsedSpec } from "./proof-schema.js";
 import { applyParseRemarkPlugins, applySerializerRemarkPlugins } from "./remark-plugins.js";
@@ -191,6 +192,10 @@ export async function createHeadlessProof(
       handlers: {
         proofMark: proofMarkHandler,
         dispatchMark: dispatchMarkHandler,
+        // A hard break right before inline HTML keeps its line ending, as the Go renderer writes
+        // it (./hard-break-before-html.ts).
+        break: breakBeforeHtmlHandler,
+        html: htmlAfterBreakHandler,
       },
       // A blank line goes between an item's paragraph holding text and a sublist right after it
       // that cannot interrupt it (./empty-list-paragraph.ts).
