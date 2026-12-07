@@ -1,8 +1,8 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cp, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, relative } from "node:path";
 import { CLAIM_RUN_VARIABLE, RESERVE_VARIABLE } from "../reserve";
 import {
   closureDigestOf,
@@ -33,8 +33,8 @@ const ENDED = "dispatch://ACME-1/comment/claim-result";
 /** This directory, which holds `reserve-ask.ts`, the rest of its closure and its preload. */
 const HERE = join(import.meta.dir, "..");
 
-/** The digest of the pinned closure at this head, as `sha256sum` over its six files prints it. */
-const PINNED_DIGEST = "55931c3f6c327a25abdfb70453e7692e9c61ed10cd9ff4ca1443ebceb15eadab";
+/** The digest of the pinned closure at this head, as `sha256sum` over its seven files prints it. */
+const PINNED_DIGEST = "2e5a4ae5518cbf49b9037a2e043804d7b461e6cac6d17c196fa3793a99da8e1e";
 
 let scratch: string | undefined;
 
@@ -51,11 +51,21 @@ async function directory(name: string): Promise<string> {
   return mkdtemp(join(scratch as string, `${name}-`));
 }
 
-/** A directory holding a copy of each file of the closure, `claim.ts` with them, and no other. */
+/**
+ * A directory holding a copy of each file of the closure, `claim.ts` with them, and no other, laid
+ * out as this checkout lays them out: the copy is `scripts/approval-eval` under a directory of its
+ * own, so that the closure's one file outside this directory,
+ * `../../packages/contracts/src/http-status.ts`, lands inside that directory too, where the
+ * copy's imports reach it.
+ */
 async function closureCopy(): Promise<string> {
-  const copy = await directory("closure");
+  const root = await directory("closure");
+  const copy = join(root, "scripts", "approval-eval");
   for (const name of [...Object.keys(RESERVE_ASK_CLOSURE), RESERVE_ASK_REGISTRATION]) {
-    await cp(join(HERE, name), join(copy, name));
+    const target = join(copy, name);
+    expect(relative(root, target).startsWith("..")).toBe(false);
+    await mkdir(dirname(target), { recursive: true });
+    await cp(join(HERE, name), target);
   }
   return copy;
 }
@@ -121,6 +131,7 @@ describe("the decision's pin", () => {
       [RESERVE_ASK_REGISTRATION]: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
     expect(Object.keys(RESERVE_ASK_CLOSURE)).toEqual([
+      "../../packages/contracts/src/http-status.ts",
       "corpus-io.ts",
       DECISION_PRELOAD_FILE,
       "dispatch-read.ts",
@@ -183,7 +194,8 @@ describe("the decision's pin", () => {
 
   test("refuses a closure that loads a file the pin does not name, naming that file", async () => {
     const copy = await closureCopy();
-    // A name before every pinned one, so the refusal names it ahead of the stats.ts that loads it.
+    // A name before every pinned one but the contracts file's, which the copy holds unchanged, so
+    // the refusal names it ahead of the stats.ts that loads it.
     await writeFile(join(copy, "a-new.ts"), "export {};\n", "utf8");
     const stats = join(copy, "stats.ts");
     await writeFile(stats, `import "./a-new";\n${await readFile(stats, "utf8")}`, "utf8");
@@ -208,9 +220,10 @@ describe("the decision's pin", () => {
     await expect(reserveAskDecision(entry, null)).rejects.toThrow(
       `${preload} imports ./claim, which does not resolve`
     );
-    // With both beside it, the pinned files are compared, and the first the closure lacks named.
+    // With both beside it, the pinned files are compared, and the first the closure lacks named:
+    // the contracts file, whose path from this directory sorts before every other.
     await cp(join(HERE, RESERVE_ASK_REGISTRATION), join(lone, RESERVE_ASK_REGISTRATION));
-    const why = "it loads no corpus-io.ts, which the pin names";
+    const why = "it loads no ../../packages/contracts/src/http-status.ts, which the pin names";
     await expect(reserveAskDecision(entry, null)).rejects.toThrow(DecisionError);
     await expect(reserveAskDecision(entry, null)).rejects.toThrow(
       `${refusalOf(entry)}${why}. ${PIN_MOVES}`
