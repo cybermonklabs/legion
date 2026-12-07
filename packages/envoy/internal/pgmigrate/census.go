@@ -442,8 +442,10 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 		} else if kinds != "" {
 			entry.exemptionVoided = fmt.Sprintf("its statements are only %s, which would exempt it from the limit, but %s them", kinds, runsCode)
 		}
+		// A marked concurrent drop is exempt as catalog-only work instead (TableSizeExemption,
+		// catalogOnlyDrop), so only a build takes this exception.
 		if migration.NonTransactional {
-			if _, err := concurrentIndexOf(classified.statements); err == nil {
+			if statement, err := concurrentIndexOf(classified.statements); err == nil && !statement.Drop {
 				if runsCode == "" {
 					entry.ConcurrentIndex = true
 				} else {
@@ -656,11 +658,12 @@ func (l Locking) lockBoundsOf(ctx context.Context, tx pgx.Tx, entry *MigrationCe
 // inside a lock_timeout longer than deadlock_timeout, or none (0). Each lock_timeout the migration
 // waits under is set in a savepoint, so Postgres reads it as the migration's own SET would and the
 // census keeps its own: for a non-transactional migration, l's IndexBuildTimeout, under which
-// ExecNonTransactional runs the build and the drop of its leftover, and which no SET of the
-// migration's can replace, since ExecNonTransactional refuses any text but the one build; for a
-// transactional one, each of migrationLockTimeouts. A value set_config refuses - one the
-// migration would fail on, or SET syntax such as DEFAULT that set_config does not take - is
-// refused: the census cannot judge the migration's lock holders against it.
+// ExecNonTransactional runs its concurrent build or drop and the drop of a build's leftover, and
+// which no SET of the migration's can replace, since ExecNonTransactional refuses any text but
+// that one build or drop; for a transactional one, each of migrationLockTimeouts. A value
+// set_config refuses - one the migration would fail on, or SET syntax such as DEFAULT that
+// set_config does not take - is refused: the census cannot judge the migration's lock holders
+// against it.
 func (l Locking) lockBoundOf(ctx context.Context, tx pgx.Tx, entry *MigrationCensus) (lockBound, error) {
 	var settings []string
 	if entry.Migration.NonTransactional {
