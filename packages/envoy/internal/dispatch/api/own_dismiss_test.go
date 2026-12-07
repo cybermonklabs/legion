@@ -384,7 +384,9 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 	}
 	for _, seed := range []struct{ name, site string }{
 		{"seed's ask", "cmd/dispatch-seed/write_items.go#writeAsks insert asks"},
-		{"seed's answer", "cmd/dispatch-seed/write_deliveries.go#transitionAsk update asks.answer"},
+		{"seed's answer", "cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Answered"},
+		{"seed's decline", "cmd/dispatch-seed/write_deliveries.go#transitionAsk asks.Resolved"},
+		{"seed's answer facts", "cmd/dispatch-seed/write_items.go#askStoreWrite asks.AnswerFacts"},
 		{"seed's comment", "cmd/dispatch-seed/write_items.go#writeComments insert comments"},
 		{"seed's message", "cmd/dispatch-seed/write_items.go#writeMessages insert messages"},
 	} {
