@@ -991,10 +991,10 @@ func TestCensusAdmitsTheShippedRenderStampMigrationAboveTheLimit(t *testing.T) {
 	}
 }
 
-// Migration 20261203203220 adds six nullable columns with no default and a NOT VALID check
-// constraint to artifact_versions, and 20261203203221 creates and replaces SQL functions alone.
-// Both change only the catalog and read no stored row, so the pre-deploy census exempts them even
-// when artifact_versions is above TableLimit.
+// Migration 20261203203220 creates the empty table artifact_version_forms, and 20261203203221
+// creates and replaces SQL functions alone. Both change only the catalog and read no stored row,
+// so the pre-deploy census exempts them even when artifact_versions is above TableLimit, and the
+// first names no table the database already holds.
 func TestCensusAdmitsTheVersionTextMigrationsAboveTheLimit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1014,21 +1014,13 @@ func TestCensusAdmitsTheVersionTextMigrationsAboveTheLimit(t *testing.T) {
 	if m1 == nil {
 		t.Fatalf("20261203203220 not pending; report:\n%s", reportText(report))
 	}
-	if m1.TableSizeExemption != "alter table" {
-		t.Errorf("20261203203220_artifact_versions_text_form TableSizeExemption = %q, want %q", m1.TableSizeExemption, "alter table")
+	if m1.TableSizeExemption != "create table" {
+		t.Errorf("20261203203220_artifact_versions_text_form TableSizeExemption = %q, want %q", m1.TableSizeExemption, "create table")
 	}
-	foundVersions := false
 	for _, table := range m1.Tables {
-		if table.Name != "artifact_versions" {
-			continue
+		if table.Exists {
+			t.Errorf("20261203203220_artifact_versions_text_form touches %+v, a table the database holds; want only the table it creates", table)
 		}
-		foundVersions = true
-		if !table.Exists || table.Bytes <= 1 {
-			t.Errorf("20261203203220_artifact_versions_text_form artifact_versions = %+v, want it in the database and above the 1 byte limit", table)
-		}
-	}
-	if !foundVersions {
-		t.Errorf("20261203203220_artifact_versions_text_form tables = %+v, want artifact_versions among them", m1.Tables)
 	}
 	m2 := pending[20261203203221]
 	if m2 == nil {

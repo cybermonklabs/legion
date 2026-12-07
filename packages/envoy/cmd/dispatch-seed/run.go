@@ -24,8 +24,8 @@ type seedRun struct {
 
 	// form is the form the database stores a document version in, read once from its catalogue
 	// before the first write (versions.ReadForm): a database seeded with --no-migrate holds the
-	// previous release's schema, which has none of the version form's columns and none of its
-	// functions. Every read and write of a version's text, here and in the store passes the seed
+	// previous release's schema, which has neither the version form's table nor its functions.
+	// Every read and write of a version's text, here and in the store passes the seed
 	// runs, is written for it.
 	form versions.Form
 

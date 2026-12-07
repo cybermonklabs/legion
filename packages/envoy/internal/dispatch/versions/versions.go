@@ -1,9 +1,17 @@
-// Package versions is the single Go accessor for artifact_versions text, search vector,
-// size, delta and schema-version columns.
+// Package versions is the single Go accessor for a document version's text: the markdown, search
+// vector and size columns of artifact_versions, and the version's form row in
+// artifact_version_forms, keyed by the version row's id, which holds its delta, the byte length
+// and SHA-256 of its text, and the schema version that reads it.
 //
-// No other non-test Go package in the module may name artifact_versions.markdown, search,
-// text_form, delta, delta_base, text_sha256, text_length or schema_version in SQL. Callers
-// either compose the SQL fragments this package returns or use its typed read and write helpers.
+// A version row whose markdown is not null is a whole row: its text is its markdown, whatever its
+// form row holds. One whose markdown is null and whose form row holds text_form 2 is a delta row:
+// its text is its delta applied, along the chain of the versions after it, to the next whole row.
+// One whose markdown is null with no form row, or with a form row whose text_form is null, is a
+// file version. A version row with no form row records no schema version.
+//
+// No other non-test Go package in the module may name artifact_versions.markdown or search, or the
+// table artifact_version_forms, in SQL. Callers either compose the SQL fragments this package
+// returns or use its typed read and write helpers.
 //
 // This package does not import store, docs or api, so store's own fills can compose its SQL
 // fragments with no import cycle; it imports model, which imports none of them. Its database
@@ -39,12 +47,12 @@ type Querier interface {
 // version and the cause.
 var ErrCorruptVersion = errors.New("corrupt stored document version")
 
-// ErrInvalidSchemaVersion is returned when a document version write supplies a schema_version
+// ErrInvalidSchemaVersion is returned when a document version write supplies a schema version
 // below 1 (such as pmdoc.DocumentSince(nil), which is 0).
 var ErrInvalidSchemaVersion = errors.New("document version schema_version must be at least 1")
 
-// Form describes whether a database carries the version-form columns (text_form, text_length,
-// schema_version) and SQL functions (artifact_version_text, artifact_version_search).
+// Form describes whether a database carries the version-form migrations: the table
+// artifact_version_forms and the SQL functions artifact_version_text and artifact_version_search.
 //
 // Callers that may run against either the head schema or the previous release's schema (such as
 // dispatch-seed --no-migrate and the store fills it invokes) call ReadForm once and emit SQL
@@ -52,7 +60,8 @@ var ErrInvalidSchemaVersion = errors.New("document version schema_version must b
 // HeadForm directly.
 //
 // The zero Form names neither schema, so a caller that leaves a Form unset is refused rather than
-// read as either: Texts and CopyRow answer an error, and every other method panics with it.
+// read as either: Texts, CopyRow and CopyVersions answer an error, and every other method panics
+// with it.
 type Form struct {
 	schema formSchema
 }
@@ -75,7 +84,7 @@ var errUnsetForm = errors.New("versions: the zero Form names no schema. Use Head
 var HeadForm = Form{schema: headSchema}
 
 // BaseForm is the Form of a database before the version-form migrations, where every document
-// version is stored whole in markdown and no text_form or schema_version column exists.
+// version is stored whole in markdown and no artifact_version_forms table exists.
 var BaseForm = Form{schema: baseSchema}
 
 // head reports whether f is HeadForm rather than BaseForm, and panics with errUnsetForm for the
@@ -90,37 +99,35 @@ func (f Form) head() bool {
 	panic(errUnsetForm)
 }
 
-// HasTextForm reports whether the database holds the version-form columns and SQL functions.
+// HasTextForm reports whether the database holds the version-form table and SQL functions.
 func (f Form) HasTextForm() bool { return f.head() }
 
-// ReadForm inspects PostgreSQL's catalog to determine whether artifact_versions, as the
-// session's search_path resolves the name, has the text_form column. Beside an error it answers
-// the zero Form.
+// ReadForm inspects PostgreSQL's catalog to determine whether the table artifact_version_forms,
+// as the session's search_path resolves the name, exists. Beside an error it answers the zero
+// Form.
 func ReadForm(ctx context.Context, q Querier) (Form, error) {
-	return readForm(ctx, q, "artifact_versions")
+	return readForm(ctx, q, "artifact_version_forms")
 }
 
-// ReadFormIn is ReadForm for the artifact_versions of the schema named, whatever the session's
-// search_path resolves first. The load test reads the form of public's, the schema it names on
-// every Dispatch table it reads (loadtest/README.md).
+// ReadFormIn is ReadForm for the artifact_version_forms of the schema named, whatever the
+// session's search_path resolves first. The load test reads the form of public's, the schema it
+// names on every Dispatch table it reads (loadtest/README.md).
 func ReadFormIn(ctx context.Context, q Querier, schema string) (Form, error) {
-	return readForm(ctx, q, pgx.Identifier{schema, "artifact_versions"}.Sanitize())
+	return readForm(ctx, q, pgx.Identifier{schema, "artifact_version_forms"}.Sanitize())
 }
 
-// readForm is the form of the table relation names, BaseForm where no such table is.
+// readForm is HeadForm where relation names a table, BaseForm where no such table is.
 func readForm(ctx context.Context, q Querier, relation string) (Form, error) {
 	var has bool
 	err := q.QueryRow(ctx, `
 		select exists (
 			select 1
-			  from pg_attribute
-			 where attrelid = to_regclass($1)
-			   and attname = 'text_form'
-			   and attnum > 0
-			   and not attisdropped
+			  from pg_class
+			 where oid = to_regclass($1)
+			   and relkind in ('r', 'p')
 		)`, relation).Scan(&has)
 	if err != nil {
-		return Form{}, fmt.Errorf("read artifact_versions form from catalog: %w", err)
+		return Form{}, fmt.Errorf("read artifact_version_forms from catalog: %w", err)
 	}
 	if has {
 		return HeadForm, nil
@@ -135,27 +142,37 @@ func colPrefix(alias string) string {
 	return alias + "."
 }
 
+// formRowOf is the from and where of a correlated subquery that reads the form row of the
+// artifact_versions row aliased alias (or unqualified when alias is empty), aliased version_form,
+// by the version row's id. It names public's table, so a read at a past time, whose WITH list
+// binds each shadowed table's name (asof.Shadows), still reads the present table.
+func formRowOf(alias string) string {
+	return "from public.artifact_version_forms version_form where version_form.version_id = " + colPrefix(alias) + "id"
+}
+
 // TextOf returns a SQL expression reading the UTF-8 document text of the artifact_versions
-// relation aliased as alias (or unqualified when alias is empty), returning null for file rows
-// and reconstructing delta chains through artifact_version_text.
+// relation aliased as alias (or unqualified when alias is empty): the row's markdown where it holds
+// one, else artifact_version_text, which reconstructs a delta row's chain and answers null for a
+// file row.
 func TextOf(alias string) string {
 	p := colPrefix(alias)
-	return "case when " + p + "text_form is null then " + p + "markdown else artifact_version_text(" +
-		p + "markdown, " + p + "text_form, " + p + "artifact_id, " + p + "number) end"
+	return "case when " + p + "markdown is not null then " + p + "markdown else artifact_version_text(" +
+		p + "artifact_id, " + p + "number) end"
 }
 
 // SizeOf returns a SQL expression for the byte size of any version (file or document) without
-// reading or reconstructing the version's body.
+// reading or reconstructing the version's body: the row's size, else its markdown's length, else
+// the text length its form row records.
 func SizeOf(alias string) string {
 	p := colPrefix(alias)
-	return "coalesce(" + p + "size, " + p + "text_length, octet_length(" + p + "markdown))"
+	return "coalesce(" + p + "size, octet_length(" + p + "markdown), (select version_form.text_length " + formRowOf(alias) + "))"
 }
 
 // DocumentSizeOf returns a SQL expression for the UTF-8 byte length of a document version's text,
 // or null for a file version, without reading or reconstructing the body.
 func DocumentSizeOf(alias string) string {
 	p := colPrefix(alias)
-	return "coalesce(" + p + "text_length, octet_length(" + p + "markdown))"
+	return "coalesce(octet_length(" + p + "markdown), (select version_form.text_length " + formRowOf(alias) + "))"
 }
 
 // SearchOf returns a SQL expression reading the stored search tsvector of the artifact_versions
@@ -177,22 +194,23 @@ func SetSearch(value string) string {
 }
 
 // IsDocument returns a SQL boolean predicate true for document version rows (whole or delta) and
-// false for file version rows.
+// false for file version rows: the row holds markdown, or its form row records a text form.
 func IsDocument(alias string) string {
-	p := colPrefix(alias)
-	return "(" + p + "markdown is not null or " + p + "text_form is not null)"
+	return "(" + colPrefix(alias) + "markdown is not null or exists (select " + formRowOf(alias) +
+		" and version_form.text_form is not null))"
 }
 
-// IsFile returns a SQL boolean predicate true only for file version rows (neither markdown nor
-// delta).
+// IsFile returns a SQL boolean predicate true only for file version rows: the row holds no
+// markdown, and no form row of it records a text form.
 func IsFile(alias string) string {
-	p := colPrefix(alias)
-	return "(" + p + "markdown is null and " + p + "text_form is null)"
+	return "(" + colPrefix(alias) + "markdown is null and not exists (select " + formRowOf(alias) +
+		" and version_form.text_form is not null))"
 }
 
-// SchemaVersionOf returns a SQL expression for the row's declared schema_version column.
+// SchemaVersionOf returns a SQL expression for the schema version the row's form row records,
+// null where the row has no form row or its form row records none.
 func SchemaVersionOf(alias string) string {
-	return colPrefix(alias) + "schema_version"
+	return "(select version_form.schema_version " + formRowOf(alias) + ")"
 }
 
 // TextOf returns the text expression matching f's schema.
@@ -229,7 +247,8 @@ func (f Form) SearchOf(alias string) string {
 }
 
 // SchemaVersionOf returns the expression of the row's declared schema version matching f's
-// schema: the schema_version column, or null on a schema that has none, where no row declares one.
+// schema: the schema version its form row records, or null on a schema that has no form rows,
+// where no row declares one.
 func (f Form) SchemaVersionOf(alias string) string {
 	if f.head() {
 		return SchemaVersionOf(alias)
@@ -245,8 +264,9 @@ func (f Form) IsDocument(alias string) string {
 	return "(" + colPrefix(alias) + "markdown is not null)"
 }
 
-// CopyColumns returns the artifact_versions column list for bulk COPY of whole document versions
-// on f's schema (used by dispatch-seed).
+// CopyColumns returns the column list of the rows of a bulk write of whole document versions on
+// f's schema (CopyRow, CopyVersions; used by dispatch-seed): the version row's columns, and on the
+// head schema the schema version its form row records.
 func (f Form) CopyColumns() []string {
 	if f.head() {
 		return []string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at", "schema_version"}
@@ -254,7 +274,7 @@ func (f Form) CopyColumns() []string {
 	return []string{"id", "artifact_id", "number", "markdown", "authors", "named", "created_at"}
 }
 
-// CopyRow builds one bulk COPY row matching f.CopyColumns(). On a schema holding schema_version,
+// CopyRow builds one row of a bulk write matching f.CopyColumns(). On the head schema,
 // schemaVersion must be at least 1.
 func (f Form) CopyRow(id, artifactID string, number int, markdown, authors string, named bool, createdAt time.Time, schemaVersion int) ([]any, error) {
 	if f.schema == noSchema {
@@ -268,6 +288,73 @@ func (f Form) CopyRow(id, artifactID string, number int, markdown, authors strin
 	}
 	return []any{id, artifactID, number, markdown, authors, named, createdAt}, nil
 }
+
+// Copier is what a bulk write of versions (Form.CopyVersions) runs its statements on: a
+// transaction, which pgx.Tx is.
+type Copier interface {
+	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
+	CopyFrom(ctx context.Context, tableName pgx.Identifier, columnNames []string, rowSrc pgx.CopyFromSource) (int64, error)
+}
+
+// makeCopiedVersions makes the temporary table artifact_versions_copied, which a bulk write on the
+// head schema copies its rows into, with CopyColumns' columns. The table is dropped at the commit
+// of the transaction that made it, and each bulk write empties it as it writes its rows
+// (writeCopiedVersions), so one transaction runs as many bulk writes as it needs.
+const makeCopiedVersions = `
+	create temporary table if not exists artifact_versions_copied (
+		id uuid, artifact_id uuid, number integer, markdown text, authors jsonb, named boolean,
+		created_at timestamptz, schema_version integer
+	) on commit drop`
+
+// writeCopiedVersions moves the rows of artifact_versions_copied into artifact_versions with the
+// form row of each, in one statement: the version rows' insert and their form rows' insert, which
+// reads the version rows the first wrote.
+const writeCopiedVersions = `
+	with copied as (
+		delete from pg_temp.artifact_versions_copied returning *
+	), written as (
+		insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
+		select id, artifact_id, number, markdown, authors, named, created_at from copied
+		returning id
+	)
+	insert into public.artifact_version_forms (version_id, schema_version)
+	select copied.id, copied.schema_version from copied join written on written.id = copied.id`
+
+// CopyVersions writes rows, each built by CopyRow, as whole document versions in tx. On the head
+// schema each version row and its form row are written in one statement: the rows are copied into
+// a temporary table (makeCopiedVersions), and one statement inserts the version rows and the
+// form rows that depend on them (writeCopiedVersions). On the schema before the version form,
+// which has no form table, the rows are copied into artifact_versions alone. The zero Form is
+// refused before any write.
+func (f Form) CopyVersions(ctx context.Context, tx Copier, rows [][]any) error {
+	if f.schema == noSchema {
+		return errUnsetForm
+	}
+	if !f.head() {
+		if _, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"}, f.CopyColumns(), pgx.CopyFromRows(rows)); err != nil {
+			return fmt.Errorf("copy the version rows: %w", err)
+		}
+		return nil
+	}
+	if _, err := tx.Exec(ctx, makeCopiedVersions); err != nil {
+		return fmt.Errorf("make the table the version rows are copied into: %w", err)
+	}
+	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"pg_temp", "artifact_versions_copied"}, f.CopyColumns(), pgx.CopyFromRows(rows)); err != nil {
+		return fmt.Errorf("copy the version rows: %w", err)
+	}
+	if _, err := tx.Exec(ctx, writeCopiedVersions); err != nil {
+		return fmt.Errorf("write the copied version rows with their form rows: %w", err)
+	}
+	return nil
+}
+
+// DeleteVersionsOf is the statement that deletes every version of document $1 with the form row
+// of each, in one statement: no foreign key ties a form row to its version row
+// (20261203203220_artifact_versions_text_form), so a delete of the version rows alone would leave
+// their form rows.
+const DeleteVersionsOf = `
+	with gone as (delete from artifact_versions where artifact_id = $1 returning id)
+	delete from public.artifact_version_forms version_form using gone where version_form.version_id = gone.id`
 
 // Stored is one version row read through the accessor.
 // File is true when the row holds a file version rather than document text.
@@ -501,16 +588,17 @@ func Newest(ctx context.Context, q Querier, artifactID string) (version model.Ve
 
 // Match reads, in one statement and so of one snapshot, the highest version number of artifactID
 // whose document text equals text (matched) and the highest version number of artifactID (newest),
-// each nil where there is none. A whole row is compared by markdown = text, and a delta row by its
-// text_length and then its text_sha256, so Postgres hashes text only for a delta row of text's
-// length and reconstructs no delta chain. File rows never match.
+// each nil where there is none. A whole row is compared by markdown = text, and a delta row by the
+// text_length and then the text_sha256 its form row records, so Postgres hashes text only for a
+// delta row of text's length and reconstructs no delta chain. File rows never match.
 func Match(ctx context.Context, q Querier, artifactID, text string) (matched, newest *int, err error) {
 	err = q.QueryRow(ctx, `
 		select (select v.number
 		          from artifact_versions v
+		          left join public.artifact_version_forms f on f.version_id = v.id
 		         where v.artifact_id = $1
-		           and case when v.text_form is null then v.markdown = $2
-		                    when v.text_form = 2 and v.text_length = octet_length($2) then v.text_sha256 = sha256(convert_to($2, 'UTF8'))
+		           and case when v.markdown is not null then v.markdown = $2
+		                    when f.text_form = 2 and f.text_length = octet_length($2) then f.text_sha256 = sha256(convert_to($2, 'UTF8'))
 		                    else false end
 		         order by v.number desc
 		         limit 1),
@@ -524,21 +612,20 @@ func Match(ctx context.Context, q Querier, artifactID, text string) (matched, ne
 
 // InsertParams describes the insert of one document version stored whole. The caller names the
 // columns it writes and the SQL of each one's value, which reads the caller's own arguments as $1
-// to $n (Args). Insert adds the two columns only this package names, the version's text
-// (markdown) and the schema version that reads it (schema_version), as the two parameters after
-// the caller's, $n+1 and $n+2: the statement is the caller's insert with those two columns after
-// its own.
+// to $n (Args). Insert adds what only this package names, the version's text (markdown) and the
+// schema version that reads it (the form row's schema_version), as the two parameters after the
+// caller's, $n+1 and $n+2.
 type InsertParams struct {
-	// With is the `with` clause the statement opens with, "" for none.
+	// With is the `with` clause the statement opens with, which starts `with `, "" for none.
 	With string
 	// Columns are the columns the caller writes, comma separated, and Values the SQL of each one's
 	// value, in the same order.
 	Columns string
 	Values  string
-	// From makes the statement an `insert ... select`: Values is its select list and From what
-	// follows `from`. "" writes `values (...)`.
+	// From makes the version row's insert an `insert ... select`: Values is its select list and
+	// From what follows `from`. "" writes `values (...)`.
 	From string
-	// Returning is the statement's `returning` list, "" for none.
+	// Returning is the select list the statement answers of the inserted version row, "" for none.
 	Returning string
 	// Args are the caller's arguments, $1 to $n.
 	Args []any
@@ -548,39 +635,62 @@ type InsertParams struct {
 	SchemaVersion int
 }
 
+// insertedVersion is the name Insert's statement gives the query that inserts the version row, and
+// insertedVersionForm the one that inserts its form row where the statement answers Returning.
+const (
+	insertedVersion     = "inserted_version"
+	insertedVersionForm = "inserted_version_form"
+)
+
 // Insert builds the SQL statement and argument slice for inserting one whole-text document
-// version row into artifact_versions. It refuses a SchemaVersion below 1 so an unparsed or nil
-// tree's DocumentSince (0) is never stored.
+// version row into artifact_versions with its form row in artifact_version_forms, in one
+// statement: the caller's With, then a query that inserts the version row with the caller's
+// columns and its markdown ($n+1) and returns it, then the insert of its form row, which records
+// the schema version ($n+2) and no delta. Where the caller gave Returning, the statement answers
+// that select list of the inserted version row; else the form row's insert is the statement
+// itself. It refuses a SchemaVersion below 1 so an unparsed or nil tree's DocumentSince (0) is
+// never stored.
 func Insert(p InsertParams) (string, []any, error) {
 	if p.SchemaVersion < 1 {
 		return "", nil, fmt.Errorf("%w: got %d", ErrInvalidSchemaVersion, p.SchemaVersion)
 	}
 	args := slices.Concat(p.Args, []any{p.Markdown, p.SchemaVersion})
-	text := ", $" + strconv.Itoa(len(p.Args)+1) + ", $" + strconv.Itoa(len(p.Args)+2)
+	markdown := ", $" + strconv.Itoa(len(p.Args)+1)
+	schemaVersion := "$" + strconv.Itoa(len(p.Args)+2)
 
 	var statement strings.Builder
 	if p.With != "" {
 		statement.WriteString(p.With)
-		statement.WriteString("\n")
+		statement.WriteString(",\n")
+	} else {
+		statement.WriteString("with ")
 	}
-	statement.WriteString("insert into artifact_versions (")
+	statement.WriteString(insertedVersion + " as (\ninsert into artifact_versions (")
 	statement.WriteString(p.Columns)
-	statement.WriteString(", markdown, schema_version)\n")
+	statement.WriteString(", markdown)\n")
 	if p.From == "" {
 		statement.WriteString("values (")
 		statement.WriteString(p.Values)
-		statement.WriteString(text)
+		statement.WriteString(markdown)
 		statement.WriteString(")")
 	} else {
 		statement.WriteString("select ")
 		statement.WriteString(p.Values)
-		statement.WriteString(text)
+		statement.WriteString(markdown)
 		statement.WriteString(" from ")
 		statement.WriteString(p.From)
 	}
-	if p.Returning != "" {
-		statement.WriteString("\nreturning ")
-		statement.WriteString(p.Returning)
+	statement.WriteString("\nreturning *\n)")
+	form := "insert into public.artifact_version_forms (version_id, schema_version)\nselect id, " + schemaVersion + " from " + insertedVersion
+	if p.Returning == "" {
+		statement.WriteString("\n")
+		statement.WriteString(form)
+		return statement.String(), args, nil
 	}
+	statement.WriteString(", " + insertedVersionForm + " as (\n")
+	statement.WriteString(form)
+	statement.WriteString("\n)\nselect ")
+	statement.WriteString(p.Returning)
+	statement.WriteString(" from " + insertedVersion)
 	return statement.String(), args, nil
 }

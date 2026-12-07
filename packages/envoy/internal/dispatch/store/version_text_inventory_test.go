@@ -1,7 +1,7 @@
 // The inventory of every reader and writer of a version's text: a scan of the envoy module's Go
-// source for SQL that names a text column of artifact_versions outside the accessor package,
-// internal/dispatch/versions, and a read of the database's catalog for each SQL function and
-// trigger that reads one.
+// source for SQL that names a text column of artifact_versions, or the table of the versions' forms,
+// artifact_version_forms, outside the accessor package, internal/dispatch/versions, and a read of
+// the database's catalog for each SQL function and trigger that reads one.
 
 package store
 
@@ -24,13 +24,15 @@ import (
 	"testing"
 )
 
-// versionTextColumns are the columns of artifact_versions that hold or describe a version's text:
-// markdown and search, and the columns migration 20261203203220_artifact_versions_text_form adds.
-// Only the accessor package names them.
-var versionTextColumns = map[string]bool{
-	"markdown": true, "search": true, "text_form": true, "delta": true, "delta_base": true,
-	"text_sha256": true, "text_length": true, "schema_version": true,
-}
+// versionTextColumns are the columns of artifact_versions that hold a version's text and its
+// vector. Only the accessor package names them.
+var versionTextColumns = map[string]bool{"markdown": true, "search": true}
+
+// versionFormsTable is the table of each version's form (migration
+// 20261203203220_artifact_versions_text_form): its delta, the byte length and SHA-256 of its text,
+// and its schema version. Every column of it describes a version's text, so only the accessor
+// package names the table at all.
+const versionFormsTable = "artifact_version_forms"
 
 // versionTextAccessorDir is the accessor package's directory, relative to the module root. The scan
 // does not read it, and a constant or a call of it is text the scan does not open.
@@ -42,15 +44,17 @@ const versionTextAccessorDir = "internal/dispatch/versions"
 // constant and variable it names resolved by import path and each local variable it names resolved
 // to every value the function assigns it. A part the scan cannot read, a call or a parameter,
 // stays a placeholder. The text is then read as SQL: its relations (after from, join, into, update,
-// table, copy and using), the alias each one binds, and the columns it names, each in the query
-// block it is written in.
+// table, copy, truncate and using), the alias each one binds, and the columns it names, each in the
+// query block it is written in.
 //
 // A text reports where it names artifact_versions as a relation and names one of
 // versionTextColumns of it: unqualified in the block that reads the table, through an alias the
 // text binds to it (`artifact_versions v`, `artifact_versions as v`, a lateral subquery or a CTE
 // over it that passes the column through), or as artifact_versions.<column>; or where it selects *
 // or <alias>.* from it. A CopyFrom into pgx.Identifier{"artifact_versions"} whose columns name one
-// reports too.
+// reports too. A text that names versionFormsTable as a relation reports it, whatever it reads or
+// writes of the table, and so does a CopyFrom into pgx.Identifier{"artifact_version_forms"}; a
+// text that names the table as no relation, such as a key of asof.CutReadTables, does not.
 //
 // Each finding is reported once, at the string expression that composes it: a statement built of
 // two constants, one naming the column and one the relation, reports at the statement, while a
@@ -66,9 +70,10 @@ type versionTextSource struct {
 	imports    map[string]string
 }
 
-// versionTextFinding is one site that names a text column of artifact_versions outside the
-// accessor: the string expression's file and line, the function (or package-level value) that
-// holds it, and the columns it names (`*` for a star).
+// versionTextFinding is one site that names a text column of artifact_versions, or
+// versionFormsTable, outside the accessor: the string expression's file and line, the function (or
+// package-level value) that holds it, and the columns it names (`*` for a star, versionFormsTable
+// for the table of the forms).
 type versionTextFinding struct {
 	path     string
 	line     int
@@ -94,7 +99,7 @@ func TestEveryGoReaderOfVersionTextGoesThroughTheAccessor(t *testing.T) {
 	}
 	scan := newVersionTextScan(positions, sources, module+"/"+versionTextAccessorDir)
 	for _, finding := range scan.findings() {
-		t.Errorf("%s:%d: %s names %s of artifact_versions: read it through %s",
+		t.Errorf("%s:%d: %s names %s, version text that only %s reads and writes: read it through that package",
 			finding.path, finding.line, finding.function, strings.Join(finding.columns, ", "), versionTextAccessorDir)
 	}
 }
@@ -121,6 +126,15 @@ func TestTheVersionTextScannerFindsEachShape(t *testing.T) {
 		"update_search.go.txt":      {"update_search.go.txt:8 setVersionVector: search"},
 		"table_qualified.go.txt":    {"table_qualified.go.txt:4 latestText: markdown"},
 		"copy_from.go.txt":          {"copy_from.go.txt:11 writeVersions: markdown"},
+		// The table of the versions' forms, named as a relation (by a constant, with a star, by
+		// a truncate) and as the table of a CopyFrom: every column of it describes a version's
+		// text. Its name as a map key, a relation of no statement, is not reported.
+		"form_table.go.txt": {
+			"form_table.go.txt:10 deltaOf: artifact_version_forms",
+			"form_table.go.txt:14 formsWithVersions: artifact_version_forms",
+			"form_table.go.txt:27 writeForms: artifact_version_forms",
+			"form_table.go.txt:32 emptyForms: artifact_version_forms",
+		},
 		// Negative: none is reported.
 		"document_search_beside.go.txt": nil,
 		"comments_search.go.txt":        nil,
@@ -911,8 +925,9 @@ func (l *versionTextLocals) value(e versionTextEvaluation, name string) ([]versi
 }
 
 // copyFromColumns is the version-text columns that a CopyFrom into
-// pgx.Identifier{"artifact_versions"} names in its column list. A column list the scan cannot
-// read (the accessor's CopyColumns) names none.
+// pgx.Identifier{"artifact_versions"} names in its column list, and versionFormsTable for a
+// CopyFrom into pgx.Identifier{"artifact_version_forms"}, whatever its columns. A column list the
+// scan cannot read (the accessor's CopyColumns) names none.
 func (s *versionTextScan) copyFromColumns(source *versionTextSource, locals *versionTextLocals, call *ast.CallExpr) map[string]bool {
 	function, ok := call.Fun.(*ast.SelectorExpr)
 	if !ok || function.Sel.Name != "CopyFrom" || len(call.Args) < 3 {
@@ -931,7 +946,13 @@ func (s *versionTextScan) copyFromColumns(source *versionTextSource, locals *ver
 		return nil
 	}
 	names, ok := evaluation.value(table.Elts[len(table.Elts)-1])
-	if !ok || !slices.ContainsFunc(names, func(name versionTextValue) bool { return versionTextPlain(name) == "artifact_versions" }) {
+	if !ok {
+		return nil
+	}
+	if slices.ContainsFunc(names, func(name versionTextValue) bool { return versionTextPlain(name) == versionFormsTable }) {
+		return map[string]bool{versionFormsTable: true}
+	}
+	if !slices.ContainsFunc(names, func(name versionTextValue) bool { return versionTextPlain(name) == "artifact_versions" }) {
 		return nil
 	}
 	named := map[string]bool{}
@@ -992,8 +1013,9 @@ func (s *versionTextScan) listElements(source *versionTextSource, locals *versio
 }
 
 // versionTextViolations is the version-text columns each text of a string expression at site
-// names of artifact_versions, leaving out each one whose relation and column are both written by
-// one other site, which reports it itself.
+// names of artifact_versions, and versionFormsTable where the text names it as a relation, leaving
+// out each one whose relation and column are both written by one other site, which reports it
+// itself.
 func versionTextViolations(values []versionTextValue, site token.Pos) map[string]bool {
 	var named map[string]bool
 	for _, value := range values {
@@ -1011,8 +1033,9 @@ func versionTextViolations(values []versionTextValue, site token.Pos) map[string
 			}
 		}
 		sql := text.String()
-		if !strings.Contains(strings.ToLower(sql), "artifact_versions") {
-			continue
+		var violations []versionTextViolation
+		if lower := strings.ToLower(sql); strings.Contains(lower, "artifact_versions") || strings.Contains(lower, versionFormsTable) {
+			violations = readVersionTextSQL(sql).violations
 		}
 		origin := func(span [2]int) token.Pos {
 			first := sort.Search(len(starts), func(index int) bool { return starts[index] > span[0] }) - 1
@@ -1024,7 +1047,7 @@ func versionTextViolations(values []versionTextValue, site token.Pos) map[string
 			}
 			return value[first].origin
 		}
-		for _, violation := range readVersionTextSQL(sql).violations {
+		for _, violation := range violations {
 			if from := origin(violation.column); from != site && from == origin(violation.relation) {
 				continue
 			}
@@ -1370,7 +1393,7 @@ func (a *versionTextSQL) cte(name string, id int) (int, bool) {
 
 // readRelations reads the from-items of a scope: after from (not `is distinct from`), join and
 // using, with each one after a comma; after insert into, update (not `for update` or `do update`),
-// table and copy.
+// table, copy and truncate.
 func (a *versionTextSQL) readRelations(id int) {
 	for _, at := range a.scopes[id].tokens {
 		switch a.word(at) {
@@ -1391,8 +1414,8 @@ func (a *versionTextSQL) readRelations(id int) {
 			}
 		case "table":
 			a.relation(at+1, id, "table", at == a.scopes[id].first)
-		case "copy":
-			a.relation(at+1, id, "copy", false)
+		case "copy", "truncate":
+			a.relation(at+1, id, a.word(at), false)
 		}
 	}
 }
@@ -1431,10 +1454,17 @@ func (a *versionTextSQL) relation(at, id int, keyword string, statement bool) in
 			break
 		}
 		relation.alias = name
-		if name == "artifact_versions" {
+		switch name {
+		case "artifact_versions":
 			relation.versions, relation.relation = true, named
-		} else if paren, ok := a.cte(name, id); ok {
-			relation.derived = paren
+		case versionFormsTable:
+			// Every column of the table describes a version's text, so to name it as a relation is
+			// to read or write version text.
+			a.violations = append(a.violations, versionTextViolation{name: versionFormsTable, column: a.span(named), relation: a.span(named)})
+		default:
+			if paren, ok := a.cte(name, id); ok {
+				relation.derived = paren
+			}
 		}
 	case a.tokens[at].kind == versionTextUnreadToken || a.tokens[at].kind == versionTextAccessorToken:
 		at++
@@ -1679,20 +1709,21 @@ func (a *versionTextSQL) readColumns() {
 }
 
 // The SQL objects that read version text. TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned
-// reads every function of schema public, and every trigger on artifact_versions. A function
-// reads version text where its body names a version-text column as a word and also names
-// artifact_versions, or is a trigger function attached to it. Each such function is an accessor
-// function or a pinned reader; each accessor function and each pinned reader, read or not by that
-// rule, has the body of its pin; and each trigger is pinned. So a new read added to any of them,
-// or a new object that reads, fails the test.
+// reads every function of schema public, and every trigger on artifact_versions and on
+// artifact_version_forms. A function reads version text where its body names a version-text
+// column as a word and also names artifact_versions, or is a trigger function attached to either
+// table, or names artifact_version_forms at all, every column of which describes a version's text.
+// Each such function is an accessor function or a pinned reader; each accessor function and each
+// pinned reader, read or not by that rule, has the body of its pin; and each trigger is pinned. So
+// a new read added to any of them, or a new object that reads, fails the test.
 
 // versionTextAccessorFunctions are the accessor's SQL functions, each by the md5 of its prosrc.
 var versionTextAccessorFunctions = map[string]string{
-	"artifact_version_text":           "b8870f6b9fa352bce7307a79ac925226",
+	"artifact_version_text":           "0b965a52b67fd892934e17c30fd464c1",
 	"artifact_version_search":         "1a84c8088adc1535a3c8f5b19fab39e5",
-	"artifact_version_text_sha256":    "cf6247762c5e009b6cab9c43dd1190a7",
-	"artifact_versions_search":        "026e930b8866cd5687c6bfc80225eec9",
-	"artifact_versions_issues_search": "12d4b6526c9f101dd1469ac23213f0bd",
+	"artifact_version_text_sha256":    "0dc6268b8e15037eebe453a20d488d57",
+	"artifact_versions_search":        "6c4473abb0a915466d1f2ce360999da8",
+	"artifact_versions_issues_search": "e0a724bd713da695e88fbc5ef1820b8b",
 }
 
 // versionTextPinnedReaders are the SQL functions that read version text and stay as they are, each
@@ -1712,12 +1743,13 @@ var versionTextPinnedReaders = map[string]struct{ md5, reason string }{
 	},
 }
 
-// versionTextPinnedTriggers are the triggers on artifact_versions, each by its exact
-// pg_get_triggerdef: a row trigger on an insert of a whole row or on an update of markdown, a
-// statement trigger that counts the table's rows, or a row trigger whose function reads no
-// version text (artifact_versions_question_revisions moves the question-map revisions of the row's
-// document and of its (artifact_id, number) slot, and its WHEN compares old.markdown with
-// new.markdown alone, so a delta row's write moves them as a whole row's does).
+// versionTextPinnedTriggers are the triggers on artifact_versions and on artifact_version_forms,
+// each by its exact pg_get_triggerdef: a row trigger on an insert of a whole row or on an update of
+// markdown, a statement trigger that counts the table's rows, or a row trigger whose function reads
+// no version text (artifact_versions_question_revisions moves the question-map revisions of the
+// row's document and of its (artifact_id, number) slot, and its WHEN compares old.markdown with
+// new.markdown alone, so a delta row's write moves them as a whole row's does). No trigger is on
+// artifact_version_forms.
 var versionTextPinnedTriggers = map[string]string{
 	"artifact_versions_block_index_owed":           `CREATE TRIGGER artifact_versions_block_index_owed AFTER INSERT ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION document_block_versions_owe()`,
 	"artifact_versions_document_search":            `CREATE TRIGGER artifact_versions_document_search AFTER INSERT OR UPDATE OF markdown, search ON public.artifact_versions FOR EACH ROW WHEN ((new.markdown IS NOT NULL)) EXECUTE FUNCTION artifact_versions_document_search()`,
@@ -1737,7 +1769,12 @@ var versionTextPinnedTriggers = map[string]string{
 var (
 	versionTextColumnWord   = regexp.MustCompile(`\b(` + strings.Join(slices.Sorted(maps.Keys(versionTextColumns)), "|") + `)\b`)
 	versionTextRelationWord = regexp.MustCompile(`\bartifact_versions\b`)
+	versionFormsTableWord   = regexp.MustCompile(`(?i)\b` + versionFormsTable + `\b`)
 )
+
+// versionTextTables is the SQL list of the two tables a trigger that reads version text is on:
+// artifact_version_forms through to_regclass, which is null on a database that has no such table.
+const versionTextTables = `('public.artifact_versions'::regclass, to_regclass('public.` + versionFormsTable + `'))`
 
 func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testing.T) {
 	t.Parallel()
@@ -1746,7 +1783,7 @@ func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testi
 	rows, err := store.Pool.Query(ctx, `
 		select p.proname, p.oid::regprocedure::text, p.prosrc, md5(p.prosrc),
 		       exists (select 1 from pg_trigger t
-		                where t.tgrelid = 'public.artifact_versions'::regclass and t.tgfoid = p.oid and not t.tgisinternal)
+		                where t.tgrelid in `+versionTextTables+` and t.tgfoid = p.oid and not t.tgisinternal)
 		  from pg_proc p join pg_namespace n on n.oid = p.pronamespace
 		 where n.nspname = 'public'
 		 order by p.proname, 2`)
@@ -1773,7 +1810,8 @@ func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testi
 			}
 			continue
 		}
-		if versionTextColumnWord.MatchString(body) && (attached || versionTextRelationWord.MatchString(body)) {
+		if (versionTextColumnWord.MatchString(body) && (attached || versionTextRelationWord.MatchString(body))) ||
+			versionFormsTableWord.MatchString(body) {
 			t.Errorf("SQL function %s reads version text and is neither an accessor function nor a pinned reader (md5 %s); its body:\n%s", signature, sum, body)
 		}
 	}
@@ -1792,30 +1830,30 @@ func TestEverySQLObjectThatReadsVersionTextIsAnAccessorFunctionOrPinned(t *testi
 	}
 
 	rows, err = store.Pool.Query(ctx, `
-		select t.tgname, pg_get_triggerdef(t.oid)
+		select t.tgname, t.tgrelid::regclass::text, pg_get_triggerdef(t.oid)
 		  from pg_trigger t
-		 where t.tgrelid = 'public.artifact_versions'::regclass and not t.tgisinternal
+		 where t.tgrelid in `+versionTextTables+` and not t.tgisinternal
 		 order by t.tgname`)
 	if err != nil {
-		t.Fatalf("read the triggers on artifact_versions: %v", err)
+		t.Fatalf("read the triggers on artifact_versions and %s: %v", versionFormsTable, err)
 	}
 	triggers := map[string]bool{}
 	for rows.Next() {
-		var name, definition string
-		if err := rows.Scan(&name, &definition); err != nil {
+		var name, table, definition string
+		if err := rows.Scan(&name, &table, &definition); err != nil {
 			t.Fatalf("scan a trigger: %v", err)
 		}
 		triggers[name] = true
 		want, ok := versionTextPinnedTriggers[name]
 		switch {
 		case !ok:
-			t.Errorf("trigger %s on artifact_versions is not pinned: %s", name, definition)
+			t.Errorf("trigger %s on %s is not pinned: %s", name, table, definition)
 		case definition != want:
-			t.Errorf("trigger %s on artifact_versions is not its pin:\n got %s\nwant %s", name, definition, want)
+			t.Errorf("trigger %s on %s is not its pin:\n got %s\nwant %s", name, table, definition, want)
 		}
 	}
 	if err := rows.Err(); err != nil {
-		t.Fatalf("read the triggers on artifact_versions: %v", err)
+		t.Fatalf("read the triggers on artifact_versions and %s: %v", versionFormsTable, err)
 	}
 	for _, name := range slices.Sorted(maps.Keys(versionTextPinnedTriggers)) {
 		if !triggers[name] {

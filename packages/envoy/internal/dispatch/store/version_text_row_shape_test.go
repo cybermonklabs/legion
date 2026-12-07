@@ -9,37 +9,29 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// Every invalid delta or schema-version shape on artifact_versions is refused with SQLSTATE
-// 23514 (check_violation), while a valid delta row, a valid whole row and a valid file row are
-// taken.
+// Every invalid delta or schema-version shape of a version's form row (artifact_version_forms) is
+// refused with SQLSTATE 23514 (check_violation), while a valid delta form row, the form row of a
+// whole row with and without a schema version, and a form row that records nothing are taken. A
+// form row names its version by id alone, with no foreign key, so each row here names a version
+// id of its own.
 func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	s := openMigratedTestStore(t, latestVersion)
 
-	// No-op where the migrations have added these columns.
+	// No-op where the migrations have created the table.
 	if _, err := s.Pool.Exec(ctx, `
-		alter table artifact_versions
-		  add column if not exists text_form smallint,
-		  add column if not exists delta_base integer,
-		  add column if not exists delta jsonb,
-		  add column if not exists text_sha256 bytea,
-		  add column if not exists text_length integer,
-		  add column if not exists schema_version integer
+		create table if not exists artifact_version_forms (
+		  version_id uuid primary key,
+		  text_form smallint,
+		  delta_base integer,
+		  delta jsonb,
+		  text_sha256 bytea,
+		  text_length integer,
+		  schema_version integer
+		)
 	`); err != nil {
-		t.Fatalf("ensure version-form columns exist: %v", err)
-	}
-
-	var artifactID string
-	if err := s.Pool.QueryRow(ctx, `
-		with p as (insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice@d.example') returning key),
-		i as (insert into issues (key, project_key, number, title, created_by, rank)
-		      select 'CORE-1', key, 1, 'Spec', '{"kind":"user","id":"alice"}', 'U' from p returning key),
-		a as (insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
-		      select key, 'CORE', 'spec', 'spec.md', 'doc', true, '{"kind":"user","id":"alice"}' from i returning id)
-		select id::text from a
-	`).Scan(&artifactID); err != nil {
-		t.Fatalf("seed a document artifact: %v", err)
+		t.Fatalf("ensure the version form table exists: %v", err)
 	}
 
 	sum := sha256.Sum256([]byte("hello\n"))
@@ -51,16 +43,11 @@ func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 	len6 := 6
 	lenNeg := -1
 	base2 := 2
-	base3 := 3
 	schema0 := 0
 	schema1 := 1
-	md := "hello\n"
 
-	type rowWrite struct {
+	type formWrite struct {
 		name          string
-		number        int
-		markdown      *string
-		content       []byte
 		textForm      *int16
 		deltaBase     *int
 		delta         *string
@@ -69,26 +56,23 @@ func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 		schemaVersion *int
 	}
 
-	invalid := []rowWrite{
+	invalid := []formWrite{
 		{
-			name:       "delta row with text_form null",
-			number:     1,
+			name:       "delta with text_form null",
 			deltaBase:  &base2,
 			delta:      &validDelta,
 			textSHA256: validSHA,
 			textLength: &len6,
 		},
 		{
-			name:       "delta row with no text_length",
-			number:     1,
+			name:       "delta with no text_length",
 			textForm:   &textForm2,
 			deltaBase:  &base2,
 			delta:      &validDelta,
 			textSHA256: validSHA,
 		},
 		{
-			name:       "delta row with negative text_length",
-			number:     1,
+			name:       "delta with negative text_length",
 			textForm:   &textForm2,
 			deltaBase:  &base2,
 			delta:      &validDelta,
@@ -96,16 +80,14 @@ func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 			textLength: &lenNeg,
 		},
 		{
-			name:       "delta row with no text_sha256",
-			number:     1,
+			name:       "delta with no text_sha256",
 			textForm:   &textForm2,
 			deltaBase:  &base2,
 			delta:      &validDelta,
 			textLength: &len6,
 		},
 		{
-			name:       "delta row with text_sha256 not 32 bytes",
-			number:     1,
+			name:       "delta with text_sha256 not 32 bytes",
 			textForm:   &textForm2,
 			deltaBase:  &base2,
 			delta:      &validDelta,
@@ -113,43 +95,21 @@ func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 			textLength: &len6,
 		},
 		{
-			name:       "delta row with delta_base other than number + 1",
-			number:     1,
+			name:       "text_form 2 with no delta",
 			textForm:   &textForm2,
-			deltaBase:  &base3,
-			delta:      &validDelta,
+			deltaBase:  &base2,
 			textSHA256: validSHA,
 			textLength: &len6,
 		},
 		{
-			name:       "row holding both markdown and delta (text_form = 2)",
-			number:     1,
-			markdown:   &md,
+			name:       "text_form 2 with no delta_base",
 			textForm:   &textForm2,
-			deltaBase:  &base2,
-			delta:      &validDelta,
-			textSHA256: validSHA,
-			textLength: &len6,
-		},
-		{
-			name:     "row holding both markdown and delta (text_form null)",
-			number:   1,
-			markdown: &md,
-			delta:    &validDelta,
-		},
-		{
-			name:       "delta row with content non-null",
-			number:     1,
-			content:    []byte("bytes"),
-			textForm:   &textForm2,
-			deltaBase:  &base2,
 			delta:      &validDelta,
 			textSHA256: validSHA,
 			textLength: &len6,
 		},
 		{
 			name:       "unknown text_form",
-			number:     1,
 			textForm:   &textForm1,
 			deltaBase:  &base2,
 			delta:      &validDelta,
@@ -157,28 +117,28 @@ func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 			textLength: &len6,
 		},
 		{
+			name:       "text_form null with a text_sha256 alone",
+			textSHA256: validSHA,
+		},
+		{
+			name:       "text_form null with a text_length alone",
+			textLength: &len6,
+		},
+		{
 			name:          "schema_version of 0",
-			number:        1,
-			markdown:      &md,
 			schemaVersion: &schema0,
 		},
 	}
 
 	const insertSQL = `
-		insert into artifact_versions
-			(artifact_id, number, markdown, content, text_form, delta_base, delta, text_sha256, text_length, schema_version)
-		values ($1::uuid, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10)
+		insert into artifact_version_forms
+			(version_id, text_form, delta_base, delta, text_sha256, text_length, schema_version)
+		values (gen_random_uuid(), $1, $2, $3::jsonb, $4, $5, $6)
 	`
 
-	for i, tc := range invalid {
+	for _, tc := range invalid {
 		t.Run("refuses "+tc.name, func(t *testing.T) {
-			num := 100 + i
-			if tc.deltaBase != nil && *tc.deltaBase == tc.number+1 {
-				b := num + 1
-				tc.deltaBase = &b
-			}
-			_, err := s.Pool.Exec(ctx, insertSQL,
-				artifactID, num, tc.markdown, tc.content, tc.textForm, tc.deltaBase, tc.delta, tc.textSHA256, tc.textLength, tc.schemaVersion)
+			_, err := s.Pool.Exec(ctx, insertSQL, tc.textForm, tc.deltaBase, tc.delta, tc.textSHA256, tc.textLength, tc.schemaVersion)
 			var pgErr *pgconn.PgError
 			if !errors.As(err, &pgErr) || pgErr.Code != "23514" {
 				t.Errorf("%s: err = %v, want PostgreSQL SQLSTATE 23514 (check_violation)", tc.name, err)
@@ -186,38 +146,35 @@ func TestTheVersionRowShapeRefusesEveryInvalidDelta(t *testing.T) {
 		})
 	}
 
-	valid := []rowWrite{
+	valid := []formWrite{
 		{
-			name:     "valid whole row without schema_version",
-			number:   1,
-			markdown: &md,
+			name: "form row of a whole row without schema_version",
 		},
 		{
-			name:          "valid whole row with schema_version",
-			number:        2,
-			markdown:      &md,
+			name:          "form row of a whole row with schema_version",
 			schemaVersion: &schema1,
 		},
 		{
-			name:          "valid delta row",
-			number:        3,
+			name:          "valid delta with schema_version",
 			textForm:      &textForm2,
-			deltaBase:     func() *int { n := 4; return &n }(),
+			deltaBase:     &base2,
 			delta:         &validDelta,
 			textSHA256:    validSHA,
 			textLength:    &len6,
 			schemaVersion: &schema1,
 		},
 		{
-			name:    "valid file row",
-			number:  4,
-			content: []byte("raw-file-bytes"),
+			name:       "valid delta without schema_version",
+			textForm:   &textForm2,
+			deltaBase:  &base2,
+			delta:      &validDelta,
+			textSHA256: validSHA,
+			textLength: &len6,
 		},
 	}
 	for _, tc := range valid {
 		t.Run("accepts "+tc.name, func(t *testing.T) {
-			if _, err := s.Pool.Exec(ctx, insertSQL,
-				artifactID, tc.number, tc.markdown, tc.content, tc.textForm, tc.deltaBase, tc.delta, tc.textSHA256, tc.textLength, tc.schemaVersion); err != nil {
+			if _, err := s.Pool.Exec(ctx, insertSQL, tc.textForm, tc.deltaBase, tc.delta, tc.textSHA256, tc.textLength, tc.schemaVersion); err != nil {
 				t.Errorf("%s: unexpected error: %v", tc.name, err)
 			}
 		})

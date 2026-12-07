@@ -428,7 +428,9 @@ type artifactClear struct {
 func artifactRemovalClears(artifact model.Artifact) []artifactClear {
 	id := []any{artifact.ID}
 	return []artifactClear{
-		{what: "versions", statement: `delete from artifact_versions where artifact_id = $1`, args: id},
+		// The versions go with their form rows in one statement (versions.DeleteVersionsOf): no
+		// foreign key ties a form row to its version row.
+		{what: "versions", statement: versions.DeleteVersionsOf, args: id},
 		{what: "stored updates", statement: `delete from doc_updates where artifact_id = $1`, args: id},
 		{what: "snapshots", statement: `delete from doc_snapshots where artifact_id = $1`, args: id},
 		{what: "checkpoints", statement: `delete from doc_checkpoints where artifact_id = $1`, args: id},

@@ -52,7 +52,7 @@ func (r *seedRun) settleOwedWork(ctx context.Context) error {
 	// The document_search fill runs before the search table's drain: each row it rewrites queues
 	// its document in search_items_queue, which the drain empties. Both are the server's own store
 	// passes, run over the database's form (seedRun.form): a database seeded with --no-migrate
-	// holds the previous release's schema, which has none of the version form's columns.
+	// holds the previous release's schema, which has no version form table.
 	if err := r.settleDocumentSearchFill(ctx); err != nil {
 		return err
 	}

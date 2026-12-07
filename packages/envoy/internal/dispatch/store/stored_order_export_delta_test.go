@@ -20,7 +20,8 @@ import (
 
 // TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor drives stored_order_export in
 // loadtest/cluster/cluster.sh against a migrated Dispatch database holding a delta version
-// (text_form = 2, markdown IS NULL), a whole version, and a file version.
+// (markdown IS NULL, its form row in artifact_version_forms with text_form = 2), a whole version,
+// and a file version.
 //
 // Every reader of version text in Go and SQL under packages/envoy, the load test included, goes
 // through the accessor. A query that reads artifact_versions.markdown with
@@ -58,21 +59,28 @@ func TestStoredOrderExportReadsADeltaVersionThroughTheSQLAccessor(t *testing.T) 
 		t.Fatalf("marshal delta: %v", err)
 	}
 
-	// Version 2: whole row (delta base for version 1).
+	// Version 2: whole row (delta base for version 1), with its form row.
 	if _, err := s.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, authors, named, schema_version)
-		values ($1::uuid, 2, $2, '[]'::jsonb, false, 1)
+		with v as (
+			insert into artifact_versions (artifact_id, number, markdown, authors, named)
+			values ($1::uuid, 2, $2, '[]'::jsonb, false)
+			returning id)
+		insert into artifact_version_forms (version_id, schema_version) select id, 1 from v
 	`, artifactID, wholeText); err != nil {
 		t.Fatalf("insert whole version 2: %v", err)
 	}
-	// Version 1: delta row against version 2 (markdown is NULL, text_form = 2).
+	// Version 1: delta row against version 2 (markdown is NULL, its form row's text_form = 2).
 	if _, err := s.Pool.Exec(ctx, `
-		insert into artifact_versions (artifact_id, number, markdown, text_form, delta_base, delta, text_sha256, text_length, authors, named, schema_version)
-		values ($1::uuid, 1, null, 2, 2, $2::jsonb, $3, $4, '[]'::jsonb, false, 1)
+		with v as (
+			insert into artifact_versions (artifact_id, number, markdown, authors, named)
+			values ($1::uuid, 1, null, '[]'::jsonb, false)
+			returning id)
+		insert into artifact_version_forms (version_id, text_form, delta_base, delta, text_sha256, text_length, schema_version)
+		select id, 2, 2, $2::jsonb, $3, $4, 1 from v
 	`, artifactID, string(deltaJSON), deltaSum[:], len(deltaBytes)); err != nil {
 		t.Fatalf("insert delta version 1: %v", err)
 	}
-	// Version 3: file row (neither markdown nor text_form; must produce no version-3.md).
+	// Version 3: file row (no markdown and no form row; must produce no version-3.md).
 	fileSum := sha256.Sum256([]byte("raw"))
 	if _, err := s.Pool.Exec(ctx, `
 		insert into artifact_versions (artifact_id, number, content, size, mime, sha256, authors, named)

@@ -4,9 +4,16 @@
 -- Only create function and create or replace function statements, so the pre-deploy census
 -- exempts the migration from the table-size limit and no lock is taken on artifact_versions.
 --
--- - artifact_version_text takes column values rather than a composite row so reads at a past time
---   through the as-of shadow CTE (whose row is a record) can pass the visible version's columns
---   and reconstruct delta chains from public.artifact_versions by (artifact_id, number).
+-- Each function reads a version's form from artifact_version_forms (20261203203220) by the version
+-- row's id: a version row whose markdown is not null is a whole row whatever its form row holds, one
+-- whose markdown is null and whose form row holds text_form 2 is a delta row, and one whose markdown
+-- is null with no form row, or a form row whose text_form is null, is a file version.
+--
+-- - artifact_version_text takes the version's artifact and number rather than a composite row, so
+--   reads at a past time through the as-of shadow CTE (whose row is a record) can pass the
+--   visible version's key and reconstruct delta chains from public.artifact_versions and
+--   public.artifact_version_forms. It is strict, so a version row a left join leaves null reads
+--   as no text, as its null markdown does.
 -- - artifact_version_text is parallel safe, so a statement that calls it, as each statement that
 --   composes versions.TextOf does, can still get a parallel plan. It therefore has no exception
 --   block, which would open a subtransaction a parallel worker cannot run: a step whose bytes
@@ -17,15 +24,16 @@
 --   value longer than its row records.
 -- - artifact_version_search is the single SQL accessor for a version's stored search vector,
 --   inlined by Postgres.
--- - artifact_version_text_sha256 returns the stored text_sha256 hex digest for delta rows, the
---   SHA-256 of markdown for whole rows, and null for file rows.
--- - artifact_versions_search preserves old.search when an UPDATE converts a whole row into a
---   delta row (new.text_form = 2), rather than blanking the vector when markdown becomes null.
+-- - artifact_version_text_sha256 returns the SHA-256 hex digest of markdown for whole rows, the
+--   stored text_sha256 for delta rows, and null for file rows.
+-- - artifact_versions_search preserves old.search when an UPDATE turns a whole row into a delta
+--   row (markdown set null where it held text), rather than blanking the vector, so the row keeps
+--   the vector of its text.
 -- - artifact_versions_issues_search treats delta rows as document versions alongside whole rows
 --   when checking whether a higher-numbered document version exists.
 
-create function artifact_version_text(p_markdown text, p_form smallint, p_artifact uuid, p_number integer)
-returns text language plpgsql stable parallel safe as $$
+create function artifact_version_text(p_artifact uuid, p_number integer)
+returns text language plpgsql stable strict parallel safe as $$
 declare
   v_row record;
   v_expected integer := p_number;
@@ -54,38 +62,42 @@ declare
   v_out bytea;
   v_text text;
 begin
-  if p_form is null then
-    return p_markdown;
-  end if;
-  if p_form <> 2 then
-    raise exception 'corrupt version text for artifact % version %: unsupported text_form %',
-      p_artifact, p_number, p_form
-      using errcode = 'XX001';
-  end if;
-
   for v_row in
-    select v.number, v.markdown, v.text_form, v.delta, v.delta_base, v.text_sha256, v.text_length
+    select v.number, v.markdown, f.text_form, f.delta, f.delta_base, f.text_sha256, f.text_length
     from public.artifact_versions v
+    left join public.artifact_version_forms f on f.version_id = v.id
     where v.artifact_id = p_artifact
       and v.number >= p_number
       and v.number <= p_number + 16
     order by v.number
   loop
     if v_row.number <> v_expected then
+      if v_expected = p_number then
+        -- No version p_number: no text.
+        return null;
+      end if;
       raise exception 'corrupt version text for artifact % version %: missing successor version %',
         p_artifact, p_number, v_expected
         using errcode = 'XX001';
     end if;
 
-    if v_row.text_form is null then
-      if v_row.markdown is null then
-        raise exception 'corrupt version text for artifact % version %: successor version % is a file row',
-          p_artifact, p_number, v_row.number
-          using errcode = 'XX001';
+    if v_row.markdown is not null then
+      if v_row.number = p_number then
+        return v_row.markdown;
       end if;
       v_base_bytes := convert_to(v_row.markdown, 'UTF8');
       v_found_base := true;
       exit;
+    end if;
+
+    if v_row.text_form is null then
+      if v_row.number = p_number then
+        -- A file version holds no document text.
+        return null;
+      end if;
+      raise exception 'corrupt version text for artifact % version %: successor version % is a file row',
+        p_artifact, p_number, v_row.number
+        using errcode = 'XX001';
     end if;
 
     if v_row.text_form <> 2 then
@@ -114,6 +126,10 @@ begin
     v_expected := v_row.number + 1;
   end loop;
 
+  if v_expected = p_number then
+    -- No version p_number: no text.
+    return null;
+  end if;
   if not v_found_base then
     raise exception 'corrupt version text for artifact % version %: missing successor version %',
       p_artifact, p_number, v_expected
@@ -208,17 +224,18 @@ $$;
 create or replace function artifact_version_text_sha256(artifact uuid, version integer)
 returns text language sql stable parallel safe as $$
   select case
-    when v.text_form = 2 then encode(v.text_sha256, 'hex')
     when v.markdown is not null then encode(sha256(convert_to(v.markdown, 'UTF8')), 'hex')
+    when f.text_form = 2 then encode(f.text_sha256, 'hex')
     else null
   end
   from public.artifact_versions v
+  left join public.artifact_version_forms f on f.version_id = v.id
   where v.artifact_id = $1 and v.number = $2
 $$;
 
 create or replace function artifact_versions_search() returns trigger language plpgsql as $$
 begin
-  if tg_op = 'UPDATE' and new.text_form = 2 then
+  if tg_op = 'UPDATE' and new.markdown is null and old.markdown is not null then
     new.search := old.search;
     return new;
   end if;
@@ -235,7 +252,9 @@ begin
   where a.id = new.artifact_id and a.is_primary;
   if found and not exists (
     select 1 from artifact_versions v
-    where v.artifact_id = new.artifact_id and v.number > new.number and (v.markdown is not null or v.text_form is not null)
+    where v.artifact_id = new.artifact_id and v.number > new.number
+      and (v.markdown is not null
+           or exists (select 1 from public.artifact_version_forms f where f.version_id = v.id and f.text_form is not null))
   ) then
     update issues set search = issue_search_vector(key, title, issue_embedding_spec(key))
      where key = v_key;

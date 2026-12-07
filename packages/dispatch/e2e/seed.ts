@@ -86,6 +86,10 @@ const tables = [
   "doc_snapshots",
   "doc_updates",
   "artifact_versions",
+  // Each version's form row (migration 20261203203220_artifact_versions_text_form), keyed by the
+  // version's id. No foreign key reaches it, so the closure below does not find it: it goes with
+  // artifact_versions, whose rows it describes, or a row's form rows would outlive its versions.
+  "artifact_version_forms",
   "artifacts",
   "issue_external_links",
   "issues",

@@ -84,27 +84,77 @@ func insertWholeVersion(t *testing.T, db *store.Store, artifactID string, number
 	return id
 }
 
-func convertToDelta(t *testing.T, db *store.Store, artifactID string, number int, base, text string) {
+// plantDeltaSQL is the statement that turns whole version $2 of document $1 into a delta row: its
+// form row records the delta ($3), the SHA-256 ($4) and byte length ($5) of its text and the
+// version it applies to ($6), keeping the schema version the form row records, and its markdown
+// and content are set null in the same statement. Only tests run it in this release.
+const plantDeltaSQL = `
+	with form as (
+	  insert into artifact_version_forms as f (version_id, text_form, delta_base, delta, text_sha256, text_length)
+	  select v.id, 2, $6, $3::jsonb, $4, $5
+	    from artifact_versions v
+	   where v.artifact_id = $1::uuid and v.number = $2 and v.markdown is not null
+	  on conflict (version_id) do update
+	     set text_form = excluded.text_form, delta_base = excluded.delta_base, delta = excluded.delta,
+	         text_sha256 = excluded.text_sha256, text_length = excluded.text_length
+	  returning f.version_id
+	)
+	update artifact_versions v
+	   set markdown = null, content = null
+	  from form
+	 where v.id = form.version_id`
+
+// plantDelta turns whole version number of artifactID into a delta row whose form row records
+// delta against version deltaBase, and sum and length for its text, whatever they are
+// (plantDeltaSQL).
+func plantDelta(t *testing.T, db *store.Store, artifactID string, number, deltaBase int, delta string, sum []byte, length int) {
 	t.Helper()
-	ctx := context.Background()
-	delta := versions.Encode(base, text)
-	sum := sha256.Sum256([]byte(text))
-	tag, err := db.Pool.Exec(ctx, `
-		update artifact_versions
-		   set markdown = null,
-		       text_form = 2,
-		       delta_base = $3,
-		       delta = $4::jsonb,
-		       text_sha256 = $5,
-		       text_length = $6
-		 where artifact_id = $1::uuid and number = $2
-	`, artifactID, number, number+1, string(delta), sum[:], len(text))
+	tag, err := db.Pool.Exec(context.Background(), plantDeltaSQL, artifactID, number, delta, sum, length, deltaBase)
 	if err != nil {
-		t.Fatalf("convert version %d to delta: %v", number, err)
+		t.Fatalf("turn version %d into a delta: %v", number, err)
 	}
 	if tag.RowsAffected() != 1 {
-		t.Fatalf("convert version %d to delta updated %d rows, want 1", number, tag.RowsAffected())
+		t.Fatalf("turning version %d into a delta updated %d rows, want 1", number, tag.RowsAffected())
 	}
+}
+
+// convertToDelta turns whole version number of artifactID, whose text is text, into a delta row
+// against version number + 1, whose text is base.
+func convertToDelta(t *testing.T, db *store.Store, artifactID string, number int, base, text string) {
+	t.Helper()
+	sum := sha256.Sum256([]byte(text))
+	plantDelta(t, db, artifactID, number, number+1, string(versions.Encode(base, text)), sum[:], len(text))
+}
+
+// formRow is a version's form row as the test reads it, each column nil where it is null.
+type formRow struct {
+	textForm      *int16
+	deltaBase     *int
+	delta         *string
+	textSHA256    []byte
+	textLength    *int
+	schemaVersion *int
+}
+
+// formRowsOf reads the form rows of version number of artifactID: none where the version has none.
+func formRowsOf(t *testing.T, db *store.Store, artifactID string, number int) []formRow {
+	t.Helper()
+	rows, err := db.Pool.Query(context.Background(), `
+		select f.text_form, f.delta_base, f.delta::text, f.text_sha256, f.text_length, f.schema_version
+		  from artifact_version_forms f join artifact_versions v on v.id = f.version_id
+		 where v.artifact_id = $1::uuid and v.number = $2`, artifactID, number)
+	if err != nil {
+		t.Fatalf("read the form rows of version %d: %v", number, err)
+	}
+	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (formRow, error) {
+		var form formRow
+		err := row.Scan(&form.textForm, &form.deltaBase, &form.delta, &form.textSHA256, &form.textLength, &form.schemaVersion)
+		return form, err
+	})
+	if err != nil {
+		t.Fatalf("read the form rows of version %d: %v", number, err)
+	}
+	return read
 }
 
 // applyDelta is the test's oracle of artifact_version_text: it applies a JSON delta produced by
@@ -308,7 +358,7 @@ func TestEncodeAndTheSQLApplyAgree(t *testing.T) {
 	if !form.HasTextForm() {
 		t.Errorf("ReadForm().HasTextForm() = false on migrated database, want true")
 	}
-	// ReadFormIn reads the form of the schema it is given: public's holds the columns, and a
+	// ReadFormIn reads the form of the schema it is given: public's holds the form table, and a
 	// schema with no such table reads as the base form.
 	if form, err := versions.ReadFormIn(ctx, db.Pool, "public"); err != nil || !form.HasTextForm() {
 		t.Errorf("ReadFormIn(public) = (%+v, %v), want the head form on a migrated database", form, err)
@@ -495,6 +545,21 @@ func (q *countingQuerier) QueryRow(ctx context.Context, sql string, args ...any)
 	return q.Querier.QueryRow(ctx, sql, args...)
 }
 
+// countingCopier is a Copier that counts the statements sent through it and runs none.
+type countingCopier struct {
+	statements int
+}
+
+func (c *countingCopier) Exec(context.Context, string, ...any) (pgconn.CommandTag, error) {
+	c.statements++
+	return pgconn.CommandTag{}, nil
+}
+
+func (c *countingCopier) CopyFrom(context.Context, pgx.Identifier, []string, pgx.CopyFromSource) (int64, error) {
+	c.statements++
+	return 0, nil
+}
+
 // panicked reports whether operation panicked.
 func panicked(operation func()) (did bool) {
 	defer func() { did = recover() != nil }()
@@ -505,9 +570,9 @@ func panicked(operation func()) (did bool) {
 // The zero Form names no schema, so every operation of it is refused rather than read as the
 // schema before the version form, which reads a delta row, whose markdown is null, as a file
 // version with no text: each SQL fragment, HasTextForm and CopyColumns panic, and Texts, of no
-// version number and of some, and CopyRow answer an error, Texts sending no statement. The same
-// read in HeadForm answers both versions' text, so the refusal is the form's, and ReadForm and
-// ReadFormIn answer HeadForm and BaseForm themselves.
+// version number and of some, CopyRow and CopyVersions answer an error, Texts and CopyVersions
+// sending no statement. The same read in HeadForm answers both versions' text, so the refusal is
+// the form's, and ReadForm and ReadFormIn answer HeadForm and BaseForm themselves.
 func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -548,6 +613,13 @@ func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 	if counted.statements != 0 {
 		t.Errorf("the zero Form's Texts sent %d statements, want none", counted.statements)
 	}
+	copier := &countingCopier{}
+	if err := unset.CopyVersions(ctx, copier, [][]any{{"00000000-0000-4000-8000-000000000002"}}); err == nil {
+		t.Error("the zero Form's CopyVersions answered no error, want one")
+	}
+	if copier.statements != 0 {
+		t.Errorf("the zero Form's CopyVersions sent %d statements, want none", copier.statements)
+	}
 
 	stored, err := versions.HeadForm.Texts(ctx, db.Pool, artifactID, []int{1, 2})
 	if err != nil || stored[1].Text != "first\n" || stored[1].File || stored[2].Text != "second\n" || stored[2].File {
@@ -561,32 +633,55 @@ func TestTheZeroFormRefusesEveryOperation(t *testing.T) {
 	}
 }
 
+// A delta row that does not build its recorded text, or whose chain does not reach a whole row, is
+// refused with SQLSTATE XX001, wrapped in ErrCorruptVersion, and no text: a delta whose SHA-256 is
+// not its text's, a delta whose recorded base is not the version after it, a delta whose successor
+// is a file version, and a delta whose successor is missing.
 func TestCorruptDeltaWrapsErrCorruptVersion(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	db := storetest.Open(t)
-	artifactID := seedDocument(t, db, "COR", "COR-1", 1, "spec")
-
-	insertWholeVersion(t, db, artifactID, 1, "hello\n", 1)
-	insertWholeVersion(t, db, artifactID, 2, "world\n", 1)
-	// Corrupt delta: wrong SHA-256 for the same length.
+	sum := sha256.Sum256([]byte("hello\n"))
 	badSHA := sha256.Sum256([]byte("wrong\n"))
-	if _, err := db.Pool.Exec(ctx, `
-		update artifact_versions
-		   set markdown = null, text_form = 2, delta_base = 2, delta = '["hello\n"]'::jsonb,
-		       text_sha256 = $2, text_length = 6
-		 where artifact_id = $1::uuid and number = 1
-	`, artifactID, badSHA[:]); err != nil {
-		t.Fatalf("plant corrupt delta: %v", err)
-	}
+	for index, corrupt := range []struct {
+		name  string
+		plant func(artifactID string)
+	}{
+		{"a SHA-256 other than its text's, for the same length", func(artifactID string) {
+			insertWholeVersion(t, db, artifactID, 2, "world\n", 1)
+			plantDelta(t, db, artifactID, 1, 2, `["hello\n"]`, badSHA[:], 6)
+		}},
+		{"a recorded base other than the version after it", func(artifactID string) {
+			insertWholeVersion(t, db, artifactID, 2, "world\n", 1)
+			insertWholeVersion(t, db, artifactID, 3, "again\n", 1)
+			plantDelta(t, db, artifactID, 1, 3, `["hello\n"]`, sum[:], 6)
+		}},
+		{"a successor that is a file version", func(artifactID string) {
+			if _, err := db.Pool.Exec(ctx, `
+				insert into artifact_versions (artifact_id, number, content, mime, size, sha256, authors)
+				values ($1::uuid, 2, '\x0102'::bytea, 'application/octet-stream', 2, 'abcd', '[]')
+			`, artifactID); err != nil {
+				t.Fatalf("store a file version: %v", err)
+			}
+			plantDelta(t, db, artifactID, 1, 2, `["hello\n"]`, sum[:], 6)
+		}},
+		{"a missing successor", func(artifactID string) {
+			plantDelta(t, db, artifactID, 1, 2, `["hello\n"]`, sum[:], 6)
+		}},
+	} {
+		artifactID := seedDocument(t, db, "COR", "COR-1", 1, fmt.Sprintf("spec-%d", index))
+		insertWholeVersion(t, db, artifactID, 1, "hello\n", 1)
+		corrupt.plant(artifactID)
 
-	_, err := versions.Text(ctx, db.Pool, artifactID, 1)
-	if !errors.Is(err, versions.ErrCorruptVersion) {
-		t.Fatalf("versions.Text err = %v, want ErrCorruptVersion", err)
-	}
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "XX001" {
-		t.Errorf("versions.Text pgErr = %v, want SQLSTATE XX001", pgErr)
+		stored, err := versions.Text(ctx, db.Pool, artifactID, 1)
+		if !errors.Is(err, versions.ErrCorruptVersion) {
+			t.Errorf("%s: versions.Text = (%+v, %v), want ErrCorruptVersion", corrupt.name, stored, err)
+			continue
+		}
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "XX001" {
+			t.Errorf("%s: versions.Text pgErr = %v, want SQLSTATE XX001", corrupt.name, pgErr)
+		}
 	}
 }
 
@@ -753,4 +848,261 @@ func TestInsertWritesTheCallersStatementBesideTheTextAndTheSchemaVersion(t *test
 	if got.Number != 2 || stored.Text != "second 日本語\n" || stored.File || stored.SchemaVersion != 3 || got.Summary == nil || *got.Summary != "the second" {
 		t.Errorf("Newest = %+v, %+v, want version 2 holding the inserted text, schema version 3 and the caller's summary", got, stored)
 	}
+}
+
+// Insert writes the version row and its form row in its one statement, whatever the caller's
+// statement holds - values alone, a `with` clause, a returning list, or a `with` clause with a
+// select in place of values and a returning list: the form row records the schema version and no
+// delta, and the statement answers the caller's returning list of the version row, or one row
+// written where the caller gave none.
+func TestInsertWritesTheFormRowInItsOneStatement(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "FRM", "FRM-1", 1, "spec")
+	for index, shape := range []struct {
+		name   string
+		params versions.InsertParams
+	}{
+		{"values alone", versions.InsertParams{
+			Columns: `artifact_id, number, authors`, Values: `$1::uuid, 1, '[]'`}},
+		{"a with clause", versions.InsertParams{
+			With:    `with slot as (select 2 as number)`,
+			Columns: `artifact_id, number, authors`, Values: `$1::uuid, (select number from slot), '[]'`}},
+		{"a returning list", versions.InsertParams{
+			Columns: `artifact_id, number, authors`, Values: `$1::uuid, 3, '[]'`, Returning: `number`}},
+		{"a with clause, a select and a returning list", versions.InsertParams{
+			With:    `with slot as (select 4 as number)`,
+			Columns: `artifact_id, number, authors`, Values: `$1::uuid, slot.number, '[]'`, From: `slot`, Returning: `number`}},
+	} {
+		number, schemaVersion := index+1, index+2
+		text := fmt.Sprintf("version %d 日本語\n", number)
+		params := shape.params
+		params.Args, params.Markdown, params.SchemaVersion = []any{artifactID}, text, schemaVersion
+		stmt, args, err := versions.Insert(params)
+		if err != nil {
+			t.Fatalf("%s: Insert: %v", shape.name, err)
+		}
+		if strings.Contains(stmt, ";") {
+			t.Errorf("%s: the statement is more than one: %s", shape.name, stmt)
+		}
+		if params.Returning != "" {
+			var returned int
+			if err := db.Pool.QueryRow(ctx, stmt, args...).Scan(&returned); err != nil || returned != number {
+				t.Errorf("%s: the statement answered (%d, %v), want the version's number %d", shape.name, returned, err, number)
+			}
+		} else {
+			tag, err := db.Pool.Exec(ctx, stmt, args...)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Errorf("%s: the statement answered (%v, %v), want one row written", shape.name, tag, err)
+			}
+		}
+		forms := formRowsOf(t, db, artifactID, number)
+		if len(forms) != 1 {
+			t.Errorf("%s: version %d has %d form rows, want one", shape.name, number, len(forms))
+			continue
+		}
+		form := forms[0]
+		if form.schemaVersion == nil || *form.schemaVersion != schemaVersion || form.textForm != nil || form.deltaBase != nil ||
+			form.delta != nil || form.textSHA256 != nil || form.textLength != nil {
+			t.Errorf("%s: version %d's form row is %+v, want schema version %d and no delta", shape.name, number, form, schemaVersion)
+		}
+		stored, err := versions.Text(ctx, db.Pool, artifactID, number)
+		if err != nil || stored.Text != text || stored.File || stored.SchemaVersion != schemaVersion {
+			t.Errorf("%s: versions.Text = (%+v, %v), want %q at schema version %d", shape.name, stored, err, text, schemaVersion)
+		}
+	}
+}
+
+// A version row that holds markdown reads as its markdown whatever its form row holds, and a
+// version row with no form row, as each row the previous release wrote is, reads as its markdown
+// and declares no schema version. Version 2's form row records a delta of other text while its
+// markdown stays: it reads, matches, measures and hashes as its markdown, and it is the whole row
+// version 1's delta applies to. Version 3 is written with no form row.
+func TestAVersionRowReadsItsMarkdownWhateverItsFormRowHolds(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	artifactID := seedDocument(t, db, "WHL", "WHL-1", 1, "spec")
+	insertWholeVersion(t, db, artifactID, 1, "first\n", 1)
+	insertWholeVersion(t, db, artifactID, 2, "second\n", 2)
+	other := sha256.Sum256([]byte("other\n"))
+	if tag, err := db.Pool.Exec(ctx, `
+		update artifact_version_forms f
+		   set text_form = 2, delta_base = 3, delta = '["other\n"]'::jsonb, text_sha256 = $2, text_length = 6
+		  from artifact_versions v
+		 where f.version_id = v.id and v.artifact_id = $1::uuid and v.number = 2
+	`, artifactID, other[:]); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("record a delta in version 2's form row: (%v, %v)", tag, err)
+	}
+	convertToDelta(t, db, artifactID, 1, "second\n", "first\n")
+	third := "third 日本語\n"
+	if _, err := db.Pool.Exec(ctx, `
+		insert into artifact_versions (artifact_id, number, markdown, authors) values ($1::uuid, 3, $2, '[]')
+	`, artifactID, third); err != nil {
+		t.Fatalf("write version 3 with no form row: %v", err)
+	}
+
+	stored, err := versions.Texts(ctx, db.Pool, artifactID, []int{1, 2, 3})
+	if err != nil {
+		t.Fatalf("versions.Texts: %v", err)
+	}
+	for number, want := range map[int]versions.Stored{
+		1: {Number: 1, Text: "first\n", SchemaVersion: 1},
+		2: {Number: 2, Text: "second\n", SchemaVersion: 2},
+		3: {Number: 3, Text: third},
+	} {
+		if got := stored[number]; got.Number != want.Number || got.Text != want.Text || got.File || got.SchemaVersion != want.SchemaVersion {
+			t.Errorf("version %d reads %+v, want %+v", number, got, want)
+		}
+	}
+	for _, match := range []struct {
+		text, matched string
+	}{{"second\n", "2"}, {"first\n", "1"}, {third, "3"}, {"other\n", "null"}} {
+		matched, newest, err := versions.Match(ctx, db.Pool, artifactID, match.text)
+		if err != nil || pointed(matched) != match.matched || pointed(newest) != "3" {
+			t.Errorf("Match(%q) = (%s, %s, %v), want (%s, 3, nil)", match.text, pointed(matched), pointed(newest), err, match.matched)
+		}
+	}
+	for number, text := range map[int]string{1: "first\n", 2: "second\n", 3: third} {
+		var size, documentSize int
+		var document, file bool
+		var schemaVersion *int
+		var hash string
+		if err := db.Pool.QueryRow(ctx, `
+			select `+versions.SizeOf("v")+`, `+versions.DocumentSizeOf("v")+`, `+versions.IsDocument("v")+`,
+			       `+versions.IsFile("v")+`, `+versions.SchemaVersionOf("v")+`, artifact_version_text_sha256(v.artifact_id, v.number)
+			  from artifact_versions v where v.artifact_id = $1::uuid and v.number = $2
+		`, artifactID, number).Scan(&size, &documentSize, &document, &file, &schemaVersion, &hash); err != nil {
+			t.Fatalf("read version %d through the fragments: %v", number, err)
+		}
+		sum := sha256.Sum256([]byte(text))
+		if size != len(text) || documentSize != len(text) || !document || file || hash != fmt.Sprintf("%x", sum) ||
+			(number == 3) != (schemaVersion == nil) {
+			t.Errorf("version %d reads through the fragments as size %d, document size %d, document %v, file %v, schema version %s, hash %s; want %q",
+				number, size, documentSize, document, file, pointed(schemaVersion), hash, text)
+		}
+	}
+}
+
+// DeleteVersionsOf deletes every version of the document it names with the form row of each, a
+// delta row's among them, and no version or form row of another document.
+func TestDeleteVersionsOfDeletesOneDocumentsVersionsWithTheirFormRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := storetest.Open(t)
+	gone := seedDocument(t, db, "DEL", "DEL-1", 1, "gone")
+	kept := seedDocument(t, db, "DEL", "DEL-1", 1, "kept")
+	for _, artifactID := range []string{gone, kept} {
+		insertWholeVersion(t, db, artifactID, 1, "one\n", 1)
+		insertWholeVersion(t, db, artifactID, 2, "two\n", 1)
+		convertToDelta(t, db, artifactID, 1, "two\n", "one\n")
+	}
+	var goneIDs []string
+	rows, err := db.Pool.Query(ctx, `select id::text from artifact_versions where artifact_id = $1::uuid`, gone)
+	if err == nil {
+		goneIDs, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	}
+	if err != nil || len(goneIDs) != 2 {
+		t.Fatalf("read the ids of the versions to delete: (%v, %v)", goneIDs, err)
+	}
+
+	if _, err := db.Pool.Exec(ctx, versions.DeleteVersionsOf, gone); err != nil {
+		t.Fatalf("run DeleteVersionsOf: %v", err)
+	}
+
+	var goneVersions, goneForms, keptVersions, keptForms int
+	if err := db.Pool.QueryRow(ctx, `
+		select (select count(*) from artifact_versions where artifact_id = $1::uuid),
+		       (select count(*) from artifact_version_forms where version_id = any($2::uuid[])),
+		       (select count(*) from artifact_versions where artifact_id = $3::uuid),
+		       (select count(*) from artifact_version_forms f join artifact_versions v on v.id = f.version_id where v.artifact_id = $3::uuid)
+	`, gone, goneIDs, kept).Scan(&goneVersions, &goneForms, &keptVersions, &keptForms); err != nil {
+		t.Fatalf("count what is left: %v", err)
+	}
+	if goneVersions != 0 || goneForms != 0 || keptVersions != 2 || keptForms != 2 {
+		t.Errorf("after the delete the deleted document holds %d versions and %d form rows, the other %d versions and %d form rows; want 0, 0, 2 and 2",
+			goneVersions, goneForms, keptVersions, keptForms)
+	}
+	if stored, err := versions.Text(ctx, db.Pool, kept, 1); err != nil || stored.Text != "one\n" {
+		t.Errorf("the other document's delta reads (%+v, %v), want %q", stored, err, "one\n")
+	}
+}
+
+// CopyVersions writes each row CopyRow built as a whole document version: on the head schema with
+// its form row, which records the row's schema version, in a transaction that runs it twice; on
+// the schema before the version form, which has no form table, as the version row alone.
+func TestCopyVersionsWritesEachVersionWithItsFormRow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	created := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	// copied writes versions numbers of artifactID in form through CopyVersions, in one
+	// transaction, one CopyVersions for each list: version n holds "version n" at schema version
+	// n + 1.
+	copied := func(t *testing.T, db *store.Store, form versions.Form, artifactID string, numbers ...[]int) {
+		t.Helper()
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		for _, batch := range numbers {
+			rows := make([][]any, 0, len(batch))
+			for _, number := range batch {
+				row, err := form.CopyRow(fmt.Sprintf("00000000-0000-4000-8000-%012d", number), artifactID, number,
+					fmt.Sprintf("version %d\n", number), "[]", false, created.Add(time.Duration(number)*time.Hour), number+1)
+				if err != nil {
+					t.Fatalf("CopyRow %d: %v", number, err)
+				}
+				rows = append(rows, row)
+			}
+			if err := form.CopyVersions(ctx, tx, rows); err != nil {
+				t.Fatalf("CopyVersions %v: %v", batch, err)
+			}
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+	}
+
+	t.Run("on the head schema", func(t *testing.T) {
+		db := storetest.Open(t)
+		artifactID := seedDocument(t, db, "CPY", "CPY-1", 1, "spec")
+		copied(t, db, versions.HeadForm, artifactID, []int{1, 2}, []int{3})
+		stored, err := versions.Texts(ctx, db.Pool, artifactID, []int{1, 2, 3})
+		if err != nil {
+			t.Fatalf("versions.Texts: %v", err)
+		}
+		for number := 1; number <= 3; number++ {
+			if got := stored[number]; got.Text != fmt.Sprintf("version %d\n", number) || got.File || got.SchemaVersion != number+1 {
+				t.Errorf("version %d reads %+v, want version %d at schema version %d", number, got, number, number+1)
+			}
+			if forms := formRowsOf(t, db, artifactID, number); len(forms) != 1 || forms[0].schemaVersion == nil ||
+				*forms[0].schemaVersion != number+1 || forms[0].textForm != nil {
+				t.Errorf("version %d has the form rows %+v, want one at schema version %d with no delta", number, forms, number+1)
+			}
+		}
+	})
+
+	t.Run("on the schema before the version form", func(t *testing.T) {
+		db := storetest.OpenThrough(t, storetest.BeforeVersionForm(t))
+		if form, err := versions.ReadForm(ctx, db.Pool); err != nil || form != versions.BaseForm {
+			t.Fatalf("ReadForm before the version form = (%+v, %v), want BaseForm", form, err)
+		}
+		artifactID := seedDocument(t, db, "CPY", "CPY-1", 1, "spec")
+		copied(t, db, versions.BaseForm, artifactID, []int{1, 2})
+		stored, err := versions.BaseForm.Texts(ctx, db.Pool, artifactID, []int{1, 2})
+		if err != nil {
+			t.Fatalf("BaseForm.Texts: %v", err)
+		}
+		for number := 1; number <= 2; number++ {
+			if got := stored[number]; got.Text != fmt.Sprintf("version %d\n", number) || got.File || got.SchemaVersion != 0 {
+				t.Errorf("version %d reads %+v, want version %d declaring no schema version", number, got, number)
+			}
+		}
+		var forms bool
+		if err := db.Pool.QueryRow(ctx, `select to_regclass('artifact_version_forms') is not null`).Scan(&forms); err != nil || forms {
+			t.Errorf("the schema before the version form holds artifact_version_forms: (%v, %v)", forms, err)
+		}
+	})
 }

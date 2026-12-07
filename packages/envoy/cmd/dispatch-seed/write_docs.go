@@ -37,11 +37,13 @@ func (r *seedRun) writeDocuments(ctx context.Context) error {
 // and those offsets are into that render: a row holding anything else would index the wrong
 // bytes.
 //
-// The version rows are the accessor's (versions.Form.CopyColumns, CopyRow) for the database's
-// form (seedRun.form). On this release's schema each records the schema version that reads its
-// tree (pmdoc.DocumentSince): the latest version's from the tree it was rendered from, and every
-// other's from its markdown read back (pmdoc.ParseRendering), one parse a version. On the
-// previous release's schema, which has no such column, no version is parsed for it.
+// The version rows are written by the accessor's bulk write (versions.Form.CopyRow,
+// CopyVersions) for the database's form (seedRun.form). On this release's schema each version
+// row is written with its form row, which records the schema version that reads its tree
+// (pmdoc.DocumentSince): the latest version's from the tree it was rendered from, and every
+// other's from its markdown read back (pmdoc.ParseRendering), one parse a version. On the previous
+// release's schema, which has no form table, the version rows are written alone and no version is
+// parsed for it.
 func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error {
 	document := r.plan.documents[index]
 	var issueKey *string
@@ -105,7 +107,7 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, index int) error
 		}
 		rows = append(rows, row)
 	}
-	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"artifact_versions"}, r.form.CopyColumns(), pgx.CopyFromRows(rows)); err != nil {
+	if err := r.form.CopyVersions(ctx, tx, rows); err != nil {
 		return fmt.Errorf("version rows: %w", err)
 	}
 

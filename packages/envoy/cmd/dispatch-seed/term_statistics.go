@@ -39,7 +39,7 @@ import (
 // The version's vector is written through the accessor in the form of that release's schema
 // (versions.BaseForm), which is that release's own `v.search`: the statement runs only on a
 // database without the snapshot column (buildEverySearchTermStats), which is older than the
-// version form's columns and functions, so the copy stays that release's text.
+// version form's table and functions, so the copy stays that release's text.
 var searchTermItemsBeforeSnapshotsSQL = `
 select i.search from issues i where i.project_key = {project}
 union all

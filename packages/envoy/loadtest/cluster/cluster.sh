@@ -2557,28 +2557,29 @@ stored_order_export() {
   left=$((deadline - EPOCHSECONDS))
   if (($# > 0 && left > 0)); then
     # The statements mirror internal/dispatch/versions (ReadForm, TextOf, IsDocument): a database
-    # an older build migrated has no text_form column, and every document version there is whole.
+    # an older build migrated has no artifact_version_forms, and every document version there is
+    # whole.
     file=$out/.version-form
     what="version $1"
     (($# == 1)) || what="versions $*"
     rc=0
     stored_order_psql "$left" "$file" dispatch "\\pset tuples_only on" "\\pset format unaligned" \
-      "select exists (select 1 from pg_attribute where attrelid = to_regclass('artifact_versions') and attname = 'text_form' and attnum > 0 and not attisdropped)::text" || rc=$?
+      "select (to_regclass('public.artifact_version_forms') is not null)::text" || rc=$?
     if ((rc != 0)); then
-      errors+=("$what: not exported: reading whether artifact_versions has text_form failed: $(stored_order_failure "$file" "$rc")")
+      errors+=("$what: not exported: reading whether artifact_version_forms exists failed: $(stored_order_failure "$file" "$rc")")
       set --
     else
       form=$(<"$file")
       rm -f -- "$file"
       case $form in
         true)
-          text="case when text_form is null then markdown else artifact_version_text(markdown, text_form, artifact_id, number) end"
-          document="(markdown is not null or text_form is not null)"
+          text="case when markdown is not null then markdown else artifact_version_text(artifact_id, number) end"
+          document="(markdown is not null or exists (select from public.artifact_version_forms f where f.version_id = id and f.text_form is not null))"
           ;;
         false) ;;
         *)
           form=${form//$'\n'/ }
-          errors+=("$what: not exported: reading whether artifact_versions has text_form answered '$form', not true or false")
+          errors+=("$what: not exported: reading whether artifact_version_forms exists answered '$form', not true or false")
           set --
           ;;
       esac

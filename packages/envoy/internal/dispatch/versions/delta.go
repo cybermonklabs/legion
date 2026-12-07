@@ -10,7 +10,9 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 )
 
-// Encode computes a reverse byte delta (text_form = 2) that reconstructs text from base.
+// Encode computes a reverse byte delta that reconstructs text from base: the delta a version's
+// form row holds where its text_form is 2 (artifact_version_forms.delta), base being the text of
+// the version numbered one above it.
 //
 // The result is a JSON array whose elements are either [offset, length] copy ranges (in UTF-8
 // bytes of base) or JSON strings of inserted UTF-8 text. Copies are produced from a line diff so

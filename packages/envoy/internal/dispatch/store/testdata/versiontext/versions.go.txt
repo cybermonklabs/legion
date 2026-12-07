@@ -9,9 +9,12 @@ const TextColumn = `v.markdown`
 
 // TextOf is the text of the version aliased a.
 func TextOf(a string) string {
-	return `case when ` + a + `.text_form is null then ` + a + `.markdown else artifact_version_text(` +
-		a + `.markdown, ` + a + `.text_form, ` + a + `.artifact_id, ` + a + `.number) end`
+	return `case when ` + a + `.markdown is not null then ` + a + `.markdown else artifact_version_text(` +
+		a + `.artifact_id, ` + a + `.number) end`
 }
 
-// textStatement reads a version's text: the accessor names the columns it owns.
-const textStatement = `select markdown, text_form from artifact_versions where artifact_id = $1 and number = $2`
+// textStatement reads a version's text and its form: the accessor names the columns and the
+// table it owns.
+const textStatement = `select v.markdown, f.text_form from artifact_versions v
+	left join public.artifact_version_forms f on f.version_id = v.id
+	where v.artifact_id = $1 and v.number = $2`
