@@ -1,0 +1,1022 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/pgmigrate"
+)
+
+// childURLVariable carries an apply child's database URL, so no URL with its password stands in a
+// process's arguments.
+const childURLVariable = "DISPATCH_MIGRATION_LOCKS_DATABASE_URL"
+
+// lockNotAvailable is the SQLSTATE PostgreSQL cancels a statement with when its lock_timeout runs
+// out.
+const lockNotAvailable = "55P03"
+
+// The spans a run holds itself to. A concurrent build's safety run releases its holders once the
+// wait and the probes queued behind it are recorded, or observationWindow after the child starts.
+// A child that outlives childDeadline is ended, and its run fails.
+const (
+	observationWindow = 5 * time.Second
+	childDeadline     = 15 * time.Minute
+)
+
+// releasePolicy says when a run's holders end their transactions.
+type releasePolicy int
+
+const (
+	// releaseAtExit keeps the holders through every attempt of the child, until it exits, or
+	// until a wait with no known bound has outlived every attempt a known bound allows (patience).
+	releaseAtExit releasePolicy = iota
+	// releaseAfterObserved ends them once a wait and the probes queued behind it are recorded, or
+	// observationWindow after the child starts: a concurrent build's safety run.
+	releaseAfterObserved
+	// releaseAfterWait ends them releaseAfter after the first wait observed.
+	releaseAfterWait
+)
+
+// holderKinds name the sessions a run holds on its relation.
+const (
+	holdRead            = "reader"
+	holdWrite           = "writer"
+	holdAccessExclusive = "access exclusive"
+	// holdCatalogRow holds an index's pg_class row FOR UPDATE: the retry proof of a migration that
+	// renames the index (ALTER INDEX ... RENAME), whose statement updates that row and so waits for
+	// the holder, after the runner's first lock on the index's table was granted.
+	holdCatalogRow = "catalog row"
+)
+
+// The phases of a runner's attempt that can time out: its SHARE UPDATE EXCLUSIVE first lock,
+// before it sends any of the migration's SQL; the migration's own SQL; and a concurrent build or
+// the drop of its leftover.
+const (
+	phaseFirstLock  = "first-lock"
+	phaseSQL        = "migration-SQL"
+	phaseIndexBuild = "index-build"
+)
+
+// attemptPhase is the phase in which a timed-out attempt waited, as the runner's own error names
+// the bound the wait ran under (pgmigrate.LockTimeoutError: "the first lock's" for FirstLock, "the
+// index build's" for a concurrent build, the migration's Timeout otherwise).
+func attemptPhase(reason string) string {
+	switch {
+	case strings.Contains(reason, "(the first lock's "):
+		return phaseFirstLock
+	case strings.Contains(reason, "(the index build's "):
+		return phaseIndexBuild
+	}
+	return phaseSQL
+}
+
+// runOptions is one run of an added migration on a copy of the progressing schema.
+type runOptions struct {
+	Kind     string // discovery, holder, unheld, retry proof, lock proof
+	Relation relationInfo
+	Holders  []string
+	Probes   bool
+	Policy   releasePolicy
+	// ReleaseAfter is releaseAfterWait's span.
+	ReleaseAfter time.Duration
+	// IndexBuildTimeout is the per-invocation index build bound of the first child: zero keeps
+	// production's, and only the concurrent-index retry proof sets one second.
+	IndexBuildTimeout time.Duration
+	// ExpectRetries says the holders must outlast every attempt of the first child, which must
+	// exit non-zero; a fresh child then runs on the same database once they are released.
+	ExpectRetries bool
+	// ExpectPhase, where set, is the phase every timed-out attempt must have waited in.
+	ExpectPhase string
+}
+
+func (o runOptions) label() string {
+	if o.Relation.Name == "" {
+		return o.Kind
+	}
+	return o.Kind + " " + o.Relation.Name
+}
+
+// childAttempt is one timed-out attempt the runner logged: its log key (migration, or table for a
+// step on its version table), the name, the attempt's number, the bound it waited under as the
+// runner logged it, the runner's error and the phase that error names (attemptPhase).
+type childAttempt struct {
+	Key         string
+	Name        string
+	Attempt     int
+	LockTimeout string
+	Reason      string
+	Phase       string
+}
+
+// childRun is one apply child: its exit, the attempts it logged and its final error.
+type childRun struct {
+	Label             string
+	Application       string
+	IndexBuildTimeout time.Duration
+	Exit              int
+	Attempts          []childAttempt
+	Error             string
+	Output            string
+}
+
+// migrationAttempts are the attempts of the migration itself, not of the runner's version table.
+func (c childRun) migrationAttempts(name string) []childAttempt {
+	return slices.DeleteFunc(slices.Clone(c.Attempts), func(a childAttempt) bool { return a.Key != "migration" || a.Name != name })
+}
+
+// exhaustedAttempts says the child failed because the migration's lock waits timed out on every
+// attempt the runner makes.
+func (c childRun) exhaustedAttempts(name string) bool {
+	return c.Exit != 0 && len(c.migrationAttempts(name)) == pgmigrate.LockTimeoutAttempts &&
+		strings.Contains(c.Error, fmt.Sprintf("after %d attempts", pgmigrate.LockTimeoutAttempts)) &&
+		strings.Contains(c.Error, "SQLSTATE "+lockNotAvailable)
+}
+
+// attemptPhases are the distinct phases of attempts, in their order.
+func attemptPhases(attempts []childAttempt) []string {
+	var phases []string
+	for _, a := range attempts {
+		if !slices.Contains(phases, a.Phase) {
+			phases = append(phases, a.Phase)
+		}
+	}
+	return phases
+}
+
+// runResult is one run: its children, what the observer and the audit read, its probes, and each
+// failure: an error that is no lock wait, or a proof that did not hold.
+type runResult struct {
+	Options      runOptions
+	Database     string
+	Children     []childRun
+	Polls        int
+	Transactions []observedTransaction
+	Audit        []auditRow
+	Probes       []probeResult
+	Notes        []string
+	Failures     []string
+	// Retry is the first child's evidence where it exhausted its attempts under the holders.
+	Retry *retryEvidence
+	// Retried says the child exhausted its attempts under the holders, recorded no row and left no
+	// schema change, and a fresh child then ran the migration's SQL and committed its version on
+	// the same database.
+	Retried bool
+}
+
+// target is one added migration as its runs need it.
+type target struct {
+	Migration  pgmigrate.Migration
+	Set        string
+	Template   string
+	Statements []pgmigrate.StatementLock
+	Catalog    catalog
+	// VersionModes are the modes the migration's own statements request on the version table,
+	// which are never taken for the runner's bookkeeping.
+	VersionModes map[string]bool
+}
+
+// lockedBuffer is a child's combined output, written from the exec package's copying goroutines.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// child is a started apply process.
+type child struct {
+	cmd    *exec.Cmd
+	output *lockedBuffer
+	done   chan struct{}
+	run    childRun
+}
+
+// applyFailed is the message the apply command logs its runner's error under.
+const applyFailed = "dispatch-migration-locks: the migration set failed"
+
+// startChild starts a fresh apply process on database with set, under application, with the
+// index build bound indexTimeout where it is nonzero.
+func (c *checker) startChild(ctx context.Context, label, database, application, set string, indexTimeout time.Duration) (*child, error) {
+	args := []string{"apply", "--set", set}
+	if indexTimeout > 0 {
+		args = append(args, "--index-build-timeout", indexTimeout.String())
+	}
+	cmd := exec.CommandContext(ctx, c.applyBinary, args...)
+	cmd.Env = append(os.Environ(), childURLVariable+"="+c.server.databaseURL(database, "application_name="+application))
+	output := &lockedBuffer{}
+	cmd.Stdout, cmd.Stderr = output, output
+	cmd.WaitDelay = 10 * time.Second
+	if err := cmd.Start(); err != nil {
+		return nil, fmt.Errorf("start the apply child %s: %w", label, err)
+	}
+	ch := &child{cmd: cmd, output: output, done: make(chan struct{}), run: childRun{Label: label, Application: application, IndexBuildTimeout: indexTimeout}}
+	go func() {
+		err := cmd.Wait()
+		ch.run.Exit = cmd.ProcessState.ExitCode()
+		if err != nil && ch.run.Exit == 0 {
+			ch.run.Exit = -1
+		}
+		ch.run.Output = output.String()
+		ch.run.Attempts, ch.run.Error = readChildLog(ch.run.Output)
+		if ch.run.Exit != 0 && ch.run.Error == "" {
+			ch.run.Error = fmt.Sprintf("the child exited %d (%v) and logged no error", ch.run.Exit, err)
+		}
+		close(ch.done)
+	}()
+	return ch, nil
+}
+
+// readChildLog reads the runner's timed-out attempts and the apply command's final error from a
+// child's JSON log lines.
+func readChildLog(output string) ([]childAttempt, string) {
+	var attempts []childAttempt
+	var final string
+	scanner := bufio.NewScanner(strings.NewReader(output))
+	scanner.Buffer(make([]byte, 0, 64*1024), 16*1024*1024)
+	for scanner.Scan() {
+		var line map[string]any
+		if json.Unmarshal(scanner.Bytes(), &line) != nil {
+			continue
+		}
+		if message, _ := line["msg"].(string); message == applyFailed {
+			final, _ = line["error"].(string)
+			continue
+		}
+		number, ok := line["attempt"].(float64)
+		if !ok {
+			continue
+		}
+		a := childAttempt{Attempt: int(number)}
+		if name, ok := line["migration"].(string); ok {
+			a.Key, a.Name = "migration", name
+		} else if name, ok := line["table"].(string); ok {
+			a.Key, a.Name = "table", name
+		}
+		a.LockTimeout, _ = line["lock_timeout"].(string)
+		a.Reason, _ = line["reason"].(string)
+		a.Phase = attemptPhase(a.Reason)
+		attempts = append(attempts, a)
+	}
+	return attempts, final
+}
+
+// holders are the sessions a run holds on its relation: READ COMMITTED transactions that took a
+// release's read lock (ACCESS SHARE, by a read of the relation) or its write lock (ROW EXCLUSIVE),
+// or a lock proof's ACCESS EXCLUSIVE or catalog row. Each statement returns before the next
+// starts, and READ COMMITTED keeps no snapshot past it, so a holder holds its lock and no old
+// snapshot.
+type holders struct {
+	conns    []*pgx.Conn
+	kinds    []string
+	released bool
+}
+
+// holderStatement is the statement a holder or a probe of kind runs on relation.
+func holderStatement(kind string, relation relationInfo) (string, bool) {
+	switch kind {
+	case holdRead:
+		return "select from " + relation.Name + " limit 0", true
+	case holdWrite:
+		switch relation.Kind {
+		case "r", "p", "f", "v":
+			return "lock table " + relation.Name + " in row exclusive mode", true
+		case "S":
+			return fmt.Sprintf("select nextval(%d::oid::regclass)", relation.OID), true
+		}
+		return "", false
+	case holdAccessExclusive:
+		switch relation.Kind {
+		case "r", "p", "f", "v":
+			return "lock table " + relation.Name + " in access exclusive mode", true
+		}
+		return "", false
+	case holdCatalogRow:
+		switch relation.Kind {
+		case "i", "I":
+			return fmt.Sprintf("select from pg_catalog.pg_class where oid = %d for update", relation.OID), true
+		}
+		return "", false
+	}
+	return "", false
+}
+
+// startHolders opens one session for each of kinds on relation in database, each in a READ
+// COMMITTED transaction that has taken its lock when this returns. A kind the relation takes no
+// such lock for (a write lock on a materialized view) is skipped.
+func startHolders(ctx context.Context, s *server, database string, relation relationInfo, kinds []string) (*holders, error) {
+	h := &holders{}
+	for _, kind := range kinds {
+		statement, ok := holderStatement(kind, relation)
+		if !ok {
+			continue
+		}
+		conn, err := s.connect(ctx, database, "application_name="+s.prefix+"_holder")
+		if err != nil {
+			h.release()
+			return nil, err
+		}
+		h.conns, h.kinds = append(h.conns, conn), append(h.kinds, kind)
+		if _, err := conn.Exec(ctx, "begin isolation level read committed"); err != nil {
+			h.release()
+			return nil, fmt.Errorf("begin the %s holder on %s: %w", kind, relation.Name, err)
+		}
+		if _, err := conn.Exec(ctx, statement); err != nil {
+			h.release()
+			return nil, fmt.Errorf("the %s holder on %s: %s: %w", kind, relation.Name, statement, err)
+		}
+	}
+	return h, nil
+}
+
+// pids are the holders' backends.
+func (h *holders) pids() []uint32 {
+	pids := make([]uint32, len(h.conns))
+	for i, conn := range h.conns {
+		pids[i] = conn.PgConn().PID()
+	}
+	return pids
+}
+
+// release ends every holder's transaction and session.
+func (h *holders) release() {
+	if h == nil || h.released {
+		return
+	}
+	h.released = true
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	for _, conn := range h.conns {
+		_, _ = conn.Exec(ctx, "rollback")
+		_ = conn.Close(ctx)
+	}
+}
+
+// probeRun is one probe with what its result needs from the observations: its backend and its
+// span on the observer's clock.
+type probeRun struct {
+	result     probeResult
+	pid        int32
+	start, end time.Time
+}
+
+// probes are the reader and writer probes of one run on its relation: queued probes started once a
+// wait of the migration's transaction is observed, and back-to-back probes while that transaction
+// holds a lock that blocks a release's reads or writes, until it ends.
+type probes struct {
+	ctx      context.Context
+	server   *server
+	database string
+	relation relationInfo
+	run      string
+	reader   time.Duration
+	mu       sync.Mutex
+	running  map[int32]bool
+	runs     []probeRun
+	all      sync.WaitGroup
+	// sent counts the queued probes started and inFlight those that have not returned.
+	sent, inFlight int
+}
+
+// pids are the backends of the probes running now.
+func (p *probes) pids() []int32 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	pids := make([]int32, 0, len(p.running))
+	for pid := range p.running {
+		pids = append(pids, pid)
+	}
+	slices.Sort(pids)
+	return pids
+}
+
+// kinds are the probes the relation takes: a reader always, a writer where a release writes it.
+func (p *probes) kinds() []string {
+	kinds := []string{holdRead}
+	if _, ok := holderStatement(holdWrite, p.relation); ok {
+		kinds = append(kinds, holdWrite)
+	}
+	return kinds
+}
+
+// startQueued starts one probe of each kind against the waiting transaction tx.
+func (p *probes) startQueued(tx transactionKey) {
+	for _, kind := range p.kinds() {
+		p.mu.Lock()
+		p.sent++
+		p.inFlight++
+		p.mu.Unlock()
+		p.all.Add(1)
+		go func() {
+			defer p.all.Done()
+			defer func() {
+				p.mu.Lock()
+				p.inFlight--
+				p.mu.Unlock()
+			}()
+			conn, err := p.connect()
+			if err != nil {
+				p.record(probeRun{result: p.failed(kind, "queued", tx, err)})
+				return
+			}
+			defer func() { _ = conn.Close(context.Background()) }()
+			_ = p.probe(conn, kind, "queued", tx)
+		}()
+	}
+}
+
+// queuedRecorded says queued probes were sent and every one has returned.
+func (p *probes) queuedRecorded() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.sent > 0 && p.inFlight == 0
+}
+
+// startLoops runs probes of each kind back to back, each starting as the one before returns, until
+// ended closes: the end of the transaction tx, which holds the lock.
+func (p *probes) startLoops(tx transactionKey, ended <-chan struct{}) {
+	for _, kind := range p.kinds() {
+		p.all.Add(1)
+		go func() {
+			defer p.all.Done()
+			conn, err := p.connect()
+			if err != nil {
+				p.record(probeRun{result: p.failed(kind, "granted", tx, err)})
+				return
+			}
+			defer func() { _ = conn.Close(context.Background()) }()
+			for {
+				select {
+				case <-ended:
+					return
+				case <-p.ctx.Done():
+					return
+				default:
+				}
+				if err := p.probe(conn, kind, "granted", tx); err != nil {
+					return
+				}
+			}
+		}()
+	}
+}
+
+func (p *probes) connect() (*pgx.Conn, error) {
+	return p.server.connect(p.ctx, p.database, "application_name="+p.server.prefix+"_probe")
+}
+
+func (p *probes) timeout(kind string) time.Duration {
+	if kind == holdRead {
+		return p.reader
+	}
+	return writeBound
+}
+
+func (p *probes) failed(kind, trigger string, tx transactionKey, err error) probeResult {
+	return probeResult{Run: p.run, Relation: p.relation.Name, Kind: kind, Trigger: trigger, Transaction: tx.transaction, LockTimeout: p.timeout(kind), Err: err.Error()}
+}
+
+// probe runs one probe of kind on conn: a READ COMMITTED transaction of its own whose lock_timeout
+// is the kind's, the read or write lock's statement timed from its send to its return, then a
+// rollback. It answers an error where the probe failed other than by its own lock_timeout, which
+// ends a loop: one such failure already fails its verdict.
+func (p *probes) probe(conn *pgx.Conn, kind, trigger string, tx transactionKey) error {
+	statement, _ := holderStatement(kind, p.relation)
+	timeout := p.timeout(kind)
+	if _, err := conn.Exec(p.ctx, fmt.Sprintf("begin isolation level read committed; set local lock_timeout = %d", timeout.Milliseconds())); err != nil {
+		p.record(probeRun{result: p.failed(kind, trigger, tx, err)})
+		return err
+	}
+	pid := int32(conn.PgConn().PID())
+	p.mu.Lock()
+	p.running[pid] = true
+	p.mu.Unlock()
+	start := time.Now()
+	_, err := conn.Exec(p.ctx, statement)
+	took := time.Since(start)
+	p.mu.Lock()
+	delete(p.running, pid)
+	p.mu.Unlock()
+	_, rollbackErr := conn.Exec(context.WithoutCancel(p.ctx), "rollback")
+	result := probeResult{Run: p.run, Relation: p.relation.Name, Kind: kind, Trigger: trigger, Transaction: tx.transaction, LockTimeout: timeout, Took: took}
+	var pgErr *pgconn.PgError
+	switch {
+	case err == nil:
+	case errors.As(err, &pgErr) && pgErr.Code == lockNotAvailable:
+		result.TimedOut = true
+	case p.ctx.Err() != nil:
+		return p.ctx.Err()
+	default:
+		result.Err = err.Error()
+	}
+	p.record(probeRun{result: result, pid: pid, start: start, end: start.Add(took)})
+	if result.Err != "" {
+		return err
+	}
+	return rollbackErr
+}
+
+func (p *probes) record(run probeRun) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.runs = append(p.runs, run)
+}
+
+// results waits for every probe and answers their results, each marked where an observation in its
+// span saw its backend wait.
+func (p *probes) results(polls []observation) []probeResult {
+	p.all.Wait()
+	results := make([]probeResult, len(p.runs))
+	for i, run := range p.runs {
+		results[i] = run.result
+		if run.pid == 0 {
+			continue
+		}
+		for _, o := range polls {
+			if !o.Client.Before(run.start) && !o.Client.After(run.end.Add(pollInterval)) && slices.Contains(o.WaitingProbes, run.pid) {
+				results[i].ObservedWaiting = true
+				break
+			}
+		}
+	}
+	return results
+}
+
+// watched is one child as its observer saw it.
+type watched struct {
+	child   childRun
+	polls   []observation
+	probes  []probeResult
+	notes   []string
+	waitAt  time.Time
+	observe error
+}
+
+// watch runs one apply child on database under observation every pollInterval, until it exits
+// and once more after. With p it starts the run's probes: queued ones once a wait of the
+// migration's transaction is observed, and back-to-back ones while a transaction holds a lock on
+// the probes' relation that blocks a release's reads or writes. With h it ends the holders as
+// policy says.
+func (c *checker) watch(ctx context.Context, t *target, database, label string, indexTimeout time.Duration, p *probes, h *holders, o runOptions) watched {
+	var w watched
+	observer, err := c.server.connect(ctx, database, "application_name="+c.server.prefix+"_observer")
+	if err != nil {
+		w.observe = err
+		return w
+	}
+	defer observer.Close(context.WithoutCancel(ctx))
+	c.children++
+	application := fmt.Sprintf("%s_a%d", c.server.prefix, c.children)
+	childCtx, cancel := context.WithTimeout(ctx, childDeadline)
+	defer cancel()
+	started := time.Now()
+	ch, err := c.startChild(childCtx, label, database, application, t.Set, indexTimeout)
+	if err != nil {
+		w.observe = err
+		return w
+	}
+	patience := holderPatience(t.Statements, o.Relation.Name, c.runnerTimeout)
+	ticker := time.NewTicker(pollInterval)
+	defer ticker.Stop()
+	queuedFor := map[transactionKey]bool{}
+	loops := map[transactionKey]chan struct{}{}
+	for exited := false; !exited; {
+		select {
+		case <-ch.done:
+			exited = true
+		case <-ticker.C:
+		case <-ctx.Done():
+			cancel()
+			<-ch.done
+			w.child = ch.run
+			w.observe = ctx.Err()
+			return w
+		}
+		var pids []int32
+		if p != nil {
+			pids = p.pids()
+		}
+		poll, err := observe(ctx, observer, application, pids)
+		if err != nil {
+			w.observe = err
+			cancel()
+			<-ch.done
+			break
+		}
+		w.polls = append(w.polls, poll)
+		present := map[transactionKey]bool{}
+		for _, row := range poll.Locks {
+			key := transactionKey{row.PID, row.Transaction}
+			present[key] = true
+			if !row.Granted {
+				if w.waitAt.IsZero() {
+					w.waitAt = time.Now()
+				}
+				if p != nil && !queuedFor[key] {
+					queuedFor[key] = true
+					p.startQueued(key)
+				}
+				continue
+			}
+			if p == nil || row.LockType != "relation" || !shareOrStronger(row.Mode) || loops[key] != nil {
+				continue
+			}
+			if owner, ok := t.Catalog.owner(row.Relation); ok && owner.Name == p.relation.Name {
+				loops[key] = make(chan struct{})
+				p.startLoops(key, loops[key])
+			}
+		}
+		for key, ended := range loops {
+			if !present[key] && ended != nil {
+				close(ended)
+				loops[key] = nil
+			}
+		}
+		if h != nil && !h.released {
+			switch {
+			case o.Policy == releaseAfterObserved && (!w.waitAt.IsZero() && p != nil && p.queuedRecorded() || time.Since(started) > observationWindow):
+				h.release()
+				w.notes = append(w.notes, fmt.Sprintf("%s: holders released %s after the child started, once the wait and the probes queued behind it were recorded or the %s observation window ended", label, time.Since(started).Round(time.Millisecond), observationWindow))
+			case o.Policy == releaseAfterWait && !w.waitAt.IsZero() && time.Since(w.waitAt) >= o.ReleaseAfter:
+				h.release()
+				w.notes = append(w.notes, fmt.Sprintf("%s: holders released %s after the first observed wait", label, time.Since(w.waitAt).Round(time.Millisecond)))
+			case o.Policy == releaseAtExit && time.Since(started) > patience:
+				h.release()
+				w.notes = append(w.notes, fmt.Sprintf("%s: holders released after %s, longer than every attempt a known lock bound allows: a wait with no bound", label, patience))
+			}
+		}
+	}
+	for key, ended := range loops {
+		if ended != nil {
+			close(ended)
+			loops[key] = nil
+		}
+	}
+	w.child = ch.run
+	if p != nil {
+		w.probes = p.results(w.polls)
+	}
+	return w
+}
+
+// holderPatience is how long a run keeps its holders through a child's attempts before it decides
+// the migration waits with no bound: every attempt at the largest bound the migration's requests on
+// relation have, or the runner's, and both pauses between them, and ten seconds more. A request with
+// an unknown or zero bound already fails the write bound; this only lets its run end.
+func holderPatience(statements []pgmigrate.StatementLock, relation string, runner time.Duration) time.Duration {
+	bound := max(largestKnownBound(statements, relation, runner), pgmigrate.FirstLockTimeout)
+	patience := time.Duration(pgmigrate.LockTimeoutAttempts)*bound + 10*time.Second
+	for n := 1; n < pgmigrate.LockTimeoutAttempts; n++ {
+		patience += pgmigrate.LockTimeoutRetryPause << (n - 1)
+	}
+	return patience
+}
+
+// run makes one run of t's migration on a fresh file copy of the progressing schema: it installs
+// the lock audit, starts the holders, starts a fresh apply child under observation with its probes,
+// and, where the child exhausted its attempts under the holders, checks that no row and no schema
+// change survived, releases the holders and runs a fresh child on that same database.
+func (c *checker) run(ctx context.Context, t *target, o runOptions) (result runResult) {
+	result = runResult{Options: o}
+	label := o.label()
+	fail := func(format string, args ...any) {
+		result.Failures = append(result.Failures, label+": "+fmt.Sprintf(format, args...))
+	}
+	c.clones++
+	database := c.server.name(fmt.Sprintf("c%d", c.clones))
+	result.Database = database
+	if err := c.server.create(ctx, database, t.Template); err != nil {
+		fail("%v", err)
+		return result
+	}
+	defer func() {
+		if err := c.server.drop(context.WithoutCancel(ctx), database); err != nil {
+			result.Notes = append(result.Notes, label+": "+err.Error())
+		}
+	}()
+	control, err := c.server.connect(ctx, database, "application_name="+c.server.prefix+"_control")
+	if err != nil {
+		fail("%v", err)
+		return result
+	}
+	defer control.Close(context.WithoutCancel(ctx))
+	if _, err := control.Exec(ctx, auditSQL(t.Migration.NonTransactional)); err != nil {
+		fail("install the lock audit (a concurrent build's audit is an event trigger, which needs a superuser): %v", err)
+		return result
+	}
+	auditOIDs, err := auditObjects(ctx, control)
+	if err != nil {
+		fail("%v", err)
+		return result
+	}
+	before, err := schemaFingerprint(ctx, control)
+	if err != nil {
+		fail("%v", err)
+		return result
+	}
+	var h *holders
+	if len(o.Holders) > 0 {
+		if h, err = startHolders(ctx, c.server, database, o.Relation, o.Holders); err != nil {
+			fail("%v", err)
+			return result
+		}
+		defer h.release()
+		result.Notes = append(result.Notes, fmt.Sprintf("%s: holders %s on %s in READ COMMITTED, granted before the child started (pids %v)", label, strings.Join(h.kinds, " and "), o.Relation.Name, h.pids()))
+	}
+	var p *probes
+	if o.Probes {
+		p = &probes{ctx: ctx, server: c.server, database: database, relation: o.Relation, run: label,
+			reader: readerProbeTimeout(t.Statements, o.Relation.Name, c.runnerTimeout), running: map[int32]bool{}}
+	}
+	var polls []observation
+	first := c.watch(ctx, t, database, label, o.IndexBuildTimeout, p, h, o)
+	polls = append(polls, first.polls...)
+	result.Children = append(result.Children, first.child)
+	result.Probes = append(result.Probes, first.probes...)
+	result.Notes = append(result.Notes, first.notes...)
+	if first.observe != nil {
+		fail("%v", first.observe)
+		return result
+	}
+	name := t.Migration.Name
+	if attempts := slices.DeleteFunc(slices.Clone(first.child.Attempts), func(a childAttempt) bool { return a.Key != "table" }); len(attempts) > 0 {
+		fail("the runner's step on its version table %s timed out %d times: the holders blocked the runner's preparation, not the migration", attempts[0].Name, len(attempts))
+	}
+	switch {
+	case first.child.Exit == 0 && o.ExpectRetries:
+		fail("the holders (%s on %s) did not block the migration: the child applied it on its first attempts", strings.Join(o.Holders, ", "), o.Relation.Name)
+	case first.child.Exit != 0 && !first.child.exhaustedAttempts(name):
+		fail("the migration failed for another reason than a lock wait: %s", first.child.Error)
+	case first.child.Exit != 0:
+		retry := readRetry(t, o, first.child)
+		result.Retry = &retry
+		if o.ExpectPhase != "" && !slices.Equal(retry.Phases, []string{o.ExpectPhase}) {
+			fail("the holders (%s on %s) blocked the migration in its %s phase, not its %s phase", strings.Join(o.Holders, ", "), o.Relation.Name, strings.Join(retry.Phases, " and "), o.ExpectPhase)
+		}
+		result.Notes = append(result.Notes, retry.note(label))
+		c.restart(ctx, t, &result, control, before, h, &polls)
+	}
+	if len(result.Failures) == 0 && result.Children[len(result.Children)-1].Exit == 0 {
+		c.checkApplied(ctx, t, &result, control)
+	}
+	audit, err := readAudit(ctx, control)
+	if err != nil {
+		fail("%v", err)
+	}
+	if result.Retried {
+		// Failed attempts commit nothing, so the one commit that recorded the version, and for a
+		// concurrent build the one build that finished, are the fresh child's.
+		committed := slices.ContainsFunc(audit, func(a auditRow) bool { return a.Version == int64(t.Migration.Version) })
+		built := !t.Migration.NonTransactional || slices.ContainsFunc(audit, func(a auditRow) bool { return a.LockType == "index target" })
+		if committed && built {
+			read := "the commit audit"
+			if t.Migration.NonTransactional {
+				read += " and the index build's event audit"
+			}
+			result.Notes = append(result.Notes, fmt.Sprintf("%s: the fresh child ran the migration's SQL on the same database and committed version %d (read by %s)", label, t.Migration.Version, read))
+		} else {
+			fail("the fresh child exited 0, but the audit read no commit of version %d (%t) or no finished build (%t): nothing shows it ran the migration's SQL", t.Migration.Version, committed, built)
+			result.Retried = false
+		}
+	}
+	result.Audit = audit
+	result.Polls = len(polls)
+	result.Transactions = nameTransactions(label, reduceTimeline(polls, audit, t.Migration.SQL), t.Catalog, auditOIDs, t.VersionModes)
+	return result
+}
+
+// retryEvidence is what a child that exhausted its attempts under a run's holders shows: the
+// migration, the relation held and by what, its attempts, the phases they timed out in, the
+// effective bound of each phase, the lock_timeout the runner's log names for each attempt, and the
+// child's exit.
+type retryEvidence struct {
+	Migration    string
+	Relation     string
+	Holders      []string
+	Attempts     int
+	Phases       []string
+	Bounds       []phaseBound
+	RunnerLogged []string
+	Exit         int
+}
+
+// phaseBound is one effective bound the attempts waited under. In the first-lock and index-build
+// phases it is the runner's own lock_timeout for the phase (FirstLockTimeout, the invocation's
+// index build bound), which its log names. In the migration-SQL phase it is the typed reader's
+// effective lock_timeout of one of the migration's requests on the held relation's table: the
+// runner's log names its own Timeout there, which the migration's own SET LOCAL replaces.
+type phaseBound struct {
+	Phase  string
+	Known  bool
+	Bound  time.Duration
+	Source string
+}
+
+func (b phaseBound) String() string {
+	bound := "unknown"
+	if b.Known {
+		bound = b.Bound.String()
+	}
+	return fmt.Sprintf("%s phase under lock_timeout %s (%s)", b.Phase, bound, b.Source)
+}
+
+// readRetry reads the retry evidence of child, the first child of a run under o's holders.
+func readRetry(t *target, o runOptions, child childRun) retryEvidence {
+	attempts := child.migrationAttempts(t.Migration.Name)
+	e := retryEvidence{Migration: t.Migration.Name, Relation: o.Relation.Name, Holders: o.Holders, Attempts: len(attempts), Phases: attemptPhases(attempts), Exit: child.Exit}
+	for _, a := range attempts {
+		e.RunnerLogged = append(e.RunnerLogged, a.LockTimeout)
+	}
+	table := o.Relation.Name
+	if owner, ok := t.Catalog.owner(o.Relation.OID); ok {
+		table = owner.Name
+	}
+	for _, phase := range e.Phases {
+		if phase != phaseSQL {
+			logged := attempts[slices.IndexFunc(attempts, func(a childAttempt) bool { return a.Phase == phase })].LockTimeout
+			bound, err := time.ParseDuration(logged)
+			source := "the runner's first lock, as its log names it"
+			if phase == phaseIndexBuild {
+				source = "this invocation's index build bound, as the runner's log names it"
+			}
+			e.Bounds = append(e.Bounds, phaseBound{Phase: phase, Known: err == nil, Bound: bound, Source: source})
+			continue
+		}
+		found := false
+		for _, s := range t.Statements {
+			for _, r := range s.Requests {
+				if r.Relation != table {
+					continue
+				}
+				b := phaseBound{Phase: phase, Known: r.Timeout.Known, Bound: r.Timeout.Duration,
+					Source: fmt.Sprintf("the typed reader's effective bound of %s on %s, statement %q", modeName(r.Mode), table, firstLineOf(s.Text))}
+				if !slices.Contains(e.Bounds, b) {
+					e.Bounds = append(e.Bounds, b)
+				}
+				found = true
+			}
+		}
+		if !found {
+			e.Bounds = append(e.Bounds, phaseBound{Phase: phase, Source: "no request of the typed reader names " + table})
+		}
+	}
+	return e
+}
+
+// note is what the log says of the evidence. A first-lock phase alone says the migration's SQL
+// was never sent, so no failed attempt is claimed to have run it.
+func (e retryEvidence) note(label string) string {
+	bounds := make([]string, len(e.Bounds))
+	for i, b := range e.Bounds {
+		bounds[i] = b.String()
+	}
+	note := fmt.Sprintf("%s: migration %s blocked by the %s holder on %s: %d attempts, each timed out, in its %s; the runner's log names lock_timeout %s for them (its own setting for the phase, which a migration's SET LOCAL replaces for its SQL); the child exited %d",
+		label, e.Migration, strings.Join(e.Holders, " and "), e.Relation, e.Attempts, strings.Join(bounds, "; "), strings.Join(slices.Compact(slices.Clone(e.RunnerLogged)), ", "), e.Exit)
+	if slices.Equal(e.Phases, []string{phaseFirstLock}) {
+		note += "; the runner's SHARE UPDATE EXCLUSIVE first lock timed out before the runner sent the migration's SQL, which ran in none of these attempts"
+	}
+	return note
+}
+
+// restart checks what a child that exhausted its attempts left: no row of its version, and, for a
+// transactional migration, no change of the schema. It then releases the holders and runs a fresh
+// child on that same database, which must complete. The database is neither copied nor reset.
+func (c *checker) restart(ctx context.Context, t *target, result *runResult, control *pgx.Conn, before string, h *holders, polls *[]observation) {
+	label := result.Options.label()
+	failures := len(result.Failures)
+	fail := func(format string, args ...any) {
+		result.Failures = append(result.Failures, label+": "+fmt.Sprintf(format, args...))
+	}
+	var rows int
+	if err := control.QueryRow(ctx, "select count(*) from "+versionTable+" where version = $1", t.Migration.Version).Scan(&rows); err != nil {
+		fail("read the version table after the failed child: %v", err)
+		return
+	}
+	if rows != 0 {
+		fail("the failed child left %d rows of version %d in %s", rows, t.Migration.Version, versionTable)
+	}
+	if !t.Migration.NonTransactional {
+		after, err := schemaFingerprint(ctx, control)
+		if err != nil {
+			fail("%v", err)
+			return
+		}
+		if after != before {
+			fail("the failed child left a change of the schema behind")
+		}
+	}
+	h.release()
+	restarted := c.watch(ctx, t, result.Database, label+" restart", 0, nil, nil, runOptions{})
+	*polls = append(*polls, restarted.polls...)
+	result.Children = append(result.Children, restarted.child)
+	if restarted.observe != nil {
+		fail("%v", restarted.observe)
+		return
+	}
+	if restarted.child.Exit != 0 {
+		fail("a fresh child on the same database, once the holders were released, did not complete: %s", restarted.child.Error)
+		return
+	}
+	result.Retried = len(result.Failures) == failures
+	result.Notes = append(result.Notes, fmt.Sprintf("%s: the failed child left no row of version %d and no change of the schema; once the holders were released, a fresh child on the same database completed", label, t.Migration.Version))
+}
+
+// checkApplied checks a run whose last child completed: one complete row of the migration's
+// version, recording what the runner records of it (pgmigrate.Record): the name and checksum of
+// its RecordedIdentity, the first identity a replaces line declares or else its own, and the
+// checksum of the text it applied, the file's own. For a concurrent build, it checks too that its
+// index is valid and no index was left INVALID.
+func (c *checker) checkApplied(ctx context.Context, t *target, result *runResult, control *pgx.Conn) {
+	label := result.Options.label()
+	recorded := t.Migration.RecordedIdentity()
+	var rows, complete int
+	if err := control.QueryRow(ctx, `select count(*), count(*) filter (where name = $2 and checksum = $3 and applied_checksum = $4 and applied_at is not null)
+		from `+versionTable+` where version = $1`, t.Migration.Version, recorded.Name, recorded.Checksum, t.Migration.Checksum).Scan(&rows, &complete); err != nil {
+		result.Failures = append(result.Failures, fmt.Sprintf("%s: read the version table: %v", label, err))
+		return
+	}
+	if rows != 1 || complete != 1 {
+		result.Failures = append(result.Failures, fmt.Sprintf("%s: the version table holds %d rows of version %d, %d of them complete (recording %s, applied text sha256:%s); want exactly one complete row",
+			label, rows, t.Migration.Version, complete, recorded, t.Migration.Checksum))
+	}
+	if !t.Migration.NonTransactional {
+		return
+	}
+	var invalid string
+	if err := control.QueryRow(ctx, `select coalesce(string_agg(i.indexrelid::regclass::text, ', '), '')
+		from pg_index i join pg_class c on c.oid = i.indexrelid join pg_namespace n on n.oid = c.relnamespace
+		where not i.indisvalid and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_toast'`).Scan(&invalid); err != nil {
+		result.Failures = append(result.Failures, fmt.Sprintf("%s: read the indexes left invalid: %v", label, err))
+		return
+	}
+	if invalid != "" {
+		result.Failures = append(result.Failures, fmt.Sprintf("%s: the concurrent build completed but left INVALID: %s", label, invalid))
+	}
+}
+
+// auditObjects are the OIDs of the audit's own relations, which are never the migration's.
+func auditObjects(ctx context.Context, conn *pgx.Conn) (map[uint32]bool, error) {
+	rows, err := conn.Query(ctx, `with audit as (select c.oid, c.reltoastrelid from pg_class c where c.oid = to_regclass($1::text))
+		select oid from audit
+		union select reltoastrelid from audit where reltoastrelid <> 0
+		union select i.indexrelid from pg_index i join audit on i.indrelid in (audit.oid, audit.reltoastrelid)`, auditTable)
+	if err != nil {
+		return nil, fmt.Errorf("read the audit's relations: %w", err)
+	}
+	oids, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
+	if err != nil {
+		return nil, fmt.Errorf("read the audit's relations: %w", err)
+	}
+	set := map[uint32]bool{}
+	for _, oid := range oids {
+		set[oid] = true
+	}
+	return set, nil
+}
+
+// schemaFingerprint digests the database's own relations, columns, triggers, constraints, functions
+// and indexes, so a failed child's rollback can be checked to have left none of its changes.
+func schemaFingerprint(ctx context.Context, conn *pgx.Conn) (string, error) {
+	var digest string
+	err := conn.QueryRow(ctx, `select md5(coalesce(string_agg(part, ',' order by part), '')) from (
+		select concat_ws(':', 'c', c.oid::text, c.relname::text, c.relkind::text, c.relnatts::text) as part
+			from pg_class c join pg_namespace n on n.oid = c.relnamespace
+			where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_toast'
+		union all select concat_ws(':', 'a', a.attrelid::text, a.attname::text, a.atttypid::text, a.attnotnull::text, a.attisdropped::text)
+			from pg_attribute a join pg_class c on c.oid = a.attrelid join pg_namespace n on n.oid = c.relnamespace
+			where a.attnum > 0 and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_toast'
+		union all select concat_ws(':', 't', t.tgrelid::text, t.tgname::text, t.tgenabled::text) from pg_trigger t where not t.tgisinternal
+		union all select concat_ws(':', 'k', k.conrelid::text, k.conname::text, k.contype::text, k.convalidated::text)
+			from pg_constraint k join pg_namespace n on n.oid = k.connamespace where n.nspname not in ('pg_catalog', 'information_schema')
+		union all select concat_ws(':', 'p', p.oid::text, p.proname::text, md5(p.prosrc))
+			from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname not in ('pg_catalog', 'information_schema')
+		union all select concat_ws(':', 'i', i.indexrelid::text, i.indisvalid::text, i.indisready::text)
+			from pg_index i join pg_class c on c.oid = i.indexrelid join pg_namespace n on n.oid = c.relnamespace
+			where n.nspname not in ('pg_catalog', 'information_schema') and n.nspname !~ '^pg_toast'
+	) parts`).Scan(&digest)
+	if err != nil {
+		return "", fmt.Errorf("digest the schema: %w", err)
+	}
+	return digest, nil
+}

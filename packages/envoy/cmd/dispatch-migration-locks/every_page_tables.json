@@ -1,0 +1,52 @@
+{
+  "relations": [
+    {
+      "relation": "artifacts",
+      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
+    },
+    {
+      "relation": "asks",
+      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
+    },
+    {
+      "relation": "issues",
+      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
+    },
+    {
+      "relation": "messages",
+      "source": "one of the three tables the rollout's lock check (c-roll-locks) names: #7080's Send-key migration and #6986's trigger migration waited on locks that serving pods held on it (repairs #7483 and #7500)"
+    },
+    {
+      "relation": "people",
+      "source": "the identity path: every signed-in browser request confirms the person's membership (identity.CookieIdentity.Login calls Membership.Confirm, which reads their people row through PgPeopleStore.Membership, internal/dispatch/store/people.go); the local development sign-in server has no Membership, so the browser row cannot see this read"
+    },
+    {
+      "relation": "projects",
+      "source": "one of the three tables the rollout's lock check (c-roll-locks) names as a table that serving pods hold locks on"
+    },
+    {
+      "relation": "server_processes",
+      "source": "one of the three tables the rollout's lock check (c-roll-locks) names: #7254's registration migration waited on locks that serving pods held on it (repair #7532)"
+    },
+    {
+      "relation": "user_agent_read",
+      "source": "the unread replies the web shell asks for on every page (packages/dispatch/web app.tsx): internal/dispatch/api/unread_replies.go"
+    },
+    {
+      "relation": "user_agent_reply_read",
+      "source": "the unread replies the web shell asks for on every page (packages/dispatch/web app.tsx): internal/dispatch/api/unread_replies.go"
+    },
+    {
+      "relation": "user_agent_state",
+      "source": "the unread replies the web shell asks for on every page (packages/dispatch/web app.tsx): internal/dispatch/api/unread_replies.go"
+    },
+    {
+      "relation": "user_ask_snooze",
+      "source": "the Inbox count the web shell asks for on every page (packages/dispatch/web app.tsx): listInbox, internal/dispatch/api/inbox.go"
+    },
+    {
+      "relation": "user_sessions",
+      "source": "the identity path: every signed-in browser request checks its session's generation (identity.CookieIdentity.Login calls PgSessionStore.CurrentSessionGeneration, internal/dispatch/store/sessions.go), development sign-in included"
+    }
+  ]
+}
