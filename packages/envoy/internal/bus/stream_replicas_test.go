@@ -575,12 +575,15 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 	cluster, js := startClusterJetStream(t)
 	startOnCluster(t, cluster, WithReplicas(1))
 	const bucket = "envoy_refused_test"
-	// The refused raise below looks the bucket up through a connection of its own
-	// (clusterStartJetStream): created through the cluster, which comes back only once every member
-	// answers for the bucket.
+	// The refused raise below looks the bucket up through js, a connection of its own: created
+	// through the cluster, which comes back only once every member answers for the bucket.
 	cluster.CreateKeyValue(t, clusterConn(t, cluster), &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 1})
 
-	client, err := ConnectOwningStream(cluster.URLs(), clusterStart(t, WithReplicas(5))...)
+	// The start's raise of the stream, and the bucket's raise below, are refused at once with no
+	// proposal (NoPeers, nats-server v2.15.1 server/jetstream_cluster.go:11433-11437): nothing is
+	// applied whose answer could be dropped, so both wait to the test's give-up (answered, js), and
+	// neither takes clusterStart's per-send wait.
+	client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(5))...)
 	if err == nil {
 		client.Close()
 		t.Fatal("a start raised the stream to five copies on three servers")
@@ -589,8 +592,7 @@ func TestARefusedRaiseNamesTheReplicaSetting(t *testing.T) {
 	if !strings.HasPrefix(err.Error(), ReplicasEnvVar+"=5: ") || !errors.As(err, &apiErr) {
 		t.Fatalf("start error = %q, want the server's refusal naming %s=5", err, ReplicasEnvVar)
 	}
-	startConn, startJS := clusterStartJetStream(t, cluster.URL())
-	_, err = EnsureKeyValue(t.Context(), startConn, startJS, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 5})
+	_, err = EnsureKeyValue(t.Context(), clusterConn(t, cluster), js, &nats.KeyValueConfig{Bucket: bucket, Storage: nats.FileStorage, Replicas: 5})
 	if want := "raise KV_" + bucket + ": " + ReplicasEnvVar + "=5: "; err == nil || !strings.HasPrefix(err.Error(), want) || !errors.As(err, &apiErr) {
 		t.Fatalf("raise the bucket to five copies = %v, want the server's refusal starting %q", err, want)
 	}
@@ -762,7 +764,9 @@ func TestOneServerStoppedACreateAtThreeCopiesLandsAndTheStoppedMemberCatchesUp(t
 func TestACreateAtFiveCopiesOnThreeServersFailsNamingTheSetting(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
-	client, err := ConnectOwningStream(cluster.URLs(), WithReplicas(5))
+	// The create is refused at once with no proposal (NoPeers, nats-server v2.15.1
+	// server/jetstream_cluster.go:11089-11093), so the start waits to the test's give-up (answered).
+	client, err := ConnectOwningStream(cluster.URLs(), answered(t, WithReplicas(5))...)
 	if err == nil {
 		client.Close()
 		t.Fatal("a start created the stream at five copies on three servers")

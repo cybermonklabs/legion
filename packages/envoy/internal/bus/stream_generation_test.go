@@ -284,7 +284,10 @@ func TestATopicOnlyTheDeployedStreamCapturesIsPublishedThroughJetStream(t *testi
 // connected, to be armed on the fake, finds the topic still sent over core NATS, since no read
 // comes before its period's tick, and then moves the fake to that period and waits for the topic
 // to take JetStream. A read whose period ran on the wall clock would arm nothing on the fake, and
-// the wait for the period fails naming it.
+// the wait for the period fails naming it. The start's hang guard runs on the same fake, which only
+// the row moves before the test's give-up; at the give-up movedAtTheGiveUp fails a row still
+// running and moves the fake past every bound armed on it, so a start that never ends ends with
+// the guard's error and not at the test binary's -timeout.
 func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 	t.Parallel()
 	const topic = "notifications.x.y"
@@ -306,7 +309,7 @@ func TestAClientFollowsASubjectANewerBuildAddsWhileItRuns(t *testing.T) {
 				t.Fatalf("create the stream: %v", err)
 			}
 			start := time.Now()
-			fake := clocktest.New(start)
+			fake := movedAtTheGiveUp(t, clocktest.New(start))
 			client, err := tc.connect([]string{uri}, answered(t, WithClock(fake))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)

@@ -61,14 +61,17 @@ func TestAFlapDuringTheEnsuresRequestRunsTheSecondDisconnectHookAtOnce(t *testin
 // WithRequestWait(untilGiveUp(t)) comes after answered and wins, since the row needs a request the
 // proxy dropped held for longer than the row can run, so that only the run's context ends it; under
 // -timeout 0 answered passes no wait, and that is why the row names its own. Its own clock, which
-// the stream ensure's read limits and hang guard run on, is a clocktest.Fake nobody moves
-// (WithClock), so within the row only the run's context (whileConnected) ends a request the proxy
-// dropped: a run that waits for that request's answer waits for the rest of the row. It redials
-// every few milliseconds (WithReconnectWait), which no verdict reads, and its keeper's period runs
-// on a clock nobody moves (keptOnFake), so no keeper pass sends the stream request the proxy drops.
+// the stream ensure's read limits and hang guard run on, is a clocktest.Fake nobody moves before the
+// test's give-up (WithClock), so within the row only the run's context (whileConnected) ends a
+// request the proxy dropped: a run that waits for that request's answer waits for the rest of the
+// row. At the give-up movedAtTheGiveUp fails a row still running and moves that clock past every
+// bound armed on it, so a start that never ends there ends with its hang guard's error, the give-up
+// that answered gives it, and not at the test binary's -timeout. It redials every few milliseconds
+// (WithReconnectWait), which no verdict reads, and its keeper's period runs on a clock nobody moves
+// (keptOnFake), so no keeper pass sends the stream request the proxy drops.
 func flapClientOptions(t *testing.T) []ConnectOption {
 	return answered(t,
-		WithName(t.Name()), WithClock(clocktest.New(time.Now())), WithRequestWait(untilGiveUp(t)),
+		WithName(t.Name()), WithClock(movedAtTheGiveUp(t, clocktest.New(time.Now()))), WithRequestWait(untilGiveUp(t)),
 		WithReconnectWait(5*time.Millisecond), keptOnFake(),
 	)
 }
