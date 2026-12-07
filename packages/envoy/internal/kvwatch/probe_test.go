@@ -3,6 +3,7 @@ package kvwatch_test
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -32,10 +33,13 @@ const (
 )
 
 // pending stands in for time.AfterFunc: it keeps every wait the watcher arms, with its delay, so a
-// test fires a probe or a re-read itself, and records which waits the watcher stopped.
+// test fires a probe or a re-read itself, and records which waits the watcher stopped. A test that
+// fires a read's scan idle wait takes it through its own hook (idleFunc,
+// kvwatch.WithScanIdleAfterFunc), which keeps it apart (idles); without that hook it is among waits.
 type pending struct {
 	mu    sync.Mutex
 	waits []*pendingWait
+	idles []*pendingWait
 }
 
 // pendingWait is one wait a pending armed.
@@ -59,6 +63,34 @@ func (p *pending) afterFunc() kvwatch.AfterFunc {
 		p.waits = append(p.waits, armed)
 		return armed
 	}
+}
+
+// idleFunc is the AfterFunc WithScanIdleAfterFunc takes.
+func (p *pending) idleFunc() kvwatch.AfterFunc {
+	return func(d time.Duration, f func()) kvwatch.Timer {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		armed := &pendingWait{delay: d, fire: f}
+		p.idles = append(p.idles, armed)
+		return armed
+	}
+}
+
+// idleWaits is every scan idle wait the watcher armed through idleFunc, in the order it armed them.
+func (p *pending) idleWaits() []*pendingWait {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.idles)
+}
+
+// lastIdle is the scan idle wait the watcher armed last, failing the test when it armed none.
+func (p *pending) lastIdle(t *testing.T) *pendingWait {
+	t.Helper()
+	idles := p.idleWaits()
+	if len(idles) == 0 {
+		t.Fatal("the watcher armed no scan idle wait")
+	}
+	return idles[len(idles)-1]
 }
 
 // armed is every wait of delay d, in the order the watcher armed them.

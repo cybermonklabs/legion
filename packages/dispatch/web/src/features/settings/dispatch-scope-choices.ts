@@ -1,4 +1,7 @@
-import { DISPATCH_SIGN_IN_SCOPES, type DispatchSignInScope } from "@legion/contracts";
+import {
+  DISPATCH_SIGN_IN_SCOPES,
+  type DispatchSignInScope,
+} from "@legion/contracts/dispatch-api-constants";
 
 import type { DispatchTokenScope } from "../../api/types";
 
@@ -23,6 +26,14 @@ export const APPROVE: DispatchScopeChoice<"approve"> = {
   label: "Approve and control credentials",
 };
 
+/** A box sign-in may act on approvals, but its token cannot create or approve credentials. */
+export const BOX_SIGN_IN_APPROVE: DispatchScopeChoice<"approve"> = {
+  allows:
+    "Reviews documents, answers approval asks, settles decision blocks and keeps blocks for you. Revokes your credential grants, machine logins, sign-ins and personal tokens. Creates and approves no credential.",
+  id: "approve",
+  label: "Approve as you",
+};
+
 export const READ_ONLY: DispatchScopeChoice<"read"> = {
   allows: "Only reads: Dispatch refuses it every write, whatever else it holds.",
   id: "read",
@@ -30,7 +41,7 @@ export const READ_ONLY: DispatchScopeChoice<"read"> = {
 };
 
 export const SET_P0: DispatchScopeChoice<"p0"> = {
-  allows: "Set an issue's priority to P0.",
+  allows: "Makes work P0: sets P0, or moves, clears or files work under a P0 issue.",
   id: "p0",
   label: "Set P0",
 };

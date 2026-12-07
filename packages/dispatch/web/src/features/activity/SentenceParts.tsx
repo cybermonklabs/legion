@@ -4,6 +4,7 @@ import type { DispatchEvent, DisplayTree } from "../../api/types";
 import { type AgentPart, AgentParts, askResolutionParts } from "../refs/AgentName";
 import { askResolutionReason } from "../refs/actor";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 
 /**
@@ -70,38 +71,85 @@ export function askResolvedParts(
       ];
 }
 
+function isProse(part: SentencePart): part is ProsePart {
+  return typeof part === "object" && "prose" in part;
+}
+
 /**
- * Draws a sentence's parts in a line of text: its words and the agents it names as `AgentParts`
- * draws them, and each text of the record through the renderer, inline and with its record, so
- * a reference in it is a link reading as its target's name, as it is in the record's own body.
- * No host of a sentence holds it inside a link or a button, so its references link (R6): the
- * reading list's `event-line` (`DISPATCH_READING_SURFACES`).
+ * Draws a sentence's parts: its words and the agents it names as `AgentParts` draws them, and
+ * each text of the record through the renderer, with its record, so a reference in it is a link
+ * reading as its target's name, as it is in the record's own body. No host of a sentence holds
+ * it inside a link or a button, so its references link (R6): the reading list's `event-line`
+ * (`DISPATCH_READING_SURFACES`).
+ *
+ * Two hosts give the sentence one line (`oneLine`): the Activity tab's line (`ActivityTab`,
+ * through `ActivityLine`) and the margin's event line (`EventBody`). There a text of the record
+ * is formatted and cut to that line (`MarkdownPreview` at one line), so `**held**` reads as bold
+ * `held`, a list's items and a fence's command read on that line, and a long question ends in
+ * the browser's own ellipsis rather than wrapping the row. A clamped preview is a box of its own,
+ * which cannot sit inside a run of text, so a sentence that holds one is drawn as a row of its
+ * parts: the sentence's own words sit beside the box and keep their spaces
+ * (`whitespace-pre-wrap`, which a flex item's text would otherwise collapse at its edges).
+ *
+ * Every other host - Details' history on the issue page, the issue's pins - draws the sentence as
+ * a run of text, and a text of the record in it is inline Markdown (`MarkdownBody`) that wraps
+ * with the words around it, so the entry grows to every line the text takes, a reference's name
+ * included once its target loads.
  */
 export function SentenceParts({
+  oneLine = false,
   parts,
   text,
 }: {
+  /** The host gives the sentence one line, so a text of the record in it is cut to that line. */
+  oneLine?: boolean;
   parts: readonly SentencePart[];
   /** How the host marks up a part that is the dashboard's own words (`AgentParts`). */
   text?: (part: string, index: number) => ReactNode;
 }): ReactNode {
-  return parts.map((part, index) => (
-    // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
-    <Fragment key={index}>
-      {typeof part === "object" && "prose" in part ? (
-        <MarkdownBody
-          markdown={part.prose}
-          source={part.source}
-          surface="event-line"
-          tree={part.tree}
-          variant="inline"
-        />
-      ) : (
-        <AgentParts
-          parts={[part]}
-          text={text === undefined ? undefined : (words) => text(words, index)}
-        />
-      )}
-    </Fragment>
-  ));
+  const clamped = oneLine && parts.some(isProse);
+  const drawn = parts.map((part, index) => {
+    if (isProse(part)) {
+      return (
+        // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
+        <Fragment key={index}>
+          {oneLine ? (
+            <MarkdownPreview
+              className="min-w-0"
+              lines={1}
+              markdown={part.prose}
+              source={part.source}
+              surface="event-line"
+              tree={part.tree}
+            />
+          ) : (
+            <MarkdownBody
+              markdown={part.prose}
+              source={part.source}
+              surface="event-line"
+              tree={part.tree}
+              variant="inline"
+            />
+          )}
+        </Fragment>
+      );
+    }
+    const words = (
+      <AgentParts
+        parts={[part]}
+        text={text === undefined ? undefined : (written) => text(written, index)}
+      />
+    );
+    return (
+      // biome-ignore lint/suspicious/noArrayIndexKey: the parts are one fixed sentence, in order.
+      <Fragment key={index}>
+        {clamped && typeof part === "string" ? (
+          <span className="whitespace-pre-wrap">{words}</span>
+        ) : (
+          words
+        )}
+      </Fragment>
+    );
+  });
+  return clamped ? <span className="inline-flex max-w-full items-baseline">{drawn}</span> : drawn;
 }

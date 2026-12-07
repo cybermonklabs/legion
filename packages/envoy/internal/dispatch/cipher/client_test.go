@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api/unreadablekeysettest"
+	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testport"
 )
@@ -21,15 +23,28 @@ import (
 // on method, path (including querystring), the bearer header carrying Dispatch's ServiceAccount
 // token, and the body byte-for-byte.
 type capturedRequest struct {
-	Method string
-	Path   string
-	Auth   string
-	Body   []byte
+	Method  string
+	Path    string
+	Auth    string
+	Body    []byte
+	Browser []string
 }
 
 // serveCapturing starts a broker double that records the inbound request and answers with the
 // given status and body.
 func serveCapturing(t *testing.T, status int, response string) (*httptest.Server, *capturedRequest) {
+	t.Helper()
+	return serveCapturingAnswer(t, func(w http.ResponseWriter) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(response))
+	})
+}
+
+// serveCapturingAnswer is serveCapturing answering with what write writes: its status, its
+// headers and its body, such as the broker's own answer a test replays
+// (unreadablekeysettest.Answer.Write).
+func serveCapturingAnswer(t *testing.T, write func(http.ResponseWriter)) (*httptest.Server, *capturedRequest) {
 	t.Helper()
 	captured := &capturedRequest{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -41,9 +56,8 @@ func serveCapturing(t *testing.T, status int, response string) (*httptest.Server
 		captured.Path = r.URL.RequestURI()
 		captured.Auth = r.Header.Get("Authorization")
 		captured.Body = body
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(status)
-		_, _ = w.Write([]byte(response))
+		captured.Browser = r.Header.Values(wire.HeaderApproverBrowser)
+		write(w)
 	}))
 	return server, captured
 }
@@ -75,6 +89,9 @@ func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	if captured.Auth != "Bearer account-token" {
 		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
 	}
+	if len(captured.Browser) != 0 {
+		t.Fatalf("browser header on a list = %q, want none", captured.Browser)
+	}
 	if string(body) != `{"requests":[]}` {
 		t.Fatalf("body = %s, want the broker's response relayed verbatim", body)
 	}
@@ -87,13 +104,14 @@ func TestDecisionsSendBearerPathAndTheApproverDispatchNames(t *testing.T) {
 	code := "ABCD-1234"
 	for _, tc := range []struct {
 		name, wantPath, wantBody string
+		browser                  bool
 		decide                   func(*Client) (json.RawMessage, error)
 	}{
-		{"approve", "/v1/credential-requests/req-1/approve", `{"approver":"sjawhar"}`, func(c *Client) (json.RawMessage, error) {
-			return c.Approve(context.Background(), "req-1", Decision{Approver: "sjawhar"})
+		{"approve", "/v1/credential-requests/req-1/approve", `{"approver":"person@example.com"}`, true, func(c *Client) (json.RawMessage, error) {
+			return c.Approve(context.Background(), "req-1", Decision{Approver: "person@example.com"}, true)
 		}},
-		{"deny with code", "/v1/credential-requests/req-1/deny", `{"approver":"sjawhar","code":"ABCD-1234"}`, func(c *Client) (json.RawMessage, error) {
-			return c.Deny(context.Background(), "req-1", Decision{Approver: "sjawhar", Code: &code})
+		{"deny with code", "/v1/credential-requests/req-1/deny", `{"approver":"person@example.com","code":"ABCD-1234"}`, false, func(c *Client) (json.RawMessage, error) {
+			return c.Deny(context.Background(), "req-1", Decision{Approver: "person@example.com", Code: &code}, false)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,6 +126,10 @@ func TestDecisionsSendBearerPathAndTheApproverDispatchNames(t *testing.T) {
 			if captured.Auth != "Bearer account-token" {
 				t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
 			}
+			if tc.browser && (len(captured.Browser) != 1 || captured.Browser[0] != "true") ||
+				!tc.browser && len(captured.Browser) != 0 {
+				t.Fatalf("browser header = %q, want it present as true only when browser is %t", captured.Browser, tc.browser)
+			}
 			if string(captured.Body) != tc.wantBody {
 				t.Fatalf("body = %s, want %s", captured.Body, tc.wantBody)
 			}
@@ -120,7 +142,7 @@ func TestMachineLookupSendsBearerAndPath(t *testing.T) {
 	defer server.Close()
 
 	requestBody := json.RawMessage(`{"public_key":"ssh-ed25519 AAAA..."}`)
-	if _, err := New(server.URL, tokenFile(t, "account-token")).MachineLookup(context.Background(), requestBody); err != nil {
+	if _, err := New(server.URL, tokenFile(t, "account-token")).MachineLookup(context.Background(), requestBody, true); err != nil {
 		t.Fatalf("MachineLookup: %v", err)
 	}
 	if captured.Method != http.MethodPost || captured.Path != "/v1/machine-logins/lookup" {
@@ -128,6 +150,9 @@ func TestMachineLookupSendsBearerAndPath(t *testing.T) {
 	}
 	if captured.Auth != "Bearer account-token" {
 		t.Fatalf("Authorization = %q, want Bearer account-token", captured.Auth)
+	}
+	if len(captured.Browser) != 1 || captured.Browser[0] != "true" {
+		t.Fatalf("browser header = %q, want [true]", captured.Browser)
 	}
 	if string(captured.Body) != string(requestBody) {
 		t.Fatalf("relayed body = %s, want byte-identical %s", captured.Body, requestBody)
@@ -235,6 +260,71 @@ func TestNonTwoXXResponseWithUnparsableBodyPreservesBodyWithEmptyCode(t *testing
 	}
 	if string(brokerErr.Body) != "not json at all" {
 		t.Fatalf("Body = %s, want the raw bytes preserved", brokerErr.Body)
+	}
+}
+
+// TestABrokerAnswerKeepsItsRetryAfter: the broker answers 503 ISSUER_UNAVAILABLE, asking for a
+// wait, when it could not check Dispatch's own account token because the key set of that token's
+// issuer could not be read. The *Error keeps that Retry-After as the broker wrote it beside the
+// status, the code and the body, for the routes to forward with them, a wait past a minute
+// whole, since a route relays it to the page it serves. The stand-in replays the broker's own answer, captured from its server
+// (unreadablekeysettest).
+func TestABrokerAnswerKeepsItsRetryAfter(t *testing.T) {
+	for _, row := range []struct {
+		name, retryAfter string
+	}{
+		{"a 503 asking 5 s", "5"},
+		{"a 503 asking 90 s", "90"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			outage := unreadablekeysettest.Read(t).JSONRoute.Asking(row.retryAfter)
+			server, _ := serveCapturingAnswer(t, outage.Write)
+			defer server.Close()
+
+			_, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
+			var brokerErr *Error
+			if !errors.As(err, &brokerErr) {
+				t.Fatalf("err = %v (%T), want *Error", err, err)
+			}
+			if brokerErr.Status != http.StatusServiceUnavailable || brokerErr.Code != "ISSUER_UNAVAILABLE" || brokerErr.RetryAfter != row.retryAfter ||
+				string(brokerErr.Body) != string(outage.Body) {
+				t.Fatalf("Error = %d %q Retry-After %q %s, want 503 ISSUER_UNAVAILABLE Retry-After %q and the broker's body %s",
+					brokerErr.Status, brokerErr.Code, brokerErr.RetryAfter, brokerErr.Body, row.retryAfter, outage.Body)
+			}
+		})
+	}
+}
+
+// A refusal keeps the Retry-After the broker sent with it, as its 429 RATE_LIMITED does, so a
+// route can tell its own caller when to ask again; a refusal sent with none keeps none.
+func TestARefusalKeepsTheBrokersRetryAfter(t *testing.T) {
+	for _, test := range []struct {
+		name, retryAfter string
+	}{
+		{"a refusal sent with Retry-After", "3"},
+		{"a refusal sent with none", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if test.retryAfter != "" {
+					w.Header().Set("Retry-After", test.retryAfter)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = w.Write([]byte(`{"code":"RATE_LIMITED","error":"too many requests"}`))
+			}))
+			defer server.Close()
+
+			_, err := New(server.URL, tokenFile(t, "account-token")).Grants(context.Background(), "sjawhar")
+			var brokerErr *Error
+			if !errors.As(err, &brokerErr) {
+				t.Fatalf("err = %v (%T), want *Error", err, err)
+			}
+			if brokerErr.Status != http.StatusTooManyRequests || brokerErr.Code != "RATE_LIMITED" || brokerErr.RetryAfter != test.retryAfter {
+				t.Fatalf("Error = %d %q, Retry-After %q, want 429 RATE_LIMITED, Retry-After %q",
+					brokerErr.Status, brokerErr.Code, brokerErr.RetryAfter, test.retryAfter)
+			}
+		})
 	}
 }
 

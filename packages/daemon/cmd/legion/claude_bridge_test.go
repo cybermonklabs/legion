@@ -223,10 +223,10 @@ func TestClaudeBridgeLogsNoURLCredentials(t *testing.T) {
 type claudeBridgeProcess struct {
 	t      *testing.T
 	cmd    *exec.Cmd
-	stdin  io.WriteCloser // the shim's end of the bridge's stdin
+	stdin  io.WriteCloser
 	exited chan struct{}
-	tmp    string // the bridge's TMPDIR, where its inbox is
-	stderr string // the file holding what the bridge logged
+	tmp    string
+	stderr string
 }
 
 // startClaudeBridge starts the bridge on the stand-in script with stdout as its stdout and env

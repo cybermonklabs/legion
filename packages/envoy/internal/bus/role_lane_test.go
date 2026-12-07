@@ -38,6 +38,7 @@ func requireRoleMessage(t *testing.T, uri string, received <-chan string) {
 
 // A user granted the shared role-lane queue group subscribes in it.
 func TestRoleLaneSubscribesInTheSharedQueueGroup(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+bus.RoleLaneQueue), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)
@@ -60,6 +61,7 @@ func TestRoleLaneSubscribesInTheSharedQueueGroup(t *testing.T) {
 // is refused the shared group, and the lane subscribes in the machine's group instead and receives
 // role messages there.
 func TestRoleLaneFallsBackToTheMachinesQueueGroupWhenTheSharedOneIsRefused(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	machineQueue := bus.ListenerQueue(roleLaneMachine)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>", contracts.RoleTopicPrefix+"> "+machineQueue), []string{"-js"}, false)
@@ -81,6 +83,7 @@ func TestRoleLaneFallsBackToTheMachinesQueueGroupWhenTheSharedOneIsRefused(t *te
 
 // A user granted neither group gets an error, not a lane that delivers nothing.
 func TestRoleLaneWithNeitherQueueGroupGrantedIsAnError(t *testing.T) {
+	// Not parallel: it changes something the whole process shares: it calls t.Setenv (NATS_NKEY_SEED).
 	seed, public := testnats.User(t)
 	_, uri := testnats.StartConfig(t, testnats.SubscribeGrantConfig(public, "_INBOX.>"), []string{"-js"}, false)
 	t.Setenv("NATS_NKEY_SEED", seed)

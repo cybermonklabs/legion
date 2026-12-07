@@ -1,6 +1,5 @@
 import type { Artifact, ArtifactBlock } from "@legion/contracts";
 import { commandLine } from "../dispatch-command";
-import { defaultExec } from "../dispatch-cwd";
 import type { AsOfRead, DispatchClient } from "../dispatch-http";
 import type { Owner } from "../dispatch-owner";
 import { ToolInputError } from "../tool-input-errors";
@@ -358,7 +357,7 @@ export function approvalLine(
       if (documentPlaysPlan(artifact)) {
         return `${changed} - a plan review of this version records a new approval with dispatch plan-approve${content}`;
       }
-      return `${changed} - the human's own answer to a decision block carries the approval when that answer is the whole change since v${approval.version}; for any other change, request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
+      return `${changed} - request approval again once the human has agreed to every point in this version, with a --summary naming what changed since v${approval.version}${content}`;
     }
     case "changes_requested":
       return `Approval: changes requested on v${approval.version} by ${by}: ${approval.reason ?? ""}${content}`;
@@ -462,10 +461,7 @@ export async function readDocumentBlocks(
   const resolution = await resolveOwnerArguments(
     tool,
     args,
-    context.cwd,
-    context.env ?? process.env,
-    context.exec ?? defaultExec,
-    context.serverUrls,
+    { ...context, whoami: () => client.whoami() },
     problems
   );
   problems.push(

@@ -19,6 +19,7 @@ import (
 // reads answer. The control in the same row is a client that did not ask, whose Get of the same
 // key is a direct get, so the wire reading sees one when it is sent.
 func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.T) {
+	t.Parallel()
 	const bucket = "kv_message_reads"
 	const key = "ses_live"
 	// The watcher's direct-get subscription sees this marker. It names a stream that does not

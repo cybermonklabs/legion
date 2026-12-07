@@ -473,6 +473,9 @@ export interface ReadSessionAnswersOptions {
    *  plain path segment keeps the cache in memory only. */
   readonly env: Readonly<Record<string, string | undefined>>;
   readonly fetchImpl?: typeof fetch | undefined;
+  /** The `User-Agent` the read sends, the host program that reads (`DispatchClient`'s
+   *  `userAgent`). A request that joins a read already in flight sends nothing of its own. */
+  readonly userAgent?: string | undefined;
   /** The request's own abort: it stops this call's wait, never the shared read. */
   readonly signal?: AbortSignal | undefined;
   /** The clock (epoch ms): the read time, the 404 back-off and the window of a list of the
@@ -668,13 +671,16 @@ export async function readSessionAnswers(
   }
   let read = current.inFlight;
   if (read === undefined) {
-    // The client runs the read once: an answer of no route is this read's own (`isNoAnswersRoute`,
+    // The client waits out a refusal Dispatch made before the read ran, as it does for any read,
+    // within this read's deadline (`READ_TIMEOUT_MS`), and runs no no-route retry
+    // (`retryNoRoute: false`): an answer of no route is this read's own (`isNoAnswersRoute`,
     // `NO_ROUTE_BACKOFF_MS`), and that 5-minute back-off, not the client's waits, is what carries
-    // the request past a release rolling out, within this call's deadline. The deadline is the
-    // client's own, so its credential is given the read less the request's reserve.
+    // the request past a release rolling out. The deadline is the client's own, so its credential
+    // is given the read less the request's reserve.
     const client = new DispatchClient(url, dispatch.credential, options.fetchImpl ?? fetch, {
       retryNoRoute: false,
       deadlineMs: READ_TIMEOUT_MS,
+      userAgent: options.userAgent,
     });
     // A replayed agent reads under a token that carries a cut, and Dispatch answers it at that
     // cut whatever the read sends, leaving out each question the records at the cut cannot give:

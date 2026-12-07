@@ -4,7 +4,6 @@ package helper
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -24,13 +23,7 @@ import (
 func TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey(t *testing.T) {
 	t.Parallel()
 	cr := newContractRig(t)
-	b := cr.srv.Broker
-	code, err := b.Login(context.Background(), cr.srv.Hostname)
-	if err != nil {
-		t.Fatalf("Broker.Login: %v", err)
-	}
-	cr.broker.DecideMachineLogin(t, code, true)
-	waitForIssued(t, b)
+	cr.login(t)
 
 	key, err := proof.NewKey()
 	if err != nil {

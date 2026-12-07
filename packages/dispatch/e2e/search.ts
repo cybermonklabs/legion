@@ -1,9 +1,12 @@
-/** The search fixture the palette rows are read over, and the control that opens it. Shared by
- *  `search.e2e.ts` and the rows of that family which run against a recording
- *  (`search.stub.e2e.ts`). */
+/** Shared search fixtures and browser controls. */
 import type { Page } from "@playwright/test";
 
 import { createComment, createIssue, createMessage, createProject } from "./api";
+
+// Match both search routes. The client chooses between them with everyBuildReadsSearch.
+export const searchPath = (url: URL): boolean =>
+  url.pathname === "/api/v1/search" || url.pathname === "/api/v1/search/results";
+
 export const searchTerm = "astrolabe";
 export const searchSpec =
   "# Instruments\n\nThe astrolabe measures altitude. Every astrolabe is brass.\n";

@@ -183,9 +183,9 @@ const cutoverEntrySweep = time.Second
 //     (ResumeSlottedWorker) wrote it while S stood in merging, at the assignment the merger's
 //     phase row names, and the merger's READY moved S to `awaiting_merge` before the start ran,
 //     where that release kept no slot for it to take. After the upgrade it is still S's owed
-//     start: 20261110233602 takes its slot mark off, since merging holds no slot, so it is
-//     claimable at once, and the fill of 20261111225552, which reads only a marked start, leaves
-//     it as it stood, with no entry. A claim takes such a row by the row's id, which it never
+//     start. Migration 20261110233602 clears the slot mark on old starts like this one, so it
+//     is claimable at once. The fill of 20261111225552 reads only marked starts and leaves
+//     this one as it stood, with no entry. A claim takes such a row by the row's id, which it never
 //     delivered (supervise's queue), so the merger is given its task once. A start already
 //     covers S's merger (StartFor answers false), so the repair passes over it.
 //
@@ -202,12 +202,10 @@ const cutoverEntrySweep = time.Second
 //
 //   - The repair writes one record naming 2 mergers, G and E: the selection of
 //     cutoverMergerRepair, read on the ten kinds of merger the old record holds.
-//   - Its line for each of them names the slot mark of the start it owed, and that mark is the one
-//     workflow.StartOrOwe writes for a start of `merging`, read here from a start StartOrOwe
-//     writes for a control issue in `merging` inside a transaction the test rolls back. The start
-//     takes the mark the slot rule gives `merging` and no mark of the repair's own (decision D9
-//     of dispatch://INFRA-3274's plan), which is no mark, since `merging` holds no slot
-//     (record.KeepsSlot), so it is claimable at once, as any start of `merging` is.
+//   - Each line names the slot mark of the start it owed. The test compares it to a control
+//     start workflow.StartOrOwe writes in a transaction the test rolls back. The repair uses
+//     record.SlotRule.KeepsSlotAt through StartOrOwe, not a rule of its own. G, E and the
+//     control issue have no live binding, so their merging starts carry no slot mark.
 //   - E's merger is not started while its gate is closed, and gets exactly one merging task once
 //     the test opens the gate. The opening approves version 2 of the spec over the version 1 the
 //     upgrade recorded the merger's phase as having taken (20261119203047_design_news), so the
@@ -231,13 +229,13 @@ const cutoverEntrySweep = time.Second
 //     that another start also starts gets one task, not two (spec R2).
 //
 // The second boot: G's merger completes with no merge, which records a READY head on its phase
-// row again, the idle release suspends it again, and the test deletes the backstop row that
-// release armed. G then matches the repair's selection again. The daemon boots again on the same
-// store, and the repair starts nothing: G's merger gets no start, and the boot's one record of the
-// repair names 0 mergers. A repair keyed on anything that changes at each boot would start G
-// again here. T's tester is still not started. Once the outbox holds no Dispatch message, Dispatch
-// has received exactly one cutover message on G and one on E over both boots, and none on A, D,
-// O, B, N, C, T or S.
+// row again, and the idle release suspends it again and arms no backstop for it, since its
+// completion stands (dispatch://INFRA-2746 R1). G then matches the repair's selection again. The
+// daemon boots again on the same store, and the repair starts nothing: G's merger gets no start,
+// and the boot's one record of the repair names 0 mergers. A repair keyed on anything that changes
+// at each boot would start G again here. T's tester is still not started. Once the outbox holds
+// no Dispatch message, Dispatch has received exactly one cutover message on G and one on E over
+// both boots, and none on A, D, O, B, N, C, T or S.
 func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 	t.Parallel()
 	rig := newCutoverRig(t)
@@ -323,6 +321,7 @@ func TestTheCutoverStartsTheMergersTheOldBuildLeftStopped(t *testing.T) {
 		t.Fatalf("E's merger was launched by %v while its tree's design gate was closed, want no start", cutoverMethods(launched))
 	}
 	approved := 2
+	rig.board.approve("spec-"+rig.e.key, approved, 2)
 	putOutboxGate(t, rig.pool, rig.records, record.DesignGate{Issue: rig.e.key, Step: record.DesignStepSpec, ArtifactID: "spec-" + rig.e.key,
 		LatestVersion: 2, ApprovedVersion: &approved, EverOpened: true})
 	// The held start waits on its row's backoff, up to the outbox's 64 seconds
@@ -515,6 +514,10 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 	}
 	rig.child = cfg.Project + "-11"
 	rig.board.place(rig.child, workflow.PhaseStatus(phase.Implementing), rig.d.key, false)
+	// Dispatch shows E's spec as its closed gate records it, the approval at 1 and version 2
+	// latest: the boot's gate seed of that closed step reads it and changes nothing, and the read
+	// before E's merger starts finds it standing once the test approves version 2 (below).
+	rig.board.approve("spec-"+rig.e.key, 1, 2)
 	rig.seed(t)
 	if _, err := st.Migrate(ctx); err != nil {
 		t.Fatalf("migrate the record legion-v19.57.3 left to this head's schema: %v", err)
@@ -553,9 +556,12 @@ func newCutoverRig(t *testing.T) *cutoverRig {
 			rig.te.key, entry, given, served)
 	}
 
-	rig.rt = &releaseRuntime{Runtime: fake.NewRuntime(), onImage: true, sandboxName: "legion-" + project + "-cutover"}
+	rig.rt = &releaseRuntime{Runtime: fake.NewRuntime(), image: runtime.PodImageConfigured, sandboxName: "legion-" + project + "-cutover"}
 	rig.rt.InPod = true
 	rig.o = fakeRuntime(rig.rt, rig.built)
+	// These stand-ins do not report turn-end activity. Use a clock that fires the daemon's
+	// grace timer so a merger can take its next task when the report never arrives.
+	rig.o.clock = supervise.RealClock{}
 	rig.o.workflowTokens = &workflowTokenRecorder{}
 	rig.o.githubAPI = rig.github(t)
 	rig.o.idleTick = cutoverIdleTick
@@ -630,8 +636,8 @@ func cutoverReleaseStore(t *testing.T) (*store.Store, string) {
 // that entry, since it reads only a start that still carries the slot mark: S's merger is the
 // only one with a start owed, the start that release's slot repair (cutoverSlotRepairTask) wrote
 // at the assignment the merger's phases row names, waiting for a slot (needsSlot, which that
-// release's StartOrOwe set on every start it wrote), and 20261110233602 takes that mark off
-// first, since merging holds no slot. T's tester is the one other role with a phases
+// release's StartOrOwe set on every start it wrote). Migration 20261110233602 clears the mark
+// from that old start before the fill. T's tester is the one other role with a phases
 // row: it holds the assignment that release minted when it started the tester on testing, and the
 // tester's claim served it, so the fill puts the tester at entry 1, given and served, too. No
 // other role has a phases row here, and its claim holds no token.
@@ -781,7 +787,11 @@ func (r *cutoverRig) startOrOweMark(t *testing.T) bool {
 	if err := r.records.PutIssue(ctx, tx, control); err != nil {
 		t.Fatalf("record the control issue: %v", err)
 	}
-	task, err := r.engine.ResumeTask(ctx, tx, control)
+	s, err := r.engine.PromotedScope(ctx, tx, control, claim.RoleMerger)
+	if err != nil {
+		t.Fatalf("read the control issue's scope for its merger: %v", err)
+	}
+	task, err := r.engine.ResumeTask(ctx, tx, s)
 	if err != nil {
 		t.Fatalf("compose the control issue's resume task: %v", err)
 	}
@@ -790,7 +800,7 @@ func (r *cutoverRig) startOrOweMark(t *testing.T) bool {
 		ResumeTask: true, RuleResume: true}, time.Now()); err != nil {
 		t.Fatalf("owe the control issue's merger a start: %v", err)
 	}
-	run, err := r.records.RoleRun(ctx, tx, r.token(t, control.Key, claim.RoleMerger), control.Key, claim.RoleMerger, control.Generation)
+	run, err := r.records.RoleRun(ctx, tx, r.token(t, control.Key, claim.RoleMerger), control, claim.RoleMerger)
 	if err != nil {
 		t.Fatalf("read the control issue's queued start: %v", err)
 	}
@@ -1004,18 +1014,25 @@ func (r *cutoverRig) bootsApplied(t *testing.T) int {
 	return applied
 }
 
-// releaseAgain has the idle release take issue's pod again, and then deletes the backstop row
-// that release armed for the merger. The pass takes a pod whose live claims are idle, have
-// reported since their last turn that they run no background work, and have been quiet for the
-// idle period (workflow.IdleRelease). cutoverAgent makes no activity report of its own, so the
-// test writes that report on the issue's claim rows and back-dates the rows past the period, as
+// releaseAgain has the idle release take issue's pod again, and holds that the release armed no
+// backstop for the merger. The merger's completion stands on its phase row (its READY head)
+// while the issue stays in merging on an open pull request, so it owes its phase nothing, and a
+// release arms no backstop for a released claim that owes nothing and holds no task that no turn
+// has confirmed (dispatch://INFRA-2746 R1, armBackstops): any work it gets later comes as a
+// task or a message of the daemon's, which wakes the pod once it is sent.
+// The release arms its backstops before it forgets its mark (ClearIssueRelease), so once the
+// merger stands suspended by `released` and the mark is gone, every backstop that release arms is
+// in the table. The pass takes a pod whose live claims are idle, have reported since their last
+// turn that they run no background work, and have been quiet for the idle period
+// (workflow.IdleRelease). cutoverAgent makes no activity report of its own, so the test writes
+// that report on the issue's claim rows and back-dates the rows past the period, as
 // idle_release_test.go's rig does, and refreshes the listener's ready report, without which the
 // pass releases nothing. It does both at every poll, since a write of the claim's own in between
 // moves the rows forward again.
 func (r *cutoverRig) releaseAgain(t *testing.T, issue cutoverIssue) {
 	t.Helper()
 	ctx := context.Background()
-	r.await(t, "the idle release to suspend "+issue.key+"'s merger and arm its backstop", func() bool {
+	r.await(t, "the idle release to suspend "+issue.key+"'s merger and forget its mark", func() bool {
 		if _, err := r.pool.Exec(ctx, `update claims set updated_at = now() - interval '30 minutes',
 			activity_at = now() - interval '25 minutes', activity_background = false, activity_kinds = '',
 			activity_next_reminder_at = null where issue = $1`, issue.key); err != nil {
@@ -1029,16 +1046,20 @@ func (r *cutoverRig) releaseAgain(t *testing.T, issue cutoverIssue) {
 		if held.State != string(supervise.StateSuspended) || held.SuspendedBy != string(supervise.SuspendedByReleased) {
 			return false
 		}
-		var releasing, armed bool
-		if err := r.pool.QueryRow(ctx, `select exists (select 1 from issue_releases where issue = $1),
-			exists (select 1 from pod_wake_backstops where issue = $1 and role = $2 and not fired)`, issue.key, string(claim.RoleMerger)).Scan(&releasing, &armed); err != nil {
+		var releasing bool
+		if err := r.pool.QueryRow(ctx, `select exists (select 1 from issue_releases where issue = $1)`, issue.key).Scan(&releasing); err != nil {
 			t.Fatalf("read the release of %s: %v", issue.key, err)
 		}
-		return !releasing && armed
+		return !releasing
 	})
-	tag, err := r.pool.Exec(ctx, `delete from pod_wake_backstops where issue = $1 and role = $2`, issue.key, string(claim.RoleMerger))
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("delete the backstop the release armed for %s's merger = %v rows, %v; want the one", issue.key, tag.RowsAffected(), err)
+	var armed int
+	if err := r.pool.QueryRow(ctx, `select count(*) from pod_wake_backstops where issue = $1 and role = $2 and not fired`,
+		issue.key, string(claim.RoleMerger)).Scan(&armed); err != nil {
+		t.Fatalf("read the backstops of %s's merger: %v", issue.key, err)
+	}
+	if armed != 0 {
+		t.Fatalf("the release of %s armed %d open backstops for its merger, want none: its completion stands, so it owes its phase nothing (dispatch://INFRA-2746 R1)",
+			issue.key, armed)
 	}
 }
 

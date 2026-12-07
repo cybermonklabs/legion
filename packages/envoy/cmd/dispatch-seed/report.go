@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/answerswindow"
 	"github.com/sjawhar/envoy/internal/dispatch/prioritystore"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -158,6 +159,11 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 			group by e.type order by e.type`},
 		{"rows with an embedding", `select kind || '=' || count(*) filter (where embedding is not null) || '/' || count(*)
 			from embeddings group by kind order by kind`},
+		// A document, an ask, a comment and a message are embedded in windows of their blocks, and
+		// the seed gives a vector to one window of every other one of them (embeddedRows), so the
+		// row counts above are windows and this is how many of their owners hold a vector.
+		{"owners with an embedded window", `select kind || '=' || count(distinct split_part(id, '#', 1)) filter (where embedding is not null) ||
+			'/' || count(distinct split_part(id, '#', 1)) from embeddings where kind in ` + refs.WindowKinds + ` group by kind order by kind`},
 		{"issues with a repository of their own", `select count(*) || ' of ' || (select count(*) from issues) from issues where repo is not null`},
 		{"graph edges by kind", `select kind || '->' || to_kind || '=' || rows from (
 			select kind, to_kind, count(*) as rows from graph_edges group by 1, 2) e order by kind, to_kind`},
@@ -189,6 +195,14 @@ func (r *seedRun) reportDistributions(ctx context.Context) error {
 			       ' issues in backlog or icebox'
 			from events e join issues i on i.key = e.issue_key
 			where ` + statusMoveEvent},
+		// Every other `issue.updated` the seed writes is a re-rank after the newest move of an issue
+		// in backlog or icebox (planIssueUpdates): an entry of events_issue_state above that move,
+		// which events_backlog_moves does not hold.
+		{"re-ranks", `select 're-ranks=' || count(*) || ' over ' || count(distinct i.key) || ' issues, ' ||
+			       count(*) filter (where i.status in (` + priorityBacklogStatuses + `)) ||
+			       ' of them on an issue in backlog or icebox now'
+			from events e join issues i on i.key = e.issue_key
+			where e.type = 'issue.updated' and not (` + statusMoveEvent + `)`},
 	}
 	for _, item := range readings {
 		rows, err := r.database.Pool.Query(ctx, item.query)

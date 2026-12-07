@@ -27,8 +27,8 @@ import (
 // What the consumer's own ack floor reads there is the server's business and not the daemon's,
 // and the two servers this repository runs answer differently for exactly this consumer: on
 // nats-server 2.10.22, which `.github/ci-images.yaml` pins for CI, it stands at 0, behind the two
-// messages the consumer can never deliver; on 2.15.1, which `skill://legion-worker/references/
-// tools.md` tells a pod to run, it is initialised at the stream's last sequence, 2, level with the
+// messages the consumer can never deliver; on 2.15.1, which the root README.md ("Development")
+// tells a Legion pod to run, it is initialised at the stream's last sequence, 2, level with the
 // target. Both readings carry the same facts — nothing pending and nothing awaiting an ack — so a
 // test that asserted the floor stood short of the target measured the server rather than this
 // code, and was red on the documented pod route while green in CI (dispatch://INFRA-3027).
@@ -491,7 +491,7 @@ func factMarks() Handler {
 func pullRequestOpenedEnvelope(t *testing.T, number int) []byte {
 	t.Helper()
 	return envelopeJSON(t, fmt.Sprintf("pr-opened-%d", number), "github", fmt.Sprintf(`{"action":"opened","author":"author","base_ref":"main",`+
-		`"body":"Dispatch: LEGION-208","head_ref":"legion/LEGION-208","head_sha":"head-%d","kind":"pr","merged":"false","number":"%d",`+
+		`"body":"Dispatch: LEGION-208","head_ref":"legion/LEGION-208","head_repo":"sjawhar/legion","head_sha":"head-%d","kind":"pr","merged":"false","number":"%d",`+
 		`"repo":"sjawhar/legion","title":"a pull request","updated_at":"2026-09-23T00:00:00Z","url":"https://github.com/sjawhar/legion/pull/%d"}`,
 		number, number, number))
 }

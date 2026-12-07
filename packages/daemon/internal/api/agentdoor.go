@@ -12,7 +12,7 @@ import (
 // ClaimRequest is what every action of the agent door names (agentDoor): the agent on Role of
 // Issue, under the caller's controller grant. Role is a workflow role or `architect`; the
 // project controller is no role here, so the controller's own agent cannot be named at all
-// (claim.IsRole, whose six roles the controller is not one of). The six actions take the same
+// (claim.IsBuiltin, whose six roles the controller is not one of). The six actions take the same
 // three members, so they take one type.
 type ClaimRequest struct {
 	GrantID string `json:"grantId"`
@@ -125,9 +125,11 @@ type claimTarget struct {
 // as what starts it (refuseState, holdSentences). The compaction is the one request let past such
 // a suspension at this door (agentAction.controllerPassesHold).
 //
-// The controller is refused its own agent here and nowhere else: the token is built from the
-// issue and the role, and no issue's role spells the controller's token (claim.ControllerToken),
-// so a role this check takes can never name it.
+// The controller is refused its own agent here and nowhere else: the token is the claim of the
+// agent that works the role's step of the issue (workerToken), which the issue's role names, and
+// no issue's role spells the controller's token (claim.ControllerToken), so a role this check
+// takes can never name it. That claim is read from the record once the grant is the
+// controller's, so nothing of any claim is read for another grant.
 func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentAction) (claimTarget, bool) {
 	var req ClaimRequest
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r,
@@ -139,16 +141,10 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 		return claimTarget{}, false
 	}
 	role := claim.Role(req.Role)
-	if !claim.IsRole(role) {
+	if !claim.IsBuiltin(role) {
 		s.writeFailure(w, r, http.StatusBadRequest, "INVALID_ROLE", fmt.Sprintf(
 			"role must be one of %s; the project's controller is none of them, and %s",
 			roleList(), op.invalidRole))
-		return claimTarget{}, false
-	}
-	token, err := claim.NewToken(s.project, req.Issue, role)
-	if err != nil {
-		s.logFailure("api: build the claim token of "+op.name, "issue", req.Issue, "role", req.Role, "error", err)
-		s.writeFailure(w, r, http.StatusInternalServerError, "CLAIM_TOKEN_FAILED", err.Error())
 		return claimTarget{}, false
 	}
 	grant, ok := s.redeem(w, r, req.GrantID)
@@ -157,6 +153,12 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	}
 	if !grant.Controller {
 		s.writeFailure(w, r, http.StatusForbidden, "CONTROLLER_REQUIRED", op.name+" requires a controller grant")
+		return claimTarget{}, false
+	}
+	token, err := s.workerToken(r.Context(), req.Issue, role)
+	if err != nil {
+		s.logFailure("api: build the claim token of "+op.name, "issue", req.Issue, "role", req.Role, "error", err)
+		s.writeFailure(w, r, http.StatusInternalServerError, "CLAIM_TOKEN_FAILED", err.Error())
 		return claimTarget{}, false
 	}
 	by := supervise.SuspendedByController
@@ -174,7 +176,8 @@ func (s *server) agentDoor(w http.ResponseWriter, r *http.Request, op agentActio
 	return claimTarget{machine: m, token: token, issue: req.Issue, role: role, by: by}, true
 }
 
-// roleList names the roles a claim can be on, in claim.Roles' order.
+// roleList names Legion's six roles, in claim.Roles' order: the roles this door and the operator's
+// spawn route take (claim.IsBuiltin).
 func roleList() string {
 	names := make([]string, 0, len(claim.Roles))
 	for _, role := range claim.Roles {
