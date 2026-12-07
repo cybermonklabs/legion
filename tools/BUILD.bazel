@@ -67,6 +67,8 @@ filegroup(
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/pins:all_files",
         "//tools/bazelci/s3record:all_files",
+        "//tools/ci/cmd/pr-title-repair:all_files",
+        "//tools/ci/internal/prtitle:all_files",
         "//tools/cmd/ci-composite:all_files",
         "//tools/internal/testcheckout:all_files",
         "//tools/models/cmd/models:all_files",
