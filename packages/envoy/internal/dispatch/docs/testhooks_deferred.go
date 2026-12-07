@@ -16,27 +16,24 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// The deferred-write faults let cmd/dispatch's TestADeferredVersionWritesItsTypedNodesInItsOwnCommit
-// run each control of c-deferred-typed-nodes: a fault armed for a document leaves one step of the
-// typed-node pass out of the document's next write above the deferral bound on this process
-// (indexDeferredVersion), and that write takes it, so it reaches one write and no other. One fault,
-// FaultStrayServes, is the block-index reconciliation's instead: the process's next block-index
-// pass of the document takes it (indexOwedDocument), which is how
-// TestAnEarlierBuildDatesADeferredVersionsPairsAsAFirstIndexing runs the third control of
-// c-earlier-build-dating. A service built without Deps.TestHooks arms none, and every write and
-// every pass runs whole.
+// The deferred-write faults let a test leave one step of the typed-node pass out of a document's
+// next write above the deferral bound on this process (indexDeferredVersion): that write takes the
+// fault armed for the document, so it reaches one write and no other. The stray-serves fault
+// (FaultStrayServes) has the process's next block-index pass of the document state one relation
+// the version does not hold (indexOwedDocument), which that pass takes. A service built without
+// Deps.TestHooks arms neither, and every write and every pass runs whole.
 
 var (
-	// ErrDeferredWriteFault refuses a fault no step of the pass answers to.
+	// ErrDeferredWriteFault refuses a fault no write or pass answers to.
 	ErrDeferredWriteFault = errors.New("unknown deferred-write fault")
-	// ErrDeferredWriteFaultArmed refuses a fault for a document whose next deferred write holds
-	// one already.
-	ErrDeferredWriteFaultArmed = errors.New("a deferred-write fault is already armed for this document")
+	// ErrDeferredWriteFaultArmed refuses a fault for a document whose next write or pass that the
+	// fault reaches holds one already.
+	ErrDeferredWriteFaultArmed = errors.New("a fault is already armed for the document's next write or pass that it reaches")
 )
 
 // DeferredWriteFault names the step of the typed-node pass a test leaves out of a document's next
-// write above the deferral bound, or the relation a test has the document's next block-index
-// reconciliation state beside its own (FaultStrayServes).
+// write above the deferral bound, or the relation a test has the document's next block-index pass
+// state beside its own (FaultStrayServes).
 type DeferredWriteFault string
 
 const (
@@ -53,13 +50,12 @@ const (
 	// FaultKeepGonePointers leaves out the retraction of the pointer tuples at each block the
 	// version removed (refs.AuthoredOmissions.GonePointers).
 	FaultKeepGonePointers DeferredWriteFault = "keep-gone-pointers"
-	// FaultStrayServes is no step of the deferred write, which leaves it armed, but a fault of the
-	// process's next block-index pass of the document (indexOwedDocument): beside what it indexes,
-	// that pass states one relation the version does not hold, a serves from the version's first
-	// paragraph to its first requirement, with the block_refs row that projects it
+	// FaultStrayServes has the process's next block-index pass of the document (indexOwedDocument)
+	// state, beside what it indexes, one relation the version does not hold, a serves from the
+	// version's first paragraph to its first requirement, with the block_refs row that projects it
 	// (strayServesForTest). The census, which holds each row to the tuple it projects, finds
-	// nothing wrong with such a pair, so only a comparison with an earlier build's
-	// reconciliation of the same version finds it.
+	// nothing wrong with such a pair, so only a comparison with an earlier build's reconciliation
+	// of the same version finds it.
 	FaultStrayServes DeferredWriteFault = "reconcile-stray-serves"
 )
 
@@ -71,7 +67,7 @@ var DeferredWriteFaults = []DeferredWriteFault{
 
 // ArmDeferredWriteFault makes the next write of artifactID on this process that leaves its blocks
 // to the block-index reconciliation take fault, or, for FaultStrayServes, the process's next
-// block-index pass of artifactID. One fault is armed for a document at a time.
+// block-index pass of artifactID. Each write and each pass takes one fault at a time.
 func (s *Service) ArmDeferredWriteFault(artifactID string, fault DeferredWriteFault) error {
 	h := s.hooks
 	if h == nil {
@@ -82,6 +78,13 @@ func (s *Service) ArmDeferredWriteFault(artifactID string, fault DeferredWriteFa
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if fault == FaultStrayServes {
+		if h.strayServes[artifactID] {
+			return ErrDeferredWriteFaultArmed
+		}
+		h.strayServes[artifactID] = true
+		return nil
+	}
 	if _, armed := h.faults[artifactID]; armed {
 		return ErrDeferredWriteFaultArmed
 	}
@@ -89,27 +92,38 @@ func (s *Service) ArmDeferredWriteFault(artifactID string, fault DeferredWriteFa
 	return nil
 }
 
-// takeFault takes the fault armed for artifactID where it is the block-index pass's
-// (FaultStrayServes) and reconciliation holds, or the deferred write's (every other) and
-// reconciliation does not, logging it to logger, the taking service's, and leaves a fault of the
-// other armed. A document no such fault is armed for and a service built without Deps.TestHooks
-// answer "" and false.
-func (h *testHooks) takeFault(logger *slog.Logger, artifactID string, reconciliation bool) (DeferredWriteFault, bool) {
+// takeFault takes the fault armed for artifactID's next write above the deferral bound, logging it
+// to logger, the taking service's. A document no such fault is armed for and a service built
+// without Deps.TestHooks answer "" and false.
+func (h *testHooks) takeFault(logger *slog.Logger, artifactID string) (DeferredWriteFault, bool) {
 	if h == nil {
 		return "", false
 	}
 	h.mu.Lock()
 	fault, armed := h.faults[artifactID]
-	armed = armed && (fault == FaultStrayServes) == reconciliation
-	if armed {
-		delete(h.faults, artifactID)
-	}
+	delete(h.faults, artifactID)
 	h.mu.Unlock()
-	if !armed {
-		return "", false
+	if armed {
+		logTo(logger).Info("dispatch: test hook took a deferred-write fault", "room", artifactID, "fault", string(fault))
 	}
-	logTo(logger).Info("dispatch: test hook took a deferred-write fault", "room", artifactID, "fault", string(fault))
-	return fault, true
+	return fault, armed
+}
+
+// takeStrayServes takes FaultStrayServes where it is armed for artifactID's next block-index pass,
+// logging it to logger, the taking service's, and reports whether it was. A service built without
+// Deps.TestHooks answers false.
+func (h *testHooks) takeStrayServes(logger *slog.Logger, artifactID string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.Lock()
+	armed := h.strayServes[artifactID]
+	delete(h.strayServes, artifactID)
+	h.mu.Unlock()
+	if armed {
+		logTo(logger).Info("dispatch: test hook took a deferred-write fault", "room", artifactID, "fault", string(FaultStrayServes))
+	}
+	return armed
 }
 
 // takeDeferredWriteFault takes the fault armed for artifactID's write above the deferral bound
@@ -117,7 +131,7 @@ func (h *testHooks) takeFault(logger *slog.Logger, artifactID string, reconcilia
 // altogether. A document no such fault is armed for and a service built without Deps.TestHooks
 // answer the zero omissions and false.
 func (h *testHooks) takeDeferredWriteFault(logger *slog.Logger, artifactID string) (refs.AuthoredOmissions, bool) {
-	fault, armed := h.takeFault(logger, artifactID, false)
+	fault, armed := h.takeFault(logger, artifactID)
 	if !armed {
 		return refs.AuthoredOmissions{}, false
 	}
@@ -129,8 +143,8 @@ func (h *testHooks) takeDeferredWriteFault(logger *slog.Logger, artifactID strin
 }
 
 // strayServesForTest is what a block-index pass of version of artifactID, written at versionAt,
-// states beside its own facts where FaultStrayServes is armed for the document (takeFault, logged
-// to logger): a serves from the first paragraph of blocks, the version's rendered blocks in
+// states beside its own facts where FaultStrayServes is armed for the document (takeStrayServes,
+// logged to logger): a serves from the first paragraph of blocks, the version's rendered blocks in
 // document order, to their first requirement, asserted, dated at the version's time and signed by
 // the version's writer, as the pass's own assertedLink states a pair's tuple; and the step that
 // writes the block_refs row of that pair, naming the paragraph's node, which the pass queues after
@@ -140,7 +154,7 @@ func (h *testHooks) takeDeferredWriteFault(logger *slog.Logger, artifactID strin
 // writes nothing. Every read is tx's, in the pass's read phase.
 func (h *testHooks) strayServesForTest(ctx context.Context, tx pgx.Tx, logger *slog.Logger, artifactID string, version int, versionAt time.Time, blocks []model.ArtifactBlock) ([]graphstore.UncausedTuple, func(*store.WriteBatch), error) {
 	none := func(*store.WriteBatch) {}
-	if _, armed := h.takeFault(logger, artifactID, true); !armed {
+	if !h.takeStrayServes(logger, artifactID) {
 		return nil, none, nil
 	}
 	var paragraph, requirement string

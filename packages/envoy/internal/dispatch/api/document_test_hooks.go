@@ -225,10 +225,10 @@ func (s *server) releaseLiveWritePause(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, liveWritePauseState{Parked: parked})
 }
 
-// armDeferredWriteFault arms {fault} (docs.DeferredWriteFaults) for the document's next write on
-// this process that leaves its blocks to the block-index reconciliation, which takes it, or, for
-// reconcile-stray-serves, for this process's next block-index pass of the document. 204 once
-// armed; 409 FAULT_ARMED when one already is; 400 FAULT_INPUT for another fault.
+// armDeferredWriteFault arms {fault} (docs.DeferredWriteFaults, docs.ArmDeferredWriteFault) for
+// the one write or pass of the document on this process it reaches, which takes it. 204 once
+// armed; 409 FAULT_ARMED when that write or pass holds one already; 400 FAULT_INPUT for another
+// fault.
 func (s *server) armDeferredWriteFault(w http.ResponseWriter, r *http.Request) {
 	hooks, ok := s.requireDocumentTestHooks(w, r)
 	if !ok {

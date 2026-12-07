@@ -12,7 +12,7 @@ import (
 )
 
 // AcceptedBlockTypes are the types of the blocks whose nodes the transaction that accepts a
-// version states whatever the version's size: a requirement, a check and a plan task (R12).
+// version states whatever the version's size: a requirement, a check and a plan task.
 var AcceptedBlockTypes = []string{"requirement", graphstore.BlockTypeCheck, "plan_task"}
 
 // AuthoredVersion is what the write that accepts a version above the deferral bound hands
@@ -22,10 +22,12 @@ var AcceptedBlockTypes = []string{"requirement", graphstore.BlockTypeCheck, "pla
 //
 // The pass writes nodes and tuples alone, and no document_blocks, document_block_texts or
 // block_refs row: those stay the block-index reconciliation's, which indexes the document later
-// as it would with none of these nodes (spec R16, "Earlier builds"). A build before this one
-// decides a document's first indexing by whether it holds any document_blocks row, so a row
-// written here would have such a build date each new pair of the document's other blocks at the
-// indexed version rather than from the document's refs row.
+// as it would with none of these nodes. A build before this one decides a document's first
+// indexing by whether it holds any document_blocks row, so a row written here would have such a
+// build date each new pair of the document's other blocks at the indexed version rather than from
+// the document's refs row. The next pass that indexes the document reads the store's statement of
+// it while the document owes its block index, so what this pass stated with no row is corrected
+// there whichever write indexes the next version (PlanBlocks).
 type AuthoredVersion struct {
 	Record   IndexedVersion
 	Blocks   []model.ArtifactBlock
@@ -34,8 +36,8 @@ type AuthoredVersion struct {
 }
 
 // AuthoredOmissions are the steps of the authored pass a test hook leaves out of one write (docs'
-// deferred-write faults), so each control of c-deferred-typed-nodes shows its assertion failing
-// without the step it names. The zero value, which every other write carries, leaves out nothing.
+// deferred-write faults), so a test can show its assertion failing without the step it names. The
+// zero value, which every other write carries, leaves out nothing.
 type AuthoredOmissions struct {
 	// Ancestors leaves out the blocks the placement of the version's typed blocks climbs through.
 	Ancestors bool
@@ -51,7 +53,7 @@ type AuthoredOmissions struct {
 // (blocks, fits), the blocks it covers (covered), the blocks it states gone (gone) and the blocks
 // the version holds whose nodes an earlier pass of this kind wrote (kept, authoredMembers), by id,
 // and what it states of them, its nodes, which go in the typed-node pass's one node write, and
-// its tuples, the first of which are the memberships of the nodes it writes afresh.
+// its tuples, the first of which are the memberships of the covered nodes that state none.
 type authoredPass struct {
 	refKey  string
 	blocks  []model.ArtifactBlock
@@ -65,13 +67,14 @@ type authoredPass struct {
 
 // planAuthoredNodes plans the first half of the authored pass: the node of each block it covers
 // (authoredCover) that the store does not hold live under the supertag the version gives it
-// (TypedFacts.supertag, which is block on the room path), with its membership of the document
-// where the store holds no node of it at all, dated at the version's time as the write states it;
-// and, unless the test hook leaves the removal out, the node of each block an earlier pass of this
-// kind wrote that the version no longer holds (authoredMembers), stated gone under the supertag it
-// holds and marked changed, as the block index states a block a version drops (planBlockNodes). A
-// gone node keeps its in_document and its part_of, as the block index leaves them. Every read is
-// q's, in the write's read phase.
+// (TypedFacts.supertag, which is block on the room path), and its membership of the document
+// wherever its node holds no current in_document - one the store holds no node of, or the node the
+// typed-node pass wrote for a decision or a reading a later version retyped, which states none -
+// dated at the version's time as the write states it; and, unless the test hook leaves the removal
+// out, the node of each block an earlier pass of this kind wrote that the version no longer holds
+// (authoredMembers), stated gone under the supertag it holds and marked changed, as the block index
+// states a block a version drops (planBlockNodes). A gone node keeps its in_document and its
+// part_of, as the block index leaves them. Every read is q's, in the write's read phase.
 func planAuthoredNodes(ctx context.Context, q Queryer, versionAt time.Time, facts TypedFacts, version AuthoredVersion) (authoredPass, error) {
 	record := version.Record
 	refKey := record.RefKey
@@ -79,31 +82,32 @@ func planAuthoredNodes(ctx context.Context, q Queryer, versionAt time.Time, fact
 	fits, _ := blockFits(refKey, blocks)
 	cover := authoredCover(blocks, fits, !version.Omit.Ancestors)
 	pass := authoredPass{refKey: refKey, blocks: blocks, fits: fits, covered: map[string]struct{}{}}
-	var addresses []string
+	var ids []string
 	for position, block := range blocks {
 		if cover[position] {
 			pass.covered[block.ID] = struct{}{}
-			addresses = append(addresses, blockNodeAddress(refKey, block.ID))
+			ids = append(ids, block.ID)
 		}
 	}
-	held, err := heldBlockStates(ctx, q, addresses)
+	held, err := heldSupertags(ctx, q, refKey, ids)
 	if err != nil {
 		return authoredPass{}, err
 	}
-	addressAt := 0
+	joined, err := heldMembers(ctx, q, refKey, held)
+	if err != nil {
+		return authoredPass{}, err
+	}
 	for position, block := range blocks {
 		if !cover[position] {
 			continue
 		}
-		address := addresses[addressAt]
-		addressAt++
+		address := blockNodeAddress(refKey, block.ID)
 		supertag := facts.supertag(block.ID, block.Type)
-		state, holds := held[address]
-		if holds && state.state != graphstore.StateGone && state.supertag == supertag {
-			continue
+		state, holds := held[block.ID]
+		if !holds || state.state == graphstore.StateGone || state.supertag != supertag {
+			pass.nodes = append(pass.nodes, blockNode(address, record, versionAt, graphstore.StateLive, supertag, !holds))
 		}
-		pass.nodes = append(pass.nodes, blockNode(address, record, versionAt, graphstore.StateLive, supertag, !holds))
-		if !holds {
+		if _, member := joined[block.ID]; !member {
 			pass.tuples = append(pass.tuples, membership(address, refKey, versionAt, record.Writer))
 		}
 	}
@@ -128,6 +132,32 @@ func planAuthoredNodes(ctx context.Context, q Queryer, versionAt time.Time, fact
 		pass.nodes = append(pass.nodes, blockNode(blockNodeAddress(refKey, id), record, versionAt, graphstore.StateGone, BlockSupertag, true))
 	}
 	return pass, nil
+}
+
+// heldMembers is each block of held, the blocks of the document refKey names whose node the store
+// holds, by id, whose node states its membership of the document now (in_document, read the way
+// the store reads a current relation through heldBlockLinks), one statement through q. A block
+// the store holds no node of states none.
+func heldMembers(ctx context.Context, q Queryer, refKey string, held map[string]heldBlockState) (map[string]struct{}, error) {
+	if len(held) == 0 {
+		return nil, nil
+	}
+	addresses := make([]string, 0, len(held))
+	for id := range held {
+		addresses = append(addresses, blockNodeAddress(refKey, id))
+	}
+	links, err := heldBlockLinks(ctx, q, refKey, addresses, []string{TupleInDocument})
+	if err != nil {
+		return nil, err
+	}
+	document := Target{Kind: graphstore.KindArtifact, ID: refKey}
+	joined := make(map[string]struct{}, len(links))
+	for _, link := range links {
+		if link.target == document {
+			joined[link.block] = struct{}{}
+		}
+	}
+	return joined, nil
 }
 
 // authoredCover is, beside each of blocks, the version's unique blocks with fits whether each
@@ -156,13 +186,7 @@ func authoredCover(blocks []model.ArtifactBlock, fits []bool, climb bool) []bool
 		return cover
 	}
 	placed, parents := placeBlocks(blocks, fits)
-	parentAt := make([]int, len(blocks))
-	for position := range parentAt {
-		parentAt[position] = -1
-	}
-	for at, position := range placed {
-		parentAt[position] = parents[at]
-	}
+	parentAt := ParentPositions(len(blocks), placed, parents)
 	for _, start := range starts {
 		for above := parentAt[start]; above >= 0 && !cover[above]; above = parentAt[above] {
 			if typ := blocks[above].Type; typ == decisionType || typ == readingType {
@@ -172,32 +196,6 @@ func authoredCover(blocks []model.ArtifactBlock, fits []bool, climb bool) []bool
 		}
 	}
 	return cover
-}
-
-// heldBlockState is what the store holds of one block node: its supertag and its state.
-type heldBlockState struct{ supertag, state string }
-
-// heldBlockStates reads, in one statement through q, the supertag and the state of each block node
-// at addresses the store holds, by address.
-func heldBlockStates(ctx context.Context, q Queryer, addresses []string) (map[string]heldBlockState, error) {
-	if len(addresses) == 0 {
-		return nil, nil
-	}
-	rows, err := q.Query(ctx, `select id, supertag, state from graph_nodes where kind = $1 and id = any($2::text[])`, BlockNodeKind, addresses)
-	if err != nil {
-		return nil, fmt.Errorf("read the block nodes the authored pass covers: %w", err)
-	}
-	defer rows.Close()
-	held := make(map[string]heldBlockState, len(addresses))
-	for rows.Next() {
-		var address string
-		var state heldBlockState
-		if err := rows.Scan(&address, &state.supertag, &state.state); err != nil {
-			return nil, fmt.Errorf("read the block nodes the authored pass covers: %w", err)
-		}
-		held[address] = state
-	}
-	return held, rows.Err()
 }
 
 // authoredMembers is, in block id order, each block whose node the store holds live as a member of
@@ -253,13 +251,15 @@ func authoredMembers(ctx context.Context, q Queryer, refKey string) ([]string, e
 //     keeps, with the pairs the covered blocks' `block[]` values write (pointerPairs): each such
 //     pair the store does not assert is asserted, and each tuple the store asserts that no pair
 //     writes is retracted, so a removed block's serves goes with it and a changed serves moves;
-//   - the retraction of the pointer tuples at each removed block (retractGonePointers), unless the
-//     test hook leaves it out, and of the copied_from each states (heldCopiedFrom).
+//   - the removal's retractions at each removed block, as the block index states them
+//     (goneRetractions): every pointer tuple at it, unless the test hook leaves those out, and
+//     the copied_from it states.
 //
 // The part_of placements are what a later plan of the document in the same transaction reads
-// (Held). It writes no row, so the reconciliation that indexes the document later inserts each
-// row afresh and states what that row projects again: a second assertion of the same relation,
-// which changes no relation the store holds now.
+// (Held). It writes no row, so the pass that indexes the document next inserts each row of a
+// document that holds none afresh and states what that row projects again: a second assertion of
+// the same relation, which changes no relation the store holds now. Where the document holds rows
+// already, that pass reads the store's statement of it while it owes its block index (PlanBlocks).
 func (d *DecisionIndexing) planAuthoredTuples(ctx context.Context, q Queryer, pass authoredPass, versionAt time.Time, version AuthoredVersion) error {
 	writer := version.Record.Writer
 	d.stated.Tuples = append(d.stated.Tuples, pass.tuples...)
@@ -277,34 +277,19 @@ func (d *DecisionIndexing) planAuthoredTuples(ctx context.Context, q Queryer, pa
 		return err
 	}
 	d.stated.Tuples = append(d.stated.Tuples, links...)
-	goneNodes := make([]string, len(pass.gone))
-	for index, id := range pass.gone {
-		goneNodes[index] = blockNodeAddress(pass.refKey, id)
-	}
-	if !version.Omit.GonePointers {
-		retracted, err := retractGonePointers(ctx, q, goneNodes, versionAt, writer)
-		if err != nil {
-			return fmt.Errorf("retract the pointers at the typed blocks version %d of %s no longer holds: %w", d.version, d.artifactID, err)
-		}
-		d.stated.Tuples = append(d.stated.Tuples, retracted...)
-	}
-	copies, err := heldCopiedFrom(ctx, q, pass.refKey, pass.gone)
+	removal, err := goneRetractions(ctx, q, pass.refKey, pass.gone, versionAt, writer)
 	if err != nil {
-		return err
+		return fmt.Errorf("state the removal of the typed blocks version %d of %s no longer holds: %w", d.version, d.artifactID, err)
 	}
-	for _, id := range pass.gone {
-		for _, ask := range copies[id] {
-			d.stated.Tuples = append(d.stated.Tuples, graphstore.UncausedTuple{Tuple: graphstore.Tuple{
-				FromKind: BlockNodeKind, FromID: blockNodeAddress(pass.refKey, id), Kind: graphstore.TupleCopiedFrom,
-				ToKind: graphstore.KindAsk, ToID: ask, At: versionAt, Who: writer, Asserted: false,
-			}})
-		}
+	if version.Omit.GonePointers {
+		removal = slices.DeleteFunc(removal, func(tuple graphstore.UncausedTuple) bool { return tuple.Kind != graphstore.TupleCopiedFrom })
 	}
+	d.stated.Tuples = append(d.stated.Tuples, removal...)
 	return nil
 }
 
-// pointerLink is one pointer relation out of a block of the document: the block, by id, the
-// attribute's name, and its far end.
+// pointerLink is one relation out of a block of the document: the block, by id, the relation's
+// kind, a pointer's being its attribute's name, and its far end.
 type pointerLink struct {
 	block, kind string
 	target      Target
@@ -349,7 +334,7 @@ func (p authoredPass) pointerLinks(ctx context.Context, q Queryer, versionAt tim
 	if len(kinds) == 0 {
 		return nil, nil
 	}
-	held, err := heldPointerLinks(ctx, q, p.refKey, addresses, kinds)
+	held, err := heldBlockLinks(ctx, q, p.refKey, addresses, kinds)
 	if err != nil {
 		return nil, err
 	}
@@ -404,10 +389,12 @@ func (l pointerLink) tuple(refKey string, at time.Time, writer model.Actor, asse
 	}}
 }
 
-// heldPointerLinks reads, in one statement through q, each pointer relation of kinds the store
-// asserts now out of the block nodes at addresses, of the document refKey names, read the way the
-// store reads a current relation (graphstore.CurrentTupleRead).
-func heldPointerLinks(ctx context.Context, q Queryer, refKey string, addresses, kinds []string) ([]pointerLink, error) {
+// heldBlockLinks reads, in one statement through q, each relation of kinds the store asserts now
+// out of the block nodes at addresses, of the document refKey names, read the way the store reads
+// a current relation (graphstore.CurrentTupleRead): the pointers the authored pass reconciles
+// (pointerLinks), the memberships it reads (heldMembers), and the links an index pass asserts again
+// (unassertedLinks).
+func heldBlockLinks(ctx context.Context, q Queryer, refKey string, addresses, kinds []string) ([]pointerLink, error) {
 	if len(addresses) == 0 {
 		return nil, nil
 	}
@@ -419,14 +406,14 @@ func heldPointerLinks(ctx context.Context, q Queryer, refKey string, addresses, 
 		where held.asserted
 	`, refKey, addresses, kinds)
 	if err != nil {
-		return nil, fmt.Errorf("read the pointer tuples of the blocks of %s: %w", refKey, err)
+		return nil, fmt.Errorf("read the tuples of the blocks of %s: %w", refKey, err)
 	}
 	defer rows.Close()
 	var held []pointerLink
 	for rows.Next() {
 		var link pointerLink
 		if err := rows.Scan(&link.block, &link.kind, &link.target.Kind, &link.target.ID); err != nil {
-			return nil, fmt.Errorf("read the pointer tuples of the blocks of %s: %w", refKey, err)
+			return nil, fmt.Errorf("read the tuples of the blocks of %s: %w", refKey, err)
 		}
 		held = append(held, link)
 	}

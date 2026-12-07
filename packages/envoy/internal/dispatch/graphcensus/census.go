@@ -216,7 +216,7 @@ type StoreReport struct {
 	LeftOutDocuments []string
 	// OwedBound is the age past which a document's block-index debt is a difference (StoreCensus's
 	// owedBound), and Overdue each document of LeftOutDocuments whose debt is older than it at the
-	// census's snapshot, oldest first, with its owed age (readOverdue, spec R16, "The census").
+	// census's snapshot, oldest first, with its owed age (readOverdue).
 	// Each such debt is a difference (Differences): a debt the reconciliation has not paid in
 	// twenty of its intervals is one a fault keeps owed, and the census would leave out every
 	// difference of that document for as long as it stays owed. A document of which nothing is
@@ -224,14 +224,6 @@ type StoreReport struct {
 	// owed for ever, and holds no block.
 	OwedBound time.Duration
 	Overdue   []OwedDebt
-}
-
-// OwedDebt is one document's block-index debt as the census dates it (owedSinceRead): the
-// document's id, when the uninterrupted debt began, and its age at the census's snapshot.
-type OwedDebt struct {
-	Document string
-	Since    time.Time
-	Age      time.Duration
 }
 
 // StoreOnlyReport is one tuple kind no table projects: how many relations of it the store states
@@ -305,9 +297,9 @@ func (r *StoreReport) Unpopulated() []string {
 }
 
 // Refused reports whether the census refuses. It passes only where it checked more than zero
-// rows of every kind it covers and found no difference in either direction (R19) and no
-// block-index debt older than its bound (Overdue), and where every
-// far end of a kind no table projects resolves. A total over the kinds is no such proof: two
+// rows of every kind it covers and found no difference in either direction and no block-index
+// debt older than its bound (Overdue), and where every far end of a kind no table projects
+// resolves. A total over the kinds is no such proof: two
 // empty sides of one kind agree, and one kind's rows say nothing about another's, so a census
 // whose comments carried every row would pass while it proved nothing of the blocks, the roles or
 // the sessions. One of the tie kinds is one exception: no row, no node and no
@@ -357,65 +349,27 @@ func (r *StoreReport) Refused() bool {
 // dangling-citation counter reads its returning set through: nil where the caller has none, and
 // then a census whose restore owes a return of the main shape ends in ErrNoReturnDeclined.
 //
-// owedBound is the age past which a document's block-index debt is itself a difference (spec
-// R16, "The census"; readOverdue). This package cannot read docs, so the caller passes it, as it
-// passes declined: docs.BlockIndexOwedBound, twenty of the block-index reconciliation's
-// intervals, in every caller but a test that holds the census to a bound of its own.
+// owedBound is the age past which a document's block-index debt is itself a difference
+// (readOverdue). This package cannot read docs, so the caller passes it, as it passes declined:
+// docs.BlockIndexOwedBound, twenty of the block-index reconciliation's intervals, in every caller
+// but a test that holds the census to a bound of its own.
 func StoreCensus(ctx context.Context, databaseURL string, sizing bool, declined ReturnDeclined, owedBound time.Duration) (*StoreReport, error) {
 	return storeCensus(ctx, databaseURL, sizing, declined, owedBound, censusHooks{})
 }
 
-// OwedRule is how the store census reads the debts of the documents that still owe their block
-// index (spec R16, "The census"): the differences of the block and block_ref kinds in such a
-// document (projection.nodeLeftOut and projection.rowLeftOut), and the age of its debt
-// (readOverdue). Every census but a test's reads OwedRuleLeaveOut; each other rule is a fault of
-// one part of it, which StoreCensusForTest takes.
-type OwedRule int
-
-const (
-	// OwedRuleLeaveOut leaves each such difference out and counts it (KindReport.LeftOut), and
-	// names as a difference each document it left one out of whose debt is older than the bound,
-	// dated from the earlier of its mark and its first unindexed markdown version (owedSinceRead).
-	OwedRuleLeaveOut OwedRule = iota
-	// OwedRuleUncounted leaves each out and counts none: a test's fault, which the count a census
-	// beside it reads with the rule off tells apart (StoreCensusForTest).
-	OwedRuleUncounted
-	// OwedRuleNoOverdue names no debt older than the bound: a test's fault, the overdue rule
-	// removed.
-	OwedRuleNoOverdue
-	// OwedRuleAgeFromLatestVersion dates each debt from the document's latest markdown version, as
-	// the block-index tick's log dates it (refs.OwedBlockIndexDebts): a test's fault.
-	OwedRuleAgeFromLatestVersion
-	// OwedRuleEveryOwedDocument names each document that owes its block index whose debt is older
-	// than the bound, whether or not the census left a difference of it out: a test's fault.
-	OwedRuleEveryOwedDocument
-	// OwedRuleAgeWithoutTheMark dates each debt from the version history alone, without the mark
-	// (store_owed_at): a test's fault.
-	OwedRuleAgeWithoutTheMark
-)
-
-// StoreCensusForTest is StoreCensus without the sizing, the debts of the documents that owe their
-// block index read under rule, and answers beside its report the kinds as the same census reads
-// them again in its own snapshot with the rule of leaving their differences out turned off, each
-// such difference a difference as before the rule. A test holds the census's count left out
-// (StoreReport.LeftOut) to what that second read reports beyond the first, so a census that left
-// out what it did not count, or counted what it did not leave out, fails it.
-func StoreCensusForTest(ctx context.Context, databaseURL string, declined ReturnDeclined, owedBound time.Duration, rule OwedRule) (*StoreReport, []KindReport, error) {
-	var ruleOff []KindReport
-	report, err := storeCensus(ctx, databaseURL, false, declined, owedBound, censusHooks{rule: rule, ruleOff: &ruleOff})
-	return report, ruleOff, err
-}
-
-// censusHooks are what a test changes of one census. afterKind runs once each kind has been read
-// and before anything after it is, on the census's own context, and its error ends the census:
-// it is how a test commits a write between two of the census's reads and asks whether the reads
-// after it still answer the snapshot the first one took; nil runs nothing. rule is how the census
-// reads the debts of the documents that still owe their block index (OwedRule). ruleOff, where it
-// is not nil, receives every kind read again in the same snapshot with their differences counted.
+// censusHooks are what a test changes of one census, each of which the zero value leaves as every
+// census reads it. afterKind runs once each kind has been read and before anything after it is,
+// on the census's own context, and its error ends the census: it is how a test commits a write
+// between two of the census's reads and asks whether the reads after it still answer the snapshot
+// the first one took; nil runs nothing. owedSince and owedDocuments are what the census dates the
+// block-index debts of the documents that owe their block index by and of (owedDating), and
+// ruleOff, where it is not nil, receives every kind read again in the same snapshot with the rule
+// of the owed documents off: no difference left out (StoreCensusForTest).
 type censusHooks struct {
-	afterKind func(ctx context.Context, kind string) error
-	rule      OwedRule
-	ruleOff   *[]KindReport
+	afterKind     func(ctx context.Context, kind string) error
+	owedSince     string
+	owedDocuments []string
+	ruleOff       *[]KindReport
 }
 
 // storeCensus is StoreCensus with hooks, which only a test sets (censusHooks).
@@ -453,14 +407,15 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 			Scan(&report.ReadSeq, &report.OwedDocuments); err != nil {
 			return nil, fmt.Errorf("read the census's read sequence and the documents that owe their block index: %w", err)
 		}
-		if report.Kinds, report.LeftOutDocuments, err = censusOfKinds(ctx, tx, hooks.afterKind, hooks.rule, false); err != nil {
+		if report.Kinds, report.LeftOutDocuments, err = censusOfKinds(ctx, tx, projections, hooks.afterKind); err != nil {
 			return nil, err
 		}
-		if report.Overdue, err = readOverdue(ctx, tx, report.LeftOutDocuments, owedBound, hooks.rule); err != nil {
+		since, documents := hooks.owedDating(report.LeftOutDocuments)
+		if report.Overdue, err = readOverdue(ctx, tx, documents, owedBound, since); err != nil {
 			return nil, err
 		}
 		if hooks.ruleOff != nil {
-			if *hooks.ruleOff, _, err = censusOfKinds(ctx, tx, nil, hooks.rule, true); err != nil {
+			if *hooks.ruleOff, _, err = censusOfKinds(ctx, tx, withoutLeftOut(projections), nil); err != nil {
 				return nil, err
 			}
 		}
@@ -493,94 +448,6 @@ func storeCensus(ctx context.Context, databaseURL string, sizing bool, declined 
 		report.Sizing = sized
 	}
 	return report, nil
-}
-
-// readOverdue is each document of leftOutIn, the documents the census left a difference out of,
-// whose block-index debt is older than bound at the census's snapshot, oldest first, each dated
-// by owedSinceRead and aged against the snapshot's own time (spec R16, "The census"). Every such
-// document still owes its block index, since only such a document has a difference left out. A
-// test's rule reads it otherwise (OwedRule): none at all, every document that owes its block index
-// whether or not a difference of it was left out, or each dated by another time.
-func readOverdue(ctx context.Context, tx pgx.Tx, leftOutIn []string, bound time.Duration, rule OwedRule) ([]OwedDebt, error) {
-	if rule == OwedRuleNoOverdue {
-		return nil, nil
-	}
-	documents := leftOutIn
-	if rule == OwedRuleEveryOwedDocument {
-		owed, err := tx.Query(ctx, `select artifact_id::text from document_block_versions where version is null`)
-		if err != nil {
-			return nil, fmt.Errorf("read the documents that owe their block index: %w", err)
-		}
-		if documents, err = pgx.CollectRows(owed, pgx.RowTo[string]); err != nil {
-			return nil, fmt.Errorf("read the documents that owe their block index: %w", err)
-		}
-	}
-	if len(documents) == 0 {
-		return nil, nil
-	}
-	rows, err := tx.Query(ctx, owedSinceRead(rule), documents)
-	if err != nil {
-		return nil, fmt.Errorf("date the block-index debts of the documents the census left differences out of: %w", err)
-	}
-	defer rows.Close()
-	var overdue []OwedDebt
-	for rows.Next() {
-		var debt OwedDebt
-		var at time.Time
-		if err := rows.Scan(&debt.Document, &debt.Since, &at); err != nil {
-			return nil, fmt.Errorf("date a document's block-index debt: %w", err)
-		}
-		if debt.Age = at.Sub(debt.Since); debt.Age > bound {
-			overdue = append(overdue, debt)
-		}
-	}
-	return overdue, rows.Err()
-}
-
-// owedSinceRead dates the uninterrupted block-index debt of each document of $1 that still owes
-// its block index (document_block_versions.version null), answering (artifact_id, since, now) in
-// order of since: now is the census's transaction's own time, the snapshot's. The debt runs from
-// the earlier of two times (spec R16, "The census"): the debt's mark, store_owed_at, where the
-// document holds one, which a later mark keeps (docs' oweDocumentIndexStatement,
-// refs.RebuildMarkStatement, docs' roll, StaleBatchMarkStatement and BlockBatchMarkStatement each
-// keep the time a mark holds); and the created_at of the document's first markdown version
-// numbered above the newest version document_indexed_versions records for it, which every index
-// writes, or of its first markdown version where that table records none. So neither a later
-// write nor a mark with no new version moves it. Where the document holds neither, the debt runs
-// from its latest markdown version, and where it holds no markdown version at all, from its own
-// created_at, as the block-index tick dates such a debt (refs.OwedBlockIndexDebts): such a
-// document holds no block, so nothing is left out of it and only a test's rule reads it
-// (OwedRuleEveryOwedDocument).
-//
-// A test's rule dates it otherwise: from the latest markdown version alone, as the tick's log does
-// (OwedRuleAgeFromLatestVersion), or from the version history without the mark
-// (OwedRuleAgeWithoutTheMark).
-func owedSinceRead(rule OwedRule) string {
-	since := `coalesce(least(b.store_owed_at, first_owed.created_at), latest.created_at, a.created_at)`
-	switch rule {
-	case OwedRuleAgeFromLatestVersion:
-		since = `coalesce(latest.created_at, a.created_at)`
-	case OwedRuleAgeWithoutTheMark:
-		since = `coalesce(first_owed.created_at, latest.created_at, a.created_at)`
-	}
-	return `
-		select b.artifact_id::text, ` + since + ` as since, now()
-		from document_block_versions b
-		join artifacts a on a.id = b.artifact_id
-		left join lateral (
-			select v.created_at from artifact_versions v
-			where v.artifact_id = b.artifact_id and v.markdown is not null
-			  and v.number > coalesce((select max(i.version) from document_indexed_versions i
-			                           where i.artifact_id = b.artifact_id), 0)
-			order by v.number limit 1
-		) first_owed on true
-		left join lateral (
-			select v.created_at from artifact_versions v
-			where v.artifact_id = b.artifact_id and v.markdown is not null
-			order by v.number desc limit 1
-		) latest on true
-		where b.artifact_id = any($1::uuid[]) and b.version is null
-		order by since, b.artifact_id`
 }
 
 // storeAbsence says why the database tx reads is no store this build can census, "" where it is
@@ -781,11 +648,10 @@ func readStoreOnly(ctx context.Context, tx pgx.Tx) ([]StoreOnlyReport, error) {
 	})
 }
 
-// censusOfKinds reads every kind of projections in order, running afterKind after each, under
-// rule, or, where ruleOff holds, with the rule of the owed documents off (censusOfKind). Beside
-// the kinds it answers each document, by id and in id order, of which a kind left out a
-// difference.
-func censusOfKinds(ctx context.Context, tx pgx.Tx, afterKind func(ctx context.Context, kind string) error, rule OwedRule, ruleOff bool) ([]KindReport, []string, error) {
+// censusOfKinds reads every kind of projected in order (projections, or a copy of them with no
+// difference left out, withoutLeftOut), running afterKind after each (censusOfKind). Beside the
+// kinds it answers each document, by id and in id order, of which a kind left out a difference.
+func censusOfKinds(ctx context.Context, tx pgx.Tx, projected []projection, afterKind func(ctx context.Context, kind string) error) ([]KindReport, []string, error) {
 	var kinds []KindReport
 	var leftOutIn []string
 	// A kind's names are read before the first kind that binds them and kept for every kind after
@@ -793,7 +659,7 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx, afterKind func(ctx context.Co
 	// read before the first kind whose names read them and kept for every kind after it.
 	read := map[string][]string{}
 	var authors *storedWriters
-	for _, held := range projections {
+	for _, held := range projected {
 		var args []any
 		if held.names != "" {
 			names, done := read[held.names]
@@ -816,7 +682,7 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx, afterKind func(ctx context.Co
 			}
 			args = []any{names}
 		}
-		kind, documents, err := censusOfKind(ctx, tx, held, args, rule, ruleOff)
+		kind, documents, err := censusOfKind(ctx, tx, held, args)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -836,18 +702,14 @@ func censusOfKinds(ctx context.Context, tx pgx.Tx, afterKind func(ctx context.Co
 // each direction with the first reportedDifferences of them, and how many differences it left
 // out (projection.nodeLeftOut, projection.rowLeftOut), and answers beside it the documents it left
 // them out of. args are what the kind's rows bind, none but for a kind that binds its names
-// (projection.names). ruleOff, a test's, reads the kind as if it left nothing out, and rule
-// OwedRuleUncounted, a test's fault, counts none it leaves out.
+// (projection.names).
 //
 // The counts are scalar subqueries of one statement rather than a round trip each, so a census
 // costs one read a kind here. Each subquery is the statement it was on its own, so each is
 // planned and streamed exactly as before; each direction's differences are read in one pass that
 // counts those it holds and those it leaves out, and names the documents it left them out of
 // (foundCounts).
-func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any, rule OwedRule, ruleOff bool) (KindReport, []string, error) {
-	if ruleOff {
-		held.nodeLeftOut, held.rowLeftOut = "", ""
-	}
+func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any) (KindReport, []string, error) {
 	kind := KindReport{Kind: held.name, NodeKind: held.nodeKind, Table: held.table, Note: held.note,
 		Triples: held.tuples != "", CountsUnmarked: held.unmarked != "", EmptyAgrees: held.emptyAgrees,
 		MayBeEmpty: held.mayBeEmpty, CountsLeftOut: held.nodeLeftOut != "" || held.rowLeftOut != ""}
@@ -873,9 +735,7 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any, r
 		return KindReport{}, nil, fmt.Errorf("census of %s: %w", held.name, err)
 	}
 	kind.RowDifferences, kind.NodeDifferences = rowsFound.Held, nodesFound.Held
-	if rule != OwedRuleUncounted {
-		kind.LeftOut = rowsFound.LeftOut + nodesFound.LeftOut
-	}
+	kind.LeftOut = rowsFound.LeftOut + nodesFound.LeftOut
 	var err error
 	if kind.RowDifferences > 0 {
 		kind.ReportedRows, err = readDifferences(ctx, tx, held.name, read.rowsFound, args)
@@ -890,37 +750,6 @@ func censusOfKind(ctx context.Context, tx pgx.Tx, held projection, args []any, r
 		}
 	}
 	return kind, slices.Concat(rowsFound.Documents, nodesFound.Documents), nil
-}
-
-// foundSide is what one pass over a read of one direction's differences answers (foundCounts):
-// how many differences it holds, how many it leaves out, and each document, by id, it left one
-// out of.
-type foundSide struct {
-	Held      int64    `json:"held"`
-	LeftOut   int64    `json:"left_out"`
-	Documents []string `json:"documents"`
-}
-
-// foundCounts is one pass over found, a read of one direction's differences, that answers a
-// foundSide as one jsonb value: the differences whose left_out column is null, which it holds,
-// those whose column names a document, which it leaves out, and those documents, each once.
-func foundCounts(found string) string {
-	return `select jsonb_build_object(
-			'held', count(*) filter (where found.left_out is null),
-			'left_out', count(*) filter (where found.left_out is not null),
-			'documents', coalesce(jsonb_agg(distinct found.left_out) filter (where found.left_out is not null), '[]'::jsonb))
-		from (` + found + `) found`
-}
-
-// leftOutColumn is the left_out column of a read of differences: predicate, over that read's own
-// names, one of a kind's left-out predicates (projection.nodeLeftOut, projection.rowLeftOut), which
-// answers the id of the document the difference is left out in and null where it is not left out,
-// or a null for a kind that leaves none out.
-func leftOutColumn(predicate string) string {
-	if predicate == "" {
-		return `null::uuid as left_out`
-	}
-	return `(` + predicate + `) as left_out`
 }
 
 // kindSides are the reads censusOfKind counts of one kind besides its rows: its node side, and the
@@ -1206,20 +1035,5 @@ func writeDifferences(w io.Writer, kind string, total int64, found []Difference)
 	if total > int64(len(found)) {
 		fmt.Fprintf(w, "census: store kind=%s and %s more difference(s) not printed\n",
 			kind, pgmigrate.Thousands(total-int64(len(found))))
-	}
-}
-
-// writeOverdue prints the first reportedDifferences of the documents whose block-index debt is
-// older than bound, each a difference named with its id, the time its debt began and its owed age
-// in whole seconds, and how many more there are.
-func writeOverdue(w io.Writer, bound time.Duration, overdue []OwedDebt) {
-	for index, debt := range overdue {
-		if index == reportedDifferences {
-			fmt.Fprintf(w, "census: store owed_past_bound and %s more difference(s) not printed\n",
-				pgmigrate.Thousands(int64(len(overdue)-index)))
-			return
-		}
-		fmt.Fprintf(w, "census: store owed_past_bound difference at document %s: its block-index debt runs from %s, owed_age_seconds=%.0f past bound_seconds=%.0f\n",
-			debt.Document, refs.OwedTimeText(debt.Since), debt.Age.Seconds(), bound.Seconds())
 	}
 }

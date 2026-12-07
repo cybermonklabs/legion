@@ -51,7 +51,7 @@ func backfillBlocks(ctx context.Context, database *store.Store, rule int) (KindB
 		after = rows[len(rows)-1].address
 		writable, skipped := writableBlockRows(rows)
 		done.Skipped += skipped
-		written, tuples, err := writeBlockBatch(ctx, database, writable, rule, BlockBatchMarkStatement)
+		written, tuples, err := writeBlockBatch(ctx, database, writable, rule)
 		if err != nil {
 			return done, err
 		}
@@ -198,8 +198,7 @@ var BlockRowsStatement = `
 // The same transaction marks each document it wrote a block of, which is how the block's parent
 // is reached (Backfill): store_owed_at, the column migration 20261116221539 adds, which only this
 // release reads and which its index pass clears once it has stated every block of the document
-// (refs' queueStand), with the marking rule rule in store_owed_rule, through mark: always
-// BlockBatchMarkStatement but for a test's fault (BlockBatchForTest). The
+// (refs' queueStand), with the marking rule rule in store_owed_rule (BlockBatchMarkStatement). The
 // null version the release before this one reads too is left alone, since that release would
 // drain it, write the rows and state nothing. The mark is an update of a row the document already
 // holds: every pass that writes a document's block rows writes that row first, in either release,
@@ -214,7 +213,7 @@ var BlockRowsStatement = `
 // node its insert makes, which this batch does not state itself - its visibility and its state,
 // and its project or its parties where its document has one (statedOf): every node here is new,
 // since a row that already names one is never written.
-func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRow, rule int, mark string) ([]blockRow, int64, error) {
+func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRow, rule int) ([]blockRow, int64, error) {
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		return nil, 0, fmt.Errorf("begin the block batch: %w", err)
@@ -268,7 +267,7 @@ func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRo
 	// In id order and each once, the order lockBlockDocuments took these rows in.
 	owed := slices.Clone(artifacts)
 	slices.Sort(owed)
-	if _, err := tx.Exec(ctx, mark, slices.Compact(owed), rule); err != nil {
+	if _, err := tx.Exec(ctx, BlockBatchMarkStatement, slices.Compact(owed), rule); err != nil {
 		return nil, 0, fmt.Errorf("mark the documents of a block batch owed this release's block index: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -282,21 +281,12 @@ func writeBlockBatch(ctx context.Context, database *store.Store, batch []blockRo
 // (refs.BlockIndexMarkingRule). Every such document is marked, whatever mark it holds: a mark
 // standing there keeps the time it holds, as every other mark of a debt keeps it (docs'
 // oweDocumentIndexStatement, refs.RebuildMarkStatement), so the store census dates the debt from
-// the mark that began it (spec R16, "The census"), and keeps the higher of its rule and $2, so a
-// mark of a higher rule stays that rule's to drain. Where no mark stands the row takes the time of
-// this batch and $2, whatever rule a mark cleared before left on it, since the rule is read only
-// where a mark stands (refs.OwedRuleKept).
+// the mark that began it, and keeps the higher of its rule and $2, so a mark of a higher rule
+// stays that rule's to drain. Where no mark stands the row takes the time of this batch and $2,
+// whatever rule a mark cleared before left on it, since the rule is read only where a mark stands
+// (refs.OwedRuleKept).
 var BlockBatchMarkStatement = `
 	update document_block_versions set store_owed_at = coalesce(store_owed_at, now()),
-		store_owed_rule = ` + refs.OwedRuleKept("", "$2::integer") + `
-	where artifact_id = any($1::uuid[])
-`
-
-// blockBatchRedatingMark is BlockBatchMarkStatement with a test fault that dates a standing mark
-// again (BlockBatchForTest). The store census then dates the debt from that younger mark, so the
-// debt appears younger than it is.
-var blockBatchRedatingMark = `
-	update document_block_versions set store_owed_at = now(),
 		store_owed_rule = ` + refs.OwedRuleKept("", "$2::integer") + `
 	where artifact_id = any($1::uuid[])
 `
@@ -304,20 +294,15 @@ var blockBatchRedatingMark = `
 // BlockBatchForTest runs one batch of the block backfill at the marking rule rule, as the
 // backfill's first batch runs (backfillBlocks): it reads the first rows that name no node
 // (readBlockRows) and writes those it would write (writeBlockBatch), marking each document it
-// wrote a block of with BlockBatchMarkStatement, or, where redate, with blockBatchRedatingMark, a
-// test's fault that dates a standing mark again. It answers the address of each node it named on
+// wrote a block of (BlockBatchMarkStatement). It answers the address of each node it named on
 // its row.
-func BlockBatchForTest(ctx context.Context, database *store.Store, rule int, redate bool) ([]string, error) {
+func BlockBatchForTest(ctx context.Context, database *store.Store, rule int) ([]string, error) {
 	rows, err := readBlockRows(ctx, database, "")
 	if err != nil {
 		return nil, err
 	}
-	mark := BlockBatchMarkStatement
-	if redate {
-		mark = blockBatchRedatingMark
-	}
 	writable, _ := writableBlockRows(rows)
-	written, _, err := writeBlockBatch(ctx, database, writable, rule, mark)
+	written, _, err := writeBlockBatch(ctx, database, writable, rule)
 	if err != nil {
 		return nil, err
 	}

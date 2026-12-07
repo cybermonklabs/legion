@@ -175,7 +175,7 @@ func runPairDatingArm(t *testing.T, build previousBuild, control pairDatingContr
 	requireTypedNodesPath(t, current, database, document.id, citing, blocks)
 	typed := writeTypedNodesVersion(t, current, database, document, typedNodesVersion(t, issue, document, blocks, false, citation), "", typedNodesArm{blocks: blocks})
 	requireTypedNodesRead(t, typed, typedNodesBlocks, document, true)
-	outcome.findings = append(outcome.findings, typedNodesWriteFindings(typed, typedNodesBlocks, document)...)
+	outcome.findings = append(outcome.findings, typedNodesWriteFindings(t, typed, typedNodesBlocks, document)...)
 	requireTypedNodesPath(t, current, database, document.id, typed.number, blocks)
 	outcome.writes = append(outcome.writes, typed)
 	dates := requirePairDatingPremise(t, database, document, typed)
@@ -199,7 +199,7 @@ func runPairDatingArm(t *testing.T, build previousBuild, control pairDatingContr
 	}
 	outcome.findings = append(outcome.findings, pairDatingFindings(t, database, document)...)
 	reconciled := readTypedNodeRows(t, database, document, typed.hook.Read, "once the earlier build's reconciliation indexed the document")
-	findings, repeats := typedNodesStatedFindings(pairDatingReconciled, statedByTypedNodesWrite(docs.StoreRowsForTest{}, typed.committed), typed.committed, reconciled)
+	findings, repeats := typedNodesStatedFindings(t, pairDatingReconciled, statedByTypedNodesWrite(t, docs.StoreRowsForTest{}, typed.committed), typed.committed, reconciled)
 	outcome.findings = append(outcome.findings, findings...)
 	outcome.repeats = append(outcome.repeats, typedNodesRepeats{version: typed.number, tuples: repeats})
 	t.Logf("the %s indexed version %d of %s", builds.previousName(), typed.number, document.id)
@@ -484,16 +484,11 @@ func requireTwinDocumentOwed(t *testing.T, process *dispatchProcess, database *s
 
 // twinDocumentPlaces is the path of positions from the document's top of each block of served,
 // the blocks a version's render holds, by block id: the index of each block among the blocks its
-// placement gives the same parent (refs.PlaceBlocks), after its parent's path.
+// placement gives the same parent (refs.PlaceBlocks, refs.ParentPositions), after its parent's
+// path.
 func twinDocumentPlaces(refKey string, served []model.ArtifactBlock) map[string]string {
 	nodes, placed, parents := refs.PlaceBlocks(refKey, served)
-	parentAt := make([]int, len(nodes))
-	for position := range parentAt {
-		parentAt[position] = -1
-	}
-	for at, position := range placed {
-		parentAt[position] = parents[at]
-	}
+	parentAt := refs.ParentPositions(len(nodes), placed, parents)
 	paths := make([]string, len(nodes))
 	children := map[int]int{}
 	names := make(map[string]string, len(nodes))

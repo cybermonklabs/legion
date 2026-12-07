@@ -14,14 +14,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// The pauses before a write's commit (PauseBeforeOwnRead, PauseBeforeCommit) let a test prove
-// that a write's own transaction states a version's typed blocks: cmd/dispatch's
-// TestADeferredVersionWritesItsTypedNodesInItsOwnCommit parks the write once its statements have
-// run, releases it to read those blocks' rows inside its own transaction and log what it read,
-// keeps it parked before its commit while it reads the same rows on a connection of its own, and
-// then lets it commit. A transaction at read committed also sees rows other transactions
-// committed, so only the test's own read, made after the write's read and before the write's
-// commit, tells the write's rows from another transaction's.
+// The pauses before a write's commit (PauseBeforeOwnRead, PauseBeforeCommit) let a test prove that
+// a write's own transaction states a version's typed blocks: the test parks the write once its
+// statements have run, releases it to read those blocks' rows inside its own transaction and log
+// what it read, keeps it parked before its commit while it reads the same rows on a connection of
+// its own, and then lets it commit. A transaction at read committed also sees rows other
+// transactions committed, so only the test's own read, made after the write's read and before the
+// write's commit, tells the write's rows from another transaction's.
 
 // BeforeCommitReadMessage is the message of the line a live write released from
 // PauseBeforeOwnRead logs once it has read, inside its own transaction and before that
@@ -168,19 +167,14 @@ func utcTimesForTest(value any) any {
 	return value
 }
 
-// TypedBlockNodesForTest is the node of each requirement, check and plan task of blocks, the
+// typedBlockNodesForTest is the node of each requirement, check and plan task of blocks, the
 // rendered blocks of one version of the document whose ref_key is refKey, and of each block
-// their placement climbs through up to the document's top (refs.PlaceBlocks), in document order,
-// each once: the blocks the write that accepts that version states whatever its size.
-func TypedBlockNodesForTest(refKey string, blocks []model.ArtifactBlock) []StoreNodeKey {
+// their placement climbs through up to the document's top (refs.PlaceBlocks,
+// refs.ParentPositions), in document order, each once: the blocks the write that accepts that
+// version states whatever its size.
+func typedBlockNodesForTest(refKey string, blocks []model.ArtifactBlock) []StoreNodeKey {
 	nodes, placed, parents := refs.PlaceBlocks(refKey, blocks)
-	parentAt := make([]int, len(nodes))
-	for position := range parentAt {
-		parentAt[position] = -1
-	}
-	for at, position := range placed {
-		parentAt[position] = parents[at]
-	}
+	parentAt := refs.ParentPositions(len(nodes), placed, parents)
 	wanted := make([]bool, len(nodes))
 	for _, position := range placed {
 		if !slices.Contains(refs.AcceptedBlockTypes, nodes[position].Type) {
@@ -220,7 +214,7 @@ func (l *Ledger) parkBeforeCommit(ctx context.Context) {
 
 // readBeforeCommit reads, in this transaction, the rows of the typed blocks of the tree the
 // transaction wrote to artifactID (writtenRendering), each with the blocks its placement climbs
-// through (TypedBlockNodesForTest), and of the typed blocks of the version of the document before
+// through (typedBlockNodesForTest), and of the typed blocks of the version of the document before
 // the one it wrote, at the addresses the store keys them by over the document's ref_key as this
 // transaction reads it, with the id of the transaction, and logs them on one
 // BeforeCommitReadMessage line. The version before's typed blocks are what a version that removes
@@ -241,7 +235,7 @@ func (l *Ledger) readBeforeCommit(ctx context.Context, artifactID string) {
 		logger.Error(BeforeCommitReadMessage, "room", artifactID, "error", fmt.Errorf("read the document's ref_key, the transaction's id and the version before: %w", err))
 		return
 	}
-	nodes := TypedBlockNodesForTest(refKey, offsetBlocks(l.writtenRendering(artifactID).offsets))
+	nodes := typedBlockNodesForTest(refKey, offsetBlocks(l.writtenRendering(artifactID).offsets))
 	if before != nil {
 		_, blocks, err := VersionBlocks(*before)
 		if err != nil {

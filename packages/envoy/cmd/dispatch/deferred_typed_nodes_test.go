@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -31,11 +32,9 @@ import (
 const (
 	// typedNodesBound is the deployed block-index bound, docs' deferBlockIndexBlocks: a version of
 	// more blocks leaves its block index to the block-index reconciliation, and the server's line
-	// that says so names the bound it applied (typedNodesDeferral's bound=), which a deferred write
-	// reads, so the case runs at this bound and no lowered one.
+	// that says so (docs.BlockIndexDeferredMessage) names the bound it applied (bound=), which a
+	// deferred write reads, so the case runs at this bound and no lowered one.
 	typedNodesBound = 2_000
-	// typedNodesDeferral is the message of that line (docs' IndexDocumentReferences).
-	typedNodesDeferral = "dispatch: a document version left its blocks to the block-index reconciliation"
 	// typedNodesProject and typedNodesName are the project and the name of the document each arm
 	// writes its versions over.
 	typedNodesProject = "TYPD"
@@ -121,8 +120,9 @@ const (
 	// live block node of the document at typedNodesStray that states no tuple
 	// (writeTypedNodesStray).
 	typedNodesStrayNode
-	// typedNodesUncounted has the census leave out the owed document's differences and count none
-	// of them (graphcensus.OwedRuleUncounted).
+	// typedNodesUncounted reads the census after the first version's commit as one that leaves the
+	// owed document's differences out and counts none of them: the test zeroes each kind's count
+	// left out of the census's report (uncountTypedNodesCensus).
 	typedNodesUncounted
 )
 
@@ -238,42 +238,56 @@ type typedNodesOutcome struct {
 }
 
 // typedNodesOverdueFault is what an arm over the overdue documents (runTypedNodesOverdueArm) does
-// beside its writes: nothing, one of the census's test rules (graphcensus.OwedRule), or the block
-// backfill's fault that dates a standing mark again (graphcensus.BlockBatchForTest).
+// beside its writes: nothing, one fault of the census that the test builds of the census itself
+// (typedNodesOverdueFault.census), or the block backfill dating a standing mark again.
 type typedNodesOverdueFault int
 
 const (
 	// typedNodesOverdueNoFault reads the census as every census reads it.
 	typedNodesOverdueNoFault typedNodesOverdueFault = iota
-	// typedNodesOverdueRuleRemoved names no debt past the bound (graphcensus.OwedRuleNoOverdue).
+	// typedNodesOverdueRuleRemoved names no debt past the bound: the test drops the debts the
+	// census names (graphcensus.StoreReport.Overdue).
 	typedNodesOverdueRuleRemoved
 	// typedNodesOverdueFromLatestVersion dates each debt from the document's latest markdown
-	// version, as the block-index tick's log does (graphcensus.OwedRuleAgeFromLatestVersion).
+	// version, as the block-index tick's log does.
 	typedNodesOverdueFromLatestVersion
-	// typedNodesOverdueEveryOwedDocument names every owed document past the bound, whether or not
-	// the census left out a difference of it (graphcensus.OwedRuleEveryOwedDocument).
+	// typedNodesOverdueEveryOwedDocument dates the debt of every document that owes its block index,
+	// whether or not the census left out a difference of it (typedNodesOwingDocuments).
 	typedNodesOverdueEveryOwedDocument
 	// typedNodesOverdueWithoutTheMark dates each debt from the version history alone, without
-	// store_owed_at (graphcensus.OwedRuleAgeWithoutTheMark).
+	// store_owed_at.
 	typedNodesOverdueWithoutTheMark
-	// typedNodesOverdueBackfillRedates has the block backfill's batch date the fourth document's
-	// standing mark again (graphcensus.BlockBatchForTest with redate).
+	// typedNodesOverdueBackfillRedates has the test date the fourth document's standing mark again
+	// right after the block backfill's batch, as a batch that dated a standing mark again would
+	// leave it (typedNodesRedatedMark).
 	typedNodesOverdueBackfillRedates
 )
 
-// rule is the census rule the arm reads every census under.
-func (f typedNodesOverdueFault) rule() graphcensus.OwedRule {
+// typedNodesRedatedMark is the mark a block backfill's batch that dates a standing mark again
+// leaves on the document $1, run by the test right after the batch.
+const typedNodesRedatedMark = `update document_block_versions set store_owed_at = now() where artifact_id = $1`
+
+// census reads the store census of database (readTypedNodesCensus) with the fault the arm builds of
+// it: each debt dated by another expression over the census's names of a document's debt
+// (graphcensus.StoreCensusForTest's since), the debts of every document that owes its block index
+// dated, or the debts the census names dropped.
+func (f typedNodesOverdueFault) census(t *testing.T, database *store.Store) *graphcensus.StoreReport {
+	t.Helper()
+	var since string
+	var documents []string
 	switch f {
-	case typedNodesOverdueRuleRemoved:
-		return graphcensus.OwedRuleNoOverdue
 	case typedNodesOverdueFromLatestVersion:
-		return graphcensus.OwedRuleAgeFromLatestVersion
-	case typedNodesOverdueEveryOwedDocument:
-		return graphcensus.OwedRuleEveryOwedDocument
+		since = `coalesce(latest.created_at, a.created_at)`
 	case typedNodesOverdueWithoutTheMark:
-		return graphcensus.OwedRuleAgeWithoutTheMark
+		since = `coalesce(first_owed.created_at, latest.created_at, a.created_at)`
+	case typedNodesOverdueEveryOwedDocument:
+		documents = typedNodesOwingDocuments(t, database)
 	}
-	return graphcensus.OwedRuleLeaveOut
+	report, _ := readTypedNodesCensus(t, database, since, documents)
+	if f == typedNodesOverdueRuleRemoved {
+		report.Overdue = nil
+	}
+	return report
 }
 
 // typedNodesOverdue is one of the overdue arm's four documents: its role in the case, its id, and,
@@ -350,6 +364,21 @@ type typedNodesOverdue struct {
 // typed through its room by a tab that stays there (putTypedNodesLiveTextAhead), which the block
 // index's pass leaves owed, so no pass and no write pays the debt before the census reads it.
 //
+// A version a write above the bound accepts states its typed blocks with no row, so the next
+// version, indexed in its own request before any reconciliation, must read what the store states
+// of the document and not the rows alone (runTypedNodesRestatedArm, on a database of its own):
+// over a first version the reconciliation indexed, a deferred version removes one check, moves
+// another check's serves to another requirement and adds a third check; then a version that holds
+// the first version's checks again is written through the edit route, with the document's live
+// text ahead of its latest version, or as a settlement of a tab's edit in its room. Each must leave
+// the added check gone with its serves retracted, the removed check live with its serves asserted,
+// and the moved serves back at the first requirement and gone from the second, and the census must
+// then read no difference. And a decision a deferred version retypes to a requirement, which a
+// third deferred version removes, all before any reconciliation, must be gone at that version's
+// commit with its in_document and its part_of kept and every other relation out of it retracted,
+// and the census must read no difference before and after the reconciliation
+// (runTypedNodesRetypedArm).
+//
 // The controls: versions of exactly 2,000 blocks, which their writes index themselves, must pass
 // the same assertions; with the authored pass left out of the first write the case must fail
 // naming a missing node; with the pass left out and a second transaction committing the same nodes
@@ -363,21 +392,19 @@ type typedNodesOverdue struct {
 // appends after the reconciliation that retracts a serves the write stated must fail the case
 // naming that relation; a live block node the test writes that no version holds and that states no
 // tuple must raise the census's count left out by exactly one while the document owes its block
-// index, and fail the census after the reconciliation naming that node; and a census that leaves
-// the owed differences out and counts none of them (graphcensus.OwedRuleUncounted) must fail at
-// that count. What the reconciliation does to the version's other blocks, an earlier build's
-// reconciliation bounds (TestAnEarlierBuildDatesADeferredVersionsPairsAsAFirstIndexing, under the
-// twobuild tag).
+// index, and fail the census after the reconciliation naming that node; and a census report whose
+// counts left out the test zeroes must fail at that count. What the reconciliation does to the
+// version's other blocks, an earlier build's reconciliation bounds (the twobuild case of
+// twobuild_deferred_typed_nodes_test.go).
 //
-// The overdue documents' controls: with the rule that names an overdue debt removed
-// (graphcensus.OwedRuleNoOverdue) the case must fail at the first overdue document; with each
-// debt aged from the document's latest markdown version (graphcensus.OwedRuleAgeFromLatestVersion)
-// it must fail at the census after the first document's later write; naming every owed document
-// past the bound whether or not a difference of it was left out
-// (graphcensus.OwedRuleEveryOwedDocument), at the second document, which holds no markdown
-// version; with each debt aged from the version history alone (graphcensus.OwedRuleAgeWithoutTheMark),
-// at the third; and with the backfill's batch dating a standing mark again, at the fourth, whose
-// mark is then younger than the bound.
+// The overdue documents' controls, each a census the test builds of the census itself
+// (typedNodesOverdueFault.census): with the debts the census names dropped, the case must fail at
+// the first overdue document; with each debt dated from the document's latest markdown version, at
+// the census after the first document's later write; with the debt of every document that owes its
+// block index dated, whether or not a difference of it was left out, at the second document, which
+// holds no markdown version; with each debt dated from the version history alone, at the third; and
+// with the fourth document's mark dated again right after the backfill's batch, at the fourth,
+// whose mark is then younger than the bound.
 func TestADeferredVersionWritesItsTypedNodesInItsOwnCommit(t *testing.T) {
 	// Not parallel: typedNodesServer may set DISPATCH_TEST_DATABASE_URL for the whole process (t.Setenv).
 	typedNodesServer(t)
@@ -438,6 +465,15 @@ func TestADeferredVersionWritesItsTypedNodesInItsOwnCommit(t *testing.T) {
 			"at the count left out", func(finding string) bool {
 				return strings.HasPrefix(finding, "the census "+typedNodesFirstCommitted+" leaves out 0 differences, where ")
 			})
+	})
+	t.Run("a version the edit route writes before any reconciliation, the live text ahead, corrects what a deferred version stated with no row", func(t *testing.T) {
+		requireTypedNodesHold(t, runTypedNodesRestatedArm(t, typedNodesThroughEdit))
+	})
+	t.Run("a version a settlement writes before any reconciliation corrects what a deferred version stated with no row", func(t *testing.T) {
+		requireTypedNodesHold(t, runTypedNodesRestatedArm(t, typedNodesThroughSettlement))
+	})
+	t.Run("a decision deferred versions retype to a requirement and then remove is gone, its in_document and part_of kept", func(t *testing.T) {
+		requireTypedNodesHold(t, runTypedNodesRetypedArm(t))
 	})
 	t.Run("debts older than the bound are differences, on four documents of a database of their own", func(t *testing.T) {
 		requireTypedNodesHold(t, runTypedNodesOverdueArm(t, typedNodesOverdueNoFault))
@@ -532,7 +568,7 @@ func runTypedNodesArm(t *testing.T, arm typedNodesArm) typedNodesOutcome {
 		}
 	}
 	requireTypedNodesRead(t, first, typedNodesBlocks, document, true)
-	outcome.findings = append(outcome.findings, typedNodesWriteFindings(first, typedNodesBlocks, document)...)
+	outcome.findings = append(outcome.findings, typedNodesWriteFindings(t, first, typedNodesBlocks, document)...)
 	requireTypedNodesPath(t, process, database, document.id, first.number, arm.blocks)
 	if deferred {
 		if rows := readTypedNodesDocumentRows(t, database, document.id); rows.blockRows != 0 || rows.linkRows != 0 {
@@ -546,18 +582,17 @@ func runTypedNodesArm(t *testing.T, arm typedNodesArm) typedNodesOutcome {
 	}
 
 	// The census while the reconciliation is stopped after the first version's commit.
-	rule := graphcensus.OwedRuleLeaveOut
+	census, ruleOff := readTypedNodesCensus(t, database, "", nil)
 	if arm.fault == typedNodesUncounted {
-		rule = graphcensus.OwedRuleUncounted
+		uncountTypedNodesCensus(census)
 	}
-	census, ruleOff := readTypedNodesCensus(t, database, rule)
 	outcome.findings = append(outcome.findings, typedNodesCensusFindings(t, database, document, typedNodesFirstCommitted, deferred, census, ruleOff)...)
 	if last == typedNodesFirstCensus {
 		return outcome
 	}
 	if arm.fault == typedNodesStrayNode {
 		stray := writeTypedNodesStray(t, database, document)
-		counted, _ := readTypedNodesCensus(t, database, graphcensus.OwedRuleLeaveOut)
+		counted, _ := readTypedNodesCensus(t, database, "", nil)
 		if counted.Differences() != 0 || counted.LeftOut() != census.LeftOut()+1 {
 			t.Errorf("once the stray node %s is written the census reads %d differences and leaves out %d, want none and exactly one more than the %d it left out before it: "+
 				"while the document owes its block index the census leaves that node out and counts it", stray.ID, counted.Differences(), counted.LeftOut(), census.LeftOut())
@@ -574,10 +609,10 @@ func runTypedNodesArm(t *testing.T, arm typedNodesArm) typedNodesOutcome {
 		})
 	}
 	reconciled := readTypedNodeRows(t, database, document, first.hook.Read, "once the reconciliation indexed the first version")
-	findings, repeats := typedNodesStatedFindings(typedNodesReconciled, statedByTypedNodesWrite(docs.StoreRowsForTest{}, first.committed), first.committed, reconciled)
+	findings, repeats := typedNodesStatedFindings(t, typedNodesReconciled, statedByTypedNodesWrite(t, docs.StoreRowsForTest{}, first.committed), first.committed, reconciled)
 	outcome.findings = append(outcome.findings, findings...)
 	outcome.repeats = append(outcome.repeats, typedNodesRepeats{version: first.number, tuples: repeats})
-	census, ruleOff = readTypedNodesCensus(t, database, graphcensus.OwedRuleLeaveOut)
+	census, ruleOff = readTypedNodesCensus(t, database, "", nil)
 	outcome.findings = append(outcome.findings, typedNodesCensusFindings(t, database, document, typedNodesFirstIndexed, false, census, ruleOff)...)
 	if last == typedNodesFirstReconciliation {
 		return outcome
@@ -609,9 +644,9 @@ func runTypedNodesArm(t *testing.T, arm typedNodesArm) typedNodesOutcome {
 		where string
 		rows  docs.StoreRowsForTest
 	}{{typedNodesInside, removal.hook}, {typedNodesCommitted, removal.committed}} {
-		outcome.findings = append(outcome.findings, typedNodesHoldFindings(read.where, read.rows, removal.placement, document, typedNodesKept())...)
-		outcome.findings = append(outcome.findings, typedNodesRemovalFindings(read.where, before, read.rows, document)...)
-		outcome.findings = append(outcome.findings, typedNodesKeptFindings(read.where, before, read.rows, document)...)
+		outcome.findings = append(outcome.findings, typedNodesHoldFindings(t, read.where, read.rows, removal.placement, document, typedNodesKept())...)
+		outcome.findings = append(outcome.findings, typedNodesRemovalFindings(t, read.where, before, read.rows, document)...)
+		outcome.findings = append(outcome.findings, typedNodesKeptFindings(t, read.where, before, read.rows, document)...)
 	}
 	requireTypedNodesPath(t, process, database, document.id, removal.number, arm.blocks)
 	if deferred {
@@ -625,17 +660,17 @@ func runTypedNodesArm(t *testing.T, arm typedNodesArm) typedNodesOutcome {
 		return outcome
 	}
 
-	census, ruleOff = readTypedNodesCensus(t, database, graphcensus.OwedRuleLeaveOut)
+	census, ruleOff = readTypedNodesCensus(t, database, "", nil)
 	outcome.findings = append(outcome.findings, typedNodesCensusFindings(t, database, document, typedNodesSecondCommitted, deferred, census, ruleOff)...)
 
 	// The passes, let run again, index the document and keep every fact the removal stated.
 	restart()
 	awaitTypedNodesIndexed(t, database, document.id, removal.number)
 	reconciled = readTypedNodeRows(t, database, document, removal.hook.Read, "once the reconciliation indexed the second version")
-	findings, repeats = typedNodesStatedFindings(typedNodesReconciled, statedByTypedNodesWrite(before, removal.committed), removal.committed, reconciled)
+	findings, repeats = typedNodesStatedFindings(t, typedNodesReconciled, statedByTypedNodesWrite(t, before, removal.committed), removal.committed, reconciled)
 	outcome.findings = append(outcome.findings, findings...)
 	outcome.repeats = append(outcome.repeats, typedNodesRepeats{version: removal.number, tuples: repeats})
-	census, ruleOff = readTypedNodesCensus(t, database, graphcensus.OwedRuleLeaveOut)
+	census, ruleOff = readTypedNodesCensus(t, database, "", nil)
 	outcome.findings = append(outcome.findings, typedNodesCensusFindings(t, database, document, typedNodesSecondIndexed, false, census, ruleOff)...)
 	return outcome
 }
@@ -644,7 +679,8 @@ func runTypedNodesArm(t *testing.T, arm typedNodesArm) typedNodesOutcome {
 // case: a separate read that found rows of them while the write was paused, a read after the
 // commit that differs from the write's own, and each way either of those two reads falls short of
 // what the case holds each of blocks to (typedNodesHoldFindings).
-func typedNodesWriteFindings(write typedNodesWrite, blocks []typedNodesBlock, document typedNodesDocument) []string {
+func typedNodesWriteFindings(t *testing.T, write typedNodesWrite, blocks []typedNodesBlock, document typedNodesDocument) []string {
+	t.Helper()
 	var findings []string
 	if count := write.paused.Count(); count != 0 {
 		findings = append(findings, fmt.Sprintf("%s found %d rows of the version's typed blocks, so they are not the write's own uncommitted rows: %s",
@@ -655,22 +691,31 @@ func typedNodesWriteFindings(write typedNodesWrite, blocks []typedNodesBlock, do
 		where string
 		rows  docs.StoreRowsForTest
 	}{{typedNodesInside, write.hook}, {typedNodesCommitted, write.committed}} {
-		findings = append(findings, typedNodesHoldFindings(read.where, read.rows, write.placement, document, blocks)...)
+		findings = append(findings, typedNodesHoldFindings(t, read.where, read.rows, write.placement, document, blocks)...)
 	}
 	return findings
 }
 
-// readTypedNodesCensus reads the store census of database under rule at the deployed bound
-// (graphcensus.StoreCensusForTest, docs.BlockIndexOwedBound) and answers its report and how many
-// differences the same census reads of its kinds at the same snapshot with the rule of the owed
-// documents turned off.
-func readTypedNodesCensus(t *testing.T, database *store.Store, rule graphcensus.OwedRule) (*graphcensus.StoreReport, int64) {
+// readTypedNodesCensus reads the store census of database at the deployed bound
+// (graphcensus.StoreCensusForTest, docs.BlockIndexOwedBound), each block-index debt dated by since
+// and of documents where they are given, and answers its report and how many differences the same
+// census reads of its kinds at the same snapshot with the rule of the owed documents off.
+func readTypedNodesCensus(t *testing.T, database *store.Store, since string, documents []string) (*graphcensus.StoreReport, int64) {
 	t.Helper()
-	report, ruleOff, err := graphcensus.StoreCensusForTest(context.Background(), databaseURLOf(t, database), docs.ReturnDeclined, docs.BlockIndexOwedBound, rule)
+	report, ruleOff, err := graphcensus.StoreCensusForTest(context.Background(), databaseURLOf(t, database), docs.ReturnDeclined, docs.BlockIndexOwedBound, since, documents)
 	if err != nil {
 		t.Fatalf("read the store census: %v", err)
 	}
 	return report, typedNodesKindDifferences(ruleOff)
+}
+
+// uncountTypedNodesCensus makes report the report of a census that leaves the differences of a
+// document that owes its block index out and counts none of them: each kind's count left out
+// zeroed (graphcensus.KindReport.LeftOut).
+func uncountTypedNodesCensus(report *graphcensus.StoreReport) {
+	for index := range report.Kinds {
+		report.Kinds[index].LeftOut = 0
+	}
 }
 
 // typedNodesKindDifferences is how many differences kinds read, over every kind and both
@@ -684,9 +729,9 @@ func typedNodesKindDifferences(kinds []graphcensus.KindReport) int64 {
 	return found
 }
 
-// typedNodesCensusFindings is every way report, the census read at stage, falls short of the case
-// (spec R16, "The census"), ruleOff being the differences the same census read of its kinds at the
-// same snapshot with the rule of the owed documents off. Each difference it reports is one, and so
+// typedNodesCensusFindings is every way report, the census read at stage, falls short of the case,
+// ruleOff being the differences the same census read of its kinds at the same snapshot with the
+// rule of the owed documents off. Each difference it reports is one, and so
 // is each document it names as owed past the bound: no debt of this case's database is that old.
 // Where owed, the document still owes its block index there, and the census counts it among the
 // documents that owe theirs (typedNodesOwingDocuments, read beside it while no pass runs) and
@@ -762,7 +807,8 @@ const typedNodesOverdueBack = 2 * docs.BlockIndexOwedBound
 // (typedNodesOutcome's findings). It starts this build on a database of its own, so no other read
 // of the case sees these documents, with every pass that indexes a document's blocks held
 // (startTypedNodesArm), and writes the four documents, each on an issue of its own, reading the
-// census of that database under the arm's rule (typedNodesOverdueFault.rule) once each is written:
+// census of that database with the arm's fault built of it (typedNodesOverdueFault.census) once
+// each is written:
 //
 //   - The third and the fourth first: each takes a deferred version of the fixture, which the
 //     reconciliation, let run, indexes; the passes stop again; every document of the database is
@@ -771,9 +817,8 @@ const typedNodesOverdueBack = 2 * docs.BlockIndexOwedBound
 //     latest version (putTypedNodesLiveTextAhead), and it takes a deferred version that removes the
 //     first requirement and the check, whose rows the census leaves out. The fourth's second
 //     requirement's row names no node again and a tuple retracts that block's part_of, which the
-//     backfill does not state again; one batch of the block backfill
-//     (graphcensus.BlockBatchForTest) must name the row's node again, and the census must leave out
-//     a difference of the document.
+//     backfill does not state again; one batch of the block backfill (graphcensus.BlockBatchForTest)
+//     must name the row's node again, and the census must leave out a difference of the document.
 //   - The first next: a deferred version of the fixture, its created_at set back by
 //     typedNodesOverdueBack, then, with its live text put ahead of that version, a deferred version
 //     that removes the first requirement and the check.
@@ -795,12 +840,11 @@ func runTypedNodesOverdueArm(t *testing.T, fault typedNodesOverdueFault) typedNo
 	t.Helper()
 	ctx := context.Background()
 	database, process, restart, _ := startTypedNodesArm(t)
-	rule := fault.rule()
 	var outcome typedNodesOutcome
 	var written []typedNodesOverdue
 	census := func(stage string) *graphcensus.StoreReport {
 		t.Helper()
-		report, _ := readTypedNodesCensus(t, database, rule)
+		report := fault.census(t, database)
 		for _, debt := range report.Overdue {
 			t.Logf("the census %s names the document %s as owed past the bound of %s: its debt runs from %s, %s before the census",
 				stage, debt.Document, report.OwedBound, debt.Since.UTC().Format(time.RFC3339Nano), debt.Age)
@@ -840,14 +884,19 @@ func runTypedNodesOverdueArm(t *testing.T, fault typedNodesOverdueFault) typedNo
 	if err != nil || cleared.RowsAffected() != 1 {
 		t.Fatalf("leave the row of %s of %s naming no node: %v (%d rows)", requirement.ID, typedNodesOverdueFourth, err, cleared.RowsAffected())
 	}
-	placed := decodeTypedNodesRead(readTypedNodeRows(t, database, fourth, []docs.StoreNodeKey{requirement}, "before the backfill's batch")).out(requirement, graphstore.TuplePartOf)
+	placed := decodeTypedNodesRead(t, readTypedNodeRows(t, database, fourth, []docs.StoreNodeKey{requirement}, "before the backfill's batch")).out(requirement, graphstore.TuplePartOf)
 	if len(placed) != 1 {
 		t.Fatalf("%s of %s states the part_of %+v, want the one its index stated", requirement.ID, typedNodesOverdueFourth, placed)
 	}
 	retractTypedNodesRelation(t, database, relationOf(placed[0]))
-	named, err := graphcensus.BlockBatchForTest(ctx, database, refs.BlockIndexMarkingRule, fault == typedNodesOverdueBackfillRedates)
+	named, err := graphcensus.BlockBatchForTest(ctx, database, refs.BlockIndexMarkingRule)
 	if err != nil {
 		t.Fatalf("run one batch of the block backfill: %v", err)
+	}
+	if fault == typedNodesOverdueBackfillRedates {
+		if _, err := database.Pool.Exec(ctx, typedNodesRedatedMark, fourth.id); err != nil {
+			t.Fatalf("date the mark of %s again after the backfill's batch: %v", typedNodesOverdueFourth, err)
+		}
 	}
 	var rowKind, rowAddress *string
 	if err := database.Pool.QueryRow(ctx, `select node_kind, node_address from document_blocks where artifact_id = $1::uuid and block_id = $2`,
@@ -1043,9 +1092,10 @@ func assertedText(asserted bool) string {
 }
 
 // typedNodesCurrent is the newest tuple of each relation rows holds, values among them.
-func typedNodesCurrent(rows docs.StoreRowsForTest) map[typedNodesRelation]typedTupleRow {
+func typedNodesCurrent(t *testing.T, rows docs.StoreRowsForTest) map[typedNodesRelation]typedTupleRow {
+	t.Helper()
 	newest := map[typedNodesRelation]typedTupleRow{}
-	for _, tuple := range decodeTypedNodesRead(rows).tuples {
+	for _, tuple := range decodeTypedNodesRead(t, rows).tuples {
 		relation := relationOf(tuple)
 		if held, seen := newest[relation]; !seen || tuple.Seq > held.Seq {
 			newest[relation] = tuple
@@ -1069,27 +1119,28 @@ type typedNodesStated struct {
 // the same nodes before the write - the zero read where the store held none of them - and
 // committed, the read after its commit: each node row committed holds that before does not hold as
 // it was, and each relation of a tuple committed holds that before does not.
-func statedByTypedNodesWrite(before, committed docs.StoreRowsForTest) typedNodesStated {
+func statedByTypedNodesWrite(t *testing.T, before, committed docs.StoreRowsForTest) typedNodesStated {
+	t.Helper()
 	stated := typedNodesStated{nodes: map[docs.StoreNodeKey]json.RawMessage{}, relations: map[typedNodesRelation]bool{}}
 	was := map[string]bool{}
 	for _, row := range before.Nodes {
 		was[string(row)] = true
 	}
 	for _, row := range committed.Nodes {
-		var node typedNodeRow
-		if was[string(row)] || json.Unmarshal(row, &node) != nil {
+		if was[string(row)] {
 			continue
 		}
+		node := decodeTypedNodeRow(t, row)
 		key := docs.StoreNodeKey{Kind: node.Kind, ID: node.ID}
 		stated.nodes[key] = row
 		stated.nodeOrder = append(stated.nodeOrder, key)
 	}
 	seen := map[int64]bool{}
-	for _, tuple := range decodeTypedNodesRead(before).tuples {
+	for _, tuple := range decodeTypedNodesRead(t, before).tuples {
 		seen[tuple.Seq] = true
 	}
-	current := typedNodesCurrent(committed)
-	for _, tuple := range decodeTypedNodesRead(committed).tuples {
+	current := typedNodesCurrent(t, committed)
+	for _, tuple := range decodeTypedNodesRead(t, committed).tuples {
 		relation := relationOf(tuple)
 		if _, held := stated.relations[relation]; seen[tuple.Seq] || held {
 			continue
@@ -1108,15 +1159,14 @@ func statedByTypedNodesWrite(before, committed docs.StoreRowsForTest) typedNodes
 // at that same value; such a tuple is answered as a repeat, for the record. A tuple of any other
 // relation is not this comparison's: the reconciliation writes the first index of the version's
 // other blocks and may state a relation the write did not state out of a node it stated, which
-// TestAnEarlierBuildDatesADeferredVersionsPairsAsAFirstIndexing bounds.
-func typedNodesStatedFindings(where string, stated typedNodesStated, committed, after docs.StoreRowsForTest) ([]string, []typedTupleRow) {
+// the earlier build's case bounds (twobuild_deferred_typed_nodes_test.go).
+func typedNodesStatedFindings(t *testing.T, where string, stated typedNodesStated, committed, after docs.StoreRowsForTest) ([]string, []typedTupleRow) {
+	t.Helper()
 	var findings []string
 	afterNodes := map[docs.StoreNodeKey]json.RawMessage{}
 	for _, row := range after.Nodes {
-		var node typedNodeRow
-		if json.Unmarshal(row, &node) == nil {
-			afterNodes[docs.StoreNodeKey{Kind: node.Kind, ID: node.ID}] = row
-		}
+		node := decodeTypedNodeRow(t, row)
+		afterNodes[docs.StoreNodeKey{Kind: node.Kind, ID: node.ID}] = row
 	}
 	for _, key := range stated.nodeOrder {
 		switch row, held := afterNodes[key]; {
@@ -1126,7 +1176,7 @@ func typedNodesStatedFindings(where string, stated typedNodesStated, committed, 
 			findings = append(findings, fmt.Sprintf("%s: the graph_nodes row of %s/%s is %s, where the write left it %s", where, key.Kind, key.ID, row, stated.nodes[key]))
 		}
 	}
-	current := typedNodesCurrent(after)
+	current := typedNodesCurrent(t, after)
 	for _, relation := range stated.order {
 		want := stated.relations[relation]
 		if newest, held := current[relation]; !held {
@@ -1136,11 +1186,11 @@ func typedNodesStatedFindings(where string, stated typedNodesStated, committed, 
 		}
 	}
 	written := map[int64]bool{}
-	for _, tuple := range decodeTypedNodesRead(committed).tuples {
+	for _, tuple := range decodeTypedNodesRead(t, committed).tuples {
 		written[tuple.Seq] = true
 	}
 	var repeats []typedTupleRow
-	for _, tuple := range decodeTypedNodesRead(after).tuples {
+	for _, tuple := range decodeTypedNodesRead(t, after).tuples {
 		relation := relationOf(tuple)
 		want, ofStated := stated.relations[relation]
 		switch {
@@ -1453,8 +1503,8 @@ func typedNodesBlockNodes(t *testing.T, database *store.Store, refKey string) ma
 }
 
 // typedNodesPlacement is where a version's served blocks sit, as the ordinary path places them
-// (refs.PlaceBlocks): each block's type, and the block that holds it, "" for one the document
-// holds, by block id.
+// (refs.PlaceBlocks, refs.ParentPositions): each block's type, and the block that holds it, "" for
+// one the document holds, by block id.
 type typedNodesPlacement struct {
 	types  map[string]string
 	parent map[string]string
@@ -1464,14 +1514,13 @@ type typedNodesPlacement struct {
 // document refKey names.
 func placeTypedNodes(refKey string, served []model.ArtifactBlock) typedNodesPlacement {
 	nodes, placed, parents := refs.PlaceBlocks(refKey, served)
+	parentAt := refs.ParentPositions(len(nodes), placed, parents)
 	placement := typedNodesPlacement{types: map[string]string{}, parent: map[string]string{}}
-	for _, node := range nodes {
+	for position, node := range nodes {
 		placement.types[node.ID] = node.Type
-	}
-	for at, position := range placed {
-		placement.parent[nodes[position].ID] = ""
-		if parents[at] >= 0 {
-			placement.parent[nodes[position].ID] = nodes[parents[at]].ID
+		placement.parent[node.ID] = ""
+		if parentAt[position] >= 0 {
+			placement.parent[node.ID] = nodes[parentAt[position]].ID
 		}
 	}
 	return placement
@@ -1584,7 +1633,7 @@ func awaitTypedNodesParked(t *testing.T, process *dispatchProcess, pause string,
 
 // typedNodesHookRead is what the write read in its own transaction, as the BeforeCommitReadMessage
 // line it logged once released from its first pause holds it: the line after the first logged of
-// the document's such lines.
+// the document's such lines, its rows= field read as slog wrote it (horizontest.Field).
 func typedNodesHookRead(t *testing.T, process *dispatchProcess, artifactID string, logged int) docs.StoreRowsForTest {
 	t.Helper()
 	parts := []string{docs.BeforeCommitReadMessage, "room=" + artifactID}
@@ -1594,17 +1643,9 @@ func typedNodesHookRead(t *testing.T, process *dispatchProcess, artifactID strin
 		}
 		return "", false
 	})
-	_, value, found := strings.Cut(line, " rows=")
+	encoded, found := horizontest.Field(line, "rows")
 	if !found {
 		t.Fatalf("the write parked before its commit read nothing in its own transaction: %s", line)
-	}
-	quoted, err := strconv.QuotedPrefix(value)
-	if err != nil {
-		t.Fatalf("read the rows of %q: %v", line, err)
-	}
-	encoded, err := strconv.Unquote(quoted)
-	if err != nil {
-		t.Fatalf("read the rows of %q: %v", line, err)
 	}
 	var rows docs.StoreRowsForTest
 	if err := json.Unmarshal([]byte(encoded), &rows); err != nil {
@@ -1707,21 +1748,21 @@ type typedNodesRead struct {
 	current []typedTupleRow
 }
 
-// decodeTypedNodesRead decodes rows (typedNodesRead). A row that does not decode is left out, so
-// the assertion that reads it names it missing.
-func decodeTypedNodesRead(rows docs.StoreRowsForTest) typedNodesRead {
+// decodeTypedNodesRead decodes rows (typedNodesRead), and fails the test on a row that does not
+// decode: a row left out of the read would read as a node or a tuple the store does not hold, and a
+// check that a relation stands retracted would pass on it.
+func decodeTypedNodesRead(t *testing.T, rows docs.StoreRowsForTest) typedNodesRead {
+	t.Helper()
 	read := typedNodesRead{nodes: map[docs.StoreNodeKey]typedNodeRow{}}
 	for _, raw := range rows.Nodes {
-		var node typedNodeRow
-		if json.Unmarshal(raw, &node) == nil {
-			read.nodes[docs.StoreNodeKey{Kind: node.Kind, ID: node.ID}] = node
-		}
+		node := decodeTypedNodeRow(t, raw)
+		read.nodes[docs.StoreNodeKey{Kind: node.Kind, ID: node.ID}] = node
 	}
 	newest := map[typedNodesRelation]typedTupleRow{}
 	for _, raw := range rows.Tuples {
 		var tuple typedTupleRow
-		if json.Unmarshal(raw, &tuple) != nil {
-			continue
+		if err := json.Unmarshal(raw, &tuple); err != nil {
+			t.Fatalf("decode the graph_tuples row %s: %v", raw, err)
 		}
 		read.tuples = append(read.tuples, tuple)
 		if tuple.ToKind == graphstore.KindValue {
@@ -1738,6 +1779,17 @@ func decodeTypedNodesRead(rows docs.StoreRowsForTest) typedNodesRead {
 	}
 	slices.SortFunc(read.current, func(a, b typedTupleRow) int { return cmp.Compare(a.Seq, b.Seq) })
 	return read
+}
+
+// decodeTypedNodeRow decodes raw, one graph_nodes row of a read, and fails the test where it does
+// not decode.
+func decodeTypedNodeRow(t *testing.T, raw json.RawMessage) typedNodeRow {
+	t.Helper()
+	var node typedNodeRow
+	if err := json.Unmarshal(raw, &node); err != nil {
+		t.Fatalf("decode the graph_nodes row %s: %v", raw, err)
+	}
+	return node
 }
 
 // out is each relation that stands now out of node under kind, every kind for "".
@@ -1773,8 +1825,9 @@ func (r typedNodesRead) stands(tuple typedTupleRow) bool {
 // one part_of, at the block its placement gives it or the document's top, where a part_of to the
 // document of a block that a block holds names its membership and not its parent; its
 // in_document; and, of a typed block, a serves tuple to each requirement it serves.
-func typedNodesHoldFindings(where string, rows docs.StoreRowsForTest, placement typedNodesPlacement, document typedNodesDocument, blocks []typedNodesBlock) []string {
-	read := decodeTypedNodesRead(rows)
+func typedNodesHoldFindings(t *testing.T, where string, rows docs.StoreRowsForTest, placement typedNodesPlacement, document typedNodesDocument, blocks []typedNodesBlock) []string {
+	t.Helper()
+	read := decodeTypedNodesRead(t, rows)
 	documentNode := docs.StoreNodeKey{Kind: graphstore.KindArtifact, ID: document.ref}
 	var findings []string
 	checked := map[string]bool{}
@@ -1887,7 +1940,7 @@ func seedTypedNodesPointers(t *testing.T, process *dispatchProcess, issue string
 // seedTypedNodesPointers wrote: a control that removes them must find them standing first.
 func requireTypedNodesSeeded(t *testing.T, before docs.StoreRowsForTest, document typedNodesDocument, risk docs.StoreNodeKey) {
 	t.Helper()
-	read := decodeTypedNodesRead(before)
+	read := decodeTypedNodesRead(t, before)
 	if constrained := read.out(typedNodesBlockKey(document, "r-first"), graphstore.TupleConstrainedBy); len(constrained) != 1 {
 		t.Fatalf("before the second write the first requirement states the constrained_by %+v, want the one its pointer route wrote", constrained)
 	}
@@ -1904,8 +1957,9 @@ func requireTypedNodesSeeded(t *testing.T, before docs.StoreRowsForTest, documen
 // a mention, a copied_from or a constrained_by among them, retracted, but its in_document and its
 // part_of, which stand as they were; and every prevented_by that stood into it retracted. Its rows
 // are the block-index reconciliation's to drop.
-func typedNodesRemovalFindings(where string, before, now docs.StoreRowsForTest, document typedNodesDocument) []string {
-	was, is := decodeTypedNodesRead(before), decodeTypedNodesRead(now)
+func typedNodesRemovalFindings(t *testing.T, where string, before, now docs.StoreRowsForTest, document typedNodesDocument) []string {
+	t.Helper()
+	was, is := decodeTypedNodesRead(t, before), decodeTypedNodesRead(t, now)
 	var findings []string
 	for _, block := range typedNodesBlocks {
 		if !block.removed {
@@ -1950,7 +2004,8 @@ func typedNodesRemovalFindings(where string, before, now docs.StoreRowsForTest, 
 // blocks stand as the first version left them. Their document_blocks and block_refs rows are the
 // block index's: the ordinary path may move a surviving pair's to_types, and above the bound the
 // case holds every row of the document to stand as it was (readTypedNodesDocumentRows).
-func typedNodesKeptFindings(where string, before, now docs.StoreRowsForTest, document typedNodesDocument) []string {
+func typedNodesKeptFindings(t *testing.T, where string, before, now docs.StoreRowsForTest, document typedNodesDocument) []string {
+	t.Helper()
 	removed := map[string]bool{}
 	for _, block := range typedNodesBlocks {
 		if block.removed {
@@ -1964,7 +2019,10 @@ func typedNodesKeptFindings(where string, before, now docs.StoreRowsForTest, doc
 			var kept []json.RawMessage
 			for _, row := range raw {
 				var columns map[string]any
-				if json.Unmarshal(row, &columns) == nil && !removed[owner(columns)] {
+				if err := json.Unmarshal(row, &columns); err != nil {
+					t.Fatalf("decode the row %s: %v", row, err)
+				}
+				if !removed[owner(columns)] {
 					kept = append(kept, row)
 				}
 			}
@@ -2094,7 +2152,7 @@ func requireTypedNodesPath(t *testing.T, process *dispatchProcess, database *sto
 	if served := typedNodesServed(t, process, artifactID); len(served) != blocks {
 		t.Fatalf("the server serves %d blocks of version %d, want %d", len(served), version, blocks)
 	}
-	deferral := []string{typedNodesDeferral, "artifact=" + artifactID + " ", "version=" + strconv.Itoa(version) + " "}
+	deferral := []string{docs.BlockIndexDeferredMessage, "artifact=" + artifactID + " ", "version=" + strconv.Itoa(version) + " "}
 	indexed := typedNodesIndexedVersion(t, database, artifactID)
 	if blocks > typedNodesBound {
 		process.awaitLog(t, append(deferral, "blocks="+strconv.Itoa(blocks)+" ", "bound="+strconv.Itoa(typedNodesBound))...)
@@ -2167,7 +2225,7 @@ func logTypedNodesRecord(t *testing.T, outcome *typedNodesOutcome) {
 	for _, write := range outcome.writes {
 		t.Logf("version %d: %d blocks; the write's transaction %s; the separate read found %d rows while the write was paused",
 			write.number, len(write.served), write.hook.Transaction, write.paused.Count())
-		read := decodeTypedNodesRead(write.committed)
+		read := decodeTypedNodesRead(t, write.committed)
 		for _, key := range write.hook.Read {
 			var tuples []typedTupleRow
 			for _, tuple := range read.tuples {
@@ -2204,4 +2262,428 @@ func requireTypedNodesFinding(t *testing.T, outcome typedNodesOutcome, how strin
 	if !slices.ContainsFunc(outcome.findings, matches) {
 		t.Errorf("the control passed where the case must fail %s; its findings: %q", how, outcome.findings)
 	}
+}
+
+// ───── a later version indexed in its own request while the document owes its index ─────
+
+// typedNodesRoute is the real route through which runTypedNodesRestatedArm writes the version
+// after a deferred one: each indexes its version in its own request, whatever its size.
+type typedNodesRoute int
+
+const (
+	// typedNodesThroughEdit writes it through POST /api/v1/artifacts/{id}/edits, with the
+	// document's live text ahead of its latest version (writeTypedNodesRestatedByEdit).
+	typedNodesThroughEdit typedNodesRoute = iota
+	// typedNodesThroughSettlement writes it as the settlement of a tab's edit in the document's
+	// room (writeTypedNodesRestatedBySettlement).
+	typedNodesThroughSettlement
+)
+
+// String is the stage of the case after the version the route writes, as a finding names it.
+func (r typedNodesRoute) String() string {
+	if r == typedNodesThroughSettlement {
+		return "after the settlement's version"
+	}
+	return "after the edit route's version"
+}
+
+// The restated checks' document (runTypedNodesRestatedArm): the ids of its three checks and the
+// words each holds, and the stage after its deferred version's commit. The retyped decision's
+// document (runTypedNodesRetypedArm): the id of the block that is a decision, then a requirement,
+// then gone, its words, and the stages after the version that removes it and after that
+// version's reconciliation.
+const (
+	typedNodesRestored         = "c-restored"
+	typedNodesMoved            = "c-moved"
+	typedNodesAdded            = "c-added"
+	typedNodesRestoredWords    = "The check a deferred version removes and a later version restores."
+	typedNodesMovedWords       = "The check whose serves a deferred version moves and a later version moves back."
+	typedNodesAddedWords       = "The check a deferred version adds and a later version removes."
+	typedNodesRestatedDeferred = "after the deferred version's commit"
+	typedNodesRetyped          = "d-retyped"
+	typedNodesRetypedWords     = "The way the document keeps."
+	typedNodesRetypedRemoved   = "after the version that removes the retyped decision"
+	typedNodesRetypedIndexed   = "after the reconciliation of the version that removes the retyped decision"
+)
+
+// typedNodesPointer is the block[] value that points at block id of document on issue.
+func typedNodesPointer(issue string, document typedNodesDocument, id string) string {
+	return refs.BlockRef("dispatch://"+issue+"/artifact/"+document.slug, id)
+}
+
+// typedNodesCheck is the markdown of the check id of document on issue that serves the
+// requirement served and holds words, with the attributes every check of the case carries.
+func typedNodesCheck(issue string, document typedNodesDocument, id, served, words string) string {
+	return ":::check{#" + id + " serves=\"" + typedNodesPointer(issue, document, served) + "\" surface=\"api\" run=\"go test ./...\"}\n" +
+		words + "\n:::\n"
+}
+
+// typedNodesRestatedVersion is a version of 2,001 blocks of the restated checks' document on
+// issue: the first requirement and the second; then, unless deferred, the check a later version
+// restores and the check whose serves it moves back, each serving the first requirement, or, where
+// deferred, the second of those serving the second requirement and the check a later version
+// removes, serving the first; then a bullet list that brings it to the block count
+// (typedNodesFilled). The version the route writes holds the typed blocks of the first version
+// again, in the same order and with the same words.
+func typedNodesRestatedVersion(t *testing.T, issue string, document typedNodesDocument, deferred bool) string {
+	t.Helper()
+	head := ":::requirement{#r-first}\nThe first requirement the checks serve.\n:::\n\n" +
+		":::requirement{#r-second}\nThe second requirement.\n:::\n\n"
+	if deferred {
+		head += typedNodesCheck(issue, document, typedNodesMoved, "r-second", typedNodesMovedWords) + "\n" +
+			typedNodesCheck(issue, document, typedNodesAdded, "r-first", typedNodesAddedWords) + "\n"
+	} else {
+		head += typedNodesCheck(issue, document, typedNodesRestored, "r-first", typedNodesRestoredWords) + "\n" +
+			typedNodesCheck(issue, document, typedNodesMoved, "r-first", typedNodesMovedWords) + "\n"
+	}
+	return typedNodesFilled(t, head, typedNodesBound+1)
+}
+
+// typedNodesRestatedKeys is the node of each requirement and check of the restated checks'
+// document.
+func typedNodesRestatedKeys(document typedNodesDocument) []docs.StoreNodeKey {
+	ids := []string{"r-first", "r-second", typedNodesRestored, typedNodesMoved, typedNodesAdded}
+	keys := make([]docs.StoreNodeKey, len(ids))
+	for index, id := range ids {
+		keys[index] = typedNodesBlockKey(document, id)
+	}
+	return keys
+}
+
+// typedNodesServing is one serves relation a read must hold of a check: the requirement it names,
+// and whether it stands.
+type typedNodesServing struct {
+	requirement string
+	stands      bool
+}
+
+// typedNodesState is what a read must hold of one check: its role in the case, its id, the state
+// of its node, and the serves relations out of it the case reads.
+type typedNodesState struct {
+	role, id, state string
+	serves          []typedNodesServing
+}
+
+// typedNodesStatesFindings is every way read, the read where names, falls short of states.
+func typedNodesStatesFindings(where string, read typedNodesRead, document typedNodesDocument, states []typedNodesState) []string {
+	var findings []string
+	for _, want := range states {
+		key := typedNodesBlockKey(document, want.id)
+		if node, held := read.nodes[key]; !held {
+			findings = append(findings, fmt.Sprintf("%s: no node of %s, %s, want it %s", where, want.role, key.ID, want.state))
+		} else if node.State != want.state {
+			findings = append(findings, fmt.Sprintf("%s: the node of %s, %s, is %s, want %s", where, want.role, key.ID, node.State, want.state))
+		}
+		for _, serving := range want.serves {
+			target := typedNodesBlockKey(document, serving.requirement)
+			relation := typedNodesRelation{fromKind: key.Kind, fromID: key.ID, kind: typedNodesServes, toKind: target.Kind, toID: target.ID}
+			stands := read.stands(typedTupleRow{FromKind: key.Kind, FromID: key.ID, Kind: typedNodesServes, ToKind: target.Kind, ToID: target.ID})
+			if stands != serving.stands {
+				findings = append(findings, fmt.Sprintf("%s: %s, of %s, stands %s, want %s",
+					where, relation, want.role, assertedText(stands), assertedText(serving.stands)))
+			}
+		}
+	}
+	return findings
+}
+
+// runTypedNodesRestatedArm runs the arm that writes, through route, the version after a deferred
+// one, before any reconciliation, and answers what it found. It starts this build on a database of
+// its own with every pass that indexes a document's blocks held (startTypedNodesArm), uploads the
+// restated checks' first version (typedNodesRestatedVersion), which the reconciliation, let run,
+// indexes, so each of its checks has its rows, and stops the passes again. A deferred version then
+// removes the first check, moves the second check's serves to the second requirement and adds a
+// third check, which its write states in the store with no row beside them; the case requires the
+// store to hold that (requireTypedNodesRestatedPremise), and the census to read no difference while
+// the document owes its block index. The route then writes the version that holds the first
+// version's checks again, and that version's own request indexes it: the check the deferred
+// version added must be gone with its serves retracted, the check it removed live with its serves
+// asserted, and the second check's serves at the first requirement asserted and at the second
+// retracted (typedNodesRestatedFindings), and the census, the document owing nothing, must read no
+// difference, as an indexing of each version in its own write would have left them.
+func runTypedNodesRestatedArm(t *testing.T, route typedNodesRoute) typedNodesOutcome {
+	t.Helper()
+	database, process, restart, issue := startTypedNodesArm(t)
+	blocks := typedNodesBound + 1
+	var outcome typedNodesOutcome
+	named := typedNodesDocument{issue: issue, slug: model.ArtifactSlug(typedNodesName)}
+	document, first := uploadTypedNodesDocument(t, process, issue, typedNodesRestatedVersion(t, issue, named, false))
+	if document.slug != named.slug {
+		t.Fatalf("the upload named its document %s, where its version's pointers name %s", document.slug, named.slug)
+	}
+	document.issue = issue
+	requireTypedNodesPath(t, process, database, document.id, first, blocks)
+	restart()
+	awaitTypedNodesIndexed(t, database, document.id, first)
+	holdTypedNodesPasses(t, database, process)
+
+	_, deferred := uploadTypedNodesDocument(t, process, issue, typedNodesRestatedVersion(t, issue, document, true))
+	requireTypedNodesPath(t, process, database, document.id, deferred, blocks)
+	keys := typedNodesRestatedKeys(document)
+	requireTypedNodesRestatedPremise(t, readTypedNodeRows(t, database, document, keys, typedNodesRestatedDeferred), document)
+	census, ruleOff := readTypedNodesCensus(t, database, "", nil)
+	outcome.findings = append(outcome.findings, typedNodesCensusFindings(t, database, document, typedNodesRestatedDeferred, true, census, ruleOff)...)
+
+	var number int
+	if route == typedNodesThroughSettlement {
+		number = writeTypedNodesRestatedBySettlement(t, process, database, document, deferred)
+	} else {
+		number = writeTypedNodesRestatedByEdit(t, process, database, document, deferred)
+	}
+	where := route.String()
+	t.Logf("version %d of %s was written %s and indexed in its own request", number, document.id, where)
+	restated := readTypedNodeRows(t, database, document, keys, where)
+	outcome.findings = append(outcome.findings, typedNodesRestatedFindings(t, where, restated, document)...)
+	census, ruleOff = readTypedNodesCensus(t, database, "", nil)
+	outcome.findings = append(outcome.findings, typedNodesCensusFindings(t, database, document, where, false, census, ruleOff)...)
+	return outcome
+}
+
+// requireTypedNodesRestatedPremise fails the test unless rows, the read after the deferred
+// version's commit, holds what that version's own write states with no row: the check it adds
+// live, serving the first requirement; the check it removes gone, its serves retracted; and the
+// second check serving the second requirement and not the first. Without it the arm would prove
+// nothing of the version after it.
+func requireTypedNodesRestatedPremise(t *testing.T, rows docs.StoreRowsForTest, document typedNodesDocument) {
+	t.Helper()
+	if findings := typedNodesStatesFindings(typedNodesRestatedDeferred, decodeTypedNodesRead(t, rows), document, []typedNodesState{
+		{role: "the check the deferred version adds", id: typedNodesAdded, state: graphstore.StateLive, serves: []typedNodesServing{{"r-first", true}}},
+		{role: "the check the deferred version removes", id: typedNodesRestored, state: graphstore.StateGone, serves: []typedNodesServing{{"r-first", false}}},
+		{role: "the check whose serves the deferred version moves", id: typedNodesMoved, state: graphstore.StateLive,
+			serves: []typedNodesServing{{"r-first", false}, {"r-second", true}}},
+	}); len(findings) > 0 {
+		t.Fatalf("the deferred version's write did not state what the arm starts from: %q", findings)
+	}
+}
+
+// typedNodesRestatedFindings is every way rows, the read where names after the version the route
+// wrote, falls short of what an indexing of each version in its own write would have left: the
+// check the version removes gone, its serves retracted; the check it restores live, its serves
+// asserted; and the check whose serves it moves back serving the first requirement and not the
+// second.
+func typedNodesRestatedFindings(t *testing.T, where string, rows docs.StoreRowsForTest, document typedNodesDocument) []string {
+	t.Helper()
+	return typedNodesStatesFindings(where, decodeTypedNodesRead(t, rows), document, []typedNodesState{
+		{role: "the check the version removes", id: typedNodesAdded, state: graphstore.StateGone, serves: []typedNodesServing{{"r-first", false}}},
+		{role: "the check the version restores", id: typedNodesRestored, state: graphstore.StateLive, serves: []typedNodesServing{{"r-first", true}}},
+		{role: "the check whose serves the version moves back", id: typedNodesMoved, state: graphstore.StateLive,
+			serves: []typedNodesServing{{"r-first", true}, {"r-second", false}}},
+	})
+}
+
+// writeTypedNodesRestatedByEdit puts document's live text ahead of its latest version, deferred
+// (putTypedNodesLiveTextAhead), and writes through POST /api/v1/artifacts/{id}/edits the version
+// that removes the check the deferred version added, inserts again the check it removed, with the
+// words and the serves it held, and retypes the second check with its serves back at the first
+// requirement. The edit's own request indexes that version, before any reconciliation. It answers
+// the version's number.
+func writeTypedNodesRestatedByEdit(t *testing.T, process *dispatchProcess, database *store.Store, document typedNodesDocument, deferred int) int {
+	t.Helper()
+	putTypedNodesLiveTextAhead(t, process, database, document)
+	body, err := json.Marshal(map[string]any{"ops": []map[string]any{
+		{"op": "delete", "block": typedNodesAdded},
+		{"op": "insert", "after": "block:r-second", "markdown": typedNodesCheck(document.issue, document, typedNodesRestored, "r-first", typedNodesRestoredWords)},
+		{"op": "retype", "block": typedNodesMoved, "type": "check", "attributes": map[string]any{
+			"serves": []string{typedNodesPointer(document.issue, document, "r-first")}, "surface": "api", "run": "go test ./...",
+		}},
+	}})
+	if err != nil {
+		t.Fatalf("encode the edit of %s: %v", document.id, err)
+	}
+	answer := process.call(t, http.MethodPost, "/api/v1/artifacts/"+document.id+"/edits", string(body), http.StatusOK)
+	var edited struct {
+		Version *struct {
+			Number int `json:"number"`
+		} `json:"version"`
+	}
+	if err := json.Unmarshal(answer, &edited); err != nil || edited.Version == nil {
+		t.Fatalf("the edit of %s wrote no version: %v: %s", document.id, err, answer)
+	}
+	if indexed := awaitTypedNodesRestated(t, database, document.id, deferred); indexed != edited.Version.Number {
+		t.Fatalf("the block index of %s stands at version %d, where the edit wrote version %d", document.id, indexed, edited.Version.Number)
+	}
+	return edited.Version.Number
+}
+
+// writeTypedNodesRestatedBySettlement makes the same changes as writeTypedNodesRestatedByEdit in
+// document's room, through a signed-in tab (dispatchProcess.openEditor), waits until the room holds
+// them and no version since deferred stores them, and closes the tab, the last in the room, which
+// settles it at once (docs' settleLastPeer): the settlement writes the version and indexes it in its
+// own request, before any reconciliation. It answers the version's number.
+//
+// The changes give the room the first version's text again, block for block
+// (typedNodesRestatedVersion), and GET /api/v1/artifacts/{id}/text answers unsettled false for a
+// text some version stores, naming the newest such version (api's versionOfText): the first one,
+// until a settlement stores the text again. So what says the room holds the changes unsettled is
+// the version the route names standing before deferred, or unsettled where the text is no version's
+// at all. A version after deferred that stores the text is a settlement that ran before the tab
+// left, which the route names from then on, so the wait fails there at once; a room that never
+// takes the changes fails it at Eventually's minute.
+func writeTypedNodesRestatedBySettlement(t *testing.T, process *dispatchProcess, database *store.Store, document typedNodesDocument, deferred int) int {
+	t.Helper()
+	restored := typedNodesParsedBlock(t, typedNodesCheck(document.issue, document, typedNodesRestored, "r-first", typedNodesRestoredWords))
+	moved := typedNodesParsedBlock(t, typedNodesCheck(document.issue, document, typedNodesMoved, "r-first", typedNodesMovedWords))
+	editor := process.openEditor(t, document.id, process.documentText(t, document.id))
+	fragment := editor.Doc.GetXmlFragment("prosemirror")
+	var changeErr error
+	if _, err := editor.Send(func(txn *crdt.Transaction) {
+		tree, err := pmdoc.ReadInTransaction(txn, fragment)
+		if err != nil {
+			changeErr = err
+			return
+		}
+		children := make([]*pmdoc.Node, 0, len(tree.Children)+1)
+		for _, child := range tree.Children {
+			switch child.Attrs[pmdoc.BlockIDAttr] {
+			case typedNodesAdded:
+				continue
+			case typedNodesMoved:
+				child = moved
+			}
+			children = append(children, child)
+			if child.Attrs[pmdoc.BlockIDAttr] == "r-second" {
+				children = append(children, restored)
+			}
+		}
+		tree.Children = children
+		changeErr = pmdoc.Update(txn, fragment, tree)
+	}); err != nil || changeErr != nil {
+		t.Fatalf("edit %s in its room: %v %v", document.id, err, changeErr)
+	}
+	what := fmt.Sprintf("the room of %s to hold the tab's edit, which no version since version %d stores", document.id, deferred)
+	var last string
+	testwait.Eventually(t, what, func() bool {
+		var text struct {
+			Markdown  string `json:"markdown"`
+			Unsettled bool   `json:"unsettled"`
+			Version   int    `json:"version"`
+		}
+		answer := process.call(t, http.MethodGet, "/api/v1/artifacts/"+document.id+"/text", "", http.StatusOK)
+		if err := json.Unmarshal(answer, &text); err != nil {
+			t.Fatalf("decode the text of %s: %v: %s", document.id, err, answer)
+		}
+		restoredHeld, addedHeld := strings.Contains(text.Markdown, typedNodesRestoredWords), strings.Contains(text.Markdown, typedNodesAddedWords)
+		edited := restoredHeld && !addedHeld
+		if read := fmt.Sprintf("unsettled %t, version %d, the restored check held %t, the removed check held %t", text.Unsettled, text.Version, restoredHeld, addedHeld); read != last {
+			t.Logf("waiting for %s: %s", what, read)
+			last = read
+		}
+		if edited && !text.Unsettled && text.Version > deferred {
+			t.Fatalf("version %d of %s stores the tab's edit while the tab is still in the room, so the tab's leaving settles nothing:\n%s", text.Version, document.id, process.Output.String())
+		}
+		return edited && (text.Unsettled || text.Version < deferred)
+	})
+	editor.Close()
+	return awaitTypedNodesRestated(t, database, document.id, deferred)
+}
+
+// typedNodesParsedBlock is the one block markdown holds, read as the editor reads a block it
+// makes, every block of it with an id.
+func typedNodesParsedBlock(t *testing.T, markdown string) *pmdoc.Node {
+	t.Helper()
+	tree, err := pmdoc.Parse(markdown)
+	if err != nil || len(tree.Children) != 1 {
+		t.Fatalf("read the block %q: %v", markdown, err)
+	}
+	pmdoc.EnsureBlockIDs(tree)
+	return tree.Children[0]
+}
+
+// awaitTypedNodesRestated waits for a version of the document artifactID above deferred to be
+// written and for its block index and the store's statement of it to stand at that version, which
+// only the version's own request indexes while every pass of the block index is held, and answers
+// its number.
+func awaitTypedNodesRestated(t *testing.T, database *store.Store, artifactID string, deferred int) int {
+	t.Helper()
+	return testwait.Until(t, fmt.Sprintf("a version of %s after version %d, indexed in its own request", artifactID, deferred), func() (int, bool) {
+		var latest int
+		var indexed, stated *int
+		if err := database.Pool.QueryRow(context.Background(), `
+			select (select max(v.number) from artifact_versions v where v.artifact_id = b.artifact_id and v.markdown is not null),
+			       b.version, b.store_version
+			from document_block_versions b where b.artifact_id = $1::uuid
+		`, artifactID).Scan(&latest, &indexed, &stated); err != nil {
+			t.Fatalf("read the versions of %s: %v", artifactID, err)
+		}
+		return latest, latest > deferred && indexed != nil && *indexed == latest && stated != nil && *stated == latest
+	})
+}
+
+// typedNodesRetypedVersion is a version of 2,001 blocks of the retyped decision's document: a
+// requirement every version keeps, then the block d-retyped as a block of typ, a decision or a
+// requirement, or no such block where typ is "", then a bullet list that brings it to the block
+// count (typedNodesFilled).
+func typedNodesRetypedVersion(t *testing.T, typ string) string {
+	t.Helper()
+	head := ":::requirement{#r-kept}\nThe requirement every version keeps.\n:::\n\n"
+	if typ != "" {
+		head += ":::" + typ + "{#" + typedNodesRetyped + "}\n" + typedNodesRetypedWords + "\n:::\n\n"
+	}
+	return typedNodesFilled(t, head, typedNodesBound+1)
+}
+
+// runTypedNodesRetypedArm runs the arm of a decision a deferred version retypes, and answers what
+// it found. It starts this build on a database of its own with every pass that indexes a
+// document's blocks held (startTypedNodesArm) and writes three deferred versions, before any
+// reconciliation: the first holds the decision d-retyped, whose node the typed-node pass writes
+// with no in_document; the second retypes it to a requirement; the third removes it. At the third
+// version's commit the block's node must be gone, its in_document and its part_of standing and
+// every other relation out of it retracted, as the removal of a requirement leaves it
+// (typedNodesRetypedFindings), and the census must read no difference while the document owes its
+// block index; once the reconciliation indexes the third version, the census must read no
+// difference, no owed document and nothing left out.
+func runTypedNodesRetypedArm(t *testing.T) typedNodesOutcome {
+	t.Helper()
+	database, process, restart, issue := startTypedNodesArm(t)
+	blocks := typedNodesBound + 1
+	var outcome typedNodesOutcome
+	document, first := uploadTypedNodesDocument(t, process, issue, typedNodesRetypedVersion(t, "decision"))
+	document.issue = issue
+	requireTypedNodesPath(t, process, database, document.id, first, blocks)
+	key := typedNodesBlockKey(document, typedNodesRetyped)
+	if decided := decodeTypedNodesRead(t, readTypedNodeRows(t, database, document, []docs.StoreNodeKey{key}, "after the decision's version")); decided.nodes[key].Supertag != refs.DecisionSupertag {
+		t.Fatalf("after the first version the store holds %+v of %s, want the decision's node", decided.nodes[key], key.ID)
+	}
+	_, retyped := uploadTypedNodesDocument(t, process, issue, typedNodesRetypedVersion(t, "requirement"))
+	requireTypedNodesPath(t, process, database, document.id, retyped, blocks)
+	_, removed := uploadTypedNodesDocument(t, process, issue, typedNodesRetypedVersion(t, ""))
+	requireTypedNodesPath(t, process, database, document.id, removed, blocks)
+	rows := readTypedNodeRows(t, database, document, []docs.StoreNodeKey{key}, typedNodesRetypedRemoved)
+	outcome.findings = append(outcome.findings, typedNodesRetypedFindings(t, typedNodesRetypedRemoved, rows, document, key)...)
+	census, ruleOff := readTypedNodesCensus(t, database, "", nil)
+	outcome.findings = append(outcome.findings, typedNodesCensusFindings(t, database, document, typedNodesRetypedRemoved, true, census, ruleOff)...)
+	restart()
+	awaitTypedNodesIndexed(t, database, document.id, removed)
+	census, ruleOff = readTypedNodesCensus(t, database, "", nil)
+	outcome.findings = append(outcome.findings, typedNodesCensusFindings(t, database, document, typedNodesRetypedIndexed, false, census, ruleOff)...)
+	return outcome
+}
+
+// typedNodesRetypedFindings is every way rows, the read where names, falls short of the removal of
+// the retyped decision's block, whose node key names: the node gone, its in_document and its
+// part_of standing, and every other relation out of it retracted.
+func typedNodesRetypedFindings(t *testing.T, where string, rows docs.StoreRowsForTest, document typedNodesDocument, key docs.StoreNodeKey) []string {
+	t.Helper()
+	read := decodeTypedNodesRead(t, rows)
+	name := "the retyped decision " + key.ID
+	var findings []string
+	switch node, held := read.nodes[key]; {
+	case !held:
+		findings = append(findings, fmt.Sprintf("%s: no node of %s", where, name))
+	case node.State != graphstore.StateGone:
+		findings = append(findings, fmt.Sprintf("%s: %s is %s, not gone", where, name, node.State))
+	}
+	documentNode := docs.StoreNodeKey{Kind: graphstore.KindArtifact, ID: document.ref}
+	if members := read.out(key, refs.TupleInDocument); len(members) != 1 || members[0].ToKind != documentNode.Kind || members[0].ToID != documentNode.ID {
+		findings = append(findings, fmt.Sprintf("%s: %s states the in_document %+v, want its one membership of %+v, which its removal keeps", where, name, members, documentNode))
+	}
+	if parents := read.out(key, graphstore.TuplePartOf); len(parents) != 1 {
+		findings = append(findings, fmt.Sprintf("%s: %s states the part_of %+v, want the one its removal keeps", where, name, parents))
+	}
+	for _, tuple := range read.out(key, "") {
+		if tuple.Kind != refs.TupleInDocument && tuple.Kind != graphstore.TuplePartOf {
+			findings = append(findings, fmt.Sprintf("%s: the %s tuple from %s to %s/%s stays asserted", where, tuple.Kind, name, tuple.ToKind, tuple.ToID))
+		}
+	}
+	return findings
 }

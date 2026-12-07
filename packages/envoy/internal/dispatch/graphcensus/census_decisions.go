@@ -143,17 +143,17 @@ var typedRowOwed = `node.kind = '` + refs.BlockNodeKind + `' and node.state = '`
 // where it does not, read off node.id, the block node's address, on the node side, and off
 // row.document_id, the document the row itself belongs to (its document_blocks or block_refs row's
 // artifact_id), on the row side, so a row that names no node, or a node the store does not hold,
-// is read by its own document too. Until the block-index reconciliation indexes such a document,
-// the write that accepted its latest version leaves nodes and tuples that no row projects yet - a
-// decision's and a reading's (refs.PlanDecisionNodes), and each requirement, check and plan task
-// and each block their placement climbs through, with its in_document, part_of and pointer tuples
-// (refs.AuthoredVersion) - and rows of the blocks it removed, whose nodes it states gone (spec R16,
-// "The census"). The census leaves out each difference of those kinds in such a document and
-// counts it (KindReport.LeftOut), which refuses nothing, and names the document a difference of
-// its own once its debt is older than the bound (StoreReport.Overdue). Once the reconciliation has
-// run, the document owes nothing and the census reads each of its blocks again, so a fault there
-// is found then. A ref_key holds no '#' and is unique, so a block node's document is the one
-// artifact whose ref_key is the part of its address before the first one.
+// is read by its own document too. Until a pass indexes such a document, the write that accepted
+// its latest version leaves nodes and tuples that no row projects yet - a decision's and a
+// reading's (refs.PlanDecisionNodes), and each requirement, check and plan task and each block
+// their placement climbs through, with its in_document, part_of and pointer tuples
+// (refs.AuthoredVersion) - and rows of the blocks it removed, whose nodes it states gone. The
+// census leaves out each difference of those kinds in such a document and counts it
+// (KindReport.LeftOut), which refuses nothing, and names the document a difference of its own
+// once its debt is older than the bound (StoreReport.Overdue). Once a pass has indexed it, the
+// document owes nothing and the census reads each of its blocks again, so a fault there is found
+// then. A ref_key holds no '#' and is unique, so a block node's document is the one artifact whose
+// ref_key is the part of its address before the first one.
 var (
 	blockNodeOwed = `(select a.id from artifacts a where a.ref_key = split_part(node.id, '#', 1) and ` + owesBlockIndex("a.id") + `)`
 	blockRowOwed  = `case when ` + owesBlockIndex("row.document_id") + ` then row.document_id end`

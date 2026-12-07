@@ -183,8 +183,10 @@ type testHooks struct {
 	holds  map[string]time.Time
 	pauses map[livePauseKey]*livePause
 	// faults is, per document, the fault its next write above the deferral bound takes
-	// (ArmDeferredWriteFault, takeDeferredWriteFault).
-	faults map[string]DeferredWriteFault
+	// (ArmDeferredWriteFault, takeDeferredWriteFault), and strayServes the documents whose next
+	// block-index pass takes FaultStrayServes (takeStrayServes).
+	faults      map[string]DeferredWriteFault
+	strayServes map[string]bool
 }
 
 // keptForLoad is what a catch-up that found no room while ygo loaded one kept for that load
@@ -215,6 +217,7 @@ func newTestHooks() *testHooks {
 		holds:         make(map[string]time.Time),
 		pauses:        make(map[livePauseKey]*livePause),
 		faults:        make(map[string]DeferredWriteFault),
+		strayServes:   make(map[string]bool),
 	}
 }
 

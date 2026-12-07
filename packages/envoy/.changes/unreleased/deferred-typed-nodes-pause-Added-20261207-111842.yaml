@@ -7,14 +7,24 @@ body: |-
   Each block its placement climbs through, such as a list inside a callout, is written the same
   way, so every `part_of` names a node the store holds. A requirement, check or plan task the
   version removed is stated gone in the same write, keeping its `in_document` and `part_of`, with
-  its pointer tuples, and a risk's `prevented_by` into it, retracted. The write writes no
-  `document_blocks`, `document_block_texts` or `block_refs` row: those stay the block-index
-  reconciliation's, which indexes the document later as before and keeps every fact the write
-  stated. A release before this one therefore still finds a deferred document's first indexing a
-  first indexing, and this change needs no release order and no rollback floor.
+  its pointer tuples, and a risk's `prevented_by` into it, retracted. A decision a later such
+  version retypes to a requirement, check or plan task takes its `in_document` there, so a later
+  removal finds it. The write writes no `document_blocks`, `document_block_texts` or `block_refs`
+  row: those stay the block index's, and a document with none is still a first indexing to a
+  release before this one, so this change needs no release order and no rollback floor.
 
-  Until that reconciliation runs, the store census leaves out each difference of the `block` and
-  `block_ref` kinds in a document that still owes its block index, and counts them: a
+  The next pass that indexes a document still owing its block index - the reconciliation, or the
+  next version's own write through the edit route, a settlement or an upload of 2,000 blocks or
+  fewer - reads what the store states of the document, as it reads a document another release
+  indexed, and corrects it against the version: a block the store holds present that the version
+  does not hold is stated gone, a block whose row the pass keeps and whose node the store holds
+  gone or under another supertag is stated live again, a link whose row survives and that the
+  store does not assert is asserted again, and a link the store asserts that the version does not
+  write is retracted. So a check removed, a block restored or a `serves` moved back by a version
+  indexed in its own request before the reconciliation stands as the version holds it.
+
+  Until a pass indexes such a document, the store census leaves out each difference of the
+  `block` and `block_ref` kinds in a document that still owes its block index, and counts them: a
   `census: store kind=<kind> left_out_while_owed=<n>` line for each of the two kinds, and a
   `census: store documents_owing_block_index=<n> differences_left_out=<n> owed_past_bound=<n> bound_seconds=<n>`
   line before the summary line. Neither count refuses the census; once the document is indexed,
@@ -43,8 +53,9 @@ body: |-
   of the document's next such write (`drop-authored-pass`, `omit-ancestors`, `keep-removed`,
   `keep-gone-pointers`), or, with `reconcile-stray-serves`, has the process's next block-index
   pass of the document state a `serves` from its first paragraph to its first requirement with its
-  `block_refs` row; it answers `409 FAULT_ARMED` when a fault is armed for the document already
-  and `400 FAULT_INPUT` for another fault. A server without the test hooks has neither.
+  `block_refs` row; it answers `409 FAULT_ARMED` when the write or the pass the fault reaches
+  holds one already, and `400 FAULT_INPUT` for another fault. A server without the test hooks
+  has neither.
 time: 2026-12-07T11:18:42Z
 custom:
     Issue: deferred-typed-nodes-pause

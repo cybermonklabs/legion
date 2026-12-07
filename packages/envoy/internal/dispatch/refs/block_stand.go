@@ -51,6 +51,15 @@ func (s blockStand) stale() bool {
 	return *s.storeVersion != *s.latestIndexed
 }
 
+// owesIndex says the document still owes its block index: its row stands at no version, as every
+// version write leaves it until a pass wins the fence (queueStand). A write above the deferral
+// bound leaves it so with the nodes and tuples of the version's requirements, checks and plan tasks
+// stated in the store and no row beside them (AuthoredVersion), so the rows a pass reads no longer
+// say everything the store holds. A document with no row holds no block in the store either.
+func (s blockStand) owesIndex() bool {
+	return s.held && s.version == nil
+}
+
 // indexedAt is the row once a pass of marking rule rule at version has won the fence: standing at
 // that version on both columns, version among those indexed, and its mark cleared where the mark
 // was of rule or a lower rule. A mark of a higher rule stays, with its rule, for that rule's pass,

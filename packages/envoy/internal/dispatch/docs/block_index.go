@@ -40,11 +40,10 @@ const (
 )
 
 // BlockIndexOwedBound is the age past which the store census names a document's block-index debt
-// as a difference (graphcensus.StoreCensus, spec R16, "The census"): twenty of the
-// reconciliation's intervals. It bounds what the census reports, not how fast the reconciliation
-// drains: a debt older than it is one the reconciliation has not paid in twenty of its ticks. It is
-// declared here, beside the interval it is counted in, and every caller of the census passes it,
-// since graphcensus cannot import docs.
+// as a difference (graphcensus.StoreCensus): twenty of the reconciliation's intervals. It bounds
+// what the census reports, not how fast the reconciliation drains: a debt older than it is one the
+// reconciliation has not paid in twenty of its ticks. It is declared here, beside the interval it
+// is counted in, and every caller of the census passes it, since graphcensus cannot import docs.
 const BlockIndexOwedBound = 20 * BlockIndexReconcileInterval
 
 // BlockIndexLease names the lease one block-index tick runs under. The index it writes is the
