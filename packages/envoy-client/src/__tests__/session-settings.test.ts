@@ -98,15 +98,15 @@ describe("sessionSettings", () => {
     const envoyStarted = path.join(home, "envoy-started");
     const dispatchToken = fixtureSecret("dsp");
     const listenerToken = fixtureSecret("listener");
-    const waitFor = (file: string) => `while [ ! -e '${file}' ]; do sleep 0.02; done`;
+    const waitFor = (file: string) => `while [ ! -e ${shellQuote(file)} ]; do sleep 0.02; done`;
     const file = writeFile(path.join(home, "envoy.json"), {
       dispatch: {
         ...dispatchOn,
-        token: `!touch '${dispatchStarted}'; ${waitFor(envoyStarted)}; echo ${dispatchToken}`,
+        token: `!touch ${shellQuote(dispatchStarted)}; ${waitFor(envoyStarted)}; echo ${dispatchToken}`,
       },
       envoy: {
         ...envoyOn,
-        token: `!touch '${envoyStarted}'; ${waitFor(dispatchStarted)}; echo ${listenerToken}`,
+        token: `!touch ${shellQuote(envoyStarted)}; ${waitFor(dispatchStarted)}; echo ${listenerToken}`,
       },
     });
     const settings = await sessionSettings(
