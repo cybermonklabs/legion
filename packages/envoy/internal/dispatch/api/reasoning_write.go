@@ -468,10 +468,13 @@ type nodeStateWrite struct {
 	allowed func(stored graphstore.Node) error
 }
 
-// errNodeNotHeld is writeNodeState's refusal of a node the store holds no row of, which every read
-// answers live and project: a block of an ask, a comment or a message, or a node written before
-// the store existed that the backfill has not reached yet. Nothing writes a node that is not
-// there, and each route of a node's state answers this in its own words (nodeStateRule).
+// errNodeNotHeld is writeNodeState's refusal of a node the store holds no row of, read under the
+// kind the caller names: a node written before the store existed that the backfill has not
+// reached yet, which every read answers live and project, and a block of an ask, a comment or a
+// message read under its item's block kind (farEndOf), whose node the item's index stores under
+// kind block, so the state route refuses it as its item's (itemBlockRefusal). Nothing writes a
+// node that is not there, and each route of a node's state answers this in its own words
+// (nodeStateRule).
 var errNodeNotHeld = errors.New("the store holds no row of the node")
 
 // writeNodeState is the one write path of a node's state a request asks for - the state route and

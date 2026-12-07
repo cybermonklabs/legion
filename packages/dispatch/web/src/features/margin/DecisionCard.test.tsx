@@ -357,9 +357,7 @@ test("selecting a decision card selects its margin item", async () => {
 });
 
 // A hover or a selection draws the card again around the same decision, and its passage keeps the
-// elements it drew. A passage painted again at each such render replaced its table: on a phone,
-// opening the review sheet put the card under the pointer, and that hover took off the page the
-// table a measurement had just found.
+// elements it drew.
 test("a card drawn again for a hover or a selection keeps its passage's elements", async () => {
   const decision = item({
     text: ":::decision{#d-1}\nStore notices in a table.\n\n| Kind | Kept |\n| --- | --- |\n| notice | a restart |\n:::\n",

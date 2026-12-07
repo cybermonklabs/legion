@@ -379,10 +379,12 @@ func stateRefusal(target stateTarget, held, asked string) error {
 // or saying no ask holds the question yet (askHoldsState). Nothing is written. The node's kind
 // then decides for every other node (stateRefusal): the route writes proposed, overtaken and live
 // on any other node the store holds, and gone on a lens, a finding, a risk or a constraint alone,
-// and refuses settled and gone on any other node
-// with 409 NODE_STATE_NOT_WRITABLE. A node the store holds no row of is the same 409: a block of
-// an ask, a comment or a message, of which the store keeps none (itemBlockRefusal), and a node
-// written before the store existed that the backfill has not reached yet. A move into gone, which
+// and refuses settled and gone on any other node with 409 NODE_STATE_NOT_WRITABLE. A block of an
+// ask, a comment or a message is its item's, whose index (refs.IndexItem) writes the block's node
+// live at every write of the item, so a state written on it would not stand: the route reads it
+// under its item's block kind (farEndOf), finds no row, and refuses every value with that 409
+// (itemBlockRefusal). A node written before the store existed that the backfill has not reached
+// yet is the same 409, as a node the store holds no row of. A move into gone, which
 // the route makes on a lens, a finding, a risk or a constraint alone, is a person's alone
 // (goneNotPermitted), read off the credential and nothing under the node, since it takes the
 // node's whole part_of subtree with it. Any other move of the node into or out of proposed or

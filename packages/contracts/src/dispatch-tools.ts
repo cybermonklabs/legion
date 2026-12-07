@@ -3984,8 +3984,9 @@ export const dispatchToolSpecs = [
       "409 NODE_GONE, naming the node. A state the node cannot take is refused with 409 " +
       "NODE_STATE_NOT_WRITABLE, naming the node's kind, its state and the value: gone on a " +
       "block of a document, an issue, a document, an ask, a comment or a message, and any " +
-      "state on a block of an ask, a comment or a message, which the store keeps no node of " +
-      "and every read answers live. A write on the block of an :::ask block of a document " +
+      "state on a block of an ask, a comment or a message, since such a block is its item's: " +
+      "the item's index writes the block's node live at every write of the item, so a state " +
+      "written on it would not stand. A write on the block of an :::ask block of a document " +
       "returns 409 ASK_HOLDS_STATE and writes nothing, naming the ask whose node holds the " +
       "question's state (its own ask or the source ask for a copy) or saying no ask holds " +
       "it yet. Write the state on the named ask instead. " +
