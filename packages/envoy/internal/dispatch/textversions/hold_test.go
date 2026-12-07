@@ -486,13 +486,16 @@ const (
 // end. Each batch of the pass tells the test what it did before it commits (Config.sweepWritten),
 // and a batch over the kept keys that left a row for a later sweep raises leftBehind, which the
 // wait for the mark reads at each try: such a round fails the test at its first batch, naming it.
+// The test also counts the batches of the pass once the first sweep has ended, and the wait for
+// the mark reads that count at each try too, before it reads the mark: a round whose batches take
+// no row never marks the version, so that wait would run to the test binary's deadline, and a
+// count that reaches keptRoundBatches, which a round that ends never does, fails the test there.
 // A round that marks the version and goes on, its batches taking no row, would never end either.
-// The test counts the batches of the pass once the first sweep has ended, and then waits until the
-// fill reports that it waits for its next pass (Config.waiting) with no batch since the last it
-// counted, which a fill whose round does not end never does, or until that count reaches
-// keptRoundBatches, which a round that ends never does. On the fake, which never moves, a round
-// that does not end runs its batches one after another with no rest, and reaches that count at
-// once. The left rows stay unmarked, and no batch over the kept keys took one.
+// Once the mark is read, the test waits until the fill reports that it waits for its next pass
+// (Config.waiting) with no batch since the last it counted, which a fill whose round does not end
+// never does, or until that count reaches keptRoundBatches. On the fake, which never moves, a
+// round that does not end runs its batches one after another with no rest, and reaches that count
+// at once, in either wait. The left rows stay unmarked, and no batch over the kept keys took one.
 func TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep(t *testing.T) {
 	t.Parallel()
 	database := storetest.OpenFilled(t, keptRoundTemplate)
@@ -556,6 +559,10 @@ func TestARoundOverTheKeptKeysEndsOverRowsLeftForALaterSweep(t *testing.T) {
 			func() (string, bool) {
 				if n := leftBehind.Load(); n > 0 {
 					t.Fatalf("%d batches over the kept keys took rows they leave for a later sweep, which the round takes again in each batch:\n%s", n, fill.Log())
+				}
+				if batches := keptBatches.Load(); batches >= keptRoundBatches {
+					t.Fatalf("%d batches over the kept keys ran once the first sweep ended, before the test read a mark of %s/%d; the round over %s's key takes %d, so it did not end:\n%s",
+						batches, latest.id, latest.seq, issue.Key, keptRoundBatches-1, fill.Log())
 				}
 				var mark string
 				if err := database.Pool.QueryRow(t.Context(), `
