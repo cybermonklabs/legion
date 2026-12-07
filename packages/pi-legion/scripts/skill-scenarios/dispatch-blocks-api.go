@@ -9,8 +9,9 @@
 // (SkillScenariosKindMismatch), of a blank create at a role's slug (SkillScenariosCreateRoleName)
 // and of a blank write under a held name (SkillScenariosBlankWrite), gives the role a document at
 // a slug takes (SkillScenariosDocumentRole), answers Dispatch's two round trips through their own
-// handlers (SkillScenariosRoundTrip), and answers the position a single comment read gives its
-// anchor's block through that read's own step (SkillScenariosAnchorPosition).
+// handlers (SkillScenariosRoundTrip), reads an event list's query as its route reads it
+// (SkillScenariosEventQuery), and answers the position a single comment read gives its anchor's
+// block through that read's own step (SkillScenariosAnchorPosition).
 
 package api
 
@@ -163,6 +164,16 @@ func SkillScenariosReadBody(route string, body []byte) (int, []byte, error) {
 		return status, refusal, nil
 	}
 	return 0, nil, nil
+}
+
+// SkillScenariosEventQuery is the refusal GET /api/v1/issues/{key}/events makes of query, its
+// raw query, as that route reads it before it reads the issue (listIssueEvents'
+// parseEventListOptions), or nil where the route reads it.
+func SkillScenariosEventQuery(query string) error {
+	request := httptest.NewRequest(http.MethodGet, "/api/v1/issues/key/events", nil)
+	request.URL.RawQuery = query
+	_, err := parseEventListOptions(request)
+	return err
 }
 
 // skillScenariosHeldDocument is the document service of a server whose one document is tree, a

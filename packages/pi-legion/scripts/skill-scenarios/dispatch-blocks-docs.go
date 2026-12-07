@@ -19,15 +19,87 @@
 // skillScenariosReplaceRefusal and skillScenariosCheckText; the functions here call the last
 // two. A step both forms run alike, refuseGrowth's weigh of a changed rendering, is here
 // (refuseWrittenText).
+//
+// How a commit's docs package keeps an ask's state is the ask-state glue's, the form
+// dispatch-blocks.ts adds beside this file that the checkout's declarations choose:
+// dispatch-blocks-docs-with-ask-attributes.go, for a docs package that writes the state onto the
+// ask block (setAskServerAttributes), or dispatch-blocks-docs-with-node-asks.go, for one that
+// keeps it on the ask's node and serves its text routes an attribute-free tree beside an asks
+// member (keptAskState, servedAskTree). Each defines skillScenariosSetCapturedAsk, which
+// SkillScenariosCapturedAsks calls, skillScenariosServedAskTree, which SkillScenariosServedBlocks
+// calls, and SkillScenariosSeparateAsks, whether the text routes answer that asks member.
 
 package docs
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
+
+// SkillScenariosAsk is one entry of a captured text read's asks member. It is an input to the
+// checkout's own ask-attribute writer, not a second definition of which attributes it stores.
+type SkillScenariosAsk struct {
+	BlockID            string    `json:"block_id"`
+	State              string    `json:"state,omitempty"`
+	AnsweredBy         string    `json:"answered_by,omitempty"`
+	AnsweredAt         string    `json:"answered_at,omitempty"`
+	Selected           *[]string `json:"selected,omitempty"`
+	Answer             *string   `json:"answer,omitempty"`
+	CopiedFrom         string    `json:"copied_from,omitempty"`
+	CopiedFromDocument string    `json:"copied_from_document,omitempty"`
+}
+
+// SkillScenariosCapturedAsks restores the captured asks onto tree, in place, after their blocks
+// have their captured ids, or the ids an upload carries from the live document, and before the
+// tree is rendered.
+func SkillScenariosCapturedAsks(tree *pmdoc.Node, entries []SkillScenariosAsk) error {
+	type captured struct {
+		ask    model.Ask
+		copied string
+	}
+	byBlock := make(map[string]captured, len(entries))
+	for _, entry := range entries {
+		if entry.State == "" {
+			continue
+		}
+		ask := model.Ask{ID: entry.CopiedFrom, State: entry.State}
+		if entry.AnsweredBy != "" {
+			at, err := time.Parse(time.RFC3339Nano, entry.AnsweredAt)
+			if err != nil {
+				return fmt.Errorf("read captured ask %s answer time: %w", entry.BlockID, err)
+			}
+			ask.Answer = &model.AskAnswer{User: entry.AnsweredBy, At: at, Text: entry.Answer}
+			if entry.Selected != nil {
+				ask.Answer.Selected = *entry.Selected
+			}
+		}
+		byBlock[entry.BlockID] = captured{ask: ask, copied: entry.CopiedFromDocument}
+	}
+	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+		if node.Type == "ask" {
+			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+			if held, ok := byBlock[id]; ok {
+				skillScenariosSetCapturedAsk(node, held.ask, held.copied)
+			}
+		}
+		return true
+	})
+	return nil
+}
+
+// SkillScenariosServedBlocks renders the text reader's tree only when it differs from the stored
+// tree. Its blocks index the served markdown, not the stored rendering's byte offsets.
+func SkillScenariosServedBlocks(tree *pmdoc.Node) (string, []model.ArtifactBlock, bool, error) {
+	served, changed := skillScenariosServedAskTree(tree)
+	if !changed {
+		return "", nil, false, nil
+	}
+	markdown, blocks, err := documentBlocks(served)
+	return markdown, blocks, true, err
+}
 
 // SkillScenariosBlocks is tree's rendering and its blocks as GET /api/v1/artifacts/{id}/blocks
 // lists them before describeBlocks writes onto each what the document's rows say of it

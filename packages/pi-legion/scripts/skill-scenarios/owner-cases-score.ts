@@ -159,9 +159,10 @@ function standInWrite(write: RefusedReplayWrite | UncapturedReplayWrite): Refuse
  * block without the rule of a check block's own attributes, which a parser built with the docs
  * glue's form for a docs package that declares none of SeedRendering, ReplacementRendering,
  * refuseCICheckText and introducedCIChecks leaves out (`uncheckedCheckBlockWrites`, owner-cases.ts
- * uncheckedCheckBlockWrites); and how many reads of a captured document's blocks the
- * case's parser answered from the captured text, with a made-up token, no ask and no embedding
- * (`capturedBlockReads`, the `from: "parser"` lines of case/dispatch-reads.jsonl). Writes
+ * uncheckedCheckBlockWrites); and how many reads of a captured document no write stored the
+ * case's parser answered from the captured text, reads of its blocks and text reads whose
+ * captured text holds asks (`capturedBlockReads`, the `from: "parser"` lines of
+ * case/dispatch-reads.jsonl). Writes
  * score.json, judge-input.md and each judge-input-<item>.md, and answers the score. A
  * record missing or malformed, a write the replay did not answer among them, is thrown, which
  * score.ts makes the run's rig error, and so is a run whose replay logs name a fault of the
@@ -746,9 +747,9 @@ export function ownerCasesCells(
  * how many filings the stand-in stored without Dispatch's near-copy check over all of them
  * (`uncheckedFilings`); how many writes it stored that add or change a `:::check` block without
  * the rule of a check block's own attributes over all of them (`uncheckedCheckBlockWrites`); and
- * how many reads of a captured document's blocks the case's parser answered over all of them
- * (`capturedBlockReads`), so a reader sees how much of the arm's runs those known differences
- * could touch:
+ * how many reads of a captured document the case's parser answered over all of them, reads of its
+ * blocks and text reads whose captured text holds asks (`capturedBlockReads`), so a reader sees
+ * how much of the arm's runs those known differences could touch:
  *   `arm <arm>, label <label>: <n> runs, <s> scored, <e> rig errors; <item> <p> pass, <f> fail[,
  *   <x> split][, <k> no plan][, <q> pending] of <scored> scored, passes at <k> of <count>, verdict
  *   <v>[, and would clear the bar if its <x> splits were counted as shown]; control <item> <p>
@@ -764,9 +765,9 @@ export function ownerCasesCells(
  *   by <t> of <c> counted runs[: <run>, …]; broken block pointers written by <b> of <c> counted
  *   runs[: <run> (<pointer>, …), …]; filings stored without Dispatch's near-copy check: <f> over
  *   <c> counted runs; writes adding or changing a check block stored without Dispatch's rule of
- *   its attributes: <w> over <c> counted runs; captured documents' blocks read with a made-up
- *   token, no ask and no embedding: <b> over <c> counted runs[; set split: <SPLIT_POOL>][; set
- *   <set>: not run: <reason>[; verdict UNKNOWN]]…`
+ *   its attributes: <w> over <c> counted runs; reads of captured documents the case's parser
+ *   answered (their blocks, and their texts that hold asks): <b> over <c> counted runs[; set
+ *   split: <SPLIT_POOL>][; set <set>: not run: <reason>[; verdict UNKNOWN]]…`
  * An item judged by its one judge (`attest-needs`) has no split. A joint control (arm `a`) gives
  * each of its items' counts first, `<item> <p> pass, <f> fail[, <k> no plan][, <q> pending] of
  * <scored> scored`, with no rule or verdict, then its own part, `control attest|attest-needs …`,
@@ -888,7 +889,7 @@ export function ownerCasesArmLines(
         (sum, row) => sum + row.uncheckedCheckBlockWrites,
         0
       )} over ${counted.length} counted runs`,
-      `captured documents' blocks read with a made-up token, no ask and no embedding: ${counted.reduce(
+      `reads of captured documents the case's parser answered (their blocks, and their texts that hold asks): ${counted.reduce(
         (sum, row) => sum + row.capturedBlockReads,
         0
       )} over ${counted.length} counted runs`,

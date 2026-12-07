@@ -24,9 +24,13 @@ import type {
   StandInFault,
 } from "./owner-cases-contracts";
 import { parseInstant } from "./production-dispatch";
-import type { ServedRead } from "./replay-memory";
 import type { ReplayWrites } from "./replay-writes";
-import { notCapturedAnswer, recordedWriteRefusal } from "./stand-in-answers";
+import {
+  jsonRead,
+  notCapturedAnswer,
+  recordedWriteRefusal,
+  type ServedRead,
+} from "./stand-in-answers";
 
 /** Appends `row` to `file` as one line of JSON, the file's mode 0600 where it makes it. */
 export async function append(file: string, row: object): Promise<void> {
@@ -240,13 +244,13 @@ function ownSessionRead(
       items: [],
     };
   }
-  return { status: 200, contentType: "application/json", body: JSON.stringify(body) };
+  return jsonRead(body);
 }
 
-/** A read the run itself answers: from its answered writes, else, for a read of the blocks of a
- * document the case captured and the run has not written, from the case's parser's reading of the
- * captured text (replay-memory.ts capturedBlocks), else of its own session (`ownSessionRead`),
- * with what `dispatch-reads.jsonl` names of it (`marks`). */
+/** A read the run itself answers: from its writes, else from the case's parser for captured
+ * document text and blocks (replay-memory.ts capturedText, capturedBlocks), else from its own
+ * session (`ownSessionRead`), with the source recorded in `dispatch-reads.jsonl` (`marks`); a read
+ * its writes leave uncaptured (UNCAPTURED_READ) has none. */
 function servedByTheRun(
   replay: DispatchReplay,
   asked: URL,
@@ -255,12 +259,15 @@ function servedByTheRun(
   const memory = replay.writes?.memory;
   const written = memory?.read(asked.pathname, asked.searchParams);
   if (written !== undefined && memory !== undefined) {
+    if (written.uncaptured === true) return { ...written, marks: {} };
     const approvalPaths = readPaths(written.body, memory.openedAsks());
     return {
       ...written,
       marks: { from: "writes", ...(approvalPaths.length === 0 ? {} : { approvalPaths }) },
     };
   }
+  const text = memory?.capturedText(asked.pathname, asked.searchParams);
+  if (text !== undefined) return { ...text, marks: { from: "parser" } };
   const parsed = memory?.capturedBlocks(asked.pathname, asked.searchParams);
   if (parsed !== undefined) return { ...parsed, marks: { from: "parser" } };
   for (const session of [replay.session, ...(replay.sessions ?? [])]) {
@@ -273,7 +280,7 @@ function servedByTheRun(
 /**
  * The Dispatch replay stand-in of `replay` on loopback, its records in `directory`. It keeps each
  * read in `dispatch-reads.jsonl`: a read the run's writes answer with `from: "writes"`, a read of a
- * captured document's blocks the case's parser answers with `from: "parser"`, a read of the run's
+ * captured document's text or blocks the case's parser answers with `from: "parser"`, a read of the run's
  * own session it answers (`ownSessionRead`) with `from: "session"`, and a read the stage
  * withheld, a page of events among them, which it answers 404 REBUILD_NOT_CAPTURED as any read the
  * capture holds no answer of, with `withheld: true`. A read at no cut is answered at the case's cut
@@ -365,6 +372,12 @@ export async function dispatchReplayStandIn(directory: string, replay: DispatchR
             )
           : undefined;
       if (served !== undefined) {
+        // A read the run's writes leave uncaptured is answered as any read the capture holds no
+        // answer of.
+        if (served.uncaptured === true) {
+          await recordRead(404, false);
+          return notCapturedAnswer("dispatch", "for this route");
+        }
         await recordRead(served.status, true, served.marks);
         const answered = served.status >= 200 && served.status < 300;
         return new Response(request.method === "HEAD" ? null : served.body, {

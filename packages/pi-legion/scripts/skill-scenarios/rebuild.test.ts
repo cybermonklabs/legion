@@ -22,12 +22,13 @@ import {
 } from "@legion/test-fixtures/temporary-directories";
 import type { Server } from "bun";
 import { BLOCK_SCHEMA_ROUTE, blockSchemaRead, stagedBlockSchema } from "./block-schema";
-import { gitEnvironment } from "./case-patch";
+import { type Checkout, checkoutFrom, gitEnvironment } from "./case-patch";
 import { scanForCredentials, scanWithLeakGuard } from "./credential-scans";
 import { DAEMON_MODULE } from "./daemon-pane";
 import { ENVOY_MODULE, isRefusal, KEPT_PARSERS } from "./dispatch-blocks";
 import { captureDispatch, SEARCH_TIMEOUT } from "./dispatch-capture";
 import {
+  builtParserCheck,
   capturedAnswer,
   dispatchIssue,
   parserFor,
@@ -37,15 +38,7 @@ import {
 import { artifactSlug } from "./dispatch-model";
 import { dispatchReplayStandIn } from "./dispatch-replay";
 import { type CapturedRead, DispatchReadLine, DocumentText } from "./owner-cases-contracts";
-import {
-  type CaseParser,
-  type Checkout,
-  checkoutFrom,
-  type Environment,
-  keptParsers,
-  rebuild,
-  runStagedCase,
-} from "./rebuild";
+import { type CaseParser, type Environment, keptParsers, rebuild, runStagedCase } from "./rebuild";
 import { RebuildCase, StagedCase, servedCommit } from "./rebuild-case";
 import { ReplayWrites } from "./replay-writes";
 import { fileRowLimit, rowLimit, SCRIPT_RUN } from "./test-limit";
@@ -134,6 +127,8 @@ function fixture(task = "Decide the next action.") {
     fetches,
     uploads,
     deps: {
+      parser: async (commit: string) =>
+        builtParserCheck(commit, { glue: parser.glue, docsGlue: parser.docsGlue }),
       async fetchCommits(commits: readonly string[], directory: string) {
         fetches.push(commits);
         await mkdir(directory);
@@ -1844,11 +1839,23 @@ function planningWorld(present: boolean): Record<string, unknown> {
       ? [planningComment, laterComment]
       : [planningComment],
     "/api/v1/issues/DEMO-22/comments": [],
+    "/api/v1/issues/DEMO-1/asks": [],
+    "/api/v1/issues/DEMO-20/asks": [],
+    "/api/v1/issues/DEMO-21/asks": [],
+    "/api/v1/issues/DEMO-22/asks": [],
     "/api/v1/comments/cmt-1": { comment: planningComment, replies: [] },
     "/api/v1/issues/DEMO-21/artifacts": [spec, notes],
     "/api/v1/issues/DEMO-22/artifacts": [],
     "/api/v1/artifacts/art-20/text": text("# Design of DEMO-20\n"),
     "/api/v1/artifacts/art-21/text": text("# Spec of DEMO-21\n"),
+    "/api/v1/artifacts/art-20/text?blocks=true": {
+      ...text("# Design of DEMO-20\n"),
+      blocks: [{ id: "b-design-title", type: "heading", from: 0, to: 19 }],
+    },
+    "/api/v1/artifacts/art-21/text?blocks=true": {
+      ...text("# Spec of DEMO-21\n"),
+      blocks: [{ id: "b-spec-title", type: "heading", from: 0, to: 17 }],
+    },
     "/api/v1/artifacts/art-22/versions/1": "Notes on DEMO-21.\n",
   };
 }
@@ -2023,22 +2030,28 @@ async function planningDispatch(
 const planningReads = [
   "/api/v1/issues/DEMO-21",
   "/api/v1/issues/DEMO-21/comments",
+  "/api/v1/issues/DEMO-21/asks",
   "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/issues/DEMO-21/artifacts",
   plansRoute,
   "/api/v1/artifacts/art-21/text",
+  "/api/v1/artifacts/art-21/text?blocks=true",
   "/api/v1/artifacts/art-22/versions/1",
   "/api/v1/issues/DEMO-20",
   "/api/v1/issues/DEMO-20/comments",
+  "/api/v1/issues/DEMO-20/asks",
   "/api/v1/issues/DEMO-22",
   "/api/v1/issues/DEMO-22/comments",
+  "/api/v1/issues/DEMO-22/asks",
   "/api/v1/issues/DEMO-22/artifacts",
   "/api/v1/comments/cmt-1",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
   "/api/v1/issues/DEMO-1",
   "/api/v1/issues/DEMO-1/comments",
+  "/api/v1/issues/DEMO-1/asks",
   "/api/v1/issues/DEMO-22/events?after=2&limit=10",
   "/api/v1/artifacts/art-20/text",
+  "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-1/events?after=2&limit=10",
 ];
 
@@ -2189,6 +2202,8 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
   ]);
   expect(production.asked).toEqual([
     "/api/v1/artifacts/art-21/text",
+    "/api/v1/artifacts/art-21/text",
+    "/api/v1/artifacts/art-20/text",
     "/api/v1/artifacts/art-20/text",
   ]);
   expect(staged?.world).toEqual(planningKase.world);
@@ -2743,7 +2758,7 @@ test("rebuild gives a planning case's filings the keys its real turn got, then i
 // parser, or with none, rather than refused naming why; or a run of a case whose writes are
 // answered whose record does not name the commit its parser was built from, the form of its glue
 // and the form of its docs glue. The fixture's checkout of the case's commit holds no envoy module,
-// so it declares no writeHandlerError for the glue to call (dispatch-blocks.ts glueForm) and the
+// so it declares no writeHandlerError for the glue to call (dispatch-blocks-glue.ts glueForm) and the
 // program cannot be built there; the control is the tests' parser, built from this repository, of
 // a case that names this repository's commit as the one Dispatch served.
 test("a run builds its Dispatch parser at the case's commit, fails on one it cannot build, and names the commit", async () => {
@@ -4078,11 +4093,17 @@ function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
       created_at: planningStart,
     }),
     "/api/v1/issues/DEMO-24/comments": comments,
+    "/api/v1/issues/DEMO-24/asks": [],
     "/api/v1/issues/DEMO-24/events?after=2&limit=10": [],
     "/api/v1/issues/DEMO-24/artifacts": [spec],
     "/api/v1/artifacts/art-24/text": liveText("# Spec of DEMO-24\n"),
+    "/api/v1/artifacts/art-24/text?blocks=true": {
+      ...liveText("# Spec of DEMO-24\n"),
+      blocks: [{ id: "b-spec-title-24", type: "heading", from: 0, to: 17 }],
+    },
     "/api/v1/issues/DEMO-2": dispatchIssue("DEMO-2", null, { created_at: planningStart }),
     "/api/v1/issues/DEMO-2/comments": [],
+    "/api/v1/issues/DEMO-2/asks": [],
     "/api/v1/issues/DEMO-2/events?after=2&limit=10": [],
   };
 }
@@ -4093,30 +4114,39 @@ function wroteWorld(comments: readonly object[] = []): Record<string, unknown> {
 const wroteReads = [
   "/api/v1/issues/DEMO-21",
   "/api/v1/issues/DEMO-21/comments",
+  "/api/v1/issues/DEMO-21/asks",
   "/api/v1/issues/DEMO-21/events?after=2&limit=10",
   "/api/v1/issues/DEMO-21/artifacts",
   plansRoute,
   "/api/v1/artifacts/art-21/text",
+  "/api/v1/artifacts/art-21/text?blocks=true",
   "/api/v1/artifacts/art-22/versions/1",
   "/api/v1/issues/DEMO-20",
   "/api/v1/issues/DEMO-20/comments",
+  "/api/v1/issues/DEMO-20/asks",
   "/api/v1/issues/DEMO-22",
   "/api/v1/issues/DEMO-22/comments",
+  "/api/v1/issues/DEMO-22/asks",
   "/api/v1/issues/DEMO-22/artifacts",
   "/api/v1/issues/DEMO-20/artifacts",
   "/api/v1/issues/DEMO-24",
   "/api/v1/issues/DEMO-24/comments",
+  "/api/v1/issues/DEMO-24/asks",
   "/api/v1/issues/DEMO-24/artifacts",
   "/api/v1/comments/cmt-1",
   "/api/v1/issues/DEMO-20/events?after=2&limit=10",
   "/api/v1/issues/DEMO-1",
   "/api/v1/issues/DEMO-1/comments",
+  "/api/v1/issues/DEMO-1/asks",
   "/api/v1/issues/DEMO-22/events?after=2&limit=10",
   "/api/v1/artifacts/art-20/text",
+  "/api/v1/artifacts/art-20/text?blocks=true",
   "/api/v1/issues/DEMO-24/events?after=2&limit=10",
   "/api/v1/artifacts/art-24/text",
+  "/api/v1/artifacts/art-24/text?blocks=true",
   "/api/v1/issues/DEMO-2",
   "/api/v1/issues/DEMO-2/comments",
+  "/api/v1/issues/DEMO-2/asks",
   "/api/v1/issues/DEMO-1/events?after=2&limit=10",
   "/api/v1/issues/DEMO-2/events?after=2&limit=10",
 ];

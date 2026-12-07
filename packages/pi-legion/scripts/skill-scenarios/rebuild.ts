@@ -13,7 +13,15 @@ import {
   blockSchemaRead,
   stagedBlockSchema,
 } from "./block-schema";
-import { applyRebuildPatch, caseGit, gitEnvironment } from "./case-patch";
+import {
+  applyRebuildPatch,
+  type Checkout,
+  caseGit,
+  checkoutDetached,
+  checkoutFrom,
+  fetchPublic,
+  REPOSITORY,
+} from "./case-patch";
 import {
   type CredentialScan,
   type ScanResult,
@@ -34,12 +42,13 @@ import {
 } from "./dispatch-capture";
 import { append, dispatchReplayStandIn, keptWrite } from "./dispatch-replay";
 import type { CapturedRead, StandInFault } from "./owner-cases-contracts";
+import { checkParserBuild, type ParserBuildCheck } from "./parser-build";
 import {
   caseKeys,
+  caseWorldReads,
   DispatchRefusal,
   filedPlans,
   issueBodyOf,
-  planningReads,
   plansAtTheCut,
 } from "./planning-capture";
 import { outRefusal, parseInstant } from "./production-dispatch";
@@ -49,11 +58,7 @@ import type { ParserBuilt } from "./scored-runs-contracts";
 import { notCapturedAnswer } from "./stand-in-answers";
 import { SessionEntry } from "./transcript";
 
-const REPOSITORY = "cybermonklabs/legion";
-
 export type Environment = Readonly<Record<string, string | undefined>>;
-/** Makes a detached checkout of `commit` in `directory`, a repository of its own with no remote. */
-export type Checkout = (commit: string, directory: string) => Promise<void>;
 type Staging = {
   put: (object: string, file: string) => Promise<void>;
   delete: (object: string) => Promise<void>;
@@ -61,6 +66,7 @@ type Staging = {
 
 type RebuildDependencies = {
   fetchCommits: (commits: readonly string[], directory: string) => Promise<void>;
+  parser: (commit: string) => Promise<ParserBuildCheck>;
   /** The block schema file at `commit` (block-schema.ts BLOCK_SCHEMA_FILE), as text, from
    *  `directory`, the repository `fetchCommits` fetched the commit into (`git show`). */
   blockSchema: (commit: string, directory: string) => Promise<string>;
@@ -102,6 +108,7 @@ type CaseEvent =
   | { event: "dispatch"; result: "partial"; path: string; leftOut: readonly string[] }
   | { event: "withheld"; path: string; reason: string }
   | { event: "patch"; result: "refused"; reason: string }
+  | { event: "parser"; result: "refused"; commit: string; reason: string }
   | { event: "scan"; result: ScanResult | "unavailable"; rules?: readonly string[] }
   | { event: "scan"; result: "refused"; policy: typeof BET_992; path: string }
   | { event: "staging" | "staged" | "deleted"; object: string; sha256: string };
@@ -261,9 +268,18 @@ export async function rebuild(
     append(path.join(output, "rebuild.jsonl"), { case: input.id, ...event });
   const scratch = await mkdtemp(path.join(tmpdir(), "skill-rebuild-"));
   try {
+    const served = servedCommit(input.world);
+    if (input.world.writes === "answered") {
+      const commit = served ?? input.commit;
+      const parser = await deps.parser(commit);
+      if (!parser.built) {
+        const reason = parser.firstError;
+        await record({ event: "parser", result: "refused", commit, reason });
+        throw new Error(`case ${input.id} parser does not build at ${commit}: ${reason}`);
+      }
+    }
     // The case's commit, the pull's base and the commit Dispatch served, each where the world names
     // it and each once.
-    const served = servedCommit(input.world);
     const commits = [
       ...new Set([
         input.commit,
@@ -288,7 +304,7 @@ export async function rebuild(
         env,
         [...new Set([issue, `${issue}/comments`, ...input.dispatchReads])],
         input.at,
-        input.world.moment === "planning" ? (answers) => planningReads(input, answers) : undefined
+        input.world.moment === "planning" ? (answers) => caseWorldReads(input, answers) : undefined
       );
       issueBody = issueBodyOf(
         issue,
@@ -535,41 +551,6 @@ async function checked(
   if (status !== 0) throw new Error(`${path.basename(args[0] ?? "command")} exited ${status}`);
 }
 
-/** Where a case's commits are fetched from, its own and the one Dispatch served (`world.served`):
- * `origin`, GitHub's copy of the case's repository by default, with git's environment `env`, the
- * pinned `gitEnvironment` by default. */
-type CommitSource = { origin?: string; env?: Readonly<Record<string, string | undefined>> };
-
-const PUBLIC_ORIGIN = `https://github.com/${REPOSITORY}.git`;
-
-async function fetchPublic(
-  commits: readonly string[],
-  directory: string,
-  { origin = PUBLIC_ORIGIN, env = gitEnvironment }: CommitSource = {}
-): Promise<void> {
-  await mkdir(directory);
-  await caseGit(directory, ["init", "--quiet", "--template="], { env });
-  await caseGit(directory, ["fetch", "--quiet", "--depth=1", "--no-tags", origin, ...commits], {
-    env,
-  });
-}
-
-async function checkoutDetached(
-  commit: string,
-  directory: string,
-  env: CommitSource["env"] = gitEnvironment
-): Promise<void> {
-  await caseGit(directory, ["checkout", "--quiet", "--detach", commit], { env });
-}
-
-/** A detached checkout of a commit fetched from `source` (CommitSource), with no remote:
- * runStagedCase's own, of GitHub, by default. */
-export function checkoutFrom(source: CommitSource = {}): Checkout {
-  return async (commit, directory) => {
-    await fetchPublic([commit], directory, source);
-    await checkoutDetached(commit, directory, source.env);
-  };
-}
 const checkoutPublic = checkoutFrom();
 
 /** Give the checkout an `origin` that keeps each push in the run's record and sends it nowhere:
@@ -663,10 +644,11 @@ export function keptParsers(directory: string): CaseParser {
  * parser is built, or else the case's commit, in its checkout before the patch changes it; or the
  * parser is taken from where an earlier run of that commit kept it (`parse`, keptParsers, by
  * default in KEPT_PARSERS): a commit the program does not build against, one where no form of its
- * glue or of its docs glue matches what the commit declares among them, fails the run with the
- * build's error, and a parser that names another commit than the one asked for, wherever `parse`
- * took it from (a build kept, SKILL_SCENARIOS_DISPATCH_BLOCKS, a test's), fails the run naming
- * both before the owner starts, a rig error, never a fall back to another commit's parser.
+ * glue, of its docs glue, of its version-blocks glue or of its ask-state glue matches what the
+ * commit declares among them, fails the run with the build's error, and a parser that names
+ * another commit than the one asked for, wherever `parse` took it from (a build kept,
+ * SKILL_SCENARIOS_DISPATCH_BLOCKS, a test's), fails the run naming both before the owner starts, a
+ * rig error, never a fall back to another commit's parser.
  * rebuilt-from.json names the commit the parser was built from as `parser`, the form of its glue
  * as `glue`, the form of its docs glue as `docsGlue` and what that commit's api and model packages
  * declare (ParserDeclarations) as `declares` (ParserBuilt), which the run answers too (undefined
@@ -882,6 +864,10 @@ async function readRunInput(file: string): Promise<string> {
 
 async function main(): Promise<void> {
   const [mode, inputFile, out, separator, ...command] = Bun.argv.slice(2);
+  if (mode === "parser" && inputFile && Bun.argv.length === 4) {
+    console.log(JSON.stringify(await checkParserBuild(inputFile)));
+    return;
+  }
   if (
     (mode !== "stage" && mode !== "run") ||
     !inputFile ||
@@ -890,7 +876,7 @@ async function main(): Promise<void> {
     !command.length
   ) {
     throw new Error(
-      "usage: bun rebuild.ts stage <case.json> <record-dir> -- <wait-for-jobs command ...> | run <staged-case.json> <new-run-dir> -- <agent-launch command ...>"
+      "usage: bun rebuild.ts parser <commit> | stage <case.json> <record-dir> -- <wait-for-jobs command ...> | run <staged-case.json> <new-run-dir> -- <agent-launch command ...>"
     );
   }
   // Both modes write case data under out, which no checkout may take in.
@@ -920,6 +906,7 @@ async function main(): Promise<void> {
   };
   await rebuild(kase, directory, process.env, {
     fetchCommits: fetchPublic,
+    parser: checkParserBuild,
     blockSchema: (commit, repository) =>
       caseGit(repository, ["show", `${commit}:${BLOCK_SCHEMA_FILE}`]),
     dispatch: captureDispatch,

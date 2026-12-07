@@ -17,16 +17,21 @@ import { z } from "zod";
 import {
   buildDispatchBlocks,
   DispatchBlocks,
-  docsGlueForm,
   ENVOY_MODULE,
-  glueForm,
   keptDispatchBlocks,
   openDispatchBlocks,
+} from "./dispatch-blocks";
+import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
+import {
+  docsGlueForm,
+  glueForm,
   parserDeclarations,
   ROLE_NAME_GLUE_SOURCES,
   roleNameGlue,
-} from "./dispatch-blocks";
-import { BUILD_ENVIRONMENT } from "./dispatch-blocks-environment";
+  VERSION_BLOCKS_GLUE_SOURCES,
+  type VersionBlocksGlue,
+  versionBlocksGlue,
+} from "./dispatch-blocks-glue";
 import { repositoryParser } from "./dispatch-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
 
@@ -64,6 +69,12 @@ const WITHOUT_REQUEST = "func (s *server) writeHandlerError(w http.ResponseWrite
 // declares writeHandlerError with the request and the four names DOCS_NAMES lists.
 test("a module the program does not build against is a rig error naming the build's error", () => {
   const module = apiModule(WITH_REQUEST);
+  const docs = path.join(module, "internal/dispatch/docs");
+  mkdirSync(docs, { recursive: true });
+  writeFileSync(
+    path.join(docs, "ask.go"),
+    "package docs\nfunc servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }\nfunc keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }\n"
+  );
   const commit = "b".repeat(40);
   expect(() => buildDispatchBlocks(module, commit, path.join(fresh(), "dispatch-blocks"))).toThrow(
     new RegExp(
@@ -150,6 +161,49 @@ test("the docs glue's form is the one whose names the module's docs package decl
   const some = docsModule("SeedRendering", "refuseCICheckText");
   expect(() => docsGlueForm(some, commit)).toThrow(
     `dispatch-blocks.go does not build against ${some} at ${commit}: no one form of its docs glue (SeedRendering and ReplacementRendering, SeedText's and ReplaceText's steps) matches what ${path.join(some, "internal", "dispatch", "docs")} declares of SeedRendering, ReplacementRendering, refuseCICheckText, introducedCIChecks: SeedRendering, refuseCICheckText, and not ReplacementRendering, introducedCIChecks`
+  );
+});
+
+/** VersionBlocks as every docs package Dispatch served a case declares it. */
+const VERSION_BLOCKS_DECLARED =
+  "func VersionBlocks(stored string) (string, []model.ArtifactBlock, error)";
+
+/** A module of Dispatch's name whose docs package holds `declaration`, where given, in one Go
+ *  file, and a test file that declares VersionBlocks as the declaring form calls it. */
+function versionBlocksModule(declaration?: string): string {
+  const module = fresh();
+  const docs = path.join(module, "internal", "dispatch", "docs");
+  mkdirSync(docs, { recursive: true });
+  writeFileSync(path.join(docs, "mutation.go"), `package docs\n\n${declaration ?? ""}\n`);
+  writeFileSync(
+    path.join(docs, "mutation_test.go"),
+    `package docs\n\n${VERSION_BLOCKS_DECLARED} { return "", nil, nil }\n`
+  );
+  return module;
+}
+
+// Catches: a version-blocks glue's form chosen by anything but how the module's docs package
+// declares VersionBlocks: a module that declares none given the form that calls it, which does
+// not build there; one that declares it given the form that reads no blocks, so a version read
+// with ?blocks=true is answered without them; a test file's or a comment's declaration taken for
+// the package's; or a module that declares it in another way given a form anyway rather than
+// refused naming what it declares. The control is this repository's envoy module, which declares
+// it as every served commit does.
+test("the version-blocks glue's form is the one the docs package's VersionBlocks chooses, and another declaration is a rig error", () => {
+  const commit = "e".repeat(40);
+  const { declared, undeclared } = VERSION_BLOCKS_GLUE_SOURCES;
+  expect(versionBlocksGlue(ENVOY_MODULE, commit)).toBe(declared.source);
+  expect(versionBlocksGlue(versionBlocksModule(`${VERSION_BLOCKS_DECLARED} {}`), commit)).toBe(
+    declared.source
+  );
+  expect(versionBlocksGlue(versionBlocksModule(), commit)).toBe(undeclared.source);
+  expect(versionBlocksGlue(versionBlocksModule(`// ${VERSION_BLOCKS_DECLARED} {}`), commit)).toBe(
+    undeclared.source
+  );
+  const other = "func VersionBlocks(stored string) ([]model.ArtifactBlock, error) {}";
+  const otherModule = versionBlocksModule(other);
+  expect(() => versionBlocksGlue(otherModule, commit)).toThrow(
+    `dispatch-blocks.go does not build against ${otherModule} at ${commit}: no form of its version-blocks glue calls VersionBlocks as ${path.join(otherModule, "internal", "dispatch", "docs")} declares it: ${other}`
   );
 });
 
@@ -525,11 +579,11 @@ function roleNameModule(
   return module;
 }
 
-/** The probe of `module` (roleNameModule) built and run: its exit code, what it printed and what
- *  go said. */
-function runRoleNameProbe(module: string) {
+/** The probe of `module` (roleNameModule, versionBlocksProbeModule) built and run: its exit code,
+ *  what it printed and what go said. */
+function runProbe(module: string) {
   const result = spawnWithin(
-    { part: "the go run of a role-name glue's probe", boundMs: 120_000 },
+    { part: "the go run of a glue form's probe", boundMs: 120_000 },
     ["go", "run", "./cmd/probe"],
     { cwd: module, env: { ...process.env, GOWORK: "off", GOTOOLCHAIN: "local" } }
   );
@@ -549,7 +603,7 @@ function runRoleNameProbe(module: string) {
 // minted slug; or the form for a module that declares none refusing anything. The modules are
 // planted, as glueForm's rows plant theirs.
 test("the role-name glue's form a module's declaration chooses builds there, and the declaring one calls Dispatch's refusal with the upload's arguments", () => {
-  const called = runRoleNameProbe(roleNameModule(true));
+  const called = runProbe(roleNameModule(true));
   expect(called.exitCode, called.stderr).toBe(0);
   const asked = {
     issue: "DEMO-21",
@@ -569,11 +623,82 @@ test("the role-name glue's form a module's declaration chooses builds there, and
     { ...asked, found: { issue_key: "DEMO-21", slug: "plan-md", role: "plan" } },
   ]);
 
-  const none = runRoleNameProbe(roleNameModule(false));
+  const none = runProbe(roleNameModule(false));
   expect(none.exitCode, none.stderr).toBe(0);
   expect(JSON.parse(none.stdout)).toEqual([null, null]);
 
-  const mismatched = runRoleNameProbe(roleNameModule(false, ROLE_NAME_GLUE_SOURCES.declared));
+  const mismatched = runProbe(roleNameModule(false, ROLE_NAME_GLUE_SOURCES.declared));
   expect(mismatched.exitCode).not.toBe(0);
   expect(mismatched.stderr).toContain("undefined: fileUnderRoleNameRefusal");
+});
+
+/** A module of Dispatch's name, planted here and no served commit's, whose docs package declares,
+ *  where `declares`, a VersionBlocks of Dispatch's signature that answers from what it is given,
+ *  and holds the version-blocks glue's form `form`, else the one its declaration chooses
+ *  (versionBlocksGlue), at the path a build places it, beside a probe that calls that form once. */
+function versionBlocksProbeModule(declares: boolean, form?: VersionBlocksGlue): string {
+  const module = fresh();
+  const write = (file: string, lines: readonly string[]) => {
+    mkdirSync(path.dirname(path.join(module, file)), { recursive: true });
+    writeFileSync(path.join(module, file), `${lines.join("\n")}\n`);
+  };
+  const dispatch = "github.com/sjawhar/envoy/internal/dispatch";
+  write("go.mod", ["module github.com/sjawhar/envoy", "", "go 1.27.3"]);
+  write("internal/dispatch/model/model.go", [
+    "package model",
+    "",
+    "type ArtifactBlock struct {",
+    '\tID string `json:"id"`',
+    "}",
+  ]);
+  write("internal/dispatch/docs/mutation.go", [
+    "package docs",
+    ...(declares
+      ? [
+          "",
+          `import "${dispatch}/model"`,
+          "",
+          `${VERSION_BLOCKS_DECLARED} {`,
+          '\treturn "rendered " + stored, []model.ArtifactBlock{{ID: stored}}, nil',
+          "}",
+        ]
+      : []),
+  ]);
+  writeFileSync(
+    path.join(module, "internal/dispatch/docs/skill_scenarios_version_blocks.go"),
+    readFileSync(path.join(import.meta.dir, form ?? versionBlocksGlue(module, "f".repeat(40))))
+  );
+  write("cmd/probe/main.go", [
+    "package main",
+    "",
+    `import (\n\t"encoding/json"\n\t"os"\n\n\t"${dispatch}/docs"\n)`,
+    "",
+    "func main() {",
+    '\tmarkdown, blocks, read, err := docs.SkillScenariosVersionBlocks("stored")',
+    "\t_ = json.NewEncoder(os.Stdout).Encode([]any{markdown, blocks, read, err})",
+    "}",
+  ]);
+  return module;
+}
+
+// Catches: a version-blocks glue's form that does not build where its module's declaration
+// chooses it (the control: the declaring form placed by hand in a module that declares none
+// fails, naming the function), the declaring form answering other than VersionBlocks' own
+// rendering and blocks of the text it is given or saying the route reads no blocks, or the form
+// for a module that declares none reading any. The modules are planted, as glueForm's rows plant
+// theirs.
+test("the version-blocks glue's form a module's declaration chooses builds there, and the declaring one answers VersionBlocks' own read", () => {
+  const called = runProbe(versionBlocksProbeModule(true));
+  expect(called.exitCode, called.stderr).toBe(0);
+  expect(JSON.parse(called.stdout)).toEqual(["rendered stored", [{ id: "stored" }], true, null]);
+
+  const none = runProbe(versionBlocksProbeModule(false));
+  expect(none.exitCode, none.stderr).toBe(0);
+  expect(JSON.parse(none.stdout)).toEqual(["stored", null, false, null]);
+
+  const mismatched = runProbe(
+    versionBlocksProbeModule(false, VERSION_BLOCKS_GLUE_SOURCES.declared.source)
+  );
+  expect(mismatched.exitCode).not.toBe(0);
+  expect(mismatched.stderr).toContain("undefined: VersionBlocks");
 });

@@ -10,7 +10,7 @@
 // form's name, which the program reports.
 //
 // What the form needs of a commit is that its docs package declares none of those four names
-// (dispatch-blocks.ts DOCS_NAMES), and declares each function this form and
+// (dispatch-blocks-glue.ts DOCS_NAMES), and declares each function this form and
 // dispatch-blocks-docs.go call, as they call it. The shared upload path follows ReplaceText
 // (docs/mutation.go): renderTree (docs/tree.go), parseWrittenReplacing (docs/tree.go),
 // refuseChangedAsks with readWrittenAskBlockStrictly and newAskMarkdown (docs/ask_blocks.go),

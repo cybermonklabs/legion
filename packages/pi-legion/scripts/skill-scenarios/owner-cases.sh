@@ -6,7 +6,7 @@
 # and its functions (fail, load_label and the label's daemon, launch and session, run_rows,
 # scored_count, gateway_429_count), and on rpc.sh's launch_rpc.
 
-# The repository every owner-cases case is a turn on (rebuild.ts's REPOSITORY) and its default
+# The repository every owner-cases case is a turn on (case-patch.ts's REPOSITORY) and its default
 # branch, which the owner's claim and launch record (owner_cases_session).
 owner_cases_repo=cybermonklabs/legion
 owner_cases_branch=main

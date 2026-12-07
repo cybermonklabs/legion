@@ -1,17 +1,19 @@
 /**
  * What the Dispatch replay stand-in's memory (replay-memory.ts) reads of a document's blocks from the
  * capture, and how it lists them: the blocks the capture's `?blocks=true` read of a document lists
- * (`capturedListed`), the comments the capture holds anchored to each block
- * (`capturedAnchoredComments`), and the blocks of a text as Dispatch's blocks reads list them
+ * (`capturedListed`), the comments and the asks the capture holds anchored to each block
+ * (`capturedAnchoredComments`, `capturedAnchoredAsks`), read and counted one way (`anchorOf`,
+ * `countAnchor`, `anchoredTo`), and the blocks of a text as Dispatch's blocks reads list them
  * (`blocksOf`). Each reads only what it is given.
  */
 import { capturedEventObjects } from "./captured-lookups";
-import type { ListedBlock, ParsedText } from "./dispatch-blocks";
+import { type ListedBlock, ListedTable, type ParsedText } from "./dispatch-blocks";
 import { isJson, type Json, text, tokenOf } from "./replay-values";
 
 /** The blocks the capture's `?blocks=true` read of a document lists (`withBlocks`), each by its id,
- *  its type and its range, where that read is of `markdown`, the live text the stand-in holds; none
- *  where it is of another text. */
+ *  its type and its range, and a table by the rows and cells it lists under it (`ListedTable`),
+ *  where that read is of `markdown`, the live text the stand-in holds; none where it is of another
+ *  text. */
 export function capturedListed(markdown: string, withBlocks: unknown): ListedBlock[] {
   if (
     !isJson(withBlocks) ||
@@ -19,16 +21,50 @@ export function capturedListed(markdown: string, withBlocks: unknown): ListedBlo
     !Array.isArray(withBlocks.blocks)
   )
     return [];
-  return withBlocks.blocks
-    .filter(isJson)
-    .flatMap(({ id, type, from, to }) =>
-      typeof id === "string" &&
-      typeof type === "string" &&
-      typeof from === "number" &&
-      typeof to === "number"
-        ? [{ id, type, from, to }]
-        : []
-    );
+  return withBlocks.blocks.filter(isJson).flatMap(({ id, type, from, to, table }) => {
+    if (
+      typeof id !== "string" ||
+      typeof type !== "string" ||
+      typeof from !== "number" ||
+      typeof to !== "number"
+    )
+      return [];
+    const rows = ListedTable.safeParse(table);
+    return [{ id, type, from, to, ...(rows.success ? { table: rows.data } : {}) }];
+  });
+}
+
+/** The block `row`, a comment or an ask, is anchored to: its anchor's document, as the anchor names
+ *  it, and its block id; undefined where its anchor names no block. */
+export function anchorOf(row: Json): { document: unknown; block: string } | undefined {
+  const anchor = isJson(row.anchor) ? row.anchor : undefined;
+  const block = text(anchor?.block_id);
+  return anchor !== undefined && block !== undefined && block !== ""
+    ? { document: anchor.artifact_id, block }
+    : undefined;
+}
+
+/** Counts one more row anchored to `block` of `document` in `counts`, by document, then block. */
+export function countAnchor(
+  counts: Map<string, Map<string, number>>,
+  document: string,
+  block: string
+): void {
+  const blocks = counts.get(document) ?? new Map<string, number>();
+  blocks.set(block, (blocks.get(block) ?? 0) + 1);
+  counts.set(document, blocks);
+}
+
+/** How many rows of `counts`, a document's counts by block id, are anchored to `block` or, for a
+ *  table, to a block it holds (api/artifacts.go describeBlocks). */
+export function anchoredTo(
+  block: { readonly id: string; readonly descendants?: readonly string[] },
+  counts: ReadonlyMap<string, number> | undefined
+): number {
+  return (block.descendants ?? []).reduce(
+    (sum, descendant) => sum + (counts?.get(descendant) ?? 0),
+    counts?.get(block.id) ?? 0
+  );
 }
 
 /** How many of the comments the capture holds anchor to each block, by artifact id and then block
@@ -43,10 +79,8 @@ export function capturedAnchoredComments(
   const blockOf = new Map<string, { document: unknown; block: string }>();
   const remember = (comment: unknown) => {
     if (!isJson(comment)) return;
-    const anchor = isJson(comment.anchor) ? comment.anchor : undefined;
-    const block = text(anchor?.block_id);
-    if (anchor !== undefined && block !== undefined && block !== "")
-      blockOf.set(String(comment.id), { document: anchor.artifact_id, block });
+    const anchor = anchorOf(comment);
+    if (anchor !== undefined) blockOf.set(String(comment.id), anchor);
     else blockOf.delete(String(comment.id));
   };
   const all = [...paths];
@@ -65,13 +99,22 @@ export function capturedAnchoredComments(
     comments.forEach(remember);
   }
   const anchored = new Map<string, Map<string, number>>();
-  for (const { document, block } of blockOf.values()) {
-    const key = String(document);
-    const counts = anchored.get(key) ?? new Map<string, number>();
-    counts.set(block, (counts.get(block) ?? 0) + 1);
-    anchored.set(key, counts);
-  }
+  for (const { document, block } of blockOf.values())
+    countAnchor(anchored, String(document), block);
   return anchored;
+}
+
+/** Captured ask rows (captured-lookups.ts capturedAsks) anchored to each block, by artifact id and
+ *  then block id, each row once, in every state. An inline text ask is not an anchor: only the
+ *  asks table's anchor contributes to blockReferences. */
+export function capturedAnchoredAsks(rows: readonly Json[]): Map<string, Map<string, number>> {
+  const counts = new Map<string, Map<string, number>>();
+  for (const ask of rows) {
+    const anchor = anchorOf(ask);
+    const document = text(anchor?.document);
+    if (anchor !== undefined && document !== undefined) countAnchor(counts, document, anchor.block);
+  }
+  return counts;
 }
 
 /** The blocks of `text` as Dispatch's block reads list them (ArtifactBlock): each block at any
@@ -79,22 +122,18 @@ export function capturedAnchoredComments(
  *  table's rows, as the case's parser gives them (dispatch-blocks.go heldText, Dispatch's own
  *  docs.documentBlocks); the comments of `comments`, the count by block id of those anchored to
  *  each block, anchored to it or, for a table, to a block it holds (api/artifacts.go
- *  describeBlocks); and a token the stand-in makes up from its markdown. Dispatch also counts the
- *  asks anchored to each block, of any state, which the capture does not hold (the issue's read
- *  holds its open asks alone), and names where meaning search stands on it (`embedding`), which
- *  it reads from its index: the stand-in answers no ask and no embedding. */
-export function blocksOf(text: ParsedText, comments: ReadonlyMap<string, number>): Json[] {
-  const anchored = (id: string) => comments.get(id) ?? 0;
+ *  describeBlocks); the asks anchored to each block, from captured ask rows in any state; and a
+ *  token the stand-in makes up from its markdown. The embedding state comes from Dispatch's
+ *  search index, which the stand-in does not hold. */
+export function blocksOf(
+  text: Pick<ParsedText, "blocks">,
+  comments: ReadonlyMap<string, number>,
+  asks: ReadonlyMap<string, number>
+) {
   return text.blocks.map((block) => ({
     from: block.from,
     id: block.id,
-    references: {
-      asks: 0,
-      comments: (block.descendants ?? []).reduce(
-        (sum, descendant) => sum + anchored(descendant),
-        anchored(block.id)
-      ),
-    },
+    references: { asks: anchoredTo(block, asks), comments: anchoredTo(block, comments) },
     to: block.to,
     token: tokenOf(block.markdown),
     type: block.type,
