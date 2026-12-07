@@ -1268,7 +1268,6 @@ func main() {
 			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
 		}
 	}
-	// A deploy write that owes deploy.recorded events signals the worker's fan-out at its commit.
 	deployFanOutWake := wakeFor(jobDeployFanOut, delivery.DeployFanOutChannel)
 	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
 	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
@@ -1669,7 +1668,6 @@ func main() {
 		}
 		runner.startJob(jobDeliveryReconcile, func() { reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile]) })
 	}
-	// A worker announces recorded deploys on their open issues after each deploy write commits.
 	runner.startJob(jobDeployFanOut, func() {
 		delivery.RunDeployFanOut(ctx, database.Pool, broker, deployFanOutWake)
 	})

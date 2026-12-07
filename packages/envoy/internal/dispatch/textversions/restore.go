@@ -292,8 +292,7 @@ const lockCursorRowQuery = `select 1 from public.search_text_versions_fill where
 
 // lockCursorRow locks the fill's cursor row for tx, the row a batch of the fill or of the pass
 // locks (lockCursorQuery), within sweepBoundsQuery's lock_timeout, and creates none where none is:
-// a database whose fill never wrote has no mark to restore, and a restore writes nothing there. It
-// reads only whether the row answered, so its statement selects a constant (lockCursorRowQuery). A
+// a database whose fill never wrote has no mark to restore, and a restore writes nothing there. A
 // row a reset emptied and wrote again while the lock waited is gone from the lock's snapshot, so it
 // is locked again once, as lockCursor reads it again.
 func lockCursorRow(ctx context.Context, tx pgx.Tx) error {
