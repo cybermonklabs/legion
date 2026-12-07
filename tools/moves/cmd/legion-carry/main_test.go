@@ -65,7 +65,8 @@ func repoOf(t *testing.T, dir string) *gitx.Repo {
 }
 
 // The clean carry's commit is a merge whose first parent is H and second U, so pushing it is a
-// fast-forward of the branch; with no map in B..U the same command makes an ordinary merge.
+// fast-forward of the branch; with no map in B..U the same command makes an ordinary merge. Where
+// H is an ancestor of U it is still that merge, never a commit whose one parent is U.
 func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 	testrepo.Isolate(t)
 	for _, withMove := range []bool{true, false} {
@@ -106,6 +107,43 @@ func TestLocalCarryFastForwardMergeCommit(t *testing.T) {
 			}
 		})
 	}
+
+	// The branch is at B and main has commits after it, so H is an ancestor of U: git commit
+	// would drop H from a merge's parents unless the merge state asks for both.
+	t.Run("H an ancestor of U", func(t *testing.T) {
+		for _, withMove := range []bool{true, false} {
+			name := "over a move"
+			if !withMove {
+				name = "with no map in B..U"
+			}
+			t.Run(name, func(t *testing.T) {
+				dir := testrepo.Init(t, baseFiles())
+				head := testrepo.Git(t, dir, "rev-parse", "HEAD")
+				upstream := testrepo.Commit(t, dir, map[string]string{"other/other.txt": "main\n"}, nil, "main work")
+				testrepo.Git(t, dir, "checkout", "-q", "-b", "branch", head)
+				if withMove {
+					upstream = testrepo.MoveCommit(t, repoOf(t, dir), upstream, asksMap())
+					testrepo.Git(t, dir, "update-ref", "refs/heads/main", upstream)
+				}
+
+				out := legionCarry("-C", dir, "main")
+				if out.code != 0 {
+					t.Fatalf("legion-carry did not carry clean:\n%s", out)
+				}
+				p1, _ := testrepo.Try(dir, "git", "rev-parse", "-q", "--verify", "HEAD^1")
+				p2, _ := testrepo.Try(dir, "git", "rev-parse", "-q", "--verify", "HEAD^2")
+				if p1 != head || p2 != upstream {
+					t.Fatalf("the carried commit has parents %q %q, want H %s then U %s", p1, p2, head, upstream)
+				}
+				if p3, err := testrepo.Try(dir, "git", "rev-parse", "-q", "--verify", "HEAD^3"); err == nil {
+					t.Fatalf("the carried commit has a third parent %s", p3)
+				}
+				if want := "parents " + gitx.Short(head) + " then " + gitx.Short(upstream); !strings.Contains(out.stdout, want) {
+					t.Fatalf("the report does not say %q:\n%s", want, out)
+				}
+			})
+		}
+	})
 }
 
 // A stacked child carries onto its parent's carried head P', with B = merge-base(P_old, C), after

@@ -188,14 +188,25 @@ func (g *gitCheckout) sameHead(ctx context.Context, head string) error {
 }
 
 // mergeState records m's merge for git commit to finish: MERGE_HEAD, so the commit's parents are
-// HEAD then m.Upstream, and MERGE_MSG, its message. MERGE_HEAD is written as the file git merge
-// writes: git 2.45 and later refuse `git update-ref MERGE_HEAD` ("refusing to update pseudoref").
+// HEAD then m.Upstream; MERGE_MODE holding no-ff, as `git merge --no-ff` writes it, so git commit
+// keeps both parents where HEAD is an ancestor of m.Upstream (without it, git commit drops HEAD
+// and makes a commit whose one parent is m.Upstream); and MERGE_MSG, its message. MERGE_HEAD is
+// written as the file git merge writes: git 2.45 and later refuse `git update-ref MERGE_HEAD`
+// ("refusing to update pseudoref"). git commit, `git merge --abort` and `git reset --hard` remove
+// all three.
 func (g *gitCheckout) mergeState(ctx context.Context, m Merge, conflicted []string) error {
 	head, err := g.gitPath(ctx, "MERGE_HEAD")
 	if err != nil {
 		return err
 	}
 	if err := os.WriteFile(head, []byte(m.Upstream+"\n"), 0o644); err != nil {
+		return err
+	}
+	mode, err := g.gitPath(ctx, "MERGE_MODE")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(mode, []byte("no-ff"), 0o644); err != nil {
 		return err
 	}
 	branch, _ := g.git(ctx, "symbolic-ref", "--short", "-q", "HEAD")
