@@ -23,6 +23,11 @@ import { until as waitFor } from "../../packages/test-fixtures/src/wait";
 import { claudeRecovery } from "./lib/session-recovery-cc";
 import { codexAdmission, codexRecovery, type ServedCodex } from "./lib/session-recovery-codex";
 import {
+  codexSharedDelivered,
+  codexSharedRefused,
+  type ServedSharedCodex,
+} from "./lib/session-recovery-codex-shared";
+import {
   type Attempt,
   type Gate,
   type HttpObservation,
@@ -42,6 +47,9 @@ const selections = [
   "command-completion",
   "codex-admission",
   "codex-recovery",
+  "codex-shared",
+  "codex-shared-control-a",
+  "codex-shared-control-b",
 ] as const;
 const [selection = "all", ...extra] = process.argv.slice(2);
 if (!(selections as readonly string[]).includes(selection) || extra.length > 0)
@@ -49,9 +57,35 @@ if (!(selections as readonly string[]).includes(selection) || extra.length > 0)
 const runsHosts = ["all", "silent-command", "command-completion"].includes(selection);
 const runsCodexAdmission = selection === "all" || selection === "codex-admission";
 const runsCodexRecovery = selection === "all" || selection === "codex-recovery";
+// The shared-app-server cases a selection runs, each on a served fixture of its own. The negative
+// controls run alone, never in `all`.
+const sharedCodexCases =
+  (
+    {
+      all: ["trusted", "untrusted"],
+      "codex-shared": ["trusted", "untrusted"],
+      "codex-shared-control-a": ["control-a"],
+      "codex-shared-control-b": ["control-b"],
+    } as Record<string, readonly ("trusted" | "untrusted" | "control-a" | "control-b")[]>
+  )[selection] ?? [];
+// The arguments of `packages/claude-envoy/tests/codex-shared-admission.ts` for each case.
+const sharedCodexFixture = {
+  trusted: ["trusted"],
+  untrusted: ["untrusted"],
+  "control-a": ["control"],
+  "control-b": ["untrusted", "--force-ready"],
+} as const;
 const codexExecutable = process.env.LEGION_TEST_CODEX;
 if (runsCodexAdmission && (!codexExecutable?.startsWith("/") || !existsSync(codexExecutable)))
   throw new Error("LEGION_TEST_CODEX must name the published absolute Codex 0.154.0 executable");
+const codexSharedExecutable = process.env.LEGION_TEST_CODEX_SHARED_BINARY;
+if (
+  sharedCodexCases.length > 0 &&
+  (!codexSharedExecutable?.startsWith("/") || !existsSync(codexSharedExecutable))
+)
+  throw new Error(
+    "LEGION_TEST_CODEX_SHARED_BINARY must name the published absolute Codex 0.173.0 executable"
+  );
 const root = resolve(import.meta.dir, "../..");
 const temporary = process.env.TMPDIR;
 const upstream = process.env.ANTHROPIC_BASE_URL;
@@ -527,7 +561,10 @@ try {
       if (selection === "all") await recoveryWindows(proof, wire, heartbeatMs);
     }
   }
-  if (runsCodexAdmission) {
+  // This checkout's Codex plugin, built once under the evidence directory for every Codex fixture.
+  let codexPlugin: string | undefined;
+  const buildCodexPlugin = async (): Promise<string> => {
+    if (codexPlugin !== undefined) return codexPlugin;
     const plugin = join(evidence, "codex-plugin");
     const build = Bun.spawn(
       [
@@ -551,64 +588,86 @@ try {
       (await build.exited) === 0,
       `current-head Codex plugin build failed; evidence ${evidence}`
     );
+    codexPlugin = plugin;
+    return plugin;
+  };
+  // Starts the served Codex fixture `script` with `args`, its records in `<name>.jsonl`, and waits
+  // for its record of kind `ready`. The fixture alone owns its native host, terminal and model,
+  // including on setup failure, until its stdin closes; `input` writes one line to that stdin.
+  const servedFixture = async <Ready>(
+    name: string,
+    script: string,
+    args: readonly string[],
+    ready: string
+  ) => {
+    const output = join(evidence, `${name}.jsonl`);
+    const fixture = Bun.spawn(["setsid", process.execPath, join(root, script), ...args], {
+      cwd: root,
+      env: {
+        ...process.env,
+        LEGION_TEST_CODEX_PLUGIN: await buildCodexPlugin(),
+        LEGION_TEST_ENVOY_CONFIG: configPaths.pi,
+        // The run's heartbeat, which the stack's own sessions beat at.
+        ENVOY_HEARTBEAT_MS: String(heartbeatMs),
+      },
+      stdin: "pipe",
+      stdout: Bun.file(output),
+      stderr: Bun.file(join(evidence, `${name}-stderr.log`)),
+    });
+    const controller = recordProcess(fixture.pid);
+    emit({ kind: "process-owned", role: "codex-fixture", fixture: name, ...controller });
+    let closed = false;
+    const close = async () => {
+      if (!closed) {
+        closed = true;
+        await fixture.stdin.end();
+      }
+      requireCondition(
+        (await fixture.exited) === 0,
+        `served ${name} Codex fixture failed; evidence ${evidence}`
+      );
+    };
+    fixtureClosers.add(close);
+    const records = (): ({ kind: string } & Record<string, unknown>)[] =>
+      readFileSync(output, "utf8")
+        .split("\n")
+        .slice(0, -1)
+        .filter(Boolean)
+        .map((line) => JSON.parse(line));
+    const record = await waitFor(`the installed ${name} Codex fixture`, () => {
+      requireCondition(
+        alive(controller),
+        `served ${name} Codex setup exited; evidence ${evidence}`
+      );
+      return records().find((row) => row.kind === ready);
+    });
+    return {
+      ready: record as unknown as Ready,
+      controller,
+      records,
+      input: (line: string) => {
+        fixture.stdin.write(`${line}\n`);
+        fixture.stdin.flush();
+      },
+      close: async () => {
+        await close();
+        fixtureClosers.delete(close);
+      },
+    };
+  };
+  if (runsCodexAdmission) {
     for (const capability of ["missing", "disabled", "untrusted"] as const) {
-      const output = join(evidence, `codex-${capability}.jsonl`);
-      const fixture = Bun.spawn(
-        [
-          "setsid",
-          process.execPath,
-          join(root, "packages/claude-envoy/tests/codex-native-admission.ts"),
-          "--served",
-          capability,
-        ],
-        {
-          cwd: root,
-          env: {
-            ...process.env,
-            LEGION_TEST_CODEX_PLUGIN: plugin,
-            LEGION_TEST_ENVOY_CONFIG: configPaths.pi,
-          },
-          stdin: "pipe",
-          stdout: Bun.file(output),
-          stderr: Bun.file(join(evidence, `codex-${capability}-stderr.log`)),
-        }
+      const fixture = await servedFixture<ServedCodex>(
+        `codex-${capability}`,
+        "packages/claude-envoy/tests/codex-native-admission.ts",
+        ["--served", capability],
+        "served-codex-ready"
       );
-      // The fixture alone owns its native host, terminal and model, including on setup failure.
-      const fixtureProcess = recordProcess(fixture.pid);
-      emit({ kind: "process-owned", role: "codex-fixture", capability, ...fixtureProcess });
-      let closed = false;
-      const close = async () => {
-        if (!closed) {
-          closed = true;
-          await fixture.stdin.end();
-        }
-        requireCondition(
-          (await fixture.exited) === 0,
-          `served ${capability} Codex fixture failed; evidence ${evidence}`
-        );
-      };
-      fixtureClosers.add(close);
-      const ready = await waitFor<ServedCodex | undefined>(
-        `the installed ${capability} Codex fixture`,
-        () => {
-          requireCondition(
-            alive(fixtureProcess),
-            `served ${capability} Codex setup exited; evidence ${evidence}`
-          );
-          return readFileSync(output, "utf8")
-            .split("\n")
-            .slice(0, -1)
-            .filter(Boolean)
-            .map((line) => JSON.parse(line))
-            .find((row) => row.kind === "served-codex-ready");
-        }
-      );
-      if (ready.capability !== capability)
+      if (fixture.ready.capability !== capability)
         throw new Error("the served Codex fixture has no matching ready record");
-      emit({ ...ready, kind: "codex-ready", controller: fixtureProcess });
-      await codexAdmission(surface, ready, wire, configs.pi.envoy.url);
-      await close();
-      fixtureClosers.delete(close);
+      emit({ ...fixture.ready, kind: "codex-ready", controller: fixture.controller });
+      await codexAdmission(surface, fixture.ready, wire, configs.pi.envoy.url);
+      await fixture.close();
     }
   }
   if (runsCodexRecovery) {
@@ -687,6 +746,55 @@ try {
       },
       wire
     );
+  }
+  for (const sharedCase of sharedCodexCases) {
+    const fixture = await servedFixture<ServedSharedCodex>(
+      `codex-shared-${sharedCase}`,
+      "packages/claude-envoy/tests/codex-shared-admission.ts",
+      sharedCodexFixture[sharedCase],
+      "served-codex-shared-ready"
+    );
+    emit({ ...fixture.ready, kind: "codex-shared-ready", controller: fixture.controller });
+    let sequence = 0;
+    const queue = async (text: string, id?: string) => {
+      const order = ++sequence;
+      fixture.input(
+        JSON.stringify({
+          op: "queue",
+          sequence: order,
+          text,
+          ...(id === undefined ? {} : { dispatchMessageId: id }),
+        })
+      );
+      const answer = await waitFor(`the shared fixture's codex queue ${order}`, () => {
+        requireCondition(
+          alive(fixture.controller),
+          `served ${sharedCase} shared Codex fixture exited; evidence ${evidence}`
+        );
+        return fixture
+          .records()
+          .find(
+            (row) =>
+              row.sequence === order &&
+              (row.kind === "served-codex-queued" || row.kind === "served-codex-queue-failed")
+          );
+      });
+      requireCondition(
+        answer.kind === "served-codex-queued",
+        `codex queue failed: ${answer.error}`
+      );
+    };
+    if (sharedCase === "trusted" || sharedCase === "control-a")
+      await codexSharedDelivered(
+        surface,
+        fixture.ready,
+        wire,
+        configs.pi.envoy.url,
+        queue,
+        sharedCase === "control-a"
+      );
+    else await codexSharedRefused(surface, fixture.ready, wire, configs.pi.envoy.url);
+    await fixture.close();
   }
   await nats.close();
   closeBus = undefined;

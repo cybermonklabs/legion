@@ -4910,6 +4910,8 @@ The driver builds this checkout's Codex plugin under its evidence directory and 
 Each fixture installs that plugin through the published host's own marketplace commands.
 The installed MCP plugin registers with the production listener relay and uses the real `DispatchClient`; its isolated fake-client router is not used as browser evidence.
 The browser sends a unique plain Send and requires the explicit failure explaining that it did not reach the agent and how to enable and trust `UserPromptSubmit` in `/hooks`, while the recorded native PID still lives.
+The live view must show it as `Failed: ` and that failure, with no Waiting or Not delivered notice.
+A Send the plugin queued instead fails the case on that first assertion, once Dispatch holds it written or unconfirmed, naming its accept requests and native user rows.
 It requires no acceptance or accept request, no native user row, no marked inbox file or durable host-queue handoff, no change in the published host's native queue revision, and no new model request for that session.
 The untrusted fixture chooses "Continue without trusting" at the host's own hook-review screen with `3`, never Enter, once the screen has drawn nothing for 300 ms.
 It writes `3` again only when Codex drew nothing in the 2 s after a press, and its `served-codex-hook-review` record counts the presses.
@@ -4934,19 +4936,45 @@ The driver reads the frame the listener stored on the session's agent subject, h
 
 A warning, a card or a native queue call from a resumed process fails its case.
 
+The same browser and stack then drive Codex's shared app server on the published Codex 0.173.0, `codexSharedDelivered` and `codexSharedRefused` in `lib/session-recovery-codex-shared.ts`, which the selection `codex-shared` runs alone.
+Each case runs a served fixture of its own, `packages/claude-envoy/tests/codex-shared-admission.ts`.
+It installs this checkout's Codex plugin into a fresh Codex home through the host's own marketplace commands, writes hook trust through Codex's own `config/batchWrite`, as a person's review in `/hooks` does, starts the daemon with `codex app-server daemon start`, and runs a plain `codex` client in a terminal of its own.
+The client's thread runs in the shared app server: the fixture requires the plugin server's parent to be `codex app-server --managed-daemon` and the thread's record of that app server to exist.
+A wrapper around the shipped admission hook records each `UserPromptSubmit` decision; the installed MCP plugin uses the served stack's configuration, the real `DispatchClient` and the listener relay, and only the model is a stand-in.
+The fixture hands the plugin the run's heartbeat as `ENVOY_HEARTBEAT_MS`, as the stack hands its own sessions, so the thread reads live through the run's live window.
+
+- `shared-trusted`: every plugin hook is trusted.
+  The browser sends a unique plain Send from the thread's live view.
+  It must become one user row in the thread's rollout, Dispatch must record it written and sent, and the live view must show it with no Waiting, Not delivered or Failed notice.
+  The driver then has the fixture queue the Send's marked prompt again with `codex queue`, and one more prompt after it.
+  Once that prompt's turn has ended, the rollout must still hold one user row of the Send, the admission hook must have admitted the first prompt and blocked the second, and the plugin must have made one accept request.
+
+- `shared-untrusted`: every plugin hook but `UserPromptSubmit` is trusted, so the thread still registers, and the fixture leaves the client's hook review with "Continue without trusting".
+  The browser sends a unique plain Send, and the case requires what the 0.154.0 cases require while the app server lives: the plugin's admission refusal naming `/hooks`, stored at once and shown as `Failed: ` with no Waiting or Not delivered notice, and no accept request, native user row, marked inbox file, host-queue record, native queue change or model request.
+
+Two negative controls show that the cases can fail; neither is part of `all`, and each must exit nonzero.
+Each forces the plugin's admission readiness to answer ready in its fixture's installed copy of `dist/envoy-channel.js`, whose `nativeAdmissionReady` then returns true at once; the shipped bundle has no such switch.
+`codex-shared-control-a` runs `shared-trusted` with the plugin's `UserPromptSubmit` hook taken out of the installed plugin.
+It must fail on the one-row assertion with two user rows; a run that finds one row fails on a line of its own, saying the control did not take the hook's deduplication away.
+`codex-shared-control-b` runs `shared-untrusted` with the hook still not trusted: the plugin queues the Send, and the case fails on its first assertion, with no `/hooks` refusal stored.
+
 Run from the authoritative checkout.
 `TMPDIR`, the loopback `LEGION_TEST_PG_DSN`, the model gateway's `ANTHROPIC_BASE_URL` and its key file must be available as for `--serve`.
 `LEGION_TEST_CODEX` is required for `all` and `codex-admission` and must name the real absolute published 0.154.0 executable, not a shim.
+`LEGION_TEST_CODEX_SHARED_BINARY` is required for `all`, `codex-shared` and both controls and must name the real absolute published 0.173.0 executable, as `packages/claude-envoy/scripts/check-codex-shared.sh` installs it with its integrity pins; the fixture requires `codex --version` to print `codex-cli 0.173.0`.
 No copy of a sessions database is needed: the stack creates and drops its own database.
 The driver reuses caller-supplied `GOCACHE`, `GOMODCACHE` and `BUN_INSTALL_CACHE_DIR`; otherwise the stack uses caches under its evidence directory.
 Keep caller-supplied caches, installations and toolchains under `TMPDIR`.
 
 ```sh
-cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX=/absolute/path/to/codex bun scripts/e2e/envoy-session-recovery.ts all
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX=/absolute/path/to/codex LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts all
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts command-completion
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts silent-command
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX=/absolute/path/to/codex bun scripts/e2e/envoy-session-recovery.ts codex-admission
 cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 bun scripts/e2e/envoy-session-recovery.ts codex-recovery
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts codex-shared
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts codex-shared-control-a
+cd -- "$LEGION_WORKSPACE" && GOMAXPROCS=2 LEGION_TEST_CODEX_SHARED_BINARY=/absolute/path/to/codex-0.173.0 bun scripts/e2e/envoy-session-recovery.ts codex-shared-control-b
 ```
 
 Omitting the selection selects `all`.
@@ -4954,6 +4982,7 @@ Omitting the selection selects `all`.
 `silent-command` runs only Pi's silent command.
 `codex-admission` runs only the three live served Codex cases.
 `codex-recovery` runs only the two Codex recovery cases.
+`codex-shared` runs only the two shared-app-server cases, and `codex-shared-control-a` and `codex-shared-control-b` each run only their negative control.
 All selections use the same stack/browser owner; focused selections omit the other scenarios, not stack setup.
 
 The hybrid model forwards only the stack's initial subscription/role setup to the configured gateway, because Claude's deferred MCP tools need its real ToolSearch setup.
@@ -4975,6 +5004,7 @@ The stack and replacements start under `setsid`; signalling uses `lib/process-tr
 An ended process, zombie or reused PID receives no termination signal.
 The stack owns its original children and database; the driver owns replacements, Codex recovery processes, HTTP servers, NATS connection and persistent browser context.
 Each native served fixture owns its own native child, terminal and local model until the driver closes its stdin and awaits its exit.
+The shared fixture also stops the Codex daemon, its app server, the daemon's updater and every plugin process, each by its exact PID and start, and then ends any process left that runs with its own Codex home, such as a `git ls-remote` of Codex's plugin catalog.
 Cleanup releases holds, attempts every close, restores local configs and lets the stack tear down its services and database even after a failure.
 The original proof error remains the thrown cause if cleanup also fails.
 The stack's teardown keeps its saved exit status even if another SIGINT or SIGTERM arrives.
@@ -4985,13 +5015,16 @@ Production defaults remain five minutes, one hour and one minute.
 Expiry assertions wait for the persisted outcome.
 `LEGION_PROOF_DEADLINE_MS` is one whole-run guard (epoch milliseconds, default one hour from launch), not a separate timeout per readiness condition.
 
-The final `all-scenarios-passed` record appears only after every browser/process scenario, live Codex admission case and Codex recovery case passes.
+The final `all-scenarios-passed` record appears only after every browser/process scenario, live Codex admission case, Codex recovery case and shared-app-server case passes.
 `selected-scenario-passed` identifies a focused selection.
 `proof.jsonl` contains times, IDs, PIDs/start identities, counts, receipt outcomes and evidence paths.
 `http.json` records each accept, recover, written and reply request on arrival (`phase: request`), including any held request, each forwarded response (`phase: response`) with its status and a refusal's code, and each held request the proxy answered 503 without forwarding it (`phase: dropped`).
 Neither file contains request bodies, credentials or process environments.
 `codex-<capability>.jsonl` holds the served fixture's start, ready and exit records, and the untrusted fixture's hook-review record; its `evidence` path holds the private native transcript, model-request identities, terminal log and installed plugin state.
-Admission `scenario-complete` records include the still-live PID, refusal latency, acceptance and native-row counts, queue revisions, model count, receipt and screenshot.
+Admission `scenario-complete` records include the still-live PID, refusal latency, acceptance and native-row counts, queue revisions, model count, receipt, the row's notice and screenshot.
+`codex-shared-<case>.jsonl` holds the shared fixture's ready, queue and exit records, and a `served-codex-leftover` record for each process it ended after the daemon's stop; its `evidence` path holds the Codex home with the thread's rollout, the hook decisions, the model-request identities, the plugin-process log and the terminal log.
+Shared `scenario-complete` records (host `codex-shared`) carry the thread id as `session` and the app server's identity.
+`shared-trusted` adds the user rows before and after the second copy, the hook's decisions, the accept count, the receipt, the row's notices and both screenshots; `shared-untrusted` adds the admission fields above.
 Codex recovery `scenario-complete` records include the session, the message, both processes' identities, the message's reply POSTs (requests, dropped, forwarded statuses and the resumed process's count), the recovery passes and Dispatch's stored attempt;
 `recovery-slash` adds the time from the kill to the unconfirmed outcome, the stored reply and the deadline screenshot, and `recovery-untrusted` adds the notice text and screenshot.
 Each case's `codex-<case>/` directory keeps its processes' records (`take.jsonl`, `resume.jsonl`), stderr and user-turn state.

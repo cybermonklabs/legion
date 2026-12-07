@@ -15,117 +15,54 @@ import {
 
 export type CodexCapability = "missing" | "disabled" | "untrusted";
 
-export interface ServedCodex extends OwnedProcess {
-  kind: "served-codex-ready";
-  capability: CodexCapability;
-  version: string;
+/** What a served Codex fixture's ready record names that a Send's case reads. `pid` and `start`
+ *  name the process that runs the session's thread. */
+export interface ServedCodexSession extends OwnedProcess {
   sessionId: string;
   transcriptPath: string;
   codexHome: string;
   stateDirectory: string;
-  installed: string;
   decisions: string;
   modelRequests: string;
   evidence: string;
 }
 
-export async function codexAdmission(
-  surface: RecoverySurface,
-  fixture: ServedCodex,
-  wire: readonly HttpObservation[],
-  listener: string
-): Promise<void> {
-  const { page, emit, latest } = surface;
-  const { sessionId: session, capability } = fixture;
-  requireCondition(fixture.version === "codex-cli 0.154.0", "the served Codex version changed");
-  await waitFor("the installed Codex MCP plugin's live registration", async () => {
-    requireCondition(
-      surface.alive(fixture),
-      `the ${capability} Codex host exited before registration`
-    );
-    const answer = await fetch(`${listener}/v1/registry/${session}`);
-    return answer.ok && (await answer.json()).state === "live";
-  });
-  await page.goto(`${surface.dispatch}/agents/${session}/live`);
-  await page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
-  await page.getByTestId("agent-composer").waitFor();
-  const modelPosts = () =>
-    readFileSync(fixture.modelRequests, "utf8")
-      .split("\n")
-      .filter(Boolean)
-      .map((line) => JSON.parse(line))
-      .filter((row) => row.thread_id === session).length;
-  const queueState = () => {
-    // This is the published host's durable queue, not a replacement for codex queue.
-    const db = new Database(join(fixture.codexHome, "queue_1.sqlite"), { readonly: true });
-    try {
-      return {
-        items: db
-          .query<{ count: number }, [string]>(
-            "SELECT count(*) AS count FROM queued_items WHERE thread_id = ?"
+export interface ServedCodex extends ServedCodexSession {
+  kind: "served-codex-ready";
+  capability: CodexCapability;
+  version: string;
+  installed: string;
+}
+
+/** The published host's durable queue for `session` (`queue_1.sqlite`, which `codex queue`
+ *  writes): its items still waiting and its revision, which each queued item raises. */
+export function codexNativeQueue(
+  codexHome: string,
+  session: string
+): { items: number | undefined; revision: number } {
+  const db = new Database(join(codexHome, "queue_1.sqlite"), { readonly: true });
+  try {
+    return {
+      items: db
+        .query<{ count: number }, [string]>(
+          "SELECT count(*) AS count FROM queued_items WHERE thread_id = ?"
+        )
+        .get(session)?.count,
+      revision:
+        db
+          .query<{ revision: number }, [string]>(
+            "SELECT revision FROM queued_thread_revisions WHERE thread_id = ?"
           )
-          .get(session)?.count,
-        revision:
-          db
-            .query<{ revision: number }, [string]>(
-              "SELECT revision FROM queued_thread_revisions WHERE thread_id = ?"
-            )
-            .get(session)?.revision ?? 0,
-      };
-    } finally {
-      db.close();
-    }
-  };
-  const beforePosts = modelPosts();
-  const beforeQueue = queueState();
-  requireCondition(
-    beforeQueue.items === 0,
-    "the idle Codex fixture already has native queue items"
-  );
-  const sentAt = Date.now();
-  const id = await sendFromBrowser(
-    surface,
-    "codex",
-    session,
-    `recovery-${crypto.randomUUID()}. Reply ok.`
-  );
-  await waitFor("the live Codex host's actionable admission failure", async () => {
-    requireCondition(
-      surface.alive(fixture),
-      `the ${capability} Codex host died before its refusal`
-    );
-    return (await latest(id)).state === "failed";
-  });
-  const receipt = await latest(id);
-  requireCondition(
-    typeof receipt.error === "string" &&
-      receipt.error.includes("This Send did not reach the agent:") &&
-      receipt.error.includes("UserPromptSubmit") &&
-      receipt.error.includes("Enable and trust") &&
-      receipt.error.includes("/hooks"),
-    "Codex did not store the actionable admission failure"
-  );
-  const notice = page.locator(sendRowSelector(id)).getByTestId("agent-delivery-notice");
-  await notice.filter({ hasText: receipt.error ?? "" }).waitFor();
-  requireCondition(
-    (await notice.filter({ hasText: /Waiting for the session to confirm/ }).count()) === 0,
-    "the refused Codex Send still shows Waiting"
-  );
-  // A drained production consumer places absence assertions after the actual handoff settled.
-  await waitFor("the Codex production relay's settled frame", () => surface.drained(session));
-  const accepts = wire.filter(
-    (row) => row.id === id && row.kind === "accept" && row.phase === "request"
-  ).length;
-  requireCondition(accepts === 0, "the unavailable admission hook made an accept request");
-  requireCondition(
-    !receipt.accepted_as && !receipt.accepted_at,
-    "the unavailable admission hook accepted the Send"
-  );
-  requireCondition(
-    receipt.write_receipt !== "written" && !receipt.written_at,
-    "Codex fabricated a native write receipt"
-  );
-  const nativeRows = readFileSync(fixture.transcriptPath, "utf8")
+          .get(session)?.revision ?? 0,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+/** The user rows of the Codex rollout `transcriptPath` that name the Dispatch message `id`. */
+export function codexUserRows(transcriptPath: string, id: string): number {
+  return readFileSync(transcriptPath, "utf8")
     .split("\n")
     .filter(Boolean)
     .map((line) => JSON.parse(line))
@@ -135,6 +72,123 @@ export async function codexAdmission(
         row.payload?.role === "user" &&
         JSON.stringify(row.payload).includes(id)
     ).length;
+}
+
+/** Waits until the fixture's session reads live at the listener, while its host lives, and opens
+ *  the session's live view in steer mode. */
+export async function openCodexLiveView(
+  surface: RecoverySurface,
+  fixture: ServedCodexSession,
+  listener: string,
+  scenario: string
+): Promise<void> {
+  const { page } = surface;
+  await waitFor("the installed Codex MCP plugin's live registration", async () => {
+    requireCondition(
+      surface.alive(fixture),
+      `the ${scenario} Codex host exited before registration`
+    );
+    const answer = await fetch(`${listener}/v1/registry/${fixture.sessionId}`);
+    return answer.ok && (await answer.json()).state === "live";
+  });
+  await page.goto(`${surface.dispatch}/agents/${fixture.sessionId}/live`);
+  await page.getByRole("combobox", { name: "Delivery mode" }).selectOption("steer");
+  await page.getByTestId("agent-composer").waitFor();
+}
+
+export async function codexAdmission(
+  surface: RecoverySurface,
+  fixture: ServedCodex,
+  wire: readonly HttpObservation[],
+  listener: string
+): Promise<void> {
+  requireCondition(fixture.version === "codex-cli 0.154.0", "the served Codex version changed");
+  await refusedSend(surface, fixture, wire, listener, "codex", `admission-${fixture.capability}`);
+}
+
+/**
+ * A person's plain Send from the live view of a live Codex session whose admission hook cannot
+ * admit it: the plugin must refuse it at once with its actionable failure, which names `/hooks`,
+ * and the live view must show it as `Failed: ` that failure while the session's host lives. The
+ * plugin makes no accept request and queues nothing: no native user row, marked inbox file,
+ * host-queue record, native queue item or model request. A Send the plugin queued instead fails
+ * the case on its first assertion, once Dispatch holds that Send written or unconfirmed.
+ */
+export async function refusedSend(
+  surface: RecoverySurface,
+  fixture: ServedCodexSession,
+  wire: readonly HttpObservation[],
+  listener: string,
+  host: string,
+  scenario: string
+): Promise<void> {
+  const { page, emit, latest } = surface;
+  const { sessionId: session } = fixture;
+  await openCodexLiveView(surface, fixture, listener, scenario);
+  const modelPosts = () =>
+    readFileSync(fixture.modelRequests, "utf8")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line))
+      .filter((row) => row.thread_id === session).length;
+  const beforePosts = modelPosts();
+  const beforeQueue = codexNativeQueue(fixture.codexHome, session);
+  requireCondition(
+    beforeQueue.items === 0,
+    "the idle Codex fixture already has native queue items"
+  );
+  const sentAt = Date.now();
+  const id = await sendFromBrowser(
+    surface,
+    host,
+    session,
+    `recovery-${crypto.randomUUID()}. Reply ok.`
+  );
+  const accepted = () =>
+    wire.filter((row) => row.id === id && row.kind === "accept" && row.phase === "request").length;
+  // Dispatch reads a Send sent once the listener took it; the plugin's refusal then fails it. A
+  // Send the plugin queued instead is written, or unconfirmed at the receipt bound.
+  const receipt = await waitFor("the live Codex host's admission outcome", async () => {
+    requireCondition(
+      surface.alive(fixture),
+      `the ${scenario} Codex host died before the Send's outcome`
+    );
+    const attempt = await latest(id);
+    return attempt.state === "failed" ||
+      attempt.write_receipt === "written" ||
+      attempt.write_receipt === "unconfirmed"
+      ? attempt
+      : undefined;
+  });
+  requireCondition(
+    receipt.state === "failed" &&
+      typeof receipt.error === "string" &&
+      receipt.error.includes("This Send did not reach the agent:") &&
+      receipt.error.includes("UserPromptSubmit") &&
+      receipt.error.includes("Enable and trust") &&
+      receipt.error.includes("/hooks"),
+    `Codex did not store the actionable admission failure: Dispatch holds the Send ${receipt.state}, write receipt ${receipt.write_receipt ?? "none"}, error ${JSON.stringify(receipt.error ?? null)}, after ${accepted()} accept requests and with ${codexUserRows(fixture.transcriptPath, id)} native user rows`
+  );
+  const notice = page.locator(sendRowSelector(id)).getByTestId("agent-delivery-notice");
+  await notice.filter({ hasText: `Failed: ${receipt.error}` }).waitFor();
+  requireCondition(
+    (await notice.filter({ hasText: /Waiting for the session|Not delivered:/ }).count()) === 0,
+    "the refused Codex Send still shows Waiting or Not delivered"
+  );
+  const refusedAfterMs = Date.now() - sentAt;
+  // A drained production consumer places absence assertions after the actual handoff settled.
+  await waitFor("the Codex production relay's settled frame", () => surface.drained(session));
+  const accepts = accepted();
+  requireCondition(accepts === 0, "the unavailable admission hook made an accept request");
+  requireCondition(
+    !receipt.accepted_as && !receipt.accepted_at,
+    "the unavailable admission hook accepted the Send"
+  );
+  requireCondition(
+    receipt.write_receipt !== "written" && !receipt.written_at,
+    "Codex fabricated a native write receipt"
+  );
+  const nativeRows = codexUserRows(fixture.transcriptPath, id);
   requireCondition(nativeRows === 0, "the refused Send became a native Codex user row");
   const inbox = join(fixture.stateDirectory, "codex-inbox", encodeURIComponent(session));
   const inboxFiles = existsSync(inbox)
@@ -148,7 +202,7 @@ export async function codexAdmission(
     !(turns.host_queued ?? []).some((key: string) => key.startsWith(`${id}#`)),
     "the refused Send acquired a native queue handoff record"
   );
-  const afterQueue = queueState();
+  const afterQueue = codexNativeQueue(fixture.codexHome, session);
   requireCondition(
     afterQueue.items === 0 && afterQueue.revision === beforeQueue.revision,
     "the refused Send changed the native Codex queue"
@@ -160,19 +214,19 @@ export async function codexAdmission(
     "the unavailable admission hook executed"
   );
   requireCondition(surface.alive(fixture), "the native Codex PID died during the browser proof");
-  const screenshot = join(surface.evidence, "screenshots", `codex-${capability}-${id}-failed.png`);
+  const screenshot = join(surface.evidence, "screenshots", `${host}-${scenario}-${id}-failed.png`);
   await page.screenshot({ path: screenshot });
   requireCondition(surface.alive(fixture), "the native Codex PID died during the screenshot");
   emit({
     kind: "scenario-complete",
-    host: "codex",
-    scenario: `admission-${capability}`,
+    host,
+    scenario,
     session,
     id,
     pid: fixture.pid,
     start: fixture.start,
     hostAlive: surface.alive(fixture),
-    elapsedMs: Date.now() - sentAt,
+    elapsedMs: refusedAfterMs,
     accepts,
     nativeUserRows: nativeRows,
     inboxHandoffs,
@@ -180,6 +234,7 @@ export async function codexAdmission(
     queueRevisionAfter: afterQueue.revision,
     modelPostsAdded: postsAdded,
     receipt,
+    notice: await notice.allTextContents(),
     screenshot,
     fixtureEvidence: fixture.evidence,
   });
