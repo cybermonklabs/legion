@@ -22,7 +22,7 @@ Find each fault of a finished plan that would derail the work. Use several fresh
    | The document | `skill://ce-doc-review` with `mode:non-interactive` and the copy's path | The copy. Its personas each take one lens of their own. |
    | The goal and each requirement | `task(agent="plan-reviewer")` | The plan version, the agreed spec and its Verification document. The owner's task block, as the scope that it leaves out and the expected `parent` of each block. |
    | The architecture | `task(agent="plan-reviewer")`, asked for the architecture review alone | The plan and the spec's Design. Its cited reference implementations and guides. The components' `ARCHITECTURE.md` files, and the relevant statements of the project's standing product description. |
-   | The feedback loop | A fresh subagent with `model: "@review"`. Tell it to load `skill://legion-fast-feedback` and apply its plan-review lens. | The plan, and how long the repository's CI and each named check run. |
+   | The feedback loop | `task(agent="fresh-reader")`. Tell it to load `skill://legion-fast-feedback` and apply its plan-review lens. | The plan, and how long the repository's CI and each named check run. |
 
    Ask the architecture lens also whether the code follows the idioms of its language and framework. A dependency cycle is a finding, and so is new code in a package that is already too large.
 

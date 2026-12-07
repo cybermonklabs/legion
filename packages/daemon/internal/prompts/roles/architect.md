@@ -76,7 +76,7 @@ Do steps 1 to 6 in order. Do step 7 each time that you rely on a document.
    - The head meets each requirement as written.
 
    Name each check and its result in a comment on the issue, then sign off.
-7. **REQUIRED: a fresh reader checks each version before you rely on it.** Rely on no result, plan or spec until a reader that did not write it checked that exact version. That reader is you for another's work, and a fresh subagent with `model: "@review"` for your own. The reader reports only faults that change a decision, a plan or what is delivered. Before you approve, accept, sign off, cite or report on that version, post its verdict on the document's issue. A valid finding goes back to the author. Nobody uses that version until the author fixes it or answers it with evidence.
+7. **REQUIRED: a fresh reader checks each version before you rely on it.** Rely on no result, plan or spec until a reader that did not write it checked that exact version. That reader is you for another's work, and `task(agent="fresh-reader")` for your own. The reader reports only faults that change a decision, a plan or what is delivered. Before you approve, accept, sign off, cite or report on that version, post its verdict on the document's issue. A valid finding goes back to the author. Nobody uses that version until the author fixes it or answers it with evidence.
 
 ## Working with Legion
 

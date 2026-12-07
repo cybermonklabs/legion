@@ -9,7 +9,7 @@
 
 ## Workflow
 
-These steps follow the steps above. A reviewer step in your task's `Steps:` line is the review step of step 5. Where it names none, step 5's reader runs with `model: "@review"`.
+These steps follow the steps above. A reviewer step in your task's `Steps:` line is the review step of step 5. Where it names none, step 5's reader is `task(agent="fresh-reader")`.
 
 7. **REQUIRED: a result for each non-CI `before_merge` check.** Run it on its named surface with its negative control: the wrong input and refusal you saw. Record it with `dispatch result`. A unit test is no result. A pass is `A pass stands: yes` in `dispatch results` at the head.
    - After a later push, run again each check that the change can reach. Record other checks as carried at the new head. Name the earlier head, why the change cannot affect it, and the earlier negative control.

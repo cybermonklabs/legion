@@ -25,10 +25,11 @@
 // The default model roles: deploy/kubernetes/operator-route/overlay.yml's modelRoles, the
 // settings Legion ships for an operator to copy, and the model role each rebuilt agent definition
 // names. The cross-check roles are the roles of the rebuilt agents that read another's work (every
-// one but deep-worker, which writes code) and `review`, which a fresh reader with no named agent
-// takes (prompts/roles/pod.md); the roles that write are `default`, `plan` and deep-worker's. Each
-// cross-check role must name a model of another family than every role that writes. A model's family
-// is its name with its version taken off (claude-opus-5 is opus).
+// one but deep-worker, which writes code), `review` among them: the role of fresh-reader, the agent
+// that prompts/roles/pod.md gives a fresh reader with no named agent. The roles that write are
+// `default`, `plan` and deep-worker's. Each cross-check role must name a model of another family
+// than every role that writes. A model's family is its name with its version taken off
+// (claude-opus-5 is opus).
 //
 // The scratch run uses one root and one architect throughout. The person files the complete draft
 // request in todo with the legion label. Its already-prepared pull request has a small pure function,
@@ -550,7 +551,7 @@ func (o *oneProvider) defaultRoles() {
 		}
 	}
 	agents, _ := filepath.Glob(filepath.Join(o.root, "packages", "pi-legion", "profiles", "rebuilt", "agents", "*.md"))
-	cross, writers := map[string]bool{"review": true}, map[string]bool{"default": true, "plan": true}
+	cross, writers := map[string]bool{}, map[string]bool{"default": true, "plan": true}
 	agentRoles := map[string]string{}
 	for _, file := range agents {
 		text, err := os.ReadFile(file)

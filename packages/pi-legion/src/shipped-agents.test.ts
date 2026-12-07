@@ -104,3 +104,15 @@ test.each([
   ).toEqual([]);
   expect(tools).toContain("bash");
 });
+
+// The fresh reader a role starts for a cross-check runs on the deployment's review model role. It
+// answers from its brief and the files that the brief names, so it holds only tools that read files.
+test("profiles/rebuilt/agents/fresh-reader.md reads on @review with file tools alone", () => {
+  const { fields } = definition("profiles/rebuilt/agents/fresh-reader.md");
+  expect(fields.model).toEqual(["@review"]);
+  expect(
+    String(fields.tools)
+      .split(",")
+      .map((tool) => tool.trim())
+  ).toEqual(["read", "glob", "grep"]);
+});

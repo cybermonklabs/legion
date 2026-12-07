@@ -34,7 +34,7 @@ The retro commits nothing and pushes nothing. The merger merges the head that th
    - Keep a point only if it changes what a later agent does.
    - Search Dispatch with two or three query words. Search the repository's docs, and the skills and role prompts that the point would change. Use `dispatch search --help` for query arguments. Drop a point that one of them holds.
    - Each point cites evidence of this change: the file and symbol, or text quoted from the file. It names the commit that you read it at. Never a line number, which the next edit above it moves.
-5. **Cross-check the learnings.** Give a fresh reader with `model: "@review"` the issue, the body, the diff and your points. Read its answer with `wait`. Ask it to show each point wrong, or true of this issue alone. Ask it also to name a reusable learning that you missed. Drop each point that it shows to be wrong or true only here.
+5. **Cross-check the learnings.** Give `task(agent="fresh-reader")` the issue, the body, the diff and your points. Read its answer with `wait`. Ask it to show each point wrong, or true of this issue alone. Ask it also to name a reusable learning that you missed. Drop each point that it shows to be wrong or true only here.
 6. **Record the learnings** as one comment on the issue. Send them to the destination named by instructions in your context. With no point left, write no comment. Use `dispatch comment --help` for the write. Give each point this form:
 
    ```md
