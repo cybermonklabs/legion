@@ -19,6 +19,6 @@ var _ = declareRow(func(s *server) routeRow {
 		List:          v2ArtifactList,
 		Shape:         routeShape{Status: http.StatusOK, Response: page[artifactV2]{}},
 		DocumentOwner: documentOwnerIssue,
-		Refusals:      documentRefusals(listRefusals(issueMissingRefusal)...),
+		Refusals:      cutDocumentRefusals(listRefusals(issueMissingRefusal)...),
 	}
 })

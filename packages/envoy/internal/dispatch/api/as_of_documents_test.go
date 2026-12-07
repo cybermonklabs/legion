@@ -263,25 +263,27 @@ func TestAVersionThisBuildCannotReadIsReadAtACutAsItsBlocksAre(t *testing.T) {
 // no hash names no type, so it is no text, an empty one least of all. Where it is a document's
 // newest version at a cut, each read at that cut that reads the version's text refuses it as GET
 // …/versions/{number} refuses that version, now and at the cut: 500 FILE_MISSING where a file
-// store is configured, and where none is 503 FILE_STORE_UNAVAILABLE, the /api/v1 name of
-// apicode.FileStoreUnconfigured, since no /api/v2 route reads as_of. Those reads are the text
-// route, with and without ?blocks=true, the document's block route by slug, and the results route
-// of the issue whose Verification document it is, and no refusal names the cut. They refuse it as
-// well where an older version of the document stores markdown: no read passes over the newest
-// version for an older one. A version that stores the empty markdown reads at the cut as the empty
-// document it is, with no block and no check, and a version that stores markdown reads as that
-// markdown, with its blocks and its checks. The test writes the row of each document's newest
-// version by SQL once its uploads have settled, so no settlement reads the row it wrote.
+// store is configured, and where none is 503 FILE_STORE_UNAVAILABLE on /api/v1, its name for
+// apicode.FileStoreUnconfigured, and 503 FILE_STORE_UNCONFIGURED on /api/v2. Those reads are the
+// /api/v1 text route, with and without ?blocks=true, the document's block route by slug and the
+// results route of the issue whose Verification document it is, and on /api/v2 the artifact read
+// with include=text, the issue's artifact list with include=blocks and the issue's checks; no
+// refusal names the cut. They refuse it as well where an older version of the document stores
+// markdown: no read passes over the newest version for an older one. A version that stores the
+// empty markdown reads at the cut as the empty document it is, with no block and no check, and a
+// version that stores markdown reads as that markdown, with its blocks and its checks. The test
+// writes the row of each document's newest version by SQL once its uploads have settled, so no
+// settlement reads the row it wrote.
 func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 	t.Parallel()
 	for _, variant := range []struct {
-		name      string
-		fileStore bool
-		status    int
-		code      string
+		name         string
+		fileStore    bool
+		status       int
+		code, codeV2 string
 	}{
-		{name: "with a file store", fileStore: true, status: http.StatusInternalServerError, code: "FILE_MISSING"},
-		{name: "with no file store", status: http.StatusServiceUnavailable, code: "FILE_STORE_UNAVAILABLE"},
+		{name: "with a file store", fileStore: true, status: http.StatusInternalServerError, code: "FILE_MISSING", codeV2: "FILE_MISSING"},
+		{name: "with no file store", status: http.StatusServiceUnavailable, code: "FILE_STORE_UNAVAILABLE", codeV2: "FILE_STORE_UNCONFIGURED"},
 	} {
 		t.Run(variant.name, func(t *testing.T) {
 			t.Parallel()
@@ -360,14 +362,19 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 			}
 			cut := databaseCut(t, database)
 
-			// refused fails the test unless answer is the version route's refusal of a version that
-			// names no type, with no Dispatch-As-Of: a refusal answers nothing about the cut.
-			refused := func(t *testing.T, what string, answer asOfAnswer) {
+			// refusedAs fails the test unless answer is the version route's refusal of a version that
+			// names no type, in code, with no Dispatch-As-Of: a refusal answers nothing about the
+			// cut. refused is that refusal in its /api/v1 code.
+			refusedAs := func(t *testing.T, what string, answer asOfAnswer, code string) {
 				t.Helper()
-				requireRefusedAtCut(t, what, answer, variant.status, variant.code)
+				requireRefusedAtCut(t, what, answer, variant.status, code)
 				if named := answer.header.Get(contracts.DispatchAsOfHeader); named != "" {
 					t.Errorf("%s names the cut %s on a refusal", what, named)
 				}
+			}
+			refused := func(t *testing.T, what string, answer asOfAnswer) {
+				t.Helper()
+				refusedAs(t, what, answer, variant.code)
 			}
 			// answered decodes answer into body, and fails the test unless it is 200 and names the
 			// cut.
@@ -396,6 +403,16 @@ func TestAVersionThatNamesNoTypeIsRefusedAtACut(t *testing.T) {
 						for _, target := range []string{numbered, text, text + "?blocks=true", blocks, results} {
 							what, answer := read(target)
 							refused(t, what, answer)
+						}
+						// The /api/v2 reads of the document at the cut refuse it as
+						// GET /api/v2/artifacts/{id}/versions/{number} does, in the /api/v2 codes.
+						for _, target := range []string{
+							"/api/v2/artifacts/" + c.document.ID + "?include=text",
+							"/api/v2/issues/" + c.issue + "/artifacts?include=blocks",
+							"/api/v2/issues/" + c.issue + "/checks",
+						} {
+							what, answer := read(target)
+							refusedAs(t, what, answer, variant.codeV2)
 						}
 						return
 					}

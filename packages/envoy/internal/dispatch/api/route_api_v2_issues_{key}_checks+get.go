@@ -81,6 +81,6 @@ var _ = declareRow(func(s *server) routeRow {
 		Resource: "checks", Kind: kindCollection,
 		Query:    issueChecksV2Query{},
 		Shape:    routeShape{Status: http.StatusOK, Response: issueChecksV2{}},
-		Refusals: documentRefusals(listRefusals(issueMissingRefusal)...),
+		Refusals: cutDocumentRefusals(listRefusals(issueMissingRefusal)...),
 	}
 })

@@ -91,6 +91,16 @@ func documentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more, documentServiceDownRefusal, documentUnloadableRefusal, documentNewerContentRefusal, documentOutsideSchemaRefusal)
 }
 
+// cutDocumentRefusals are documentRefusals of a route that reads a document's newest version at a
+// cut (versionAtTheCut), which refuses a version that stores no markdown, no bytes and no hash as
+// GET /api/v2/artifacts/{id}/versions/{number} refuses it (bytelessVersionRefusal,
+// asOfTypelessVersionV2AtACut), after more, the route's own.
+func cutDocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return documentRefusals(append(more,
+		apicode.Refusal{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
+		apicode.Refusal{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured})...)
+}
+
 // The refusals of what a write puts into a document, and of what it names there, that the
 // document service answers.
 var (
