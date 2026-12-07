@@ -35,7 +35,7 @@ const ReviewHeadEnv = "LEGION_REVIEW_HEAD"
 // (the issue's recorded repository, which the runtime built the layout from) at base, the git base
 // URL the daemon gives the reviewer (GitBaseURLVariable), or at GitHub where base is "", with the
 // reviewer's own GitHub credential helper (OriginWithHelper), the one its gh bundle answers, and
-// with the copy of the origin's CA bundle the shared clone keeps (KeptOriginCA), where it keeps
+// with the copy of the origin's CA bundle the shared clone keeps (keptOriginCA), where it keeps
 // one. Any other dir is refused, naming it, and so is a base ParseGitBaseURL refuses.
 func ReviewRequestFor(dir, issue, defaultBranch, head, base string) (ReviewRequest, error) {
 	shared := IssueWorkspace(dir)
@@ -51,7 +51,7 @@ func ReviewRequestFor(dir, issue, defaultBranch, head, base string) (ReviewReque
 		if origin.Base, err = ParseGitBaseURL(base); err != nil {
 			return ReviewRequest{}, fmt.Errorf("%s %w", GitBaseURLVariable, err)
 		}
-		origin.CAFile, _ = KeptOriginCA(located.Clone)
+		origin.CAFile, _ = keptOriginCA(located.Clone)
 	}
 	return ReviewRequest{Clone: located.Clone, Dir: dir, Repo: located.Repo, Issue: issue, DefaultBranch: defaultBranch, Head: head,
 		Origin: OriginWithHelper(origin.URL(located.Repo)).Trusting(origin)}, nil
@@ -665,7 +665,7 @@ func restoreSharedOrigin(ctx context.Context, run Runner, dir, clone, defaultBra
 	if defaultBranch != "" {
 		branch := "refs/remotes/origin/" + defaultBranch
 		pairs = append(pairs, [2]string{"remote.origin.fetch", "+" + branch + ":" + branch})
-	} else if err := unsetFetchRefspecs(ctx, run, dir, "origin"); err != nil {
+	} else if err := unsetCloneConfig(ctx, run, dir, "remote.origin.fetch", reviewProvisionEnv); err != nil {
 		return err
 	}
 	return replaceCloneConfig(ctx, run, dir, pairs, reviewProvisionEnv)
@@ -803,26 +803,11 @@ func restoreGitHubRemote(ctx context.Context, run Runner, dir string, repository
 	pairs := [][2]string{{remote + ".url", GitHubURL(repository)}}
 	if defaultBranch != "" {
 		pairs = append(pairs, [2]string{remote + ".fetch", "+refs/heads/" + defaultBranch + ":refs/remotes/" + ReviewGitHubRemote + "/" + defaultBranch})
-	} else if err := unsetFetchRefspecs(ctx, run, dir, ReviewGitHubRemote); err != nil {
+	} else if err := unsetCloneConfig(ctx, run, dir, remote+".fetch", reviewProvisionEnv); err != nil {
 		return err
 	}
 	pairs = append(pairs, [2]string{remote + ".gh-resolved", "base"})
 	return replaceCloneConfig(ctx, run, dir, pairs, reviewProvisionEnv)
-}
-
-// unsetFetchRefspecs removes every fetch refspec of the review clone's remote named remote from the
-// clone's own configuration at dir, whether or not it holds one.
-func unsetFetchRefspecs(ctx context.Context, run Runner, dir, remote string) error {
-	argv := []string{"git", "--git-dir=" + filepath.Join(dir, ".git"), "config", "--unset-all", "remote." + remote + ".fetch"}
-	result, err := runCommand(ctx, run, argv, reviewProvisionEnv, dir)
-	if err := answered(argv, result, err); err != nil {
-		return err
-	}
-	// git config exits 5 where the key it is to unset is not there.
-	if result.ExitCode != 0 && result.ExitCode != 5 {
-		return commandFailure(argv, result)
-	}
-	return nil
 }
 
 // reviewTreeCommitLimit is how many of the commits from the merge base to the head, nearest the

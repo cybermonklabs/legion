@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"net/url"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -180,8 +179,9 @@ type provisionInput struct {
 
 // provisionInputs is every check `provision` makes before it touches the volume, --repo first,
 // then the cache inputs, the git origin (workspace.GitBaseURLVariable and the CA bundle's file,
-// workspace.GitOriginCAFileVariable, which must be readable), the readable provisioning token and
-// the provisioner's tools. It writes nothing, so no refusal of it has a cause on the volume.
+// workspace.GitOriginCAFileVariable, which must read and not be blank, as the token must:
+// config.ReadSecretPointer), the readable provisioning token and the provisioner's tools. It
+// writes nothing, so no refusal of it has a cause on the volume.
 func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, credentialHelper string) (provisionInput, error) {
 	repository, err := ghrepo.Parse("--repo", repo)
 	if err != nil {
@@ -216,8 +216,8 @@ func provisionInputs(ws workspaceProcess, issue, repo, defaultBranch, root, cred
 		return provisionInput{}, err
 	}
 	if inputs.origin.CAFile != "" {
-		if _, err := os.Stat(inputs.origin.CAFile); err != nil {
-			return provisionInput{}, fmt.Errorf("%s names %s, which cannot be read: %w", workspace.GitOriginCAFileVariable, inputs.origin.CAFile, err)
+		if _, err := config.ReadSecretPointer(workspace.GitOriginCAFileVariable, inputs.origin.CAFile); err != nil {
+			return provisionInput{}, err
 		}
 	}
 	tokenFile, err := ws.secretFile(provisionTokenFileEnv)

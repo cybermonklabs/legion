@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sjawhar/envoy/natsurl"
+
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
@@ -51,9 +53,11 @@ type GitOrigin struct {
 
 // ParseGitBaseURL is value as a git base URL: an https URL with a host, and with no user
 // information, query or fragment, which would otherwise reach every clone's configuration and
-// every command line that names a repository, and no `=`, at which git's `-c <key>=<value>` would
-// split the key http.<base>/.sslCAInfo (GitOrigin.CAPair); its trailing slashes are dropped. Its
-// refusals name no key: each caller says where the value came from.
+// every command line that names a repository, no `@` after its host, where a credential holding a
+// `/` written as the user lands with its head read as the host (natsurl.UserinfoPastHost), and no
+// `=`, at which git's `-c <key>=<value>` would split the key http.<base>/.sslCAInfo
+// (GitOrigin.CAPair); its trailing slashes are dropped. Its refusals name no key: each caller says
+// where the value came from.
 func ParseGitBaseURL(value string) (string, error) {
 	parsed, err := url.Parse(value)
 	switch {
@@ -65,6 +69,8 @@ func ParseGitBaseURL(value string) (string, error) {
 		return "", errors.New("names no host")
 	case parsed.User != nil:
 		return "", errors.New("must not carry user information: a credential belongs in no URL")
+	case natsurl.UserinfoPastHost(parsed):
+		return "", errors.New("cannot be read: " + natsurl.UserinfoPastHostReason)
 	case parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "":
 		return "", errors.New("must not include a query string or fragment")
 	}
@@ -159,9 +165,9 @@ const (
 	originGitHubName = "legion-origin-github"
 )
 
-// KeptOriginCA is the copy of the origin's CA bundle the clone at cloneDir keeps, which its
+// keptOriginCA is the copy of the origin's CA bundle the clone at cloneDir keeps, which its
 // configuration names for the base (configureOrigin), and whether the clone keeps one.
-func KeptOriginCA(cloneDir string) (string, bool) {
+func keptOriginCA(cloneDir string) (string, bool) {
 	path := filepath.Join(cloneDir, ".git", originCAName)
 	if _, err := os.Lstat(path); err != nil {
 		return "", false
@@ -186,10 +192,7 @@ func configureOrigin(ctx context.Context, run Runner, cloneDir string, repositor
 	gitDir := filepath.Join(cloneDir, ".git")
 	markerPath := filepath.Join(gitDir, originBaseName)
 	previous, err := os.ReadFile(markerPath)
-	switch {
-	case errors.Is(err, fs.ErrNotExist):
-		previous = nil
-	case err != nil:
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return fmt.Errorf("read the git origin the clone was last set for: %w", err)
 	}
 	was := strings.TrimSpace(string(previous))
@@ -202,14 +205,8 @@ func configureOrigin(ctx context.Context, run Runner, cloneDir string, repositor
 	}
 	pair, trusts := origin.CAPair()
 	if was != "" && (was != origin.Base || !trusts) {
-		argv := []string{"git", "--git-dir=" + gitDir, "config", "--unset-all", caKey(was)}
-		result, err := runCommand(ctx, run, argv, nil, cloneDir)
-		if err := answered(argv, result, err); err != nil {
+		if err := unsetCloneConfig(ctx, run, cloneDir, caKey(was), nil); err != nil {
 			return err
-		}
-		// git config exits 5 where the key it is to unset is not there.
-		if result.ExitCode != 0 && result.ExitCode != 5 {
-			return commandFailure(argv, result)
 		}
 		if err := os.Remove(filepath.Join(gitDir, originCAName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return fmt.Errorf("remove the clone's copy of the origin's CA bundle: %w", err)

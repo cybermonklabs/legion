@@ -44,15 +44,15 @@ func (w *workflowRuntime) alertTopic() string {
 	return w.alerts.Topic()
 }
 
-// watchedWorkflowsFor gives watched, a project's watched workflows, to one side, by the project's
-// role_profile and the topic of the daemon's alert route (alertsLeaveController): to the daemon's
-// GitHub intake, which sends each failed run to the route (intake.ConsumerSpec.WatchedWorkflows),
-// for a project of the rebuilt profile and for one whose route has a topic; to the controller,
-// which follows each workflow's completed runs itself, for a project of the legacy profile while
-// the route has no topic. The other side gets none.
-func watchedWorkflowsFor(watched []config.WatchedWorkflow, profile config.RoleProfile, alertTopic string) (controller, alerted []config.WatchedWorkflow) {
-	if alertsLeaveController(profile, alertTopic) {
-		return nil, watched
+// watchedWorkflowsFor gives project's watched workflows to one side, by its role_profile and the
+// topic of the daemon's alert route (alertsLeaveController): to the daemon's GitHub intake, which
+// sends each failed run to the route (intake.ConsumerSpec.WatchedWorkflows), for a project of the
+// rebuilt profile and for one whose route has a topic; to the controller, which follows each
+// workflow's completed runs itself, for a project of the legacy profile while the route has no
+// topic. The other side gets none.
+func watchedWorkflowsFor(project config.Project, alertTopic string) (controller, alerted []config.WatchedWorkflow) {
+	if alertsLeaveController(project.RoleProfile, alertTopic) {
+		return nil, project.WatchedWorkflows
 	}
-	return watched, nil
+	return project.WatchedWorkflows, nil
 }

@@ -7580,7 +7580,7 @@ git_base_url: https://git.internal.example/mirror   # the repository is <base>/<
 git_ca_file: git-ca.pem                              # relative to legion.yaml's directory, made absolute at load
 ```
 
-`git_base_url` must be an `https://` URL with a host, and must hold no user information, query, fragment or `=`; trailing slashes are dropped.
+`git_base_url` must be an `https://` URL with a host, and must hold no user information, query, fragment or `=`, nor an `@` after its host, where a credential holding a `/` written as the user lands; trailing slashes are dropped.
 `GIT_ALLOW_PROTOCOL=https` still bounds every provisioning git, so no other scheme reaches a clone.
 `git_ca_file` is a PEM file of certificates alone, at most 1 MiB, the most a pod's launcher reads in one frame (`shimwire.MaxFrameBytes`), and the loader refuses it without `git_base_url`.
 Text outside the blocks, such as a comment line, is allowed, but every `-----BEGIN` line must open a block that decodes, wherever it stands in the file.

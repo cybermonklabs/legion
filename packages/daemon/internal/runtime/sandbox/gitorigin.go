@@ -1,8 +1,6 @@
 package sandbox
 
 import (
-	"slices"
-
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 
@@ -39,10 +37,10 @@ func (r *Runtime) gitOriginItems() []corev1.KeyToPath {
 }
 
 // withGitOriginCA is data with the CA bundle under gitOriginCAKey where one is configured, and data
-// itself otherwise.
+// itself otherwise. The data shares r.gitCA's bytes, which nothing writes into.
 func (r *Runtime) withGitOriginCA(data map[string][]byte) map[string][]byte {
 	if len(r.gitCA) > 0 {
-		data[gitOriginCAKey] = slices.Clone(r.gitCA)
+		data[gitOriginCAKey] = r.gitCA
 	}
 	return data
 }

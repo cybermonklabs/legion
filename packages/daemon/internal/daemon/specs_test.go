@@ -444,7 +444,7 @@ func TestTheControllersLaunchNamesTheWatchedWorkflowsOnlyForALegacyProjectWhileA
 		if err != nil {
 			t.Fatalf("compose the shipped prompts: %v", err)
 		}
-		watched, _ = watchedWorkflowsFor(watched, profile, alertTopic)
+		watched, _ = watchedWorkflowsFor(config.Project{RoleProfile: profile, WatchedWorkflows: watched}, alertTopic)
 		s := specs{
 			stateDir: t.TempDir(), project: "s1", prompts: composer, roleProfile: profile, designSteps: config.DesignGateOff.Steps(),
 			slackChannels: channels, watchedWorkflows: watched, appOwners: noAppOwners,

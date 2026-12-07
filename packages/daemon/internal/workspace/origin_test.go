@@ -45,6 +45,7 @@ func TestAGitOriginIsAnHTTPSBaseAndItsBundleNeedsIt(t *testing.T) {
 		{name: "ssh", base: "ssh://git.example.test", refused: true},
 		{name: "no host", base: "https:///acme", refused: true},
 		{name: "user information", base: "https://x-access-token:secret@git.example.test", refused: true},
+		{name: "an @ after the host", base: "https://to/ken@git.example.test", refused: true},
 		{name: "a query", base: "https://git.example.test/?token=secret", refused: true},
 		{name: "a fragment", base: "https://git.example.test/#x", refused: true},
 		{name: "an equals sign", base: "https://git.example.test/a=b", refused: true},
@@ -195,7 +196,7 @@ func TestAClonesOriginTrustsItsBundleForTheBaseAlone(t *testing.T) {
 	if got, _ := git.Try(clone, "git", "config", "--get-urlmatch", "http.sslCAInfo", otherPort+"/"+repo.String()); strings.TrimSpace(got) != "" {
 		t.Errorf("with the setting gone the clone still names %q for %s", got, otherPort)
 	}
-	if kept, ok := KeptOriginCA(clone); ok {
+	if kept, ok := keptOriginCA(clone); ok {
 		t.Errorf("with the setting gone the clone still keeps %s", kept)
 	}
 	if got := git.Run(clone, "git", "config", "credential.helper"); got != "keep-me" {

@@ -241,10 +241,8 @@ func (r *Runtime) cachePodTemplate(name string, repo ghrepo.Repository) podTempl
 					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: cacheClaimName(name)},
 				}},
 				{Name: provisionVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-					SecretName: cacheSecretName(name),
-					Items: append([]corev1.KeyToPath{
-						{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey},
-					}, r.gitOriginItems()...),
+					SecretName:  cacheSecretName(name),
+					Items:       r.provisionItems(),
 					DefaultMode: new(int32(0o440)),
 				}}},
 				{Name: tempVolume, VolumeSource: memory},
@@ -432,7 +430,7 @@ func (r *Runtime) writeCacheSecret(ctx context.Context, s *sandbox, repo ghrepo.
 		}
 		bearer = hex.EncodeToString(random)
 	}
-	data := r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), cacheTokenKey: []byte(bearer)})
+	data := r.provisionData(token, bearer)
 	if err == nil {
 		data = keptGitOriginCA(data, s, existing)
 	}

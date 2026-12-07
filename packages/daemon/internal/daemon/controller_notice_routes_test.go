@@ -402,7 +402,7 @@ func TestWatchedWorkflowsGoToTheControllerOrTheAlertRouteByProfileAndTopic(t *te
 		{config.RoleProfileRebuilt, "", false},
 		{config.RoleProfileRebuilt, topic, false},
 	} {
-		controller, alerted := watchedWorkflowsFor(watched, tc.profile, tc.topic)
+		controller, alerted := watchedWorkflowsFor(config.Project{RoleProfile: tc.profile, WatchedWorkflows: watched}, tc.topic)
 		wantController, wantAlerted := []config.WatchedWorkflow(nil), watched
 		if tc.toController {
 			wantController, wantAlerted = watched, nil

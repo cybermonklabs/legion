@@ -1099,6 +1099,21 @@ func replaceCloneConfig(ctx context.Context, run Runner, cloneDir string, pairs 
 	return nil
 }
 
+// unsetCloneConfig removes every value of key from cloneDir's own configuration, with env, whether
+// or not it holds one.
+func unsetCloneConfig(ctx context.Context, run Runner, cloneDir, key string, env []string) error {
+	argv := []string{"git", "--git-dir=" + filepath.Join(cloneDir, ".git"), "config", "--unset-all", key}
+	result, err := runCommand(ctx, run, argv, env, cloneDir)
+	if err := answered(argv, result, err); err != nil {
+		return err
+	}
+	// git config exits 5 where the key it is to unset is not there.
+	if result.ExitCode != 0 && result.ExitCode != 5 {
+		return commandFailure(argv, result)
+	}
+	return nil
+}
+
 // packWindowConfig is the git configuration that bounds how much of a repository's packs one git
 // process holds in memory: pack data mapped 32 MiB at a time (core.packedGitWindowSize) and 256 MiB
 // at most at once (core.packedGitLimit), 64 MiB for the delta search window of pack-objects

@@ -1795,7 +1795,7 @@ func (w *workflowRuntime) connect(ctx context.Context, cfg config.Config, nc nat
 	// (intake.ConsumerSpec.WatchedWorkflows, watchedRunReplaced); for a legacy project whose route
 	// has none, the controller follows them itself and the consumer hears none
 	// (watchedWorkflowsFor).
-	_, alerted := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, cfg.Projects[cfg.Project].RoleProfile, w.alertTopic())
+	_, alerted := watchedWorkflowsFor(cfg.Projects[cfg.Project], w.alertTopic())
 	w.consumers, err = intake.OpenConsumers(ctx, js, w.pool, intake.ConsumerSpec{
 		Project: cfg.Project, Repositories: heard, Renames: cfg.RepositoryRenames,
 		WatchedWorkflows: alerted, Alerts: w.alerts,

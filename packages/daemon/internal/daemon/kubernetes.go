@@ -412,7 +412,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 	// the controller follows the project's watched workflows only for a project of the legacy role
 	// profile while it names none (watchedWorkflowsFor).
 	alertTopic, _ := lookup(alertline.TopicVariable)
-	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project].WatchedWorkflows, cfg.Projects[cfg.Project].RoleProfile, alertTopic)
+	controllerWatched, _ := watchedWorkflowsFor(cfg.Projects[cfg.Project], alertTopic)
 	var watchedWorkflows []sandbox.WatchedWorkflow
 	for _, entry := range controllerWatched {
 		watchedWorkflows = append(watchedWorkflows, sandbox.WatchedWorkflow(entry))

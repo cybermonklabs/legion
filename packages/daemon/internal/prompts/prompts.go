@@ -277,7 +277,8 @@ func (c *Composer) ComposeStep(promptFile string) Parts {
 // The role is one of the four steps that `role_prompt_files` allows.
 func (c *Composer) ComposeStepWithPrompt(role claim.Role, promptFile string) Parts {
 	if c.legacy != nil {
-		return c.legacy.step(promptFile, []string{string(role) + ".md", legacyWorkerCommon})
+		_, daemon := legacyRoleParts(role, false)
+		return c.legacy.step(promptFile, daemon)
 	}
 	return c.rebuiltStep(promptFile, c.assembled[rolePromptKey{role, configuredStep}])
 }
