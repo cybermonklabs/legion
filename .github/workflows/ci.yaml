@@ -633,7 +633,8 @@ jobs:
       - name: Verify the attestation of each archive a changed jj pin names
         if: ${{ !cancelled() && matrix.entry.entry == 'lint' }}
         # Two archive fetches of at most 124 s each against a host that hangs (ci_tools_curl's
-        # ladder), the base's one-commit fetch and two verifications of about 4 s: under 5 minutes.
+        # ladder), the base's one-commit fetch and, for each of the two rows, at most two
+        # verifications of about 4 s (the second only after the first fails): under 5 minutes.
         timeout-minutes: 6
         env:
           GH_TOKEN: ${{ github.token }}
