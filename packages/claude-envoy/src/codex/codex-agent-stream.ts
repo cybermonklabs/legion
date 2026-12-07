@@ -7,16 +7,17 @@ import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { redactFields } from "../claude-transcript-events"
 import { controlSubscription } from "../control-subscription"
-import type { CodexTranscriptEvent } from "./codex-transcript"
+import { attachmentNote, type CodexTranscriptEvent } from "./codex-transcript"
 
 /**
  * The Agents page's live view of a Codex session.
  *
  * Every conversation row comes from the session's rollout (`./codex-transcript`), including
- * runtime context, hook deliveries, Envoy cards and other agents' words. Both a live read and a
- * restart use the rollout's identities and order. The shared publisher turns these rows into the
- * version-1 frames the page already draws, only while a viewer watches. The viewer's control
- * subject is answered as the Claude Code and Oh My Pi sessions answer it.
+ * runtime context, hook deliveries, Envoy cards, other agents' words and Codex's own notes for a
+ * local picture or sound it could not attach. Both a live read and a restart use the rollout's
+ * identities and order. The shared publisher turns these rows into the version-1 frames the page
+ * already draws, only while a viewer watches. The viewer's control subject is answered as the
+ * Claude Code and Oh My Pi sessions answer it.
  */
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent): void
@@ -79,6 +80,15 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   let paths: readonly unknown[] = []
   const expected: { key: string; dispatchMessageId: string }[] = []
   const toolNames = new Map<string, string>()
+  /** A person's message with an item shaped as Codex's note for a local file, and every event
+   *  after it, held until the UserMessage that tells the note apart, so that each row keeps its
+   *  place in the rollout. */
+  let held:
+    | {
+        readonly message: Extract<CodexTranscriptEvent, { kind: "attachment-notes" }>
+        readonly later: CodexTranscriptEvent[]
+      }
+    | undefined
 
   const framesSubject = (): string => agentStreamFramesSubject(session)
   const at = (wanted: number): number => {
@@ -94,6 +104,17 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
     if (index < 0) return undefined
     const [entry] = expected.splice(index, 1)
     return entry?.dispatchMessageId
+  }
+  const recordEvent = (event: Extract<CodexTranscriptEvent, { kind: "event" }>): void => {
+    record({
+      id: event.id,
+      origin: event.origin,
+      role: "event",
+      timestamp: at(event.at),
+      ...(event.content === undefined
+        ? {}
+        : { content: event.card ? event.content : redactFields(event.content, paths) }),
+    })
   }
 
   const publishSettings = (): void => {
@@ -127,97 +148,134 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   control.start()
   publishSettings()
 
+  const apply = (event: CodexTranscriptEvent): void => {
+    switch (event.kind) {
+      case "paths":
+        paths = event.values
+        return
+      case "event":
+        recordEvent(event)
+        return
+      case "settings":
+        if (event.model !== model) {
+          model = event.model
+          publishSettings()
+        }
+        return
+      case "user": {
+        // A Dispatch message the hook delivered drops its `expect` entry, so a later terminal
+        // message with the same words is not tagged with it.
+        if (event.dispatchMessageId !== undefined) {
+          const index = expected.findIndex(
+            (entry) => entry.dispatchMessageId === event.dispatchMessageId,
+          )
+          if (index >= 0) expected.splice(index, 1)
+        }
+        record(
+          {
+            content: [{ text: event.text, type: "text" }],
+            role: "user",
+            streamId: event.id,
+            timestamp: at(event.at),
+          },
+          event.dispatchMessageId ?? tagFor(event.text),
+        )
+        return
+      }
+      case "assistant":
+        record({
+          content: [{ text: event.text, type: "text" }],
+          ...(model === undefined ? {} : { model, provider: CODEX_PROVIDER }),
+          role: "assistant",
+          streamId: event.id,
+          timestamp: at(event.at),
+        })
+        return
+      case "reasoning":
+        record({
+          content: [{ thinking: event.text, type: "thinking" }],
+          role: "assistant",
+          streamId: event.id,
+          timestamp: at(event.at),
+        })
+        return
+      case "tool-call": {
+        toolNames.set(event.callId, event.name)
+        let args: unknown = event.arguments
+        try {
+          args = JSON.parse(event.arguments)
+        } catch {
+          // Arguments that are not JSON are shown as the text they are.
+        }
+        record({
+          content: [{ arguments: args, id: event.callId, name: event.name, type: "toolCall" }],
+          role: "assistant",
+          streamId: event.id,
+          timestamp: at(event.at),
+        })
+        return
+      }
+      case "tool-result":
+        record({
+          content: [{ text: event.output, type: "text" }],
+          role: "toolResult",
+          timestamp: at(event.at),
+          toolCallId: event.callId,
+          toolName: toolNames.get(event.callId) ?? "tool",
+        })
+        return
+      default:
+        return
+    }
+  }
+  /** Shows the held message's rows in item order, each candidate as Codex's note where the
+   *  UserMessage `user` shows it is one and dropped where not or where no UserMessage came, then
+   *  applies the events held after it in the order they came. */
+  const release = (user: Extract<CodexTranscriptEvent, { kind: "user" }> | undefined): void => {
+    if (held === undefined) return
+    const { message, later } = held
+    held = undefined
+    for (const item of message.items) {
+      if (item.kind !== "note") {
+        apply(item)
+        continue
+      }
+      const note = user === undefined ? undefined : attachmentNote(item, user)
+      if (note === undefined) continue
+      // The path's own place shows `[local path]` already; what Codex filled in may name it too.
+      const filled = redactFields(note.filled, [...paths, note.path])
+      record({
+        content: `${note.opening}${filled}${note.closing}`,
+        id: note.id,
+        origin: "Codex context",
+        role: "event",
+        timestamp: at(message.at),
+      })
+    }
+    for (const event of later) apply(event)
+  }
+
   return {
     event(event) {
       if (control.stopped) return
-      switch (event.kind) {
-        case "paths":
-          paths = event.values
-          return
-        case "event":
-          record({
-            id: event.id,
-            origin: event.origin,
-            role: "event",
-            timestamp: at(event.at),
-            ...(event.content === undefined
-              ? {}
-              : {
-                  content: event.card ? event.content : redactFields(event.content, paths),
-                }),
-          })
-          return
-        case "settings":
-          if (event.model !== model) {
-            model = event.model
-            publishSettings()
-          }
-          return
-        case "user": {
-          // A Dispatch message the hook delivered drops its `expect` entry, so a later terminal
-          // message with the same words is not tagged with it.
-          if (event.dispatchMessageId !== undefined) {
-            const index = expected.findIndex(
-              (entry) => entry.dispatchMessageId === event.dispatchMessageId,
-            )
-            if (index >= 0) expected.splice(index, 1)
-          }
-          record(
-            {
-              content: [{ text: event.text, type: "text" }],
-              role: "user",
-              streamId: event.id,
-              timestamp: at(event.at),
-            },
-            event.dispatchMessageId ?? tagFor(event.text),
-          )
-          return
+      if (held !== undefined) {
+        switch (event.kind) {
+          case "user":
+            release(event)
+            break
+          // A message's UserMessage follows it within its turn, before any newer message.
+          case "turn-started":
+          case "turn-ended":
+          case "attachment-notes":
+            release(undefined)
+            break
+          default:
+            held.later.push(event)
+            return
         }
-        case "assistant":
-          record({
-            content: [{ text: event.text, type: "text" }],
-            ...(model === undefined ? {} : { model, provider: CODEX_PROVIDER }),
-            role: "assistant",
-            streamId: event.id,
-            timestamp: at(event.at),
-          })
-          return
-        case "reasoning":
-          record({
-            content: [{ thinking: event.text, type: "thinking" }],
-            role: "assistant",
-            streamId: event.id,
-            timestamp: at(event.at),
-          })
-          return
-        case "tool-call": {
-          toolNames.set(event.callId, event.name)
-          let args: unknown = event.arguments
-          try {
-            args = JSON.parse(event.arguments)
-          } catch {
-            // Arguments that are not JSON are shown as the text they are.
-          }
-          record({
-            content: [{ arguments: args, id: event.callId, name: event.name, type: "toolCall" }],
-            role: "assistant",
-            streamId: event.id,
-            timestamp: at(event.at),
-          })
-          return
-        }
-        case "tool-result":
-          record({
-            content: [{ text: event.output, type: "text" }],
-            role: "toolResult",
-            timestamp: at(event.at),
-            toolCallId: event.callId,
-            toolName: toolNames.get(event.callId) ?? "tool",
-          })
-          return
-        default:
-          return
       }
+      if (event.kind === "attachment-notes") held = { later: [], message: event }
+      else apply(event)
     },
     expect(text, dispatchMessageId) {
       expected.push({ dispatchMessageId, key: comparableLines(text).join("\n") })
@@ -231,6 +289,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       toolNames.clear()
       allocated = 0
       paths = []
+      held = undefined
       order = 0
       publishSettings()
       // The old id's control subject goes at once, and the new id's is taken once the connection

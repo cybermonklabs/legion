@@ -219,6 +219,32 @@ const expected: Record<string, readonly ExpectedRow[]> = {
   "image-error": [{ role: "user", text: "Describe this picture." }],
   "audio-error-input": [{ id: "audio-error-input:1", origin: "Codex context", item: 1 }],
   "audio-error": [{ role: "user", text: "Transcribe this recording." }],
+  // Codex's note for a local file it could not attach is an item of the person's message, which
+  // shows once the UserMessage that follows attaches the file it names.
+  "local-image-unread": [
+    {
+      id: "local-image-unread-input:1",
+      origin: "Codex context",
+      text: "Codex could not read the local image at `[local path]`: No such file or directory (os error 2)",
+    },
+    { role: "user", text: "What is in this picture?" },
+  ],
+  "local-audio-unread": [
+    {
+      id: "local-audio-unread-input:1",
+      origin: "Codex context",
+      text: "Codex could not read the local audio at `[local path]`: No such file or directory (os error 2)",
+    },
+    { role: "user", text: "Transcribe this voice note." },
+  ],
+  "local-audio-format": [
+    {
+      id: "local-audio-format-input:1",
+      origin: "Codex context",
+      text: "Codex cannot attach audio at `[local path]`: unsupported audio format; use wav, mp3, m4a, webm, or ogg.",
+    },
+    { role: "user", text: "Transcribe this FLAC recording." },
+  ],
 }
 
 const cases = rollout.map((line, index) => {
@@ -396,6 +422,7 @@ describe("the Codex conversation while a viewer watches", () => {
         "/work/proj",
         "/work/extra",
         "/work/new-extra",
+        "/home/ada",
         "RETAINED_PRIVATE",
         "SCORE_PRIVATE",
       ])
@@ -820,5 +847,289 @@ test("replaces the known local paths when a newer turn changes them, without cha
       { type: "text", text: "From /home/second" },
     ],
     [{ type: "text", text: "From /home/second" }],
+  ])
+})
+
+/** A person's message as Codex 0.154.0 records it, each item `user.text` unless it names its own
+ *  kind, then the completed UserMessage of the same input (core/src/session/mod.rs:3323-3356,
+ *  4554-4581). */
+function personsMessage(
+  id: string,
+  items: readonly (string | { readonly text: string; readonly kind: string })[],
+  input: readonly object[],
+): [object, object] {
+  const parts = items.map((item) =>
+    typeof item === "string" ? { text: item, kind: "user.text" } : item,
+  )
+  return [
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: `${id}-input`,
+        role: "user",
+        content: parts.map(({ text }) => ({ type: "input_text", text })),
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: parts.map(({ kind }) => kind),
+        },
+      },
+    },
+    {
+      type: "event_msg",
+      payload: { type: "item_completed", item: { type: "UserMessage", id, content: input } },
+    },
+  ]
+}
+
+/** Each message row's id and parts, in order. */
+function shownRows(frames: readonly RowFrame[]): { id: string; parts: readonly unknown[] }[] {
+  return frames.flatMap((frame) =>
+    frame.kind === "message" ? [{ id: frame.message.id, parts: frame.message.parts }] : [],
+  )
+}
+
+const codexContext = { type: "text", text: `Codex context${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` }
+const typed = (text: string): object => ({ type: "text", text, text_elements: [] })
+const unreadPicture = (path: string): string =>
+  `Codex could not read the local image at \`${path}\`: No such file or directory (os error 2)`
+
+// Codex 0.154.0 writes these two notes only where it prepares a picture as it records it
+// (protocol/src/models.rs:1711-1773), which it does not for a person's message
+// (core/src/session/mod.rs:3323-3327); the plugin reads them by the same rule.
+const pictureNotes = [
+  [
+    "a picture in a format it does not send",
+    "/home/ada/Pictures/scan.heic",
+    "Codex cannot attach image at `/home/ada/Pictures/scan.heic`: unsupported image `image/heic`.",
+    "Codex cannot attach image at `[local path]`: unsupported image `image/heic`.",
+  ],
+  [
+    "a picture it cannot decode",
+    "/home/ada/Pictures/broken.png",
+    "Image located at `/home/ada/Pictures/broken.png` is invalid: failed to decode image at /home/ada/Pictures/broken.png: Format error decoding Png: Invalid PNG signature.",
+    "Image located at `[local path]` is invalid: failed to decode image at [local path]: Format error decoding Png: Invalid PNG signature.",
+  ],
+] as const
+test.each(pictureNotes)(
+  "shows Codex's note for %s as Codex context before the person's row",
+  async (_label, path, note, shown) => {
+    const frames = await rowsFor(
+      personsMessage(
+        "picture-note",
+        ["Look at this.", note],
+        [typed("Look at this."), { type: "local_image", path }],
+      ),
+    )
+    expect(shownRows(frames)).toEqual([
+      { id: "e:picture-note-input:1", parts: [codexContext, { type: "text", text: shown }] },
+      { id: "picture-note", parts: [{ type: "text", text: "Look at this." }] },
+    ])
+  },
+)
+
+test("keeps words a person typed as theirs though they read as Codex's note for the picture they attach", async () => {
+  const path = "/home/ada/Pictures/cat.png"
+  const words = `Codex could not read the local image at \`${path}\`: Permission denied (os error 13)`
+  const frames = await rowsFor(
+    personsMessage(
+      "typed-note",
+      [words, unreadPicture(path)],
+      [typed(words), { type: "local_image", path }],
+    ),
+  )
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:typed-note-input:1",
+      parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+    },
+    { id: "typed-note", parts: [{ type: "text", text: words }] },
+  ])
+})
+
+// In each test below, the note for the file the person attached shows, so the note that does not
+// show is held back by the rule the test names.
+test("shows no note for a file the person's message does not attach", async () => {
+  const path = "/home/ada/Pictures/missing.png"
+  const frames = await rowsFor(
+    personsMessage(
+      "unattached-note",
+      ["Compare these.", unreadPicture("/home/ada/Pictures/other.png"), unreadPicture(path)],
+      [typed("Compare these."), { type: "local_image", path }],
+    ),
+  )
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:unattached-note-input:2",
+      parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+    },
+    { id: "unattached-note", parts: [{ type: "text", text: "Compare these." }] },
+  ])
+})
+
+test("shows no sound's note for a file the person attached as a picture", async () => {
+  const path = "/home/ada/Pictures/clip.png"
+  const frames = await rowsFor(
+    personsMessage(
+      "media-note",
+      [
+        "Play this.",
+        `Codex could not read the local audio at \`${path}\`: No such file or directory (os error 2)`,
+        `Codex cannot attach audio at \`${path}\`: unsupported audio format; use wav, mp3, m4a, webm, or ogg.`,
+        unreadPicture(path),
+      ],
+      [typed("Play this."), { type: "local_image", path }],
+    ),
+  )
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:media-note-input:3",
+      parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+    },
+    { id: "media-note", parts: [{ type: "text", text: "Play this." }] },
+  ])
+})
+
+test("gives the note of a message that holds only the picture the message's own id", async () => {
+  const path = "/home/ada/Pictures/missing.png"
+  const frames = await rowsFor(
+    personsMessage("picture-only", [unreadPicture(path)], [{ type: "local_image", path }]),
+  )
+  expect(shownRows(frames)[0]).toEqual({
+    id: "e:picture-only-input",
+    parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+  })
+})
+
+test("hides a relative path only where the note names it, keeping the note's own words", async () => {
+  const frames = await rowsFor(
+    personsMessage(
+      "relative-note",
+      ["Look at this.", unreadPicture("image")],
+      [typed("Look at this."), { type: "local_image", path: "image" }],
+    ),
+  )
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:relative-note-input:1",
+      parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+    },
+    { id: "relative-note", parts: [{ type: "text", text: "Look at this." }] },
+  ])
+})
+
+// An app-server client may send an empty path, which Codex names as ``.
+test("shows the note for an empty path with nothing hidden", async () => {
+  const frames = await rowsFor(
+    personsMessage(
+      "empty-path-note",
+      ["Look at this.", unreadPicture("")],
+      [typed("Look at this."), { type: "local_image", path: "" }],
+    ),
+  )
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:empty-path-note-input:1",
+      parts: [codexContext, { type: "text", text: unreadPicture("") }],
+    },
+    { id: "empty-path-note", parts: [{ type: "text", text: "Look at this." }] },
+  ])
+})
+
+const PREPARATION_ERROR = "image content omitted because it could not be processed"
+
+// Codex records the resize notice of a person's pictures as a message of its own, after the
+// person's message and before its UserMessage (core/src/image_preparation.rs:155-168).
+test("keeps the rollout's order around Codex's note: the message's items, then the resize notice, then the person's row", async () => {
+  const notice =
+    "<image_resize_notice>\nImage 1 of 1 in the preceding user message was resized from 4000x3000 to 2048x1536 pixels.\n</image_resize_notice>"
+  const [message, completed] = personsMessage(
+    "ordered-note",
+    [
+      "Compare these two.",
+      unreadPicture("/home/ada/Pictures/a.png"),
+      '<image name=[Image #2] path="/home/ada/Pictures/b.png">',
+      { text: PREPARATION_ERROR, kind: "images.preparation_error" },
+      "</image>",
+    ],
+    [
+      typed("Compare these two."),
+      { type: "local_image", path: "/home/ada/Pictures/a.png" },
+      { type: "local_image", path: "/home/ada/Pictures/b.png" },
+    ],
+  )
+  const frames = await rowsFor([
+    message,
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "resize-notice",
+        role: "developer",
+        content: [{ type: "input_text", text: notice }],
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: ["images.resize_notice"],
+        },
+      },
+    },
+    completed,
+  ])
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:ordered-note-input:1",
+      parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+    },
+    {
+      id: "e:ordered-note-input:3",
+      parts: [codexContext, { type: "text", text: PREPARATION_ERROR }],
+    },
+    {
+      id: "e:resize-notice",
+      parts: [
+        { type: "text", text: `Codex instructions${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: notice },
+      ],
+    },
+    { id: "ordered-note", parts: [{ type: "text", text: "Compare these two." }] },
+  ])
+})
+
+test("shows the other rows of a message whose turn ends with no UserMessage, and none of its notes", async () => {
+  const [flushed] = personsMessage(
+    "flushed-note",
+    [
+      "Look at this.",
+      unreadPicture("/home/ada/Pictures/a.png"),
+      { text: PREPARATION_ERROR, kind: "images.preparation_error" },
+    ],
+    [],
+  )
+  // The next turn's UserMessage attaches the first message's picture too, and shows only its
+  // own message's note.
+  const next = personsMessage(
+    "next-note",
+    ["And this one.", unreadPicture("/home/ada/Pictures/b.png")],
+    [
+      typed("And this one."),
+      { type: "local_image", path: "/home/ada/Pictures/a.png" },
+      { type: "local_image", path: "/home/ada/Pictures/b.png" },
+    ],
+  )
+  const frames = await rowsFor([
+    { type: "event_msg", payload: { type: "task_started", turn_id: "flushed-turn" } },
+    flushed,
+    { type: "event_msg", payload: { type: "task_complete", turn_id: "flushed-turn" } },
+    { type: "event_msg", payload: { type: "task_started", turn_id: "next-turn" } },
+    ...next,
+  ])
+  expect(shownRows(frames)).toEqual([
+    {
+      id: "e:flushed-note-input:2",
+      parts: [codexContext, { type: "text", text: PREPARATION_ERROR }],
+    },
+    {
+      id: "e:next-note-input:1",
+      parts: [codexContext, { type: "text", text: unreadPicture("[local path]") }],
+    },
+    { id: "next-note", parts: [{ type: "text", text: "And this one." }] },
   ])
 })

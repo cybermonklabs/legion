@@ -1928,5 +1928,131 @@
     "seq": 1794614360000091,
     "v": 1,
     "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614361001,
+      "id": "e:local-image-unread-input:1",
+      "order": 90,
+      "parts": [
+        {
+          "text": "Codex context:",
+          "type": "text"
+        },
+        {
+          "text": "Codex could not read the local image at `[local path]`: No such file or directory (os error 2)",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000092,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614361002,
+      "id": "local-image-unread",
+      "order": 91,
+      "parts": [
+        {
+          "text": "What is in this picture?",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000093,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614361003,
+      "id": "e:local-audio-unread-input:1",
+      "order": 92,
+      "parts": [
+        {
+          "text": "Codex context:",
+          "type": "text"
+        },
+        {
+          "text": "Codex could not read the local audio at `[local path]`: No such file or directory (os error 2)",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000094,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614361004,
+      "id": "local-audio-unread",
+      "order": 93,
+      "parts": [
+        {
+          "text": "Transcribe this voice note.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000095,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614361005,
+      "id": "e:local-audio-format-input:1",
+      "order": 94,
+      "parts": [
+        {
+          "text": "Codex context:",
+          "type": "text"
+        },
+        {
+          "text": "Codex cannot attach audio at `[local path]`: unsupported audio format; use wav, mp3, m4a, webm, or ogg.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000096,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614361006,
+      "id": "local-audio-format",
+      "order": 95,
+      "parts": [
+        {
+          "text": "Transcribe this FLAC recording.",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000097,
+    "v": 1,
+    "publishedAt": 1794614360000
   }
 ]

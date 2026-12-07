@@ -15,9 +15,10 @@ import { threadIdShape } from "./codex-thread-id"
  * line is `{timestamp, ordinal?, type, payload}`. Model-facing response items, inter-agent
  * messages and compaction summaries become conversation rows, including runtime instructions
  * and hook deliveries. A person's turn comes from a completed UserMessage that is neither an Envoy
- * card nor a realtime delegation, or from a Dispatch message the plugin's hook delivered. Turn
- * boundaries and settings update session state; bookkeeping and the system prompt never become
- * rows.
+ * card nor a realtime delegation, or from a Dispatch message the plugin's hook delivered. Codex's
+ * own note for a local picture or sound it could not attach is an item of the person's message,
+ * which that UserMessage tells apart (`attachmentNote`). Turn boundaries and settings update
+ * session state; bookkeeping and the system prompt never become rows.
  * Unknown response kinds are ignored. Measured on Codex CLI 0.154.0.
  */
 export type CodexTranscriptEvent =
@@ -36,6 +37,20 @@ export type CodexTranscriptEvent =
       readonly text: string
       readonly at: number
       readonly dispatchMessageId?: string
+      /** A completed UserMessage's own text items, in its order; absent on a Dispatch message
+       *  the hook delivered. */
+      readonly texts?: readonly string[]
+      /** A completed UserMessage's local pictures and sounds; absent on a Dispatch message the
+       *  hook delivered. */
+      readonly attachments?: readonly CodexLocalAttachment[]
+    }
+  | {
+      /** A person's message with an item shaped as Codex's note for a local file: the rows of
+       *  its items in item order, each such item in its place as a candidate, which the
+       *  UserMessage that follows tells apart (`attachmentNote`). */
+      readonly kind: "attachment-notes"
+      readonly items: readonly (CodexTranscriptEvent | CodexNoteCandidate)[]
+      readonly at: number
     }
   | {
       readonly kind: "event"
@@ -61,6 +76,33 @@ export type CodexTranscriptEvent =
       readonly output: string
       readonly at: number
     }
+
+/** A local file a person's message attaches, by the media Codex reads it as: a completed
+ *  UserMessage's `local_image` or `local_audio` item (protocol/src/user_input.rs:34-43). */
+export interface CodexLocalAttachment {
+  readonly media: "image" | "audio"
+  readonly path: string
+}
+
+/** An item of a person's message shaped as Codex's note for a local file, with the id its row
+ *  takes. */
+export interface CodexNoteCandidate {
+  readonly kind: "note"
+  readonly id: string
+  readonly text: string
+}
+
+/** Codex's note for the local file at `path`, in three parts: its own words up to what it fills
+ *  in, with `[local path]` where it names the file (nothing where the path is empty); what it
+ *  fills in, an error or a mime type, in which a reader hides local paths, `path` among them; and
+ *  the words that end it. */
+export interface CodexAttachmentNote {
+  readonly id: string
+  readonly path: string
+  readonly opening: string
+  readonly filled: string
+  readonly closing: string
+}
 
 type Json = Record<string, unknown>
 
@@ -229,6 +271,117 @@ function holdsPrompt(role: "developer" | "user", words: string, kind: string | u
   )
 }
 
+/** The notes Codex 0.154.0 writes into a person's message, as `user.text` items, in place of a
+ *  local picture or sound it could not attach (protocol/src/models.rs). Each is the words before
+ *  the path, which Codex prints as `path.display()`, the words after it, whether Codex fills in a
+ *  part of its own next, and the words that end the note:
+ *  - a picture or sound it could not read, with the error (:1616-1626, written at :2012-2016 and
+ *    :2029-2033);
+ *  - a sound in a format it does not send (:1781-1788, written at :1795-1796);
+ *  - a picture in a format it does not send, with the mime type, or one it cannot decode, with
+ *    the error (:1711-1732), written only where Codex prepares a picture as it records it
+ *    (:1734-1773), which it does not for a person's message in 0.154.0
+ *    (core/src/session/mod.rs:3323-3327). */
+const ATTACHMENT_NOTES: readonly {
+  readonly media: CodexLocalAttachment["media"]
+  readonly before: string
+  readonly after: string
+  readonly filled: boolean
+  readonly closing: string
+}[] = [
+  {
+    media: "image",
+    before: "Codex could not read the local image at `",
+    after: "`: ",
+    filled: true,
+    closing: "",
+  },
+  {
+    media: "audio",
+    before: "Codex could not read the local audio at `",
+    after: "`: ",
+    filled: true,
+    closing: "",
+  },
+  {
+    media: "audio",
+    before: "Codex cannot attach audio at `",
+    after: "`: unsupported audio format; use wav, mp3, m4a, webm, or ogg.",
+    filled: false,
+    closing: "",
+  },
+  {
+    media: "image",
+    before: "Codex cannot attach image at `",
+    after: "`: unsupported image `",
+    filled: true,
+    closing: "`.",
+  },
+  {
+    media: "image",
+    before: "Image located at `",
+    after: "` is invalid: ",
+    filled: true,
+    closing: "",
+  },
+]
+
+/** The note an item `candidate` of a person's message is, judged by the message's completed
+ *  UserMessage `user`, or undefined where it is none. Codex records the message, then the
+ *  UserMessage of the same input (core/src/session/mod.rs:4554-4581). The message writes each of
+ *  the person's texts as its own item and each local file Codex could not attach as its note, all
+ *  `user.text` (mod.rs:3323-3356, protocol/src/models.rs:1970-2042), while the UserMessage holds
+ *  only the person's input: their texts, and their local files by path
+ *  (protocol/src/user_input.rs:11-55). So an item is Codex's note where it is none of the
+ *  UserMessage's texts and is the whole of a note above for a file the UserMessage attaches as
+ *  that media: a person who typed the same words keeps only their own row. */
+export function attachmentNote(
+  candidate: CodexNoteCandidate,
+  user: Extract<CodexTranscriptEvent, { kind: "user" }>,
+): CodexAttachmentNote | undefined {
+  const words = candidate.text
+  if (user.texts?.includes(words)) return undefined
+  for (const { media, path } of user.attachments ?? []) {
+    for (const form of ATTACHMENT_NOTES) {
+      if (form.media !== media) continue
+      const head = `${form.before}${path}${form.after}`
+      const end = words.length - form.closing.length
+      if (end < head.length || !words.startsWith(head) || !words.endsWith(form.closing)) continue
+      const filled = words.slice(head.length, end)
+      if (!form.filled && filled !== "") continue
+      return {
+        closing: form.closing,
+        filled,
+        id: candidate.id,
+        opening: `${form.before}${path === "" ? "" : "[local path]"}${form.after}`,
+        path,
+      }
+    }
+  }
+  return undefined
+}
+
+/** A completed UserMessage's own texts and local files: its `content` is the person's input, each
+ *  item tagged by its `type` (protocol/src/items.rs:80-86, protocol/src/user_input.rs:11-55). */
+function userInput(content: unknown): { texts: string[]; attachments: CodexLocalAttachment[] } {
+  const texts: string[] = []
+  const attachments: CodexLocalAttachment[] = []
+  for (const part of Array.isArray(content) ? content : []) {
+    const item = record(part)
+    const type = item?.["type"]
+    if (type === "text") {
+      const words = text(item?.["text"])
+      if (words !== undefined) texts.push(words)
+    } else if (type === "local_image" || type === "local_audio") {
+      const path = text(item?.["path"])
+      if (path !== undefined) {
+        attachments.push({ media: type === "local_image" ? "image" : "audio", path })
+      }
+    }
+  }
+  return { attachments, texts }
+}
+
 /** A developer or user message's rows: one per content item, in the message's order, each judged
  *  by its own kind. Codex writes one kind per item (core/src/context_manager/updates.rs:12-30) and
  *  puts several items in one message: a full context render writes most of its developer items as
@@ -237,9 +390,12 @@ function holdsPrompt(role: "developer" | "user", words: string, kind: string | u
  *  of one role into one message (updates.rs:32-60).
  *  - A `user.` item is the person's own input, as Codex itself reads it
  *    (core/src/context_manager/history_user_authorization.rs:69-73), and its completed
- *    UserMessage is its row. A `user.audio` item is the person's sound, which has no text and so
- *    no row, or the text Codex puts in its place when it could not prepare it
- *    (utils/audio/src/lib.rs:90-101), which shows as Codex context.
+ *    UserMessage is its row. A `user.text` item that starts as Codex's note for a local picture or
+ *    sound it could not attach is a candidate in its place: the message then goes out whole as
+ *    `attachment-notes`, for that UserMessage to tell apart (`attachmentNote`). A `user.audio`
+ *    item is the person's sound, which has no text and so no row, or the text Codex puts in its
+ *    place when it could not prepare it (utils/audio/src/lib.rs:90-101), which shows as Codex
+ *    context.
  *  - An item that holds a prompt shows only its heading.
  *  - A developer item is a hook's context or Codex instructions, split into the plugin's inbox
  *    messages where it holds them. A user item is named by its kind, or, where Codex wrote none or
@@ -254,12 +410,19 @@ function contextEvents(
 ): CodexTranscriptEvent[] {
   const items: readonly unknown[] =
     typeof content === "string" ? [{ text: content }] : Array.isArray(content) ? content : []
-  return items.flatMap((item, index): CodexTranscriptEvent[] => {
+  const shown = items.flatMap((item, index): (CodexTranscriptEvent | CodexNoteCandidate)[] => {
     const kind = kinds?.[index]
-    if (kind?.startsWith("user.") && kind !== "user.audio") return []
     const words = text(record(item)?.["text"])
-    if (words === undefined) return []
     const itemId = items.length === 1 ? id : `${id}:${index}`
+    if (kind?.startsWith("user.") && kind !== "user.audio") {
+      return role === "user" &&
+        kind === "user.text" &&
+        words !== undefined &&
+        ATTACHMENT_NOTES.some((form) => words.startsWith(form.before))
+        ? [{ id: itemId, kind: "note", text: words }]
+        : []
+    }
+    if (words === undefined) return []
     if (holdsPrompt(role, words, kind)) {
       return [{ at, id: itemId, kind: "event", origin: "Codex instructions changed" }]
     }
@@ -275,6 +438,8 @@ function contextEvents(
       kind === undefined || kind === "unknown" ? legacyContextOrigin(words) : contextOrigin(kind)
     return origin === undefined ? [] : [{ at, content: words, id: itemId, kind: "event", origin }]
   })
+  const rows = shown.filter((item): item is CodexTranscriptEvent => item.kind !== "note")
+  return rows.length === shown.length ? rows : [{ at, items: shown, kind: "attachment-notes" }]
 }
 
 export function transcriptEvents(raw: string, now: number = Date.now()): CodexTranscriptEvent[] {
@@ -322,7 +487,7 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
         }
         const card = envoyCardEvent(words)
         return card === undefined
-          ? [{ at, id: itemId, kind: "user", text: words }]
+          ? [{ at, id: itemId, kind: "user", text: words, ...userInput(item["content"]) }]
           : [cardEvent(card, words, itemId, at)]
       }
       return []
