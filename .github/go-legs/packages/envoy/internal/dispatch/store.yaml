@@ -23,7 +23,6 @@
   - TestARequestsLineCountsEveryStatementItRanAndTheirTime
   - TestARowInsertedAsTheReleaseBeforeThisOneInsertsItCarriesItsProject  # 10.9 s
   - TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations  # 0.4 s (87671021)
-  - TestASecondRenamePassOnAWrittenDatabaseRunsNoLine  # 4.5 s
   - TestAStoreOpenReturnsKeepsTheRealClock  # 0.2 s (87671021)
   - TestAStoreOpenReturnsRunsProductionsLockDiscipline  # 0.3 s (87671021)
   - TestATextCutToFitIsIndexedByWholeWords  # 0.7 s
@@ -113,8 +112,6 @@
   - TestPoolRefusesASecondConnectionInsideATransaction  # 1.7 s
   - TestPoolRefusesASecondConnectionWhileOneIsHeld  # 0.0 s
   - TestPriorityMembersMigrationsTakeNoAccessExclusiveLockOnReadTables
-  - TestReadRepoRenamesAnswersOneLowerCasePairForEachOldName  # 10.7 s
-  - TestReadRepoRenamesReadsNothingOnceRepoProjectsIsDropped  # 12.6 s
   - TestReadSideBySideAnswersTheFirstErrorAndEndsTheOtherReads  # 0.0 s
   - TestReadSideBySideGivesEachReadAMarkOfItsOwn  # 0.0 s
   - TestRefreshTokenSealDrawsAFreshNonce  # 0.0 s
@@ -181,10 +178,6 @@
   - TestTheRefsFormsDrainReadsItsIndexInOrder  # 4.5 s
   - TestTheRefsFormsSeedOwesTextStoredBeforeIt  # 5.5 s
   - TestTheRefsGrammarTriggersOweWhatAnyBuildWrites  # 0.5 s
-  - TestTheRenamePassKeepsALinkReadWhoseTwinTheWindowEndsMeanwhile
-  - TestTheRenamePassKeepsTheNewNameRowOfEachCollision  # 4.6 s
-  - TestTheRenamePassOwesAWindowLinkReadUnderTheNewName
-  - TestTheRenamePassWritesEveryFieldAndASecondRunWritesNothing  # 4.4 s
   - TestTheSearchTermQueueMigrationsTouchOnlyWhatTheyMustLock  # 0.0 s
   - TestTheSearchTermQueueTriggersLockTheirTablesInOneOrder  # 0.0 s
   - TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated  # 25.6 s
@@ -216,9 +209,6 @@
   - TestAReleasedConnectionKeepsNoLargeArguments  # 0.4 s
   - TestARemovalRecordedAgainIsNotSettledByAnEarlierClaim  # 4.6 s
   - TestARenameMovesTheTexts
-  - TestARenamePassLineThatFailsLeavesTheOthersWritten  # 4.4 s
-  - TestARenamePassOutOfTimeStillCountsWhatItLeft  # 11.6 s
-  - TestARenamePassWhoseCountFailsSaysTheRowsLeftAreUnknown  # 11.6 s
   - TestARequestsLineCountsItsWaitForAPooledConnection
   - TestARowWhoseOwnerIsGoneIsInsertedWithNoProject  # 10.5 s
   - TestARunWrittenAfterTheMigrationStartsIncomplete  # 2.9 s
@@ -338,7 +328,7 @@
   - TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts  # 31.4 s
   - TestTheCensusPairCheckNamesACensusReadingWhatANewMigrationCreates  # 0.5 s
   - TestTheCompactionOwedMigrationNamesEveryDocumentOfMoreThanOneRow  # 17.1 s
-  - TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepositoryAndThePassWritesTheNewName  # 15.0 s
+  - TestTheDefaultRepositoryMigrationKeepsEveryResolvedRepository  # 15.0 s
   - TestTheEmbeddingProjectKeyBatchKeepsItsIndexConditionWhenPlannedWithoutTheCursor  # 16.5 s
   - TestTheEmbeddingProjectKeyBatchReadsOneBoundedIndexScan  # 12.6 s
   - TestTheEmbeddingProjectKeyFillLogsItsStartItsProgressAndItsFinish  # 4.5 s
@@ -366,8 +356,6 @@
   - TestTheRefsFormsTriggersOweWhatAnyBuildWrites  # 4.5 s
   - TestTheRefsGrammarSeedKeepsWhatATriggerAlreadyOwed  # 12.1 s
   - TestTheRefsGrammarSeedOwesTextStoredBeforeIt  # 11.7 s
-  - TestTheRenamePassKeepsPullRequestCloseAttemptsByEntry
-  - TestTheRenamePassWritesNothingOnceRepoProjectsIsDropped  # 10.9 s
   - TestTheReviewedTriggersAreTheOnesTheStoreHolds  # 4.5 s
   - TestTheRoleHolderMarksMigrationMarksEachProjectThatHasARoleHolder  # 5.5 s
   - TestTheTextsTriggerReadsTheKeysFromTheTexts
