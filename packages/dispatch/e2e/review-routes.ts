@@ -871,7 +871,7 @@ export function topBarInboxBadge(page: Page): Locator {
     .getByText(/^Inbox( \d+)?$/);
 }
 
-/** Waits until the Inbox number of a page a real server answers has settled: none of the requests
+/** Waits until the Inbox number has settled: none of the requests
  *  that feed it or move it is still waiting for its answer, and the number has then held one
  *  value for `INBOX_COUNT_QUIET_MS`. The number is read where this width draws it, through the
  *  rail's entry from the wide layout up and the first header's below (`railInboxLink`,
@@ -882,8 +882,15 @@ export function topBarInboxBadge(page: Page): Locator {
  *  that will change it is in flight; an idle network alone is not enough either, because the
  *  refetch a write causes is sent only once the socket's event arrives, and nothing marks the
  *  number before that refetch starts. So both are asked for, and the window restarts whenever
- *  either fails. The requests in flight come from `inFlight`. */
-async function waitForInboxCountQuiet(page: Page, inFlight: InFlightRequests): Promise<void> {
+ *  either fails. The requests in flight come from `inFlight`.
+ *
+ *  A page a real server answers takes this wait on every settle (`waitForRouteSettled`). A page
+ *  answered from routes takes it only after a resize (`checkLayout` in `e2e/layout-check.ts`),
+ *  where its window is the time a page that redraws for the new width has to draw. */
+export async function waitForInboxCountQuiet(
+  page: Page,
+  inFlight: InFlightRequests
+): Promise<void> {
   const count = wideLayout(page) ? railInboxLink(page) : topBarInboxBadge(page);
   let held: string | undefined;
   let heldSince = Date.now();
