@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A testwait wait that gives up prints bounded goroutine stacks after its failure line, with the waiting goroutine first. A wait that starts after its deadline names the longest completed wait recorded in the test binary and prints the stacks once if none was printed earlier. The last reading prints snapshot values without following pointers into live objects. Testport, cputest and the cipher command's tests build for Windows.
+time: 2026-12-07T17:58:50Z
+custom:
+    Issue: testwait-diagnostics
