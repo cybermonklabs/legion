@@ -30,6 +30,7 @@ func dispatchSharedAgentTokenArgs(shared bool) *gcp.DispatchArgs {
 // it does not hold. The database password, the signing key and the listener's token are still
 // generated, and the app's container still reads the Secret's other keys.
 func TestDispatchWithoutASharedAgentTokenGeneratesAndRendersNone(t *testing.T) {
+	t.Parallel()
 	m, err := runDispatch(t, dispatchSharedAgentTokenArgs(false), true)
 	require.NoError(t, err)
 
@@ -66,6 +67,7 @@ func TestDispatchWithoutASharedAgentTokenGeneratesAndRendersNone(t *testing.T) {
 // them, and the app's pod is the default's byte for byte (TestDispatchPodMatchesGolden's golden).
 // So a stack that writes true down changes nothing.
 func TestDispatchSharedAgentTokenTrueRendersAsUnset(t *testing.T) {
+	t.Parallel()
 	m, err := runDispatch(t, dispatchSharedAgentTokenArgs(true), true)
 	require.NoError(t, err)
 
@@ -80,6 +82,7 @@ func TestDispatchSharedAgentTokenTrueRendersAsUnset(t *testing.T) {
 // clusterOnly (TestConstructOutputsTheClusterOnlyState): present and known, the same value in a
 // preview and in an update, where a field left unset would await as unknown.
 func TestConstructOutputsNoSharedAgentToken(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		preview bool
