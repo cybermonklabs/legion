@@ -96,8 +96,10 @@ GATE = gate("envoy_go", "envoy-go", workflow=CI, runs=[
     # need not carry; the fixture step of envoy-go-build runs both, with the check that
     # makes the first a requirement. It also takes the backend count's tests of cmd/cipher
     # and internal/cipher/api out (BACKEND_COUNT_TESTS), which envoy-go-skips' backend count runs
-    # in the same build and environment, and the rows whose bound is on time (UNIT_ALONE_TESTS),
-    # which envoy-go-alone runs. The tests stay compiled into this step's binary, which is what a
+    # in the same build and environment, the rows whose bound is on time (UNIT_ALONE_TESTS),
+    # which envoy-go-alone runs, and the two tests that run the actual previous release's scalar
+    # client (RELEASED_CLIENT_TESTS), which no CI job runs: INFRA-8209's c-old-client check runs
+    # them on the build route. The tests stay compiled into this step's binary, which is what a
     # skipped test is.
     pinned_step(ENVOY_LEGS_JOB, UNIT_TEST_STEP, ENVOY, UNIT_TEST_SCRIPT, [
         (ENVOY, [f"./{p}/" for p in ENVOY_UNIT_PACKAGES],

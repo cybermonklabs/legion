@@ -1034,12 +1034,13 @@ def two_builds_go_reads():
 # ---------------------------------------------------------------- reading a Go file as text
 # The lanes below read Go source as text rather than with a toolchain's listing of each step's
 # build: the holds of PLUGIN_PACK_TESTS, SESSION_CLIENT_LEFT_TESTS, SUPERVISE_TABLE_TESTS,
-# WEB_FIXTURE_TESTS and UNIT_ALONE_TESTS read the tests a package declares (declared_tests), and
-# the envoy lane finds the tests only a plain run covers (race_impossible_tests_of). Each looks for
-# an identifier the compiler reads, so each blanks what it does not read first. Which files the
-# five holds read is no reading of theirs: `go list -find` says which test files a runner's build
-# compiles (declared_tests, through go_build_tags.compiled), so Go's own constraint grammar,
-# `// +build` lines, file-name suffixes and cgo decide it.
+# WEB_FIXTURE_TESTS, UNIT_ALONE_TESTS and RELEASED_CLIENT_TESTS read the tests a package declares
+# (declared_tests), and the envoy lane finds the tests only a plain run covers
+# (race_impossible_tests_of). Each looks for an identifier the compiler reads, so each blanks what
+# it does not read first. Which files the six holds read is no reading of theirs: `go list -find`
+# says which test files a runner's build compiles (declared_tests, through
+# go_build_tags.compiled), so Go's own constraint grammar, `// +build` lines, file-name suffixes
+# and cgo decide it.
 def go_code_only(text: str) -> str:
     """`text` with every comment, string and rune literal blanked out and its newlines kept, so a
     name found in what is left is an identifier the compiler reads, at its own offset."""
@@ -2200,8 +2201,51 @@ UNIT_ALONE_SCRIPT = "\n".join(
     f"{gotestsum_prefix('alone-' + package.replace('/', '-'))} "
     f"-count=1 -parallel 1 -timeout 10m -run {names_pattern(names)} ./{package}/"
     for package, names in sorted(UNIT_ALONE_TESTS.items()))
+# The two tests of cmd/cipherd that run the actual previous release's scalar introspection client
+# against this checkout's broker, and capture the previous broker's own answer
+# (`packages/envoy/cmd/cipherd/released_scalar_client_test.go#TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer`,
+# `packages/envoy/cmd/cipherd/released_scalar_client_test.go#TestThePreviousScalarProducerResponse`). Each skips
+# unless BROKER_TEST_RELEASED_CLIENT names what packages/envoy/scripts/build-released-scalar-client.sh
+# --previous-release --with-broker wrote, which no CI job builds, so in the unit leg that runs
+# cmd/cipherd each is a skip database-skips.sh --count-table fails on. That script's EXPECTED_SKIPS
+# names the skips another job runs, and no CI job runs these: the unit step skips them by name, and
+# dispatch://INFRA-8209's `c-old-client` check runs them against the actual previous release on the
+# build route (dispatch://INFRA-8209/comment/3f5bbf4f-7ea6-4aad-bc8d-af13edc3430a).
+# hold_released_client_tests() holds each name to a test the package declares.
+RELEASED_CLIENT_PACKAGE = "cmd/cipherd"
+RELEASED_CLIENT_SOURCE = f"{ENVOY}/{RELEASED_CLIENT_PACKAGE}"
+RELEASED_CLIENT_TESTS = ["TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer",
+                         "TestThePreviousScalarProducerResponse"]
+
+
+def hold_released_client_tests():
+    """Refuse a RELEASED_CLIENT_TESTS that is no longer the truth about cmd/cipherd: a package no
+    unit leg runs, where the -skip skips nothing, or a name no _test.go file of the package that
+    the legs' runner (ubuntu-24.04-arm, arm64) compiles with no -tags declares as a test `go test`
+    runs (declared_tests, as hold_web_fixture_tests() reads one). Held to nothing, a rename passes
+    this check green: the -skip skips nothing of the new name, so the renamed test runs in its leg,
+    skips there and fails that leg's count, which names the skip and not this list; and a deleted
+    test leaves a name here that skips nothing."""
+    if RELEASED_CLIENT_PACKAGE not in ENVOY_UNIT_PACKAGES:
+        raise ValueError(f"RELEASED_CLIENT_TESTS are tests of {RELEASED_CLIENT_PACKAGE}, which no {ENVOY_PLAIN_JOB} "
+                         f"leg of {GO_LEGS} runs, so the unit step's -skip of them skips nothing; name the step "
+                         f"that runs that package now and move the skip to it")
+    files = declared_tests(ENVOY, [RELEASED_CLIENT_SOURCE], RELEASED_CLIENT_TESTS, (ARM64,))
+    declared = {name for names in files.values() for name in names}
+    gone = ", ".join(name for name in sorted(RELEASED_CLIENT_TESTS) if name not in declared)
+    if gone:
+        raise ValueError(f"RELEASED_CLIENT_TESTS names {gone}, which no _test.go file of {RELEASED_CLIENT_SOURCE} "
+                         f"that the {ENVOY_PLAIN_JOB} legs' linux/arm64 build compiles declares as a test `go test` "
+                         f"runs: the unit step's -skip skips nothing of that name, so a renamed test runs in its leg, "
+                         f"skips there without BROKER_TEST_RELEASED_CLIENT and fails the leg's skip count. The legs "
+                         f"pass no -tags, so a declaration in a file that build leaves out, behind a tag or for "
+                         f"another platform, is none here. Follow the rename, or take out the name of a test that "
+                         f"is gone")
+
+
+hold_released_client_tests()
 UNIT_SKIP_TESTS = (WEB_FIXTURE_TESTS + [t for ts in BACKEND_COUNT_TESTS.values() for t in ts]
-                   + [t for ts in UNIT_ALONE_TESTS.values() for t in ts])
+                   + [t for ts in UNIT_ALONE_TESTS.values() for t in ts] + RELEASED_CLIENT_TESTS)
 # Each leg's packages in one go test through the skip counter, which counts the skips of the
 # table's packages among them (DATABASE_SKIPS_PKGS above says why one go test, and why a leg).
 UNIT_TEST_SCRIPT = legs_script(

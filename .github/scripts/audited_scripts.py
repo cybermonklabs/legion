@@ -54,9 +54,10 @@ BACKEND_COUNT_TESTS = (
 )
 
 # envoy-go's unit step's -skip, as ci_job_reads.UNIT_TEST_SCRIPT writes it: the web display
-# fixture's two tests, BACKEND_COUNT_TESTS and the rows whose bound is on time, which
-# envoy-go-alone runs (ci_job_reads.UNIT_ALONE_TESTS). Which packages each leg runs is
-# go_legs.py's, which the legs step's lister runs.
+# fixture's two tests, BACKEND_COUNT_TESTS, the rows whose bound is on time, which
+# envoy-go-alone runs (ci_job_reads.UNIT_ALONE_TESTS), and the two released-client tests of
+# cmd/cipherd, which no CI job runs (ci_job_reads.RELEASED_CLIENT_TESTS). Which packages each
+# leg runs is go_legs.py's, which the legs step's lister runs.
 UNIT_SKIP = ("'^(TestABatchCutOffInFlightKeepsItsOrder|"
              "TestAClaimLeftByAnotherProcessIsTakenWhenItLapses|"
              "TestADeletedBucketFailsAWriteWithinTheBudget|"
@@ -96,6 +97,8 @@ UNIT_SKIP = ("'^(TestABatchCutOffInFlightKeepsItsOrder|"
              "TestTheListenerReplacesAHalfOpenConnection|"
              "TestTheLostLineIsWrittenBeforeTheReleaseAndDatesTheStop|"
              "TestTheMetadataServerIsPresentWhenItYieldsAToken|TestTheOutboxDoesNotScanWhileIdle|"
+             "TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer|"
+             "TestThePreviousScalarProducerResponse|"
              "TestTheWebFixtureFindsItsFilesFromAnyDirectory|"
              "TestUseCommandOutsideASessionReachesTheMachineSource|TestWebDisplayFixture|"
              "TestWithNoSourceTheRefusalNamesEverySource)$'")
