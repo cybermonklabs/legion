@@ -466,28 +466,43 @@ On 0.164.0, `ended` and the CLI load in `resumed` use `codex resume <thread id> 
 other versions use `codex queue --resume`.
 The 0.164.0 `terminals` case records the exit status and refusal of `codex agents --no-daemon`
 and checks the other three launches.
-Each `terminals` row also prints the version of the process that started its plugin server (`<row> served by <version>`): the shared app server for plain `codex` and `codex agents`, and the `codex agents --no-daemon` process itself for that row.
+Each `terminals` row prints `<row> served by <version>`.
+For plain `codex` and `codex agents`, this is the shared app server's version.
+For `codex agents --no-daemon`, it is that process's own version.
 The `own-process` case also checks interactive Codex 0.154.0.
 Every own-process launch must receive its nonce in the original tool turn's first request
 containing the completed `sleep 4` tool output, including interactive launches.
-Each `own-process` row also prints the version of the `codex` process that served it (`<row> served by <version>`) as soon as it finds the row's plugin server.
-A row that a version other than its own binary's served prints `CODEX_SHARED_VERSION_UNKNOWN` then, so the run is UNKNOWN even when a later check of that row or a later row fails.
-A row that ran on its own binary's version prints no such line, so its failure stands.
-For `codex agents`, the terminal check presses `n` on the overview to start a task: at most once every 750 ms while the overview's footer shows `n new`, and once when the Command Center of 0.174.0 shows, whose wide split view cuts its footer before that hint.
-It reads the composer on the cursor's line: `›` after any indent, or, in that split view, after the `│` divider.
-It waits for the active composer to show the complete prompt before it presses Enter.
+Each `own-process` row prints its parent process's version as soon as the harness finds the plugin server.
+A version mismatch prints `CODEX_SHARED_VERSION_UNKNOWN` immediately, so a later failure cannot lose it.
+Failures on the expected version still stand.
+For `codex agents`, the terminal check presses `n` to start a task.
+It repeats at most once every 750 ms while the footer shows `n new`.
+The split Command Center of 0.174.0 can hide that hint, so the check presses `n` once there.
+It reads the composer on the cursor's line, after any indent or the split view's `│` divider.
+It waits for the complete prompt to appear in the active composer before pressing Enter.
 If a terminal row exceeds its ten-second bound on a node with other workloads, rerun the case once
 in an isolated Job.
 Record the original run and its load beside that rerun; a second result over the bound fails the check.
 
-Each case turns Codex's automatic app-server updates off in its fresh Codex home: before its first `codex` command, it writes `{"updater":{"autoUpdateEnabled":false}}` to `app-server-daemon/settings.json` there.
-Without that setting, Codex's managed updater checks for a new release five minutes after it starts and restarts the shared app server on the newest one, so the case would go on against a version other than the one under test.
+Before its first `codex` command, each case writes `{"updater":{"autoUpdateEnabled":false}}` to `app-server-daemon/settings.json` in its fresh Codex home.
+This disables automatic app-server updates.
+Otherwise, Codex checks for a new release after five minutes and can restart the server on that release.
 With automatic updates off, a daemon start launches no updater.
-Cleanup prints one `CODEX_SHARED_UPDATER` line for each Codex home, with that home's `CODEX_HOME`, so each case's log shows whether an updater ran: `none` when the home has no updater PID record or the process it names has ended, and the updater's PID when cleanup stopped it (below).
-Each run prints the version of the process that served each plugin server, which it reads by running the executable of the plugin server's parent process with `--version`: one `CODEX_SHARED_SERVED_BY <version>` line for each version, with its plugin servers and their parent processes.
-Each verdict line ends with the versions that served its run, as `(served by <versions>)`, or `(served by unknown)` when the run printed none.
-A run counts for no version, and is UNKNOWN (`CODEX_SHARED_VERSION_UNKNOWN`) whether its checks passed or failed, when another version served it (in `own-process`, a version of neither binary), when it could not read which version served a plugin server, or, in a case other than `own-process`, when it started no plugin server.
-In the `stopped` case, that is no reason for another attempt.
+Cleanup reports `CODEX_SHARED_UPDATER <value> in CODEX_HOME <path>`.
+`none` means no updater PID record exists or its process has ended.
+A PID means cleanup stopped a verified updater.
+An invalid record fails cleanup instead of producing a state line.
+
+The plugin logs its parent executable when it starts.
+At case end, the runner executes each recorded path with `--version`.
+It prints `CODEX_SHARED_SERVED_BY <reported version>` with the plugin and parent PIDs.
+Readable versions have the form `codex-cli <version>`.
+An unreadable version is `unreadable`.
+Each verdict line ends with `(served by <versions>)`, or `(served by unknown)` when the run printed none.
+A `CODEX_SHARED_VERSION_UNKNOWN` marker makes a run UNKNOWN whether its assertions passed or failed.
+The marker reports a version mismatch, unreadable version evidence, or a shared case without any plugin server.
+The grouped `own-process` check allows both binaries' versions, but each row must use its own binary's version.
+In `stopped`, a version marker does not permit another attempt.
 
 Terminals can create hidden title threads that copy user messages, including nonces.
 The stand-in model returns valid title JSON and waits for registration only before an actual standalone tool call.
@@ -517,9 +532,11 @@ An empty plugin list is printed as `[]`.
 
 Cleanup verifies process ownership before stopping exact PIDs and waits for their exit with a bound.
 The daemon-stop subprocess has file-backed output and a bounded stop, so inherited output writers cannot hold cleanup open.
-Cleanup also stops a test-owned native updater from its PID record, for a Codex that starts one despite the setting; native daemon stop leaves that updater running.
-It stops only a live `codex app-server daemon pid-update-loop` whose `CODEX_HOME` is that home.
-A PID record that cannot be read or parsed, or a live process that it cannot verify as that updater, fails cleanup and prints no `CODEX_SHARED_UPDATER` line for that home.
+Cleanup also stops any test-owned updater that starts despite the setting.
+Native daemon stop leaves that updater running.
+Cleanup stops only a live `codex app-server daemon pid-update-loop` whose `CODEX_HOME` matches the test home.
+An unreadable or invalid PID record fails cleanup, as does an unverified live process.
+These failures produce no `CODEX_SHARED_UPDATER` state line.
 This handles a native Codex shutdown hang reproduced without Envoy installed.
 It does not change Envoy's product shutdown or the conversation assertions and bounds.
 
@@ -546,10 +563,12 @@ Without that setting, Codex's managed updater installs the newest stable release
 With automatic updates off, a daemon start launches no updater.
 
 Once the first and second threads have answered, the smoke reads the shared app server's PID from `app-server-daemon/daemon.pid`, and its start time and version through `/proc`.
-A version other than `CODEX_SMOKE_VERSION` reads UNKNOWN.
+A version other than `CODEX_SMOKE_VERSION` reads UNKNOWN, and the line ends with `(app server <version>)`, the version it read.
 From then on, each row's verdict line ends with `(app server <version>)`, the version of that server.
-Before a row reads PASS or FAIL, the smoke reads the app server again.
-A row that another app server served, with another PID, start time or version, reads UNKNOWN and names the version that served it.
+Before a row prints its verdict, PASS, FAIL or UNKNOWN, the smoke reads the app server again.
+A row that another app server served, with another PID, start time or version, reads UNKNOWN whatever the row's own checks found.
+Its line names the version that served it and ends with `(app server <version>)` for that version.
+When the smoke cannot read the app server, in L1 or in a later row, the line reads UNKNOWN and ends with `(app server unknown)`.
 
 The smoke reads a thread's reply from the three records of its rollout that hold the assistant's text:
 
@@ -559,7 +578,17 @@ The smoke reads a thread's reply from the three records of its rollout that hold
 
 Text of a user or developer message, a tool, another agent or reasoning never counts, because the Envoy message that carries a nonce reaches the thread as a user message.
 
-For L5, the smoke opens `codex agents` in a window of its own, and the operator starts one new task there, sends it a first prompt and waits for the answer.
+L2 judges each of its two threads, and L5 its one thread, from the replies in the thread's rollout:
+
+- UNKNOWN, naming the thread, when the smoke can read no reply there, including when the rollout is missing or unreadable.
+- FAIL when no reply holds the thread's own nonce, or when a reply holds the nonce sent to the other thread of L2.
+- PASS otherwise.
+
+Each thread has answered its first prompt before it is judged, so a rollout the smoke can read always holds a reply.
+The misroute control therefore reads FAIL, not UNKNOWN: the second thread's rollout holds its first reply, but not its nonce.
+
+For L5, the smoke opens `codex agents` in a window of its own.
+The operator presses `n` in that overview window to start exactly one new task, sends it a first prompt and waits for the answer.
 The command center can start that task in the directory of the task selected in its list, so the smoke does not look for it by directory.
 It takes the one thread that has an answer in its rollout and had no rollout before the window opened.
 No such thread, or more than one, reads UNKNOWN.

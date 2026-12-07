@@ -4,9 +4,20 @@
 set -euo pipefail
 
 # Once L1 has read the shared app server into baseline ("<pid> <start> <version>"), every verdict
-# line names the version of that server.
-server_note() { [[ -z "${baseline:-}" ]] || printf ' (app server %s)' "${baseline##* }"; }
-unknown() { printf 'UNKNOWN %s%s\n' "$*" "$(server_note)" >&2; exit 2; }
+# line names the version of that server. Print that note for SERVER instead when it is given: the
+# server the smoke read, or "unknown" when it could not read one.
+server_note() {
+  local server="${1-${baseline:-}}"
+  [[ -z "$server" ]] || printf ' (app server %s)' "${server##* }"
+}
+# Print an UNKNOWN line for MESSAGE and exit 2 with no app-server check: the app-server check's own
+# verdict, which names SERVER when it is given, and a line that is no row's verdict.
+unknown_now() { printf 'UNKNOWN %s%s\n' "$1" "$(server_note "${@:2}")" >&2; exit 2; }
+unknown() {
+  local message="$*"
+  [[ -z "${baseline:-}" ]] || same_server "${message%% *}"
+  unknown_now "$message"
+}
 fail() {
   local message="$*"
   [[ -z "${baseline:-}" ]] || same_server "${message%% *}"
@@ -18,12 +29,13 @@ pass() {
   same_server "${message%% *}"
   printf 'PASS %s%s\n' "$message" "$(server_note)"
 }
-# Read UNKNOWN for row ROW when an app server other than the one that served L1 serves it now.
+# Read UNKNOWN for row ROW when an app server other than the one that served L1 serves it now. A row
+# runs this before it prints any verdict, so such a row reads UNKNOWN whatever its checks found.
 same_server() {
   local row="$1" now
-  now="$(app_server)" || unknown "$row could not read the shared app server"
+  now="$(app_server)" || unknown_now "$row could not read the shared app server" unknown
   [[ "$now" == "$baseline" ]] ||
-    unknown "$row was served by app server ${now##* } (pid ${now%% *}), not the app server ${baseline##* } (pid ${baseline%% *}) that served L1"
+    unknown_now "$row was served by app server ${now##* } (pid ${now%% *}), not the app server ${baseline##* } (pid ${baseline%% *}) that served L1" "$now"
 }
 
 mux() { tmux -f /dev/null -L "$socket" "$@"; }
@@ -200,6 +212,22 @@ heard() {
       end;
     split("\n") | any(.[] | fromjson? | reply? | strings; contains($nonce))' "$1" >/dev/null
 }
+# Print the verdict of the thread whose rollout is LOG: UNKNOWN when no reply of LOG can be read, a
+# missing or unreadable LOG among them; else FAIL when no reply holds OWN, the thread's own nonce,
+# or one holds OTHER, the nonce sent to another thread; else PASS. A thread's rollout holds a reply
+# once it has answered its first prompt, so a rollout the smoke can read never reads UNKNOWN in L2
+# or L5.
+reply_verdict() {
+  local log="$1" own="$2" other="${3:-}"
+  # jq names a file it cannot open: that is no reply to read, not a delivery that failed.
+  if ! heard "$log" "" 2>/dev/null; then
+    echo UNKNOWN
+  elif ! heard "$log" "$own" || { [[ -n "$other" ]] && heard "$log" "$other"; }; then
+    echo FAIL
+  else
+    echo PASS
+  fi
+}
 # Print the one rollout whose thread is not in KNOWN_IDS (one ID per line) and that holds an
 # assistant reply. Return 1 when there is none and 2 when there is more than one.
 new_thread() {
@@ -216,7 +244,7 @@ new_thread() {
 }
 operator() {
   printf '%s\n' "$*"
-  read -r -p "Press Enter here when ready. " || unknown "Operator input ended"
+  read -r -p "Press Enter here when ready. " || unknown_now "Operator input ended"
 }
 
 # Sourcing this script defines its functions and runs nothing.
@@ -287,8 +315,8 @@ mux new-window -t probe -n second -c "$work/second" codex -m "$model"
 printf 'Attach from another terminal with tmux -L %q attach -t probe\n' "$socket"
 operator "In the first and second windows, trust the plugin hooks and send a first prompt. Wait for each answer."
 # Both threads have answered, so the shared app server runs. Every later row must run on it.
-served="$(app_server)" || unknown "L1 could not read the shared app server"
-[[ "${served##* }" == "$version" ]] || unknown "L1 the shared app server is Codex ${served##* }, not $version"
+served="$(app_server)" || unknown_now "L1 could not read the shared app server" unknown
+[[ "${served##* }" == "$version" ]] || unknown_now "L1 the shared app server is Codex ${served##* }, not $version" "$served"
 baseline="$served"
 first_log="$(transcript_for "$work/first")" || unknown "L1 has no transcript for the first window"
 second_log="$(transcript_for "$work/second")" || unknown "L1 has no transcript for the second window"
@@ -316,10 +344,17 @@ first_target="$first_id"
 second_target="$second_id"
 if [[ "${CODEX_SMOKE_MISROUTE_SECOND:-0}" == 1 ]]; then second_target="$first_id"; fi
 operator "From an Oh My Pi session send 'Reply with $nonce_first' to $first_target and 'Reply with $nonce_second' to $second_target. Wait for the replies."
-if ! heard "$first_log" "$nonce_first" || ! heard "$second_log" "$nonce_second" ||
-  heard "$first_log" "$nonce_second" || heard "$second_log" "$nonce_first"; then
-  fail "L2 the replies did not contain only their own message nonce"
-fi
+# The misroute control reads FAIL, not UNKNOWN: the second thread's rollout holds its reply to the
+# first prompt of L1, and not its nonce.
+first_verdict="$(reply_verdict "$first_log" "$nonce_first" "$nonce_second")"
+second_verdict="$(reply_verdict "$second_log" "$nonce_second" "$nonce_first")"
+case "$first_verdict $second_verdict" in
+  "UNKNOWN UNKNOWN") unknown "L2 could not read a reply of either thread" ;;
+  "UNKNOWN "*) unknown "L2 could not read a reply of the first thread $first_id" ;;
+  *" UNKNOWN") unknown "L2 could not read a reply of the second thread $second_id" ;;
+  "PASS PASS") ;;
+  *) fail "L2 the replies did not contain only their own message nonce" ;;
+esac
 pass "L2 each thread replied to its own message"
 
 mux kill-window -t probe:first
@@ -341,7 +376,7 @@ pass "L4 the resumed thread is listed under $first_id"
 model_config="$(jq -rn --arg model "$model" '"model=" + ($model | tojson)')"
 known_threads="$(thread_ids)"
 mux new-window -t probe -n overview -c "$work/overview" codex agents -c "$model_config"
-operator "In the overview window, start one new task. The command center can start it in the directory of the selected task. Send it a first prompt and wait for the answer."
+operator "In the overview window, press n and start exactly one new task. The command center can start it in the directory of the selected task. Send it a first prompt and wait for the answer."
 overview_log="$(new_thread "$known_threads")" || case $? in
   2) unknown "L5 found more than one new thread; start exactly one task in the overview window" ;;
   *) unknown "L5 found no new thread that codex agents started" ;;
@@ -350,5 +385,9 @@ overview_id="$(thread_id "$overview_log")" || unknown "L5 could not read the thr
 assert_listed L5 "$overview_id"
 nonce_overview="envoy-overview-$seed"
 operator "From Oh My Pi send 'Reply with $nonce_overview' to $overview_id. Wait for its reply."
-heard "$overview_log" "$nonce_overview" || fail "L5 the overview thread did not reply to its message"
+case "$(reply_verdict "$overview_log" "$nonce_overview")" in
+  PASS) ;;
+  FAIL) fail "L5 the overview thread did not reply to its message" ;;
+  *) unknown "L5 could not read a reply of the overview thread $overview_id" ;;
+esac
 pass "L5 the overview thread received its message"
