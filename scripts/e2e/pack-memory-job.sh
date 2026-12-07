@@ -35,10 +35,9 @@
 #     describedArgs and adoptionArgs (packages/daemon/internal/shim/commands.go) and
 #     handoff-record.ts's STANDING read (packages/pi-shared/src/handoff-record.ts). A change to
 #     any of them is a refusal here, naming the line, until the probe is changed with it;
-#   - the jj release this checkout's image installs: the version that the one `ARG
-#     JJ_TOOL=<source>@<version>` line of packages/daemon/docker/worker.Dockerfile names, set on
-#     the container as PACK_MEMORY_JJ_TOOL_VERSION, which the image's `jj --version` must print
-#     (c-release-source).
+#   - the jj release this checkout's image installs: the version of the jj row of
+#     .github/ci-tools.yaml, which the image's build takes as its JJ_TOOL, set on the container as
+#     PACK_MEMORY_JJ_TOOL_VERSION, which the image's `jj --version` must print (c-release-source).
 #
 # Inputs. Every value private to a deployment is an input and never a literal here: this
 # repository is public, and its deployment's namespace, compute class, storage class and the
@@ -330,12 +329,14 @@ holds_line packages/pi-shared/src/handoff-record.ts \
   'const STANDING = ["log", "-r", "@-", "--no-graph", "-T", "commit_id"] as const;'
 
 # The jj release this checkout's image installs, which the image's `jj --version` must print
-# (c-release-source): the version of worker.Dockerfile's one `ARG JJ_TOOL=<source>@<version>`.
-dockerfile=packages/daemon/docker/worker.Dockerfile
-mapfile -t jj_tool < <(grep -E '^ARG JJ_TOOL=' "$repo_root/$dockerfile" || true)
-[ "${#jj_tool[@]}" -eq 1 ] || refuse "$dockerfile holds ${#jj_tool[@]} lines ARG JJ_TOOL=…, not one; the probe checks the image's jj --version against it"
-jj_tool_version=${jj_tool[0]##*@}
-[[ $jj_tool_version =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]] || refuse "$dockerfile's [${jj_tool[0]}] names no version after its @"
+# (c-release-source): the version of the jj row of .github/ci-tools.yaml, which the image's build
+# takes as its JJ_TOOL (bazel-pins build-args).
+manifest=.github/ci-tools.yaml
+# shellcheck source=.github/scripts/ci-tools.sh
+. "$repo_root/.github/scripts/ci-tools.sh"
+jj_tool_version=$(CI_TOOLS_MANIFEST=$repo_root/$manifest ci_tools_field jj version) ||
+  refuse "cannot read the jj row of $manifest; the probe checks the image's jj --version against its version"
+[[ $jj_tool_version =~ ^[0-9A-Za-z][0-9A-Za-z.+-]*$ ]] || refuse "the jj row of $manifest names the version [$jj_tool_version], which is no version"
 
 # The role's GIT_CONFIG block, from this checkout's own Go list. Each line is NAME=value, the value
 # everything after the first `=`; the names must come in the order a role's block has them.
@@ -536,7 +537,7 @@ echo "image:         $image"
 echo "revision:      $image_revision"
 echo "checkout:      $repo_root (git HEAD $(git -C "$repo_root" rev-parse HEAD 2> /dev/null || echo unread))"
 echo "repository:    $repo, walking $walk_file"
-echo "jj release:    $jj_tool_version, as $dockerfile's ARG JJ_TOOL names it"
+echo "jj release:    $jj_tool_version, as the jj row of $manifest names it"
 echo "resources:     $cpu CPU, $memory memory, $disk disk of class $storage_class, deadline $deadline s"
 echo "selector:"
 printf '%s' "$selector_yaml"

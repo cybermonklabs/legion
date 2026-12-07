@@ -100,7 +100,7 @@
 # is the program itself, past the pod's wrapper scripts (lib/rig.sh, real_bin_path). With
 # LEGION_OMP_PATH set, as a pod sets it to its own Oh My Pi, every Oh My Pi pane and both plugin
 # installs (lib/install-plugin-profile.sh --omp-path) run that binary, and the run installs no build
-# of .omp-pin (resolve_omp).
+# of the omp row of .github/ci-tools.yaml (resolve_omp).
 # The NATS container publishes its port, and the `go run` of nats-server binds, on a loopback
 # address of this run's own, which packages/envoy/scripts/lib/nats-host.sh claims (127.0.0.1 off
 # Linux).
@@ -1262,14 +1262,16 @@ dispatch_human PUT "projects/$project/default-repository" "$(jq -cn --arg repo "
 # The claude-envoy plugin the panes load, built from this checkout outside it: a pull request's tree
 # carries no fresh dist/ or legion/ (packages/claude-envoy/scripts/build.ts --out).
 bun "$root/packages/claude-envoy/scripts/build.ts" --out "$work/claude-envoy" >/dev/null
-# A Legion issue pod has no build of .omp-pin and runs its own Oh My Pi, LEGION_OMP_PATH, in every
+# A Legion issue pod has no build of the omp row and runs its own Oh My Pi, LEGION_OMP_PATH, in every
 # pane (resolve_omp), so the plugins are installed with that binary too, run as the daemon runs it:
 # with the pin, install-plugin-profile.sh would download its build here to run twice.
 plugin_omp=()
 [ -z "${LEGION_OMP_PATH:-}" ] || plugin_omp=(--omp-path "$LEGION_OMP_PATH")
 envoy_manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-envoy --profile "$profile" --home "$omp_home" --dest "$work/pi-envoy" "${plugin_omp[@]}")
 manifest=$(bash "$root/scripts/e2e/lib/install-plugin-profile.sh" --package pi-legion --profile "$profile" --home "$omp_home" --dest "$work/pi-legion" "${plugin_omp[@]}")
-pin=$(<"$root/.omp-pin")
+# shellcheck source=.github/scripts/ci-tools.sh
+. "$root/.github/scripts/ci-tools.sh"
+pin=$(ci_tools_github_pin omp) || fail "cannot read the omp row of $root/.github/ci-tools.yaml"
 resolve_omp
 # The program every Oh My Pi pane runs: the daemon starts from this environment, so LEGION_OMP_PATH
 # outranks the invocation when it is set (omp_program, lib/process-tree.sh). agent_descendant knows

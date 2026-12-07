@@ -42,6 +42,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -78,7 +79,7 @@ func TestExperimentLive(t *testing.T) {
 	fixtureenv.Live(t)
 	natsURL := os.Getenv(liveNATSURLEnv)
 	if natsURL == "" {
-		t.Skipf("%s is unset, so there is no broker for Dispatch's events; scripts/e2e/experiment.sh starts a nats-server and sets it", liveNATSURLEnv)
+		testdb.SkipOutsideCI(t, "%s is unset, so there is no NATS broker for Dispatch's events; scripts/e2e/experiment.sh starts a nats-server and sets it", liveNATSURLEnv)
 	}
 	root := liveCLICheckout(t)
 	options := scratchDispatchOptions{natsURL: natsURL, root: root}

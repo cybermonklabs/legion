@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 # The tar pin report. packages/daemon/docker/worker.Dockerfile builds the worker image's
-# /usr/bin/tar from Ubuntu's tar source package at the version its three ARG TAR_ lines pin
-# (TAR_VERSION, TAR_ORIG_SHA256 and TAR_DEBIAN_SHA256). A tar this repository builds takes no
+# /usr/bin/tar from Ubuntu's tar source package at the version the tar row of .github/ci-tools.yaml
+# pins (its version, digest and debian_digest, which the image's builds pass as TAR_VERSION,
+# TAR_ORIG_SHA256 and TAR_DEBIAN_SHA256). A tar this repository builds takes no
 # security update by itself, and the custom tar is needed only while the stock tars fail, so this
 # proof reports two things each night, which then need no person to remember them:
 #
 #   * whether the pin is the newest tar of Ubuntu 26.04's security pocket, resolute-security main,
 #     read through apt from the archive's signed Sources index, and whether that index gives the
-#     pin's two SHA-256s. For a newer version it prints the three ARG lines to paste and says to
-#     set ARG UBUNTU_SNAPSHOT to that commit's UTC time, so that the bump is one commit. The tar of
-#     resolute-updates main is printed as a fact, and moves no pin.
+#     pin's two SHA-256s. For a newer version it prints the row's lines to paste and says to set
+#     ARG UBUNTU_SNAPSHOT of worker.Dockerfile to that commit's UTC time, so that the bump is one
+#     commit. The tar of resolute-updates main is printed as a fact, and moves no pin.
 #   * whether the stock tars of Debian 13 and of Ubuntu 26.04 still fail the image's tar checks
 #     (packages/daemon/docker/tar/tar-check.sh), with openat2 answering and under openat2-enosys,
 #     each in the one shape that makes the custom tar needed. Debian's passes every case but the
@@ -67,7 +68,7 @@ alpine_image=ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e
 ubuntu_image=ghcr.io/cybermonklabs/legion/ci@sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 debian_image=ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576e82c1a84fa1debe0c24a7e0c3ec4
 
-dockerfile=$root/packages/daemon/docker/worker.Dockerfile
+manifest=$root/.github/ci-tools.yaml
 # tar-check.sh and the wrapper, as the Ubuntu and Debian containers see them.
 tar_check=/repo/packages/daemon/docker/tar/tar-check.sh
 wrapper=/work/openat2-enosys
@@ -157,9 +158,9 @@ for input in "${inputs[@]}"; do
   [ ! -e "$evidence/$input" ] ||
     fail "$evidence/$input is there from an earlier run, and the verdict would read it: name an evidence directory that holds none of ${inputs[*]}"
 done
-pin=$(tar_pin_parse "$dockerfile") || fail "the pin cannot be read: $pin"
+pin=$(tar_pin_parse "$manifest") || fail "the pin cannot be read: $pin"
 read -r pin_version pin_orig pin_debian <<<"$pin"
-note "the pin of packages/daemon/docker/worker.Dockerfile: tar $pin_version, orig SHA-256 $pin_orig, debian SHA-256 $pin_debian"
+note "the pin, the tar row of .github/ci-tools.yaml: tar $pin_version, orig SHA-256 $pin_orig, debian SHA-256 $pin_debian"
 pass
 
 begin wrapper
@@ -230,6 +231,6 @@ control debian-enosys "$debian" setpriv --reuid=1000 --regid=1000 --clear-groups
 pass
 
 begin verdict
-tar_pin_verdict "$dockerfile" "$evidence" || exit 1
+tar_pin_verdict "$manifest" "$evidence" || exit 1
 pass
 run_end

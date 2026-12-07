@@ -85,6 +85,14 @@ import (
 // the admin connection uses the postgres database, and every test gets a database of its own.
 const DatabaseURLEnv = "DISPATCH_TEST_DATABASE_URL"
 
+// DatabaseURLFromEnv, where it is set, names another variable that names the server in place of
+// DatabaseURLEnv, for a test binary whose tests need a server of their own: the Bazel target
+// //packages/envoy/internal/dispatch/api:api_pg_stat_test sets it to DISPATCH_PG_STAT_DATABASE_URL,
+// a Postgres that preloads pg_stat_statements, and CI's one bazel test passes both variables to
+// every target it runs. Where the variable it names is unset or empty, the server is
+// DatabaseURLEnv's, so a run that sets only DatabaseURLEnv still chooses the server.
+const DatabaseURLFromEnv = "DISPATCH_TEST_DATABASE_URL_FROM"
+
 var shared struct {
 	// main is set by Run before the package's tests run; Open refuses to run without it, since
 	// only Run drops the binary's own templates and waits for the per-test drops.
@@ -109,9 +117,9 @@ const openKey = "this tree's runner (storetest.Open)"
 
 // Open returns a store on a new database carrying every migration, dropped after t ends: a clone
 // of the server's template, which TestMain resolved (Run). It skips t when
-// DISPATCH_TEST_DATABASE_URL is unset. Where the clone finds the template gone, which a sweep can
-// drop once this process's template connection, and with it its hold, was lost, it resolves the
-// template again, once, and clones it (clone).
+// DISPATCH_TEST_DATABASE_URL is unset, and fails t then on GitHub Actions (ready). Where the clone
+// finds the template gone, which a sweep can drop once this process's template connection, and
+// with it its hold, was lost, it resolves the template again, once, and clones it (clone).
 func Open(t testing.TB) *store.Store {
 	t.Helper()
 	return openTemplate(t, openKey, makeOpen, resolveOpen)
@@ -355,13 +363,14 @@ const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = f
 var templateSteps = []string{embeddingsStatistics}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
-// unset, and opens the admin pool, once: here, in the first test that asks, with that test's
-// connect end, unless RunEager opened it before the tests to make the filled templates its
-// TestMain names. It makes no template: Run resolves Open's in TestMain, on a connection of its
-// own (templateConn) and not on the admin pool, RunEager makes the filled templates its TestMain
-// names, and the first test that asks makes any other (OpenFrom, OpenFilled). The server's URL is
-// kept as DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's (shared.server), so
-// no connect inherits the bound of whoever opened the pool. Each connect string this package hands
+// unset (and fails t then on GitHub Actions, whose jobs name a server: testdb.SkipOutsideCI), and
+// opens the admin pool, once: here, in the first test that asks, with that test's connect end,
+// unless RunEager opened it before the tests to make the filled templates its TestMain names. It
+// makes no template: Run resolves Open's in TestMain, on a connection of its own (templateConn)
+// and not on the admin pool, RunEager makes the filled templates its TestMain names, and the first
+// test that asks makes any other (OpenFrom, OpenFilled). The server's URL is kept as
+// DISPATCH_TEST_DATABASE_URL names it, with no bound of this package's (shared.server), so no
+// connect inherits the bound of whoever opened the pool. Each connect string this package hands
 // out instead takes, when it is made, the seconds left until the test binary's deadline less
 // testwait's margin (testdb.WithConnectDeadline), not pgx's default (two minutes in a pool, no
 // bound through pgx.Connect): a clone's store, Empty's URL, and the URL each template's migrate or
@@ -380,7 +389,7 @@ func ready(t testing.TB) {
 	}
 	raw, set, err := serverFromEnv()
 	if !set {
-		t.Skip(DatabaseURLEnv + " must be set to run Postgres-backed Dispatch tests")
+		testdb.SkipOutsideCI(t, "%s must be set to run Postgres-backed Dispatch tests", serverVariable())
 	}
 	if err != nil {
 		t.Fatal(err)
@@ -392,18 +401,28 @@ func ready(t testing.TB) {
 	}
 }
 
-// serverFromEnv reads DISPATCH_TEST_DATABASE_URL for ready, eagerServer and findOrMakeOpen: raw is
-// its value, set is whether it names one, and err, where it does not parse, is a fixed text that
-// carries nothing of the URL. url.Parse's error quotes the URL, and even the error it wraps can (an
-// invalid port's quotes what follows the authority's last colon, which for a password holding an
-// unescaped '#', '/' or '?' is the password's first part).
+// serverVariable is the variable that names the server: the one DISPATCH_TEST_DATABASE_URL_FROM
+// names where that one is set and not empty, and DISPATCH_TEST_DATABASE_URL otherwise.
+func serverVariable() string {
+	if from := os.Getenv(DatabaseURLFromEnv); from != "" && os.Getenv(from) != "" {
+		return from
+	}
+	return DatabaseURLEnv
+}
+
+// serverFromEnv reads the server's variable (serverVariable) for ready, eagerServer and
+// findOrMakeOpen: raw is its value, set is whether it names one, and err, where it does not parse,
+// is a fixed text that carries nothing of the URL. url.Parse's error quotes the URL, and even the
+// error it wraps can (an invalid port's quotes what follows the authority's last colon, which for a
+// password holding an unescaped '#', '/' or '?' is the password's first part).
 func serverFromEnv() (raw string, set bool, err error) {
-	raw = os.Getenv(DatabaseURLEnv)
+	variable := serverVariable()
+	raw = os.Getenv(variable)
 	if raw == "" {
 		return "", false, nil
 	}
 	if _, err = url.Parse(raw); err != nil {
-		return "", true, errors.New(DatabaseURLEnv + " does not parse")
+		return "", true, errors.New(variable + " does not parse")
 	}
 	return raw, true, nil
 }
@@ -666,8 +685,8 @@ type Filled struct {
 
 // OpenFilled is Open for a test that needs filled's rows: it returns a store on a new database
 // cloned from filled's template, dropped after t ends. It skips t when DISPATCH_TEST_DATABASE_URL
-// is unset. Where RunEager has not made it, the first test that asks makes filled's template
-// (Filled), from Open's, which TestMain resolved (Run).
+// is unset, and fails t then on GitHub Actions (ready). Where RunEager has not made it, the first
+// test that asks makes filled's template (Filled), from Open's, which TestMain resolved (Run).
 func OpenFilled(t testing.TB, filled Filled) *store.Store {
 	t.Helper()
 	return openTemplate(t, filled.Key, func(end time.Time, bounded bool) (string, error) {
@@ -1114,10 +1133,10 @@ func runPackage(run func() int, filled []Filled) int {
 }
 
 // eagerServer is the server Run resolves Open's template on, and RunEager makes its filled
-// templates on, DISPATCH_TEST_DATABASE_URL, and false where they make none: the variable is unset
-// or cannot be parsed, for which ready skips or fails each test that asks, or the command line
-// names -test.list, under which m.Run lists the tests and runs none. It parses the command line
-// when nothing has yet, as m.Run would.
+// templates on, the one serverVariable's variable names, and false where they make none: the
+// variable is unset or cannot be parsed, for which ready skips or fails each test that asks, or
+// the command line names -test.list, under which m.Run lists the tests and runs none. It parses
+// the command line when nothing has yet, as m.Run would.
 func eagerServer() (string, bool) {
 	raw, set, err := serverFromEnv()
 	if !set || err != nil {

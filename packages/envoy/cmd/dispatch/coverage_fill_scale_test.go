@@ -1,3 +1,5 @@
+//go:build benchdb
+
 package main
 
 import (
@@ -18,7 +20,8 @@ import (
 // coverageFillURLEnv names the database TestTheServerFillsTheCoverageCountsAtScale starts the
 // server on: the copy of the corpus at S that embedqueue's TestCoverageStatementScale leaves under
 // COVERAGE_SCALE_SERVE=1 (copyForServerStart there), with done_at unset, which
-// scripts/coverage-scale.sh names here and drops once the test ends. CI never sets it.
+// scripts/coverage-scale.sh names here and drops once the test ends. CI never sets it, and this
+// file builds only under the benchdb tag (go test -tags benchdb), so no CI target runs the test.
 const coverageFillURLEnv = "DISPATCH_COVERAGE_FILL_URL"
 
 // coverageFillTimeoutHook is the server's own test hook for the fill's timeout. The test hands it

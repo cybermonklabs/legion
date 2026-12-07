@@ -1,64 +1,55 @@
-# ci-ok's four classes of the router's jobs, read off each job's own `if:`, so that the only lists
-# of jobs written beside the jobs are ci-ok's needs: and CI_OK_EXEMPT, and two pull requests that
-# each add a job beside a different one edit no line in common.
+# ci-ok's class of a router's jobs, read off each job's own `if:`, so that the only lists of jobs
+# written beside the jobs are ci-ok's needs: and CI_OK_EXEMPT, and two pull requests that each add
+# a job beside a different one edit no line in common.
 #
 # Its input is ci.yaml as JSON (`yq -o=json`, or a loaded document dumped as JSON); its output one
 # object:
-#   selected_by        each job, but those CI_OK_EXEMPT names, whose `if:` tests exactly one output
-#                      of `changes`, for 'true', mapped to that output: ci-ok.sh holds the job to
-#                      success when the output is 'true' (ci-ok.jq);
-#   pull_request_only  those of them whose `if:` also holds `github.event_name == 'pull_request'`:
-#                      selected only on a pull_request run;
-#   merge_group_only   those of them whose `if:` also holds `github.event_name == 'merge_group'`,
-#                      the test rule 12 of check-ci-filters.sh reads a merge-group-only job by
-#                      (`.github/scripts/ci_workflow_rules.py#MERGE_GROUP_ONLY`), which an `if:`
-#                      holding only `github.event_name != 'merge_group'` does not pass: selected
-#                      only on a merge_group run;
-#   always_run         each job, but those CI_OK_EXEMPT names, whose `if:` tests no output of
-#                      `changes` (`changes` itself among them): it runs on every change, and ci-ok
-#                      holds it to success on every run;
-#   unclassified       each job, but the exempt ones, whose `if:` tests more than one output, or
-#                      tests one for NOT 'true', with the outputs it tests: ci-ok cannot say which
-#                      class judges it, so ci-ok.sh fails its result and check-ci-filters.sh
-#                      refuses the file (rule 7).
-# Every test of an output counts, a test that it is NOT 'true' among them: such a term skips the job
-# on a run that selects that output, where ci-ok, reading the job as selected by it or by another,
-# or as running on every change, would fail the skip (a job with such a term is CI_OK_EXEMPT's, as
-# dispatch-references is). The list of matched filters, which gates steps, selects no job and does
-# not count.
-# No reader works the classes out a second way: check-ci-filters.sh refuses each job this program
+#   always_run    each job, but those CI_OK_EXEMPT names, whose `if:` tests no output of `changes`
+#                 (`changes` itself among them) and is not inputs.formal-models-deep: every job
+#                 runs on every run but a formal-models-deep dispatch, and ci-ok holds each to
+#                 success there (ci-ok.sh);
+#   deep_run      each such job whose `if:` holds no `!inputs.formal-models-deep`, and each whose
+#                 `if:` holds inputs.formal-models-deep: the jobs ci-ok holds to success on a
+#                 formal-models-deep dispatch, which runs the formal models alone at the depth deep
+#                 (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth);
+#   deep_only     those deep_run names and always_run does not, run on such a dispatch alone, which
+#                 ci-ok holds to a skip on every other run;
+#   not_deep      those always_run names and deep_run does not, the jobs of the shard plan, which
+#                 holds no target on such a dispatch: ci-ok holds each to a skip there;
+#   unclassified  each job, but the exempt ones, whose `if:` tests an output of `changes`, with the
+#                 outputs it tests: no output of `changes` selects a job, since `changes` plans
+#                 the run's requested targets into the shard, browser and lint jobs and the remote cache
+#                 decides what runs, so ci-ok.sh fails such a job's result and
+#                 check-workflow-files.sh refuses the file (rule 16).
+# No reader works the class out a second way: check-workflow-files.sh refuses each job this program
 # leaves unclassified, and ci-ok-report.test.sh holds the program to each shape of `if:`.
 #
 # Read by .github/scripts/ci-ok-classes.sh (the ci-ok job, ci-ok-report.sh) and
-# .github/scripts/ci_ok_classes.py (lane-verdicts.py, ci_router_outputs.py's held-back outputs,
-# check-ci-filters.sh): one reading, so no reader of the classes disagrees with another.
+# .github/scripts/ci_ok_classes.py (check-workflow-files.sh's rule 16): one reading, so no reader
+# of the class disagrees with another.
 
 def exempt: (.env.CI_OK_EXEMPT // "[]") | fromjson;
 
 def tested_outputs:
   ((.if // "") | tostring)
   | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)"; "g") | .captures[0].string]
-  | map(select(. != "matched_filters"))
   | unique;
 
-# The outputs the `if:` tests for NOT 'true', in any case of 'true'.
-def not_true_outputs:
+# How the `if:` reads the dispatch input formal-models-deep: `routine` where it holds
+# `!inputs.formal-models-deep` (the job skips such a dispatch), `deep` where it holds the input
+# alone (the job runs on such a dispatch alone), `every` where it names the input nowhere.
+def deep_form:
   ((.if // "") | tostring)
-  | [match("needs\\.changes\\.outputs\\.([A-Za-z0-9_-]+)\\s*!=\\s*'[Tt][Rr][Uu][Ee]'"; "g") | .captures[0].string]
-  | map(select(. != "matched_filters"));
-
-# Whether the `if:` holds `github.event_name == '<event>'`.
-def tests_event($event):
-  (.if // "") | tostring | test("github\\.event_name\\s*==\\s*'" + $event + "'");
+  | if test("!\\s*inputs\\.formal-models-deep") then "routine"
+    elif test("inputs\\.formal-models-deep") then "deep"
+    else "every" end;
 
 exempt as $exempt
 | [(.jobs // {}) | to_entries[] | select(.key as $job | $exempt | index($job) | not)
-   | {job: .key, outputs: (.value | tested_outputs),
-      classed: ((.value | tested_outputs | length) <= 1 and (.value | not_true_outputs | length) == 0),
-      pull_request: (.value | tests_event("pull_request")),
-      merge_group: (.value | tests_event("merge_group"))}]
-| {selected_by: (map(select(.classed and (.outputs | length) == 1) | {key: .job, value: .outputs[0]}) | from_entries),
-   pull_request_only: [.[] | select(.classed and (.outputs | length) == 1 and .pull_request) | .job],
-   merge_group_only: [.[] | select(.classed and (.outputs | length) == 1 and .merge_group) | .job],
-   always_run: [.[] | select(.classed and (.outputs | length) == 0) | .job],
-   unclassified: (map(select(.classed | not) | {key: .job, value: .outputs}) | from_entries)}
+   | {job: .key, outputs: (.value | tested_outputs), form: (.value | deep_form)}]
+| map(select(.outputs | length == 0)) as $classed
+| {always_run: [$classed[] | select(.form != "deep") | .job],
+   deep_run: [$classed[] | select(.form != "routine") | .job],
+   deep_only: [$classed[] | select(.form == "deep") | .job],
+   not_deep: [$classed[] | select(.form == "routine") | .job],
+   unclassified: (map(select(.outputs | length > 0) | {key: .job, value: .outputs}) | from_entries)}

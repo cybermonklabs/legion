@@ -1,3 +1,5 @@
+//go:build benchdb
+
 package store
 
 import (
@@ -21,7 +23,8 @@ import (
 // The inputs of TestSessionTitlesBootScale, which only scripts/session-titles-scale.sh sets:
 //   - sessionTitlesScaleURLEnv names a Postgres server the test may create and drop databases on,
 //     one database for each run, and never a server that holds anything else of value. CI never
-//     sets it, so the test skips there. Its database path is ignored, as
+//     sets it, and this file builds only under the benchdb tag (go test -tags benchdb), so no CI
+//     target runs the test. Its database path is ignored, as
 //     DISPATCH_TEST_DATABASE_URL's is.
 //   - sessionTitlesScaleNewestEnv is production's newest event id on the day of the run, read
 //     through GET /api/v1/events/log. The floor of events each run loads is the larger of

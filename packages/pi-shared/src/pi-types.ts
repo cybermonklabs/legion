@@ -130,6 +130,15 @@ export interface SessionContext {
    * a plain abort, whose queue the next run takes.
    */
   readonly hasPendingMessages?: () => boolean;
+  /**
+   * Removes tagged inputs still waiting for the session's model. Present only where the host
+   * wires the operation (`ExtensionContext`, Oh My Pi v18.18.6-sami.20261204-164134). With
+   * `forInterrupt`, call `abort` in the same synchronous turn. Only the returned tags are read.
+   */
+  readonly withdrawQueued?: (
+    tags: readonly string[],
+    options?: { readonly forInterrupt?: boolean }
+  ) => { readonly withdrawn: readonly { readonly tag: string }[] };
   /** The models the host holds, the one the session runs now, and what one selector such as
    * `anthropic/claude-opus-4-5` resolves to (`ExtensionModelQuery`,
    * `extensibility/extensions/types.ts:584-602` at the pinned tag). */
@@ -256,7 +265,7 @@ export interface AsyncJobDelivery {
  * Read out of Oh My Pi 18.16.0-sami.20261105-032528 (the fork's build of 2026-11-05), which builds
  * the extension context with `getContextUsage: () => this.#d()` over a session method answering
  * `{tokens: usedTokens, contextWindow, percent: usedTokens / contextWindow * 100}`. The pinned
- * build (18.18.6-sami.20261206-172929, `.omp-pin`) returns undefined before the runner binds
+ * build (18.18.6-sami.20261206-172929, the omp row of .github/ci-tools.yaml) returns undefined before the runner binds
  * the host's context actions. After binding, `SessionStats.getContextUsage` returns
  * `contextWindow: 0` if there is no model or its window is not positive and finite.
  * `percent` is nullable because the older build's status-line startup wiring answered
@@ -764,9 +773,10 @@ export type { ExtensionAgentsApi };
  * (`/new`, `/resume`), and nothing ran; `unavailable` is a host mode that does not wire the method,
  * or a guest in a shared session, and nothing ran. `output` is what a built-in printed, on a
  * `command` or on the `prompt` it then submitted (`/force:<tool> <prompt>`).
+ * A `withdrawn` input was removed while being prepared for a queue and gets no reply.
  */
 export interface UserInputResult {
-  readonly handled: "prompt" | "command" | "skill" | "terminal-only" | "unavailable";
+  readonly handled: "prompt" | "command" | "skill" | "terminal-only" | "unavailable" | "withdrawn";
   readonly output?: string;
   readonly agentInvoked?: boolean;
 }

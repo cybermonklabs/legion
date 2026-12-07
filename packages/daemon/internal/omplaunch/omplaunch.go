@@ -48,7 +48,7 @@ const keepPathHead = `/bin/sh -c 'PATH=$1:$PATH && shift && exec "$@"' sh "${PAT
 //
 // An empty invocation — the file set no omp_invocation — is refused by name unless LEGION_OMP_PATH
 // is set. The daemon holds no copy of the OMP fork pin, whose one home is the repository's
-// .omp-pin.
+// .github/ci-tools.yaml, its omp row.
 func ResolveInvocation(invocation string, env func(string) string) (string, error) {
 	configured, err := configuredPath(env, "LEGION_OMP_PATH")
 	if err != nil {

@@ -17,7 +17,7 @@ import (
 )
 
 var globalPaths = []string{manifest.Path, "tools/models", "tools/go.mod", "tools/go.sum", manifest.ToolRows, ".github/scripts/ci-tools.sh",
-	"go.work", "go.work.sum", ".github/actions/go-test-events-upload", ".github/workflows/ci.yaml", ".github/workflows/ci-job-formal-models.yaml"}
+	"go.work", "go.work.sum", ".github/workflows/ci.yaml"}
 
 // Git runs git at the repository root and returns its stdout.
 func Git(ctx context.Context, root string, args ...string) (string, error) {

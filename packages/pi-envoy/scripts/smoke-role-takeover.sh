@@ -8,7 +8,7 @@
 #
 # It builds natsd (packages/envoy/internal/testnats/cmd/natsd) and the listener
 # (packages/envoy/cmd/listener) from this checkout with `go build`, or starts them from the
-# directory `LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets (`--base-rev`
+# directory `LEGION_ENVOY_STACK_BIN` names, which its Bazel target's envoy_stack tool sets (`--base-rev`
 # and `--listener-bin` still choose the listener), and runs both on loopback ports of its own,
 # exactly as packages/envoy-client/test/envoy-stack.ts does; natsd listens on a loopback address
 # it claims for itself (127.0.0.1 off Linux), which the smoke reads from its log. It then drives
@@ -267,8 +267,10 @@ done
   refuse "the Oh My Pi extension under test is not readable"
 [[ -r "$channel_server" ]] ||
   refuse "the Claude Code channel server (${channel_server}) is not readable"
-[[ -f "${repo_root}/node_modules/nats/package.json" ]] ||
-  refuse "${repo_root}/node_modules has no nats package: run bun install in the checkout"
+# The extension under test imports nats, which the install links into this workspace's own
+# node_modules (the lock installs each workspace's dependencies there, not at the root).
+[[ -f "${repo_root}/packages/pi-envoy/node_modules/nats/package.json" ]] ||
+  refuse "${repo_root}/packages/pi-envoy/node_modules has no nats package: run bun install in the checkout"
 
 # ---- scratch, processes and teardown ----------------------------------------------------------
 work="$(mktemp -d "${TMPDIR:-/tmp}/smoke-role-takeover.XXXXXX")"
@@ -375,10 +377,7 @@ evidence() {
 }
 
 # end_row: prints the row's verdict line, `PASS: <row> — <evidence>` or `FAIL: <row> — <its first
-# failure>`, as the row ends. CI's harness pool stamps each line with the time it was written, and
-# .github/scripts/harness_case_times.py reads a row's verdict line as the moment the row ended, so
-# a verdict printed later would give the row a false time. The end of the run lists each failed
-# row again, in a form that reader takes for no case.
+# failure>`, as the row ends. The end of the run lists each failed row again.
 end_row() {
   local outcome=PASS detail="$current_evidence"
   if [[ -n "$current_failure" ]]; then

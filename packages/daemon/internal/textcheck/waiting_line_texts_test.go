@@ -1,18 +1,5 @@
 package textcheck
 
-//ci:reads packages/daemon/internal/api/waiting_line_contract_extract.txt readExtract reads it as ../api/waiting_line_contract_extract.txt
-//ci:reads packages/daemon/internal/workflow/waiting_line_words_extract.txt readExtract reads it as ../workflow/waiting_line_words_extract.txt
-//ci:reads packages/daemon/cmd/legion/awaiting_summary_extract.txt readExtract reads it as ../../cmd/legion/awaiting_summary_extract.txt
-//ci:reads packages/daemon/cmd/legion/waiting_line_block_extract.txt readExtract reads it as ../../cmd/legion/waiting_line_block_extract.txt
-//ci:reads docs/site/src/content/docs/legion/concepts.md shippedText reads it under ../../../..
-//ci:reads docs/site/src/content/docs/legion/running-legion.md shippedText reads it under ../../../..
-//ci:reads docs/site/src/content/docs/legion/troubleshooting.md shippedText reads it under ../../../..
-//ci:reads packages/contracts/src/legion-api.ts shippedText reads it under ../../../..
-//ci:reads packages/pi-legion/AGENTS.md shippedText reads it under ../../../..
-//ci:reads packages/contracts/.changes/unreleased/pr2989-Added-20261108-074056.yaml shippedText reads that one fragment under ../../../..
-//ci:reads packages/pi-legion/.changes/unreleased/pr2989-Changed-20261108-074108.yaml shippedText reads that one fragment under ../../../..
-//ci:reads packages/claude-envoy/.changes/unreleased/pr2989-Changed-20261108-074111.yaml shippedText reads that one fragment under ../../../..
-
 import (
 	"errors"
 	"fmt"
@@ -29,17 +16,15 @@ import (
 // is told the place arrives at, the fragment that states where the line puts an issue whose
 // work came back, the `legion state` sample an operator reads the count in, and the guide's
 // words for the waiting-line block that sample prints. Four tests of the daemon hold those
-// texts to the daemon's own constants, and none of them reads a text any
-// more: each reads a copy committed beside it - internal/api/waiting_line_contract_extract.txt,
+// texts to the daemon's own constants, and none of them reads a text: each reads a copy committed
+// beside it - internal/api/waiting_line_contract_extract.txt,
 // internal/workflow/waiting_line_words_extract.txt, cmd/legion/awaiting_summary_extract.txt and
-// cmd/legion/waiting_line_block_extract.txt -
-// because a test that reads a shipped text puts that text in its job's filter, a declared read
-// applying to every compiled source file of a run, and an edit of AGENTS.md or a guide page
-// would then start the whole 20-minute daemon Go lane. This file is the other half, in the job
-// whose subject is a file's words, where a documentation edit is the run that should start: it
-// holds each copy to the text it was taken from, and carries the one check no copy can carry.
-// Neither half alone is the guarantee: together they are the one the four tests used to give.
-// (INFRA-1413.)
+// cmd/legion/waiting_line_block_extract.txt.
+// This file is the other half. It reads those four copies and the texts and holds each copy to
+// its source text. It also checks the whole-file ban on claims of a position in the waiting line,
+// which no copy can carry.
+// Neither half alone is the guarantee: together they hold the shipped texts to the daemon's
+// constants.
 //
 // What these tests prove: that the api package's copy is every window of the seven texts
 // that names the field's contract, in their own bytes; that every quotation of the workflow
@@ -61,9 +46,9 @@ import (
 // text outside Markdown has the one reading, since an HTML comment hides nothing there.
 //
 // This file imports no product package of packages/daemon and writes out as literals the
-// strings it needs from one. That is the rule the split is made of: importing internal/api or
-// internal/workflow would put those packages' own inputs back in this job's filter, which is
-// exactly what the split took out (reclaim_doc_test.go keeps the same rule for the same reason).
+// strings it needs from one: importing internal/api or internal/workflow would make
+// textcheck_test build those packages and every package they import (reclaim_doc_test.go keeps
+// the same rule for the same reason).
 const (
 	// The committed copies, each read from the package it was committed beside, and the window
 	// rule the api package's test reads a text by.
@@ -366,8 +351,7 @@ func TestTheWaitingLineBlockExtractIsTheGuidesWaitingLineBlock(t *testing.T) {
 // (positionClaims), as written or, for a Markdown file, as its rendered page shows it.
 // What it does not: whether what a file says instead is true, which stays a reader's to judge,
 // and a wrong wording nobody has written yet, since the list holds the phrases these texts used
-// and no more. internal/workflow keeps the same ban over the files of packages/daemon, which
-// are its own job's inputs either way.
+// and no more. internal/workflow keeps the same ban over the files of packages/daemon.
 func TestNoShippedTextClaimsAPositionInTheWaitingLine(t *testing.T) {
 	for _, file := range waitingLineBandTexts {
 		if err := positionClaimsIn(file, shippedText(t, file)); err != nil {

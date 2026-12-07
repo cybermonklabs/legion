@@ -1,23 +1,14 @@
 #!/usr/bin/env bash
-# edited-migrations-base picks the base the edited-migrations check and the pmdoc differential
-# compare a run's tree with (.github/workflows/ci-job-envoy-go-build.yaml, the step "Write the
-# migration base the edited-migrations check and the pmdoc differential compare with"), fetches it
-# into the checkout, and prints its sha, which that step writes as its base output for both checks.
-# actions/checkout leaves the tree one commit deep, and both checks read the base's files with git,
-# so fetch it before they run.
-# ci.yaml's changes job runs it too, on a pull request, on the approval-time run of a large pull
-# request (pull_request_review), on a merge group and on a dispatch of a branch that selects by
-# its diff, and hands the base it prints to the filter generation as CI_FILTERS_BASE
-# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The text-checks job runs it
-# too (.github/workflows/ci-job-text-checks.yaml, the step "Point origin/main at the commit this
-# run's tree lands onto"), for tools/moves/registry's TestRegistryMoves. On a merge group the
-# lint job's step "Find main's commit under this merge group" runs it once for the daemon API
-# contract check and the ShellCheck step, the tool-fallback job checks the base it prints out for
-# its negative control, dispatch-ui's clone gate (packages/dispatch/web/scripts/clone-gate.ts)
-# reads the base's clone baseline, and .github/scripts/merge-group-entries.sh lists the pull
-# requests from it to the group's head for the two checks that read them: priority-conflicts.sh,
-# which runs that script in a repository it fetched, and find-pr-payload.sh, through which the
-# pr-title job checks each one's text.
+# edited-migrations-base picks the base a run's tree lands onto, fetches it into the checkout, and
+# prints its sha. actions/checkout leaves the tree one commit deep, and each caller reads the base's
+# files with git, so it fetches before they run. ci.yaml's changes job runs it once for the whole
+# run and writes the commit it prints into the shard plan as ci_base_sha
+# (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against); every base-reading target of
+# the shard and lint jobs reads that commit as CI_BASE_SHA, which its configuration passes with
+# --test_env=CI_BASE_SHA. Targets that need its fetch can use this script's keyed mode (below).
+# ci.yaml's changelog-fragments job runs it for check-changelog-fragments.py, and merge-group-entries.sh
+# lists the pull requests from main's commit under a merge group to the group's head for
+# priority-conflicts.sh and find-pr-payload.sh, through which pr-title checks each one's text.
 #
 # The base is the commit the run's tree lands onto:
 #   * any event but workflow_dispatch and merge_group: the first parent of the commit the run
@@ -69,14 +60,20 @@
 # On a dispatch with migration-base, --require-ancestor requires that commit to be an
 # ancestor of the checked commit and exits 2 otherwise. It deepens the checked commit
 # until the registry's first-parent range has no shallow boundary.
-# ci.yaml's test job runs edited-migrations-base.test.sh.
+#
+# The keyed mode: where CI_BASE_SHA is set, as a Bazel target's environment sets it, the base is
+# that commit, the one the changes job found with this script, and no event, ref, sha or input is
+# read. The script fetches the commit where the checkout lacks it and prints it. With
+# --require-ancestor it also requires the commit to be an ancestor of HEAD and deepens HEAD until no
+# commit between them is a shallow one, so both of the registry check's modes can walk the range.
+# An empty or non-commit CI_BASE_SHA is malformed and exits 2. A dispatch of main without a
+# migration-base never writes a shard plan: the changes job stops on the event mode's exit 2.
+# Its tests are in edited-migrations-base.test.sh.
 set -euo pipefail
 shopt -s inherit_errexit
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
-sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 case "$#:${1:-}" in
   0:|1:--require-ancestor) ;;
   *) echo "usage: edited-migrations-base.sh [--require-ancestor]" >&2; exit 2 ;;
@@ -108,6 +105,51 @@ no_shallow_commit_in() {
   uncut=$(git rev-list --count "$@" --not "${cut_off[@]}") || return 2
   [ "$all" -eq "$uncut" ]
 }
+
+# ancestor_ready <base> <head>: true once <base> is an ancestor of <head> and no commit between
+# them, along any parent, is a shallow one; false (1) while more history could answer; 2, after an
+# ::error:: line, for a base that is no ancestor.
+ancestor_ready() {
+  local base=$1 head=$2 status
+  if git merge-base --is-ancestor "$base" "$head"; then
+    no_shallow_commit_in "$head" "^$base"
+    return "$?"
+  else
+    status=$?
+  fi
+  if [ "$status" -ne 1 ]; then
+    echo "::error::git could not check ancestry from $head to $base (exit $status)" >&2
+    return 2
+  fi
+  # An unrelated shallow ref does not make HEAD's ancestry incomplete.
+  if no_shallow_commit_in "$head"; then
+    echo "::error::the base $base is not an ancestor of $head" >&2
+    return 2
+  else
+    return "$?"
+  fi
+}
+
+if [ "${CI_BASE_SHA+set}" = set ]; then
+  if ! [[ $CI_BASE_SHA =~ ^[0-9a-f]{40}$ ]]; then
+    echo "::error::CI_BASE_SHA is '$CI_BASE_SHA', not a whole commit id: the shard plan holds the commit this script printed in the changes job" >&2
+    exit 2
+  fi
+  if ! git cat-file -e "$CI_BASE_SHA^{commit}" 2>/dev/null; then
+    "$script_dir/fetch-depth-if-shallow.sh" --depth=1 --no-tags origin "$CI_BASE_SHA" >&2
+  fi
+  if [ "${1:-}" = --require-ancestor ]; then
+    head=$(git rev-parse --verify 'HEAD^{commit}')
+    keyed_ready() { ancestor_ready "$CI_BASE_SHA" "$head"; }
+    deepen_until keyed_ready 64 "$head"
+  fi
+  echo "edited-migrations base: $CI_BASE_SHA, the base the shard plan names (CI_BASE_SHA)" >&2
+  echo "$CI_BASE_SHA"
+  exit 0
+fi
+
+event=${GITHUB_EVENT_NAME:?GITHUB_EVENT_NAME must name the event}
+sha=${GITHUB_SHA:?GITHUB_SHA must name the commit the run checked out}
 
 if [ "$event" != workflow_dispatch ] && [ "$event" != merge_group ]; then
   "$script_dir/fetch-depth-if-shallow.sh" --depth=2 --no-tags origin "$sha" >&2

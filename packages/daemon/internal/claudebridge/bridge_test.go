@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -192,6 +193,10 @@ func TestACopyStartedAsTheFakeClaudeRunsAsTheFake(t *testing.T) {
 //     recorded boundaries and for the test's "stop-result" release before the result;
 //   - anything else: an assistant message "done".
 func fakeClaude() int {
+	// The test binary's main under Bazel (rules_go's RegisterTimeoutHandler, which every process of
+	// it runs once TEST_TIMEOUT is set, a copy started here included) catches SIGTERM and does
+	// nothing with it; the fake, like Claude Code, ends on it.
+	signal.Reset(syscall.SIGTERM)
 	record, err := os.OpenFile(os.Getenv("FAKE_CLAUDE_RECORD"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -586,7 +591,7 @@ func playStopFixture(record *os.File, file string, message json.RawMessage, read
 // trimmed to the lines a case needs, and commandBlockInTurn is the only one whose lines stand in
 // another order than the recorded one, which its own comment says. command-init-first.jsonl is
 // made by hand, not recorded. subagent-turn.jsonl is the one recording of another release, Claude
-// Code 2.1.311, which .claude-code-pin pins. It is the whole stream of one session against a
+// Code 2.1.311, which the claude-code row of .github/ci-tools.yaml pins. It is the whole stream of one session against a
 // stand-in endpoint. TestASubagentLineEndsNoResponse says what that endpoint served.
 func replay(record *os.File, file string) {
 	raw, err := os.ReadFile(filepath.Join("testdata", file))

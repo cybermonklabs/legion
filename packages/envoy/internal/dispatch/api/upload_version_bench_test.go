@@ -75,10 +75,8 @@ func BenchmarkUploadVersion(b *testing.B) {
 // which is what BenchmarkUploadVersion above measures. The document service settles after an
 // hour, keeping settlement out of the timed writes.
 //
-// Nothing here gates: no CI step passes -bench, and none can. The listing
-// .github/scripts/go-test-step-expansion.py leaves every `Benchmark…` name out of what a step
-// runs (:57-58), because `go test` builds those functions and runs none of them, and the script
-// refuses outright a step that would pass -bench (:327-329). The gate over these bodies is
+// Nothing here gates: no CI step passes -bench, because `go test` builds those functions and
+// runs none of them. The gate over these bodies is
 // TestHeavyDocumentWriteVerdicts (heavy_document_write_test.go); this is here to be measured by
 // hand when the reader or the write path changes.
 func BenchmarkHeavyDocumentWrite(b *testing.B) {

@@ -1,0 +1,54 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "prclose",
+    srcs = [
+        "candidates.go",
+        "close.go",
+        "records.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/prclose",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "prclose_test",
+    srcs = [
+        "close_answer_test.go",
+        "close_test.go",
+        "idle_retry_test.go",
+        "quiet_test.go",
+        "records_test.go",
+        "repair_test.go",
+        "rules_fixture_test.go",
+    ],
+    embed = [":prclose"],
+    deps = [
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/dispatch/delivery",
+        "//packages/envoy/internal/dispatch/envoy",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/legion",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/prioritystore",
+        "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/githubtest",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

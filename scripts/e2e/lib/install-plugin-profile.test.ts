@@ -32,7 +32,18 @@ function install(extra: string[] | ((run: string) => string[])) {
     join(import.meta.dir, "install-plugin-profile.sh"),
     join(lib, "install-plugin-profile.sh")
   );
-  writeFileSync(join(checkout, ".omp-pin"), `${repoPin}\n`);
+  // The pin as .github/ci-tools.yaml holds it, the omp row, which the script reads with the
+  // manifest's own reader beside it.
+  mkdirSync(join(checkout, ".github", "scripts"), { recursive: true });
+  copyFileSync(
+    join(import.meta.dir, "..", "..", "..", ".github", "scripts", "ci-tools.sh"),
+    join(checkout, ".github", "scripts", "ci-tools.sh")
+  );
+  const [repository, version] = repoPin.replace(/^github:/, "").split("@");
+  writeFileSync(
+    join(checkout, ".github", "ci-tools.yaml"),
+    `tools:\n  - name: omp\n    version: ${version}\n    primary: https://github.com/${repository}/releases/download/v${version}/omp-v${version}-linux-x64.tar.gz\n`
+  );
   writeFileSync(
     join(lib, "pack-plugin.sh"),
     `#!/usr/bin/env bash
@@ -137,7 +148,7 @@ describe("install-plugin-profile.sh's Oh My Pi", () => {
     expect(r.wrapperRan).toBe(false);
   });
 
-  test("runs .omp-pin's build when no --omp is given", () => {
+  test("runs the omp row's build when no --omp is given", () => {
     const r = install([]);
     expect(r.code).toBe(0);
     expect(r.calls).toEqual([

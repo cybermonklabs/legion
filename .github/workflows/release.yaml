@@ -21,9 +21,14 @@ on:
       - "packages/test-fixtures/package.json"
       - "packages/envoy/internal/dispatch/pmdoc/gen/package.json"
       - "docs/site/package.json"
+      - "scripts/package.json"
       - "packages/daemon/**"
       - "go.work"
       - "go.work.sum"
+      # tools, the one module go.work uses outside the other paths here (packages/envoy/** holds
+      # packages/envoy/infra): its go.mod and go.sum take part in the versions legion builds with.
+      - "tools/go.mod"
+      - "tools/go.sum"
       - "packages/envoy/**"
       - "packages/envoy-client/**"
       - "packages/cipher-client/**"
@@ -44,8 +49,11 @@ on:
       # the worker image, which reads both (worker_image below).
       - "scripts/daemon-contract-order.sh"
       - "scripts/daemon-contract.sh"
-      # The worker image's remaining inputs (worker_image below).
-      - ".omp-pin"
+      # The worker image's remaining inputs (worker_image below), its pins' sources among them.
+      - ".github/ci-tools.yaml"
+      - "MODULE.bazel.lock"
+      - "tools/bazelci/pins/**"
+      - "tools/bazelci/cmd/bazel-pins/**"
       - ".bun-version"
       - ".dockerignore"
       - ".github/workflows/worker-image.yaml"
@@ -123,7 +131,8 @@ env:
     packages/envoy/migrationid/ packages/envoy/natsconn/ packages/envoy/natscred/ packages/envoy/natsurl/ packages/envoy/natsversion/ packages/envoy/pgdsn/ packages/envoy/programfile/
     packages/envoy/roleholder/
     packages/envoy/sessiontiming/ packages/envoy/steprecord/ packages/envoy/subjectforms/ packages/envoy/tlstimeout/
-    packages/envoy/go.mod packages/envoy/go.sum go.work go.work.sum
+    packages/envoy/go.mod packages/envoy/go.sum packages/envoy/infra/go.mod packages/envoy/infra/go.sum
+    tools/go.mod tools/go.sum go.work go.work.sum
     scripts/go-third-party-notices.sh scripts/assemble-third-party-notices.sh .github/go-release-targets.json
 
   # why: .github/ci-notes/release.md#why-goproxy-falls-through-to-direct
@@ -191,17 +200,6 @@ jobs:
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      # ci.yaml's go-daemon, restored and never saved: .github/workflows/ci-caches.yaml fills that
-      # family on a push to main.
-      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        if: steps.version.outputs.skip != 'true'
-        with:
-          path: |
-            ~/go/pkg/mod
-            ~/.cache/go-build
-          key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
-          restore-keys: go-daemon-${{ runner.os }}-${{ runner.arch }}-
       # why: .github/ci-notes/release.md#what-the-legion-build-writes-and-why-it-is-static
       - name: Build legion
         if: steps.version.outputs.skip != 'true'
@@ -351,14 +349,10 @@ jobs:
             packages/pi-envoy/package.json > tmp.json \
             && mv tmp.json packages/pi-envoy/package.json
 
+      # why: .github/ci-notes/release.md#why-the-envoy-plugins-manifest-names-the-packed-bundle
       - name: Point extensions at the packed bundle
         if: steps.version.outputs.skip != 'true'
         run: |
-          # The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts
-          # (dev sessions) load the source without a build. The published tarball ships only the
-          # self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
-          # omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job
-          # commits a version, so the committed manifest keeps whatever it last held.
           jq '.omp.extensions = ["dist/envoy.js"]' \
             packages/pi-envoy/package.json > tmp.json \
             && mv tmp.json packages/pi-envoy/package.json

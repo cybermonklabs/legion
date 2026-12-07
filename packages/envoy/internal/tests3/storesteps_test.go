@@ -1,24 +1,22 @@
 package tests3
 
-//ci:reads .github/workflows/dispatch-browser.yaml TestTheStoreStepsRunTheRuleWholeUnderTheirBounds reads the shard job's two file-store steps from it under ../../../..
-//ci:reads .github/scripts/dispatch-browser-wait-for-store.sh TestTheStoreStepsRunTheRuleWholeUnderTheirBounds reads the script the shard job's wait step runs under ../../../..
-
 import (
 	"fmt"
 	"os"
 	"regexp"
 	"strings"
 	"testing"
-
-	"gopkg.in/yaml.v3"
 )
 
 const (
-	waitStep       = "Wait for the S3-compatible server"
-	checkStep      = "Check that no write grew the file store"
+	suitePath      = ".github/scripts/dispatch-browser-shard-suite.sh"
 	waitScriptPath = ".github/scripts/dispatch-browser-wait-for-store.sh"
 	prepareLine    = `packages/envoy/internal/tests3/one-collection.sh prepare dispatch-e2e-objects "$RUNNER_TEMP/weed.log"`
 	checkLine      = `packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log"`
+	// The shard suite's two lines: the wait script and the check after the run, each from the root
+	// the two scripts name their paths from, each under a timeout of its own.
+	suiteWaitLine  = `(cd "$root" && timeout 180 ` + waitScriptPath + `)`
+	suiteCheckLine = `(cd "$root" && timeout 120 ` + checkLine + `)`
 )
 
 // portWait matches the wait script's deadline for the S3 port's first answer, with its seconds.
@@ -28,41 +26,54 @@ var portWait = regexp.MustCompile(`deadline=\$\(\( \$\(date \+%s\) \+ (\d+) \)\)
 // line after it.
 var joins = []string{`\`, "&&", "||", "|", "if", "while", "until", "!"}
 
-// storeStepFindings answers what the shard job's file-store steps break of their rule: each runs
-// one-collection.sh whole, as a statement of its own at the top of its script, so a failed prepare
-// or check ends the step, and each step has a timeout-minutes, so a store that stops answering ends
-// it by its own name. workflow is dispatch-browser.yaml, wait the script the wait step runs and
-// script one-collection.sh. It reads lines, not shell: a line test is all these few lines need.
-func storeStepFindings(workflow, wait, script string) []string {
+// storeStepFindings answers what a shard leg's file-store lines break of their rule: each runs
+// one-collection.sh whole, as a statement of its own of a script under `set -e`, so a failed
+// prepare or check ends it, and the suite runs the wait and the check each under a timeout, so a
+// store that stops answering ends the leg by that line and not by the target's timeout. suite is
+// the shard suite, wait the wait script it runs and script one-collection.sh. It reads lines, not
+// shell: a line test is all these few lines need.
+func storeStepFindings(suite, wait, script string) []string {
 	var findings []string
-	var parsed struct {
-		Jobs map[string]struct {
-			Steps []struct {
-				Name    string `yaml:"name"`
-				Run     string `yaml:"run"`
-				Timeout int    `yaml:"timeout-minutes"`
-			} `yaml:"steps"`
-		} `yaml:"jobs"`
+	suiteLines := strings.Split(suite, "\n")
+	firstStatement := ""
+	for _, line := range suiteLines[1:] {
+		if code := strings.TrimSpace(line); code != "" && !strings.HasPrefix(code, "#") {
+			firstStatement = code
+			break
+		}
 	}
-	if err := yaml.Unmarshal([]byte(workflow), &parsed); err != nil {
-		return []string{fmt.Sprintf("dispatch-browser.yaml: %v", err)}
+	if firstStatement != "set -euo pipefail" {
+		findings = append(findings, fmt.Sprintf("%s: the first statement is %q, not set -euo pipefail", suitePath, firstStatement))
 	}
-	for _, want := range []struct{ name, run string }{{waitStep, waitScriptPath}, {checkStep, checkLine}} {
+	for _, want := range []struct{ marker, line string }{
+		{"dispatch-browser-wait-for-store.sh", suiteWaitLine},
+		{"one-collection.sh check", suiteCheckLine},
+	} {
 		found := 0
-		for _, step := range parsed.Jobs["shard"].Steps {
-			if step.Name != want.name {
+		previous := ""
+		for i, line := range suiteLines {
+			code := strings.TrimSpace(line)
+			if code == "" || strings.HasPrefix(code, "#") {
 				continue
 			}
-			found++
-			if run := strings.TrimSpace(step.Run); run != want.run {
-				findings = append(findings, fmt.Sprintf("step %q runs %q, not %q", want.name, run, want.run))
+			if strings.Contains(code, want.marker) {
+				found++
+				switch {
+				case !strings.Contains(code, "timeout "):
+					findings = append(findings, fmt.Sprintf("%s:%d runs %q with no timeout, so a store that stops answering holds the leg to its target's timeout", suitePath, i+1, code))
+				case code != want.line:
+					findings = append(findings, fmt.Sprintf("%s:%d runs %q, not %q", suitePath, i+1, code, want.line))
+				}
+				for _, join := range joins {
+					if previous == join || strings.HasSuffix(previous, " "+join) {
+						findings = append(findings, fmt.Sprintf("%s:%d: the line before ends in %q, so the shell acts on the failure of %q", suitePath, i+1, join, code))
+					}
+				}
 			}
-			if step.Timeout <= 0 {
-				findings = append(findings, fmt.Sprintf("step %q has no timeout-minutes, so a store that stops answering holds it to the job's", want.name))
-			}
+			previous = code
 		}
 		if found != 1 {
-			findings = append(findings, fmt.Sprintf("the shard job has %d steps named %q, not one", found, want.name))
+			findings = append(findings, fmt.Sprintf("%s runs %s on %d lines, not one", suitePath, want.marker, found))
 		}
 	}
 	for _, file := range []struct{ name, text string }{{waitScriptPath, wait}, {"one-collection.sh", script}} {
@@ -120,7 +131,7 @@ func storeStepFindings(workflow, wait, script string) []string {
 	return findings
 }
 
-// The shard job's file-store steps run one-collection.sh whole under bounds a reader sees, and each
+// A shard leg's file-store lines run one-collection.sh whole under bounds a reader sees, and each
 // fault this test names, planted, gives a finding.
 func TestTheStoreStepsRunTheRuleWholeUnderTheirBounds(t *testing.T) {
 	read := func(path string) string {
@@ -130,27 +141,28 @@ func TestTheStoreStepsRunTheRuleWholeUnderTheirBounds(t *testing.T) {
 		}
 		return string(text)
 	}
-	workflow, wait := read(".github/workflows/dispatch-browser.yaml"), read(waitScriptPath)
-	if findings := storeStepFindings(workflow, wait, oneCollection); len(findings) > 0 {
-		t.Fatalf("the file-store steps break their rule:\n%s", strings.Join(findings, "\n"))
+	suite, wait := read(suitePath), read(waitScriptPath)
+	if findings := storeStepFindings(suite, wait, oneCollection); len(findings) > 0 {
+		t.Fatalf("the file-store lines break their rule:\n%s", strings.Join(findings, "\n"))
 	}
-	waitTimeout := "        timeout-minutes: 3\n        run: " + waitScriptPath + "\n"
-	checkTimeout := "        timeout-minutes: 2\n        run: " + checkLine + "\n"
 	for _, plant := range []struct{ name, file, old, replacement, want string }{
 		{"prepare run in the background", "wait", prepareLine + "\n", prepareLine + " &\n", "other than as the prepare or check line alone"},
 		{"prepare's failure taken by ||", "wait", prepareLine + "\n", prepareLine + " || true\n", "other than as the prepare or check line alone"},
 		{"check in an if's condition", "wait", checkLine + "\n", "if " + checkLine + "; then :; fi\n", "other than as the prepare or check line alone"},
 		{"prepare on the line after an &&", "wait", prepareLine + "\n", "true &&\n" + prepareLine + "\n", `the line before ends in "&&"`},
 		{"a second prepare line", "wait", prepareLine + "\n", prepareLine + "\n" + prepareLine + "\n", "2 times, not once"},
-		{"the wait step without timeout-minutes", "workflow", waitTimeout, "        run: " + waitScriptPath + "\n", "has no timeout-minutes"},
-		{"the check step without timeout-minutes", "workflow", checkTimeout, "        run: " + checkLine + "\n", "has no timeout-minutes"},
+		{"the suite's wait without a timeout", "suite", "timeout 180 ", "", "with no timeout"},
+		{"the suite's check without a timeout", "suite", "timeout 120 ", "", "with no timeout"},
+		{"the suite's check's failure taken by ||", "suite", suiteCheckLine + "\n", suiteCheckLine + " || true\n", "|| true"},
+		{"the suite's wait on the line after an &&", "suite", suiteWaitLine + "\n", "true &&\n" + suiteWaitLine + "\n", `the line before ends in "&&"`},
+		{"the suite without set -euo pipefail", "suite", "set -euo pipefail\n", "set -uo pipefail\n", "not set -euo pipefail"},
 		{"set +e after set -eu in the wait script", "wait", "set -eu\n", "set -eu\nset +e\n", "after set -eu"},
 		{"set +u after set -eu in one-collection.sh", "script", "set -eu\n", "set -eu\nset +u\n", "after set -eu"},
 		{"a port wait of 90 s", "wait", "$(date +%s) + 120 ))", "$(date +%s) + 90 ))", "portDeadline's 120 s"},
 	} {
-		texts := map[string]string{"workflow": workflow, "wait": wait, "script": oneCollection}
+		texts := map[string]string{"suite": suite, "wait": wait, "script": oneCollection}
 		texts[plant.file] = replaceOnce(t, plant.file, texts[plant.file], plant.old, plant.replacement)
-		findings := storeStepFindings(texts["workflow"], texts["wait"], texts["script"])
+		findings := storeStepFindings(texts["suite"], texts["wait"], texts["script"])
 		if !strings.Contains(strings.Join(findings, "\n"), plant.want) {
 			t.Errorf("planted %s: findings %q, want one holding %q", plant.name, findings, plant.want)
 		}

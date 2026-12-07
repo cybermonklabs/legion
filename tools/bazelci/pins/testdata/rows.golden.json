@@ -1,0 +1,74 @@
+{
+  "absent": null,
+  "bazel": {
+    "digest": "8888888888888888888888888888888888888888888888888888888888888888",
+    "version": "8.0.0"
+  },
+  "bazelisk": {
+    "digest": "7777777777777777777777777777777777777777777777777777777777777777",
+    "version": "1.0.0"
+  },
+  "folded": {
+    "a folded line": "holds a colon",
+    "why": ">-"
+  },
+  "gh": {
+    "digest": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "url": "https://github.com/cli/cli/releases/download/v2.0.0/gh_2.0.0_linux_amd64.tar.gz",
+    "version": "2.0.0"
+  },
+  "gh-stack": {
+    "digest": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "url": "https://github.com/github/gh-stack/releases/download/v0.1.0/linux-amd64",
+    "version": "0.1.0"
+  },
+  "hidden": null,
+  "jj": {
+    "digest": "2222222222222222222222222222222222222222222222222222222222222222",
+    "mirror_from": "https://github.com/example/jj/releases/download/v0.1.0-fork.1/jj-v0.1.0-fork.1-x86_64-unknown-linux-musl.tar.gz",
+    "mirror_member": "./jj",
+    "primary": "",
+    "primary_digest": "3333333333333333333333333333333333333333333333333333333333333333",
+    "version": "0.1.0-fork.1"
+  },
+  "leak-check": {
+    "version": "leak-check-v1"
+  },
+  "mise": {
+    "digest": "1111111111111111111111111111111111111111111111111111111111111111",
+    "digest_of": "the release tarball mise-v2026.1.2-linux-x64.tar.gz, whole",
+    "max_time": "60",
+    "primary": "https://github.com/jdx/mise/releases/download/v2026.1.2/mise-v2026.1.2-linux-x64.tar.gz",
+    "primary_digest": "",
+    "primary_source": "github-release",
+    "second_source": "ghcr-mirror",
+    "version": "2026.1.2"
+  },
+  "node": {
+    "digest": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "version": "24.0.0"
+  },
+  "omp": {
+    "digest": "4444444444444444444444444444444444444444444444444444444444444444",
+    "primary": "https://github.com/example/oh-my-pi/releases/download/v1.2.3-fork.4/omp-v1.2.3-fork.4-linux-x64.tar.gz",
+    "version": "1.2.3-fork.4"
+  },
+  "pgdg-key": {
+    "digest": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "version": "ABCD1234"
+  },
+  "tar": {
+    "debian_digest": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+    "digest": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "version": "1.35+dfsg-1"
+  },
+  "twice": {
+    "version": "first"
+  },
+  "uv": {
+    "digest": "5555555555555555555555555555555555555555555555555555555555555555",
+    "npm_package": "@example/uv",
+    "primary_digest": "6666666666666666666666666666666666666666666666666666666666666666",
+    "version": "0.1.0"
+  }
+}

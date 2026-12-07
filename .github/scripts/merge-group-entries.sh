@@ -11,9 +11,9 @@
 # every entry ahead of it that has not merged yet, which the queue lands with this group when this
 # group passes (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). Main's commit
 # under the group is what .github/scripts/edited-migrations-base.sh prints for a merge group, after
-# it fetches main into the repository. That run is bounded at `base_seconds` (below), the bound of
-# ci.yaml's base step, so a fetch that hangs fails the caller's check by name and leaves its job
-# the rest of its time. Main's queue squashes each pull request into one commit whose subject ends
+# it fetches main into the repository. That run is bounded at `base_seconds` (below), 180 seconds,
+# so a fetch that hangs fails the caller's check by name and leaves its job the rest of its time.
+# Main's queue squashes each pull request into one commit whose subject ends
 # with ` (#<number>)`, so each commit of the range names its pull request there, and the queue
 # builds a group as one line of those commits, so the oldest one's parent is main's commit under
 # the group.

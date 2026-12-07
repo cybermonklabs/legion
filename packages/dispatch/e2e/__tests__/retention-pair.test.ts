@@ -2,9 +2,10 @@
  *  paired with A's, holds witnesses both ways, where the given pair lacks them.
  *
  *  Each row runs the tool in a git repository of its own, made by a real git with real tags and a
- *  real `origin/main`, because the tool reads git's tag list and ancestry. The builder is the
- *  tool's `--builder` seam: a stand-in that records each call, then copies the dist the row
- *  planned for that tag into `<out>/web` and writes `COMMIT` beside it, as
+ *  real `origin/main`, because the tool reads git's tag list and ancestry and archives each
+ *  candidate's commit with git. The builder is the tool's `--builder` seam: a stand-in that checks
+ *  its archive is a gzipped tar, records the commit its commit file names, then copies the dist the
+ *  row planned for that commit into `<out>/web` and writes `COMMIT` beside it, as
  *  `build-dispatch-build.sh` lays out a build, or prints the lines the row planned and exits 1.
  *  The dists are synthetic: an `index.html` that names an entry chunk, and lazy files whose bytes
  *  the row sets, so each candidate pairs with A the way its row needs.
@@ -48,17 +49,21 @@ beforeAll(() => {
     builder,
     `#!/usr/bin/env bash
 # A stand-in for packages/envoy/scripts/build-dispatch-build.sh: the same arguments, the same
-# layout of <out>, and the dist its row planned for the tag in place of a real build.
+# layout of <out>, and the dist its row planned for the commit in place of a real build.
 set -euo pipefail
-commit=
+archive=
+commit_file=
 out=
 while (($# > 0)); do
   case "$1" in
-  --commit) commit=$2; shift 2 ;;
+  --archive) archive=$2; shift 2 ;;
+  --commit-file) commit_file=$2; shift 2 ;;
   --out) out=$2; shift 2 ;;
   *) printf 'stand-in builder: unknown argument %s\\n' "$1" >&2; exit 2 ;;
   esac
 done
+tar -tzf "$archive" >/dev/null || { printf 'stand-in builder: %s is no gzipped tar\\n' "$archive" >&2; exit 1; }
+read -r commit <"$commit_file"
 printf '%s\\n' "$commit" >>"$RETENTION_STAND_IN_LOG"
 planned=$RETENTION_STAND_IN_DISTS/$commit
 if [[ -f "$planned.fails" ]]; then
@@ -68,7 +73,7 @@ fi
 [[ -d "$planned" ]] || { printf 'stand-in builder: no dist is planned for %s\\n' "$commit" >&2; exit 1; }
 mkdir -p "$out"
 cp -R "$planned" "$out/web"
-git rev-parse "$commit^{commit}" >"$out/COMMIT"
+printf '%s\\n' "$commit" >"$out/COMMIT"
 `,
     { mode: 0o755 }
   );
@@ -152,10 +157,12 @@ async function walk(scene: {
   const repository = makeDirectory("repository");
   const commits = scene.history === undefined ? new Map() : await tagged(repository, scene.history);
 
+  // The stand-in finds a candidate's plan by the commit its commit file names.
   const dists = makeDirectory("planned");
   for (const [tag, planned] of Object.entries(scene.candidates ?? {})) {
-    if ("fails" in planned) writeFileSync(join(dists, `${tag}.fails`), planned.fails);
-    else writeDist(join(dists, tag), planned);
+    const commit = commits.get(tag) ?? tag;
+    if ("fails" in planned) writeFileSync(join(dists, `${commit}.fails`), planned.fails);
+    else writeDist(join(dists, commit), planned);
   }
   const aDist = join(makeDirectory("a"), "dist");
   writeDist(aDist, a);
@@ -176,7 +183,14 @@ async function walk(scene: {
     env: { ...gitEnvironment, RETENTION_STAND_IN_DISTS: dists, RETENTION_STAND_IN_LOG: log },
     from: import.meta.url,
   });
-  const built = existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean) : [];
+  // Each built commit, named by its tag (every row's tags are at commits of their own).
+  const tagOf = new Map([...commits].map(([tag, commit]) => [commit, tag]));
+  const built = existsSync(log)
+    ? readFileSync(log, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((commit) => tagOf.get(commit) ?? commit)
+    : [];
   return { code, stdout, stderr, built, out, commits };
 }
 

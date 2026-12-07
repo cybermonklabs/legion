@@ -26,12 +26,11 @@
 #   5. a file calling more than 46 unique reusable workflows. GitHub allows 50 from a single
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
-#      repository's workflow as one call. ci.yaml calls 44 today, and large-pr-lanes.yaml, which
-#      calls ci.yaml, 45: ci.yaml itself and its whole tree. That is the limit, which keeps four
-#      below GitHub's cap for a surprise and holds ci.yaml to 45, since its caller counts one more;
-#      a job split in two calls the file it was split from, and a new job calls the file of a job
-#      like it
-#      (.github/ci-notes/ci.md#two-jobs-that-call-one-file);
+#      repository's workflow as one call. That limit keeps four below GitHub's cap for a surprise.
+#      ci.yaml calls one: each of its jobs runs its Bazel targets itself
+#      (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs), but
+#      formal-models-deep, which calls ci-job-formal-models.yaml on a formal-models-deep dispatch
+#      (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth);
 #   6. a job whose `env:`, or one of whose steps' `env:`, sets JOB_TIMEOUT_MINUTES to anything but
 #      the job's timeout-minutes (GitHub's default of 360 where the job sets none), and a step whose
 #      `env:` sets STEP_TIMEOUT_MINUTES to anything but that step's own timeout-minutes.
@@ -50,12 +49,15 @@
 #      whose steps' `run:` does. A path named in a comment or echoed is no reach.
 #   7. a Postgres service (a `services:` entry whose key, or whose `image:`, holds `postgres` or
 #      `pgvector`) whose `command:` is not `.github/scripts/postgres-service-settings.sh --command`,
-#      whose job has no step running that script with the service's container id
-#      (`${{ job.services.<service id>.id }}`) as its first argument, or whose read-back step does
-#      not set WORKFLOW_REPOSITORY to `${{ job.workflow_repository }}` and WORKFLOW_SHA to
-#      `${{ job.workflow_sha }}` in its own `env:`. The rule is
-#      .github/scripts/postgres_service_steps.py, whose head says what each check is for and why
-#      the revision is in the step's `env:`.
+#      whose job has no step running that script with the service's container id as its first
+#      argument, or whose read-back step does not set WORKFLOW_REPOSITORY to
+#      `${{ job.workflow_repository }}` and WORKFLOW_SHA to `${{ job.workflow_sha }}` in its own
+#      `env:`. The read-back to write passes `"$POSTGRES_CONTAINER"` under bash or sh, GitHub's
+#      default, and sets POSTGRES_CONTAINER to `${{ job.services.<service id>.id }}` in that same
+#      step's own `env:`, so no expression stands in its `run:`, which zizmor's template-injection
+#      audit flags. The rule still reads that expression written as the first argument itself. The
+#      rule is .github/scripts/postgres_service_steps.py, whose head says what each check is for,
+#      which shells read the variable, and why the revision is in the step's `env:`.
 #   8. a job that calls a reusable workflow of this repository and grants less than it declares:
 #      for each scope that workflow's own `permissions` or any of its jobs' `permissions` names,
 #      the calling job's `permissions` (the caller workflow's where the job sets none) must grant
@@ -63,9 +65,10 @@
 #      them). GitHub refuses a run whose calling job grants less than the called workflow's jobs
 #      declare, whatever their `if:`, and refuses it at startup, with no job and no check run, so
 #      a scope added to a called workflow alone stops every run of its caller with no signal on the
-#      head: .github/workflows/large-pr-lanes.yaml, which calls ci.yaml on an approval, is the
-#      caller this was written for. A caller with no `permissions` anywhere passes GitHub's
+#      head. A caller with no `permissions` anywhere passes GitHub's
 #      default, which this check cannot read, so it is refused too.
+#      The browser build and its callers also have a ceiling: contents: read only.
+#      The build must declare its own explicit permissions block.
 #   9. a job that a check main's ruleset requires is named for, read from its `name:` or, where it
 #      has none, its job id, as GitHub names it: named so as a plain word while it carries an
 #      `if:` (where the `if:` skips it, its check run, of that name, reads as a pass); named so by
@@ -95,25 +98,21 @@
 #      review of a pull request's workflow files holds back a hostile one. And a workflow
 #      that calls ci.yaml must name a job for ci-ok: its call posts `<job> / ci-ok`, which no
 #      ruleset reads, so only a job of its own holds the queue while the call runs.
-#      .github/workflows/large-pr-lanes.yaml is the file this was written for, where a `lead` that
-#      admits an approval its ci-ok does not runs every slow suite with no ci-ok holding the queue.
 #  10. in ci.yaml and every workflow of this repository it reaches through its calls (the run a
 #      pull request and the merge queue get), a line of a step's `run:` that runs `bun test`, or
 #      `bun run` of a script whose name starts with `test`, other than under
 #      .github/scripts/bun_test_run.py, which keeps bun's JUnit report with a marker of the run's
-#      start and bun's exit status beside it; a step that uses `harness-pool.sh start` to start
-#      the wrapper with no later step that runs `harness-pool.sh wait`; a job with no step that
-#      uses ./.github/actions/bun-test-reports-upload after its last bun test ends (after the
-#      pool's next wait step for a run the pool starts); the first such upload step if its name
-#      is not "Keep the bun test reports", its `if:` is not `always()`, or its `check-run-id` is
-#      not `${{ job.check_run_id }}`; and, once such a job exists, that action's own
-#      upload-artifact step when it does not upload `bun-test-reports/` as
+#      start and bun's exit status beside it; a job with no step that uses
+#      ./.github/actions/bun-test-reports-upload after its last bun test; the first such upload
+#      step if its name is not "Keep the bun test reports", its `if:` is not `always()`, or its
+#      `check-run-id` is not `${{ job.check_run_id }}`; and, once such a job exists, that
+#      action's own upload-artifact step when it does not upload `bun-test-reports/` as
 #      `bun-test-reports-<check-run-id>` with its hidden files. A step's refusal names the file,
 #      job, step number and name, and line. An action's refusal names its file and line, or only
 #      its file if it cannot be read. The rule is
 #      .github/scripts/bun_test_steps.py, whose head lists the forms it does not read; the names
-#      it holds steps and the action to are bun_test_record.py's, which every reader of the
-#      record imports, so they have one spelling.
+#      it holds steps and the action to are defined by bun_test_record.py and imported by the
+#      Python readers. The native Bun runner's report-path copy is held by its runner cases.
 #  11. in every action file of this repository (a file named action.yml or action.yaml at any depth
 #      under .github/actions), a `${{` in any value outside the three fields that take an
 #      expression: everything under `runs`, an input's `default` and an output's `value`. So the
@@ -127,27 +126,52 @@
 #      a local action's file for the inputs a step passes it, and reports nothing of this. A
 #      refusal names the file, the line of the `${{` and the field's keys.
 #
+# Rules 12 to 19 are .github/scripts/ci_workflow_rules.py's, whose functions say each in full, and
+# whose harness is .github/scripts/ci-workflow-rules.test.sh. None reads which files a change
+# touched. Rules 12, 13, 14 and 16 hold the router: ci.yaml where it holds its `changes` job,
+# and every workflow its jobs call. A ci.yaml without that job (a fixture of another rule) is held
+# to none of them. Rule 17, the browser binaries fill's texts, left with the job it held.
+#  12. a job or step of ci.yaml, or of a workflow only ci.yaml calls, gated on a push event or on
+#      github.ref being a branch ref: ci.yaml runs on no push; on a pull request and in the queue
+#      github.ref is never the branch a comparison names; and on a dispatch and the daily run, the
+#      changes job's ref step says whether the run is of main;
+#  13. a job of ci.yaml whose `if:` lacks the term that skips it on a re-run attempt of a
+#      merge-group run, and a job named for a required check that carries one;
+#  14. a cache family the fill workflow (ci-caches.yaml) saves under
+#      another key or other paths than its restores name, one nothing in ci.yaml's run restores
+#      (a composite action's restore counts), a restore of a family no save writes, a fill's
+#      own restore of the wrong shape, and a path under runner.temp, github.workspace or ~ of a
+#      family a bare job saves and a `container:` job restores, which the container sees elsewhere;
+#  15. a workflow other than ci.yaml that runs on merge_group;
+#  16. the job shapes ci-ok's accounting reads: no job ci-ok-classes.jq leaves unclassified, no
+#      old class list in the env, the report step last in every job but `changes` and the
+#      CI_OK_EXEMPT ones, the required checks' names and `if:`s, the reconcile step's `if:`,
+#      `ref_is_main` and its ref step, and ci-ok's `needs:`;
+#  18. a job that runs ./.github/actions/dispatch-results running go test other than as a line of
+#      REPORT_FORMS;
+#  19. ci-results.yaml and ci-results-push.yaml, and the program checks of .dispatch/spec, off the
+#      shape Dispatch takes a run of, letter by letter.
+#
 # A file that is not valid YAML is still measured for its bytes, and cannot be read for the other
-# faults.
+# faults; rules 12 to 19 pass over a tree that holds one.
 #
 # Scope: every file whose parent directory is .github/workflows and whose suffix is .yaml or .yml,
-# and, for rule 11 alone, every action file under .github/actions. Any other file of those
+# and, for rule 11 alone, every action file under .github/actions; rule 14 reads the composite
+# actions' cache steps too, and rule 19 the spec files of .dispatch/spec. Any other file of those
 # directories is passed over. Files are discovered by listing the directories, not by asking git,
 # so an unsnapshotted change cannot read green locally.
 #
 # Run from anywhere: .github/scripts/check-workflow-files.sh
-# CI runs it in ci.yaml's ci-filters job and in .github/workflows/workflow-files.yaml, and its tests
-# in ci.yaml's test job.
+# CI runs it in .github/workflows/workflow-files.yaml.
 set -euo pipefail
 
-# The repeated-key test is workflow_paths.repeated_keys, the same one the loader every filter
-# check reads the changes job's filters and the workflows with runs, imported from beside this
-# script's own file: a test fixture links only this script in, and the link leads back to the
-# module CI runs. Rule 7 is postgres_service_steps.py and rule 10 is bun_test_steps.py, both
-# imported from there the same way, and rule 7 reads its command line from the
-# postgres-service-settings.sh beside this file. Resolved before the cd, which would leave a
-# relative $0 naming nothing. PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__
-# in the tree.
+# The repeated-key test is workflow_paths.repeated_keys, the same one every workflow check reads
+# the workflows with, imported from beside this script's own file: a test fixture links only this
+# script in, and the link leads back to the module CI runs. Rule 7 is postgres_service_steps.py,
+# rule 10 is bun_test_steps.py and rules 12 to 19 are ci_workflow_rules.py, all imported from there
+# the same way, and rule 7 reads its command line from the postgres-service-settings.sh beside
+# this file. Resolved before the cd, which would leave a relative $0 naming nothing.
+# PYTHONDONTWRITEBYTECODE keeps the import from leaving a __pycache__ in the tree.
 scripts=$(dirname "$(readlink -f "$0")")
 
 cd "$(dirname "$0")/../.."
@@ -160,6 +184,7 @@ import sys
 from pathlib import Path
 
 import yaml
+import ci_workflow_rules
 from bun_test_steps import Census, check_bun_test_steps, check_upload_action
 from postgres_service_steps import SETTINGS, check_postgres_services, service_command
 from workflow_paths import (MERGE_GROUP_CHECK_IF, MERGE_GROUP_CHECKS, REQUIRED_CHECKS, events, mapping_get,
@@ -192,21 +217,19 @@ documents: dict[Path, object] = {}
 
 
 def escape_message(value: str) -> str:
-    """A workflow command's message, escaped as ci_filter_coverage.py's escape_annotation_message
-    does: `%`, CR and LF, and the legacy `##[` command, which the runner recognises anywhere in a
-    line. A message can hold YAML text (a repeated key, a `uses:` value), and the runner reads
-    each line of a step's output as a command of its own, so a key holding a newline would start
-    one. This is a copy rather than an import because this check runs when ci.yaml cannot, and
-    importing the filter engine would tie it to the files the filter checks read."""
+    """A workflow command's message, escaped: `%`, CR and LF, and the legacy `##[` command, which
+    the runner recognises anywhere in a line. A message can hold YAML text (a repeated key, a
+    `uses:` value), and the runner reads each line of a step's output as a command of its own, so
+    a key holding a newline would start one. Rules 12 to 19's refusals are printed through it
+    too."""
     return (
         value.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A").replace("##[", "%23%23%5B")
     )
 
 
 def escape_property(value: str) -> str:
-    """A property's value, escaped as ci_filter_coverage.py's escape_property does: the message
-    escape above, then `:` and `,`, since the runner ends the properties at `::` and splits them
-    on `,`."""
+    """A property's value, escaped: the message escape above, then `:` and `,`, since the runner
+    ends the properties at `::` and splits them on `,`."""
     return escape_message(value).replace(":", "%3A").replace(",", "%2C")
 
 
@@ -253,10 +276,12 @@ def loaded(path: Path) -> object:
     return documents[path]
 
 
-def check_folded_keys(path: Path, root: object) -> None:
+def check_folded_keys(path: Path, root: object) -> bool:
     """Every mapping reachable from the document, sequences included: two keys equal after
     upper-casing are two keys GitHub's parser reads as one, and it refuses the file. Each node is
-    visited once, so a mapping an alias repeats is reported once and a recursive alias ends."""
+    visited once, so a mapping an alias repeats is reported once and a recursive alias ends.
+    Returns True when any repeated key was found."""
+    found = False
     stack = [root]
     seen: set[int] = set()
     while stack:
@@ -266,6 +291,7 @@ def check_folded_keys(path: Path, root: object) -> None:
         seen.add(id(node))
         if isinstance(node, yaml.MappingNode):
             for first, name in repeated_keys(node, lambda key: key.value.upper()):
+                found = True
                 line = name.start_mark.line + 1
                 problem(
                     path,
@@ -282,7 +308,7 @@ def check_folded_keys(path: Path, root: object) -> None:
                 stack.append(value)
         elif isinstance(node, yaml.SequenceNode):
             stack.extend(node.value)
-
+    return found
 
 def local_callee(uses: str) -> Path | None:
     """A call this repository holds the file for, which is followed; anything else (an
@@ -300,6 +326,8 @@ SCOPES = (
 )
 LEVELS = {"none": 0, "read": 1, "write": 2}
 LEVEL_NAMES = {level: name for name, level in LEVELS.items()}
+BROWSER_BUILD = Path(".github/workflows/browser-image.yaml")
+BROWSER_BUILD_MAX = {"contents": LEVELS["read"]}
 
 
 def granted(block: object) -> dict[str, int]:
@@ -315,14 +343,27 @@ def granted(block: object) -> dict[str, int]:
     return {}
 
 
+def check_browser_permissions(path: Path, holder: str, block: object) -> None:
+    too_much = sorted(scope for scope, level in granted(block).items()
+                      if level > BROWSER_BUILD_MAX.get(scope, 0))
+    if block is None or too_much:
+        reason = f"grants extra permissions ({', '.join(too_much)})" if too_much else "uses default permissions"
+        allowed = ", ".join(f"{scope}: {LEVEL_NAMES[level]}" for scope, level in sorted(BROWSER_BUILD_MAX.items()))
+        problem(path, f"{path}: {holder} {reason}; the browser build permits only "
+                      f"{allowed}." + limits(path))
+
+
 def check_call_permissions(path: Path, document: dict, jobs: dict) -> None:
-    """Rule 8: each job of `path` that calls a workflow of this repository grants, scope by scope,
-    at least what that workflow's `permissions` and its jobs' `permissions` declare."""
+    """Rule 8: callers grant each scope their callee declares.
+    Browser-build callers must also stay within BROWSER_BUILD_MAX."""
     for job_id, job in jobs.items():
         uses = job.get("uses") if isinstance(job, dict) else None
         callee = local_callee(uses.strip()) if isinstance(uses, str) else None
         if callee is None or not callee.is_file():
             continue
+        block = job["permissions"] if "permissions" in job else document.get("permissions")
+        if callee == BROWSER_BUILD and block is not None:
+            check_browser_permissions(path, f"job '{job_id}'", block)
         # A callee that does not load is named by that file's own read. One that is no mapping (a
         # file of comments alone loads as None, a list as a list) declares no scope; rule 3 lets
         # such a file through, so it is read as declaring nothing.
@@ -334,13 +375,12 @@ def check_call_permissions(path: Path, document: dict, jobs: dict) -> None:
         called_jobs = called.get("jobs")
         bodies = called_jobs.values() if isinstance(called_jobs, dict) else ()
         blocks += [body.get("permissions") for body in bodies if isinstance(body, dict)]
-        for block in blocks:
-            for scope, level in granted(block).items():
+        for callee_block in blocks:
+            for scope, level in granted(callee_block).items():
                 need[scope] = max(need.get(scope, 0), level)
         if not any(need.values()):
             continue
         declared = ", ".join(f"{s}: {LEVEL_NAMES[n]}" for s, n in sorted(need.items()) if n)
-        block = job["permissions"] if "permissions" in job else document.get("permissions")
         if block is None:
             problem(path, f"{path}: job '{job_id}' calls {callee}, which declares {declared}, and "
                           f"names no `permissions`, nor does its workflow, so GitHub hands it the "
@@ -776,7 +816,7 @@ SCOPE = ({ROUTER} | {Path(called) for called in unique_callees(ROUTER) if Path(c
          if ROUTER.is_file() else set())
 census = Census()
 
-
+bad_workflow_yaml = False
 for path in targets:
     size = path.stat().st_size
     if size > GITHUB_CAP:
@@ -801,6 +841,7 @@ for path in targets:
 
     node, error = composed(path)
     if error is not None:
+        bad_workflow_yaml = True
         if isinstance(error, yaml.YAMLError):
             problem(
                 path,
@@ -814,7 +855,8 @@ for path in targets:
     if node is None:
         continue
 
-    check_folded_keys(path, node)
+    if check_folded_keys(path, node):
+        bad_workflow_yaml = True
     check_timeout_variables(path, node, REACHERS)
     check_postgres_services(path, node, COMMAND, problem, runs_any)
     if path in SCOPE:
@@ -832,8 +874,15 @@ for path in targets:
     # Rules 8 and 9 read the file's jobs as values, loaded once; the file composed above, so a
     # load that still fails (a tag no constructor takes) leaves them nothing to read.
     document = loaded(path)
+    if document is None:
+        bad_workflow_yaml = True
     jobs = document.get("jobs") if isinstance(document, dict) else None
     if isinstance(jobs, dict):
+        if path == BROWSER_BUILD:
+            check_browser_permissions(path, "the workflow", document.get("permissions"))
+            for job_id, job in jobs.items():
+                if isinstance(job, dict) and "permissions" in job:
+                    check_browser_permissions(path, f"job '{job_id}'", job["permissions"])
         check_call_permissions(path, document, jobs)
         check_one_condition(path, jobs)
         if set(map(str, events(document))) != {"workflow_call"}:
@@ -845,6 +894,21 @@ for path in actions:
 # Rule 10's last refusal, once: the action every such job keeps its reports with.
 if census.jobs:
     check_upload_action(problem)
+
+# Rules 12 to 19, ci_workflow_rules.py's, over the tree at the working directory: each refusal
+# names the file it is about, as every refusal above does. Reuse the already-parsed workflow
+# documents when every workflow file parsed cleanly with no repeated keys.
+preloaded = (
+    {path.as_posix(): documents.get(path) for path in targets}
+    if not bad_workflow_yaml
+    and WORKFLOWS.is_dir()
+    and not any(p.is_dir() and p.suffix in SUFFIXES for p in WORKFLOWS.iterdir())
+    else None
+)
+router_problems, router_report = ci_workflow_rules.check(documents=preloaded)
+for annotation in router_problems:
+    location = f" file={escape_property(annotation.file)}" if annotation.file else ""
+    problems.append(f"::{annotation.severity}{location}::{escape_message(annotation.message)}")
 
 if problems:
     for annotation in problems:
@@ -869,7 +933,8 @@ print(
     f"at most {CALL_LIMIT} unique reusable workflows, set JOB_TIMEOUT_MINUTES and "
     f"STEP_TIMEOUT_MINUTES to the timeout-minutes they stand for, start every Postgres service on "
     f"{SETTINGS}'s command line with a step that reads it back, grant each workflow they call "
-    f"every scope it declares, write one condition in a job's name and in every `if:` beside it, "
+    f"every scope it declares, keep the browser build and its callers within contents: read, "
+    f"write one condition in a job's name and in every `if:` beside it, "
     f"and {kept}"
 )
 print(
@@ -877,5 +942,13 @@ print(
     f"input's `default` and an output's `value`" if actions else
     f"action files UNKNOWN: there is no file named action.yml or action.yaml under {ACTIONS}, so "
     f"rule 11 read none"
+)
+router = os.path.join(WORKFLOWS, "ci.yaml")
+print(
+    f"{router} and the workflows it calls gate no job or step on a push, skip every job on a "
+    f"re-run attempt of a merge-group run, restore only what a fill saves under the same key and "
+    f"paths and keep the job shapes ci-ok's accounting reads; no other workflow runs on a merge "
+    f"group; " + "; ".join(router_report)
+    + "; and the results workflows hold rule 19"
 )
 PY

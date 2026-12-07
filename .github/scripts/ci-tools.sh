@@ -112,10 +112,14 @@
 #
 # THE PUBLIC FUNCTIONS.
 #
-#   ci_tools_field <row> <field>          one field of that row of the manifest, and the
-#                                         manifest's own `registry` under that name. A field
-#                                         the manifest leaves null reads as an empty string.
+#   ci_tools_field <row> <field>          one field of that row of the manifest, a row of
+#                                         `tools:` or of `pins:`, and the manifest's own
+#                                         `registry` under that name. A field the manifest
+#                                         leaves null reads as an empty string.
 #   ci_tools_digest <row>                 that row's pinned digest.
+#   ci_tools_github_pin <row>             that row's tool as github:<owner>/<repo>@<version>,
+#                                         the pin mise's github backend and the worker image's
+#                                         build name it by.
 #   ci_tools_check_quint_pairing <manifest>
 #                                         each Quint pairing mismatch as row, field and message,
 #                                         tab-separated; nonzero with a diagnostic on a read error.
@@ -164,8 +168,8 @@
 #                                         as its bearer, the answer's headers in <headers>. The
 #                                         bearer goes with the first request alone, and a
 #                                         redirect to an https store is followed with none.
-#                                         .github/scripts/mirror-ci-tools.sh and the
-#                                         tool-fallback job read the package with it.
+#                                         .github/scripts/mirror-ci-tools.sh and the x86_64
+#                                         tool fallback proof read the package with it.
 #   ci_tools_token_of <file>              the `.token` of a registry token response. It is the
 #                                         one reader of such an answer this repository has, and
 #                                         ci_tools_ghcr_token below reads every token with it.
@@ -330,7 +334,10 @@ try:
 except OSError as error:
     sys.stderr.write(f"::error::ci-tools: {want}: this run cannot read {path} ({error})\n")
     raise SystemExit(1)
-rows = {row.get("name"): row for row in document.get("tools") or []}
+# A row of `pins:` is read here too, so ci_tools_field answers a field of it. Such a row pins a
+# tool no install fetches through this helper and carries no source, so a fetch of one is refused
+# by the first field it lacks.
+rows = {row.get("name"): row for row in (document.get("tools") or []) + (document.get("pins") or [])}
 row = rows.get(want)
 if row is None:
     held = ", ".join(sorted(name for name in rows if name)) or "no row at all"
@@ -378,6 +385,40 @@ ci_tools_field() {
   local value
   ci_tools__read value "$1" "$2" || return 1
   printf '%s\n' "$value"
+}
+
+# ci_tools_github_pin <row>: that row's tool as mise's github backend and the worker image's build
+# name it, github:<owner>/<repo>@<version>: the repository of the first of the row's `primary`,
+# `mirror_from` and `url`, in that order, that is a GitHub release-asset address, at the row's
+# version. That address's tag must be `v` and the version. tools/bazelci/pins's githubTool reads
+# the worker image's JJ_TOOL, GH_STACK_TOOL and OMP_TOOL by this same rule.
+ci_tools_github_pin() {
+  if [ "$#" -ne 1 ]; then
+    ci_tools__error "ci_tools_github_pin takes a row, and this call gave $#"
+    return 1
+  fi
+  local row=$1 key value field version
+  local -A address=()
+  ci_tools__row "$row" || return 1
+  while IFS=$'\t' read -r key value; do
+    case $key in primary | mirror_from | url) address[$key]=$value ;; esac
+  done <<<"$ci_tools__row_fields"
+  ci_tools__read version "$row" version || return 1
+  if [ -z "$version" ]; then
+    ci_tools__error "$row: this row carries no version, so it has no github:<owner>/<repo>@<version> pin"
+    return 1
+  fi
+  for field in primary mirror_from url; do
+    [[ ${address[$field]:-} =~ ^https://github\.com/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/releases/download/([^/]+)/[^/]+$ ]] || continue
+    if [ "${BASH_REMATCH[2]}" != "v$version" ]; then
+      ci_tools__error "$row: this row's $field names the tag ${BASH_REMATCH[2]}, and the row's version is $version, whose tag is v$version"
+      return 1
+    fi
+    printf 'github:%s@%s\n' "${BASH_REMATCH[1]}" "$version"
+    return 0
+  done
+  ci_tools__error "$row: this row names no GitHub release asset in its primary, mirror_from or url, so it has no github:<owner>/<repo>@<version> pin"
+  return 1
 }
 
 ci_tools_check_quint_pairing() {
@@ -892,7 +933,7 @@ ci_tools_blob_url() {
 # ci_tools_registry_head <token> <headers> <url> [curl argument…]: the HTTP status of one HEAD of
 # the package, with <token> as its bearer and the answer's headers in the file <headers>. It is
 # the HEAD .github/scripts/mirror-ci-tools.sh reads a blob and a tag with, and the one the
-# tool-fallback job (.github/workflows/ci-job-tool-fallback.yaml) reads each copy with. The curl
+# tool fallback proof (//.github/ci/jobs:tool_fallback_test) reads each copy with. The curl
 # arguments, an `Accept` header for a manifest, carry no credential.
 # The bearer reaches curl on standard input from printf, a shell builtin, so it is in no
 # process's command line, and it goes with the first request alone, which follows no redirect.

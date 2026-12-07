@@ -1,10 +1,5 @@
 package textcheck
 
-// This test reads the merged-new-work migration through migrations.WayBack, as the other ways back
-// of this package do, and the guide and the rollback files under ../../../.., so those are its rows.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheMergedNewWorkWayBackIsOneTextInTheHeaderAndTheGuide (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheMergedNewWorkWayBackIsOneTextInTheHeaderAndTheGuide (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-
 import "testing"
 
 // The way back of the release that adds the request kind, the merge read kind and the never-merged

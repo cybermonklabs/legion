@@ -60,8 +60,8 @@ test("a resend whose URL setting carries user info of any length prints no comma
 })
 
 /** The zsh this row runs the resend command under: `LEGION_TEST_ZSH`, else the one on PATH.
- *  GitHub Actions' claude-envoy job installs one (`ci-job-claude-envoy.yaml`), so there a missing
- *  zsh fails the row rather than skipping it. */
+ *  `//packages/claude-envoy:bun_test` holds one (`bazel/tools/defs.bzl`), so on GitHub Actions a
+ *  missing zsh fails the row rather than skipping it. */
 const zsh = process.env["LEGION_TEST_ZSH"] ?? Bun.which("zsh")
 
 /** A stand-in `bun` that writes the ENVOY_CONFIG_FILE it was given and then its arguments, each

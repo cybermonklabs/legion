@@ -20,7 +20,6 @@
 # with neither header). It refuses a call of any other shape, and logs each call to `calls`.
 #
 # Run from anywhere: .github/scripts/private-names-sweep.test.sh
-# CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
 

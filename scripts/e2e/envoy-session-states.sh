@@ -560,9 +560,10 @@ topics_hold() {
 # ---- NATS, straight ------------------------------------------------------------------------------
 # Two reads this proof cannot make over HTTP: a publish onto a role's topic that never asks the
 # listener at all, and the role claim as the `envoy_roles` bucket really holds it. Both run the
-# NATS client this repository already depends on, from the checkout, so neither needs a `nats` CLI.
+# NATS client the checkout's scripts workspace installs (scripts/package.json) from that directory,
+# so neither needs a `nats` CLI; the watchers below run it the same way.
 nats_publish() {
-  (cd "$root" && ESS_NATS_URL=$nats_url ESS_TOPIC=$1 ESS_BODY=$2 bun -e '
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_TOPIC=$1 ESS_BODY=$2 bun -e '
     import { connect } from "nats";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
     nc.publish(process.env.ESS_TOPIC, new TextEncoder().encode(process.env.ESS_BODY ?? ""));
@@ -574,7 +575,7 @@ nats_publish() {
 # role_record ROLE prints the role's claim record as envoy_roles holds it, and nothing when the
 # bucket holds no key for it.
 role_record() {
-  (cd "$root" && ESS_NATS_URL=$nats_url ESS_ROLE=$1 bun -e '
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_ROLE=$1 bun -e '
     import { connect } from "nats";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
     const kv = await nc.jetstream().views.kv("envoy_roles", { bindOnly: true });
@@ -590,7 +591,7 @@ role_record() {
 watch_exceptions() {
   : >"$work/exceptions.jsonl"
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
-  (cd "$root" && ESS_NATS_URL=$nats_url ESS_OUT=$work/exceptions.jsonl exec bun -e '
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_OUT=$work/exceptions.jsonl exec bun -e '
     import { appendFileSync } from "node:fs";
     import { connect } from "nats";
     const nc = await connect({ servers: process.env.ESS_NATS_URL });
@@ -822,11 +823,11 @@ if [ -n "$needs_dispatch" ]; then
   mkdir -p "$work/web-dist"
   keep_port dispatch_keeper dispatch_port
   # Dispatch is given the windows the two listeners judge a record by, as a deployment must give
-  # them the same (ENVOY_SESSION_LIVE_WINDOW, ENVOY_SESSION_GONE_HORIZON, cmd/dispatch/settings.go):
-  # its outbox reads the role and session buckets itself to resolve a role route's holder
-  # (roleHolderWindows, roles.NewBuckets), and at its own five-minute default it would call a
-  # holder live that both listeners already read unresponsive and forward a role-routed event at a
-  # session that answers nothing.
+  # them the same (ENVOY_SESSION_LIVE_WINDOW, ENVOY_SESSION_GONE_HORIZON,
+  # cmd/dispatch/settings_envoy.go): its outbox reads the role and session buckets itself to
+  # resolve a role route's holder (roleHolderWindows, roles.NewBuckets), and at its own five-minute
+  # default it would call a holder live that both listeners already read unresponsive and forward a
+  # role-routed event at a session that answers nothing.
   start_kept dispatch dispatch_keeper DISPATCH_LISTEN_FD -- env -i PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work" \
     XDG_CONFIG_HOME=/nonexistent XDG_DATA_HOME=/nonexistent DISPATCH_LISTEN_FD=3 \
     DATABASE_URL="$database_url" DISPATCH_AGENT_TOKEN="$(cat "$work/dispatch-token")" \
@@ -1373,7 +1374,7 @@ check_stored_deliveries_arrive_once() {
 watch_role_forwards() {
   : >"$work/role-forwards.jsonl"
   # shellcheck disable=SC2016 # the bun program is passed verbatim; ${…} inside it is JavaScript's
-  (cd "$root" && ESS_NATS_URL=$nats_url ESS_SUBJECT="notifications.agent.$1" \
+  (cd "$root/scripts" && ESS_NATS_URL=$nats_url ESS_SUBJECT="notifications.agent.$1" \
     ESS_OUT=$work/role-forwards.jsonl exec bun -e '
     import { appendFileSync } from "node:fs";
     import { connect } from "nats";

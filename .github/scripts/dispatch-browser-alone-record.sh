@@ -1,21 +1,18 @@
 #!/usr/bin/env bash
-# What an alone leg's run left behind: the stack's own server logs, in the job's own log and
-# copied into the one record directory the upload after it takes, beside the sampler's two files
-# the browser step already wrote there.
+# What an alone leg's run left behind: the stack's own server logs, in the leg's own log and
+# copied into the one record directory the leg keeps, beside the sampler's two files the run
+# already wrote there.
 #
-# Who runs it: the step "What the run left behind" of .github/workflows/dispatch-browser.yaml's
-# alone job; .github/ci-notes/dispatch-browser.md#what-the-alone-job-collects-after-a-run says why
-# it runs on every leg and not on a failed one alone. It takes
-# no argument: $RUNNER_TEMP is where the browser step before it wrote the run directory and the
-# sampler's two files.
-# The runner sets $RUNNER_TEMP for every step.
+# Who runs it: .github/scripts/dispatch-browser-alone-suite.sh, after its run, which copies the
+# record under the target's test outputs
+# (.github/ci-notes/dispatch-browser.md#what-a-leg-keeps-after-its-run). It takes no argument:
+# $RUNNER_TEMP is where the run wrote the run directory and the sampler's two files, which the
+# suite sets to the test's own $TEST_TMPDIR.
 #
-# The shard job's step of this name is .github/scripts/dispatch-browser-shard-record.sh, a
-# script of its own: that job runs a file store beside its stacks, and collects its log too,
-# while no store runs on this job's machine.
+# The shard legs' record is .github/scripts/dispatch-browser-shard-record.sh, a script of its own:
+# a shard leg runs a file store beside its stacks, and collects its log too.
 #
 # Run from anywhere, with $RUNNER_TEMP set: .github/scripts/dispatch-browser-alone-record.sh
-# CI runs it in dispatch-browser.yaml's alone job, at the step "What the run left behind".
 set -euo pipefail
 
 echo "=== $RUNNER_TEMP ==="

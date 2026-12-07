@@ -20,7 +20,7 @@ A product bound the test does not mean to race takes a value past any run throug
 A test in `internal/dispatch/docs`, and a helper it calls (`storetest`, `lockstep`, `docstest`), registers its cleanups with `testcleanup.Add(t, f)`, not `t.Cleanup(f)`.
 testing keeps a finished parallel test, and every closure its cleanups captured, until the package's last parallel test ends, so a document service, a room of a 400 KB document or a peer that a cleanup shuts down stays live for the rest of the run;
 `testcleanup.Add` lets go of it once the cleanup has run.
-Under the race detector every live byte costs about three (the heap and the detector's shadow of it), and envoy-go-race-docs fails its step when the binary passes 8 GB (`.github/workflows/ci-job-envoy-go-race-docs.yaml`).
+Under the race detector every live byte costs about three (the heap and the detector's shadow of it), and its configuration, arm64-race-docs, fails the target when the binary passes 8 GB (its `RACE_MEM_LIMIT_KB` in `.github/ci/configurations.json`, which `.github/scripts/race_memory.py` reads).
 
 A docs test stays serial, and says so on its first line with what it measured, when run alone it adds far more memory than the others:
 a few hundred megabytes or more of live heap after a collection, about three times that under the race detector.

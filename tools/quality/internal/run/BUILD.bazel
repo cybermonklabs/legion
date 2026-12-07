@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "run",
+    srcs = [
+        "env.go",
+        "run.go",
+        "select.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/quality/internal/run",
+    visibility = ["//tools/quality:__subpackages__"],
+    deps = [
+        "//tools/quality/internal/census",
+        "//tools/quality/internal/diag",
+        "//tools/quality/internal/gitx",
+    ],
+)
+
+go_test(
+    name = "run_test",
+    srcs = [
+        "env_test.go",
+        "run_test.go",
+    ],
+    embed = [":run"],
+    deps = [
+        "//tools/quality/internal/census",
+        "//tools/quality/internal/diag",
+        "//tools/quality/internal/gitx",
+        "//tools/quality/internal/testgit",
+    ],
+)

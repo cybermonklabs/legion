@@ -1,0 +1,14 @@
+# The targets that fetch at their own run time (targets.json), which MODULE.bazel's
+# @cache_fetch_drill (repositories.bzl) reads to write each one's marker, and which
+# //tools/bazelci/fetch:fetch_test holds to R13's eight exceptions.
+exports_files(
+    ["targets.json"],
+    visibility = ["//tools/bazelci/fetch:__pkg__"],
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)

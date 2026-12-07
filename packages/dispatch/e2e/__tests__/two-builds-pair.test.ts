@@ -5,9 +5,9 @@
  *  Each row builds its dists in a directory of its own from the fixtures under
  *  `fixtures/two-builds-pair/<name>/`: `index.html` copied as Vite wrote it, and `assets.txt`,
  *  the dist's file list with the compressed copies and source maps left out. They are captured
- *  from `bun run build:web` (for `head`) and
- *  `packages/envoy/scripts/build-dispatch-build.sh --commit legion-envoy-v35.106.0 --out <dir>`
- *  (for the release) by copying `index.html` and running
+ *  from `bun run build:web` (for `head`) and the build of legion-envoy-v35.106.0 from its
+ *  `git archive` by `packages/envoy/scripts/build-dispatch-build.sh --archive` (for the release;
+ *  e2e/README.md gives the commands) by copying `index.html` and running
  *  `find assets -type f ! -name '*.br' ! -name '*.gz' ! -name '*.map' | LC_ALL=C sort > assets.txt`
  *  inside the dist directory. A file's bytes are its own path, unless the row sets them, so two
  *  dists hold a file with the same bytes exactly where both lists name it.
