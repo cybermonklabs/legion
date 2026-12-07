@@ -223,7 +223,7 @@ func TestFindQuoteHeadingMarkerToleratesInlineMarkdownAndWhitespace(t *testing.T
 func TestFindQuoteHeadingMarkerMatchesWholeTitlesOnly(t *testing.T) {
 	backLinks := "# Back-links in issue specs\n\nA spec links back to its issue.\n\n## Back-link\n\nEach issue lists its specs.\n"
 	heading := func(level int, value string) *Node {
-		return &Node{Type: "heading", Attrs: Attrs{"level": level}, Children: []*Node{{Type: "text", Text: value}}}
+		return &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(float64(level))}}, Children: []*Node{{Type: "text", Text: value}}}
 	}
 	for _, test := range []struct {
 		name, markdown string
@@ -333,7 +333,7 @@ func TestFindHeadingMatchesTitleAcrossLevels(t *testing.T) {
 	}
 }
 
-func TestListMarksAndMarkAttrs(t *testing.T) {
+func TestListMarksAndFindMarkAttrs(t *testing.T) {
 	t.Parallel()
 	doc, err := FromJSON(fixtureNamed(t, "marks").PMJSON)
 	if err != nil {
@@ -347,11 +347,11 @@ func TestListMarksAndMarkAttrs(t *testing.T) {
 	if got := ListMarks(doc); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ListMarks = %v, want %v", got, want)
 	}
-	attrs, ok := MarkAttrs(doc, "proofSuggestion", "s1")
-	if !ok || attrs["kind"] != "replace" || attrs["by"] != "session:01a0" {
-		t.Fatalf("MarkAttrs = %v %v", attrs, ok)
+	attrs, ok := FindMarkAttrs(doc, "proofSuggestion", "s1")
+	if !ok || attrsOf[SuggestionMarkAttrs](attrs.Core).Kind.Value() != "replace" || attrs.By().Value() != "session:01a0" {
+		t.Fatalf("FindMarkAttrs = %v %v", attrs, ok)
 	}
-	if _, ok := MarkAttrs(doc, "proofComment", "nope"); ok {
+	if _, ok := FindMarkAttrs(doc, "proofComment", "nope"); ok {
 		t.Fatal("unknown id must not resolve")
 	}
 }
@@ -376,7 +376,7 @@ func TestMarkRangeThenFindMark(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc.Transact(func(txn *crdt.Transaction) {
-		err = MarkRange(txn, frag, rangeBrown, Mark{Type: "dispatchAsk", Attrs: Attrs{"id": "a1", "by": "session:x"}})
+		err = MarkRange(txn, frag, rangeBrown, Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("a1"), By: Some("session:x")}}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -432,7 +432,7 @@ func TestFindMarkSpansTextblocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	doc.Transact(func(txn *crdt.Transaction) {
-		err = MarkRange(txn, fragment, range_, Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:alice"}})
+		err = MarkRange(txn, fragment, range_, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -452,8 +452,8 @@ func TestFindMarkSpansTextblocks(t *testing.T) {
 // whole text.
 func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 	t.Parallel()
-	bob := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:bob"}}
-	alice := Mark{Type: "proofComment", Attrs: Attrs{"id": "c2", "by": "user:alice"}}
+	bob := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:bob")}}}
+	alice := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c2"), By: Some("user:alice")}}}
 	for name, shared := range map[string][]Mark{"bob first": {bob, alice}, "alice first": {alice, bob}} {
 		t.Run(name, func(t *testing.T) {
 			doc := &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{
@@ -467,8 +467,8 @@ func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 			if got, quote, ok := FindMark(doc, "proofComment", "c2"); !ok || quote != "brown fox" || got != (Range{From: 7, To: 16}) {
 				t.Fatalf("FindMark(c2) = %v %q %t, want {7 16} \"brown fox\" true", got, quote, ok)
 			}
-			if attrs, ok := MarkAttrs(doc, "proofComment", "c2"); !ok || attrs["by"] != "user:alice" {
-				t.Fatalf("MarkAttrs(c2) = %v %t, want Alice's", attrs, ok)
+			if attrs, ok := FindMarkAttrs(doc, "proofComment", "c2"); !ok || attrs.By().Value() != "user:alice" {
+				t.Fatalf("FindMarkAttrs(c2) = %v %t, want Alice's", attrs, ok)
 			}
 			covering, spans := MarksCovering(doc, Range{From: 7, To: 12})
 			if len(covering) != 2 || !containsSameMark(covering, bob) || !containsSameMark(covering, alice) || len(spans) != 0 {
@@ -490,8 +490,8 @@ func TestMarkRangeKeepsAnotherMarkOfTheTypeOnTheSameText(t *testing.T) {
 	t.Parallel()
 	for _, markType := range []string{"proofComment", "proofSuggestion", "dispatchAsk"} {
 		t.Run(markType, func(t *testing.T) {
-			first := Mark{Type: markType, Attrs: Attrs{"id": "m1", "by": "user:bob"}}
-			second := Mark{Type: markType, Attrs: Attrs{"id": "m2", "by": "user:alice"}}
+			first := Mark{Type: markType, Attrs: decodeMarkAttrs(markType, map[string]any{"id": "m1", "by": "user:bob"}, false)}
+			second := Mark{Type: markType, Attrs: decodeMarkAttrs(markType, map[string]any{"id": "m2", "by": "user:alice"}, false)}
 			marked := func(t *testing.T) (*crdt.Doc, *crdt.YXmlFragment) {
 				t.Helper()
 				doc := crdt.New()
@@ -997,7 +997,7 @@ func TestMarkRangeSupportsCodeBlocksAndMultipleBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.Transact(func(txn *crdt.Transaction) {
-		err = MarkRange(txn, frag, code, Mark{Type: "proofComment", Attrs: Attrs{"id": "code", "by": "session:x"}})
+		err = MarkRange(txn, frag, code, Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("code"), By: Some("session:x")}}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1011,7 +1011,7 @@ func TestMarkRangeSupportsCodeBlocksAndMultipleBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	state.Transact(func(txn *crdt.Transaction) {
-		err = MarkRange(txn, frag, Range{From: one.From, To: two.To}, Mark{Type: "dispatchAsk", Attrs: Attrs{"id": "both", "by": "session:x"}})
+		err = MarkRange(txn, frag, Range{From: one.From, To: two.To}, Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("both"), By: Some("session:x")}}})
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1049,7 +1049,7 @@ func TestAMarkNotAllowedWhereItsTextStandsIsTheOnlyErrMarkNotAllowed(t *testing.
 	mark := func(r Range, markType string) error {
 		var err error
 		state.Transact(func(txn *crdt.Transaction) {
-			err = MarkRange(txn, frag, r, Mark{Type: markType, Attrs: Attrs{"id": "m1", "by": "session:x"}})
+			err = MarkRange(txn, frag, r, Mark{Type: markType, Attrs: decodeMarkAttrs(markType, map[string]any{"id": "m1", "by": "session:x"}, false)})
 		})
 		return err
 	}

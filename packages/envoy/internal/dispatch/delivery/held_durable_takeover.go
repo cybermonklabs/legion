@@ -9,11 +9,13 @@ package delivery
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // consumerInfo is the request for the durable's state, on the context call.
@@ -125,18 +127,18 @@ func (d *heldDurable) takeOver(ctx context.Context) {
 // The bounds on finishTakeOver and keepDurable, the steps of a take-over that make the durable
 // deliver to this intake under its consumer lease.
 //
-// takeOverFinishWithin ends the context each of them runs its steps on (retryHeld). It is under
-// intakeHoldTTL - intakeHoldMargin, how long a hold lasts from its taking or its last renewal, and
-// retryHeld starts no try once the hold's loss deadline has passed. It is also inside
-// intakeStopBudget, and so inside stopGrace (cmd/dispatch), since a stop that comes meanwhile
-// waits for it to end.
+// takeOverFinishWithin ends the context each of them runs its steps on (retryHeld), on the hold's
+// clock (heldDurable.holdClock). It is under intakeHoldTTL - intakeHoldMargin, how long a hold lasts
+// from its taking or its last renewal, and retryHeld starts no try once the hold's loss deadline has
+// passed. It is also inside intakeStopBudget, and so inside stopGrace (cmd/dispatch), since a stop
+// that comes meanwhile waits for it to end.
 //
-// takeOverCallTimeout is the longest a try's context lasts (retryHeld), so that a call that draws
-// no answer leaves room for the tries after it. A bind's try (subscribeHeld) takes no context, and
-// so no such bound.
+// takeOverCallTimeout is the longest a try's context lasts on that clock (retryHeld), so that a call
+// that draws no answer leaves room for the tries after it. A bind's try (subscribeHeld) takes no
+// context, and so no such bound.
 //
-// takeOverFirstRetry and takeOverLastRetry are the waits between tries that retryHeld starts at and
-// doubles up to.
+// takeOverFirstRetry and takeOverLastRetry are the waits between tries, on the hold's clock, that
+// retryHeld starts at and doubles up to.
 const (
 	takeOverFinishWithin = 10 * time.Second
 	takeOverCallTimeout  = 3 * time.Second
@@ -153,24 +155,50 @@ const (
 // runs under retryHeld. It runs on a context of its own rather than the run's, so a stop that
 // comes while the durable is deleted does not leave it so.
 // Every step is safe to try again: a delete of a durable already gone succeeds, and a create of
-// a durable that a timed-out try did create, with this same config, returns that durable.
+// a durable that a timed-out try did create, with this same config, returns that durable (made
+// again when it has delivered already, below).
 //
 // When it gives up with the durable absent, the hold's token keeps the start it records
 // (intakeHoldToken), and the next take-over of this build reads it there (createStart,
 // TestATakeOverWhoseCreateFailsLeavesTheFloorToTheNextHolder).
+//
+// A create whose answer reports a delivery made a durable with state this take-over did not give
+// it, and the create step makes that durable again. nats-server v2.15.1 takes the answer of a
+// durable it makes afresh before the durable's delivery loop starts (consumer.go:1910, :1921), so
+// that answer reports nothing delivered. But a delete takes the consumer out of the stream under
+// the stream's lock (consumer.go:6852) and removes its store directory only later, outside that
+// lock (consumer.go:6887, filestore.go:14609); the server answers the delete once the directory is
+// gone (jetstream_api.go:5835-5841). A create of the same name in between reuses the directory
+// (filestore.go:13523), loads the deleted consumer's state from it (filestore.go:13625) and applies
+// it (consumer.go:1350-1353): the durable resumes the deleted one's delivered and ack-floor
+// sequences, ignores create's start (OptStartSeq), and holds each message the deleted one had
+// pending until its ack wait. The delete step lets a create into that gap when a try gives up
+// waiting for its delete's answer and the next try answers ErrConsumerNotFound while the first
+// delete still runs. So the create step deletes a durable whose answer reports a delivery
+// (deliveredNothing), waits for that delete's answer within the try, and fails, naming what the
+// durable resumed, and retryHeld's next try creates it again. The one edge: a durable that an
+// earlier try of this same take-over made, whose answer that try did not get, and that has
+// delivered since, is made again too, and redelivers from create's start what it had delivered:
+// at least once, as every take-over is
+// (TestATakeOverWhoseCreateResumesADeletedDurablesStateCreatesItAgain). A take-over that keeps the
+// durable (keepDurable) creates nothing, so this does not reach it.
 func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst bool, pastEnd uint64) {
-	finish, cancel := context.WithTimeout(context.Background(), takeOverFinishWithin)
+	// deleteDurable is the delete the delete step and the create step share, on the client's
+	// connection: a durable already gone (ErrConsumerNotFound) counts as deleted.
+	deleteDurable := func(call context.Context) error {
+		_, err := onConnection(call, d.nats, func(request context.Context) (struct{}, error) {
+			return struct{}{}, d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
+		})
+		if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
+			return err
+		}
+		return nil
+	}
+	// nats.go is shown a deadline it can read: a fake's is its own (clock.WithShownTimeout).
+	finish, cancel := clock.WithShownTimeout(d.holdClock, context.Background(), takeOverFinishWithin)
 	defer cancel()
 	if deleteFirst {
-		if d.retryHeld(finish, "delete NATS consumer to take it over", func(call context.Context) error {
-			_, err := onConnection(call, d.nats, func(request context.Context) (struct{}, error) {
-				return struct{}{}, d.nats.JS().DeleteConsumer(bus.Stream, d.name, natsgo.Context(request))
-			})
-			if err != nil && !errors.Is(err, natsgo.ErrConsumerNotFound) {
-				return err
-			}
-			return nil
-		}) != nil {
+		if d.retryHeld(finish, "delete NATS consumer to take it over", deleteDurable) != nil {
 			return
 		}
 	}
@@ -178,10 +206,24 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 		return
 	}
 	if d.retryHeld(finish, "create NATS consumer", func(call context.Context) error {
-		_, err := onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
+		created, err := onConnection(call, d.nats, func(request context.Context) (*natsgo.ConsumerInfo, error) {
 			return d.tuning.createDurable(d.nats.JS(), &create, natsgo.Context(request))
 		})
-		return err
+		if err != nil || deliveredNothing(created) {
+			return err
+		}
+		resumed := fmt.Sprintf("the NATS consumer created resumed state the take-over did not give it: delivered %d (stream sequence %d), ack floor %d (stream sequence %d), ack pending %d",
+			created.Delivered.Consumer, created.Delivered.Stream, created.AckFloor.Consumer, created.AckFloor.Stream, created.NumAckPending)
+		// The next try's create is read here again. A delete that fails leaves the durable, which
+		// that create answers as it stands (nats.go's AddConsumer returns a durable of the same
+		// config). One that answers ErrConsumerNotFound found the durable already out of the stream,
+		// which a delete under way does before it removes the directory (consumer.go:6852, :6887),
+		// so that create can resume the same state again. Either way a durable that create resumes
+		// answers its delivery, and is deleted again.
+		if err := deleteDurable(call); err != nil {
+			return fmt.Errorf("%s; its delete failed: %w", resumed, err)
+		}
+		return errors.New(resumed + "; it was deleted to be created again")
 	}, "subject", create.FilterSubject, "start_seq", create.OptStartSeq) != nil {
 		d.stopDeliveringWithin(intakeHoldRenew)
 		return
@@ -217,7 +259,8 @@ func (d *heldDurable) finishTakeOver(create natsgo.ConsumerConfig, deleteFirst b
 // that read is. A failed update stops delivering, as a failed create does, and the next attempt
 // takes the durable over again.
 func (d *heldDurable) keepDurable(kept natsgo.ConsumerConfig, deployed *natsgo.ConsumerInfo, resumeAt uint64) {
-	finish, cancel := context.WithTimeout(context.Background(), takeOverFinishWithin)
+	// nats.go is shown a deadline it can read: a fake's is its own (clock.WithShownTimeout).
+	finish, cancel := clock.WithShownTimeout(d.holdClock, context.Background(), takeOverFinishWithin)
 	defer cancel()
 	if !d.subscribeHeld(finish, kept) {
 		return
@@ -281,28 +324,30 @@ func (d *heldDurable) recordBound(finish context.Context, config natsgo.Consumer
 var errHoldNotHeld = errors.New("the intake no longer holds its hold")
 
 // retryHeld calls step until it succeeds, while this intake holds its hold and finish has not
-// ended, waiting takeOverFirstRetry after the first failed try and twice as long after each one
-// after it, up to takeOverLastRetry. A try lost with its connection
+// ended, waiting takeOverFirstRetry on the hold's clock (holdClock) after the first failed try and
+// twice as long after each one after it, up to takeOverLastRetry. A try lost with its connection
 // (bus.ErrRequestLostWithConnection) is tried again at once, on the connection that came back,
 // and leaves the wait where it was: the loss says nothing about the step. A try the connection's
 // grant refuses (bus.ErrPublishDenied) ends the step at once, since no later try gets past it.
-// Each try runs on a context that ends takeOverCallTimeout after it starts, at the hold's loss
-// deadline, or when finish ends, whichever comes first, and no try starts once the loss deadline
-// has passed. A failed try the grant does not refuse is logged at WARN as doing what names, and the
-// failure retryHeld gives up on at ERROR by failedStep, so a caller writes no step's text a second
-// time and keeps only what it does next. It returns nil once step succeeds, and otherwise the last
-// try's error, or errHoldNotHeld. attributes are the caller's own on that ERROR line.
+// Each try runs on a context that ends takeOverCallTimeout after it starts on that clock, at the
+// hold's loss deadline, or when finish ends, whichever comes first, and no try starts once the loss
+// deadline has passed. A failed try the grant does not refuse is logged at WARN as doing what names
+// (takeOverStepRetried), and the failure retryHeld gives up on at ERROR by failedStep, so a caller
+// writes no step's text a second time and keeps only what it does next. A test's hook on the
+// tuning (retrying), when one is set, runs after that WARN line with the wait before the next try.
+// It returns nil once step succeeds, and otherwise the last try's error, or errHoldNotHeld.
+// attributes are the caller's own on that ERROR line.
 func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(context.Context) error, attributes ...any) error {
 	wait := takeOverFirstRetry
 	for {
 		if !d.holds() {
 			return d.failedStep(doing, errHoldNotHeld, attributes)
 		}
-		deadline := time.Now().Add(takeOverCallTimeout)
+		deadline := d.holdClock.Now().Add(takeOverCallTimeout)
 		if lost := d.hold.Deadline(); lost.Before(deadline) {
 			deadline = lost
 		}
-		call, cancel := context.WithDeadline(finish, deadline)
+		call, cancel := d.holdClock.WithDeadline(finish, deadline)
 		err := step(call)
 		cancel()
 		if err == nil {
@@ -315,13 +360,12 @@ func (d *heldDurable) retryHeld(finish context.Context, doing string, step func(
 		if errors.Is(err, bus.ErrRequestLostWithConnection) {
 			retryIn = 0
 		}
-		d.tuning.log.Warn("dispatch delivery: take-over step failed; trying it again", "name", d.name, "step", doing, "retry_in", retryIn, "error", err)
-		timer := time.NewTimer(retryIn)
-		select {
-		case <-finish.Done():
-			timer.Stop()
+		d.tuning.log.Warn(takeOverStepRetried, "name", d.name, "step", doing, "retry_in", retryIn, "error", err)
+		if hook := d.tuning.retrying.Load(); hook != nil {
+			(*hook)(d, retryIn)
+		}
+		if d.holdClock.Sleep(finish, retryIn) != nil {
 			return d.failedStep(doing, err, attributes)
-		case <-timer.C:
 		}
 		if retryIn > 0 {
 			wait = min(2*wait, takeOverLastRetry)

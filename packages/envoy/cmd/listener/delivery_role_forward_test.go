@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 )
 
-// The role lane forwards an envelope to its holder with StartRequestStoredTo, under
+// The role lane forwards an envelope to its holder with StartRequestStoredWithin, under
 // contracts.RoleForwardDedupePrefix and the envelope's own dedupe key, to the holder's agent
 // subject, which the stream captures, and chooses the forward's MsgId from the envelope before the
 // prefix is added (roleForward.msgID). A forward of an envelope whose key names its event -

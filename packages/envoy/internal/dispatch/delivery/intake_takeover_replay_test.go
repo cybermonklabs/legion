@@ -27,6 +27,8 @@ import (
 // that creates the durable again at its floor delivers every one of them again and fails the row;
 // one that keeps the durable delivers again only pull request 1, which the durable still owed.
 func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindowAgain(t *testing.T) {
+	// Not parallel: its verdict counts the redeliveries that reach the standby within a 2 s window
+	// after the durable reads settled, on the wall clock, and load could push one past it.
 	// The stop gives the held handler up, and hands its message back, only at its deadline: the
 	// default's fifteen seconds would only make the row wait longer for the same hand-back.
 	tuningFor(t).stopBudget = 3 * time.Second
@@ -44,7 +46,7 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 	for number := 1; number <= last; number++ {
 		sequences[number] = publishMergedPullRequest(t, publisher, number)
 	}
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		if holder.fetches(unsettled) != 1 {
 			return false
 		}
@@ -64,7 +66,7 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 	standby := startIntakeProcess(t, pool, natsURL, nil)
 	holder.stop()
 
-	waitFor(t, 30*time.Second, func() bool { return standby.fetches(unsettled) > 0 }, func() string {
+	waitFor(t, func() bool { return standby.fetches(unsettled) > 0 }, func() string {
 		return fmt.Sprintf("the standby never handled pull request %d, which the stopped holder handed back: standby %v; %s",
 			unsettled, fetchesOf(standby, pullRequests(last)), consumerState(publisher))
 	})
@@ -118,6 +120,8 @@ func TestATakeOverAfterAFirstDeliveryLeftUnsettledDeliversAtMostTheInFlightWindo
 // durableBindInterval at the start of keepDurable keeps the durable, and delivers pull request 4,
 // past the bound.
 func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBound(t *testing.T) {
+	// Not parallel: it holds the standby's first fetch to intakeHoldTTL plus one durableBindInterval
+	// (17 s) after the killed holder's last renewal, on the wall clock, which load could break.
 	logs := captureIntakeLogs(t)
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
@@ -135,7 +139,7 @@ func TestATakeOverThatKeepsTheDurableOfAKilledHolderReplacesItWithinTheStatedBou
 	for number := 1; number <= last; number++ {
 		sequences[number] = publishMergedPullRequest(t, publisher, number)
 	}
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		if holder.fetches(unsettled) != 1 {
 			return false
 		}

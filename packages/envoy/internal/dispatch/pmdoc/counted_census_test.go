@@ -273,7 +273,7 @@ func censusText(t *testing.T, out *bufio.Writer, name, size string, markdown str
 	reportTree("ParseForWrite fresh", live, err)
 	if !reportWrite("fresh", live, err) {
 		// Even a text refused by the fresh write must be tried against a live document.
-		live = &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "census-seed"}}}}
+		live = &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("census-seed")}}}}
 		if err := update(live); err != nil {
 			t.Fatalf("%s: seed the live document: %v", label, err)
 		}

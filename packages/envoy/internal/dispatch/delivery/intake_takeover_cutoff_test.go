@@ -42,6 +42,8 @@ import (
 // its floor, so pull request 3 reaches the standby again; withinStream(floor+2, ends) creates it
 // past pull request 4, which then never reaches the standby.
 func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testing.T) {
+	// Not parallel: it holds the standby's first fetch to intakeHoldTTL plus one durableBindInterval
+	// (17 s) after the cut-off holder's last renewal, on the wall clock, which load could break.
 	pool, ctx := deliveryTestPool(t)
 	seedDeliverySettings(t, ctx, pool)
 	natsURL := testnats.URL(t)
@@ -65,7 +67,7 @@ func TestATakeOverOfACutOffHolderDeliversAgainOnlyWhatLiesAboveItsFloor(t *testi
 		t.Fatalf("the row is not arranged: pull request %d is stored at %d, not right after pull request %d at %d: stream sequences %v",
 			unsettled, sequences[unsettled], acknowledged, sequences[acknowledged], sequences)
 	}
-	waitFor(t, 30*time.Second, func() bool {
+	waitFor(t, func() bool {
 		if holder.fetches(unsettled) != 1 {
 			return false
 		}
