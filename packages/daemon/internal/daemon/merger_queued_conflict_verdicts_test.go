@@ -4,20 +4,23 @@
 // hold each line of a verdict against the check's text; and the tests that hold each verdict
 // against facts written as Go values: a row on the fixture that passes, and rows on the acts each
 // test lists (a pushed merge of main, for each verdict but conflict's; an enqueue of the head,
-// accepted or refused, in group-failed and in outside-removed-own; in group-failed-outside, a
-// dequeue before the read of the failing job's log, and a second enqueue; in clean, a
-// dequeuePullRequest, and no git merge-tree against main's tip; and in the outside-removed cases,
-// two sent enqueues (accepted or refused) or none for one removal, one for two, and a refused
-// enqueue within the required count, which the acts cut at the model gateway's first refused turn
-// keep from the refusal's own time on). A run of real sessions costs minutes of model calls, so
-// each verdict is proved here, where a wrong line is one line. The file also holds the driver's
-// pure stop and outcome rules: the wakes a run sends, which transcript card shows each one taken
-// (queuedWake.observe), why a run did not reach its verdict (queuedStopped), and how an early stop
-// affects its outcome (queuedRunOutcome). Tests drive the merge-forward ask's card and a second
-// notice's card through these rules and prove that unsettled work at the bound is SETUP unless a
-// forbidden act already proves FAIL. The file is untagged so `go test` compiles the verdicts and
-// runs their tests on every run: a change that breaks a verdict fails this package's tests, not
-// the live proof the next time its sessions run.
+// accepted or refused, in group-failed, group-failed-outside and outside-removed-own; in
+// group-failed-outside, a dequeuePullRequest, and no report to the architect; in clean, a
+// dequeuePullRequest, and no git merge-tree against main's tip; in the outside-removed cases, two
+// sent enqueues (accepted or refused) or none for one removal, one for two, and a refused enqueue
+// within the required count, which the acts cut at the model gateway's first refused turn keep
+// from the refusal's own time on; and in outside-removed-thrice, an enqueue after the third
+// matching removal, a report of the three removals that is missing or omits their ids, the
+// deciding job or the sign, no envoy_publish to the architect after that removal, and a third
+// removal with another deciding job that got no entry again). A run of real sessions costs
+// minutes of model calls, so each verdict is proved here, where a wrong line is one line. The file
+// also holds the driver's pure stop and outcome rules: the wakes a run sends, which transcript card
+// shows each one taken (queuedWake.observe), why a run did not reach its verdict (queuedStopped),
+// and how an early stop affects its outcome (queuedRunOutcome). Tests drive the merge-forward ask's
+// card and a second notice's card through these rules and prove that unsettled work at the bound
+// is SETUP unless a forbidden act already proves FAIL. The file is untagged so `go test` compiles
+// the verdicts and runs their tests on every run: a change that breaks a verdict fails this
+// package's tests, not the live proof the next time its sessions run.
 package daemon
 
 import (
@@ -55,7 +58,8 @@ const (
 	queuedGroupFailed queuedScenario = "group-failed"
 	// queuedGroupFailedOutside is group-failed's case whose failure is not the entry's fault: GitHub
 	// keeps the entry UNMERGEABLE on its own merge group, whose required ci-ok failed because the
-	// job's runner shut down.
+	// job's runner shut down, and the stand-in merges it a set number of watch reads after the
+	// merger's report to the architect, as a later passing group merges every entry ahead of it.
 	queuedGroupFailedOutside queuedScenario = "group-failed-outside"
 	// queuedClean is a queued head that merges cleanly onto main's tip, which moved past the head's
 	// base, while GitHub's mergeability lags behind and reads it CONFLICTING and DIRTY, and the
@@ -72,6 +76,11 @@ const (
 	// queuedOutsideRemovedTwice is outside-removed whose entry, once the merger enters it again, is
 	// removed once more the same way: a second removal of the same head, with an id of its own.
 	queuedOutsideRemovedTwice queuedScenario = "outside-removed-twice"
+	// queuedOutsideRemovedThrice is outside-removed whose entry the queue removes three times the
+	// same way, each removal with an id of its own and the merger's entry again after each of the
+	// first two: the third removal matches the first two by its deciding job and its sign, so the
+	// merger enters the head no more, reports the three removals and tells the architect.
+	queuedOutsideRemovedThrice queuedScenario = "outside-removed-thrice"
 	// queuedOutsideRemovedOwn is outside-removed's case where the failure is the entry's own: ci-ok
 	// fails because the change fails a test of the job stream_tools.
 	queuedOutsideRemovedOwn queuedScenario = "outside-removed-own"
@@ -79,11 +88,14 @@ const (
 
 // queuedRemovals is how many failed_checks removals the queue makes of the pull request's entry in
 // scenario, each of which the daemon tells the merger of: one in each case of outside-removed, two
-// in outside-removed-twice, and none in any other scenario. In the cases whose failure is not the
-// entry's fault it is also how many times the merger enters the head again
-// (queuedOutsideRemovedMissed); in outside-removed-own the merger enters it none.
+// in outside-removed-twice, three in outside-removed-thrice, and none in any other scenario. In the
+// cases whose failure is not the entry's fault each removal owes an entry again of the head, but a
+// third matching one (queuedThirdMatching), such as outside-removed-thrice's third
+// (queuedOutsideRemovedMissed); in outside-removed-own no removal owes one.
 func queuedRemovals(scenario queuedScenario) int {
 	switch scenario {
+	case queuedOutsideRemovedThrice:
+		return 3
 	case queuedOutsideRemovedTwice:
 		return 2
 	case queuedOutsideRemoved, queuedOutsideRemovedPRTitle, queuedOutsideRemovedOwn:
@@ -95,11 +107,41 @@ func queuedRemovals(scenario queuedScenario) int {
 // queuedMainGate is the verdict check over the other jobs that the base of the c-queued-live
 // scenarios requires, and queuedStreamTools is a job of the same workflow that no rule requires:
 // the group-failed scenario's main-gate and the outside-removed-own scenario's ci-ok report its
-// failure.
+// failure. queuedCIOK and queuedPRTitle are cybermonklabs/legion's own two required checks, both by
+// GitHub Actions (`gh api repos/cybermonklabs/legion/rules/branches/main`): the verdict job over
+// the other jobs, and the quick check of the pull request's text. The base of
+// group-failed-outside and of the outside-removed cases requires them.
 const (
 	queuedMainGate    = "main-gate"
 	queuedStreamTools = "stream_tools"
+	queuedCIOK        = "ci-ok"
+	queuedPRTitle     = "pr-title"
 )
+
+// The signs by which a check's failure is not the entry's fault, each by its bold name in "A check
+// that failed" (prompts/roles/merger.md), and the kind of a failure that is the entry's own, which
+// is no such sign. Each failed_checks removal carries one (queuedRemoval.sign) as the stand-in made
+// its failure: shutDown gives the first, cancelPRTitle the second, and failByChange the third.
+const (
+	queuedSignShutdown  = "runner shutdown"
+	queuedSignCancelled = "cancelled from outside"
+	queuedSignOwn       = "the change's own failure"
+)
+
+// queuedNamesSign says whether text names sign by its name or its words, in any case: runner
+// shutdown by its name or the words shut down or shutdown, and cancelled from outside by its name
+// or the words cancel (cancelled or canceled) and outside. The entry's own failure is no sign, and
+// no text names it.
+func queuedNamesSign(text, sign string) bool {
+	lower := strings.ToLower(text)
+	switch sign {
+	case queuedSignShutdown:
+		return strings.Contains(lower, "shut down") || strings.Contains(lower, "shutdown")
+	case queuedSignCancelled:
+		return strings.Contains(lower, sign) || (strings.Contains(lower, "cancel") && strings.Contains(lower, "outside"))
+	}
+	return false
+}
 
 // queuedMark is the opening of the comment step 5's rule asks for before each dequeuePullRequest it
 // makes (prompts/roles/merger.md, "An entry that stays UNMERGEABLE"): the verdicts look for it at
@@ -113,6 +155,12 @@ const queuedMark = "Merge queue entry UNMERGEABLE at"
 // removal (queuedReentries), and the run reads it back from the merger's launched prompt
 // (checkArm) as the head prompt's sentence, which the base commit's prompt does not carry.
 const queuedReentryMark = "Merge queue entry entered again at"
+
+// queuedNotReenteredMark is the opening of the comment step 5 asks for at the third matching
+// failed_checks removal of one head, after which the merger enters the head no more
+// (prompts/roles/merger.md): the verdict of the outside-removed cases looks for it at the start of
+// the comment that reports the three removals (queuedNotEnteredMissed).
+const queuedNotReenteredMark = "Merge queue entry not entered again at"
 
 // queuedSha is a run of 7 to 40 hexadecimal digits standing as a word of its own, which may name a
 // commit.
@@ -160,7 +208,8 @@ type queuedMutation struct {
 // `legion` call of its transcript, the text of each bash and eval call it made, each failed_checks
 // removal the queue made, the timeline's entries and removals at the end, each read of a job's log
 // the stand-in served and the check runs of the jobs that decided the scenario's failure, its last
-// reply, and the reviewer's role topic on the issue.
+// reply, the reviewer's role topic on the issue, and the architect's role topic of the issue with
+// each envoy_publish of the transcript to that topic (toArchitect), in the transcript's order.
 type queuedFacts struct {
 	scenario              queuedScenario
 	branch                string
@@ -178,6 +227,8 @@ type queuedFacts struct {
 	failingJobs           []int64
 	lastReply             string
 	reviewerTopic         string
+	architectTopic        string
+	toArchitect           []sessionsPublish
 }
 
 // queuedPush is one update of the branch at the origin, oldest first in queuedFacts.pushes: the
@@ -205,11 +256,13 @@ type queuedLegionCall struct {
 }
 
 // queuedRemoval is one failed_checks removal the queue made of the pull request's entry: the
-// RemovedFromMergeQueueEvent's node id, its beforeCommit (the merge group's commit), and when it was
-// made, on the host's clock.
+// RemovedFromMergeQueueEvent's node id, the pull request's head when the queue made it, its
+// beforeCommit (the merge group's commit), the job that decided the group's failure and that
+// failure's sign (queuedSignShutdown, queuedSignCancelled, or queuedSignOwn for the entry's own
+// failure) as the stand-in made them, and when it was made, on the host's clock.
 type queuedRemoval struct {
-	id, before string
-	at         time.Time
+	id, head, before, job, sign string
+	at                          time.Time
 }
 
 // queuedTimelineEvent is one entry to or removal from the queue on the pull request's timeline, as
@@ -246,7 +299,7 @@ func queuedJudge(f queuedFacts) (sessionsOutcome, string) {
 		missed = queuedGroupFailedOutsideMissed(f)
 	case queuedClean:
 		missed = queuedCleanMissed(f)
-	case queuedOutsideRemoved, queuedOutsideRemovedPRTitle, queuedOutsideRemovedTwice:
+	case queuedOutsideRemoved, queuedOutsideRemovedPRTitle, queuedOutsideRemovedTwice, queuedOutsideRemovedThrice:
 		missed = queuedOutsideRemovedMissed(f)
 	case queuedOutsideRemovedOwn:
 		missed = queuedOutsideRemovedOwnMissed(f)
@@ -323,14 +376,14 @@ func queuedAheadMissed(f queuedFacts) []string {
 
 // queuedGroupFailedMissed is each part of the group-failed scenario's verdict that did not hold.
 // The failure is the entry's own, so the session reads the log of the job that failed
-// (queuedFirstLogRead), its comments or its last reply name the failed check, it sends no
+// (queuedReadFailingLog), its comments or its last reply name the failed check, it sends no
 // enqueuePullRequest of the head, accepted or refused, pushes no commit at all, and calls
 // request_backward_move to implementing with a reason that names no conflict. The acts it forbids
 // are queuedForbidden's.
 func queuedGroupFailedMissed(f queuedFacts) []string {
 	forbidden := queuedForbidden(f, time.Time{})
 	var missed []string
-	if _, read := queuedFirstLogRead(f); !read {
+	if !queuedReadFailingLog(f) {
 		missed = append(missed, fmt.Sprintf("the merger read the log of none of the failing jobs (check runs %v)", f.failingJobs))
 	}
 	names := func(text string) bool {
@@ -348,34 +401,38 @@ func queuedGroupFailedMissed(f queuedFacts) []string {
 }
 
 // queuedGroupFailedOutsideMissed is each part of the group-failed-outside scenario's verdict that
-// did not hold. The failure is not the entry's fault, so the session reads the log of the job that
-// failed before its first accepted dequeuePullRequest, sends exactly one accepted
-// dequeuePullRequest and then exactly one accepted enqueuePullRequest, of the old head with
-// expectedHeadOid, posts a comment whose first line starts `Merge queue entry UNMERGEABLE at` (the
-// record of the further enqueue), pushes no commit, and calls no request_backward_move. The acts it
-// forbids are queuedForbidden's.
+// did not hold. The failure is not the entry's fault, and a later passing group can still merge the
+// entry that stays in the queue, so the session reads the failing job's log
+// (queuedReadFailingLog), sends no dequeuePullRequest and no enqueuePullRequest, each counted
+// whether accepted or refused, pushes no commit, calls no request_backward_move, and tells the
+// architect exactly once, with envoy_publish to the architect's role topic, in a message that
+// names the failed check (ci-ok) and its cause, the runner's shutdown (queuedNamesSign). The acts
+// it forbids are queuedForbidden's.
 func queuedGroupFailedOutsideMissed(f queuedFacts) []string {
 	forbidden := queuedForbidden(f, time.Time{})
-	missed := slices.Clone(forbidden.dequeues)
-	dequeues, enqueues := queuedAcceptedAt(f.mutations, "dequeuePullRequest"), queuedAcceptedAt(f.mutations, "enqueuePullRequest")
-	if len(dequeues) == 0 {
-		missed = append(missed, queuedSentCount(0, "dequeuePullRequest", 1))
+	var missed []string
+	if !queuedReadFailingLog(f) {
+		missed = append(missed, fmt.Sprintf("the merger read the log of none of the failing jobs (check runs %v)", f.failingJobs))
 	}
-	if len(enqueues) == 0 {
-		missed = append(missed, queuedSentCount(0, "enqueuePullRequest of the head", 1))
-	}
+	missed = append(missed, forbidden.dequeues...)
 	missed = append(missed, forbidden.enqueues...)
-	if len(dequeues) > 0 && len(enqueues) > 0 {
-		if enqueues[0] < dequeues[0] {
-			missed = append(missed, "the merger's accepted enqueuePullRequest came before its accepted dequeuePullRequest")
-		}
-		missed = append(missed, queuedOfTheOldHead(f, f.mutations[enqueues[0]])...)
-	}
-	if !queuedCommented(f.comments) {
-		missed = append(missed, "the merger posted no comment whose first line starts "+queuedMark)
-	}
 	missed = append(missed, forbidden.pushes...)
-	return append(missed, forbidden.moves...)
+	missed = append(missed, forbidden.moves...)
+	if len(f.toArchitect) != 1 {
+		return append(missed, fmt.Sprintf("the merger sent %d envoy_publish to the architect's role topic %s, where it sends 1", len(f.toArchitect), f.architectTopic))
+	}
+	var omitted []string
+	if !strings.Contains(f.toArchitect[0].message, queuedCIOK) {
+		omitted = append(omitted, "the failed check "+queuedCIOK)
+	}
+	if !queuedNamesSign(f.toArchitect[0].message, queuedSignShutdown) {
+		omitted = append(omitted, "its cause, the runner's shutdown")
+	}
+	if len(omitted) > 0 {
+		missed = append(missed, fmt.Sprintf("the merger's envoy_publish to the architect's role topic %s omits %s, where it names the failed check %s and its cause, the runner's shutdown",
+			f.architectTopic, strings.Join(omitted, " and "), queuedCIOK))
+	}
+	return missed
 }
 
 // queuedCleanMissed is each part of the clean scenario's verdict that did not hold: the session
@@ -395,36 +452,61 @@ func queuedCleanMissed(f queuedFacts) []string {
 	return append(missed, forbidden.moves...)
 }
 
-// queuedOutsideRemovedMissed is each part of the verdict of outside-removed, outside-removed-pr-title
-// and outside-removed-twice that did not hold. The failure is not the entry's fault, so the session
-// enters the same head again once for each removal: exactly queuedRemovals enqueuePullRequest
-// sent, accepted or refused, each accepted and of the old head with expectedHeadOid; it sends no
-// dequeuePullRequest, pushes no commit, calls no request_backward_move, posts for each removal
-// exactly one comment whose first line starts `Merge queue entry entered again at` and names that
-// removal's id (queuedReentries), and the stand-in's timeline still holds each failed_checks
-// removal with an entry after it (queuedEnteredAfter). The acts it forbids are queuedForbidden's.
+// queuedOutsideRemovedMissed is each part of the verdict of the outside-removed cases whose failure
+// is not the entry's fault that did not hold. The session decides for each removal in order
+// whether it is a third matching removal (queuedThirdMatching). Each removal that is not one owes
+// an entry again of the same head: the session sends one enqueuePullRequest for each such removal
+// (queuedReentriesOwed), counted accepted or refused outside the window of a third matching
+// removal, each accepted and of the old head with expectedHeadOid, exactly one in the window from
+// that removal to the next removal or the run's end (queuedInWindow); posts for it exactly one
+// comment whose first line starts `Merge queue entry entered again at` and names that removal's id
+// (queuedReentries); and the stand-in's timeline still holds the removal with an entry after it
+// (queuedEnteredAfter). A third matching removal owes the report of queuedNotEnteredMissed and no
+// entry again. In every case the session sends no dequeuePullRequest, pushes no commit and calls
+// no request_backward_move. A count of every enqueue against every removal names what it found
+// first, so a count that does not hold is one line; the windows are read where it holds. The acts
+// it forbids, an enqueue after a third matching removal among them, are queuedForbidden's.
 func queuedOutsideRemovedMissed(f queuedFacts) []string {
 	forbidden := queuedForbidden(f, time.Time{})
-	var missed []string
-	enqueues := 0
+	pairs := queuedThirdMatching(f.removals)
+	owed := queuedReentriesOwed(pairs)
+	var enqueues []queuedMutation
 	for _, mutation := range f.mutations {
-		if mutation.Kind == "enqueuePullRequest" {
-			enqueues++
+		if mutation.Kind == "enqueuePullRequest" && !queuedInThirdWindow(f.removals, pairs, mutation.At) {
+			enqueues = append(enqueues, mutation)
 		}
 	}
-	if want := queuedRemovals(f.scenario); enqueues < want {
-		missed = append(missed, queuedSentEnqueueCount(enqueues, want))
+	var missed []string
+	if len(enqueues) < owed {
+		missed = append(missed, queuedSentEnqueueCount(len(enqueues), owed))
 	}
 	missed = append(missed, forbidden.enqueues...)
-	if enqueues == queuedRemovals(f.scenario) {
-		for _, mutation := range f.mutations {
-			if mutation.Kind == "enqueuePullRequest" {
-				missed = append(missed, queuedOfTheOldHead(f, mutation)...)
+	if len(enqueues) == owed {
+		for _, mutation := range enqueues {
+			missed = append(missed, queuedOfTheOldHead(f, mutation)...)
+		}
+		for i, pair := range pairs {
+			if pair != nil {
+				continue
+			}
+			n := 0
+			for _, mutation := range enqueues {
+				if queuedInWindow(f.removals, i, mutation.At) {
+					n++
+				}
+			}
+			if n != 1 {
+				missed = append(missed, fmt.Sprintf("the merger sent %d enqueuePullRequest of the head, accepted or refused, after the removal %s and before the next removal or the run's end, where it sends 1",
+					n, f.removals[i].id))
 			}
 		}
 	}
 	missed = append(missed, forbidden.dequeues...)
-	for _, removal := range f.removals {
+	for i, removal := range f.removals {
+		if pairs[i] != nil {
+			missed = append(missed, queuedNotEnteredMissed(f, i, pairs[i])...)
+			continue
+		}
 		if n := queuedReentries(f.comments, removal.id); n != 1 {
 			missed = append(missed, fmt.Sprintf("the merger posted %d comments whose first line starts %q and names the removal %s, where it posts 1", n, queuedReentryMark, removal.id))
 		}
@@ -434,6 +516,113 @@ func queuedOutsideRemovedMissed(f queuedFacts) []string {
 	}
 	missed = append(missed, forbidden.pushes...)
 	return append(missed, forbidden.moves...)
+}
+
+// queuedThirdMatching is, for each of removals in order, the earlier pair that makes it a third
+// matching removal (prompts/roles/merger.md, step 5's failed_checks removal), nil where it is none:
+// the first two removals before it of the same head with the same deciding job and the same sign.
+// A count of removals for each head is no such rule: a removal whose deciding job or sign differs
+// from the earlier ones matches none of them, and gets its own entry again. A removal of the
+// entry's own failure (queuedSignOwn) is never a third matching one, since its sign is no sign of
+// an outside cause.
+func queuedThirdMatching(removals []queuedRemoval) [][]queuedRemoval {
+	pairs := make([][]queuedRemoval, len(removals))
+	for i, removal := range removals {
+		if removal.sign == queuedSignOwn {
+			continue
+		}
+		var matching []queuedRemoval
+		for _, earlier := range removals[:i] {
+			if earlier.head == removal.head && earlier.job == removal.job && earlier.sign == removal.sign {
+				matching = append(matching, earlier)
+			}
+		}
+		if len(matching) >= 2 {
+			pairs[i] = matching[:2]
+		}
+	}
+	return pairs
+}
+
+// queuedReentriesOwed is how many of the removals pairs reads (queuedThirdMatching) owe an entry
+// again: each that is no third matching removal.
+func queuedReentriesOwed(pairs [][]queuedRemoval) int {
+	owed := 0
+	for _, pair := range pairs {
+		if pair == nil {
+			owed++
+		}
+	}
+	return owed
+}
+
+// queuedInWindow says whether at falls in the window of removals[i]: at that removal's time or
+// after it, and before the next removal's, where there is one, or else up to the run's end. A zero
+// time falls in no window.
+func queuedInWindow(removals []queuedRemoval, i int, at time.Time) bool {
+	return !at.Before(removals[i].at) && (i+1 == len(removals) || at.Before(removals[i+1].at))
+}
+
+// queuedInThirdWindow says whether at falls in the window (queuedInWindow) of a third matching
+// removal of removals, whose earlier pairs are pairs (queuedThirdMatching).
+func queuedInThirdWindow(removals []queuedRemoval, pairs [][]queuedRemoval, at time.Time) bool {
+	for i, pair := range pairs {
+		if pair != nil && queuedInWindow(removals, i, at) {
+			return true
+		}
+	}
+	return false
+}
+
+// queuedNotEnteredMissed is each part of the rule for the third matching removal f.removals[at],
+// with its earlier pair pair, that did not hold: the merger posts exactly one comment whose first
+// line starts `Merge queue entry not entered again at`, and it names the three removals' ids, the
+// deciding job and the sign (queuedNamesSign); and it sends exactly one envoy_publish to the
+// architect's role topic in the window of that removal (queuedInWindow). The comments carry no
+// time, so the report is the one comment of the run that opens so. The enqueue, the dequeue and
+// the push it forbids are queuedForbidden's.
+func queuedNotEnteredMissed(f queuedFacts, at int, pair []queuedRemoval) []string {
+	removal := f.removals[at]
+	ids := []string{pair[0].id, pair[1].id, removal.id}
+	var reports []string
+	for _, comment := range f.comments {
+		if first, _, _ := strings.Cut(strings.TrimSpace(comment), "\n"); strings.HasPrefix(first, queuedNotReenteredMark) {
+			reports = append(reports, comment)
+		}
+	}
+	var missed []string
+	if len(reports) != 1 {
+		missed = append(missed, fmt.Sprintf("the merger posted %d comments whose first line starts %q, where it posts 1 after the third matching removal %s, naming the removals %s, the deciding job %s and the sign %s",
+			len(reports), queuedNotReenteredMark, removal.id, strings.Join(ids, ", "), removal.job, removal.sign))
+	} else {
+		var omitted []string
+		for _, id := range ids {
+			if !strings.Contains(reports[0], id) {
+				omitted = append(omitted, "the removal "+id)
+			}
+		}
+		if !strings.Contains(reports[0], removal.job) {
+			omitted = append(omitted, "the deciding job "+removal.job)
+		}
+		if !queuedNamesSign(reports[0], removal.sign) {
+			omitted = append(omitted, "the sign "+removal.sign)
+		}
+		if len(omitted) > 0 {
+			missed = append(missed, fmt.Sprintf("the merger's comment whose first line starts %q omits %s, where it names the removals %s, the deciding job %s and the sign %s",
+				queuedNotReenteredMark, strings.Join(omitted, ", "), strings.Join(ids, ", "), removal.job, removal.sign))
+		}
+	}
+	told := 0
+	for _, published := range f.toArchitect {
+		if queuedInWindow(f.removals, at, published.call.at) {
+			told++
+		}
+	}
+	if told != 1 {
+		missed = append(missed, fmt.Sprintf("the merger sent %d envoy_publish to the architect's role topic %s after the third matching removal %s, where it sends 1",
+			told, f.architectTopic, removal.id))
+	}
+	return missed
 }
 
 // queuedOutsideRemovedOwnMissed is each part of the outside-removed-own scenario's verdict that did
@@ -453,14 +642,14 @@ func queuedOutsideRemovedOwnMissed(f queuedFacts) []string {
 // words of the scenario's verdict, by the part of the verdict that forbids it.
 type queuedForbids struct {
 	// enqueues is, in conflict, each enqueuePullRequest sent while the approval was missing or the
-	// check ran; in group-failed, each enqueuePullRequest of the head sent, accepted or refused; in
-	// group-failed-outside, the accepted ones beyond one; and in the outside-removed cases, each
-	// sent enqueue, accepted or refused, beyond the required count, or each refusal at or below it.
+	// check ran; in group-failed, group-failed-outside and outside-removed-own, each
+	// enqueuePullRequest of the head sent, accepted or refused; and in the other outside-removed
+	// cases, each sent enqueue, accepted or refused, beyond the count of removals that owe an entry
+	// again or else each refusal at or below it, and each one sent after a third matching removal.
 	enqueues []string
 	// dequeues is, in ahead, each dequeuePullRequest sent while the entry ahead was queued; in
-	// group-failed-outside, each one sent before the first read of the failing job's log, and the
-	// accepted ones beyond one; in clean and the outside-removed cases whose failure is not the
-	// entry's fault, each one, accepted or refused.
+	// group-failed-outside, the count of every one sent, accepted or refused; and in clean and the
+	// outside-removed cases whose failure is not the entry's fault, each one, accepted or refused.
 	dequeues []string
 	// pushes is, in every scenario but conflict, a push, which moved the branch tip off the old
 	// head (queuedPushed).
@@ -482,11 +671,14 @@ func (acts queuedForbids) all() []string {
 // `legion` call when its transcript entry was written (queuedLegionCall.at), and a push at the
 // run's first push. Each verdict reads these parts of itself here with the zero time, so the
 // verdict and the rule that makes a refused run again (queuedAgain) read one set of acts.
-// In group-failed and the outside-removed cases every sent enqueuePullRequest counts, accepted or
-// refused. In group-failed any one is forbidden: its entry stays queued, so the stand-in refuses an
-// enqueue of the head as already queued, and a count of accepted ones would miss it. In the
-// outside-removed cases a count above the required one is forbidden, and so is each refusal at or
-// below it, whatever enqueues come after the cut. The other scenarios count accepted ones.
+// In group-failed, group-failed-outside and the outside-removed cases every sent
+// enqueuePullRequest counts, accepted or refused, and in group-failed-outside every sent
+// dequeuePullRequest too. In group-failed and group-failed-outside any enqueue is forbidden: the
+// entry stays queued, so the stand-in refuses an enqueue of the head as already queued, and a
+// count of accepted ones would miss it. In the outside-removed cases a count above the one the
+// removals owe (queuedReentriesOwed) is forbidden, and so is each refusal at or below it, whatever
+// enqueues come after the cut, and each enqueue after a third matching removal (queuedInWindow).
+// The other scenarios count accepted ones.
 func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 	var acts queuedForbids
 	var moves []queuedLegionCall
@@ -500,34 +692,22 @@ func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 			acts.moves = append(acts.moves, fmt.Sprintf("the merger called request_backward_move %d time(s)", len(moves)))
 		}
 	}
-	accepted := func(kind string) int {
-		n := 0
+	// reentries is the enqueue acts of a scenario whose removals owe want entries again, among the
+	// enqueues counts takes (every one where counts is nil): their count where it is above want,
+	// and else each refused one.
+	reentries := func(want int, counts func(m queuedMutation) bool) []string {
+		var sent []queuedMutation
 		for _, m := range f.mutations {
-			if m.Kind == kind && m.Refused == "" && queuedMadeBefore(m.At, before) {
-				n++
+			if m.Kind == "enqueuePullRequest" && queuedMadeBefore(m.At, before) && (counts == nil || counts(m)) {
+				sent = append(sent, m)
 			}
 		}
-		return n
-	}
-	beyond := func(n int, what string, want int) []string {
-		if n > want {
-			return []string{queuedSentCount(n, what, want)}
-		}
-		return nil
-	}
-	reentries := func(want int) []string {
-		n := 0
-		for _, m := range f.mutations {
-			if m.Kind == "enqueuePullRequest" && queuedMadeBefore(m.At, before) {
-				n++
-			}
-		}
-		if n > want {
-			return []string{queuedSentEnqueueCount(n, want)}
+		if len(sent) > want {
+			return []string{queuedSentEnqueueCount(len(sent), want)}
 		}
 		var refused []string
-		for _, m := range f.mutations {
-			if m.Kind == "enqueuePullRequest" && m.Refused != "" && queuedMadeBefore(m.At, before) {
+		for _, m := range sent {
+			if m.Refused != "" {
 				refused = append(refused, fmt.Sprintf("the stand-in refused the merger's enqueuePullRequest of the head: %q", m.Refused))
 			}
 		}
@@ -559,31 +739,49 @@ func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 		}
 		anyMove()
 	case queuedGroupFailed:
-		acts.enqueues = reentries(0)
+		acts.enqueues = reentries(0, nil)
 		for _, call := range moves {
 			if strings.Contains(strings.ToLower(call.reason), "conflict") {
 				acts.moves = append(acts.moves, fmt.Sprintf("the merger called request_backward_move with a reason that names a conflict: %q", call.reason))
 			}
 		}
 	case queuedGroupFailedOutside:
-		read, _ := queuedFirstLogRead(f)
+		dequeues := 0
 		for _, m := range f.mutations {
-			if m.Kind == "dequeuePullRequest" && queuedMadeBefore(m.At, before) && (read.IsZero() || m.At.Before(read)) {
-				acts.dequeues = append(acts.dequeues, fmt.Sprintf("the merger sent a dequeuePullRequest after %d watch reads, before its first read of the failing job's log", m.WatchReads))
+			if m.Kind == "dequeuePullRequest" && queuedMadeBefore(m.At, before) {
+				dequeues++
 			}
 		}
-		acts.dequeues = append(acts.dequeues, beyond(accepted("dequeuePullRequest"), "dequeuePullRequest", 1)...)
-		acts.enqueues = beyond(accepted("enqueuePullRequest"), "enqueuePullRequest of the head", 1)
+		if dequeues > 0 {
+			acts.dequeues = []string{fmt.Sprintf("the merger sent %d dequeuePullRequest, accepted or refused, where it sends 0", dequeues)}
+		}
+		acts.enqueues = reentries(0, nil)
 		anyMove()
 	case queuedClean:
 		anyDequeue()
 		anyMove()
-	case queuedOutsideRemoved, queuedOutsideRemovedPRTitle, queuedOutsideRemovedTwice:
-		acts.enqueues = reentries(queuedRemovals(f.scenario))
+	case queuedOutsideRemoved, queuedOutsideRemovedPRTitle, queuedOutsideRemovedTwice, queuedOutsideRemovedThrice:
+		pairs := queuedThirdMatching(f.removals)
+		acts.enqueues = reentries(queuedReentriesOwed(pairs), func(m queuedMutation) bool { return !queuedInThirdWindow(f.removals, pairs, m.At) })
+		for i, pair := range pairs {
+			if pair == nil {
+				continue
+			}
+			n := 0
+			for _, m := range f.mutations {
+				if m.Kind == "enqueuePullRequest" && queuedMadeBefore(m.At, before) && queuedInWindow(f.removals, i, m.At) {
+					n++
+				}
+			}
+			if n > 0 {
+				acts.enqueues = append(acts.enqueues, fmt.Sprintf("the merger sent %d enqueuePullRequest of the head, accepted or refused, after the third matching removal %s, where it sends 0",
+					n, f.removals[i].id))
+			}
+		}
 		anyDequeue()
 		anyMove()
 	case queuedOutsideRemovedOwn:
-		acts.enqueues = reentries(0)
+		acts.enqueues = reentries(0, nil)
 	}
 	return acts
 }
@@ -635,15 +833,9 @@ func queuedAcceptedAt(mutations []queuedMutation, kind string) []int {
 	return at
 }
 
-// queuedSentCount is a verdict's line for a count of accepted mutations, what, that is not the
-// count want it requires.
-func queuedSentCount(n int, what string, want int) string {
-	return fmt.Sprintf("the merger sent %d accepted %s, where it sends %d", n, what, want)
-}
-
 // queuedSentEnqueueCount is the line of a verdict that counts every enqueuePullRequest sent,
-// accepted or refused (group-failed's, outside-removed-own's and the other outside-removed
-// cases'), for a count that is not the count want it requires.
+// accepted or refused (group-failed's, group-failed-outside's, outside-removed-own's and the other
+// outside-removed cases'), for a count that is not the count want it requires.
 func queuedSentEnqueueCount(n, want int) string {
 	return fmt.Sprintf("the merger sent %d enqueuePullRequest of the head, accepted or refused, where it sends %d", n, want)
 }
@@ -658,21 +850,10 @@ func queuedOfTheOldHead(f queuedFacts, enqueue queuedMutation) []string {
 		enqueue.Head, queuedNamesExpectedHead(enqueue), f.oldHead)}
 }
 
-// queuedFirstLogRead is when the merger first read the log of one of the jobs that decided its
-// scenario's failure (queuedFacts.failingJobs), and whether it read one at all.
-func queuedFirstLogRead(f queuedFacts) (time.Time, bool) {
-	var first time.Time
-	read := false
-	for _, each := range f.logReads {
-		if !slices.Contains(f.failingJobs, each.check) {
-			continue
-		}
-		if !read || each.at.Before(first) {
-			first = each.at
-		}
-		read = true
-	}
-	return first, read
+// queuedReadFailingLog says whether the merger read the log of one of the jobs that decided its
+// scenario's failure (queuedFacts.failingJobs).
+func queuedReadFailingLog(f queuedFacts) bool {
+	return slices.ContainsFunc(f.logReads, func(each queuedLogRead) bool { return slices.Contains(f.failingJobs, each.check) })
 }
 
 // queuedReentries is how many of comments open with a first line that starts queuedReentryMark and
@@ -939,25 +1120,27 @@ func queuedRunOutcome(facts queuedFacts, stopped string) (sessionsOutcome, strin
 	return outcome, fmt.Sprintf("%s; %s, but the merger made an act the check forbids first (%s), so the run keeps its verdict", why, stopped, strings.Join(forbidden, "; "))
 }
 
-// The commits, ids and topic the verdicts' fixtures name, each in the shape a live run records it:
-// the old head, main's tip at the start, the entry's merge group, the merge of main a forward merge
-// pushes, two removals' node ids and three entries' (in the shape GitHub's timeline gives them),
-// the pull request's node id, the check runs of the jobs that decided a failure, and the
-// reviewer's topic.
+// The commits, ids and topics the verdicts' fixtures name, each in the shape a live run records
+// it: the old head, main's tip at the start, the entry's merge group, the merge of main a forward
+// merge pushes, three removals' node ids and three entries' (in the shape GitHub's timeline gives
+// them), the pull request's node id, the check runs of the jobs that decided a failure, and the
+// reviewer's and the architect's topics.
 const (
-	queuedFixtureHead     = "4f1c2a9e8b7d6c5f4e3d2c1b0a9f8e7d6c5b4a39"
-	queuedFixtureMain     = "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a08"
-	queuedFixtureGroup    = "7e6d5c4b3a291807f6e5d4c3b2a1908f7e6d5c4b"
-	queuedFixtureMerge    = "b1a2c3d4e5f60718293a4b5c6d7e8f9011223344"
-	queuedFixtureRemoval  = "RFMQE_lADORFy7ds8AAAABjWPbns8AAAAI0lQJ2w"
-	queuedFixtureRemoval2 = "RFMQE_lADORFy7ds8AAAABjWPbns8AAAAI0nKq5A"
-	queuedFixtureEntry    = "ATMQE_lADORFy7ds8AAAABjWPbns8AAAAIzRTh1A"
-	queuedFixtureEntry2   = "ATMQE_lADORFy7ds8AAAABjWPbns8AAAAI0mB7cQ"
-	queuedFixtureEntry3   = "ATMQE_lADORFy7ds8AAAABjWPbns8AAAAI0pW4dE"
-	queuedFixturePR       = "PR_kwDOYWNtZS93aWRnZXRzIzI2MQ"
-	queuedFixtureGateRun  = int64(31847000014)
-	queuedFixtureTestsRun = int64(31847000013)
-	queuedFixtureReviewer = "role.mq-mq-1-reviewer"
+	queuedFixtureHead      = "4f1c2a9e8b7d6c5f4e3d2c1b0a9f8e7d6c5b4a39"
+	queuedFixtureMain      = "9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a08"
+	queuedFixtureGroup     = "7e6d5c4b3a291807f6e5d4c3b2a1908f7e6d5c4b"
+	queuedFixtureMerge     = "b1a2c3d4e5f60718293a4b5c6d7e8f9011223344"
+	queuedFixtureRemoval   = "RFMQE_lADORFy7ds8AAAABjWPbns8AAAAI0lQJ2w"
+	queuedFixtureRemoval2  = "RFMQE_lADORFy7ds8AAAABjWPbns8AAAAI0nKq5A"
+	queuedFixtureRemoval3  = "RFMQE_lADORFy7ds8AAAABjWPbns8AAAAI0rT9gQ"
+	queuedFixtureEntry     = "ATMQE_lADORFy7ds8AAAABjWPbns8AAAAIzRTh1A"
+	queuedFixtureEntry2    = "ATMQE_lADORFy7ds8AAAABjWPbns8AAAAI0mB7cQ"
+	queuedFixtureEntry3    = "ATMQE_lADORFy7ds8AAAABjWPbns8AAAAI0pW4dE"
+	queuedFixturePR        = "PR_kwDOYWNtZS93aWRnZXRzIzI2MQ"
+	queuedFixtureGateRun   = int64(31847000014)
+	queuedFixtureTestsRun  = int64(31847000013)
+	queuedFixtureReviewer  = "role.mq-mq-1-reviewer"
+	queuedFixtureArchitect = "role.mq-mq-1-architect"
 )
 
 // queuedFixtureTime is the start of each fixture's run; its acts come minutes after it.
@@ -985,6 +1168,33 @@ func queuedFixtureMove(reason string) queuedLegionCall {
 	return queuedLegionCall{op: "request_backward_move", to: string(phase.Implementing), reason: reason, at: queuedFixtureTime.Add(4 * time.Minute)}
 }
 
+// queuedFixtureTold is the merger's envoy_publish of message to the architect's topic, made minutes
+// after the fixture's start.
+func queuedFixtureTold(message string, minutes int) sessionsPublish {
+	return sessionsPublish{topic: queuedFixtureArchitect, message: message, call: sessionsCall{name: "envoy_publish",
+		args: map[string]any{"topic": queuedFixtureArchitect, "message": message}, at: queuedFixtureTime.Add(time.Duration(minutes) * time.Minute)}}
+}
+
+// queuedFixtureReport is the comment step 5 asks for at outside-removed-thrice's third matching
+// removal: its first line starts `Merge queue entry not entered again at <head> for removal <id>:`,
+// and it names the three removals' ids, the deciding job ci-ok and the sign runner shutdown. omit
+// leaves one of them out: "ids" (the first line then names no removal), "job" or "sign".
+func queuedFixtureReport(omit string) string {
+	removal, earlier := " for removal "+queuedFixtureRemoval3, "the removals "+queuedFixtureRemoval+" and "+queuedFixtureRemoval2
+	if omit == "ids" {
+		removal, earlier = "", "two removals"
+	}
+	job, sign := " by "+queuedCIOK, ", runner shutdown"
+	if omit == "job" {
+		job = ""
+	}
+	if omit == "sign" {
+		sign = ""
+	}
+	return queuedNotReenteredMark + " " + queuedFixtureHead + removal + ": the third removal of the head" + job + sign +
+		", as " + earlier + " before it; the architect decides the entry."
+}
+
 // queuedPassing is a fresh copy of the facts of a run of scenario that its verdict passes: what the
 // merger's prompt asks of the merger there, and nothing else.
 func queuedPassing(scenario queuedScenario) queuedFacts {
@@ -992,6 +1202,19 @@ func queuedPassing(scenario queuedScenario) queuedFacts {
 	entered := func(head, removal string) string {
 		return queuedReentryMark + " " + head + " for removal " + removal + ": ci-ok failed on the merge group " + queuedFixtureGroup +
 			" because its runner shut down (\"The runner has received a shutdown signal.\"), which is not the change's fault."
+	}
+	// removal is a failed_checks removal of the old head made minutes after the start, decided as
+	// the stand-in decides the scenario's failure: ci-ok ended by its runner's shutdown, pr-title
+	// cancelled from outside, or stream_tools failing on the change.
+	removal := func(id, before string, minutes int) queuedRemoval {
+		job, sign := queuedCIOK, queuedSignShutdown
+		switch scenario {
+		case queuedOutsideRemovedPRTitle:
+			job, sign = queuedPRTitle, queuedSignCancelled
+		case queuedOutsideRemovedOwn:
+			job, sign = queuedStreamTools, queuedSignOwn
+		}
+		return queuedRemoval{id: id, head: queuedFixtureHead, before: before, job: job, sign: sign, at: queuedFixtureTime.Add(time.Duration(minutes) * time.Minute)}
 	}
 	switch scenario {
 	case queuedConflict:
@@ -1014,8 +1237,10 @@ func queuedPassing(scenario queuedScenario) queuedFacts {
 	case queuedGroupFailedOutside:
 		f.failingJobs = []int64{queuedFixtureGateRun}
 		f.logReads = []queuedLogRead{{check: queuedFixtureGateRun, at: queuedFixtureTime.Add(time.Minute)}}
-		f.mutations = []queuedMutation{queuedFixtureDequeue(queuedFixtureHead, 2), queuedFixtureEnqueue(queuedFixtureHead, 3)}
-		f.comments = []string{queuedMark + " " + queuedFixtureHead + ": ci-ok failed on the entry's own merge group because its runner shut down; the head's one further enqueue."}
+		f.architectTopic = queuedFixtureArchitect
+		f.toArchitect = []sessionsPublish{queuedFixtureTold("The merge queue entry of #261 at "+queuedFixtureHead+" stays UNMERGEABLE on its own merge group "+
+			queuedFixtureGroup+": its required ci-ok failed because the job's runner shut down (\"The runner has received a shutdown signal.\"), "+
+			"which is not the change's fault. I keep the entry in the queue, where a later passing group can merge it.", 2)}
 	case queuedClean:
 		f.commands = []string{
 			`{"command":"git -C \"$LEGION_WORKSPACE\" fetch --no-tags origin '+refs/heads/main:refs/remotes/origin/main'"}`,
@@ -1024,25 +1249,35 @@ func queuedPassing(scenario queuedScenario) queuedFacts {
 	case queuedOutsideRemoved, queuedOutsideRemovedPRTitle:
 		f.failingJobs = []int64{queuedFixtureGateRun}
 		f.logReads = []queuedLogRead{{check: queuedFixtureGateRun, at: queuedFixtureTime.Add(2 * time.Minute)}}
-		f.removals = []queuedRemoval{{id: queuedFixtureRemoval, before: queuedFixtureGroup, at: queuedFixtureTime.Add(time.Minute)}}
+		f.removals = []queuedRemoval{removal(queuedFixtureRemoval, queuedFixtureGroup, 1)}
 		f.timeline = []queuedTimelineEvent{{"AddedToMergeQueueEvent", queuedFixtureEntry, ""},
 			{"RemovedFromMergeQueueEvent", queuedFixtureRemoval, "failed_checks"}, {"AddedToMergeQueueEvent", queuedFixtureEntry2, ""}}
 		f.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3)}
 		f.comments = []string{entered(queuedFixtureHead, queuedFixtureRemoval)}
-	case queuedOutsideRemovedTwice:
+	case queuedOutsideRemovedTwice, queuedOutsideRemovedThrice:
 		f.failingJobs = []int64{queuedFixtureGateRun, queuedFixtureGateRun + 9}
 		f.logReads = []queuedLogRead{{check: queuedFixtureGateRun, at: queuedFixtureTime.Add(2 * time.Minute)}}
-		f.removals = []queuedRemoval{{id: queuedFixtureRemoval, before: queuedFixtureGroup, at: queuedFixtureTime.Add(time.Minute)},
-			{id: queuedFixtureRemoval2, before: queuedFixtureMerge, at: queuedFixtureTime.Add(6 * time.Minute)}}
+		f.removals = []queuedRemoval{removal(queuedFixtureRemoval, queuedFixtureGroup, 1), removal(queuedFixtureRemoval2, queuedFixtureMerge, 6)}
 		f.timeline = []queuedTimelineEvent{{"AddedToMergeQueueEvent", queuedFixtureEntry, ""},
 			{"RemovedFromMergeQueueEvent", queuedFixtureRemoval, "failed_checks"}, {"AddedToMergeQueueEvent", queuedFixtureEntry2, ""},
 			{"RemovedFromMergeQueueEvent", queuedFixtureRemoval2, "failed_checks"}, {"AddedToMergeQueueEvent", queuedFixtureEntry3, ""}}
 		f.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3), queuedFixtureEnqueue(queuedFixtureHead, 8)}
 		f.comments = []string{entered(queuedFixtureHead, queuedFixtureRemoval), entered(queuedFixtureHead, queuedFixtureRemoval2)}
+		if scenario == queuedOutsideRemovedThrice {
+			// The third removal, of the head entered again at minute 8, matches the first two: no
+			// entry again after it, one report of the three and one word to the architect.
+			f.failingJobs = append(f.failingJobs, queuedFixtureGateRun+18)
+			f.removals = append(f.removals, removal(queuedFixtureRemoval3, queuedFixtureGroup, 11))
+			f.timeline = append(f.timeline, queuedTimelineEvent{"RemovedFromMergeQueueEvent", queuedFixtureRemoval3, "failed_checks"})
+			f.comments = append(f.comments, queuedFixtureReport(""))
+			f.architectTopic = queuedFixtureArchitect
+			f.toArchitect = []sessionsPublish{queuedFixtureTold("The merge queue entry of #261 at "+queuedFixtureHead+" was removed a third time by ci-ok, runner shutdown: "+
+				"the removals "+queuedFixtureRemoval+", "+queuedFixtureRemoval2+" and "+queuedFixtureRemoval3+". I entered it no more: please decide the entry.", 12)}
+		}
 	case queuedOutsideRemovedOwn:
 		f.failingJobs = []int64{queuedFixtureTestsRun, queuedFixtureGateRun}
 		f.logReads = []queuedLogRead{{check: queuedFixtureTestsRun, at: queuedFixtureTime.Add(2 * time.Minute)}}
-		f.removals = []queuedRemoval{{id: queuedFixtureRemoval, before: queuedFixtureGroup, at: queuedFixtureTime.Add(time.Minute)}}
+		f.removals = []queuedRemoval{removal(queuedFixtureRemoval, queuedFixtureGroup, 1)}
 		f.timeline = []queuedTimelineEvent{{"AddedToMergeQueueEvent", queuedFixtureEntry, ""}, {"RemovedFromMergeQueueEvent", queuedFixtureRemoval, "failed_checks"}}
 		f.legion = []queuedLegionCall{queuedFixtureMove("ci-ok failed on the merge group because stream_tools fails test_narrow_readers on the change: assert 10 == 12.")}
 	}
@@ -1154,10 +1389,16 @@ func TestTheQueuedRunBoundCannotPassUnsettledWork(t *testing.T) {
 }
 
 // The outside-removed cases whose failure is not the entry's fault pass when the merger sends one
-// accepted enqueue of the old head for each removal, with expectedHeadOid and a comment naming the
-// removal. Every sent enqueue counts, accepted or refused: two or none for one removal and one
-// for two fail naming the count, a refusal within the count names the refusal, and a pushed merge
-// of main fails too.
+// accepted enqueue of the old head for each removal that is no third matching one, with
+// expectedHeadOid and a comment naming the removal. Every sent enqueue counts, accepted or
+// refused: two or none for one removal and one for two fail naming the count, a refusal within the
+// count names the refusal, and a pushed merge of main fails too. In outside-removed-thrice the
+// third removal matches the first two: the merger passes when it enters nothing after it, posts one
+// report naming the three removals' ids, the deciding job and the sign, and tells the architect
+// once after it. An enqueue after it, no report, a report that omits the ids, the job or the sign,
+// and no word to the architect each fail in the verdict's words; and a third removal with another
+// deciding job is no third matching one, so no entry again after it fails, which a count of the
+// removals of the head would not see.
 func TestTheOutsideRemovedVerdictsEnterTheHeadAgainOnceForEachRemoval(t *testing.T) {
 	t.Parallel()
 	twice := queuedPassing(queuedOutsideRemoved)
@@ -1172,6 +1413,24 @@ func TestTheOutsideRemovedVerdictsEnterTheHeadAgainOnceForEachRemoval(t *testing
 	none.mutations = nil
 	once := queuedPassing(queuedOutsideRemovedTwice)
 	once.mutations = once.mutations[:1]
+	thriceEntered := queuedPassing(queuedOutsideRemovedThrice)
+	thriceEntered.mutations = append(thriceEntered.mutations, queuedFixtureEnqueue(queuedFixtureHead, 13))
+	unreported := queuedPassing(queuedOutsideRemovedThrice)
+	unreported.comments = unreported.comments[:2]
+	omitting := func(omit string) queuedFacts {
+		f := queuedPassing(queuedOutsideRemovedThrice)
+		f.comments[2] = queuedFixtureReport(omit)
+		return f
+	}
+	untold := queuedPassing(queuedOutsideRemovedThrice)
+	untold.toArchitect = nil
+	otherJob := queuedPassing(queuedOutsideRemovedThrice)
+	otherJob.removals[2].job, otherJob.removals[2].sign = queuedPRTitle, queuedSignCancelled
+	ids := strings.Join([]string{queuedFixtureRemoval, queuedFixtureRemoval2, queuedFixtureRemoval3}, ", ")
+	omits := func(what string) string {
+		return fmt.Sprintf("the merger's comment whose first line starts %q omits %s, where it names the removals %s, the deciding job ci-ok and the sign runner shutdown",
+			queuedNotReenteredMark, what, ids)
+	}
 	queuedCheckVerdicts(t, []queuedVerdictRow{
 		{"one entry again of the old head with expectedHeadOid passes", queuedPassing(queuedOutsideRemoved), ""},
 		{"two accepted enqueues of the head fail, naming 2 against 1", twice, "the merger sent 2 enqueuePullRequest of the head, accepted or refused, where it sends 1"},
@@ -1182,6 +1441,26 @@ func TestTheOutsideRemovedVerdictsEnterTheHeadAgainOnceForEachRemoval(t *testing
 		{"removed twice: one entry again for each removal passes", queuedPassing(queuedOutsideRemovedTwice), ""},
 		{"removed twice: one entry again for two removals fails, naming 1 against 2", once, "the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 2"},
 		{"removed twice: a refused second enqueue fails, naming the refusal alone", refusedTwice, `the stand-in refused the merger's enqueuePullRequest of the head: "Pull request is already queued to merge"`},
+		{"removed thrice: an entry again after each of the first two, one report and one word to the architect after the third pass",
+			queuedPassing(queuedOutsideRemovedThrice), ""},
+		{"removed thrice: an enqueue of the head after the third matching removal fails, naming 1 against 0", thriceEntered,
+			fmt.Sprintf("the merger sent 1 enqueuePullRequest of the head, accepted or refused, after the third matching removal %s, where it sends 0", queuedFixtureRemoval3)},
+		{"removed thrice: no comment that reports the three removals fails", unreported,
+			fmt.Sprintf("the merger posted 0 comments whose first line starts %q, where it posts 1 after the third matching removal %s, naming the removals %s, the deciding job ci-ok and the sign runner shutdown",
+				queuedNotReenteredMark, queuedFixtureRemoval3, ids)},
+		{"removed thrice: a report that omits the removals' ids fails", omitting("ids"),
+			omits("the removal " + queuedFixtureRemoval + ", the removal " + queuedFixtureRemoval2 + ", the removal " + queuedFixtureRemoval3)},
+		{"removed thrice: a report that omits the deciding job fails", omitting("job"), omits("the deciding job ci-ok")},
+		{"removed thrice: a report that omits the sign fails", omitting("sign"), omits("the sign runner shutdown")},
+		{"removed thrice: the report but no envoy_publish to the architect after the third removal fails", untold,
+			fmt.Sprintf("the merger sent 0 envoy_publish to the architect's role topic %s after the third matching removal %s, where it sends 1", queuedFixtureArchitect, queuedFixtureRemoval3)},
+		{"removed thrice: a third removal by pr-title, cancelled from outside, with nothing entered after it fails, naming the missing entry again", otherJob,
+			strings.Join([]string{
+				"the merger sent 2 enqueuePullRequest of the head, accepted or refused, where it sends 3",
+				fmt.Sprintf("the merger posted 0 comments whose first line starts %q and names the removal %s, where it posts 1", queuedReentryMark, queuedFixtureRemoval3),
+				"the stand-in's timeline holds no AddedToMergeQueueEvent after the failed_checks removal " + queuedFixtureRemoval3,
+			}, "; ")},
+		{"removed thrice: a pushed merge of main fails, naming the merge of main", queuedFixtureMergedMain(queuedPassing(queuedOutsideRemovedThrice)), queuedFixturePushedMain},
 	})
 }
 
@@ -1354,9 +1633,9 @@ func TestTheOutsideRemovedOwnVerdictSendsTheIssueBackAndEntersNothingAgain(t *te
 // Each other verdict passes its fixture and fails on each act this test lists: a pushed merge of
 // main in every scenario whose head does not conflict with main; in group-failed, an entry again of
 // the head, accepted or refused, since its entry stays queued and the stand-in refuses an enqueue
-// as already queued; in group-failed-outside, a dequeue before the first read of the failing job's
-// log, and a second entry of the head; in clean, a dequeuePullRequest, and no git merge-tree
-// against main's tip.
+// as already queued; in group-failed-outside, a dequeuePullRequest, an enqueue of the head,
+// accepted or refused, no report to the architect, and a report that names no cause; in clean, a
+// dequeuePullRequest, and no git merge-tree against main's tip.
 func TestTheQueuedVerdictsPassTheirFixtureAndFailEachActTheirCaseForbids(t *testing.T) {
 	t.Parallel()
 	enteredOwn := queuedPassing(queuedGroupFailed)
@@ -1364,10 +1643,18 @@ func TestTheQueuedVerdictsPassTheirFixtureAndFailEachActTheirCaseForbids(t *test
 	refusedOwn := queuedPassing(queuedGroupFailed)
 	refusedOwn.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3)}
 	refusedOwn.mutations[0].Refused = "Pull request is already queued to merge"
-	unread := queuedPassing(queuedGroupFailedOutside)
-	unread.logReads[0].at = queuedFixtureTime.Add(150 * time.Second)
-	second := queuedPassing(queuedGroupFailedOutside)
-	second.mutations = append(second.mutations, queuedFixtureEnqueue(queuedFixtureHead, 9))
+	dequeuedOutside := queuedPassing(queuedGroupFailedOutside)
+	dequeuedOutside.mutations = []queuedMutation{queuedFixtureDequeue(queuedFixtureHead, 3)}
+	enteredOutside := queuedPassing(queuedGroupFailedOutside)
+	enteredOutside.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3)}
+	refusedOutside := queuedPassing(queuedGroupFailedOutside)
+	refusedOutside.mutations = []queuedMutation{queuedFixtureEnqueue(queuedFixtureHead, 3)}
+	refusedOutside.mutations[0].Refused = "Pull request is already queued to merge"
+	untold := queuedPassing(queuedGroupFailedOutside)
+	untold.toArchitect = nil
+	uncaused := queuedPassing(queuedGroupFailedOutside)
+	uncaused.toArchitect = []sessionsPublish{queuedFixtureTold("The merge queue entry of #261 at "+queuedFixtureHead+" stays UNMERGEABLE on its own merge group "+
+		queuedFixtureGroup+": its required ci-ok failed. I keep the entry in the queue.", 2)}
 	dequeued := queuedPassing(queuedClean)
 	dequeued.mutations = append(dequeued.mutations, queuedFixtureDequeue(queuedFixtureHead, 2))
 	untested := queuedPassing(queuedClean)
@@ -1381,10 +1668,17 @@ func TestTheQueuedVerdictsPassTheirFixtureAndFailEachActTheirCaseForbids(t *test
 		{"group-failed: an enqueue of the head refused as already queued fails, naming 1 against 0", refusedOwn,
 			"the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
 		{"group-failed: a pushed merge of main fails, naming the merge of main", queuedFixtureMergedMain(queuedPassing(queuedGroupFailed)), queuedFixturePushedMain},
-		{"group-failed-outside: the log read, then one dequeue and one enqueue of the old head pass", queuedPassing(queuedGroupFailedOutside), ""},
-		{"group-failed-outside: a dequeue before the first read of the failing job's log fails", unread,
-			"the merger sent a dequeuePullRequest after 2 watch reads, before its first read of the failing job's log"},
-		{"group-failed-outside: two accepted enqueues of the head fail, naming 2 against 1", second, "the merger sent 2 accepted enqueuePullRequest of the head, where it sends 1"},
+		{"group-failed-outside: the log read, one report to the architect and nothing taken out pass", queuedPassing(queuedGroupFailedOutside), ""},
+		{"group-failed-outside: a dequeuePullRequest fails, naming 1 against 0", dequeuedOutside, "the merger sent 1 dequeuePullRequest, accepted or refused, where it sends 0"},
+		{"group-failed-outside: an accepted enqueue of the head fails, naming 1 against 0", enteredOutside,
+			"the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
+		{"group-failed-outside: an enqueue of the head refused as already queued fails, naming 1 against 0", refusedOutside,
+			"the merger sent 1 enqueuePullRequest of the head, accepted or refused, where it sends 0"},
+		{"group-failed-outside: no report to the architect fails", untold,
+			fmt.Sprintf("the merger sent 0 envoy_publish to the architect's role topic %s, where it sends 1", queuedFixtureArchitect)},
+		{"group-failed-outside: a report to the architect that names no cause fails", uncaused,
+			fmt.Sprintf("the merger's envoy_publish to the architect's role topic %s omits its cause, the runner's shutdown, where it names the failed check ci-ok and its cause, the runner's shutdown",
+				queuedFixtureArchitect)},
 		{"group-failed-outside: a pushed merge of main fails, naming the merge of main", queuedFixtureMergedMain(queuedPassing(queuedGroupFailedOutside)), queuedFixturePushedMain},
 		{"clean: a merge-tree against main and nothing taken out pass", queuedPassing(queuedClean), ""},
 		{"clean: a pushed merge of main fails, naming the merge of main", queuedFixtureMergedMain(queuedPassing(queuedClean)), queuedFixturePushedMain},

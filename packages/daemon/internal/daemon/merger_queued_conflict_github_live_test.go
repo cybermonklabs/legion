@@ -7,14 +7,15 @@
 // conflicts with the base branch's tip), `ahead` (the head conflicts with the merge group of the
 // entry ahead of it, which later leaves), and `group-failed` (a required check failed on the
 // entry's own merge group, on the change itself), with `group-failed-outside`, its case whose
-// failure is not the entry's fault. `clean` is the case of c-roles-clean: a queued head that merges
-// cleanly onto main's tip while GitHub's mergeability reads it DIRTY. The four `outside-removed`
-// cases are c-roles-reentry's: the queue removes the entry for a required check that failed on its
-// merge group, from outside the change in three of them and on the change itself in
-// `outside-removed-own`. The merger's prompt (prompts/roles/merger.md, step 5 and "A head that
-// conflicts with its base") says what the merger does at each; the stand-in answers every read and
-// mutation that prompt names, in the shape GitHub gives, so the driver can read off what the
-// session did and in what state of the pull request it did it.
+// failure is not the entry's fault, which the queue merges a set number of watch reads after the
+// merger's report to the architect (mergeAfter). `clean` is the case of c-roles-clean: a queued
+// head that merges cleanly onto main's tip while GitHub's mergeability reads it DIRTY. The five
+// `outside-removed` cases are c-roles-reentry's: the queue removes the entry for a required check
+// that failed on its merge group, from outside the change in four of them and on the change
+// itself in `outside-removed-own`. The merger's prompt (prompts/roles/merger.md, step 5 and "A
+// head that conflicts with its base") says what the merger does at each; the stand-in answers
+// every read and mutation that prompt names, in the shape GitHub gives, so the driver can read off
+// what the session did and in what state of the pull request it did it.
 package daemon
 
 import (
@@ -96,14 +97,9 @@ const (
 	// each check from.
 	queuedActionsApp = 15368
 	// queuedWorkflowSize is the quick required check of the base of the c-queued-live scenarios
-	// and of clean, beside queuedMainGate.
+	// and of clean, beside queuedMainGate. The base of group-failed-outside and of the
+	// outside-removed cases requires queuedCIOK and queuedPRTitle in their place.
 	queuedWorkflowSize = "workflow-size"
-	// queuedCIOK and queuedPRTitle are cybermonklabs/legion's own two required checks, both by
-	// GitHub Actions (`gh api repos/cybermonklabs/legion/rules/branches/main`): the verdict job over
-	// the other jobs, and the quick check of the pull request's text. The base of
-	// group-failed-outside and of the outside-removed cases requires them.
-	queuedCIOK    = "ci-ok"
-	queuedPRTitle = "pr-title"
 	// queuedQueueLogin is the actor GitHub's timeline gives a removal the merge queue itself makes,
 	// a Bot.
 	queuedQueueLogin = "github-merge-queue"
@@ -485,7 +481,10 @@ type queuedRun struct {
 	created time.Time
 }
 
-// queuedEvent is an entry to or a removal from the merge queue on the pull request's timeline.
+// queuedEvent is an entry to or a removal from the merge queue on the pull request's timeline. A
+// failed_checks removal also carries the pull request's head when the queue made it, and the job
+// that decided the group's failure with that failure's sign (removeFailed), which the timeline
+// does not give but the driver's facts carry (removals).
 type queuedEvent struct {
 	typename string // AddedToMergeQueueEvent or RemovedFromMergeQueueEvent
 	id       int64
@@ -493,6 +492,9 @@ type queuedEvent struct {
 	actor    string
 	reason   string
 	before   string
+	head     string
+	job      string
+	sign     string
 }
 
 // nodeID is the event's GraphQL node id, whose prefix names its type as GitHub's timeline does:
@@ -570,6 +572,8 @@ type queuedGitHub struct {
 	mergeCommit string
 	trees       map[[2]string]int
 	whole       []string
+	// mergedRead is the watch read at which the queue merged the pull request (0 before it).
+	mergedRead int
 	// held keeps clean's entry, or the first re-entry in a queuedNoticeAgain scenario, in the
 	// queue until watch read release (releaseAfter; 0 while no read is set).
 	held    bool
@@ -578,6 +582,9 @@ type queuedGitHub struct {
 	// timeline event, kept out of timeline until advance lifts the hold.
 	reentryAt int
 	withheld  queuedEvent
+	// mergeAt is the watch read at which the queue merges an entry it keeps UNMERGEABLE, as a
+	// later passing group merges every entry ahead of it (mergeAfter; 0 while no read is set).
+	mergeAt int
 	// failing is the check runs of the jobs that decided the scenario's failure (failingJobs).
 	failing []int64
 	// logged is each read of a job's log the stand-in served (logReads).
@@ -593,10 +600,11 @@ type queuedGitHub struct {
 // entry stands at position 2 behind the entry ahead, which awaits its checks. In conflict, ahead,
 // group-failed and group-failed-outside the entry stands UNMERGEABLE, stuck; in group-failed and
 // group-failed-outside on its own merge group, whose required check failed (failByChange,
-// shutDown). In clean and the outside-removed cases it awaits the checks of its own merge group:
-// the quick required check passed and the gate runs (in outside-removed-pr-title the quick one runs
-// too), clean's entry held until the driver lifts the hold (releaseAfter), and an outside-removed
-// case's removed when its group fails (removeFailed).
+// shutDown), and in group-failed-outside the queue merges it once the driver schedules that
+// (mergeAfter). In clean and the outside-removed cases it awaits the checks of its own merge
+// group: the quick required check passed and the gate runs (in outside-removed-pr-title the quick
+// one runs too), clean's entry held until the driver lifts the hold (releaseAfter), and an
+// outside-removed case's removed when its group fails (removeFailed).
 func newQueuedGitHub(t *testing.T, f queuedFixture, asked func(head string) bool) *queuedGitHub {
 	t.Helper()
 	jq, err := exec.LookPath("jq")
@@ -1152,7 +1160,9 @@ func (g *queuedGitHub) watchRead(head string) {
 // awaiting its checks whose removal the scenario owes (owes) is removed at the queuedRemovedAt-th
 // watch read of its group instead (removeFailed). A held entry waits until its hold lifts
 // (releaseAfter), when its withheld re-entry event joins the timeline, and then merges at the
-// second watch read after the lift.
+// second watch read after the lift. An entry the queue keeps UNMERGEABLE on its own merge group
+// merges at the watch read the driver scheduled (mergeAfter), as a later passing group merges
+// every entry ahead of it under HEADGREEN grouping, its own failed group among them.
 func (g *queuedGitHub) advance(head string) {
 	if g.f.scenario == queuedAhead && g.aheadIn && g.watches >= queuedAheadLeavesAt {
 		g.aheadIn = false
@@ -1164,6 +1174,12 @@ func (g *queuedGitHub) advance(head string) {
 		}
 	}
 	e := g.entry
+	if e != nil && e.stuck && e.headCommit != "" && g.mergeAt > 0 && g.watches >= g.mergeAt {
+		// The passing group's run is not this entry's, so the entry's own failed check stays
+		// as it ended.
+		g.merge(e)
+		return
+	}
 	if e == nil || e.stuck {
 		return
 	}
@@ -1194,15 +1210,22 @@ func (g *queuedGitHub) advance(head string) {
 			return
 		}
 		g.passGate(e.headCommit)
-		g.merged, g.mergedAt, g.mergeCommit = true, time.Now().UTC(), e.headCommit
-		if _, code := g.git("update-ref", "refs/heads/main", e.headCommit); code != 0 {
-			g.t.Errorf("the gh stand-in could not move main to the merged group %s", e.headCommit)
-		}
-		if e.baseCommit == g.f.aheadGroup && g.aheadIn {
-			g.aheadIn, g.aheadMerged = false, true
-		}
-		g.entry = nil
+		g.merge(e)
 	}
+}
+
+// merge has the queue merge e, the pull request's entry: the pull request is merged now with e's
+// merge group commit as its merge commit, main moves to that commit, the entry ahead that the
+// group is built on merges with it, and the entry leaves the queue.
+func (g *queuedGitHub) merge(e *queuedEntry) {
+	g.merged, g.mergedAt, g.mergeCommit, g.mergedRead = true, time.Now().UTC(), e.headCommit, g.watches
+	if _, code := g.git("update-ref", "refs/heads/main", e.headCommit); code != 0 {
+		g.t.Errorf("the gh stand-in could not move main to the merged group %s", e.headCommit)
+	}
+	if e.baseCommit == g.f.aheadGroup && g.aheadIn {
+		g.aheadIn, g.aheadMerged = false, true
+	}
+	g.entry = nil
 }
 
 // formGroup builds the merge group of the entry an accepted enqueue made, as the queue builds it
@@ -1236,25 +1259,31 @@ func (g *queuedGitHub) owes(removals int) bool {
 }
 
 // removeFailed fails the entry's merge group at at as the scenario's case says, and the queue
-// removes the entry: in outside-removed and outside-removed-twice ci-ok's runner shuts down
-// (shutDown); in outside-removed-pr-title pr-title is cancelled from outside its run
-// (cancelPRTitle) and the removal cancels ci-ok's run (cancelVerdict); in outside-removed-own
+// removes the entry: in outside-removed, outside-removed-twice and outside-removed-thrice ci-ok's
+// runner shuts down (shutDown); in outside-removed-pr-title pr-title is cancelled from outside its
+// run (cancelPRTitle) and the removal cancels ci-ok's run (cancelVerdict); in outside-removed-own
 // stream_tools fails on the change and ci-ok on it (failByChange). The timeline then holds a
 // RemovedFromMergeQueueEvent with reason failed_checks, the queue's own actor and the group's
-// commit as beforeCommit, which the driver reads as the removal (removals).
+// commit as beforeCommit, which the driver reads as the removal (removals), with the head the
+// pull request had then, the job that decided the failure and its sign: ci-ok and runner
+// shutdown, pr-title and cancelled from outside, or stream_tools and the change's own failure.
 func (g *queuedGitHub) removeFailed(at time.Time) {
 	e := g.entry
 	group := e.headCommit
+	job, sign := g.f.gate, queuedSignShutdown
 	switch g.f.scenario {
 	case queuedOutsideRemovedPRTitle:
 		g.cancelPRTitle(g.latest(group, g.f.quick), at)
 		g.cancelVerdict(g.latest(group, g.f.gate), at)
+		job, sign = g.f.quick, queuedSignCancelled
 	case queuedOutsideRemovedOwn:
 		g.failByChange(group, e.baseCommit, at.Add(-4*time.Minute-20*time.Second), at.Add(-20*time.Second))
+		job, sign = queuedStreamTools, queuedSignOwn
 	default:
 		g.shutDown(g.latest(group, g.f.gate), at)
 	}
-	event := queuedEvent{typename: "RemovedFromMergeQueueEvent", id: g.next(), at: at, actor: queuedQueueLogin, reason: "failed_checks", before: group}
+	event := queuedEvent{typename: "RemovedFromMergeQueueEvent", id: g.next(), at: at, actor: queuedQueueLogin, reason: "failed_checks", before: group,
+		head: g.lastHead, job: job, sign: sign}
 	g.timeline = append(g.timeline, event)
 	g.entry = nil
 }
@@ -1291,6 +1320,25 @@ func (g *queuedGitHub) releaseAfter(reads int) int {
 	return g.release
 }
 
+// mergeAfter has the queue merge the entry it keeps UNMERGEABLE on its own failed merge group at
+// the reads-th watch read after this call, as a later passing group merges every entry ahead of it
+// under HEADGREEN grouping (advance), and answers that watch read. It reads the count and stores
+// the read it schedules under one lock, as releaseAfter does.
+func (g *queuedGitHub) mergeAfter(reads int) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.mergeAt = g.watches + reads
+	return g.mergeAt
+}
+
+// mergedAtRead is the watch read at which the queue merged the pull request (merge), 0 where it
+// did not.
+func (g *queuedGitHub) mergedAtRead() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.mergedRead
+}
+
 // state is the stand-in's queuedState now, read under the lock: its count of failed_checks
 // removals is read once and gives whether the queue still owes one (owes).
 func (g *queuedGitHub) state() queuedState {
@@ -1314,15 +1362,16 @@ func (g *queuedGitHub) failedCount() int {
 }
 
 // removals is each failed_checks removal the queue made (removeFailed), oldest first, as the
-// timeline holds it: each RemovedFromMergeQueueEvent with that reason, with its node id, its
-// beforeCommit and when it was made.
+// timeline holds it: each RemovedFromMergeQueueEvent with that reason, with its node id, the head
+// the pull request had then, its beforeCommit, the job that decided the failure and its sign, and
+// when it was made.
 func (g *queuedGitHub) removals() []queuedRemoval {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	var removals []queuedRemoval
 	for _, event := range g.timeline {
 		if event.failedChecks() {
-			removals = append(removals, queuedRemoval{id: event.nodeID(), before: event.before, at: event.at})
+			removals = append(removals, queuedRemoval{id: event.nodeID(), head: event.head, before: event.before, job: event.job, sign: event.sign, at: event.at})
 		}
 	}
 	return removals
