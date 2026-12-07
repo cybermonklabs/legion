@@ -466,6 +466,13 @@ If a different row holds focus, it keeps focus.
   itself in **Pending changes**, the result says `Dispatch has not confirmed the stop of this
   turn: it may have been made. Pressing Stop again sends a new stop.` A second stop of the same
   turn has nothing more to do, so pressing **Stop** again is safe.
+
+  When no session listened for the stop, the result says "The stop reached no session. Nothing
+  stopped."
+  When the session did not answer in time or its answer could not be read, the result says "The
+  session did not answer. The turn may still stop."
+  An older Dispatch build that does not say why it got no answer shows that same uncertain result.
+  The uncertain result changes to "The turn has ended." when the session reports that the pressed turn ended.
 - **Not run** means a stop removed a queued message before the session ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode.

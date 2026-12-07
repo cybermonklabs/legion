@@ -6,7 +6,7 @@ It also serves the web app's build, `packages/dispatch/web/dist`; the web app ha
 
 ## Rules
 
-- A setting is a row of the table in `cmd/dispatch/settings.go`, never an `os.Getenv`.
+- A setting is a row declared through `declareSettingGroup` in its `cmd/dispatch/settings_<feature>.go` file, never an `os.Getenv`.
 
 - A route is a file of its own in `internal/dispatch/api`, `route_<path>+<method>.go`, that states every fact of the route:
   an `/api/v1` route file holds one `declareRoute(routeDecl{...})` (`routeDecl` in `routes_table.go`), and an `/api/v2` route file holds one `declareRow(func(s *server) routeRow {...})` (`declareRow` in `routes_table.go`, `routeRow` in `routes_versions.go`);
