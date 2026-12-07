@@ -35,9 +35,17 @@
  *  With `DISPATCH_E2E_PG_STALL_DIR` set, each provider builds e2e/fsync-stall.c into that
  *  directory and starts every server with it preloaded, at the same path, so a row can make the
  *  disk stop answering (e2e/disk-stall.ts). */
-import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { type ChildProcess, execFile, spawn } from "node:child_process";
+import {
+  chmodSync,
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+} from "node:fs";
+import { basename, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -394,6 +402,84 @@ function clusterKey(data: string): string {
   return `Postgres ${data}`;
 }
 
+/** How many of a log's last lines a failure quotes. */
+const logTailLines = 20;
+
+/** One process `startLogged` started: its pid, which the reaper is handed, and its end. */
+export interface LoggedStart {
+  readonly pid: number | undefined;
+  /** Settles once the process has exited 0; rejects naming the command, its exit and the last
+   *  lines of its log otherwise. */
+  readonly ended: Promise<void>;
+}
+
+/** Starts `file` with `args`, its stdout and stderr appended to `log`. `env`, `signal` and
+ *  `killSignal` mean what `execFile`'s options of those names mean: `signal`'s abort sends the
+ *  process `killSignal`, SIGTERM where none is given. `ended` settles at the process's exit, an
+ *  aborted one's too, so whatever the caller runs once it has settled finds the process gone:
+ *  the abort is passed on here rather than through `spawn`'s own `signal`, whose `error` event
+ *  comes at the abort itself, before the process has acted on the signal.
+ *
+ *  WHY A FILE AND NOT A PIPE. A process whose output is a pipe this process reads - `execFile`'s
+ *  stdout, a unix socket - cannot write once this process is gone: on Linux it dies of SIGPIPE
+ *  at its next write, and gVisor fails that write with no signal. `pg_ctl -w start` forks the
+ *  postmaster and then writes "waiting for server to start", so under `execFile` a runner killed
+ *  while it waited left a `pg_ctl` that died right after that fork, before the postmaster had
+ *  written `postmaster.pid`; the reaper, which waits for the start to end, then ran its `pg_ctl
+ *  stop` against no `postmaster.pid` and failed, and the postmaster ran on (measured on
+ *  `b392c07ea1` with each start held 8 s: 1 of 4 runs logged `pg_ctl … stop exited 1: … PID file
+ *  … does not exist`). A file has no reader to lose, so the start runs to its own end however
+ *  this process ends, and the reaper's wait for it is a wait for the server. */
+export function startLogged(
+  file: string,
+  args: readonly string[],
+  log: string,
+  options: {
+    readonly env?: NodeJS.ProcessEnv;
+    readonly signal?: AbortSignal;
+    readonly killSignal?: NodeJS.Signals;
+  } = {}
+): LoggedStart {
+  const { env, signal, killSignal = "SIGTERM" } = options;
+  const output = openSync(log, "a");
+  let child: ChildProcess;
+  try {
+    child = spawn(file, args, { env, stdio: ["ignore", output, output] });
+  } finally {
+    closeSync(output);
+  }
+  const ended = Promise.withResolvers<void>();
+  const tail = (): string => {
+    try {
+      return readFileSync(log, "utf8").trimEnd().split("\n").slice(-logTailLines).join("\n");
+    } catch {
+      return "";
+    }
+  };
+  const interrupt = (): void => {
+    child.kill(killSignal);
+  };
+  signal?.addEventListener("abort", interrupt, { once: true });
+  child.once("error", (error) => {
+    signal?.removeEventListener("abort", interrupt);
+    ended.reject(error);
+  });
+  child.once("exit", (code, exitSignal) => {
+    signal?.removeEventListener("abort", interrupt);
+    if (code === 0) ended.resolve();
+    else {
+      ended.reject(
+        new Error(
+          `\`${[basename(file), ...args].join(" ")}\` exited ${code ?? exitSignal} (${log}): ${tail()}`
+        )
+      );
+    }
+  });
+  if (signal?.aborted === true) interrupt();
+  ended.promise.catch(() => {});
+  return { ended: ended.promise, pid: child.pid };
+}
+
 /** Starts the cluster in `data`, with its log and its unix socket in `dir` and no TCP address
  *  (`listen_addresses` empty): its databases are `socketUrl(…, dir)`'s. Returns or throws with no
  *  postmaster of `data` left running. `server` is the environment pg_ctl, and so the postmaster,
@@ -408,7 +494,12 @@ function clusterKey(data: string): string {
  *  this process starts or stops reaches it but a `pg_ctl stop`. That stop is the reaper's from
  *  the moment `pg_ctl start` is under way until a caller's stop has run (`clusterKey`), and while
  *  the start is under way the reaper waits for it to end before it stops anything: a stop that
- *  ran first would find no `postmaster.pid` yet and leave the server the start then finishes. */
+ *  ran first would find no `postmaster.pid` yet and leave the server the start then finishes.
+ *  The start's output goes to `pg_ctl.log` in `dir` (`startLogged` says why), and the reaper is
+ *  told the stop needs `postmaster.pid`: a start that ended without its server writing the file
+ *  (a `pg_ctl` killed with this process's group, after its fork) is followed by a wait for it.
+ *  The abort reaches pg_ctl through `startLogged` as it reached it through `execFile`, and the
+ *  stop below runs once pg_ctl has ended. */
 async function startCluster(
   bin: string,
   data: string,
@@ -433,7 +524,7 @@ async function startCluster(
     `${what} takes connections (pg_ctl -w start)`
   );
   try {
-    const starting = execFileAsync(
+    const starting = startLogged(
       pgCtl,
       [
         "-D",
@@ -447,14 +538,16 @@ async function startCluster(
         "-w",
         "start",
       ],
+      join(dir, "pg_ctl.log"),
       { env: server, killSignal: "SIGINT", signal }
     );
     reapIfAbandoned(clusterKey(data), {
-      awaits: starting.child.pid,
+      awaits: starting.pid,
       commands: [stop],
-      start: startTimeOf(starting.child.pid),
+      needs: join(data, "postmaster.pid"),
+      start: startTimeOf(starting.pid),
     });
-    await starting;
+    await starting.ended;
     reapIfAbandoned(clusterKey(data), { commands: [stop] });
   } catch (error) {
     // A pg_ctl that ended without the server taking connections, or that the caller's abort
