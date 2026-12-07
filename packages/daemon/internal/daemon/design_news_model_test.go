@@ -32,7 +32,7 @@ import (
 // implementing and a child in reviewing whose reviewer holds the phase, runs through the daemon's
 // own parts (the newsPathRig: the engine, admission, the outbox, the supervisor's machine over the
 // claim store, the one render), and a seed's random sequence of steps drives it: a person approves a
-// new version that changes the work or only its decision blocks, a person requests changes and
+// new version that changes the work or only its ask blocks, a person requests changes and
 // approves again (the gate closes and opens), the reconcile runs (and raises past a pair that
 // changed nothing of the work), the sweep queues it, the reviewer's starts run (a send, and its
 // acknowledgement), the agent starts the turn of the prompt it holds (a confirmation), the turn's
@@ -78,7 +78,7 @@ import (
 //     record owes the opening that stands exactly when no role message told it, no final credit
 //     settled it and no standing credit carried it (design_news_opening_told, design_news_told_in);
 //   - never ahead of what its agent was told: the record never says it took a version past its start
-//     that no prompt told it and its agent read, beyond versions that changed only decision blocks,
+//     that no prompt told it and its agent read, beyond versions that changed only ask blocks,
 //     and never says an opening told that no message and no prompt it read told (told twice, never
 //     lost);
 //   - level with what its agent read: everything it read is credited, but a prompt a newer task took
@@ -287,6 +287,25 @@ func (s *newsModelStore) RetireDelivery(ctx context.Context, c supervise.Claim, 
 		return err
 	}
 	s.land(c.Token, nil)
+	return nil
+}
+
+// MarkDeliveryRan logs the delivery the mark left on the row, read back from the claim store: the
+// mark writes one column of the row, and the model reads each write as the whole delivery it
+// leaves. A mark the store refused (supervise.ErrNoSuchDelivery, supervise.ErrOtherDelivery) wrote
+// nothing, and logs nothing.
+func (s *newsModelStore) MarkDeliveryRan(ctx context.Context, token claim.Token, id string) error {
+	if err := s.take(token); err != nil {
+		return err
+	}
+	if err := s.Store.MarkDeliveryRan(ctx, token, id); err != nil {
+		return err
+	}
+	marked, found, err := s.Store.ReadClaim(ctx, token)
+	if err != nil || !found || marked.Pending == nil {
+		return fmt.Errorf("read back the delivery %s marked on %s: found %t, %v", id, token, found, err)
+	}
+	s.land(token, marked.Pending)
 	return nil
 }
 
@@ -577,7 +596,7 @@ func (r *newsModelRow) creditedPrompts(rec *newsModelRecord) []*newsModelPrompt 
 }
 
 // newsModelHolderPair and newsModelHolderUnchanged are how a holder's news names a version pair
-// (workflow.RenderNews): one that changed the work, and one that changed decision blocks alone.
+// (workflow.RenderNews): one that changed the work, and one that changed ask blocks alone.
 // newsModelArchitectPair is how the root architect's summary names a pair of its own.
 var (
 	newsModelHolderPair      = regexp.MustCompile(`version (\d+), since version (\d+), which your phase last took`)
@@ -664,7 +683,7 @@ type newsModel struct {
 	kinds map[string]bool
 
 	// latest is the newest version of the spec, every one of them approved when it is saved, and
-	// decisionOnly says which versions changed only decision blocks of the one before.
+	// decisionOnly says which versions changed only ask blocks of the one before.
 	latest       int
 	decisionOnly map[int]bool
 	// childGen and rootGen are the generations the child and the tree's root stand at: a re-entry
@@ -818,17 +837,18 @@ func (m *newsModel) markOpenings(rows ...*newsModelRow) {
 	}
 }
 
-// stepRecord is the record of the agent of the child's running step (record.Issue.Running) as that
-// agent reads it (newsModelRow.reads): the one record of the child an opening of the gate settles
-// (tellGateMoved, workflow.OpenStepsOf) and the reconcile weighs and settles (record.OwedNews), the
-// tester's while the child stands in testing and the reviewer's while it stands in reviewing.
+// stepRecord is the record of the agent of the child's running step (record.Issue.Running, under
+// the name of the step's claim, record.RunningStep.RunsAsAgent) as that agent reads it
+// (newsModelRow.reads): the one record of the child an opening of the gate settles (tellGateMoved,
+// workflow.OpenStepsOf) and the reconcile weighs and settles (record.OwedNews), the tester's while
+// the child stands in testing and the reviewer's while it stands in reviewing.
 func (m *newsModel) stepRecord() *newsModelRecord {
 	m.t.Helper()
 	child := readIssue(m.t, m.r.pool, pathChild)
 	if child == nil || len(child.Running) == 0 {
 		m.fail("%s runs no step, want the step of its tester or its reviewer: %+v", pathChild, child)
 	}
-	return m.child.reads(child.Running[0].Agent)
+	return m.child.reads(child.Running[0].RunsAsAgent)
 }
 
 // rows is the two told rows the model follows, and agents every claim that credits one.
@@ -856,8 +876,8 @@ func (m *newsModel) gens(row *newsModelRow) (uint64, uint64) {
 	return m.rootGen, m.rootGen
 }
 
-// answer is Dispatch's change set of pair, by the model's versions: decision-only where every
-// version after From up to To changed only decision blocks, a changed section otherwise.
+// answer is Dispatch's change set of pair, by the model's versions: ask-only (DecisionOnly) where
+// every version after From up to To changed only ask blocks, a changed section otherwise.
 func (m *newsModel) answer(pair record.VersionPair) (dispatch.ArtifactChanges, error) {
 	changes := dispatch.ArtifactChanges{ArtifactID: pair.ArtifactID, From: pair.From, To: pair.To, DecisionOnly: true}
 	if !m.workUnchanged(pair.From, pair.To) {
@@ -867,7 +887,7 @@ func (m *newsModel) answer(pair record.VersionPair) (dispatch.ArtifactChanges, e
 	return changes, nil
 }
 
-// workUnchanged says whether every version after from up to to changed only decision blocks.
+// workUnchanged says whether every version after from up to to changed only ask blocks.
 func (m *newsModel) workUnchanged(from, to int) bool {
 	for v := from + 1; v <= to; v++ {
 		if !m.decisionOnly[v] {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"maps"
 	"math"
 	"reflect"
 	"slices"
@@ -193,6 +194,39 @@ func TestAClaimRoundTripsTheRetroRunItServesAndTheRetroRunOfItsTask(t *testing.T
 		t.Fatalf("put delivery: %v", err)
 	}
 
+	sameClaim(t, onlyClaim(t, store), want)
+}
+
+// A claim's step-suspension mark (claims.step_suspended) and the agent its pending task carries
+// (pending_task_deliveries.agent) round-trip as a restart reads them: a claim rebuilt without the
+// mark would have a start that names no agent resume it where it must wait for its step's own agent
+// (the daemon's outbox), and a delivery rebuilt without the agent would record none at the
+// acknowledgement of its task (supervise's acked). The claim and the delivery are compared whole (sameClaim), so a column
+// written under another's name is read back as the wrong field and fails by its field.
+func TestAClaimRoundTripsItsStepSuspensionAndItsDeliverysAgent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.State = supervise.StateSuspended
+	want.SuspendedBy = supervise.SuspendedByDaemon
+	want.StepSuspended = true
+	want.SessionAgent = "step:2:b"
+	want.Pending = &supervise.Delivery{
+		ID:         "delivery-1",
+		Task:       "implement the plan",
+		Phase:      phase.Implementing,
+		Generation: 4,
+		CheckLook:  supervise.CheckLook{Look: 2, OpenedAt: at(3)},
+		QueuedAt:   at(1),
+		Agent:      "step:1:a",
+	}
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	if err := store.PutDelivery(ctx, want.Token, *want.Pending); err != nil {
+		t.Fatalf("put delivery: %v", err)
+	}
 	sameClaim(t, onlyClaim(t, store), want)
 }
 
@@ -631,6 +665,50 @@ func TestAClaimsSessionAgentRoundTrips(t *testing.T) {
 		}
 		sameClaim(t, onlyClaim(t, store), want)
 	}
+}
+
+// The moments of a claim's failed launches within the hour (LaunchFailureTimes) are a column of
+// their own, and so are the re-admissions whose resets the claim took (Readmissions): a daemon
+// restarted while a claim waits out the hour of its failed launches reads them back, and with them
+// when the claim may launch again and whether a replayed start of a re-admission starts that hour
+// over. Two moments read back as the same instants in their order, the
+// re-admissions as the newest sequence taken of each issue, the child's and its root's, and a claim
+// that counts none and took none, which holds no slice and no map, is written as the empty array
+// and the empty object and reads back holding neither again.
+func TestAClaimsLaunchFailureTimesRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	store := migratedStore(t)
+	want := tmuxClaim("legion-LEGION-209-implementer")
+	want.State, want.Locator = supervise.StateLaunching, nil
+	want.LaunchFailureTimes = []time.Time{at(4), at(17)}
+	want.Readmissions = supervise.Readmissions{"LEGION-209": 12, "LEGION-208": 17}
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim: %v", err)
+	}
+	got := onlyClaim(t, store)
+	if !slices.EqualFunc(got.LaunchFailureTimes, want.LaunchFailureTimes, time.Time.Equal) {
+		t.Fatalf("the claim read back the failed launches %v, want %v", got.LaunchFailureTimes, want.LaunchFailureTimes)
+	}
+	if !maps.Equal(got.Readmissions, want.Readmissions) {
+		t.Fatalf("the claim read back the re-admissions %v, want %v", got.Readmissions, want.Readmissions)
+	}
+	got.LaunchFailureTimes, want.LaunchFailureTimes = nil, nil
+	sameClaim(t, got, want)
+
+	want.Readmissions = nil
+	if err := store.PutClaim(ctx, want); err != nil {
+		t.Fatalf("put claim with no failed launches: %v", err)
+	}
+	if stored := rowsAsText(t, store, `select concat(launch_failure_times::text, ' ', readmissions::text) from claims where token = $1`,
+		string(want.Token)); !slices.Equal(stored, []string{"{} {}"}) {
+		t.Fatalf("the columns hold %q for a claim that counts no failed launch and took no re-admission, want the empty array and the empty object", stored)
+	}
+	got = onlyClaim(t, store)
+	if got.LaunchFailureTimes != nil || got.Readmissions != nil {
+		t.Fatalf("a claim that counts no failed launch read back %#v and the re-admissions %#v, want no slice and no map", got.LaunchFailureTimes, got.Readmissions)
+	}
+	sameClaim(t, got, want)
 }
 
 // The head a reviewer's launch gave it (ReviewLaunchHead) and that launch's generation
@@ -2322,4 +2400,85 @@ func TestAMessageMarkOutlivesMachineWritesButStandsOnlyUntilTheNextTurn(t *testi
 	read(time.Time{}, false)
 	mark(next.Add(time.Minute), time.Time{})
 	read(time.Time{}, false)
+}
+
+// The claim store keeps when a claim's start began (claims.starting_since), and the slots
+// reading's own read reads it (record.Store.HolderClaims, record.HolderClaim.StartingSince). The
+// write that moves the claim into a state of a start that has not reached its agent's ready
+// (queued, launch_uncertain, launching, shim_connected or registered) from a state that is none of
+// them stamps its own time; a move between two of them keeps the first, so a launch tried again
+// before ready is the one start it was; and a write in any other state clears it, so a claim
+// ready, in a turn, stopped or failed reads none. Each step writes the claim as a machine writes
+// it, in a transaction of its own, and reads it back through that read, which reads the claims of
+// slot holders alone, so the claim's issue holds a slot; the write's own time is the claim's
+// updated_at, which the same statement stamps with Postgres's now(). The read gives the start
+// apart from the claim's task (QueuedAt), and the reading dates a starting claim by its start only
+// where nothing else of it holds a time (record.HolderClaimFacts), as an architect retried or
+// woken with no task stands: a claim starting with a handshake time is dated by that time, and one
+// whose role's start the outbox holds by that start row (StartQueuedAt), though each began its
+// start before.
+func TestAClaimsStartIsStampedWhenItBegins(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	recordSlotsReadingHolder(t, st, time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC))
+	// start is the time of the write that last moved the claim into its start.
+	var start time.Time
+	for i, step := range []struct {
+		state supervise.ClaimState
+		want  string
+	}{
+		{supervise.StateIdle, "none"},
+		{supervise.StateQueued, "this write"},
+		{supervise.StateLaunching, "the first start"},
+		{supervise.StateLaunchUncertain, "the first start"},
+		{supervise.StateShimConnected, "the first start"},
+		{supervise.StateRegistered, "the first start"},
+		{supervise.StateReady, "none"},
+		{supervise.StateWorking, "none"},
+		{supervise.StateSuspended, "none"},
+		{supervise.StateLaunching, "this write"},
+		{supervise.StateQueued, "the first start"},
+		{supervise.StateFailed, "none"},
+		{supervise.StateShimConnected, "this write"},
+		{supervise.StateRetired, "none"},
+	} {
+		read, written := putSlotsReadingClaim(t, st, claim.RoleArchitect, step.state, nil)
+		var want time.Time
+		switch step.want {
+		case "this write":
+			want, start = written, written
+		case "the first start":
+			want = start
+		}
+		if !read.StartingSince.Equal(want) {
+			t.Errorf("at step %d a claim written %s reads its start at %v, want %v (%s)", i+1, step.state, read.StartingSince, want, step.want)
+		}
+	}
+
+	// since is the time the slots reading dates the holder of read alone by
+	// (record.HolderClaimFacts, record.HolderStateOf).
+	since := func(read record.HolderClaim) *time.Time {
+		facts := record.HolderFacts{Issue: record.Issue{Key: "ACME-1"}}
+		record.HolderClaimFacts(&facts, []record.HolderClaim{read}, nil)
+		_, at := record.HolderStateOf(facts)
+		return at
+	}
+	_, start = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
+	handshake := start.Add(time.Minute)
+	read, _ := putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, func(c *supervise.Claim) {
+		c.Handshake = supervise.EntryHandshake{Entry: 1, Generation: 1, QueuedAt: handshake}
+	})
+	if at := since(read); !read.QueuedAt.Equal(handshake) || !read.StartingSince.Equal(start) || at == nil || !at.Equal(handshake) {
+		t.Errorf("a claim starting since %v with a handshake queued at %v reads its task at %v and its start at %v and is dated %v, want the handshake's, its start's and the handshake's",
+			start, handshake, read.QueuedAt, read.StartingSince, at)
+	}
+	if _, err := st.Pool().Exec(t.Context(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
+		values ('supervise', 'ACME-1', '{"op":"start","tree":"ACME-1","role":"architect","generation":1}', 0, now(), '')`); err != nil {
+		t.Fatalf("queue a start of the architect: %v", err)
+	}
+	read, _ = putSlotsReadingClaim(t, st, claim.RoleArchitect, supervise.StateShimConnected, nil)
+	if at := since(read); !read.QueuedAt.IsZero() || !read.StartingSince.Equal(start) || read.StartQueuedAt.IsZero() || at == nil || !at.Equal(read.StartQueuedAt) {
+		t.Errorf("a claim starting since %v with no task and no handshake whose role's start the outbox holds reads its task at %v, its start at %v and its role's start at %v and is dated %v, want none, its start's, the start row's and the start row's",
+			start, read.QueuedAt, read.StartingSince, read.StartQueuedAt, at)
+	}
 }

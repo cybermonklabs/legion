@@ -5,11 +5,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 import { askProject } from "../features/inbox/list-row";
 import { routeItem } from "../features/refs/block-reference";
-import {
-  buildDispatchReference,
-  DECISIONS_DOCUMENT_SLUG,
-  parseNodeReference,
-} from "../features/refs/routes";
+import { buildDispatchReference, parseNodeReference } from "../features/refs/routes";
 import { issueProject } from "../lib/issue-key";
 import {
   agentMessagesQuery,
@@ -275,10 +271,11 @@ function issueSummaryOf(key: string, event: DispatchEvent): RefreshTarget {
 }
 
 /** Every Inbox read (the Inbox and a project's) that holds a row of issue `key`'s open asks. */
-function inboxRowsOf(key: string): RefreshTarget {
+function inboxRowsOf(key: string, matches?: (row: InboxRow) => boolean): RefreshTarget {
   return {
     queryKey: inboxKey,
-    when: (data) => rowsOf<InboxRow>(data).some((row) => row.issue_key === key),
+    when: (data) =>
+      rowsOf<InboxRow>(data).some((row) => row.issue_key === key && (matches?.(row) ?? true)),
   };
 }
 
@@ -430,14 +427,17 @@ function askThreadsDecidedByAssignee(key: string): RefreshTarget {
   };
 }
 
-/** The thread rows one of the Inbox's two reads holds: its own unpaged list, or the pages of
- *  what the reader has dismissed (`dismissedThreadsQuery`, an infinite read, whose data is its
- *  pages). */
-function threadRowsOf(data: unknown): readonly MyReplyRow[] {
-  const read = data as { pages?: readonly MyRepliesResponse[]; rows?: unknown } | undefined;
-  const pages = read?.pages;
-  if (Array.isArray(pages)) return pages.flatMap((page) => rowsOf<MyReplyRow>(page.rows));
-  return rowsOf<MyReplyRow>(read?.rows);
+/** Match the Inbox's unpaged thread read and the Dismissed view's cached pages independently. */
+function inboxThreadRowsWhere(matches: (row: MyReplyRow) => boolean): RefreshTarget {
+  return {
+    queryKey: inboxThreadsKey,
+    when: (data) => {
+      const read = data as { pages?: readonly MyRepliesResponse[]; rows?: unknown } | undefined;
+      return Array.isArray(read?.pages)
+        ? read.pages.some((page) => rowsOf<MyReplyRow>(page.rows).some(matches))
+        : rowsOf<MyReplyRow>(read?.rows).some(matches);
+    },
+  };
 }
 
 /** The Inbox's own thread reads (`inboxThreadsQuery` and `dismissedThreadsQuery`, so both the
@@ -447,12 +447,36 @@ function threadRowsOf(data: unknown): readonly MyReplyRow[] {
  *  that waits on the reader, which the Inbox lists under Waiting on you instead), which an
  *  assignee move changes for every ask nobody has handed on. Built like
  *  `inboxRowsOf`: it needs no field of the event's, so an older server's event reaches it too. */
-function inboxThreadRowsOf(key: string): RefreshTarget {
-  return {
-    queryKey: inboxThreadsKey,
-    when: (data) =>
-      threadRowsOf(data).some((row) => row.kind !== "agent" && row.issue?.key === key),
-  };
+function inboxThreadRowsOf(key: string, matches?: (row: MyReplyRow) => boolean): RefreshTarget {
+  return inboxThreadRowsWhere(
+    (row) => row.kind !== "agent" && row.issue?.key === key && (matches?.(row) ?? true)
+  );
+}
+
+/** Whether a request or review can move the approval gate of its owning issue. */
+function movesApprovalGate(event: DispatchEvent): boolean {
+  switch (event.type) {
+    case "artifact.approved":
+    case "artifact.changes_requested":
+      return true;
+    case "ask.opened":
+    case "ask.edited":
+    case "ask.resolved":
+      return payloadString(event, "kind") === "approval";
+    default:
+      return false;
+  }
+}
+
+/** A version can move only a gate that names its document, or that has a line with no document.
+ *  A row read before its gate's document existed holds such a line, and a later version of that
+ *  document can change the approval the row shows: a new version makes an approval stale. That
+ *  version's id matches no line, so the row is refreshed. The document's first version comes as
+ *  `artifact.created`, which refreshes no Inbox read. A row with no gate shows no approval. */
+function gateMayUse(artifactId: string) {
+  return ({ approval_gate }: Pick<InboxRow, "approval_gate">): boolean =>
+    approval_gate?.some((line) => line.artifact_id == null || line.artifact_id === artifactId) ===
+    true;
 }
 
 /** The Architecture page's tree of `project`, when it lists issue `key`: in a component's work
@@ -959,23 +983,27 @@ function issueWriteTargets(
   if (!created && titleOrStatus) {
     targets.push(pinnedRow(key));
   }
-  // An Inbox thread row shows its thread's issue title and its priority, and an assignee move
-  // decides whether the thread of an open ask nobody has handed on is listed here at all. The
-  // assignee rule is the conditional half of the belt `movesInboxThreads` describes: it needs no
-  // field the server only recently writes, so it catches a reassignment an older server's event
-  // says nothing of, in the one direction a listed row can be tested for.
-  if (!created && (moved("title") || priorityMoved || moved("assignee"))) {
+  // Thread rows show their issue's title, priority and approval gate. A parent move can
+  // put the issue into or out of its project's gate. The assignee move can change membership;
+  // this also catches a listed row when an older event omits the viewer from thread_logins.
+  if (!created && (moved("title") || priorityMoved || moved("assignee") || moved("parent"))) {
     targets.push(inboxThreadRowsOf(key));
   }
 
-  // An Inbox row shows its issue's title, status, priority and assignee, and lists an open ask
-  // only while its issue is open. A close drops the issue's rows, which a test against them finds.
-  // A reopen (`closed_at` moved, the issue left open) puts its open asks back, and the Inbox holds
-  // no row of a closed issue to test, so that refreshes it whole.
+  // Ask rows show the same gate as well as the issue's title, status, priority and assignee.
+  // A close drops the issue's rows. A reopen puts its open asks back, so the Inbox must
+  // refresh even if it has no row of the issue to test.
   if (!created) {
     if (moved("closed_at") && !closed) {
       targets.push({ queryKey: inboxKey });
-    } else if (closed || moved("title") || moved("status") || priorityMoved || moved("assignee")) {
+    } else if (
+      closed ||
+      moved("title") ||
+      moved("status") ||
+      priorityMoved ||
+      moved("assignee") ||
+      moved("parent")
+    ) {
       targets.push(inboxRowsOf(key));
     }
   }
@@ -1139,6 +1167,7 @@ export const QUESTION_MAP_RULES: Record<EventType, "none" | "version" | "ask" | 
   "comment.resolved": "none",
   "decision.kept": "none",
   "deploy.recorded": "none",
+  "document.retired": "none",
   "handoff.recorded": "none",
   "issue.claimed": "none",
   "issue.closed": "none",
@@ -1325,7 +1354,8 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
   if (
     event.type === "artifact.version" ||
     event.type === "artifact.created" ||
-    event.type === "artifact.renamed"
+    event.type === "artifact.renamed" ||
+    event.type === "document.retired"
   ) {
     const created = event.type === "artifact.created";
     targets.push({
@@ -1392,6 +1422,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
             // changes only when a person or a daemon changes one of its settings, which is rare.
             { queryKey: ["issues"] },
             { queryKey: ["issue"] },
+            // The issue detail also carries the gate. The row reads need a separate target.
+            {
+              queryKey: inboxKey,
+              when: (data: unknown) =>
+                rowsOf<InboxRow>(data).some((row) => askProject(row) === event.project),
+            },
+            inboxThreadRowsWhere((row) => row.kind !== "agent" && row.project === event.project),
           ]),
     ];
   }
@@ -1551,8 +1588,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     // Every event an issue owns moves its `last_seq`, which a project list's unread dot reads.
     { queryKey: project === undefined ? ["issues", "project"] : ["issues", "project", project] },
   ];
+  const approvalGateMoved = movesApprovalGate(event);
   if (movesInboxThreads(event, viewer)) {
     targets.push({ queryKey: myRepliesKey });
+  } else if (event.type === "artifact.version") {
+    targets.push(inboxThreadRowsOf(key, gateMayUse(event.payload.artifact_id)));
+  } else if (approvalGateMoved) {
+    targets.push(inboxThreadRowsOf(key));
   }
   if (changesReferenceGraph(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "references"] });
@@ -1627,24 +1669,17 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
       { exact: true, queryKey: ["issue", key, "results"] }
     );
     if (event.type === "artifact.version") {
-      targets.push({ queryKey: ["artifact", event.payload.artifact_id] });
-      // The Decisions view reads two of the issue's documents - its decisions.md for the
-      // decisions and its spec for each link's target - and the event names its document by
-      // name alone, which does not say which the spec is, so every version of the issue
-      // refreshes it. The query exists only while that tab is open.
+      const artifactId = event.payload.artifact_id;
+      targets.push(inboxRowsOf(key, gateMayUse(artifactId)), {
+        queryKey: ["artifact", artifactId],
+      });
+      // The Decisions view reads every document of the issue - each one's decision blocks and
+      // the spec nodes they shaped - and the event names its document by name alone, so every
+      // version of the issue refreshes it. The query exists only while that tab is open.
       targets.push({ exact: true, queryKey: ["decisions", key] });
     } else {
       // An uploaded document is an `attached_to` edge into its issue.
       targets.push(referencePanel(issueReference));
-      // An issue's decisions.md sends this event alone on its first upload, no version, and the
-      // outline and the margin beside the spec read the decisions under events alone
-      // (`EVENT_FRESH`), so without this they draw none of them until a reload. The server names
-      // that document by its role, which it writes as it creates the row; a server built before
-      // roles sends none, and names it by its slug alone.
-      const { role, slug } = event.payload.artifact;
-      if (role === "decisions" || (role === undefined && slug === DECISIONS_DOCUMENT_SLUG)) {
-        targets.push({ exact: true, queryKey: ["decisions", key] });
-      }
     }
     return targets;
   }
@@ -1667,12 +1702,25 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     }
     return targets;
   }
+  if (event.type === "document.retired") {
+    // A retirement takes the document out of the issue's document list, summary and Decisions
+    // view, states its artifact node gone (moving the backlink panel), and supersedes any
+    // standing approval on its own read.
+    targets.push(
+      { queryKey: ["artifacts", key] },
+      { queryKey: ["artifact", event.payload.artifact_id] },
+      { exact: true, queryKey: ["decisions", key] },
+      issueSummaryOf(key, event),
+      referencePanel(issueReference)
+    );
+    return targets;
+  }
   if (event.type === "artifact.approved" || event.type === "artifact.changes_requested") {
     targets.push(
       { queryKey: ["artifacts", key] },
       { queryKey: ["artifact", event.payload.artifact_id] },
       { queryKey: ["asks", key] },
-      { queryKey: inboxKey }
+      inboxRowsOf(key)
     );
     if (event.payload.ask_id !== null) {
       targets.push(
@@ -1705,7 +1753,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     return targets;
   }
   if (isAskEvent(event)) {
-    targets.push({ queryKey: inboxKey });
+    // Opening a request can bring an ask into a read that has no row for its issue yet. A
+    // resolution of an approval request only changes reads that already hold that issue.
+    targets.push(
+      event.type === "ask.resolved" && approvalGateMoved ? inboxRowsOf(key) : { queryKey: inboxKey }
+    );
     appendAskReads(targets, event);
     if (event.type === "ask.follower_added" || event.type === "ask.follower_removed") {
       return targets;
@@ -2022,7 +2074,8 @@ function addressUnder(address: string, owner: string, next: string): boolean {
 }
 
 /** The slug of the project document `event` is on, where its payload carries it: a created,
- *  renamed or removed document's own, an edited or a deleted comment's document's
+ *  renamed or removed document's own, a retired document's (its `ref_key` after the owner's
+ *  `/`), an edited or a deleted comment's document's
  *  (`artifact_slug`, which the read of a deleted comment's event keeps beside its delete marks),
  *  and an edited ask's document's, the one its anchor quotes (`anchor_artifact`), for an edit
  *  through the ask's own route or a document version's rewording of a block ask, whose event the
@@ -2039,6 +2092,10 @@ function projectDocumentSlug(event: DispatchEvent): string | undefined {
     case "artifact.removed":
     case "artifact.renamed":
       return event.payload.artifact.slug;
+    case "document.retired": {
+      const slash = event.payload.ref_key.indexOf("/");
+      return slash === -1 ? undefined : event.payload.ref_key.slice(slash + 1);
+    }
     case "ask.edited":
       return (
         event.payload.anchor_artifact?.slug ??
@@ -2237,6 +2294,7 @@ function referenceNameTargets(event: DispatchEvent): RefreshTarget[] {
     case "artifact.removed":
     case "artifact.renamed":
     case "artifact.version":
+    case "document.retired":
     case "ask.edited":
     case "comment.edited":
     case "comment.deleted":
