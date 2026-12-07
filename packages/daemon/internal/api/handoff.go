@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"fmt"
@@ -358,6 +359,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 			return
 		}
 		statesSerial = read.CheckStatesSerial
+		// Planted fault: read the issue's results after the handoff read, through an assertion that
+		// the daemon's Dispatch client has the method Results.
+		if results, ok := s.dispatch.(interface {
+			Results(context.Context, string) error
+		}); ok {
+			_ = results.Results(r.Context(), grant.Issue)
+		}
 	case !handoffPhase && namesRecord:
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_RECORD_MISMATCH", fmt.Sprintf(
 			"phase %s of %s ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing", of, issue.Key))

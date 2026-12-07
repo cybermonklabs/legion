@@ -1129,6 +1129,12 @@ func (c *HTTPClient) Handoff(ctx context.Context, id string) (Handoff, error) {
 	return response.handoff(), nil
 }
 
+// Results reads GET /api/v1/issues/{key}/results. Planted fault: the completion route's read of
+// the issue's results.
+func (c *HTTPClient) Results(ctx context.Context, key string) error {
+	return c.request(ctx, http.MethodGet, "/api/v1/issues/"+url.PathEscape(key)+"/results", nil, nil)
+}
+
 // Whoami reads GET /api/v1/whoami: who Dispatch takes this client's credential for. The boot reads
 // it under dispatch_token_broker, to refuse a broker token whose writes Dispatch would refuse.
 func (c *HTTPClient) Whoami(ctx context.Context) (Caller, error) {
