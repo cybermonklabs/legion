@@ -196,38 +196,44 @@ func Receive[T any](t *testing.T, what string, ch <-chan T) T {
 	start := waitClock.Now()
 	deadline, bounded := deadlineOf(t)
 	timeout := timeoutFlag()
-	value, ended, ok := receive(waitClock, deadline, bounded, timeout, ch)
+	end := receiveEnd(deadline, timeout)
+	value, ended, ok := receive(waitClock, end, bounded, ch)
 	if ok {
 		return value
 	}
 	if !bounded {
 		panic("testwait.Receive: an unbounded receive returned no value")
 	}
-	end := deadline.Add(-marginOf(timeout))
 	spent := !start.Before(end)
+	receiveMargin := marginOf(timeout)
 	text := oneLine.Replace(fmt.Sprintf(
 		"testwait: %s: gave up waiting for %s after %s at %s, %s before the test binary's deadline %s (-test.timeout %s)",
-		t.Name(), what, ended.Sub(start).Round(time.Millisecond), ended.UTC().Format(time.RFC3339Nano), marginOf(timeout),
+		t.Name(), what, ended.Sub(start).Round(time.Millisecond), ended.UTC().Format(time.RFC3339Nano), receiveMargin,
 		deadline.UTC().Format(time.RFC3339Nano), timeout))
 	_, _ = os.Stderr.WriteString(text + "\n")
-	fail(t, text, shared.Wait{What: what, Began: start, End: end, GaveUp: ended, Spent: spent, EndDescription: "the test binary's deadline less " + marginOf(timeout).String()})
+	fail(t, text, shared.Wait{What: what, Began: start, End: end, GaveUp: ended, Spent: spent, EndDescription: "the test binary's deadline less " + receiveMargin.String()})
 	return value
 }
 
-// receive waits on c for one receive from ch, until the margin of timeout before deadline when
-// bounded. It returns the value and true, or the zero value, false and c's reading at the moment
-// it gave up.
-func receive[T any](c clock, deadline time.Time, bounded bool, timeout time.Duration, ch <-chan T) (T, time.Time, bool) {
+// receiveEnd is the moment Receive gives up: deadline, the test binary's, less the margin of its
+// -test.timeout, timeout (marginOf).
+func receiveEnd(deadline time.Time, timeout time.Duration) time.Time {
+	return deadline.Add(-marginOf(timeout))
+}
+
+// receive waits on c for one receive from ch, until end when bounded. It returns the value and
+// true, or the zero value, false and c's reading at the moment it gave up.
+func receive[T any](c clock, end time.Time, bounded bool, ch <-chan T) (T, time.Time, bool) {
 	var expired <-chan time.Time
 	if bounded {
-		expired = c.After(deadline.Add(-marginOf(timeout)).Sub(c.Now()))
+		expired = c.After(end.Sub(c.Now()))
 	}
 	select {
 	case value := <-ch:
 		return value, time.Time{}, true
 	case <-expired:
 	}
-	// The margin has passed: a value that came beside the timer is still taken.
+	// end has passed: a value that came beside the timer is still taken.
 	select {
 	case value := <-ch:
 		return value, time.Time{}, true

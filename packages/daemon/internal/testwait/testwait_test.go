@@ -35,12 +35,12 @@ type received struct {
 	ok     bool
 }
 
-// startReceive runs receive on c for deadline and timeout over ch, and returns where its answer
-// arrives.
+// startReceive runs receive on c over ch until the moment Receive gives up under deadline and
+// timeout (receiveEnd), and returns where its answer arrives.
 func startReceive(c *fakeClock, deadline time.Time, timeout time.Duration, ch <-chan int) <-chan received {
 	answers := make(chan received, 1)
 	go func() {
-		value, gaveUp, ok := receive(c, deadline, true, timeout, ch)
+		value, gaveUp, ok := receive(c, receiveEnd(deadline, timeout), true, ch)
 		answers <- received{value, gaveUp, ok}
 	}()
 	return answers
@@ -62,8 +62,9 @@ func armedFor(t *testing.T, c *fakeClock, answers <-chan received) time.Duration
 // On its own clock, a receive is still waiting a second before its give-up moment and takes a
 // value then; it gives up when its timer fires and no value came, reading its clock as it gives up
 // (here a second past the give-up moment, as a timer a loaded machine fires late reads), not the
-// moment it computed; and its give-up moment is the margin before the deadline: 30 s under a 10
-// minute -timeout, and a quarter of a 25 s one, 6.25 s, so the waits of a short -timeout still wait.
+// moment it was handed; and that moment, the one Receive hands it (receiveEnd), is the margin
+// before the deadline: 30 s under a 10 minute -timeout, and a quarter of a 25 s one, 6.25 s, so
+// the waits of a short -timeout still wait.
 func TestReceiveGivesUpExactlyTheMarginBeforeTheDeadline(t *testing.T) {
 	deadline := time.Date(2026, 11, 20, 16, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
