@@ -337,7 +337,8 @@ func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 			answered = append(answered, a)
 		}
 	}
-	if len(answered) != 1 || answered[0].State != "answered" || answered[0].ByKind != "person" || answered[0].Answer != "Spend it: Go ahead." {
+	if len(answered) != 1 || answered[0].State != "answered" || answered[0].Answer == nil || answered[0].Answer.User != "approver@example.com" || answered[0].Answer.Act != nil ||
+		len(answered[0].Answer.Selected) != 1 || answered[0].Answer.Selected[0] != "Spend it" || answered[0].Answer.Text != "Go ahead." {
 		t.Errorf("the issue's approvals are %+v; want the ask its person answered, once", issue.Approvals)
 	}
 

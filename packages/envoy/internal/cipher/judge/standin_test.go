@@ -141,17 +141,20 @@ type dispatchStandIn struct {
 	// answers, and issue, spec, plan, asks and ask the JSON it answers with when that status
 	// is 200. spec and plan are the document's row of the v2 artifact list (documentRow), nil
 	// for an issue that holds no such document, which the list answers as no row; asks are the
-	// rows of the issue's v2 asks list, which it answers a page of at a time (listPage).
+	// rows of the issue's v2 asks list, which it answers a page of at a time (listPage), those
+	// in the state the read names alone (askRows).
 	issueStatus, specStatus, planStatus, asksStatus, askStatus int
 	issue, spec, plan, ask                                     map[string]any
 	asks                                                       []any
 	// pageSize, when not 0, is the most rows one page of a v2 list holds, whatever limit the
 	// read asked for, which is how a test serves a list over several pages.
 	pageSize int
-	// specRaw, planRaw, asksRaw and askRaw, when not empty, are each written as that route's
-	// whole 200 body in place of the value above, which is how a test serves a captured answer
-	// of Dispatch's (testdata/dispatch) or drives an answer that is no JSON object.
-	specRaw, planRaw, asksRaw, askRaw string
+	// specRaw, planRaw and askRaw, when not empty, are each written as that route's whole 200
+	// body in place of the value above, and asksRaw, when it holds the read's offset, the asks
+	// page at that offset, which is how a test serves a captured answer of Dispatch's
+	// (testdata/dispatch) or drives an answer that is no JSON object.
+	specRaw, planRaw, askRaw string
+	asksRaw                  map[int]string
 	// delay holds each answer back, which is how a test spends the Dispatch phase's
 	// bound. A read the judge gave up on ends the handler at once, so a stand-in told to
 	// wait longer than the bound never keeps the server from closing.
@@ -213,12 +216,20 @@ func (d *dispatchStandIn) askAnswerField(name string, value any) {
 	d.ask["ask"].(map[string]any)["answer"].(map[string]any)[name] = value
 }
 
+// includedPageMax is the largest page a v2 list answers with include=text, which renders each
+// listed row whole (api.includedPageMax): a read that names a larger limit is refused 400
+// INVALID_LIMIT, and one that names none reads a page of this many.
+const includedPageMax = 20
+
 // listPage is the page of rows a v2 list answers for the read's limit and offset, at most
 // pageSize rows when pageSize is not 0, as {items, total, limit, offset}.
 func listPage(rows []any, query url.Values, pageSize int) map[string]any {
 	limit, _ := strconv.Atoi(query.Get("limit"))
 	if limit < 1 {
 		limit = 50
+		if query.Get("include") == "text" {
+			limit = includedPageMax
+		}
 	}
 	if pageSize > 0 {
 		limit = min(limit, pageSize)
@@ -227,6 +238,21 @@ func listPage(rows []any, query url.Values, pageSize int) map[string]any {
 	offset = max(offset, 0)
 	items := append([]any{}, rows[min(offset, len(rows)):min(offset+limit, len(rows))]...)
 	return map[string]any{"items": items, "total": len(rows), "limit": limit, "offset": offset}
+}
+
+// askRows is the rows of the issue's asks list in the state the read names, as Dispatch picks
+// them by state: every row for all or for none.
+func askRows(rows []any, state string) []any {
+	if state == "" || state == "all" {
+		return rows
+	}
+	var kept []any
+	for _, row := range rows {
+		if row.(map[string]any)["state"] == state {
+			kept = append(kept, row)
+		}
+	}
+	return kept
 }
 
 // documentRows is the v2 artifact list's rows for one slug: the document's row, or no row for an
@@ -256,10 +282,16 @@ func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 			status, body, raw = d.planStatus, listPage(documentRows(d.plan), query, d.pageSize), d.planRaw
 		}
 	case strings.HasPrefix(r.URL.Path, "/api/v2/issues/") && strings.HasSuffix(r.URL.Path, "/asks"):
-		status, body, raw = d.asksStatus, listPage(d.asks, query, d.pageSize), d.asksRaw
+		offset, _ := strconv.Atoi(query.Get("offset"))
+		status, body, raw = d.asksStatus, listPage(askRows(d.asks, query.Get("state")), query, d.pageSize), d.asksRaw[offset]
 	case strings.HasPrefix(r.URL.Path, "/api/v1/asks/"):
 		status, body, raw = d.askStatus, d.ask, d.askRaw
 		ask = true
+	}
+	refusal := `{"error":{"code":"REFUSED","message":"the stand-in refuses"}}`
+	if limit, err := strconv.Atoi(query.Get("limit")); err == nil && query.Get("include") == "text" && limit > includedPageMax {
+		status = http.StatusBadRequest
+		refusal = `{"code":"INVALID_LIMIT","error":"limit must be one integer from 1 to 20 with include=text, which renders each listed row"}`
 	}
 	answerAt := d.answerAt
 	earlier := d.phaseReads
@@ -282,7 +314,7 @@ func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	if status != http.StatusOK {
 		w.WriteHeader(status)
-		_, _ = io.WriteString(w, `{"error":{"code":"REFUSED","message":"the stand-in refuses"}}`)
+		_, _ = io.WriteString(w, refusal)
 		return
 	}
 	if raw != "" {

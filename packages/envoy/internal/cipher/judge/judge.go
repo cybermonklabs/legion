@@ -645,18 +645,9 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	return checks, data
 }
 
-// maxModelInput bounds the user message of one model call: the data object (Data) one key's call
-// is shown, encoded. Nothing else bounds it: agentloop bounds a call's time and its output tokens
-// and nothing of its input, and the spec extract is the only part the judge cuts (specRunes). The
-// model's own bound is its context window, 200,000 tokens for the Claude models the judge runs,
-// which English markdown fills at about four bytes a token, so about 800 KB; this takes half of
-// it, for the tokenizer's spread, the system prompt and the output. It is also below
-// maxDispatchAnswer, the bound of one Dispatch read.
-const maxModelInput = 400 << 10
-
-// inputFits is whether each key's call of data fits maxModelInput. R9 shows the model the whole
+// inputFits is whether each key's call of data fits maxInputBytes. R9 shows the model the whole
 // plan and every recorded approval, and cuts nothing: data past the bound hands the request to
-// its person with no model call, and the failed check's detail starts "too-large".
+// its person with no model call, and the failed check's detail starts "input-bound".
 func inputFits(data Data) (bool, string) {
 	for _, key := range data.Keys {
 		one := data
@@ -665,8 +656,8 @@ func inputFits(data Data) (bool, string) {
 		if err != nil {
 			return false, fmt.Sprintf("the data for the model could not be encoded: %v", err)
 		}
-		if len(block) > maxModelInput {
-			return false, fmt.Sprintf("too-large: the call deciding %s would show the model %d bytes, past the %d its input takes; nothing is cut", key.Name, len(block), maxModelInput)
+		if len(block) > maxInputBytes {
+			return false, fmt.Sprintf("input-bound: the call deciding %s would show the model %d bytes, past the %d its input takes; nothing is cut", key.Name, len(block), maxInputBytes)
 		}
 	}
 	return true, ""
@@ -759,13 +750,17 @@ func (r *Runner) issue(ctx context.Context, p requests.PendingRequest, data *Dat
 	return true, ""
 }
 
-// newestFirst is every approval of an issue as the model is shown it, newest first; an approval
-// nobody gave yet (a document still a draft) has no time and comes last. It is an empty list,
-// never null, for an issue that records none, so the model reads that no approval is recorded.
+// newestFirst is every approval of an issue as the model is shown it, newest first, with who gave
+// it as Dispatch records it; an approval nobody gave yet (a document still a draft) has no time
+// and comes last. It is an empty list, never null, for an issue that records none, so the model
+// reads that no approval is recorded.
 func newestFirst(approvals []Approval) []ApprovalData {
 	shown := make([]ApprovalData, 0, len(approvals))
 	for _, a := range slices.SortedStableFunc(slices.Values(approvals), func(a, b Approval) int { return b.At.Compare(a.At) }) {
-		shown = append(shown, ApprovalData{Document: a.Document, State: a.State, Version: a.Version, ByKind: a.ByKind, Answer: a.Answer})
+		shown = append(shown, ApprovalData{
+			Document: a.Document, State: a.State, Version: a.Version,
+			By: a.By, AskID: a.AskID, Reason: a.Reason, Answer: a.Answer,
+		})
 	}
 	return shown
 }

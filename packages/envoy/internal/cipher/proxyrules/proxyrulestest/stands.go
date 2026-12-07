@@ -640,13 +640,15 @@ type DispatchOptions struct {
 // DispatchStand is the reads the broker's model judge makes of Dispatch: GET
 // /api/v1/issues/{key}, which answers the issue; GET /api/v2/issues/{key}/artifacts with
 // slug=spec or slug=plan-md and include=text, which answers that issue's spec or plan document
-// with its approval; GET /api/v2/issues/{key}/asks, which answers the asks on the issue; and GET
-// /api/v1/asks/{id}, which answers one ask. Each v2 list answers the page its limit and offset
-// name, as {items, total, limit, offset}. It answers all of them from a fixture, since a
-// Dispatch of its own would want Postgres and a sign-in, and it keeps the one thing of the real
-// API a fixture could quietly lose: a request carrying no bearer is refused 401 before any route
-// is read (api.requireAuthenticated), so a caller that presented no token reads that refusal
-// rather than an issue.
+// with its approval; GET /api/v2/issues/{key}/asks, which answers the asks on the issue in the
+// state its state names (all when it names none); and GET /api/v1/asks/{id}, which answers one
+// ask. Each v2 list answers the page its limit and offset name, as {items, total, limit, offset},
+// and refuses a limit past 20 with include=text 400 INVALID_LIMIT, as Dispatch does
+// (api.includedPageMax). It answers all of them from a fixture, since a Dispatch of its own would
+// want Postgres and a sign-in, and it keeps the one thing of the real API a fixture could quietly
+// lose: a request carrying no bearer is refused 401 before any route is read
+// (api.requireAuthenticated), so a caller that presented no token reads that refusal rather than
+// an issue.
 //
 // Each answer carries the fields of the real one that a reader of those routes reads — key,
 // title and status of api.getIssue's issue; the name, markdown, version and approval of
@@ -700,6 +702,10 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 		return true
 	}
 	query, _ := url.ParseQuery(seen.Query)
+	if limit, err := strconv.Atoi(query.Get("limit")); err == nil && query.Get("include") == "text" && limit > includedPageMax {
+		dispatchError(w, http.StatusBadRequest, "INVALID_LIMIT", "limit must be one integer from 1 to 20 with include=text, which renders each listed row")
+		return true
+	}
 	switch kind {
 	case dispatchDocumentsRoute:
 		markdown := map[string]string{"spec": issue.Spec, "plan-md": issue.Plan}[query.Get("slug")]
@@ -710,8 +716,9 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 		dispatchJSON(w, listPage(items, query))
 	case dispatchAsksRoute:
 		rows := []any{}
+		state := query.Get("state")
 		for _, id := range slices.Sorted(maps.Keys(d.asks)) {
-			if ask := d.asks[id]; ask.IssueKey == issue.Key {
+			if ask := d.asks[id]; ask.IssueKey == issue.Key && (state == "" || state == "all" || ask.State == state) {
 				rows = append(rows, askBody(ask))
 			}
 		}
@@ -722,12 +729,19 @@ func (d *DispatchStand) Answer(w http.ResponseWriter, _ *http.Request, seen Requ
 	return true
 }
 
+// includedPageMax is the largest page a v2 list answers with include=text, which renders each
+// listed row whole (api.includedPageMax), and the page it answers when the read names no limit.
+const includedPageMax = 20
+
 // listPage is the page of items a v2 list answers for query's limit and offset: 50 items when it
-// names no limit, and from the start when it names no offset.
+// names no limit (includedPageMax with include=text), and from the start when it names no offset.
 func listPage(items []any, query url.Values) map[string]any {
 	limit, err := strconv.Atoi(query.Get("limit"))
 	if err != nil || limit < 1 {
 		limit = 50
+		if query.Get("include") == "text" {
+			limit = includedPageMax
+		}
 	}
 	offset, err := strconv.Atoi(query.Get("offset"))
 	if err != nil || offset < 0 {

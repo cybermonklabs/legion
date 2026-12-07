@@ -129,7 +129,8 @@ type Plan struct {
 
 // Approval is one approval an issue records, as the model is shown it (judge.ApprovalData): the
 // document approved, or an ask's question; its state; the version it covers; who gave it, person
-// or agent; and its answer, or a review's reason.
+// or agent, which the stand serves as Dispatch records each (actor, answeredAsks); and its
+// answer, or a review's reason.
 type Approval struct {
 	Document string `json:"document"`
 	State    string `json:"state"`
@@ -397,8 +398,9 @@ func orElse(v, fallback int) int {
 	return v
 }
 
-// answeredAsks answers the v2 list of the issue's asks: each approval that is no document's, as
-// an ask that holds its answer.
+// answeredAsks answers the v2 list of the issue's answered asks: each approval that is no
+// document's, as an ask that holds its answer. Every answer is standPerson's, as Dispatch records
+// an answer an agent gave for its person too; an agent's carries the act naming its session.
 func (s *Stand) answeredAsks(w http.ResponseWriter, r *http.Request) {
 	_, issue, _ := s.fixture(r)
 	if issue == nil {
@@ -410,9 +412,9 @@ func (s *Stand) answeredAsks(w http.ResponseWriter, r *http.Request) {
 		if a.Document == "spec.md" || a.Document == "plan.md" {
 			continue
 		}
-		given := map[string]any{"selected": []string{}, "text": a.Answer, "at": answeredAt(i)}
+		given := map[string]any{"user": standPerson, "selected": []string{}, "text": a.Answer, "at": answeredAt(i)}
 		if a.By == "agent" {
-			given["act"] = map[string]any{"agent": "an agent's session"}
+			given["act"] = standAct
 		}
 		row := map[string]any{"state": a.State, "question": a.Document, "answer": given}
 		if a.Version > 0 {
@@ -443,14 +445,26 @@ func (s *Stand) ask(w http.ResponseWriter, r *http.Request) {
 	answer(w, map[string]any{"ask": body})
 }
 
-// actor is who gave an approval as Dispatch records one: a person is a user with no act naming an
-// agent, and an agent an agent; nobody is null.
+// standPerson is the login of the person every approval the stand serves is given by or for, and
+// standSession the agent's session that gave an agent's.
+const (
+	standPerson  = "person@example.com"
+	standSession = "5a6b7c8d-9e0f-4a1b-8c2d-3e4f5a6b7c8d"
+)
+
+// standAct is the act Dispatch records where a broker-issued token proved an agent's session
+// acting for its person (model.ActorAct).
+var standAct = map[string]any{"session": standSession, "session_proven": true}
+
+// actor is who gave a document's approval, as Dispatch records one (model.Actor): a person is a
+// user, proven, with no act; an agent is its session, proven, with the act naming it; nobody is
+// null.
 func actor(by string) any {
 	switch by {
 	case "person":
-		return map[string]any{"kind": "user"}
+		return map[string]any{"kind": "user", "id": standPerson, "proven": true}
 	case "agent":
-		return map[string]any{"kind": "agent"}
+		return map[string]any{"kind": "session", "id": standSession, "proven": true, "act": standAct}
 	default:
 		return nil
 	}

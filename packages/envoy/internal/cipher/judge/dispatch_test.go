@@ -4,11 +4,13 @@
 package judge
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -32,7 +34,7 @@ func newDispatchClient(t *testing.T, d *dispatchStandIn, token string) Dispatch 
 // TestTheReadNamesItself: every read names the judge and the broker's build in its User-Agent,
 // so Dispatch's access log tells the judge's reads from other callers'; a broker whose build
 // names no commit sends `(devel)`. The issue is read on /api/v1, and its spec, its plan and its
-// asks on /api/v2's lists, the successors of /api/v1's document text and asks list.
+// answered asks on /api/v2's lists, the successors of /api/v1's document text and asks list.
 func TestTheReadNamesItself(t *testing.T) {
 	const commit = "0123456789abcdef0123456789abcdef01234567"
 	for _, tc := range []struct{ commit, want string }{
@@ -63,9 +65,9 @@ func TestTheReadNamesItself(t *testing.T) {
 			defer mu.Unlock()
 			want := []string{
 				"/api/v1/issues/" + testIssue + " " + tc.want,
-				"/api/v2/issues/" + testIssue + "/artifacts?include=text&slug=plan-md&limit=200&offset=0 " + tc.want,
-				"/api/v2/issues/" + testIssue + "/artifacts?include=text&slug=spec&limit=200&offset=0 " + tc.want,
-				"/api/v2/issues/" + testIssue + "/asks?state=all&limit=200&offset=0 " + tc.want,
+				"/api/v2/issues/" + testIssue + "/artifacts?include=text&slug=plan-md " + tc.want,
+				"/api/v2/issues/" + testIssue + "/artifacts?include=text&slug=spec " + tc.want,
+				"/api/v2/issues/" + testIssue + "/asks?state=answered&limit=100&offset=0 " + tc.want,
 			}
 			slices.Sort(sent)
 			if !slices.Equal(sent, want) {
@@ -75,15 +77,15 @@ func TestTheReadNamesItself(t *testing.T) {
 	}
 }
 
-// issueReads are the four GETs Issue makes of testIssue, each list's first page, in the order a
-// sort puts them: the issue, its plan, its spec and its asks. The last three are made side by
-// side, so a test reads them sorted.
+// issueReads are the four GETs Issue makes of testIssue, the asks list's first page, in the order
+// a sort puts them: the issue, its plan, its spec and its answered asks. The last three are made
+// side by side, so a test reads them sorted.
 func issueReads(authorization string) []dispatchCall {
 	return []dispatchCall{
 		{http.MethodGet, "/api/v1/issues/" + testIssue, authorization},
-		{http.MethodGet, "/api/v2/issues/" + testIssue + "/artifacts?include=text&slug=plan-md&limit=200&offset=0", authorization},
-		{http.MethodGet, "/api/v2/issues/" + testIssue + "/artifacts?include=text&slug=spec&limit=200&offset=0", authorization},
-		{http.MethodGet, "/api/v2/issues/" + testIssue + "/asks?state=all&limit=200&offset=0", authorization},
+		{http.MethodGet, "/api/v2/issues/" + testIssue + "/artifacts?include=text&slug=plan-md", authorization},
+		{http.MethodGet, "/api/v2/issues/" + testIssue + "/artifacts?include=text&slug=spec", authorization},
+		{http.MethodGet, "/api/v2/issues/" + testIssue + "/asks?state=answered&limit=100&offset=0", authorization},
 	}
 }
 
@@ -367,65 +369,156 @@ func at(t *testing.T, moment string) time.Time {
 	return parsed
 }
 
+// sameApproval is whether a and b are the same approval, every field read as it was recorded and
+// their times the same moment.
+func sameApproval(a, b Approval) bool {
+	at, bt := a.At, b.At
+	a.At, b.At = time.Time{}, time.Time{}
+	return at.Equal(bt) && reflect.DeepEqual(a, b)
+}
+
 // TestIssueReadsThePlanAndApprovals: served Dispatch's own answers — a spec a person approved, a
-// plan its review approved, and the issue's asks — Issue reads the plan's whole markdown and its
-// version, and every recorded approval: each document's, and each ask that holds an answer, with
-// its state, its version, whether a person or an agent gave it (an answer a credential gave for
-// its person is an agent's), and its answer. The open ask is no approval.
+// plan its review approved, and the issue's answered asks over two pages — Issue reads the plan's
+// whole markdown and its version, and every recorded approval with who gave it as Dispatch
+// records it, inferring no kind: each document's approval with its actor (by), and each answered
+// ask with its answer, the login of the person it is the answer of (user) and, where an agent
+// gave it for that person, the act naming the agent. The same person's answers with an act and
+// without keep that difference in what Issue reads and in the model's input.
 func TestIssueReadsThePlanAndApprovals(t *testing.T) {
-	stand := newDispatch(t, "doing", testSpec)
-	stand.specRaw = fixture(t, "spec-approved-by-a-person.json")
-	stand.planRaw = fixture(t, "plan-approved-by-its-review.json")
-	stand.asksRaw = fixture(t, "asks.json")
-	issue, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), testIssue)
+	served := func(t *testing.T) *dispatchStandIn {
+		stand := newDispatch(t, "doing", testSpec)
+		stand.specRaw = fixture(t, "spec-approved-by-a-person.json")
+		stand.planRaw = fixture(t, "plan-approved-by-its-review.json")
+		stand.asksRaw = map[int]string{0: fixture(t, "asks-answered-page-1.json"), 2: fixture(t, "asks-answered-page-2.json")}
+		return stand
+	}
+	const (
+		projected = "projected-token"
+		person    = "person@example.com"
+		reviewer  = "00000000-0000-4000-8000-000000000002"
+		head      = " The widget now writes each record once."
+		text      = "Yes, as the plan says."
+	)
+	documents := []Approval{
+		{Document: "spec.md", State: "approved", Version: 12, By: &Actor{Kind: "user", ID: person, Proven: true},
+			AskID: "00000000-0000-4000-8000-000000000003", At: at(t, "2026-12-07T03:25:45.953675Z")},
+		{Document: "plan.md", State: "approved", Version: 30, By: &Actor{Kind: "session", ID: reviewer, Proven: true, Act: &Act{Session: reviewer, SessionProven: true}},
+			At: at(t, "2026-12-07T01:45:17.049877Z")},
+	}
+	token := &Act{TokenID: "00000000-0000-4000-8000-000000000006", TokenName: "approver-token", Scopes: []string{"person", "approve"}}
+	asks := []Approval{
+		{Document: "Approve spec.md (version 3) and verification.md (version 2)?" + head, State: "answered", Version: 3,
+			Answer: &Answer{User: person, Selected: []string{"Request changes"}, Text: text, Act: token}, At: at(t, "2026-12-01T08:27:23.816701Z")},
+		{Document: "Approve spec.md (version 4) and verification.md (version 3)?" + head, State: "answered", Version: 4,
+			Answer: &Answer{User: person, Selected: []string{"Approve"}, Text: text, Act: token}, At: at(t, "2026-12-01T09:07:25.918047Z")},
+		{Document: "Approve spec.md (version 5) and verification.md (version 4)?" + head, State: "answered", Version: 5,
+			Answer: &Answer{User: person, Selected: []string{"Approve"}}, At: at(t, "2026-12-01T23:17:35.430748Z")},
+		{Document: "Approve spec.md (version 6) and verification.md (version 5)?" + head, State: "answered", Version: 6,
+			Answer: &Answer{User: person, Selected: []string{"Request changes"}, Text: text}, At: at(t, "2026-12-05T18:12:38.53845Z")},
+	}
+	read := func(t *testing.T, stand *dispatchStandIn) Issue {
+		t.Helper()
+		issue, err := newDispatchClient(t, stand, projected).Issue(t.Context(), testIssue)
+		if err != nil {
+			t.Fatalf("Issue: %v", err)
+		}
+		return issue
+	}
+
+	t.Run("the plan read whole, and the asks over both pages", func(t *testing.T) {
+		stand := served(t)
+		issue := read(t, stand)
+		if !issue.HasSpec || !strings.Contains(issue.Spec, "## Requirements") {
+			t.Errorf("the spec reads has_spec %v, %q; want the document's markdown", issue.HasSpec, issue.Spec)
+		}
+		if want := "# Plan\n\n:::plan_task{#t1}\n**Commit 1: the widget writes each record once.**\n:::\n"; !issue.HasPlan || issue.Plan != want || issue.PlanVersion != 30 {
+			t.Errorf("the plan reads has_plan %v, version %d, %q; want version 30's whole markdown, %q", issue.HasPlan, issue.PlanVersion, issue.Plan, want)
+		}
+		if want := slices.Concat(documents, asks); !slices.EqualFunc(issue.Approvals, want, sameApproval) {
+			t.Errorf("the approvals read are\n%s\nwant\n%s", encoded(t, issue.Approvals), encoded(t, want))
+		}
+		presented := "Bearer " + projected
+		want := append(issueReads(presented), dispatchCall{http.MethodGet, "/api/v2/issues/" + testIssue + "/asks?state=answered&limit=100&offset=2", presented})
+		if got := sortedCalls(stand.got()); !slices.Equal(got, want) {
+			t.Errorf("Dispatch got %+v; want exactly %+v, the asks' second page at the offset of the items the first held", got, want)
+		}
+	})
+
+	t.Run("each document's approval with its actor as recorded", func(t *testing.T) {
+		issue := read(t, served(t))
+		for _, want := range documents {
+			i := slices.IndexFunc(issue.Approvals, func(a Approval) bool { return a.Document == want.Document })
+			if i < 0 || !sameApproval(issue.Approvals[i], want) {
+				t.Errorf("the approvals read are\n%s\nwant among them\n%s, its by as Dispatch records it", encoded(t, issue.Approvals), encoded(t, want))
+			}
+		}
+	})
+
+	t.Run("the same person's answer with an act and without", func(t *testing.T) {
+		stand, model, machine := served(t), newModel(t, verdictReply(Person, "The issue does not show the act.")), newRequests()
+		issue := read(t, stand)
+		New(t.Context(), testOptions(t, stand, model, machine)).consider(t.Context(), pending())
+		shown := model.data(t).Issue
+		if shown == nil {
+			t.Fatal("the model was shown no issue")
+		}
+		with, without := 0, 0
+		for _, a := range issue.Approvals {
+			switch {
+			case a.Answer == nil:
+			case a.Answer.User != person:
+				t.Errorf("the answer to %q is %q's; want the person's own login, %q, whoever gave it", a.Document, a.Answer.User, person)
+			case a.Answer.Act != nil:
+				with++
+			default:
+				without++
+			}
+		}
+		if with != 2 || without != 2 {
+			t.Errorf("Issue read %d of the person's answers with an act and %d without; want the captured two and two", with, without)
+		}
+		for _, want := range asks {
+			if i := slices.IndexFunc(issue.Approvals, func(a Approval) bool { return a.Document == want.Document }); i < 0 || !sameApproval(issue.Approvals[i], want) {
+				t.Errorf("Issue read the answer to %q among\n%s\nwant\n%s, its user and its act as recorded", want.Document, encoded(t, issue.Approvals), encoded(t, want.Answer))
+			}
+			if i := slices.IndexFunc(shown.Approvals, func(a ApprovalData) bool { return a.Document == want.Document }); i < 0 ||
+				!reflect.DeepEqual(shown.Approvals[i].Answer, want.Answer) || shown.Approvals[i].By != nil {
+				t.Errorf("the model was shown the answer to %q among\n%s\nwant\n%s, its user and its act as recorded", want.Document, encoded(t, shown.Approvals), encoded(t, want.Answer))
+			}
+		}
+	})
+}
+
+// encoded is v as JSON, which a failure prints so the actors and answers behind pointers read
+// whole.
+func encoded(t *testing.T, v any) string {
+	t.Helper()
+	body, err := json.Marshal(v)
 	if err != nil {
-		t.Fatalf("Issue: %v", err)
+		t.Fatal(err)
 	}
-	if !issue.HasSpec || !strings.Contains(issue.Spec, "## Requirements") {
-		t.Errorf("the spec reads has_spec %v, %q; want the document's markdown", issue.HasSpec, issue.Spec)
-	}
-	if want := "# Plan\n\n:::plan_task{#t1}\n**Commit 1: the widget writes each record once.**\n:::\n"; !issue.HasPlan || issue.Plan != want || issue.PlanVersion != 30 {
-		t.Errorf("the plan reads has_plan %v, version %d, %q; want version 30's whole markdown, %q", issue.HasPlan, issue.PlanVersion, issue.Plan, want)
-	}
-	const head = " The widget now writes each record once."
-	want := []Approval{
-		{Document: "spec.md", State: "approved", Version: 12, ByKind: approvalByPerson, At: at(t, "2026-12-07T03:25:45.953675Z")},
-		{Document: "plan.md", State: "approved", Version: 30, ByKind: approvalByAgent, At: at(t, "2026-12-07T01:45:17.049877Z")},
-		{Document: "Approve spec.md (version 3) and verification.md (version 2)?" + head, State: "answered", Version: 3, ByKind: approvalByAgent,
-			Answer: "Request changes: Yes, as the plan says.", At: at(t, "2026-12-01T08:27:23.816701Z")},
-		{Document: "Approve spec.md (version 5) and verification.md (version 4)?" + head, State: "answered", Version: 5, ByKind: approvalByPerson,
-			Answer: "Approve", At: at(t, "2026-12-01T23:17:35.430748Z")},
-		{Document: "Approve spec.md (version 8) and verification.md (version 7)?" + head, State: "answered", Version: 8, ByKind: approvalByAgent,
-			Answer: "Approve: Yes, as the plan says.", At: at(t, "2026-12-05T20:49:17.084399Z")},
-		{Document: "Is the widget ready to write each record once?", State: "answered", ByKind: approvalByPerson,
-			Answer: "Done: Yes, as the plan says.", At: at(t, "2026-12-06T16:43:01.227587Z")},
-	}
-	if !slices.EqualFunc(issue.Approvals, want, func(a, b Approval) bool {
-		return a.At.Equal(b.At) && a.Document == b.Document && a.State == b.State && a.Version == b.Version && a.ByKind == b.ByKind && a.Answer == b.Answer
-	}) {
-		t.Errorf("the approvals read are\n%+v\nwant\n%+v", issue.Approvals, want)
-	}
-	if got, want := sortedCalls(stand.got()), issueReads("Bearer projected-token"); !slices.Equal(got, want) {
-		t.Errorf("Dispatch got %+v; want exactly %+v, one page of each list", got, want)
-	}
+	return string(body)
 }
 
 // TestAFailedPlanOrApprovalsReadIsAnError: a 500 on the plan, a 500 on the asks, a body that is
-// no JSON, and a list that ends before its total are each a failure of the read, which hands the
-// request to its person, and never an issue read as holding no plan or no approval.
+// no JSON, and an asks list that ends before its total (an ask removed between two page reads)
+// are each a failure of the read, which hands the request to its person, and never an issue read
+// as holding no plan or no approval.
 func TestAFailedPlanOrApprovalsReadIsAnError(t *testing.T) {
 	for _, c := range []struct {
 		name  string
-		setUp func(*dispatchStandIn)
+		setUp func(*testing.T, *dispatchStandIn)
 	}{
-		{"a 500 on the plan", func(d *dispatchStandIn) { d.planStatus = http.StatusInternalServerError }},
-		{"a 500 on the asks", func(d *dispatchStandIn) { d.asksStatus = http.StatusInternalServerError }},
-		{"a body that is no JSON", func(d *dispatchStandIn) { d.planRaw = "the stand-in forgot how to write JSON" }},
-		{"a list that ends before its total", func(d *dispatchStandIn) { d.asksRaw = `{"items":[],"total":3,"limit":200,"offset":0}` }},
+		{"a 500 on the plan", func(_ *testing.T, d *dispatchStandIn) { d.planStatus = http.StatusInternalServerError }},
+		{"a 500 on the asks", func(_ *testing.T, d *dispatchStandIn) { d.asksStatus = http.StatusInternalServerError }},
+		{"a body that is no JSON", func(_ *testing.T, d *dispatchStandIn) { d.planRaw = "the stand-in forgot how to write JSON" }},
+		{"a list that ends before its total", func(t *testing.T, d *dispatchStandIn) {
+			d.asksRaw = map[int]string{0: fixture(t, "asks-answered-page-1.json"), 2: `{"items":[],"total":4,"limit":100,"offset":2}`}
+		}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			stand := newDispatch(t, "doing", testSpec)
-			c.setUp(stand)
+			c.setUp(t, stand)
 			if issue, err := newDispatchClient(t, stand, "projected-token").Issue(t.Context(), testIssue); err == nil || errors.Is(err, ErrNoIssue) {
 				t.Errorf("Issue = %+v, %v; want a failure of the read", issue, err)
 			}

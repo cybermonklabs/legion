@@ -35,13 +35,13 @@ var ErrNoAsk = errors.New("dispatch holds no ask with this id")
 // in memory.
 const maxDispatchAnswer = 1 << 20
 
-// Dispatch is the broker's read of Dispatch, and it is a read alone. Issue makes four GETs, Ask
-// one and Assignee one, and this type has no other method, no other verb and no body to send:
-// nothing here writes an ask, a comment, a label or a status, and nothing reads a person's own
-// data. Every route they read is authAny (each route's file in internal/dispatch/api), and the
-// projected ServiceAccount token Account reads authenticates as a service actor holding no
-// scope, which reaches an issue, its documents and the asks on it, and nothing that belongs to a
-// person.
+// Dispatch is the broker's read of Dispatch, and it is a read alone. Issue makes four GETs, and
+// one more for each further page of the issue's asks, Ask one and Assignee one, and this type
+// has no other method, no other verb and no body to send: nothing here writes an ask, a comment,
+// a label or a status, and nothing reads a person's own data. Every route they read is authAny
+// (each route's file in internal/dispatch/api), and the projected ServiceAccount token Account
+// reads authenticates as a service actor holding no scope, which reaches an issue, its documents
+// and the asks on it, and nothing that belongs to a person.
 type Dispatch struct {
 	// BaseURL is the root Dispatch's /api/v1 and /api/v2 paths hang off.
 	BaseURL string
@@ -80,8 +80,10 @@ type Issue struct {
 	Approvals []Approval
 }
 
-// Approval is one approval an issue records: the approval of one of its documents, as Dispatch
-// holds it as of the document's latest version, or one of its asks that holds an answer.
+// Approval is one approval an issue records, as Dispatch records it: the approval of one of its
+// documents as of the document's latest version, with the actor Dispatch names for it, or one of
+// its answered asks, with its answer. Nothing here infers who gave an approval: By and Answer are
+// Dispatch's own fields, and the model reads them as they are.
 type Approval struct {
 	// Document is the document's name, or the ask's question, which names the documents an
 	// approval request covers.
@@ -90,22 +92,52 @@ type Approval struct {
 	State string
 	// Version is the version approved, or the one the approval request covers; 0 for none.
 	Version int
-	// ByKind is approvalByPerson for a person acting with no agent between, approvalByAgent for an
-	// agent's session or a credential that acted for its person (Dispatch's act), and "" where
-	// nobody gave the approval yet.
-	ByKind string
-	// Answer is what an ask's answer chose and wrote, and a document review's reason.
-	Answer string
+	// By is who gave a document's approval (the approval's by), nil for an ask and for a
+	// document nobody approved yet.
+	By *Actor
+	// AskID is the ask a document's approval was given through, "" for one given with none.
+	AskID string
+	// Reason is a document review's reason, "" for none.
+	Reason string
+	// Answer is an ask's answer, nil for a document's approval.
+	Answer *Answer
 	// At is when the approval or the answer was given, zero for none; the model is shown the
 	// approvals newest first.
 	At time.Time
 }
 
-// The two kinds of who gave an approval (Approval.ByKind).
-const (
-	approvalByPerson = "person"
-	approvalByAgent  = "agent"
-)
+// Actor is who gave a document's approval, as Dispatch records one (model.Actor): its kind and
+// id (a user and their login, or a session and its id), whether a credential itself proved them,
+// and, where a credential acted for its person, the act that names the agent. Its members carry
+// Dispatch's own names, so the model reads them as Dispatch records them.
+type Actor struct {
+	Kind   string `json:"kind"`
+	ID     string `json:"id"`
+	Proven bool   `json:"proven"`
+	Act    *Act   `json:"act,omitempty"`
+}
+
+// Act names the agent that acted for a person, as Dispatch records it (model.ActorAct): the
+// session a broker-issued token proved, the personal token presented, and the scopes the
+// credential held. A person's own act at a browser carries none.
+type Act struct {
+	Session       string   `json:"session,omitempty"`
+	SessionProven bool     `json:"session_proven,omitempty"`
+	TokenID       string   `json:"token_id,omitempty"`
+	TokenName     string   `json:"token_name,omitempty"`
+	Scopes        []string `json:"scopes,omitempty"`
+}
+
+// Answer is an ask's answer, as Dispatch records it (model.AskAnswer): the options chosen and the
+// text written; User, the login of the person whose answer it is; and Act, the agent that gave it
+// for that person, nil for the person's own answer at a browser. The answer is the person's
+// either way, so User names them in both, and Act alone tells the two apart.
+type Answer struct {
+	Selected []string `json:"selected"`
+	Text     string   `json:"text"`
+	User     string   `json:"user"`
+	Act      *Act     `json:"act,omitempty"`
+}
 
 // The slugs of the two documents Issue reads of an issue: its spec and its plan.
 const (
@@ -115,15 +147,15 @@ const (
 
 // Issue reads one issue, then, side by side, its spec and its plan document, each with its
 // approval (GET /api/v2/issues/{key}/artifacts?slug={slug}&include=text, the successor v1's
-// artifacts/{slug}/text names), and the asks on it (GET /api/v2/issues/{key}/asks, the successor
-// v1's /issues/{key}/asks names), each list read page by page to its end (list), so nothing of
-// the plan or of the approvals is left out. The issue itself must be there: a 404 is ErrNoIssue
-// and every other answer that is not 200 is an error, since a judge that cannot tell whether the
-// issue is open decides nothing, and the other reads are not made. A document the issue does not
-// hold is no error: the list answers no row for its slug, and HasSpec or HasPlan stays false.
-// Every other failure of the three reads, an answer that is not 200, one that is no JSON of the
-// route's shape, and a list that ends before its total, is an error, which hands the request to
-// its person with no model call.
+// artifacts/{slug}/text names), and its answered asks (GET
+// /api/v2/issues/{key}/asks?state=answered, the successor v1's /issues/{key}/asks names), read
+// page by page to the list's end (list), so nothing of the plan or of the approvals is left out.
+// The issue itself must be there: a 404 is ErrNoIssue and every other answer that is not 200 is
+// an error, since a judge that cannot tell whether the issue is open decides nothing, and the
+// other reads are not made. A document the issue does not hold is no error: the list answers no
+// row for its slug, and HasSpec or HasPlan stays false. Every other failure of the three reads,
+// an answer that is not 200, one that is no JSON of the route's shape, and a list that ends
+// before its total, is an error, which hands the request to its person with no model call.
 //
 // Every call carries the token Account reads, which is asked for before the first of them: a
 // deployment whose token cannot be read makes no call at all, and a token file that holds
@@ -180,29 +212,9 @@ type document struct {
 	present  bool
 }
 
-// actorRow is who gave an approval or an answer, as Dispatch records one (model.Actor): its kind,
-// and the act that names an agent when a credential acted for its person.
-type actorRow struct {
-	Kind string    `json:"kind"`
-	Act  *struct{} `json:"act"`
-}
-
-// byKind is who gave an approval: a user, the person themselves, with no act naming an agent
-// that acted for them is a person, and every other actor an agent. nil is nobody.
-func byKind(by *actorRow) string {
-	switch {
-	case by == nil:
-		return ""
-	case by.Kind == "user" && by.Act == nil:
-		return approvalByPerson
-	default:
-		return approvalByAgent
-	}
-}
-
-// listLimit is the page size Issue asks Dispatch's v2 lists for: the most a list of no bounds of
-// its own takes (api.maxListLimit), so a list is read in as few pages as Dispatch serves.
-const listLimit = 200
+// listLimit is the page Issue asks the issue's asks list for, within the 200 Dispatch's v2 lists
+// take (api.maxListLimit). A server may answer fewer, and list steps by what each page held.
+const listLimit = 100
 
 // list reads every item of the v2 list at endpoint, whose query names what it lists: page by page,
 // each at the offset of the items read so far, until it has read as many as the list's total. A
@@ -233,18 +245,29 @@ func (d Dispatch) list(ctx context.Context, endpoint, token, what string) ([]jso
 }
 
 // document reads the issue's document slug names, with its text and its approval, from the v2
-// list of the issue's artifacts filtered to that slug. A list that holds no row, or a row that
-// holds no markdown (a file or an image under that name), is the issue holding no such
-// document.
+// list of the issue's artifacts filtered to that slug. An issue holds at most one artifact under
+// a slug (the artifacts table's unique issue key and slug), so the list's first page holds the
+// whole of it, and the read names no limit: Dispatch refuses one past 20 with include=text, which
+// renders each row whole (api.includedPageMax). A list that holds no row, or a row that holds no
+// markdown (a file or an image under that name), is the issue holding no such document.
 func (d Dispatch) document(ctx context.Context, token, key, slug string) (document, error) {
 	what := fmt.Sprintf("the %s of issue %s", slug, key)
-	items, err := d.list(ctx, strings.TrimSuffix(d.BaseURL, "/")+"/api/v2/issues/"+url.PathEscape(key)+
-		"/artifacts?"+url.Values{"slug": {slug}, "include": {"text"}}.Encode(), token, what)
-	if err != nil || len(items) == 0 {
+	var page struct {
+		Items []json.RawMessage `json:"items"`
+	}
+	endpoint := strings.TrimSuffix(d.BaseURL, "/") + "/api/v2/issues/" + url.PathEscape(key) +
+		"/artifacts?" + url.Values{"slug": {slug}, "include": {"text"}}.Encode()
+	switch status, err := d.get(ctx, endpoint, token, &page); {
+	case err != nil:
 		return document{}, err
+	case status != http.StatusOK:
+		return document{}, fmt.Errorf("dispatch answered %d for %s", status, what)
+	case len(page.Items) == 0:
+		return document{}, nil
 	}
 	// Only these fields of the row are decoded: its name, its markdown and the version that
-	// markdown is, and its approval as of its latest version (model.ArtifactApproval).
+	// markdown is, and its approval as of its latest version (model.ArtifactApproval), with its
+	// actor as Dispatch records it.
 	var item struct {
 		Name     string  `json:"name"`
 		Markdown *string `json:"markdown"`
@@ -252,12 +275,13 @@ func (d Dispatch) document(ctx context.Context, token, key, slug string) (docume
 		Approval *struct {
 			State   string     `json:"state"`
 			Version *int       `json:"version"`
-			By      *actorRow  `json:"by"`
+			By      *Actor     `json:"by"`
 			At      *time.Time `json:"at"`
 			Reason  *string    `json:"reason"`
+			AskID   *string    `json:"ask_id"`
 		} `json:"approval"`
 	}
-	if err := json.Unmarshal(items[0], &item); err != nil {
+	if err := json.Unmarshal(page.Items[0], &item); err != nil {
 		return document{}, fmt.Errorf("dispatch's answer for %s could not be read: %w", what, err)
 	}
 	if item.Markdown == nil {
@@ -268,7 +292,7 @@ func (d Dispatch) document(ctx context.Context, token, key, slug string) (docume
 		doc.version = *item.Version
 	}
 	if a := item.Approval; a != nil {
-		doc.approval.State, doc.approval.ByKind = a.State, byKind(a.By)
+		doc.approval.State, doc.approval.By = a.State, a.By
 		if a.Version != nil {
 			doc.approval.Version = *a.Version
 		}
@@ -276,27 +300,30 @@ func (d Dispatch) document(ctx context.Context, token, key, slug string) (docume
 			doc.approval.At = *a.At
 		}
 		if a.Reason != nil {
-			doc.approval.Answer = *a.Reason
+			doc.approval.Reason = *a.Reason
+		}
+		if a.AskID != nil {
+			doc.approval.AskID = *a.AskID
 		}
 	}
 	return doc, nil
 }
 
-// answeredAsks reads every ask on the issue (GET /api/v2/issues/{key}/asks, every state) and
-// answers each one that holds an answer as an approval the issue records: an open ask is none.
+// answeredAsks reads the issue's answered asks (GET /api/v2/issues/{key}/asks?state=answered)
+// as approvals the issue records, each with its answer as Dispatch records it: the person it is
+// the answer of, and the act naming the agent that gave it for them, where one did.
 func (d Dispatch) answeredAsks(ctx context.Context, token, key string) ([]Approval, error) {
-	what := "the asks of issue " + key
+	what := "the answered asks of issue " + key
 	items, err := d.list(ctx, strings.TrimSuffix(d.BaseURL, "/")+"/api/v2/issues/"+url.PathEscape(key)+
-		"/asks?"+url.Values{"state": {"all"}}.Encode(), token, what)
+		"/asks?"+url.Values{"state": {"answered"}}.Encode(), token, what)
 	if err != nil {
 		return nil, err
 	}
-	var answered []Approval
+	answered := make([]Approval, 0, len(items))
 	for _, raw := range items {
 		// Only these fields of each ask are decoded: its state and question, the document
-		// version an approval request covers, and its answer — what was chosen and written,
-		// when, and whether a credential acted for the person who answered (model.AskAnswer's
-		// act).
+		// version an approval request covers, and its answer (model.AskAnswer) with when it
+		// was given.
 		var row struct {
 			State    string `json:"state"`
 			Question string `json:"question"`
@@ -304,30 +331,19 @@ func (d Dispatch) answeredAsks(ctx context.Context, token, key string) ([]Approv
 				Version int `json:"version"`
 			} `json:"approval"`
 			Answer *struct {
-				Selected []string  `json:"selected"`
-				Text     *string   `json:"text"`
-				At       time.Time `json:"at"`
-				Act      *struct{} `json:"act"`
+				Answer
+				At time.Time `json:"at"`
 			} `json:"answer"`
 		}
 		if err := json.Unmarshal(raw, &row); err != nil {
 			return nil, fmt.Errorf("dispatch's answer for %s could not be read: %w", what, err)
 		}
-		if row.Answer == nil {
-			continue
-		}
-		approval := Approval{
-			Document: row.Question, State: row.State, At: row.Answer.At,
-			ByKind: approvalByPerson, Answer: strings.Join(row.Answer.Selected, ", "),
-		}
-		if row.Answer.Act != nil {
-			approval.ByKind = approvalByAgent
+		approval := Approval{Document: row.Question, State: row.State}
+		if row.Answer != nil {
+			approval.Answer, approval.At = &row.Answer.Answer, row.Answer.At
 		}
 		if row.Approval != nil {
 			approval.Version = row.Approval.Version
-		}
-		if text := row.Answer.Text; text != nil && *text != "" {
-			approval.Answer = strings.TrimPrefix(approval.Answer+": "+*text, ": ")
 		}
 		answered = append(answered, approval)
 	}

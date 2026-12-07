@@ -9,7 +9,9 @@ Each file here is one answer of the real Dispatch to a read `judge.Dispatch.Issu
 | `plan-approved-by-its-review.json` | The same list for `slug=plan-md`: a plan its plan review (an agent's session) approved at its latest version. |
 | `plan-in-draft.json` | The same list for `slug=plan-md`: a plan nobody approved, in draft. |
 | `no-plan.json` | The same list for `slug=plan-md` on an issue that holds no plan: no items. |
-| `asks.json` | The issue's v2 asks list (`GET /api/v2/issues/<KEY>/asks`), one page: an approval request a person answered, two an agent answered for its person (one through a personal token, one through a session), a question a person answered, and an open question. |
+| `asks.json` | The issue's v2 asks list of every state (`GET /api/v2/issues/<KEY>/asks`), one page: an approval request a person answered, two an agent answered for its person (one through a personal token, one through a session), a question a person answered, and an open question. |
+| `asks-answered-page-1.json` | The first page of the issue's answered asks (`GET /api/v2/issues/<KEY>/asks?state=answered&limit=2&offset=0`), whose total is above its limit: two approval requests the person's personal token answered for them, each answer carrying its `act`. |
+| `asks-answered-page-2.json` | The last page of the same list (`offset=2`): two approval requests the same person answered at a browser, each answer carrying no `act`, one with no text. |
 
 ## The capture commands
 
@@ -26,6 +28,15 @@ d=$(mktemp -d "$TMPDIR/fx.XXXXXX") && dispatch proxy --socket "$d/s" -- sh -c 'c
 ```
 
 `asks.json` keeps five of the captured issue's asks, chosen for the shapes above, each with every member, and its page's `total` reads five.
+
+The answered asks, one page at each offset, through the same proxy:
+
+```bash
+d=$(mktemp -d "$TMPDIR/fx.XXXXXX") && for o in 0 2; do dispatch proxy --socket "$d/s" -- sh -c 'curl -sS --unix-socket "$DISPATCH_PROXY_SOCKET" "http://dispatch/api/v2/issues/<KEY>/asks?state=answered&limit=2&offset='"$o"'"' > "$d/asks-answered-$o.json"; done
+```
+
+Both pages keep every item and every member as Dispatch sent them, and each page's `total` reads four, the items the two pages hold, so the two are the whole list.
+One id maps to one UUID across both pages.
 
 ## The scrub
 

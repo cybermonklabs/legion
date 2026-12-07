@@ -1063,10 +1063,11 @@ const testPlan = "# Plan\n\n**Commit 1:** the judge reads the plan beside the sp
 // TestTheModelSeesThePlanAndApprovals: the model input holds the stand-in issue's spec, its whole
 // plan and its version, and every recorded approval — the spec's a person gave, the plan's its
 // review gave, an ask a person answered and one an agent answered for its person — with its state,
-// version, who gave it and its answer, newest first; an open ask is no approval. Twenty-one
-// answered asks served over two pages all reach it. A plan read or an approvals read that failed,
-// and a plan or approvals that would make the model's input pass maxModelInput, hand the request
-// over with no model call: nothing is cut to fit.
+// version, who gave it as Dispatch records it (a document's by, an answer's user and act) and its
+// answer, newest first; an open ask is no approval. Twenty-one answered asks, each in the form
+// Dispatch answers one (testdata/dispatch), served over two pages all reach it. A plan read or an
+// approvals read that failed, and a plan or approvals that would make the model's input pass
+// maxInputBytes, hand the request over with no model call: nothing is cut to fit.
 func TestTheModelSeesThePlanAndApprovals(t *testing.T) {
 	approvedIssue := func(t *testing.T) *dispatchStandIn {
 		dispatch := newDispatch(t, "doing", testSpec)
@@ -1099,13 +1100,14 @@ func TestTheModelSeesThePlanAndApprovals(t *testing.T) {
 			t.Errorf("the plan in front of the model is %+v; want %+v", issue.Plan, want)
 		}
 		want := []ApprovalData{
-			{Document: "Approve plan.md (version 4)?", State: "answered", Version: 4, ByKind: approvalByAgent, Answer: "Approve"},
-			{Document: testQuestion, State: "answered", ByKind: approvalByPerson, Answer: "Spend it: " + testAnswerText},
-			{Document: "plan.md", State: "approved", Version: 4, ByKind: approvalByAgent},
-			{Document: "spec.md", State: "approved", Version: 12, ByKind: approvalByPerson},
+			{Document: "Approve plan.md (version 4)?", State: "answered", Version: 4,
+				Answer: &Answer{User: testApprover, Selected: []string{"Approve"}, Act: &Act{TokenName: "an-agent"}}},
+			{Document: testQuestion, State: "answered", Answer: &Answer{User: testApprover, Selected: []string{"Spend it"}, Text: testAnswerText}},
+			{Document: "plan.md", State: "approved", Version: 4, By: &Actor{Kind: "session", ID: "plan-reviewer", Act: &Act{Session: "plan-reviewer"}}},
+			{Document: "spec.md", State: "approved", Version: 12, By: &Actor{Kind: "user", ID: testApprover, Proven: true}},
 		}
-		if !slices.Equal(issue.Approvals, want) {
-			t.Errorf("the approvals in front of the model are\n%+v\nwant, newest first,\n%+v", issue.Approvals, want)
+		if got, want := encoded(t, issue.Approvals), encoded(t, want); got != want {
+			t.Errorf("the approvals in front of the model are\n%s\nwant, newest first,\n%s", got, want)
 		}
 		if applied, _ := machine.rows(); len(applied) != 1 {
 			t.Errorf("the run applied %d decisions; want the model's grant", len(applied))
@@ -1136,12 +1138,22 @@ func TestTheModelSeesThePlanAndApprovals(t *testing.T) {
 		dispatch, model, machine := approvedIssue(t), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 		dispatch.pageSize = 20
 		dispatch.asks = nil
+		// Each ask is the question a person answered in Dispatch's own answer (asks.json), with
+		// every member it sent, under an id, a question and a time of its own.
+		var captured struct {
+			Items []json.RawMessage `json:"items"`
+		}
+		if err := json.Unmarshal([]byte(fixture(t, "asks.json")), &captured); err != nil {
+			t.Fatal(err)
+		}
 		for i := range 21 {
-			dispatch.asks = append(dispatch.asks, map[string]any{
-				"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", i), "kind": "question", "state": "answered",
-				"question": fmt.Sprintf("Is step %d of the plan done?", i),
-				"answer":   map[string]any{"user": testApprover, "selected": []any{"Done"}, "text": nil, "at": fmt.Sprintf("2026-12-03T10:00:%02dZ", i)},
-			})
+			var ask map[string]any
+			if err := json.Unmarshal(captured.Items[3], &ask); err != nil {
+				t.Fatal(err)
+			}
+			ask["id"], ask["question"] = fmt.Sprintf("00000000-0000-4000-8000-%012d", i), fmt.Sprintf("Is step %d of the plan done?", i)
+			ask["answer"].(map[string]any)["at"] = fmt.Sprintf("2026-12-03T10:00:%02dZ", i)
+			dispatch.asks = append(dispatch.asks, ask)
 		}
 		New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
 		issue := model.data(t).Issue
@@ -1150,7 +1162,9 @@ func TestTheModelSeesThePlanAndApprovals(t *testing.T) {
 		}
 		for i := range 21 {
 			question := fmt.Sprintf("Is step %d of the plan done?", i)
-			if !slices.ContainsFunc(issue.Approvals, func(a ApprovalData) bool { return a.Document == question && a.Answer == "Done" }) {
+			if !slices.ContainsFunc(issue.Approvals, func(a ApprovalData) bool {
+				return a.Document == question && a.Answer != nil && slices.Equal(a.Answer.Selected, []string{"Done"})
+			}) {
 				t.Errorf("the model was not shown the answered ask %q", question)
 			}
 		}
@@ -1170,14 +1184,14 @@ func TestTheModelSeesThePlanAndApprovals(t *testing.T) {
 		setUp func(*dispatchStandIn)
 	}{
 		{"a plan past the model's input", func(d *dispatchStandIn) {
-			d.plan = documentRow(planSlug, "plan.md", strings.Repeat("The plan says more. ", maxModelInput/20+1), 4, map[string]any{"state": "draft", "latest_version": 4})
+			d.plan = documentRow(planSlug, "plan.md", strings.Repeat("The plan says more. ", maxInputBytes/20+1), 4, map[string]any{"state": "draft", "latest_version": 4})
 		}},
 		{"approvals past the model's input", func(d *dispatchStandIn) {
 			d.pageSize = 20
 			for i := range 30 {
 				d.asks = append(d.asks, map[string]any{
 					"id": fmt.Sprintf("00000000-0000-4000-8000-%012d", i), "kind": "question", "state": "answered", "question": "Is the plan done?",
-					"answer": map[string]any{"user": testApprover, "selected": []any{"Done"}, "text": strings.Repeat("Done, and more. ", maxModelInput/16/30+64), "at": "2026-12-03T10:00:00Z"},
+					"answer": map[string]any{"user": testApprover, "selected": []any{"Done"}, "text": strings.Repeat("Done, and more. ", maxInputBytes/16/30+64), "at": "2026-12-03T10:00:00Z"},
 				})
 			}
 		}},
@@ -1187,8 +1201,8 @@ func TestTheModelSeesThePlanAndApprovals(t *testing.T) {
 			c.setUp(dispatch)
 			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
 			row := theOneRow(t, machine)
-			if failed, detail := failedCheck(t, row), failedDetail(t, row); failed != checkDispatch || !strings.HasPrefix(detail, "too-large") {
-				t.Errorf("the row names %q failing with %q; want %q, too-large", failed, detail, checkDispatch)
+			if failed, detail := failedCheck(t, row), failedDetail(t, row); failed != checkDispatch || !strings.HasPrefix(detail, "input-bound") {
+				t.Errorf("the row names %q failing with %q; want %q, input-bound", failed, detail, checkDispatch)
 			}
 			if model.asked() != 0 || row["asked"] != false {
 				t.Errorf("the model got %d calls and the row reads asked %v; want none: nothing is cut to fit", model.asked(), row["asked"])
