@@ -13,7 +13,7 @@ import (
 // publish and flush with time left, which the server confirms.
 func TestASpentFlushWindowKeepsItsText(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

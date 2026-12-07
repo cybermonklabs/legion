@@ -109,7 +109,7 @@ func TestASocketIsResetAtCloseOnlyWhileItCarriesAnUnconfirmedWrite(t *testing.T)
 		t.Run(name, func(t *testing.T) {
 			relay := testnats.StartStallRelay(t, testnats.URL(t))
 			subscriber, received := markerSubscriber(t, subject)
-			client, err := ConnectOwningStream([]string{relay.URL()})
+			client, err := ConnectOwningStream([]string{relay.URL()}, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect through the relay: %v", err)
 			}
@@ -388,7 +388,7 @@ func TestAFlushConfirmsNoMarkMadeOrUnwrittenAsItBegan(t *testing.T) {
 // marks: the first half fails and the second stays quiet.
 func TestConfirmMarkedConfirmsNoMarkedWriteNatsGoHasNotTaken(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect to the test's server: %v", err)
 	}

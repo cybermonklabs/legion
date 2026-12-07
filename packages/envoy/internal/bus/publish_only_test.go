@@ -60,7 +60,7 @@ func TestConnectLeavesADeployedStreamAlone(t *testing.T) {
 	js := deployStream(t, uri)
 	before := streamConfig(t, js)
 
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -80,7 +80,7 @@ func TestConnectLeavesADeployedStreamAlone(t *testing.T) {
 func TestConnectCreatesNoStream(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := bus.Connect([]string{uri})
+	client, err := bus.Connect([]string{uri}, bus.Answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

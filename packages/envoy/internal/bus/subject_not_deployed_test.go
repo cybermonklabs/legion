@@ -72,7 +72,7 @@ func awaitDeployedCapture(t *testing.T, client *Client, topic string, captures b
 func TestNothingIsSentForATopicThisBuildStoresWhileTheDeployedStreamLacksIt(t *testing.T) {
 	t.Parallel()
 	uri := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{uri}, WithStreamSubjectsRefresh(100*time.Millisecond))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithStreamSubjectsRefresh(100*time.Millisecond))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

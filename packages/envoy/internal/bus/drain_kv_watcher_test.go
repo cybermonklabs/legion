@@ -47,7 +47,7 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 			logs := captureBusLogs()
 
 			name := t.Name()
-			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -115,7 +115,7 @@ func TestADrainEndsTheKVWatchersBeforeTheConnection(t *testing.T) {
 func TestDrainRunsItsHooksWhileTheConnectionCarriesRequests(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.Start(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -194,7 +194,7 @@ func TestWarnOrErrorRecordsTakesAClientThatHasLoggedNothing(t *testing.T) {
 	_, uri := testnats.Start(t)
 	logs := captureBusLogs()
 
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger))
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithReplicas(1), bus.WithName(t.Name()), bus.WithLogger(logs.logger))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

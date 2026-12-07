@@ -15,7 +15,7 @@ import (
 // lost a request of may take to finish, and the reconnect hook after it to run: the connection
 // event, the ensure that event's run of the hooks makes on the connection that came back and the
 // update behind it, with room for a loaded test machine, and far inside the JetStream context's
-// 10 s wait.
+// wait (the bus's 10 s, the test's give-up for the row's client, answered).
 const ensureAfterALostRequest = 2 * time.Second
 
 // The stream's ensure on a connection event (ensureStreamOn, an owning client's first reconnect
@@ -34,7 +34,7 @@ func TestAStreamEnsureWhoseReadIsLostWithItsConnectionFinishesAtTheReconnect(t *
 	uri := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
 	// The keeper also puts the stream's age back; a period past the row keeps that to the ensure.
-	client, err := ConnectOwningStream([]string{relay.URL()}, WithKeepInterval(time.Hour))
+	client, err := ConnectOwningStream([]string{relay.URL()}, answered(t, WithKeepInterval(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner through the relay: %v", err)
 	}
@@ -60,7 +60,7 @@ func TestAStreamEnsureWhoseReadIsLostWithItsConnectionFinishesAtTheReconnect(t *
 
 	admin := testnats.Connect(t, uri)
 	t.Cleanup(admin.Close)
-	adminJS, err := admin.JetStream()
+	adminJS, err := admin.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open the admin's JetStream context: %v", err)
 	}

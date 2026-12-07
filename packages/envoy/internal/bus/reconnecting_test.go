@@ -35,12 +35,12 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 		bucket  = "reconnecting-sends"
 	)
 	srv, uri := testnats.Start(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
@@ -151,7 +151,7 @@ func TestAJetStreamSendWhileNATSReconnectsFailsByName(t *testing.T) {
 func TestABucketCallWhoseContextEndedWhileNATSReconnectsFailsByName(t *testing.T) {
 	// Not parallel: its connected rows' reads have a wall-clock bound, ConnLockWait.
 	srv, uri := testnats.Start(t)
-	client, err := ConnectOwningStream([]string{uri})
+	client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

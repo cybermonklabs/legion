@@ -26,20 +26,21 @@ const streamReadBehindALostOne = time.Second
 // (testnats.StartOnMemoryFilesystem), connects SessionConsumers to it through a relay that drops
 // the first STREAM.INFO of the notification stream it is armed for, starts session A's read of the
 // stream's identity on it, and returns once that read's request is out and dropped: a read whose
-// answer will never come, on a connection that stays up. The server writes a consumer's files to
-// its store as it creates the consumer, and on a disk a loaded node's write-back can hold that
-// create for hundreds of milliseconds; in memory, a row's wall-clock bound holds the client's wait
-// and the row's own calls, not the node's disk.
+// answer will never come, on a connection that stays up. Both clients' JetStream requests and
+// starts wait to the test's give-up (answered), the lost read's among them, which no row waits
+// out. The server writes a consumer's files to its store as it creates the consumer, and on a disk
+// a loaded node's write-back can hold that create for hundreds of milliseconds; in memory, a row's
+// wall-clock bound holds the client's wait and the row's own calls, not the node's disk.
 func lostStreamRead(t *testing.T) (*SessionConsumers, *testnats.UnansweredRelay) {
 	t.Helper()
 	_, uri := testnats.StartOnMemoryFilesystem(t)
-	owner, err := ConnectOwningStream([]string{uri})
+	owner, err := ConnectOwningStream([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
 	relay := testnats.StartUnansweredRelayOn(t, uri, streamInfoSubject)
-	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil)
+	consumers, err := ConnectSessionConsumers([]string{relay.URL()}, 0, nil, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect session consumers through the relay: %v", err)
 	}
@@ -68,13 +69,13 @@ func ensureFresh(consumers *SessionConsumers, sessionID string) (time.Duration, 
 
 // One session's stream read that the server never answers holds no other session's consumer
 // create for more than the overlap bound. Session A's read is lost on a connection that stays
-// up, so nothing ends it before its 5 s wait; session B's registration creates its consumer,
-// which joins the next read of the stream's state. That read starts once A's has been out
-// sessionStreamReadOverlap rather than once A's times out, so B's create answers inside
-// streamReadBehindALostOne, as a registration's store budget needs: behind A's whole wait it ran
-// out of that budget and answered 503. The server's store is in memory (lostStreamRead), so the
-// bound holds B's wait behind A's read and the create's own calls, not the node's disk under the
-// consumer's files the server writes.
+// up, so nothing ends it before its wait (the bus's 5 s, the test's give-up here); session B's
+// registration creates its consumer, which joins the next read of the stream's state. That read
+// starts once A's has been out sessionStreamReadOverlap rather than once A's times out, so B's
+// create answers inside streamReadBehindALostOne, as a registration's store budget needs: behind
+// A's whole wait it ran out of that budget and answered 503. The server's store is in memory
+// (lostStreamRead), so the bound holds B's wait behind A's read and the create's own calls, not
+// the node's disk under the consumer's files the server writes.
 func TestALostStreamReadHoldsAnotherSessionsCreateOnlyForTheOverlap(t *testing.T) {
 	// Not parallel: the create must answer within streamReadBehindALostOne (1 s), a wall-clock
 	// bound.
@@ -132,7 +133,7 @@ func TestClientStreamIDAnswersErrNoStreamIDForAStreamWithNoIdentity(t *testing.T
 	t.Parallel()
 	// The keeper puts the stream's identity back every defaultKeepInterval, which would undo the
 	// removal below between the update and the second read, so it runs once an hour here.
-	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, WithKeepInterval(time.Hour))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

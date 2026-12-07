@@ -382,21 +382,6 @@ func nextUntilCancelled(t *testing.T, pull *SessionPull, during func(answered <-
 	return SessionMessage{}, false
 }
 
-// requireNoMessage requires pull's Next to answer nothing for window, neither a message nor an
-// error, and to end once its context is cancelled after it (nextUntilCancelled): the span
-// testwait.Quiet holds, whose why says why neither a state the server reports nor a later message
-// proves the absence.
-func requireNoMessage(t *testing.T, pull *SessionPull, window time.Duration) {
-	t.Helper()
-	msg, handed := nextUntilCancelled(t, pull, func(answered <-chan nextAnswer) {
-		t.Helper()
-		testwait.Quiet(t, "the Next of consumer "+pull.name, answered, window, "the consumer delivers on nats-server's own schedule, which no state the server reports shows, and a message stored later orders only what the stream held before it, not a redelivery or a second delivery of a message the pull already took")
-	})
-	if handed {
-		t.Fatalf("the Next of consumer %s was handed sequence %d (delivery %d) as its quiet span ended, want nothing until its context was cancelled", pull.name, msg.StreamSeq, msg.Delivered)
-	}
-}
-
 // requireMarkerNext publishes one marker on subject, a subject pull's consumer filters (normally
 // the session's own agent subject), and requires the pull's next message to be that marker on its
 // first delivery, failing by name with what was handed over ahead of it; it returns the marker.

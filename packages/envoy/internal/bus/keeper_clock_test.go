@@ -31,7 +31,7 @@ func TestTheKeeperRunsAPassOnlyOnceItsClockReachesItsPeriod(t *testing.T) {
 			t.Parallel()
 			start := time.Now()
 			keeps := clocktest.New(start)
-			client, err := ConnectOwningStream([]string{testnats.URL(t)}, append([]ConnectOption{WithKeepClock(keeps)}, row.options...)...)
+			client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t, append([]ConnectOption{WithKeepClock(keeps)}, row.options...)...)...)
 			if err != nil {
 				t.Fatalf("start owning the stream: %v", err)
 			}

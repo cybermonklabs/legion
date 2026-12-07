@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -58,17 +57,21 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 	owner, consumers := liveSessionConsumers(t, testnats.HubImage)
 	t.Run("stored while the session was released", func(t *testing.T) {
 		pull, own := releasedAndRegisteredAgain(t, owner, consumers, "ses_scan_released")
-		requireHandedOver(t, pull, own)
+		requireHandedOver(t, owner, pull, own)
 	})
 	t.Run("sent while the pull waits", func(t *testing.T) {
 		const session = "ses_scan_waiting"
 		publishOthers(t, owner, 2)
 		pull := registerSession(t, consumers, session)
 		// The pull request reaches the server and the consumer reads to the stream's end before
-		// the traffic is stored: nothing is handed over meanwhile.
-		requireNoMessage(t, pull, liveQuietWindow)
+		// the traffic is stored: the pull is handed a marker stored on the session's own agent
+		// subject with nothing ahead of it (requireMarkerNext), and waits at the stream's end.
+		marker := requireMarkerNext(t, owner, pull, contracts.LegacyAgentSubject(session))
+		if err := marker.Ack(); err != nil {
+			t.Fatalf("ack the marker %d: %v", marker.StreamSeq, err)
+		}
 		publishOthers(t, owner, otherSessionsTraffic)
-		requireHandedOver(t, pull, publishOwn(t, owner, session))
+		requireHandedOver(t, owner, pull, publishOwn(t, owner, session))
 	})
 }
 
@@ -80,7 +83,7 @@ func TestASessionConsumerHandsOverItsOwnMessagesInBothFormsBehindOtherSessionsTr
 func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 	t.Parallel()
 	_, refused := testnats.StartImageConfig(t, testnats.LegacyImage, "jetstream {}\n", liveServerArgs, true)
-	consumers, err := ConnectSessionConsumers([]string{refused}, 0, nil, WithEnvironment(liveServerEnvironment))
+	consumers, err := ConnectSessionConsumers([]string{refused}, 0, nil, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err == nil {
 		consumers.Close()
 		t.Fatal("ConnectSessionConsumers to nats:2.10 connected, want a refusal naming its version")
@@ -89,7 +92,7 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 		t.Fatalf("the refusal = %q, want it to name 2.10.29 and %q", err, natsversion.FixedReleases)
 	}
 	_, taken := testnats.StartImageConfig(t, testnats.HubImage, "jetstream {}\n", liveServerArgs, true)
-	control, err := ConnectSessionConsumers([]string{taken}, 0, nil, WithEnvironment(liveServerEnvironment))
+	control, err := ConnectSessionConsumers([]string{taken}, 0, nil, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("ConnectSessionConsumers to the hub's image: %v, want a connection", err)
 	}
@@ -106,12 +109,12 @@ func TestTheListenerRefusesAServerThatSkipsAFilter(t *testing.T) {
 func TestASessionConsumerOnAServerThatSkipsAFilterLosesItsOldFormMessage(t *testing.T) {
 	t.Parallel()
 	_, uri := testnats.StartImageConfig(t, testnats.LegacyImage, "jetstream {}\n", liveServerArgs, true)
-	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	client, err := Connect([]string{uri}, WithName("envoy-session-consumers"), WithEnvironment(liveServerEnvironment))
+	client, err := Connect([]string{uri}, answered(t, WithName("envoy-session-consumers"), WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -169,24 +172,25 @@ func releasedAndRegisteredAgain(t *testing.T, owner *Client, consumers *SessionC
 	return registerSession(t, consumers, session), own
 }
 
-// liveQuietWindow is how long a case waits to see that a pull hands over nothing.
-const liveQuietWindow = 500 * time.Millisecond
-
 // liveSessionConsumers starts image, owns the stream on it and connects SessionConsumers beside
-// the owner, both closed when the test ends.
+// the owner, both closed when the test ends, whose JetStream requests and starts wait to the
+// test's give-up (answered). The consumers carry an ack wait past the test binary's deadline
+// (pastTheDeadline), so no message the pull took comes again ahead of a marker
+// (requireMarkerNext) while the test runs.
 func liveSessionConsumers(t *testing.T, image string) (*Client, *SessionConsumers) {
 	t.Helper()
 	_, uri := testnats.StartImageConfig(t, image, "jetstream {}\n", liveServerArgs, true)
-	owner, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment))
+	owner, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect the stream's owner: %v", err)
 	}
 	t.Cleanup(owner.Close)
-	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, WithEnvironment(liveServerEnvironment))
+	consumers, err := ConnectSessionConsumers([]string{uri}, 0, nil, answered(t, WithEnvironment(liveServerEnvironment))...)
 	if err != nil {
 		t.Fatalf("connect session consumers: %v", err)
 	}
 	t.Cleanup(consumers.Close)
+	consumers.ackWait = pastTheDeadline(t)
 	return owner, consumers
 }
 
@@ -215,8 +219,10 @@ func publishOwn(t *testing.T, owner *Client, session string) []ownMessage {
 	return own
 }
 
-// requireHandedOver requires pull to hand over want, in order, and nothing after it.
-func requireHandedOver(t *testing.T, pull *SessionPull, want []ownMessage) {
+// requireHandedOver requires pull to hand over want, in order, acking each, and nothing after it:
+// a marker owner stores on the last wanted message's subject is the next message the pull is
+// handed (requireMarkerNext).
+func requireHandedOver(t *testing.T, owner *Client, pull *SessionPull, want []ownMessage) {
 	t.Helper()
 	for _, message := range want {
 		got := next(t, pull)
@@ -227,5 +233,5 @@ func requireHandedOver(t *testing.T, pull *SessionPull, want []ownMessage) {
 			t.Fatalf("ack %d: %v", got.StreamSeq, err)
 		}
 	}
-	requireNoMessage(t, pull, liveQuietWindow)
+	requireMarkerNext(t, owner, pull, want[len(want)-1].subject)
 }

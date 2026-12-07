@@ -31,7 +31,7 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			uri := testnats.URL(t)
-			client, err := ConnectOwningStream([]string{uri})
+			client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}
@@ -138,7 +138,7 @@ func TestDrainLetsTheDeliveriesOfABindEndingAfterTheStopFinish(t *testing.T) {
 // subscription. That bind belongs to the stopped client: it must not be recorded as active.
 func TestCloseDoesNotInstallABindThatFinishesAfterStop(t *testing.T) {
 	t.Parallel()
-	client, err := ConnectOwningStream([]string{testnats.URL(t)})
+	client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestStoppedClientRefusesNewSubscriptions(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			client, err := ConnectOwningStream([]string{testnats.URL(t)})
+			client, err := ConnectOwningStream([]string{testnats.URL(t)}, answered(t)...)
 			if err != nil {
 				t.Fatalf("connect: %v", err)
 			}

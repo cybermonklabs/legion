@@ -42,8 +42,8 @@ func TestAnEnsureThatFailsForAnotherReasonEndsTheStartAtItsFirstTry(t *testing.T
 	name := "ensure-fails-" + t.Name()
 	var refused atomic.Int32
 	started := testwait.Now()
-	client, err := ConnectOwningStream([]string{uri}, WithName(name), WithReplicas(3),
-		WithCredentialWait(UntilGiveUp(t), func(error) { refused.Add(1) }, nil))
+	client, err := ConnectOwningStream([]string{uri}, answered(t, WithName(name), WithReplicas(3),
+		WithCredentialWait(UntilGiveUp(t), func(error) { refused.Add(1) }, nil))...)
 	took := testwait.Now().Sub(started)
 	if client != nil {
 		client.Close()

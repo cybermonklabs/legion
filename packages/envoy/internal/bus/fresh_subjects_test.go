@@ -17,18 +17,21 @@ import (
 // freshSubjectsClient creates ENVOY_NOTIFICATIONS with this build's subjects, as a deployment of
 // this build left it, and connects a client that owns no stream to it, whose own refresh of the
 // deployed subjects is an hour away: every read of them the row sees after the connect's is one
-// the row makes itself or a judgement or publish of the row makes. It returns the client and a raw
-// JetStream context the row plays another build's process with.
+// the row makes itself or a judgement or publish of the row makes. Its JetStream requests and
+// start wait to the test's give-up (answered). It returns the client and a raw JetStream context
+// the row plays another build's process with.
 func freshSubjectsClient(t *testing.T) (*Client, nats.JetStreamContext, string) {
 	t.Helper()
 	uri := testnats.URL(t)
-	client, js := freshSubjectsClientVia(t, uri, uri)
+	client, js := freshSubjectsClientVia(t, uri, uri, answered(t)...)
 	return client, js, uri
 }
 
 // freshSubjectsClientVia is freshSubjectsClient on the server at uri, whose client dials dial
-// instead: uri itself, or a relay to it.
-func freshSubjectsClientVia(t *testing.T, uri, dial string) (*Client, nats.JetStreamContext) {
+// instead, uri itself or a relay to it, with options in place of answered: a row whose read of the
+// subjects is to go unanswered passes none, so the read keeps the bus's own bound
+// (subjectsRereadWait, firstStreamSubjectsRead for a client that set no request wait).
+func freshSubjectsClientVia(t *testing.T, uri, dial string, options ...ConnectOption) (*Client, nats.JetStreamContext) {
 	t.Helper()
 	js := rawJetStream(t, uri)
 	current := *streamCfg
@@ -37,7 +40,7 @@ func freshSubjectsClientVia(t *testing.T, uri, dial string) (*Client, nats.JetSt
 	if _, err := js.AddStream(&current); err != nil {
 		t.Fatalf("create the stream: %v", err)
 	}
-	client, err := Connect([]string{dial}, WithStreamSubjectsRefresh(time.Hour))
+	client, err := Connect([]string{dial}, append([]ConnectOption{WithStreamSubjectsRefresh(time.Hour)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

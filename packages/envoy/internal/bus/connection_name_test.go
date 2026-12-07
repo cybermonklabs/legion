@@ -48,12 +48,12 @@ func TestTheConnectionNameTheServerSeesEndsWithTheBuild(t *testing.T) {
 	t.Cleanup(func() { connectionBuild = previous })
 
 	srv, uri := testnats.Start(t)
-	named, err := Connect([]string{uri}, WithName("envoy-listener-test"))
+	named, err := Connect([]string{uri}, answered(t, WithName("envoy-listener-test"))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
 	t.Cleanup(named.Close)
-	unnamed, err := Connect([]string{uri})
+	unnamed, err := Connect([]string{uri}, answered(t)...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -86,7 +86,7 @@ func TestARequiredModeListenersNameEndsWithTheSuffixAndNamesItsBuild(t *testing.
 	t.Cleanup(func() { connectionBuild = previous })
 
 	srv, uri := testnats.Start(t)
-	client, err := Connect([]string{uri}, WithName("envoy-listener-test"+PrivacyRequiredSuffix))
+	client, err := Connect([]string{uri}, answered(t, WithName("envoy-listener-test"+PrivacyRequiredSuffix))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

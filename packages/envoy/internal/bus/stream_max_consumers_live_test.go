@@ -120,7 +120,7 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 			t.Fatalf("the deployed stream's consumer cap = %d, want the -1 or 0 a server answers for a stream deployed without one", deployed)
 		}
 
-		client, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment), WithKeepInterval(testKeepInterval))
+		client, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(liveServerEnvironment), WithKeepInterval(testKeepInterval))...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
@@ -174,7 +174,7 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 				t.Fatalf("the deployed stream's consumer cap = %d, want the -1 or 0 a server answers for a stream deployed without one", deployed)
 			}
 
-			client, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment), WithKeepInterval(testKeepInterval), WithLogger(logs.logger))
+			client, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(liveServerEnvironment), WithKeepInterval(testKeepInterval), WithLogger(logs.logger))...)
 			if err != nil {
 				t.Fatalf("the start against a stream with no cap on a server that caps none: %v, want no update and no refusal", err)
 			}
@@ -197,7 +197,7 @@ func TestAnUncappedStreamIsCappedOnTheHubsServerAndLeftAloneOnTheOlderOneWhereAL
 				t.Fatalf("the deployed stream's consumer cap = %d, want the %d it was deployed with", deployed, olderServerDeployedCap)
 			}
 
-			client, err := ConnectOwningStream([]string{uri}, WithEnvironment(liveServerEnvironment), WithKeepInterval(testKeepInterval))
+			client, err := ConnectOwningStream([]string{uri}, answered(t, WithEnvironment(liveServerEnvironment), WithKeepInterval(testKeepInterval))...)
 			if err == nil {
 				client.Close()
 				t.Fatal("the start raised the cap on a server that cannot take the change, want a refusal")

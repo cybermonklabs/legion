@@ -85,7 +85,7 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 
 		// The start runs with no keeper period of its own, so the keeper's first pass is a
 		// defaultKeepInterval away, 30 seconds, and the cap read below is the start's own write.
-		client, err := ConnectOwningStream([]string{uri})
+		client, err := ConnectOwningStream([]string{uri}, answered(t)...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
@@ -101,7 +101,7 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		if deployed := deployStreamWithCap(t, js, streamMaxConsumers); deployed != streamMaxConsumers {
 			t.Fatalf("the deployed stream's consumer cap = %d, want the %d it was deployed with", deployed, streamMaxConsumers)
 		}
-		client, err := ConnectOwningStream([]string{uri}, WithKeepInterval(testKeepInterval))
+		client, err := ConnectOwningStream([]string{uri}, answered(t, WithKeepInterval(testKeepInterval))...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
@@ -128,7 +128,7 @@ func TestAStartRaisesAnUncappedStreamAndTheKeeperPutsBackACapAnOperatorLoweredOr
 		if deployed := deployStreamWithCap(t, js, streamMaxConsumers); deployed != streamMaxConsumers {
 			t.Fatalf("the deployed stream's consumer cap = %d, want the %d it was deployed with", deployed, streamMaxConsumers)
 		}
-		client, err := ConnectOwningStream([]string{uri}, WithKeepInterval(testKeepInterval))
+		client, err := ConnectOwningStream([]string{uri}, answered(t, WithKeepInterval(testKeepInterval))...)
 		if err != nil {
 			t.Fatalf("start owning the stream: %v", err)
 		}
