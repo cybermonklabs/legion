@@ -458,8 +458,12 @@ COPY docs/site/package.json docs/site/package.json
 # patches the root package.json names. packages/envoy/docker/Dockerfile installs the same
 # workspace with the same flag.
 # The workspace install is the largest fetch in this file: every dependency the root lockfile pins,
-# tens of megabytes of tarballs from the npm registry, so an attempt gets 600 s. The two frozen
-# installs below are a handful of packages each and get 300 s.
+# tens of megabytes of tarballs from the npm registry, so an attempt gets 450 s. The longest
+# install of the seven days INFRA-8091 measured took 354.5 s and printed no registry warning
+# (worker-image / build job 144415399322), a slow download that a bound must not cut, and one cut
+# attempt with its retry still fits in the build job's 30 minutes
+# (dispatch://INFRA-1545/comment/a71f8ddd-4ce5-4b36-8ad0-457f1837fd0d). The two frozen installs
+# below are small, and each says what its own bound is.
 RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
@@ -467,7 +471,7 @@ RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check fa
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
-    && retry 600 "bun install" bun install --frozen-lockfile --ignore-scripts
+    && retry 450 "bun install" bun install --frozen-lockfile --ignore-scripts
 # The playwright-core of the Playwright packages/dispatch locks, copied to /out/playwright-core:
 # the webkit-check stage launches this Playwright's WebKit. The install above uses Bun's isolated
 # linker, so playwright-core is not hoisted at /repo/node_modules, and
@@ -492,7 +496,12 @@ RUN --mount=type=bind,source=packages/daemon/docker/resolve-playwright-core.mjs,
 WORKDIR /opt/omp-plugins
 COPY packages/daemon/docker/omp-plugins/package.json packages/daemon/docker/omp-plugins/bun.lock ./
 COPY packages/daemon/docker/omp-plugins/patches patches
-# The install retries on the 300 s bound of a small frozen install (the workspace install above).
+# The install retries on a 60 s bound. Its longest install with no registry warning, in the seven
+# days INFRA-8091 measured, took 8.2 s (job 144404640219); its two longest, 360.6 s each, were Bun
+# waiting on the registry, which printed `registry requests failed, retrying` at 360.4 s and then
+# finished at once (jobs 144415399322 and 143686996269). A cut at 60 s puts a new attempt in place
+# of that wait: in job 143681420883 the attempt after a cut finished in 0.7 s
+# (dispatch://INFRA-1545/comment/a71f8ddd-4ce5-4b36-8ad0-457f1837fd0d).
 RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
@@ -500,7 +509,7 @@ RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check fa
   echo "retry: $what: attempt $i of 5 failed" >&2; \
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
-    && retry 300 "bun install (omp plugins)" bun install --frozen-lockfile --ignore-scripts
+    && retry 60 "bun install (omp plugins)" bun install --frozen-lockfile --ignore-scripts
 # CodeGraph CLI (@colbymchenry/codegraph), installed the same way, from the committed lockfile at
 # packages/daemon/docker/codegraph, a project of its own. `bin.codegraph` in the main npm package
 # is a thin `#!/usr/bin/env node` launcher shim that locates and execs the per-platform
@@ -517,8 +526,11 @@ RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check fa
 # LICENSE.
 WORKDIR /opt/codegraph-cli
 COPY packages/daemon/docker/codegraph/package.json packages/daemon/docker/codegraph/bun.lock ./
-# The install retries on the same 300 s bound as the plugins' above; the copy out of node_modules
-# and the two version reads touch no network and stay bare.
+# The install retries on a 370 s bound. Its two packages carry a bundled Node runtime, and its
+# longest install in the seven days INFRA-8091 measured took 288.2 s and printed no registry
+# warning (job 143725202614), a working download that a cut would throw away
+# (dispatch://INFRA-1545/comment/b63f88ba-88c3-423a-bd3f-20b281f71ecf). The copy out of
+# node_modules and the two version reads touch no network and stay bare.
 RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check failed for tarball: |^error: lockfile had changes, but lockfile is frozen$'; \
   retry() { b=$1; what=$2; shift 2; i=1; e=$(mktemp); while :; do timeout "$b" "$@" 2> "$e" && { cat "$e" >&2; rm -f "$e"; return 0; }; s=$?; \
   cat "$e" >&2; if [ -n "$permanent" ] && grep -Eiq -e "$permanent" "$e"; then rm -f "$e"; \
@@ -527,7 +539,7 @@ RUN permanent='^error: GET [^ ]+ - (401|403|404|410)$|^error: Integrity check fa
   [ "$i" -ge 5 ] && { echo "$what failed after $i attempts (last exit $s)" >&2; rm -f "$e"; return "$s"; }; \
   sleep "$(( 10 << (i - 1) ))"; i=$((i + 1)); done; } \
     && mkdir -p /out \
-    && retry 300 "bun install (codegraph cli)" bun install --frozen-lockfile --ignore-scripts \
+    && retry 370 "bun install (codegraph cli)" bun install --frozen-lockfile --ignore-scripts \
     && cp -a node_modules/@colbymchenry/codegraph-linux-x64 /out/codegraph \
     && /out/codegraph/bin/codegraph --version \
     && /out/codegraph/node --version > /out/codegraph-node-version
