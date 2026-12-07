@@ -36,28 +36,33 @@ test("the uploads are k-e2e's: the command's 5 MiB and the page's 12 MiB, then b
   expect(new Set(UPLOADS.map((upload) => upload.name)).size).toBe(UPLOADS.length);
 });
 
-test("each attempt pairs with the connection that carried a megabyte or more, and a cut one is timed from that connection's last forwarded byte", () => {
-  const connection = (
-    n: number,
-    forwarded: number,
-    lastForwardAt: number,
-    stoppedAt: number | null
-  ): ConnectionRecord => ({
+/** A connection that forwarded `forwarded` client bytes, the last of them at `lastForwardAt`, on
+ *  the check's line: one that carried a megabyte or more reached it 8 s before its last byte where
+ *  it carried 2 MiB at 128 KiB/s, which is all a row below gives one. */
+function connection(
+  n: number,
+  forwarded: number,
+  lastForwardAt: number,
+  stoppedAt: number | null
+): ConnectionRecord {
+  return {
     connection: n,
     openedAt: lastForwardAt - 20_000,
     forwarded,
+    megabyteAt: forwarded >= MiB ? lastForwardAt - ((forwarded - MiB) * 1000) / LINE_RATE : null,
     lastForwardAt,
     stoppedAt,
     returned: 0,
     closedAt: null,
-  });
-  const attempt = (n: number, endedAt: number, ended: string): DriverAttempt => ({
-    n,
-    key: "k",
-    startedAt: endedAt - 30_000,
-    endedAt,
-    ended,
-  });
+  };
+}
+
+/** An attempt of 30 s that ended at `endedAt` as `ended`. */
+function attempt(n: number, endedAt: number, ended: string): DriverAttempt {
+  return { n, key: "k", startedAt: endedAt - 30_000, endedAt, ended };
+}
+
+test("each attempt pairs with the connection that reached a megabyte while it was out, and a cut one is timed from that connection's last forwarded byte", () => {
   // A page's read, an upload's attempt the line stopped, an ask, and the attempt after it.
   const connections = [
     connection(1, 2 * KiB, 1_000, null),
@@ -75,24 +80,64 @@ test("each attempt pairs with the connection that carried a megabyte or more, an
     {
       ...attempts[0],
       forwarded: 2 * MiB,
+      megabyteAt: 12_000,
       lastForwardAt: 20_000,
       stoppedAt: 20_000,
       cutAfterLastForwardMs: 14_000,
+      forwardedAfterCutMs: null,
     },
     {
       ...attempts[1],
       forwarded: 2 * MiB,
+      megabyteAt: 52_000,
       lastForwardAt: 60_000,
       stoppedAt: 60_000,
       cutAfterLastForwardMs: 14_500,
+      forwardedAfterCutMs: null,
     },
     {
       ...attempts[2],
       forwarded: null,
+      megabyteAt: null,
       lastForwardAt: null,
       stoppedAt: null,
       cutAfterLastForwardMs: null,
+      forwardedAfterCutMs: null,
     },
   ];
   expect(carried(attempts, connections)).toEqual(expected);
+});
+
+// Chromium's upload on the stopped line in k-e2e's run at the head (build Job ke2e, its
+// output.log line 275, kit 7afa68ec): its five attempts, and the five connections the line held at
+// 2 MiB in the order they opened, which is not the order of the attempts they carried. That kit
+// paired them by that order and read the cuts as -16 929, -17 984, 77 072 and 14 034 ms. The run
+// printed no `megabyteAt`, which that kit's proxy did not record; each is its connection's stop
+// less the 8 s the line takes over the second megabyte of the two.
+test("the stopped line's Chromium attempts of Job ke2e each take their own connection and read cut about 14 s after its last byte", () => {
+  const ended = "failed: net::ERR_ABORTED";
+  const attempts: DriverAttempt[] = [
+    { n: 1, key: "k", startedAt: 1796650542314, endedAt: 1796650572325, ended },
+    { n: 2, key: "k", startedAt: 1796650573325, endedAt: 1796650603336, ended },
+    { n: 3, key: "k", startedAt: 1796650605337, endedAt: 1796650635348, ended },
+    { n: 4, key: "k", startedAt: 1796650639350, endedAt: 1796650669361, ended },
+    { n: 5, key: "k", startedAt: 1796650677362, endedAt: null, ended: null },
+  ];
+  const connections = [
+    1796650589254, 1796650621320, 1796650558276, 1796650655327, 1796650693318,
+  ].map((stop, index) => connection(index + 1, 2 * MiB, stop, stop));
+
+  const paired = carried(attempts, connections);
+
+  expect(paired.map((each) => each.lastForwardAt)).toEqual([
+    1796650558276, 1796650589254, 1796650621320, 1796650655327, 1796650693318,
+  ]);
+  expect(paired.map((each) => each.cutAfterLastForwardMs)).toEqual([
+    14_049,
+    14_082,
+    14_028,
+    14_034,
+    null,
+  ]);
+  expect(paired.map((each) => each.forwardedAfterCutMs)).toEqual([null, null, null, null, null]);
 });

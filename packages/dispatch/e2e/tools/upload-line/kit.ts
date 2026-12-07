@@ -59,6 +59,30 @@ export function stepBytes(rate: number): number {
   return Math.max(1, Math.min(16 << 10, Math.floor(rate / 8)));
 }
 
+/**
+ * How an attempt the client cut (ended `failed: ...`) stands to `lastAt`, the moment the line
+ * carried the last byte of it: the stand-in's last read of its body, or the proxy's last forward
+ * of its connection. `before` is how long after that byte the client cut it, where the line had
+ * carried its last byte by the cut. `after` is how long the line went on carrying it past the cut
+ * instead: a cut connection still delivers what its client had handed it ahead of the line, so
+ * such an attempt was cut while its bytes were still arriving, and how long after its last byte it
+ * was cut is no number (k-forced, Job kforced2: `main`'s page cut each attempt at 12 MiB and
+ * 128 KiB/s about 15 s in, and the stand-in read on for 22 to 41 s after each cut). Both are null
+ * for an attempt not cut, or with no byte carried.
+ */
+export function cutAgainst(
+  attempt: DriverAttempt,
+  lastAt: number | null
+): { readonly before: number | null; readonly after: number | null } {
+  const { endedAt } = attempt;
+  if (attempt.ended?.startsWith("failed") !== true || endedAt === null || lastAt === null) {
+    return { before: null, after: null };
+  }
+  return lastAt <= endedAt
+    ? { before: endedAt - lastAt, after: null }
+    : { before: null, after: lastAt - endedAt };
+}
+
 /** A whole number above 0 that a command line of the kit gives as `--<name>=<value>`: a rate, a
  *  count of bytes or of milliseconds. Throws, naming the flag, for any other value. */
 export function wholeArgument(name: string, value: string | undefined): number {

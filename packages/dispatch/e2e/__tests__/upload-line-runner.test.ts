@@ -85,9 +85,86 @@ test("each attempt pairs with the body the stand-in read for it under its key, a
   ];
 
   const expected: PairedAttempt[] = [
-    { ...attempts[0], read: 4, length: 10, lastReadAt: 1_400, cutAfterLastReadMs: 595 },
-    { ...attempts[1], read: 10, length: 10, lastReadAt: 3_900, cutAfterLastReadMs: null },
-    { ...attempts[2], read: null, length: null, lastReadAt: null, cutAfterLastReadMs: null },
+    {
+      ...attempts[0],
+      read: 4,
+      length: 10,
+      lastReadAt: 1_400,
+      cutAfterLastReadMs: 595,
+      readAfterCutMs: null,
+    },
+    {
+      ...attempts[1],
+      read: 10,
+      length: 10,
+      lastReadAt: 3_900,
+      cutAfterLastReadMs: null,
+      readAfterCutMs: null,
+    },
+    {
+      ...attempts[2],
+      read: null,
+      length: null,
+      lastReadAt: null,
+      cutAfterLastReadMs: null,
+      readAfterCutMs: null,
+    },
   ];
   expect(paired(attempts, bodies)).toEqual(expected);
+});
+
+// `main`'s page on the line of 128 KiB/s in k-forced's run at the merge base (build Job kforced2,
+// its 2/output.log line 230, kit 7afa68ec): six attempts under one key and the six bodies the
+// stand-in took, each body begun as its attempt went out. The page cut each attempt about 15 s
+// after its last progress event while megabytes of it still waited in the connection's buffers,
+// and the stand-in read on for 22 to 41 s after each cut. That kit printed those as cuts -22 553 to
+// -40 912 ms after the last read; they are the time the stand-in read on after the cut instead.
+test("an attempt the page cut while the stand-in still read it pairs with its own body and says how long the reads went on after the cut (Job kforced2)", () => {
+  const key = "01a250b2-4ce6-72b6-a2d3-3d82c8a19691";
+  const ended = "failed: net::ERR_ABORTED";
+  const attempts: DriverAttempt[] = [
+    { n: 1, key, startedAt: 1796650192161, endedAt: 1796650216682, ended },
+    { n: 2, key, startedAt: 1796650217682, endedAt: 1796650241904, ended },
+    { n: 3, key, startedAt: 1796650243905, endedAt: 1796650269129, ended },
+    { n: 4, key, startedAt: 1796650273129, endedAt: 1796650301357, ended },
+    { n: 5, key, startedAt: 1796650309359, endedAt: 1796650325565, ended },
+    { n: 6, key, startedAt: 1796650341567, endedAt: null, ended: null },
+  ];
+  const body = (
+    startedAt: number,
+    read: number,
+    lastReadAt: number,
+    endedAt: number,
+    how: BodyRecord["ended"]
+  ): BodyRecord => ({
+    key,
+    path: "/api/v1/issues/CORE-1/artifacts",
+    length: 12583221,
+    startedAt,
+    read,
+    lastReadAt,
+    endedAt,
+    ended: how,
+  });
+  const bodies = [
+    body(1796650192161, 8568832, 1796650257543, 1796650257544, "cut by the client"),
+    body(1796650217682, 8536576, 1796650282816, 1796650282817, "cut by the client"),
+    body(1796650243905, 7618560, 1796650302036, 1796650302037, "cut by the client"),
+    body(1796650273129, 9060352, 1796650342261, 1796650342261, "cut by the client"),
+    body(1796650309358, 5079040, 1796650348118, 1796650348163, "the stand-in stopped"),
+    body(1796650341566, 852480, 1796650348073, 1796650348163, "the stand-in stopped"),
+  ];
+
+  const read = paired(attempts, bodies);
+
+  expect(read.map((each) => each.read)).toEqual(bodies.map((each) => each.read));
+  expect(read.map((each) => each.cutAfterLastReadMs)).toEqual([null, null, null, null, null, null]);
+  expect(read.map((each) => each.readAfterCutMs)).toEqual([
+    40_861,
+    40_912,
+    32_907,
+    40_904,
+    22_553,
+    null,
+  ]);
 });

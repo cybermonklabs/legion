@@ -77,7 +77,7 @@ function clientOf(proxy: LineProxy) {
 test("the proxy forwards a connection's bytes at its rate and no faster, and what comes back as it comes", async () => {
   const host = loopbackHost();
   const rate = 2 * MiB;
-  const size = 512 * KiB;
+  const size = MiB + 256 * KiB;
   const answered = await target(host, size);
   const proxy = await proxyTo(host, answered.port, rate);
   const client = clientOf(proxy);
@@ -95,9 +95,16 @@ test("the proxy forwards a connection's bytes at its rate and no faster, and wha
     stoppedAt: null,
   });
   // No faster than its rate: the last byte went no sooner than the line takes to carry all of
-  // them but the one step it carries at a time.
+  // them but the one step it carries at a time, and the megabyteth no sooner than the line takes
+  // to carry the megabyte but that step.
   expect((connection.lastForwardAt ?? Number.NaN) - sentAt).toBeGreaterThanOrEqual(
     ((size - stepBytes(rate)) * 1000) / rate
+  );
+  expect((connection.megabyteAt ?? Number.NaN) - sentAt).toBeGreaterThanOrEqual(
+    ((MiB - stepBytes(rate)) * 1000) / rate
+  );
+  expect(connection.megabyteAt ?? Number.NaN).toBeLessThanOrEqual(
+    connection.lastForwardAt ?? Number.NaN
   );
 });
 

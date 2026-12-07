@@ -14,8 +14,9 @@
  *  It prints `uname -r` first, since a run is a result only on the kernel the check names, then
  *  one JSON line per case as it ends (`CaseLine`): the case, the kit's and the tree's commits, the
  *  client's silence bound, how the upload ended and how long it took, and each attempt with the
- *  bytes the stand-in read of it and, for one the client cut, how long after the stand-in's last
- *  read it was cut (`cutAfterLastReadMs`). It exits 0 once every case printed its line, 1 where a
+ *  bytes the stand-in read of it and, for one the client cut, either how long after the stand-in's
+ *  last read it was cut (`cutAfterLastReadMs`) or, where the stand-in went on reading it after the
+ *  cut, for how long (`readAfterCutMs`, `cutAgainst`). It exits 0 once every case printed its line, 1 where a
  *  driver printed none, and 2 for a bad command line.
  *
  *  One case of your own runs in place of the matrix with `--client=DispatchClient|Chromium
@@ -32,6 +33,7 @@ import type { PageUpload } from "./drive-page";
 import {
   boundMs,
   commitOf,
+  cutAgainst,
   type DriverAsks,
   type DriverAttempt,
   KIT_TREE,
@@ -148,16 +150,20 @@ export function patienceMs(upload: UploadCase): number {
 
 /** A driver's attempt with what the stand-in read of it: its bytes, its length, the moment of its
  *  last byte, and, for an attempt the client cut (ended `failed: ...`), how long after that last
- *  byte the client cut it. */
+ *  byte the client cut it, or how long the stand-in went on reading it after the cut
+ *  (`cutAgainst`). */
 export interface PairedAttempt extends DriverAttempt {
   readonly read: number | null;
   readonly length: number | null;
   readonly lastReadAt: number | null;
   readonly cutAfterLastReadMs: number | null;
+  readonly readAfterCutMs: number | null;
 }
 
 /** Each of `attempts` with the body the stand-in read for it: the attempts under one key and the
- *  bodies under it, each in the order they began, pair one to one. */
+ *  bodies under it, each in the order they began, pair one to one. A body is the stand-in's record
+ *  of one request, made as the request reaches it, so the order its bodies began in is the order
+ *  the client sent its attempts in, on whichever connections it sent them. */
 export function paired(
   attempts: readonly DriverAttempt[],
   bodies: readonly BodyRecord[]
@@ -168,17 +174,14 @@ export function paired(
     const index = taken.get(attempt.key ?? "") ?? 0;
     taken.set(attempt.key ?? "", index + 1);
     const body = attempt.key === null ? undefined : under[index];
-    const lastReadAt = body?.lastReadAt ?? null;
-    const cut = attempt.ended?.startsWith("failed") === true;
+    const { before, after } = cutAgainst(attempt, body?.lastReadAt ?? null);
     return {
       ...attempt,
       read: body?.read ?? null,
       length: body?.length ?? null,
-      lastReadAt,
-      cutAfterLastReadMs:
-        cut && attempt.endedAt !== null && lastReadAt !== null
-          ? attempt.endedAt - lastReadAt
-          : null,
+      lastReadAt: body?.lastReadAt ?? null,
+      cutAfterLastReadMs: before,
+      readAfterCutMs: after,
     };
   });
 }
