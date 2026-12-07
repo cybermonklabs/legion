@@ -6,15 +6,17 @@
 set -euo pipefail
 
 # The OIDC subjects the cache reader role's trust admits, after this repository's own prefix: the
-# reader's `token.actions.githubusercontent.com:sub` list in deploy/aws/ci-cache/Pulumi.yaml, the
-# live role's (dispatch://INFRA-7803/comment/56884297-e12a-4680-8e21-0cb4fd698378). A pull_request
-# event's subject is `pull_request`; every other event's is `ref:` and the run's GITHUB_REF. A
-# change to the role's list is a change to this one, in the same pull request.
+# live role's `token.actions.githubusercontent.com:sub` list, read 2026-12-07T06:05Z
+# (dispatch://INFRA-7803/comment/207a9a22-8232-4966-9b91-c78777f2c537), which
+# deploy/aws/ci-cache/Pulumi.yaml declares (automation/merge-bot/* from cybermonklabs/legion#7705).
+# A pull_request event's subject is `pull_request`; every other event's is `ref:` and the run's
+# GITHUB_REF. A change to the role's list is a change to this one.
 ADMITTED_SUBJECTS=(
   pull_request
   'ref:refs/heads/gh-readonly-queue/main/*'
   ref:refs/heads/main
   'ref:refs/heads/scratch/*'
+  'ref:refs/heads/automation/merge-bot/*'
 )
 
 usage() {

@@ -233,8 +233,9 @@ func TestDecideForkAndEveryMissingIdentifier(t *testing.T) {
 }
 
 // decide reads the cache only for a run whose OIDC subject the reader role's trust admits: a
-// pull_request event, or a ref of gh-readonly-queue/main/*, main or scratch/*. Elsewhere, as on a
-// pull request's own legion/ branch, it reads none, signs in to nothing and warns naming the ref.
+// pull_request event, or a ref of gh-readonly-queue/main/*, main, scratch/* or
+// automation/merge-bot/*. Elsewhere, as on a pull request's own legion/ branch, it reads none,
+// signs in to nothing and warns naming the ref.
 func TestDecideReadsOnlyARunTheTrustAdmits(t *testing.T) {
 	for _, c := range []struct {
 		event, ref string
@@ -245,6 +246,8 @@ func TestDecideReadsOnlyARunTheTrustAdmits(t *testing.T) {
 		{"schedule", "refs/heads/main", true},
 		{"workflow_dispatch", "refs/heads/main", true},
 		{"workflow_dispatch", "refs/heads/scratch/probe", true},
+		{"workflow_dispatch", "refs/heads/automation/merge-bot/x", true},
+		{"workflow_dispatch", "refs/heads/automation/other/x", false},
 		{"workflow_dispatch", "refs/heads/legion/INFRA-0000", false},
 		{"workflow_dispatch", "refs/tags/scratch/probe", false},
 		{"workflow_dispatch", "refs/heads/mainline", false},

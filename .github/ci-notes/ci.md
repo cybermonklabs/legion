@@ -2321,8 +2321,8 @@ Which job reads it:
 
 - A run whose OIDC subject the reader role's trust does not admit makes no sign-in and reads no cache: `decide` prints one `::warning::` that names the event and the ref, and gives `read=false`, so the job runs every requested target (own defect (12), dispatch://INFRA-7803/comment/56884297-e12a-4680-8e21-0cb4fd698378).
   Such a run is a dispatch of ci.yaml on a pull request's own `legion/<key>` branch, whose sign-in the role would refuse.
-  `decide` holds the trust's subjects in one list, `ADMITTED_SUBJECTS`: a `pull_request` event, and the refs `refs/heads/gh-readonly-queue/main/*`, `refs/heads/main` and `refs/heads/scratch/*`, the reader role's `sub` list in `deploy/aws/ci-cache/Pulumi.yaml`.
-  A change to the role's list changes that one list in the same pull request.
+  `decide` holds the trust's subjects in one list, `ADMITTED_SUBJECTS`: a `pull_request` event, and the refs `refs/heads/gh-readonly-queue/main/*`, `refs/heads/main`, `refs/heads/scratch/*` and `refs/heads/automation/merge-bot/*`, the live reader role's `sub` list, which `deploy/aws/ci-cache/Pulumi.yaml` declares (the merge bot's line from cybermonklabs/legion#7705).
+  A change to the role's list changes that one list.
   A pull_request event's subject is `pull_request`, and every other event's is its ref, so a dispatch on a `scratch/` tag reads no cache.
 
 - A sign-in that fails on a run the trust admits fails the job: the sign-in step does not continue on error, since a refusal on `main` or in a merge group is a fault of the cache's setup to fix.
