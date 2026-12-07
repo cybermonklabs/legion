@@ -19,8 +19,8 @@ import (
 // or under the configuration home is not read.
 func TestTheListReaderReadsOnlyTheFixedPath(t *testing.T) {
 	// Not parallel: it sets the package variable prepushRepositoriesFile, and environment variables of the whole process.
-	if prepushRepositoriesFile != "/var/run/legion/gh/prepush-repositories.txt" {
-		t.Fatalf("the list's path is %s, want the role's gh bundle's /var/run/legion/gh/prepush-repositories.txt", prepushRepositoriesFile)
+	if builtPrepushRepositoriesFile != "/var/run/legion/gh/prepush-repositories.txt" {
+		t.Fatalf("the list's path is %s, want the role's gh bundle's /var/run/legion/gh/prepush-repositories.txt", builtPrepushRepositoriesFile)
 	}
 	linked := prepushRepositoriesFile
 	t.Cleanup(func() { prepushRepositoriesFile = linked })
