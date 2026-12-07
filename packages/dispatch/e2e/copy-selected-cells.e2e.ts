@@ -117,6 +117,13 @@ test("a copy of b to d across the short row of a table in a priority's descripti
     ).toEqual({ description: stored, versions });
 
     await editor.locator("td").filter({ hasText: /^1$/ }).click();
+    // ProseMirror reads the click's selection from the DOM after `click()` returns, and a paste
+    // before then lands on the drag's cell selection in T3 rather than in 1. The drag's two cells
+    // lose `.selectedCell` once the editor holds the click's selection, so the paste waits for it.
+    await expect(
+      editor.locator(".selectedCell"),
+      "the editor kept the drag's cell selection after the click on 1"
+    ).toHaveCount(0);
     await page.keyboard.press("ControlOrMeta+V");
     await expect(page.locator("body")).toHaveAttribute("data-pastes", "1");
     await editor.blur();
