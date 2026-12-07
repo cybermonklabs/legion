@@ -3,6 +3,7 @@
  *  app's own origin */
 import { CONTROL, type ControlName } from "../web/src/components/control-names";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import { createIssue } from "./api";
 import {
   control,
   filterPicker,
@@ -13,7 +14,10 @@ import {
   shutMore,
 } from "./filters";
 import { openControlFixture } from "./forced-colours-fixture";
-import { gotoIssue, issuePage } from "./issue-page";
+import { issuePage } from "./issue-page";
+import { expectOpeningLanded, focusThePage } from "./issue-page-g";
+import { childRow, openPreset } from "./issue-page-i";
+import { withIssuePage } from "./issue-page-option";
 import { settledValue } from "./settled";
 import { steadyShotOf } from "./steady-shot";
 import {
@@ -153,15 +157,58 @@ async function expectForcedColours(page: Page, where: string): Promise<void> {
  * must then draw; with the keyboard's focus on it, that element draws an outline, a wrapper's
  * control none of its own; and a padded shot with the focus differs from the shot at rest, so the
  * focus changes what the screen paints. Answers whether the part took the keyboard's focus.
+ *
+ * The part takes the keyboard's focus once before it is read at rest. A focus scrolls its control
+ * into view: the browser's own scroll, a panel's past its sticky text box and foot
+ * (`AnchoredPanel`'s `scrollPanelToShow`), the issue page's past its band (`NodeRow`'s
+ * `useRowOnScreen`). Each leaves a control that already stands whole where it is, so both shots
+ * are taken where that first focus left the part, and the second focus moves nothing.
  */
 async function readPart(page: Page, part: Part): Promise<boolean> {
   const { target, what } = part;
   const parent = target.locator("xpath=..");
   await expect(target, `${what} is not drawn`).toBeVisible();
+  // Puts the keyboard's focus on the part, and answers whether it took it.
+  const reach = async (): Promise<boolean> => {
+    if (part.reach === undefined) {
+      // A key pressed with nothing focused, which no control answers, makes the focus that
+      // follows the keyboard's (`:focus-visible`), as a reader's Tab or arrow does.
+      await page.keyboard.press("Pause");
+      await target.focus();
+    } else {
+      await part.reach();
+    }
+    // Read until two reads a poll apart agree, so a page that moves the focus on in a later
+    // commit is read where the focus came to rest, not at the instant the key or the call left it.
+    const took = await settledValue(`${what}: whether it took the keyboard's focus`, () =>
+      target.evaluate((node) => node === document.activeElement && node.matches(":focus-visible"))
+    );
+    expect.soft(took, `${what} did not take the keyboard's focus`).toBe(true);
+    return took;
+  };
   await page.evaluate(() => {
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   });
   await page.mouse.move(0, 0);
+  // reach reads the focus with settledValue, so this branch uses its settled answer.
+  if (!(await reach())) return false;
+  // Read until two reads a poll apart agree, so the part is read at rest where the scroll its
+  // focus made has come to rest, rather than at one instant on the way.
+  await settledValue(`${what}: where it stands with the keyboard's focus`, () =>
+    target.boundingBox()
+  );
+  // Whether the parent of a part that names no carrier paints the outline of its focus, as a
+  // wrapper that rings its control does: read while the part has the focus, the one state in
+  // which it paints one.
+  // Read until two reads a poll apart agree, so the shot uses the settled painter.
+  const parentDraws =
+    part.carrier === undefined &&
+    (await settledValue(`${what}: whether its parent paints the focus`, async () =>
+      drawn(await outlineOf(parent))
+    ));
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
   // Read until two reads a poll apart agree, so the checks below hold and name the pressed
   // state the part has come to rest in, rather than one instant's answer.
   const pressed = await settledValue(
@@ -180,11 +227,16 @@ async function readPart(page: Page, part: Part): Promise<boolean> {
   // The elements that may paint the indicator, the one the row names first.
   const painters =
     part.carrier !== undefined ? [part.carrier] : parentBoxed ? [target, parent] : [target];
-  // The shot holds the target and its wrapper alike, or the target alone where its parent has
-  // no box.
-  const shot = part.carrier ?? (parentBoxed ? parent : target);
+  // The shot frames what paints the focus: the carrier the row names, else the parent where it
+  // lays out a box and paints the outline, else the target. A parent that paints nothing frames
+  // no focus, and can be taller than the box it scrolls in, as the Status list's options are in
+  // their panel: the shot scrolls its box into view, which moves that panel off the place the
+  // focus left it in.
+  const shot = part.carrier ?? (parentBoxed && parentDraws ? parent : target);
+  const rests: Outline[] = [];
   for (const painter of painters) {
     const rest = await outlineOf(painter);
+    rests.push(rest);
     if (part.pressedMark === true) {
       expect.soft(pressed, `${what} is not pressed`).toBe(true);
       expect.soft(drawn(rest), `${what} draws no pressed mark at rest`).toBe(true);
@@ -198,21 +250,8 @@ async function readPart(page: Page, part: Part): Promise<boolean> {
     }
   }
   const before = await steadyShotOf(shot, SHOT_PADDING, what);
-  if (part.reach === undefined) {
-    // A key pressed with nothing focused, which no control answers, makes the focus that
-    // follows the keyboard's (`:focus-visible`), as a reader's Tab or arrow does.
-    await page.keyboard.press("Pause");
-    await target.focus();
-  } else {
-    await part.reach();
-  }
-  // Read until two reads a poll apart agree, so a page that moves the focus on in a later commit
-  // is read where the focus came to rest, not at the instant the key or the call left it.
-  const took = await settledValue(`${what}: whether it took the keyboard's focus`, () =>
-    target.evaluate((node) => node === document.activeElement && node.matches(":focus-visible"))
-  );
-  expect.soft(took, `${what} did not take the keyboard's focus`).toBe(true);
-  if (!took) return false;
+  // reach reads the focus with settledValue, so this branch uses its settled answer.
+  if (!(await reach())) return false;
   const focused = await Promise.all(painters.map((painter) => outlineOf(painter)));
   expect
     .soft(
@@ -220,6 +259,19 @@ async function readPart(page: Page, part: Part): Promise<boolean> {
       `${what} draws no outline while it has the keyboard's focus (${focused.map((one) => `${one.style} ${one.width}px`).join(", then its parent ")})`
     )
     .toBe(true);
+  if (part.pressedMark === true) {
+    // The pressed mark is an outline, so the focus must draw a different one. Pixels alone do
+    // not show it: under forced colours the browser also recolours a focused button's border,
+    // which keeps two shots apart where the outline did not change.
+    expect
+      .soft(
+        focused.some(
+          (one, index) => one.style !== rests[index]?.style || one.width !== rests[index]?.width
+        ),
+        `${what}, pressed, draws the same outline with the keyboard's focus as its pressed mark at rest (${focused.map((one) => `${one.style} ${one.width}px`).join(", then its parent ")})`
+      )
+      .toBe(true);
+  }
   if (part.carrier !== undefined && part.carrier !== target) {
     const inner = await outlineOf(target);
     expect
@@ -400,15 +452,41 @@ test("c-forced-colours-focus: under forced colours each shared control, each par
   await page.keyboard.press("Escape");
   await expect(page.getByRole("listbox"), "Escape left the Status list open").toHaveCount(0);
 
-  // An issue's page: its status, a native select its pill draws the ring of, and a row of its
-  // outline, which marks its focus with its background.
-  await gotoIssue(page, `/issues/${scene.issue}`);
+  // An issue's page on its Conversation, the view that draws its outline: its status, a native
+  // select its pill draws the ring of, and a row of its outline, which marks its focus with its
+  // background. The row is a child's. The focused row alone draws a line of acts under its words
+  // (`NodeRow.tsx`'s `RowActs`), which draws nothing for a node with no act and no address, and a
+  // child's node has neither (`tree-drafts.ts`'s `addChildren`). The thread and the question the
+  // seed gives the issue each have an address, so their rows grow as they take the focus. The
+  // child is made once the List is read, so the List reads the seed alone.
+  const child = await createIssue({
+    parent: scene.issue,
+    project: scene.project,
+    title: "Check the mirror schedule",
+  });
+  // The page `openPreset` waits for is the one alice, the default context's login, has chosen:
+  // `withIssuePage` stores her choice for every later document, as `phase` does before it opens.
+  await withIssuePage(page.context(), "alice");
+  await openPreset(page, scene.issue, "conversation");
+  // The outline's opening puts the focus on a row of its own once its reads have answered, and
+  // takes back a focus left before then, so the row is pinned once it has landed and the focus
+  // has left for the page, as `openTree` of `issue-page-i.e2e.ts` opens the outline.
+  await expectOpeningLanded(page);
+  await focusThePage(page);
   await expectForcedColours(page, "the issue's page");
   const status = issuePage(page).getByRole("combobox", {
     exact: true,
     name: PROPERTY_LABELS.status,
   });
-  const treeRow = issuePage(page).locator('[data-node-row][role="treeitem"]').first();
+  const treeRow = childRow(page, child.key);
+  // The focus opens the row's body, and `o` keeps it open once the focus leaves, so the row is
+  // drawn the same at rest as with the focus.
+  await treeRow.focus();
+  await page.keyboard.press("o");
+  await expect(
+    treeRow.locator("[data-node-body][data-pinned]"),
+    "o kept no body of the child's row open"
+  ).toHaveCount(1);
   await walk([
     wrapped(null, NATIVE_OVERLAY, "the issue's status, a native select laid over its pill", status),
     {
@@ -428,7 +506,11 @@ test("c-forced-colours-focus: under forced colours each shared control, each par
   const moreChips = control(narrowBar, CONTROL.chip).and(
     page.getByRole("button", { name: MORE_CHIPS })
   );
-  const holding = control(page.getByRole("region", { name: "A table" }), CONTROL.tableShell);
+  // `exact`: a role name matches as a substring, and "A table that scrolls" holds "A table".
+  const holding = control(
+    page.getByRole("region", { exact: true, name: "A table" }),
+    CONTROL.tableShell
+  );
   const revoke = holding.getByRole("button", { exact: true, name: "Revoke" });
   const scrolling = control(
     page.getByRole("region", { name: "A table that scrolls" }),
