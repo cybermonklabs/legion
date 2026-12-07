@@ -1438,6 +1438,70 @@ test("a press of Show more that joins the history's own read of the next page wa
   }
 });
 
+// The history's own reading on for its first entries, which no one asked for, waits for the
+// browser's budget of background starts. An address followed meanwhile that names a turn of a
+// thread on an older page wants that thread at once, and its reading on would start only once the
+// waiting read lands. So the history promotes that read (`promoteFetchOut`): it goes at once, with
+// no start of the budget's, and names `interactive`.
+test("an address naming a turn on an older page while the history's own read of the next page waits for the budget sends that read at once as the person's read", async () => {
+  const starts = holdBackgroundStarts();
+  const firstPage = pageOf(PAGE_SIZE, 600);
+  const olderPage = [claimAgo(10, 3600), claimAgo(9, 3601)];
+  const { reads, restore } = nameLogReads([firstPage, olderPage], [agentMessage("m-old", 1800)]);
+  const queryClient = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  queryClient.setQueryData(["agents"], []);
+  // The issue names no newest event, so nothing past the read mark is read.
+  const issue = { artifacts: [], key: KEY } as unknown as IssueDetails;
+  const at = (item: AddressedTurn | undefined) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <HeldHistory
+          activityFollowing={undefined}
+          issue={issue}
+          item={item}
+          state={{ [KEY]: { dismissed: [], last_read_seq: 99999, pinned: false, seq: 0 } }}
+          visitMark={99999}
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  let view: RenderResult | undefined;
+
+  try {
+    view = render(at(undefined));
+    // The log's first page, read as the history mounts with no scope open, waits as well.
+    await waitFor(() => expect(starts.waiting()).toBe(1));
+    starts.grant();
+    // That page holds 20 entries with an older page unread, so the history reads on for more.
+    await waitFor(() =>
+      expect({ reads: reads.length, waiting: starts.waiting() }).toEqual({ reads: 1, waiting: 1 })
+    );
+    expect(queryClient.getQueryState(HISTORY_LOG)?.fetchStatus).toBe("fetching");
+
+    view.rerender(at({ following: FOLLOWING, id: "m-old" }));
+    await waitFor(() => expect(reads).toHaveLength(2));
+    expect({ reads, waiting: starts.waiting() }).toEqual({
+      reads: [
+        { before: null, read: "background" },
+        { before: "401", read: "interactive" },
+      ],
+      waiting: 0,
+    });
+    await waitFor(() =>
+      expect(
+        document.querySelector('[data-history-item="m-old"]')?.getAttribute("aria-current"),
+        "the address of a turn on the older page marks nothing"
+      ).toBe("true")
+    );
+  } finally {
+    view?.unmount();
+    restore();
+    starts.restore();
+  }
+});
+
 // R2: where a read of an older page fails with every entry read drawn, the next page's Retry
 // stands in Show more's place and Show more is not drawn, whatever a refetch of the log does
 // after it (INFRA-1196's architect's ruling on the reviewer's finding 1 at 6769a360). TanStack

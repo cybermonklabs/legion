@@ -35,6 +35,7 @@ import {
 import {
   BACKGROUND_READ,
   callerRead,
+  promoteFetchOut,
   ReadPurposes,
   readFetchMeta,
   readInBackground,
@@ -561,21 +562,30 @@ export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryK
  * socket refused or closed, a write refused for its session, another tab's sign-in, the sign-out
  * a gone tab left undecided - and holds nothing on the answer. Its check is a background read,
  * the default (`BACKGROUND_READ`).
+ *
+ * A background ask made while a person's check is out cancels that check and starts a background
+ * one, which waits for the budget. The person's ask then waits on that check. Its invalidation
+ * follows the newer check but promotes nothing, so the ask waits on each check out in turn, and on
+ * the invalidation only once no check is out. A person's ask promotes each check before it waits
+ * on it (`promoteFetchOut`), so that check goes at once as the person's read. A check that is no
+ * background read is left as it is.
  */
 export async function askSignInAgain(
   client: QueryClient,
   read: ReadRequestContext = BACKGROUND_READ
 ): Promise<void> {
-  await readingAs(client, read, () => {
+  const asked = readingAs(client, read, () => {
     void client.cancelQueries({ queryKey: ["whoami"] });
     return client.invalidateQueries({ queryKey: ["whoami"] });
   });
   const whoami = client.getQueryCache().find({ exact: true, queryKey: ["whoami"] });
-  for (;;) {
-    const out = whoami === undefined ? undefined : fetchOut(whoami);
-    if (out === undefined) return;
-    await out.catch(() => undefined);
+  if (whoami !== undefined) {
+    for (let out = fetchOut(whoami); out !== undefined; out = fetchOut(whoami)) {
+      if (read.purpose === "interactive") promoteFetchOut(client, whoami);
+      await out.catch(() => undefined);
+    }
   }
+  await asked;
 }
 
 /**

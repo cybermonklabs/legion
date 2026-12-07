@@ -26,6 +26,7 @@ import {
 } from "./query-client";
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries, trackQueryFetches } from "./query-refresh";
 import {
+  INTERACTIVE_READ,
   openPageLoadScope,
   READ_SCOPE_QUIET_MS,
   readContextOf,
@@ -1849,6 +1850,57 @@ test("asking for the sign-in check again reads it in the background", async () =
     await askSignInAgain(queryClient);
     expect(server.named).toEqual(["background", "background"]);
   } finally {
+    unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// A person's ask of the sign-in check - a write answered 401 holds its next attempt on it - that a
+// background ask replaces while its check is out (a refused socket, another tab's sign-in) waits on
+// the newer check, a background read. Here the budget admits nothing: the person's ask promotes
+// that check (`promoteFetchOut`), which goes at once and names `interactive`, takes no start of the
+// budget's, and lets the person's ask answer.
+test("a person's ask of the sign-in check whose check a background ask replaced answers past a budget that admits nothing, the replacing check named interactive", async () => {
+  jest.useFakeTimers();
+  // Each check is answered 200 ms after it is sent, so the background ask comes while the person's
+  // check is out.
+  const server = admittedServer(200);
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const unsubscribe = new QueryObserver(queryClient, {
+    queryFn: readsWhoAmI,
+    queryKey: ["whoami"],
+    staleTime: Number.POSITIVE_INFINITY,
+  }).subscribe(() => {});
+  const answered: string[] = [];
+  try {
+    await settle();
+    const person = askSignInAgain(queryClient, INTERACTIVE_READ).then(() => {
+      answered.push("person");
+    });
+    await settle();
+    expect(server.sent.map(({ read }) => read)).toEqual(["interactive"]);
+    void askSignInAgain(queryClient).then(() => {
+      answered.push("background");
+    });
+    await advance(1_000);
+    expect({
+      answered: [...answered].sort(),
+      sent: server.sent.map(({ read }) => read),
+      starts: server.held.starts(),
+      waiting: server.held.waiting(),
+    }).toEqual({
+      answered: ["background", "person"],
+      sent: ["interactive", "interactive"],
+      starts: 0,
+      waiting: 0,
+    });
+    await person;
+  } finally {
+    jest.useRealTimers();
     unsubscribe();
     queryClient.clear();
   }
