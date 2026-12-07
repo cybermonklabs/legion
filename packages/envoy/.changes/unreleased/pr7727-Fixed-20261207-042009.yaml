@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  A read at a past time (`as_of`) of a plan or a Verification document that a Markdown upload
+  made of a file or an image after that time now answers the file or the image it was then, with
+  no role, as a read at that time did, where the records at that time show that it held bytes
+  then. Before, it answered the artifact's kind and role now: a document of that role, whose text
+  route answered an empty Markdown text in place of the file. In that case the text route now
+  refuses it `400 NOT_DOCUMENT` at such a time, and the issue's documents list it as that file or
+  image. What the document's versions store at that time decides whether it was a document,
+  whether a version's row or the file store holds the bytes, and the upload's `artifact.created`
+  event decides whether it was a file or an image. Where no record gives the kind, because no
+  `artifact.created` records it or because a version stored before that time holds neither text
+  nor bytes, the document's reads leave out `kind` and name it in `Dispatch-As-Of-Absent`; where no
+  record gives whether it was a document then, they also leave out its `role` and its `approval`
+  where they have them, and name the `token` of each version that stores a SHA256. A read at a
+  time after the upload, or with no `as_of`, answers as before.
+time: 2026-12-07T04:20:09Z
+custom:
+  Issue: pr7727
