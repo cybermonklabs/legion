@@ -255,6 +255,18 @@ var copyRules = map[string]copyTableRule{
 			"included, and deletes the rows of issues that are gone, until done is true; the priorities " +
 			"read takes the values from issues until then",
 	},
+	"priority_members_chain_fill": {
+		Table: copyRuleGlobal,
+		Why: "the progress row of the fill of the chains of projects priority_members stores (migration " +
+			"20261207080702); kept as the clone holds it, because truncating it removes the singleton row " +
+			"and leaves the server's fill with store.ErrPriorityMembersChainProgressGone, which stops the " +
+			"fill for good and keeps the priorities read on its walk. On a clone whose production already " +
+			"ran the fill, done stays true and every replica's row came with its replica's chain from " +
+			"priority_members_recompute, which the three triggers of priority_members call during " +
+			"replication. On a clone that the copy's own migrations brought to this release, done stays " +
+			"false and the server's boot fill (store.PriorityMembersChainFill) recomputes each issue's " +
+			"rows, replicas included, until done is true; the priorities read walks until then",
+	},
 
 	// -------------------------------------------------------------------------
 	// Omit tables (emptied by the copy): credentials, request keys, leases and
@@ -731,11 +743,21 @@ var copyRules = map[string]copyTableRule{
 	// update runs with every trigger of issues off, those two included (shiftTableTimes takes them, as
 	// constraint triggers are pg_trigger user triggers enabled 'O'), so neither writes the shifted
 	// issue's times onto its rows before priority_members' update moves them again.
+	//
+	// Each row also holds the projects of its chain (migration 20261207080700), chain_projects: the
+	// distinct projects of the issues from the nearest issue that states the priority down to the
+	// member issue, which priority_members_recompute computes from the replica's own chain at the
+	// commit, so a replica's rows hold its source's projects, since a replica issue is in its
+	// source's project. It is a column of project keys, a KeyCols column as project_key is, which
+	// columnExpr writes through loadtest_copy.keys element by element, mapping an issue key and
+	// keeping a project key, wherever the copy writes it; the copy writes no row of this table.
+	// issues_priority_members_project (20261207080701) recomputes a subtree's chains on an update of
+	// an issue's project_key, which no write of the copy makes.
 	"priority_members": {
 		Table:         copyRuleReplicate,
 		ProjectKeyCol: "project_key",
 		IssueKeyCol:   "issue_key",
-		KeyCols:       []string{"issue_key", "project_key"},
+		KeyCols:       []string{"issue_key", "project_key", "chain_projects"},
 		IDCols:        []string{"priority_id"},
 		MetaTextCols:  []string{"status"},
 		PKCols:        []string{"priority_id", "issue_key"},

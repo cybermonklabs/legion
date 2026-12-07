@@ -584,6 +584,104 @@ func TestAnOverloadedGeneratorIsUnmeasured(t *testing.T) {
 	}
 }
 
+// TestReplayPriorityMembersPreflight holds the replay's preflight (checkMixPriorityMembers) to a
+// copy written through the routes, a priority stated by an issue of HUSH and a member issue of ACME
+// below it, whose three fills' records read done, as seed-finish leaves a copy: the intact copy
+// passes, its chains compared, and a row whose status is not its issue's, a missing row, a row
+// whose chain holds its member issue's project alone, a chain fill whose record reads not done and
+// a dropped table are each refused, the first three with the census line that names the row, the
+// fourth naming the fill, and each with the message that names the three fills that write the table
+// again. Each row starts from the intact table, which the test keeps aside and writes back, with
+// every fill done, and from a preflight that passes it.
+func TestReplayPriorityMembersPreflight(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := t.Context()
+	var member string
+	t.Run("write a chain across two projects", func(t *testing.T) {
+		handler := newCopyTestServer(t, database)
+		createdKey := func(raw []byte) string {
+			t.Helper()
+			var issue struct {
+				Key string `json:"key"`
+			}
+			if err := json.Unmarshal(raw, &issue); err != nil {
+				t.Fatalf("decode the created issue: %v", err)
+			}
+			return issue.Key
+		}
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"HUSH","name":"Hush"}`)
+		copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme"}`)
+		copyTestPost(t, handler, "/api/v1/priorities",
+			`{"id":"ship","title":"Ship the replay","description":"Replay the named day.","owner":"alice"}`)
+		top := createdKey(copyTestPost(t, handler, "/api/v1/issues",
+			`{"project":"HUSH","title":"Harbour crane calibration","advances":["ship"],"force":true}`))
+		member = createdKey(copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(
+			`{"project":"ACME","title":"Glacier survey logistics","parent":%q,"force":true}`, top)))
+	})
+	exec := func(t *testing.T, sql string) {
+		t.Helper()
+		if _, err := database.Pool.Exec(ctx, sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	fills := []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_chain_fill"}
+	// The triggers wrote every row of this copy with its values and its chain, so each fill has
+	// nothing to write; the preflight refuses a copy whose fills have not recorded themselves done,
+	// and the census compares the chains once the chain fill's record reads done.
+	recordFillsDone := func(t *testing.T) {
+		t.Helper()
+		for _, fill := range fills {
+			exec(t, `update public.`+fill+` set done = true`)
+		}
+	}
+	recordFillsDone(t)
+	exec(t, `create table public.intact_priority_members as table public.priority_members`)
+	pgURL := isolatedTestDatabaseURL(t, ctx, database)
+
+	for _, row := range []struct {
+		name, change, refusal string
+	}{
+		{"changed-status", `update public.priority_members set status = 'done' where issue_key = '` + member + `'`,
+			"census: priority_members fields_differ priority=ship issue=" + member + " stored=(project=ACME status=done "},
+		{"missing-row", `delete from public.priority_members where issue_key = '` + member + `'`,
+			"census: priority_members only_in_walk priority=ship issue=" + member + " own=false inherited=true\n"},
+		{"wrong-chain", `update public.priority_members set chain_projects = array[project_key] where issue_key = '` + member + `'`,
+			"census: priority_members chain_differs priority=ship issue=" + member + " stored={ACME} walk={ACME,HUSH}\n"},
+		{"chain-fill-not-done", `update public.priority_members_chain_fill set done = false`,
+			"have not recorded themselves done: priority_members_chain_fill;"},
+		{"dropped-table", `drop table public.priority_members cascade`, `relation "priority_members" does not exist`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			exec(t, `delete from public.priority_members`)
+			exec(t, `insert into public.priority_members select * from public.intact_priority_members`)
+			recordFillsDone(t)
+			census, err := checkMixPriorityMembers(ctx, pgURL)
+			if err != nil {
+				t.Fatalf("the preflight refused the intact copy: %v", err)
+			}
+			if !strings.Contains(census, "census: priority_members chains_differing=0\n") {
+				t.Errorf("the preflight passed the intact copy without comparing its chains:\n%s", census)
+			}
+			exec(t, row.change)
+			_, err = checkMixPriorityMembers(ctx, pgURL)
+			if err == nil {
+				t.Fatalf("the preflight passed the copy after %s", row.change)
+			}
+			if !strings.Contains(err.Error(), row.refusal) {
+				t.Errorf("the refusal does not name %q:\n%v", row.refusal, err)
+			}
+			for _, fill := range fills {
+				if !strings.Contains(err.Error(), fill) {
+					t.Errorf("the refusal does not name the fill %s:\n%v", fill, err)
+				}
+			}
+			if !strings.Contains(err.Error(), "then start a Dispatch server of this build on it") {
+				t.Errorf("the refusal does not say to start a server to write the table again:\n%v", err)
+			}
+		})
+	}
+}
+
 // TestReadCommitsWithTrackingOffCountsRowsWithNoTime: on a server with track_commit_timestamp off,
 // readCommits reads the run's marked commit rows with no time, where reading the time fails.
 func TestReadCommitsWithTrackingOffCountsRowsWithNoTime(t *testing.T) {

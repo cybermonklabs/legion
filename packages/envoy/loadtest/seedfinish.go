@@ -86,6 +86,7 @@ var seedProjectionFills = [...]seedProjectionFill{
 	{"priority_members_fill", "priority-members", "20261203101734"},
 	{"issue_resolved_fill", "issue-resolved", "20261205103102"},
 	{"priority_members_fields_fill", "priority-members fields", "20261206010102"},
+	{"priority_members_chain_fill", "priority-members chain", "20261207080702"},
 }
 
 // pgSession is what seed-finish uses of a Postgres connection; *pgx.Conn is one.

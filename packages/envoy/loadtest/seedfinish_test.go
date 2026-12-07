@@ -240,7 +240,7 @@ func TestSeedFinishFailsWhenTheSearchItemsFillDoesNotFinish(t *testing.T) {
 	}
 }
 
-// The existing priority-members gate and both newer projection gates share the same behavior.
+// The existing priority-members gate and each newer projection gate share the same behavior.
 func TestSeedFinishWaitsForThePriorityMembersFillThenPasses(t *testing.T) {
 	seedFinishProjectionCompletes(t, seedProjectionFills[0])
 }
