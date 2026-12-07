@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests for the record of a bun test run: bun_test_record.py's rule, bun_test_run.py, the wrapper
-# that writes the record, and bun_test_reports.py, the reader of a run's artifacts.
+# that writes the record, and bun_test_reports.py, the reader of a run's artifacts: the wrapper's
+# bun-test-reports-* and the bazel-bep-* of .github/actions/bazel-test's legs.
 #
 # The cases follow the rule's five clauses: for each, the run that keeps it reads whole, and each
 # way a run can break it (the instances bun 1.4.4 was seen or probed to give) reads as an unknown
@@ -8,7 +9,8 @@
 # real wrapper running the real bun (the one setup-bun installed) on scratch test files, but for
 # the shapes of the rule's clauses bun does not give on demand, which a stand-in bun writes; the
 # job list and the artifacts are a store directory read with --offline, or a stand-in gh for the
-# reader's own REST reads.
+# reader's own REST reads. A Bazel leg's artifact holds the real bun's JUnit report of scratch test
+# files as a bun_test target's test.xml, beside stand-in build events and BUILD files.
 set -euo pipefail
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=test-lib.sh
@@ -1046,6 +1048,280 @@ mkdir -p "$work/s-partial/bun-test-reports-999.partial"
 read_store "$work/s-partial"
 check "a download's .partial directory left in the store is no artifact" "$(is "$status:$(unknowns)" 0:0)"
 
+# A Bazel leg's artifact, as .github/actions/bazel-test uploads it: bep.json, targets.txt and the
+# testlogs directory of each target. Each bun_test target's test.xml is the real bun's JUnit report
+# of scratch test files, written from the directory bazel/bun/runner.sh runs bun in (the package,
+# or a BUILD call's `directory`), as the runner has bun write Bazel's XML_OUTPUT_FILE. The job list,
+# the build events (in Bazel 8.9.0's shape) and the BUILD files under --root are stand-ins.
+package bz a.test.ts "$imports
+describe(\"outer\", () => {
+  describe(\"inner\", () => {
+    test(\"passes\", () => { expect(1).toBe(1); });
+  });
+  test.skip(\"is skipped\", () => {});
+});
+test(\"fails\", () => { expect(1).toBe(2); });
+test.todo(\"is to do\");"
+package bz b.test.ts "$imports
+test(\"b passes\", () => {});"
+cat > "$ws/packages/bz/BUILD.bazel" <<'EOF'
+load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+
+bun_test(
+    name = "bun_test",
+    srcs = glob(["src/*.test.ts"]),
+)
+
+bun_script_test(
+    name = "typecheck",
+    directory = "elsewhere",
+)
+EOF
+mkdir -p "$ws/scripts/bz"
+printf '%s\n' "$imports" 'test("c passes", () => {});' > "$ws/scripts/bz/c.test.ts"
+cat > "$ws/scripts/bz/BUILD.bazel" <<'EOF'
+load("//bazel/bun:defs.bzl", "bun_test")
+
+bun_test(
+    name = "bun_test",
+    srcs = ["c.test.ts"],
+    bun_args = ["scripts/bz/"],
+    directory = "",
+    script = None,
+)
+EOF
+testlogs="$work/bz-testlogs"
+bun_xml() { # bun_xml <directory from the root> <report> [bun test argument]...: the real bun's report
+  local directory=$1 report=$2
+  shift 2
+  mkdir -p "$(dirname "$report")"
+  (cd "$ws/$directory" && bun test "$@" --reporter=junit "--reporter-outfile=$report" >/dev/null 2>&1) || true
+}
+bun_xml packages/bz "$testlogs/packages/bz/bun_test/test.xml"
+bun_xml . "$testlogs/scripts/bz/bun_test/test.xml" ./scripts/bz/
+# The test.xml Bazel writes for a target that wrote none: a bun_script_test's, or a bun_test's
+# whose bun wrote no report.
+bazel_xml='<?xml version="1.0" encoding="UTF-8"?>
+<testsuites>
+  <testsuite name="packages/bz/typecheck" tests="1" failures="0" errors="0">
+    <testcase name="packages/bz/typecheck" status="run" duration="11" time="11"></testcase>
+  </testsuite>
+</testsuites>'
+mkdir -p "$testlogs/packages/bz/typecheck"
+printf '%s\n' "$bazel_xml" > "$testlogs/packages/bz/typecheck/test.xml"
+# The leg's Bazel command starts at 10:01, inside job 301's 10:00 to 10:10.
+epoch_ms() { "$python" -c 'import sys; from datetime import datetime; print(int(datetime.fromisoformat(sys.argv[1]).timestamp() * 1000))' "$1"; }
+bz_start=$(epoch_ms 2026-11-27T10:01:00+00:00)
+# bep <artifact dir> <start ms> <label>=<status>...: the leg's bep.json: started, the pattern's
+# expansion, each target configured and its testResult (none for the status `none`) naming its
+# test.log and test.xml under bazel-out/k8-fastbuild/testlogs/, and buildFinished.
+bep() {
+  "$python" - "$@" <<'EOF'
+import json, sys
+where, start, *targets = sys.argv[1:]
+out = "file:///home/runner/.cache/bazel/_bazel_runner/0123/execroot/_main/bazel-out/k8-fastbuild/testlogs"
+labels = [target.rsplit("=", 1)[0] for target in targets]
+events = [{"id": {"started": {}}, "started": {"uuid": "u", "startTimeMillis": start, "buildToolVersion": "8.9.0",
+                                              "command": "test"}},
+          {"id": {"pattern": {"pattern": labels}}, "children": [{"targetConfigured": {"label": l}} for l in labels],
+           "expanded": {}}]
+for target in targets:
+    label, status = target.rsplit("=", 1)
+    path = label[2:].replace(":", "/")
+    events.append({"id": {"targetConfigured": {"label": label}}, "configured": {"targetKind": "sh_test rule"}})
+    if status != "none":
+        events.append({"id": {"testResult": {"label": label, "run": 1, "shard": 1, "attempt": 1}},
+                       "testResult": {"testActionOutput": [{"name": "test.log", "uri": f"{out}/{path}/test.log"},
+                                                           {"name": "test.xml", "uri": f"{out}/{path}/test.xml"}],
+                                      "status": status}})
+events.append({"id": {"buildFinished": {}}, "finished": {"finishTimeMillis": str(int(start) + 30000)}})
+with open(f"{where}/bep.json", "w") as bep:
+    bep.writelines(json.dumps(event) + "\n" for event in events)
+EOF
+}
+# bazel_store <dir> <label>=<status>...: a store of job 301, bz / bz (10:00 to 10:10), beside a lint
+# job, and its leg's artifact bazel-bep-bz-bz-1, whose Bazel command started at BZ_START (10:01),
+# holding each target's testlogs directory.
+bazel_store() {
+  local dir=$1 leg="$1/bazel-bep-bz-bz-1" target
+  shift
+  mkdir -p "$leg"
+  cat > "$dir/jobs.json" <<'EOF'
+[{"id": 301, "name": "bz / bz", "conclusion": "failure", "attempt": 1, "steps": [{"name": "Run the reached bz targets with Bazel", "conclusion": "failure"}], "started_at": "2026-11-27T10:00:00Z", "completed_at": "2026-11-27T10:10:00Z"},
+ {"id": 302, "name": "lint / lint", "conclusion": "success", "attempt": 1, "steps": [{"name": "Lint", "conclusion": "success"}], "started_at": "2026-11-27T10:00:00Z", "completed_at": "2026-11-27T10:10:00Z"}]
+EOF
+  bep "$leg" "${BZ_START:-$bz_start}" "$@"
+  for target in "$@"; do
+    target=${target%=*}
+    target=${target#//}
+    target=${target/://}
+    if [ -d "$testlogs/$target" ]; then mkdir -p "$leg/testlogs/$target" && cp -r "$testlogs/$target/." "$leg/testlogs/$target/"; fi
+  done
+  printf '%s\n' "${@%=*}" > "$leg/targets.txt"
+}
+read_bazel() { # read_bazel <store> [reader argument]...: the reader on the store, --root the scratch workspace
+  local dir=$1
+  shift
+  set +e
+  out=$("$python" "$reader" --store "$dir" --offline --root "$ws" "$@" 2>&1)
+  status=$?
+  set -e
+}
+bz_xml="bazel-bep-bz-bz-1/testlogs/packages/bz/bun_test/test.xml"
+
+echo "case: a Bazel bun_test target's test.xml reads into the rows a wrapper's report gives, its files from the directory bun ran in"
+check "bun wrote both reports" \
+  "$([ -s "$testlogs/packages/bz/bun_test/test.xml" ] && [ -s "$testlogs/scripts/bz/bun_test/test.xml" ] && echo true || echo false)"
+bazel_store "$work/s-bazel" //packages/bz:bun_test=FAILED //packages/bz:typecheck=PASSED //scripts/bz:bun_test=PASSED
+read_bazel "$work/s-bazel" --require-file packages/bz/src/a.test.ts --require-file ./packages/bz/src/b.test.ts \
+  --require-file scripts/bz/c.test.ts
+check "exits 0 with no unknown line, each required file holding entries" "$(is "$status:$(unknowns)" 0:0)"
+check "a nested test's name holds its describe blocks, and its file is from the package bun ran in" \
+  "$(is "$(row 'outer > inner > passes')" '{"attempt": 1, "file": "packages/bz/src/a.test.ts", "job_id": 301, "line": 4, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "status": "pass"}')"
+check "a failure, a skip and a todo keep their statuses" \
+  "$(is "$(row fails | grep -c '"status": "fail"'):$(row 'outer > is skipped' | grep -c '"status": "skip"'):$(row 'is to do' | grep -c '"status": "todo"')" 1:1:1)"
+check "a target whose BUILD call runs bun at the root has its file from the root" \
+  "$(is "$(row 'c passes')" '{"attempt": 1, "file": "scripts/bz/c.test.ts", "job_id": 301, "line": 2, "report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "status": "pass"}')"
+check "six rows, each of job 301, bz / bz, and none of the typecheck target, which is no bun_test" \
+  "$(is "$(grep -c '^{"job_id": 301, "job": "bz / bz", "attempt": 1, ' <<<"$out"):$(contains "$out" typecheck)" 6:false)"
+check "a test's seconds are the time bun wrote for it" \
+  "$(python3 -c '
+import json, sys, xml.etree.ElementTree as ET
+time = [float(c.get("time")) for c in ET.parse(sys.argv[1]).iter("testcase") if c.get("name") == "b passes"]
+print("true" if [json.loads(l)["seconds"] for l in sys.stdin if "\"b passes\"" in l] == time else "false")' "$work/s-bazel/$bz_xml" <<<"$out")"
+
+echo "case: negative control: the expected target's test.xml removed is UNKNOWN and fails, not an empty read"
+bazel_store "$work/s-bazel-no-xml" //packages/bz:bun_test=FAILED
+rm "$work/s-bazel-no-xml/$bz_xml"
+read_bazel "$work/s-bazel-no-xml"
+check "exits 1, naming the artifact and the target, and prints no row" \
+  "$(is "$status:$(contains "$out" '^{"job_id": 301, "job": "bz / bz", "attempt": 1, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "clause 2: it has no report: the artifact holds no testlogs/packages/bz/bun_test/test.xml, its test.xml"}$'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
+read_bazel "$work/s-bazel-no-xml" --require-file packages/bz/src/a.test.ts
+check "required, the file that report held is UNKNOWN too" \
+  "$(is "$status:$(unknowns):$(contains "$out" '"unknown": "no record of the run holds an entry of the required file packages/bz/src/a.test.ts')" 1:2:true)"
+
+echo "case: negative control: a Bazel report with every entry of one required file removed is UNKNOWN and fails"
+bazel_store "$work/s-bazel-no-file" //packages/bz:bun_test=FAILED
+"$python" - "$work/s-bazel-no-file/$bz_xml" <<'EOF'
+import sys, xml.etree.ElementTree as ET
+tree = ET.parse(sys.argv[1])
+root = tree.getroot()
+for suite in root.findall("testsuite"):
+    if suite.get("file") == "src/b.test.ts":
+        root.remove(suite)
+root.set("tests", str(sum(1 for _ in root.iter("testcase"))))
+tree.write(sys.argv[1], encoding="UTF-8", xml_declaration=True)
+EOF
+read_bazel "$work/s-bazel-no-file"
+check "unrequired, the report reads whole without b.test.ts: exits 0" "$(is "$status:$(unknowns):$(contains "$out" b.test.ts)" 0:0:false)"
+read_bazel "$work/s-bazel-no-file" --require-file packages/bz/src/b.test.ts --require-file packages/bz/src/a.test.ts
+check "required, the file with no entry is UNKNOWN and fails, and the file with entries is not" \
+  "$(is "$status:$(unknowns):$(contains "$out" '^{"run": null, "unknown": "no record of the run holds an entry of the required file packages/bz/src/b.test.ts, so whether its tests ran is unknown"}$')" 1:1:true)"
+
+echo "case: a Bazel bun_test target's test.xml that is not bun's report, or a result that names none, is UNKNOWN"
+bazel_store "$work/s-bazel-bazel-xml" //packages/bz:bun_test=FAILED
+printf '%s\n' "$bazel_xml" > "$work/s-bazel-bazel-xml/$bz_xml"
+read_bazel "$work/s-bazel-bazel-xml"
+check "Bazel's own test.xml, as for a bun that wrote none: exits 1, naming clause 2" \
+  "$(is "$status:$(contains "$out" '"report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "clause 2: the report does not parse: its entry .packages/bz/typecheck. has no line or file attribute')" 1:true)"
+head -c 300 "$work/s-bazel/$bz_xml" > "$work/s-bazel-bazel-xml/$bz_xml"
+read_bazel "$work/s-bazel-bazel-xml"
+check "a report cut short: exits 1, naming clause 2" \
+  "$(is "$status:$(contains "$out" '"unknown": "clause 2: the report does not parse: ')" 1:true)"
+bazel_store "$work/s-bazel-no-output" //packages/bz:bun_test=FAILED
+"$python" - "$work/s-bazel-no-output/bazel-bep-bz-bz-1/bep.json" <<'EOF'
+import json, sys
+lines = [json.loads(line) for line in open(sys.argv[1])]
+for event in lines:
+    if "testResult" in event["id"]:
+        event["testResult"]["testActionOutput"] = event["testResult"]["testActionOutput"][:1]
+open(sys.argv[1], "w").writelines(json.dumps(event) + "\n" for event in lines)
+EOF
+read_bazel "$work/s-bazel-no-output"
+check "a result that names no test.xml: exits 1, saying so" \
+  "$(is "$status:$(contains "$out" '"unknown": "clause 2: it has no report: its Bazel result names no test.xml"')" 1:true)"
+
+echo "case: a bun_test target Bazel did not run, or whose status its report does not explain, is UNKNOWN"
+bazel_store "$work/s-bazel-no-result" //packages/bz:bun_test=none //scripts/bz:bun_test=FAILED
+read_bazel "$work/s-bazel-no-result"
+check "a configured target with no result: exits 1, naming it" \
+  "$(is "$status:$(contains "$out" '"report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "unknown": "the bep.json of its bazel test holds no result for it')" 1:true)"
+check "a FAILED result whose report holds only passes: named, beside its rows" \
+  "$(is "$(contains "$out" '"report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "unknown": "Bazel.s status for it is FAILED, and its report shows no failure that explains it'):$(row 'c passes' | grep -c '"status": "pass"')" true:1)"
+
+echo "case: a bazel-bep artifact whose bep.json is missing, cut short or unfinished is UNKNOWN"
+bazel_store "$work/s-bazel-no-bep" //packages/bz:bun_test=FAILED
+rm "$work/s-bazel-no-bep/bazel-bep-bz-bz-1/bep.json"
+read_bazel "$work/s-bazel-no-bep"
+check "no bep.json: exits 1, naming the artifact" \
+  "$(is "$status:$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds no bep.json')" 1:true)"
+: > "$work/s-bazel-no-bep/bazel-bep-bz-bz-1/targets.txt"
+read_bazel "$work/s-bazel-no-bep"
+check "no bep.json beside an empty targets.txt, a leg that took no target: exits 0, printing nothing" \
+  "$(is "$status:$(grep -c '^{' <<<"$out" || true)" 0:0)"
+bazel_store "$work/s-bazel-cut" //packages/bz:bun_test=FAILED
+cut_bep="$work/s-bazel-cut/bazel-bep-bz-bz-1/bep.json"
+head -c "$(( $(stat -c '%s' "$cut_bep") - 20 ))" "$cut_bep" > "$cut_bep.cut"
+mv "$cut_bep.cut" "$cut_bep"
+read_bazel "$work/s-bazel-cut"
+check "a bep.json cut short: exits 1, naming its line, printing no row and no traceback" \
+  "$(is "$status:$(contains "$out" '"unknown": "the artifact bazel-bep-bz-bz-1 holds a bep.json that does not parse at line 5: '):$(grep -c '"status"' <<<"$out" || true):$(contains "$out" Traceback)" 1:true:0:false)"
+bazel_store "$work/s-bazel-no-start" //packages/bz:bun_test=FAILED
+grep -v '"started"' "$work/s-bazel-no-start/bazel-bep-bz-bz-1/bep.json" > "$work/no-start.json"
+mv "$work/no-start.json" "$work/s-bazel-no-start/bazel-bep-bz-bz-1/bep.json"
+read_bazel "$work/s-bazel-no-start"
+check "a bep.json with no started event: exits 1, naming it, printing no row" \
+  "$(is "$status:$(contains "$out" 'holds a bep.json with no started event'):$(grep -c '"status"' <<<"$out" || true)" 1:true:0)"
+# Bazel stopped before its build ended, having run the leg's first target and not reached the
+# second, which its targets.txt lists and no event names.
+unfinished="$work/s-bazel-unfinished/bazel-bep-bz-bz-1"
+bazel_store "$work/s-bazel-unfinished" //packages/bz:bun_test=FAILED
+echo //scripts/bz:bun_test >> "$unfinished/targets.txt"
+grep -v buildFinished "$unfinished/bep.json" > "$work/unfinished.json"
+mv "$work/unfinished.json" "$unfinished/bep.json"
+read_bazel "$work/s-bazel-unfinished"
+check "no buildFinished event: the bun_test target targets.txt lists and Bazel did not reach is UNKNOWN, beside the rows it ran" \
+  "$(is "$status:$(contains "$out" '"report": "bazel-bep-bz-bz-1 //scripts/bz:bun_test", "unknown": "the bep.json of its bazel test holds no result for it'):$(grep -c '"status"' <<<"$out")" 1:true:5)"
+rm "$unfinished/targets.txt"
+read_bazel "$work/s-bazel-unfinished"
+check "no buildFinished event and no targets.txt to name what it did not reach: exits 1, naming the artifact" \
+  "$(is "$status:$(contains "$out" 'holds a bep.json with no buildFinished event and no targets.txt it can read')" 1:true)"
+bazel_store "$work/s-bazel-go" //packages/go:go_test=PASSED
+grep -v buildFinished "$work/s-bazel-go/bazel-bep-bz-bz-1/bep.json" > "$work/go.json"
+mv "$work/go.json" "$work/s-bazel-go/bazel-bep-bz-bz-1/bep.json"
+read_bazel "$work/s-bazel-go"
+check "a leg of no bun_test target, though Bazel was stopped: exits 0, printing nothing" \
+  "$(is "$status:$(grep -c '^{' <<<"$out" || true)" 0:0)"
+
+echo "case: a bazel-bep artifact's leg is matched to the one job that ran then; two that ran then share it, and none is UNKNOWN"
+BZ_START=$(epoch_ms 2026-11-27T11:00:00+00:00) bazel_store "$work/s-bazel-late" //packages/bz:bun_test=FAILED
+read_bazel "$work/s-bazel-late"
+check "no job of bz ran when the leg started: exits 1, naming the artifact and the time" \
+  "$(is "$status:$(contains "$out" '^{"run": null, "unknown": "the artifact bazel-bep-bz-bz-1 holds a bun_test target, and no job of the run whose name begins with the job it names ran when its Bazel command started (2026-11-27T11:00:00.000+00:00), so its tests are printed with no job"}$')" 1:true)"
+check "and prints its tests with no job and no attempt" \
+  "$(is "$(grep -c '^{"job_id": null, "job": null, "attempt": null, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "file"' <<<"$out")" 5)"
+bazel_store "$work/s-bazel-two" //packages/bz:bun_test=FAILED
+"$python" - "$work/s-bazel-two/jobs.json" <<'EOF'
+import json, sys
+jobs = json.load(open(sys.argv[1]))
+json.dump(jobs + [{**jobs[0], "id": 303, "name": "bz / bz-harness"}], open(sys.argv[1], "w"))
+EOF
+read_bazel "$work/s-bazel-two"
+check "two jobs of bz ran when the leg started: exits 0 with no unknown line, its rows of no check run, job bz and the attempt they share" \
+  "$(is "$status:$(unknowns):$(grep -c '^{"job_id": null, "job": "bz", "attempt": 1, "report": "bazel-bep-bz-bz-1 //packages/bz:bun_test", "file"' <<<"$out")" 0:0:5)"
+check "and the required files it holds read, the one it lacks UNKNOWN" \
+  "$(read_bazel "$work/s-bazel-two" --require-file packages/bz/src/a.test.ts --require-file scripts/bz/c.test.ts; is "$status:$(unknowns):$(contains "$out" 'required file scripts/bz/c.test.ts')" 1:1:true)"
+
+echo "case: a bun_test target whose BUILD call does not say which directory bun ran it in is UNKNOWN"
+bazel_store "$work/s-bazel-lane" //packages/bz:bun_test_lane=PASSED
+read_bazel "$work/s-bazel-lane"
+check "a lane the BUILD file has no call of: exits 1, naming it" \
+  "$(is "$status:$(contains "$out" '"report": "bazel-bep-bz-bz-1 //packages/bz:bun_test_lane", "unknown": "the directory bun ran it in is unknown: the BUILD file of packages/bz under .* has no bun_test call named .bun_test_lane.')" 1:true)"
+bazel_store "$work/s-bazel-no-build" //packages/bz:bun_test=FAILED
+read_bazel "$work/s-bazel-no-build" --root "$work/empty"
+check "a root with no BUILD file of the package: exits 1, naming it" \
+  "$(is "$status:$(contains "$out" 'holds no BUILD file of the package packages/bz')" 1:true)"
+
 # A stand-in gh on PATH answers the reader's REST reads of run 7 from files, so the reader's own
 # job listing is held: GH_ANSWERS names a directory with one file per path it answers (`--slurp`
 # wraps the one page in a list, as gh does), and a path it holds no file for fails as GitHub's
@@ -1175,6 +1451,28 @@ check "names job 101's missing artifact and its upload step's conclusion" \
 check "names job 201's expired one" \
   "$(contains "$out" '"job_id": 201, .*"unknown": "the artifact bun-test-reports-201 is expired; its upload step concluded success"')"
 check "prints no test row" "$(is "$(grep -c '"status"' <<<"$out" || true)" 0)"
+
+echo "case: a run's bazel-bep artifact is listed, downloaded and read, its leg matched to the job that ran it"
+answer "actions/runs/8" '{"id": 8, "run_attempt": 1}'
+answer "actions/runs/8/attempts/1/jobs?per_page=30" '{"jobs": [{"id": 301, "name": "bz / bz", "conclusion": "failure", "started_at": "2026-11-27T10:00:00Z", "completed_at": "2026-11-27T10:10:00Z", "steps": [{"name": "Run the reached bz targets with Bazel", "conclusion": "failure"}]}]}'
+zipped "$work/s-bazel/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/12/zip)"
+answer "actions/runs/8/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 12, \"name\": \"bazel-bep-bz-bz-1\", \"expired\": false, \"size_in_bytes\": $(stat -c '%s' "$(answer_file actions/artifacts/12/zip)")}, {\"id\": 13, \"name\": \"go-test-events-301\", \"expired\": false, \"size_in_bytes\": 4096}]}"
+set +e
+out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" "$reader" 8 --repo acme/repo --store "$work/s-bazel-live" \
+  --root "$ws" --require-file scripts/bz/c.test.ts 2>&1)
+status=$?
+set -e
+check "exits 0, printing the six rows as job 301's, and no unknown line" \
+  "$(is "$status:$(grep -c '^{"job_id": 301, "job": "bz / bz", "attempt": 1, ' <<<"$out"):$(unknowns)" 0:6:0)"
+check "keeps the artifact, unpacked, and each job's start and end in the store's job list" \
+  "$(is "$([ -f "$work/s-bazel-live/bazel-bep-bz-bz-1/bep.json" ] && echo kept):$(contains "$(cat "$work/s-bazel-live/jobs.json")" '"started_at": "2026-11-27T10:00:00Z", "completed_at": "2026-11-27T10:10:00Z"')" kept:true)"
+answer "actions/runs/8/artifacts?per_page=100" '{"artifacts": [{"id": 12, "name": "bazel-bep-bz-bz-1", "expired": true, "size_in_bytes": 4096}]}'
+set +e
+out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" "$reader" 8 --repo acme/repo --root "$ws" 2>&1)
+status=$?
+set -e
+check "an expired bazel-bep artifact: exits 1, naming it" \
+  "$(is "$status:$(contains "$out" '^{"run": "8", "unknown": "the artifact bazel-bep-bz-bz-1 is expired, so the bun_test targets its leg ran are unknown"}$')" 1:true)"
 
 echo "case: a job list that cannot be read, or a gh that cannot start, makes the whole run UNKNOWN"
 rm -f "$(answer_file "actions/runs/7/attempts/2/jobs?per_page=30")"
