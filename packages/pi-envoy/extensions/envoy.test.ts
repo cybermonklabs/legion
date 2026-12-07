@@ -14751,6 +14751,73 @@ console.log(JSON.stringify(args));
     );
   });
 
+  // A shared listener refuses a session at the edge every GitHub topic, 403 `github_not_served`:
+  // the session drops exactly those, and the tool and the session's notice say that the listener
+  // serves it no GitHub topic, never that the topic is of no project of its token.
+  test("a GitHub topic the edge refuses github_not_served is dropped and named with that reason, not as a topic of no project", async () => {
+    const refusedRoot = "notifications.github.acme.site";
+    globalThis.fetch = standInFetch(async (input, init) => {
+      const url = new URL(input.toString());
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (url.pathname === "/v1/interests/subscribe") {
+        const topics: string[] = Array.isArray(body?.topics) ? body.topics : [];
+        const refused = topics.filter((topic) => topic.startsWith(refusedRoot));
+        if (refused.length > 0) {
+          return Response.json(projectRefusal(refused, "github_not_served"), { status: 403 });
+        }
+      }
+      return responseWithRegistration(input, init, {});
+    });
+    // A module instance of its own, with no state another row left: a static import is shared.
+    const { default: envoyExtension }: EnvoyModule = await import(
+      "./envoy.ts?edge-github-not-served"
+    );
+    const fixture = createPi();
+    const context: SessionContext = {
+      ...sessionContext("ses_edge_github_not_served"),
+      setInterval: () => undefined,
+    };
+    await envoyExtension(fixture.pi);
+    await fixture.handlers.get("session_start")?.({}, context);
+    const told = () =>
+      fixture.entries
+        .map((entry) => ("data" in entry ? entry.data : undefined))
+        .map((data) =>
+          typeof data === "object" &&
+          data !== null &&
+          "content" in data &&
+          typeof data.content === "string"
+            ? data.content
+            : ""
+        )
+        .filter((content) => content.includes(refusedRoot));
+    const subscribeTool = fixture.tools.find((tool) => tool.name === "envoy_subscribe");
+    if (subscribeTool === undefined) throw new Error("envoy_subscribe was not registered");
+    try {
+      const subscribed = await subscribeTool.execute("", {
+        topics: [`${refusedRoot}.>`, "notifications.dispatch.issue.PRIV-1.>"],
+      });
+
+      expect(subscribed.details).toMatchObject({
+        added: ["notifications.dispatch.issue.PRIV-1", "notifications.dispatch.issue.PRIV-1.>"],
+        refused: [refusedRoot, `${refusedRoot}.>`],
+      });
+      const text = subscribed.content[0]?.text ?? "";
+      expect(text).toContain(
+        `Refused by the listener because it serves no GitHub topic to this session: ${refusedRoot}, ${refusedRoot}.>`
+      );
+      expect(text).not.toContain("projects");
+      await settle();
+      expect(told()).toHaveLength(1);
+      expect(told()[0]).toContain("github_not_served");
+      expect(told()[0]).toContain("The listener serves no GitHub topic to this session");
+      expect(told()[0]).not.toContain("projects");
+      expect(await followedTopics(fixture.tools, context)).not.toContain(`${refusedRoot}.>`);
+    } finally {
+      await fixture.handlers.get("session_shutdown")?.({}, context);
+    }
+  });
+
   // The edge can start refusing a topic it accepted before, as when the broker's answer for the
   // token's projects stops naming a repository: the heartbeat's registration is refused, the topic
   // is dropped, and the session is told once, in its transcript, naming the topic and the edge's

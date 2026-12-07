@@ -4,7 +4,12 @@ body: |-
   agent token, can now open the listener's relay socket when the inbound is `listener`
   (`ENVOY_INBOUND` or `envoy.inbound`): `envoySettings` hands it as `relayCredential`, and each
   upgrade presents it as `Authorization: Bearer <token>` under the session the plugin registers,
-  where before only the session's broker token could open the socket.
+  where before only the session's broker token could open the socket. A registration the listener
+  refuses 403 `github_not_served`, as a shared listener refuses a session at the edge that follows
+  a GitHub topic, now has `registerWithRelay` drop exactly the topics it names and register the
+  rest, as for `topic_not_in_project`, where before the whole registration failed and the session
+  received nothing; `refusedTopicsNoticeText` tells the session that the listener serves it no
+  GitHub topic, and `refusedTopicsWhy` words a host's line for each reason.
 time: 2026-12-07T01:32:41Z
 custom:
   Issue: INFRA-8301

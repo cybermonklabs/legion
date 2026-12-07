@@ -28,6 +28,7 @@ import {
   NoRelaySubjectError,
   type RegisteringRelay,
   RegistrationStoppingError,
+  refusedTopicsNoticeText,
   registerWithRelay,
 } from "../relay-registration";
 import { createEnvoyClient, EnvoyApiError, expandSubscriptionTopics } from "../transport";
@@ -225,11 +226,11 @@ describe("one registration", () => {
   });
 
   test("any other refusal is a refusal as before: nothing dropped, nothing sent again", async () => {
-    // The edge's own refusals that are not a project's: 503 `repositories_unknown` (it could not
-    // read which repositories the session's projects hold; every topic is kept and the heartbeat
-    // asks again) and 403 `token_not_admitted` (the token's fault, on any route). And a 403 whose
-    // reason is not one of the two project refusals though it names topics, and one of those two
-    // that names none. None drops a topic or sends again.
+    // The refusals of an edge listener of an earlier release that are not a topic refusal: 503
+    // `repositories_unknown` (it could not read which repositories the session's projects hold;
+    // every topic is kept and the heartbeat asks again) and 403 `token_not_admitted` (the token's
+    // fault, on any route). And a 403 whose reason is not one of the topic refusals though it names
+    // topics, and one of those that names none. None drops a topic or sends again.
     for (const [status, body] of [
       [
         503,
@@ -347,6 +348,64 @@ describe("one registration", () => {
     expect(logs).toEqual([
       `the listener refused ${SLACK} for this session's projects (topic_not_in_project); the session no longer follows them and registers the rest`,
     ]);
+  });
+
+  test("a github_not_served refusal naming a followed GitHub topic drops exactly it, registers the rest, and the notice names the reason", async () => {
+    // A shared listener answers a registration of a session at the edge (one an edge listener
+    // forwards with its caller's agent token) that follows a GitHub topic 403 `github_not_served`,
+    // naming each GitHub topic in `refused`: no session at the edge follows one, whatever the
+    // token's projects. The topic is dropped as a project refusal's is, the rest registered again
+    // at once, and the session is told the listener serves it no GitHub topic, not that the topic
+    // is of no project of its token.
+    const GITHUB = "notifications.github.acme.site.pr.>";
+    const noticed: string[] = [];
+    const told: string[] = [];
+    const dropped: (readonly string[])[] = [];
+    const logs: string[] = [];
+    const sent: (readonly string[])[] = [];
+    const relay = fakeRelay();
+
+    const result = await registerWithRelay({
+      relay,
+      ownAgentSubject: AGENT,
+      followed: () => [ISSUE_TOPIC, GITHUB, TEAM],
+      outage: inboundUnavailable(({ why }) => told.push(why), {
+        restored: () => told.push("restored"),
+      }),
+      send: (topics) => {
+        sent.push(topics);
+        return topics.includes(GITHUB)
+          ? Promise.reject(refusal(403, projectRefusal([GITHUB], "github_not_served")))
+          : Promise.resolve("registered");
+      },
+      answered: () => undefined,
+      // What each host does with a dropped topic's reason: it tells the session with this notice.
+      drop: (topics, reason) => {
+        dropped.push(topics);
+        noticed.push(refusedTopicsNoticeText(topics, reason));
+      },
+      log: (line) => logs.push(line),
+    });
+
+    expect({ result, sent, dropped, told, unfollowed: relay.unfollowed }).toEqual({
+      result: "registered",
+      sent: [
+        [AGENT, ISSUE_TOPIC, GITHUB, TEAM],
+        [AGENT, ISSUE_TOPIC, TEAM],
+      ],
+      dropped: [[GITHUB]],
+      told: [],
+      unfollowed: [[GITHUB]],
+    });
+    expect(logs).toEqual([
+      `the listener refused ${GITHUB} because it serves no GitHub topic to this session (github_not_served); the session no longer follows them and registers the rest`,
+    ]);
+    expect(noticed).toHaveLength(1);
+    expect(noticed[0]).toContain("Envoy topics refused");
+    expect(noticed[0]).toContain(GITHUB);
+    expect(noticed[0]).toContain("github_not_served");
+    expect(noticed[0]).toContain("The listener serves no GitHub topic to this session");
+    expect(noticed[0]).not.toContain("projects");
   });
 
   test("a refusal answered after another registration added a topic keeps that topic, and its frame reaches the host", async () => {

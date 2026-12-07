@@ -640,19 +640,24 @@ has nothing to retry either way.
 give no consumer is refused by name, and its reason is on `EnvoyApiError`, under the one canonical
 list of them (`ErrorWireSchema.reason` in `src/transport.ts`). The same list holds
 `sender_rate_limited`, the reason of the 429 a send or a publish gets when its agent session has
-sent faster than the listener lets one session send: the message was not stored. A listener in
-edge mode refuses a whole registration that names a topic of no project of the session's token,
-403 `topic_not_in_project` or `repository_not_in_project`, naming each refused topic as the
-registration carried it (`EnvoyApiError.refused`): `registerWithRelay`
+sent faster than the listener lets one session send: the message was not stored. A listener that
+holds a session to the projects of its token refuses a whole registration that names a topic it
+serves the session no message of: 403 `topic_not_in_project` for a topic of no project the token
+sees, and 403 `github_not_served` for a GitHub topic of a session at the edge, which follows none.
+Each names every refused topic as the registration carried it (`EnvoyApiError.refused`), and an
+edge listener of an earlier release answers the same for a GitHub topic of no repository of those
+projects, 403 `repository_not_in_project`: `registerWithRelay`
 (`@legion/envoy-client/relay-registration`) has the host drop exactly those and tell the session
-which, once, with the reason (`drop`, worded by `refusedTopicsNoticeText`), logs one line naming
-them, and registers the rest at once, whichever path registered. The resend names only the topics
-the session still follows (`followed` is read again before it), so one unsubscribed while the
-registration waited is not put back, and the relay forgets only the refused topics
-(`ConsumerDelivery.unfollow`), so one another registration added meanwhile stays followed. Once the
-host's `stopping` answers true, a project refusal drops nothing, tells nothing and sends nothing
-again, and a registration not yet sent is not sent. Its 503 `repositories_unknown` and 403
-`token_not_admitted` drop nothing. The 503 `repositories_unknown` says that the edge could not
+which, once, with the reason (`drop`, worded by `refusedTopicsNoticeText`, which says for
+`github_not_served` that the listener serves the session no GitHub topic), logs one line naming
+them (`refusedTopicsWhy`), and registers the rest at once, whichever path registered. The resend
+names only the topics the session still follows (`followed` is read again before it), so one
+unsubscribed while the registration waited is not put back, and the relay forgets only the
+refused topics (`ConsumerDelivery.unfollow`), so one another registration added meanwhile stays
+followed. Once the host's `stopping` answers true, a topic refusal drops nothing, tells nothing
+and sends nothing again, and a registration not yet sent is not sent. The 503
+`repositories_unknown` and 403 `token_not_admitted` of an edge listener of an earlier release
+drop nothing. The 503 `repositories_unknown` says that the edge could not
 read the repositories of the session's projects: it withholds the messages of the session's
 GitHub topics. Where the edge already held the session's registration, it keeps that registration
 and the session's consumer, so the session's other messages still reach it; where it held none,

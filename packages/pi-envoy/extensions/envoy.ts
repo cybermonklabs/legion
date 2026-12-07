@@ -139,6 +139,7 @@ import {
   NoRelaySubjectError,
   RegistrationStoppingError,
   refusedTopicsNoticeText,
+  refusedTopicsWhy,
   registerWithRelay,
 } from "@legion/envoy-client/relay-registration";
 import {
@@ -4754,8 +4755,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // `relayMissing` is why the pass could not open the relay, which the refusal of a registration
   // with none, and so the outage notice, names. A registration sent outside a pass while the
   // session's relay subject is missing names why it went (`Relay.missing`) instead. `dropped`, where
-  // given, takes every topic an edge listener refused in this registration, for a caller that names
-  // them by what its own registration was answered rather than by what the session follows after.
+  // given, takes every topic the listener refused in this registration, with the reason of the
+  // refusal that named it, for a caller that names them by what its own registration was answered
+  // rather than by what the session follows after.
   //
   // A stopping session registers nothing (R24 of dispatch://INFRA-3589). Its stop closes the
   // relay on purpose and deletes the record next, so a registration that a queued pass or a timer
@@ -4769,7 +4771,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const sendRegistration = (
     send: (input: RegistrationInput) => Promise<SubscribeResult>,
     relayMissing?: string,
-    dropped?: string[]
+    dropped?: Map<string, string>
   ): Promise<SubscribeResult> => {
     if (shuttingDown) return Promise.reject(new RegistrationStoppingError());
     // Taken in the turn this call starts, with no await ahead of it, so the whole body is built
@@ -4827,14 +4829,15 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       answered: (result) => {
         if (asking !== undefined) takeDeliveryAnswer(registeringFor, asking, result);
       },
-      // An edge listener refused these topics for the projects of the session's token: they stop
-      // being followed, here and in the ledger, so no later registration carries them and a
-      // restore does not follow them again, and the session is told which, once, in the places
-      // it is told an outage, whichever path registered. Registrations are not serialized, so one
-      // that carried a topic another already dropped tells nothing of it again. A session the
-      // host has since left keeps its own.
+      // The listener refused these topics, which it serves this session no message of (one of no
+      // project of the session's token, or, at the edge, a GitHub topic): they stop being
+      // followed, here and in the ledger, so no later registration carries them and a restore does
+      // not follow them again, and the session is told which and why, once, in the places it is
+      // told an outage, whichever path registered. Registrations are not serialized, so one that
+      // carried a topic another already dropped tells nothing of it again. A session the host has
+      // since left keeps its own.
       drop: (topics, reason) => {
-        dropped?.push(...topics);
+        for (const topic of topics) dropped?.set(topic, reason);
         if (sessionID !== registeringFor) return;
         const stillFollowed = topics.filter((topic) => followed.delete(topic));
         // A role's topic the edge refused leaves the role's and is not followed again for it
@@ -4851,7 +4854,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         });
         notify(
           activeSessionContext,
-          `envoy: the listener refused ${stillFollowed.join(", ")} for this session's projects (${reason}); the session no longer follows them`,
+          `envoy: the listener refused ${stillFollowed.join(", ")} ${refusedTopicsWhy(reason)} (${reason}); the session no longer follows them`,
           "warning"
         );
         sendNotice(refusedTopicsNoticeText(stillFollowed, reason));
@@ -4867,7 +4870,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // the answer on the one clock the heartbeat's stall test reads. It is recorded as on the wire
   // for its session, so a deregistration of that session waits it out.
   // `dropped` as `sendRegistration`'s.
-  const registerSession = (dropped?: string[]) =>
+  const registerSession = (dropped?: Map<string, string>) =>
     trackRegistration(
       sessionID,
       sendRegistration(registrationState.refreshRegistration, undefined, dropped)
@@ -7104,9 +7107,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             }
             let warnings: readonly string[] = [];
             let registrationError: string | undefined;
-            // The topics this call's own registration was refused, whatever another registration
-            // or an unsubscribe did to what the session follows meanwhile.
-            const dropped: string[] = [];
+            // The topics this call's own registration was refused, each with the reason of the
+            // refusal that named it, whatever another registration or an unsubscribe did to what
+            // the session follows meanwhile.
+            const dropped = new Map<string, string>();
             try {
               warnings = warningsForNamedTopics(await registerSession(dropped), named);
             } catch (error) {
@@ -7116,18 +7120,25 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             // from here on and nothing the stream stored before it; a role's subject claimed as
             // the session's own is now recorded as its own.
             if (added.length > 0 || claimed) await ledgerFollowedChanged();
-            // An edge listener refuses a topic of no project of the session's token, and the
-            // registration drops it from what the session follows (`registerWithRelay`): the
-            // caller asked for it by name, so it is told by name, not reported subscribed.
-            const refused = added.filter((topic) =>
-              expandSubscriptionTopics([topic]).some((subject) => dropped.includes(subject))
+            // The listener refuses a topic it serves this session no message of (one of no project
+            // of the session's token, or, at the edge, a GitHub topic), and the registration drops
+            // it from what the session follows (`registerWithRelay`): the caller asked for it by
+            // name, so it is told by name, with why, not reported subscribed.
+            const refused = added.flatMap((topic) => {
+              const reason = expandSubscriptionTopics([topic])
+                .map((subject) => dropped.get(subject))
+                .find((found) => found !== undefined);
+              return reason === undefined ? [] : [{ topic, why: refusedTopicsWhy(reason) }];
+            });
+            const kept = added.filter(
+              (topic) => !refused.some((refusal) => refusal.topic === topic)
             );
-            const kept = added.filter((topic) => !refused.includes(topic));
             const lines = [`Subscribed: ${kept.join(", ") || "(none new)"}`];
-            if (refused.length > 0) {
-              lines.push(
-                `Refused by the listener for this session's projects: ${refused.join(", ")}`
-              );
+            for (const why of new Set(refused.map((refusal) => refusal.why))) {
+              const topics = refused
+                .filter((refusal) => refusal.why === why)
+                .map(({ topic }) => topic);
+              lines.push(`Refused by the listener ${why}: ${topics.join(", ")}`);
             }
             if (warnings.length > 0) {
               lines.push(`Warnings: ${warnings.join("; ")}`);
@@ -7135,7 +7146,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             return toolSuccess(lines.join("\n"), {
               added: kept,
               already,
-              ...(refused.length === 0 ? {} : { refused }),
+              ...(refused.length === 0 ? {} : { refused: refused.map(({ topic }) => topic) }),
               ...(warnings.length === 0 ? {} : { warnings }),
               ...(registrationError === undefined ? {} : { registrationError }),
             });

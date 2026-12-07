@@ -1846,10 +1846,11 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       answered: (result) => {
         if (asking !== undefined) takeDeliveryAnswer(sessionID, asking, result)
       },
-      // An edge listener refused these topics for the projects of the session's token: they stop
-      // being followed, here and in the ledger, so no later registration carries them and a
-      // restart does not follow them again, and the session is told which, once, where it is told
-      // an outage, whichever path registered. A session this process has since left keeps its own.
+      // The listener refused these topics, which it serves this session no message of (one of no
+      // project of the session's token, or, at the edge, a GitHub topic): they stop being
+      // followed, here and in the ledger, so no later registration carries them and a restart does
+      // not follow them again, and the session is told which and why, once, where it is told an
+      // outage, whichever path registered. A session this process has since left keeps its own.
       drop: (topics, reason) => {
         if (identity.id !== sessionID) return
         for (const topic of topics) userTopics.delete(topic)

@@ -29,17 +29,18 @@ export function consumerDelivery(
   };
 }
 
-/** The reasons an edge listener refuses a registration for topics of no project of the session's
- *  token, and the words it gives each. */
+/** The reasons a listener refuses a registration for topics it serves the session no message of
+ *  (`TOPIC_REFUSALS` in `../src/relay-registration.ts`), and the words it gives each. */
 const PROJECT_REFUSAL_ERRORS = {
   topic_not_in_project: "no project",
+  github_not_served: "no session at the edge follows a GitHub topic",
   repository_not_in_project:
     "the edge serves the GitHub events of its projects' repositories alone",
 } as const;
 
 /**
- * The body of an edge listener's 403 for a registration that names topics of no project of the
- * session's token: `reason`, and each topic it refused as the registration carried it
+ * The body of a listener's 403 for a registration that names topics it serves the session no
+ * message of: `reason`, and each topic it refused as the registration carried it
  * (`EnvoyApiError.refused`), which the client drops (`registerWithRelay`).
  */
 export function projectRefusal(
