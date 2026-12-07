@@ -47,15 +47,13 @@ export const NO_EARLY_READS: readonly ReactNode[] = [];
 /**
  * Which of a body's links its paint draws, and so which of their names are read before the
  * engine draws them (`earlyNameReads`):
- * - `every`: the links of every block, as a whole body and a preview draw them;
- * - `first`: those of the first text block alone, as `MarkdownBody`'s inline variant draws it
- *   (`paintInline`), which draws every later block as its plain words, a link's words among them
- *   and its address left out;
+ * - `every`: the links of every block, as a whole body, an inline body (`paintInlineMarkdown`)
+ *   and a preview draw them;
  * - `none`: no link, for a body with no tree whose references were read from a text other than
  *   `markdown` (`MarkdownBody`'s `referenceText`), a whole field's, whose places say nothing of
  *   what this element draws.
  */
-export type EarlyNames = "every" | "first" | "none";
+export type EarlyNames = "every" | "none";
 
 /** What the link to one target reads (`useLinkReads`): the target's route, as the link pass reads
  *  its address, and whether the link names it by its label, which a link whose words its author
@@ -198,27 +196,16 @@ function readTreeBlock(
 }
 
 /** The nodes of Proof's schema that are text blocks, whose children are inline content: each is
- *  one of a body's blocks to `paintInline` (`flattenInline`). */
+ *  one of a body's blocks to the paint, which draws the links of each (`readTreeBlock`). */
 const TEXT_BLOCKS: ReadonlySet<string> = new Set(["paragraph", "heading", ...CODE_BLOCKS]);
 
 /**
- * What the links of a body drawn from `tree` read, as the paint draws them (`readTreeBlock`): in
- * every text block where `drawn` is `every`, and where it is `first`, in the first one, as
- * `paintInline` draws it, and in the plain words it draws every later one as - a block's text
- * outside its code spans, joined (`plainTextExcludingCode`) - read whole by the link pass's own
- * rule, as the one text node they are. A code block is left to the links the engine draws: the
- * block paint links nothing in one, but the inline paint draws a first one's text with no
- * `<code>` around it, and a later one's text among the plain words, where the link pass links
- * each address the body cites.
+ * What the links of a body drawn from `tree` read, as the paint draws them: those of every text
+ * block (`readTreeBlock`), as the block paint and the inline paint (`paintInlineMarkdown`) both
+ * draw each block's links. A code block reads nothing: the block paint links nothing in one, and
+ * the inline paint draws its text inside a `<code>`, which the link pass leaves alone.
  */
-function treeReads(
-  tree: DisplayTree,
-  linking: ReferenceLinking,
-  drawn: Exclude<EarlyNames, "none">,
-  found: EarlyReads
-): void {
-  let head = true;
-  const later: string[] = [];
+function treeReads(tree: DisplayTree, linking: ReferenceLinking, found: EarlyReads): void {
   const walk = (node: DisplayTree): void => {
     const children = childrenOf(node) ?? [];
     if (!TEXT_BLOCKS.has(node.type) && !children.some((child) => child.type === "text")) {
@@ -227,32 +214,11 @@ function treeReads(
       }
       return;
     }
-    const first = head;
-    head = false;
-    if (CODE_BLOCKS.has(node.type)) {
-      return;
-    }
-    if (drawn === "every" || first) {
+    if (!CODE_BLOCKS.has(node.type)) {
       readTreeBlock(children, linking, found);
-      return;
-    }
-    const words = children
-      .filter(
-        (child) => typeof child.text === "string" && !treeMarks(child).names.includes(CODE_MARK)
-      )
-      .map((child) => child.text)
-      .join("")
-      .trim();
-    if (words !== "") {
-      later.push(words);
     }
   };
   walk(tree);
-  if (later.length > 0) {
-    for (const reference of readTextReferences(` ${later.join(" ")}`, linking.facts).references) {
-      addRead(found, standingRead(reference, linking.cited));
-    }
-  }
 }
 
 /** A stretch of a text, `[start, end)`. */
@@ -408,27 +374,6 @@ function directiveOpeners(markdown: string): (at: number) => boolean {
   };
 }
 
-/** Blank lines before a text's first block. */
-const LEADING_BLANK_LINES = /^(?:[ \t]*\r?\n)*/;
-
-/** A line that may open a block other than a paragraph, or interrupt one: a heading, a quote, a
- *  list item, a fence, raw HTML, a typed block, a table, a definition, a thematic break or a
- *  heading's underline, or an indented line of code. */
-const BLOCK_LINE =
-  /^(?: {4}|\t| {0,3}(?:[#>|<]|[-+*](?:[ \t\r]|$)|\d{1,9}[.)](?:[ \t\r]|$)|`{3}|~{3}|:{3}|\[[^\]]*\]:|[-*_=+][-*_=+ \t\r]*$))/;
-
-/** Where the first block of `markdown` ends, where that block is certainly a paragraph: one
- *  whose lines none may open another block (`BLOCK_LINE`) and that holds no `|`, which may make
- *  it a table. Undefined for any other first block. */
-function firstParagraphEnd(markdown: string): number | undefined {
-  const start = LEADING_BLANK_LINES.exec(markdown)?.[0].length ?? 0;
-  const end = paragraphEnd(markdown, start);
-  const paragraph = markdown.slice(start, end);
-  return paragraph.includes("|") || paragraph.split("\n").some((line) => BLOCK_LINE.test(line))
-    ? undefined
-    : end;
-}
-
 /** The route `href` names whichever way a link's words have it read - as text cites it
  *  (`referenceRouteFromHref`) or as a request names it (`nodeRouteFromHref`) - where the two
  *  agree, as they do for every reference inside the bounds the index keys; undefined where they
@@ -499,21 +444,13 @@ function inlineLinkRead(markdown: string, link: InlineLink): EarlyRead | undefin
  * words, address and title (`standingRead`). Nothing is read on a container directive's opening
  * line (`directiveOpeners`), in a stretch the paint draws nothing of (`unreadStretches`), and,
  * where the text defines a reference-style link, in any bracket's words (`bracketStretches`).
- * Where `drawn` is `first`, only the first block is read, and only where it is certainly a
- * paragraph (`firstParagraphEnd`): the plain words the inline paint draws every later block as
- * join the block's nodes as the markdown does not show.
  */
 function markdownReads(
   markdown: string,
   { cited, reading }: TextReferences,
-  drawn: Exclude<EarlyNames, "none">,
   rawHtml: RawHtml,
   found: EarlyReads
 ): void {
-  const end = drawn === "every" ? markdown.length : firstParagraphEnd(markdown);
-  if (end === undefined) {
-    return;
-  }
   let code: readonly CodeRange[] | undefined;
   const inCode = (at: number): boolean => {
     code ??= codeRanges(markdown);
@@ -525,13 +462,7 @@ function markdownReads(
   const spanOf = ({ close, open }: InlineLink): Stretch => ({ end: close, start: open });
   const inPicture = holding(links.filter((link) => link.picture).map(spanOf));
   for (const link of links) {
-    if (
-      !link.picture &&
-      link.close <= end &&
-      !inPicture(link.open) &&
-      !unread(link.open) &&
-      !onOpener(link.open)
-    ) {
+    if (!link.picture && !inPicture(link.open) && !unread(link.open) && !onOpener(link.open)) {
       addRead(found, inlineLinkRead(markdown, link));
     }
   }
@@ -541,7 +472,6 @@ function markdownReads(
   ]);
   for (const reference of reading.references) {
     if (
-      reference.start < end &&
       !reference.inCode &&
       !inLink(reference.start) &&
       !unread(reference.start) &&
@@ -570,27 +500,25 @@ function markdownReads(
  *
  * Left to the links the engine draws, and so to the reads they make then: a bare key and a `#id`,
  * and an address with a short id still unresolved (`standingRead`); what a typed block's header
- * draws from the block's attributes; a code block, whose text the inline paint draws with no
- * `<code>` around it (`treeReads`); and a picture's own link. In a body with a tree, also a link
+ * draws from the block's attributes; and a picture's own link. In a body with a tree, also a link
  * a leaf stands in (a picture or raw-HTML node), and a reference standing in a block a search hit
  * highlights (`readTreeBlock`). In one with none, also a link to a path, or to any other address
  * that is no standing one, the label of a link whose words hold formatting or markup, a link
  * whose href the two readings of a reference name differently, past the bounds the index keys
- * (`inlineLinkRead`), every block of an inline body after its first, and whatever else stands
- * where the markdown alone cannot say what the paint draws (`markdownReads`).
+ * (`inlineLinkRead`), and whatever else stands where the markdown alone cannot say what the paint
+ * draws (`markdownReads`).
  */
 function earlyNameReads(
   markdown: string,
   tree: DisplayTree | undefined,
   references: TextReferences,
-  drawn: Exclude<EarlyNames, "none">,
   rawHtml: RawHtml
 ): ReadonlyMap<string, EarlyRead> {
   const found: EarlyReads = new Map();
   if (tree === undefined) {
-    markdownReads(markdown, references, drawn, rawHtml, found);
+    markdownReads(markdown, references, rawHtml, found);
   } else {
-    treeReads(tree, references, drawn, found);
+    treeReads(tree, references, found);
   }
   return found;
 }
@@ -619,12 +547,11 @@ export function earlyNameReadElements(
   markdown: string,
   tree: DisplayTree | undefined,
   references: TextReferences,
-  drawn: Exclude<EarlyNames, "none">,
   rawHtml: RawHtml,
   namesHeld: boolean
 ): readonly ReactNode[] {
   const reads: ReactNode[] = [];
-  const found = earlyNameReads(markdown, tree, references, drawn, rawHtml);
+  const found = earlyNameReads(markdown, tree, references, rawHtml);
   for (const [reference, { labelled, route }] of found) {
     if (!namesHeld || needsSpecSlug(route)) {
       reads.push(
@@ -667,7 +594,7 @@ export function EarlyNameReads({
     () =>
       earlyNames === "none"
         ? NO_EARLY_READS
-        : earlyNameReadElements(markdown, tree, references, earlyNames, rawHtml, namesHeld),
+        : earlyNameReadElements(markdown, tree, references, rawHtml, namesHeld),
     [earlyNames, markdown, namesHeld, rawHtml, references, tree]
   );
 }

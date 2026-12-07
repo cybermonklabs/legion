@@ -119,7 +119,7 @@ describe("Dispatch pictures", () => {
     }
   });
 
-  test("a pending picture shows its caption without an img beside web and Dispatch pictures", async () => {
+  test("a pending picture shows the words Uploading <caption>… without an img beside web and Dispatch pictures", async () => {
     const view = render(
       withQueries(
         <MarkdownBody
@@ -139,7 +139,7 @@ describe("Dispatch pictures", () => {
       const pending = body.getByRole("img", { name: "Uploading sending.png" });
       expect(pending.tagName).toBe("SPAN");
       expect(pending).toHaveAttribute("data-dispatch-pending-picture", "");
-      expect(pending.textContent).toBe("sending.png");
+      expect(pending.textContent).toBe("Uploading sending.png…");
       expect(view.container.querySelectorAll("img")).toHaveLength(2);
     } finally {
       view.unmount();
@@ -1311,22 +1311,42 @@ test("two references in one body each resolve their own inline link and title, r
   }
 });
 
-test("the inline variant drops a later paragraph's code span instead of leaking it as a bare linkifiable ref", async () => {
+test("inline bodies retain code marks in every paragraph and never link their literal references", async () => {
   const view = render(
     <MarkdownBody
-      markdown={"First line.\n\nSecond `dispatch://CORE-1` paragraph."}
+      markdown={"First `one`.\n\nSecond `dispatch://CORE-1`.\n\n- Third `three`"}
       variant="inline"
     />
   );
-
   try {
-    await waitFor(() => expect(view.container).toHaveTextContent("First line."));
-    expect(view.container.textContent).not.toContain("dispatch://CORE-1");
+    await waitFor(() => expect(view.container.querySelectorAll("code")).toHaveLength(3));
+    expect([...view.container.querySelectorAll("code")].map((code) => code.textContent)).toEqual([
+      "one",
+      "dispatch://CORE-1",
+      "three",
+    ]);
     expect(view.container.querySelector("a")).toBeNull();
+    expect(view.container.textContent).toBe("First one. Second dispatch://CORE-1. Third three");
   } finally {
     view.unmount();
   }
 });
+
+for (const [name, markdown, language] of [
+  ["unmarked code", "```\nplain\n```", null],
+  ["frontmatter", "---\ntitle: Plain\n---\n", null],
+  ["raw language", "```TypeScript\nconst n = 1\n```", "TypeScript"],
+] as const) {
+  test(`compact ${name} keeps only a nonempty authored language attribute`, async () => {
+    const view = render(<MarkdownBody markdown={markdown} variant="inline" />);
+    try {
+      await waitFor(() => expect(view.container.querySelector("code")).not.toBeNull());
+      expect(view.container.querySelector("code")?.getAttribute("data-language")).toBe(language);
+    } finally {
+      view.unmount();
+    }
+  });
+}
 
 test("a hand-authored Markdown link to a dispatch:// target resolves through data-dispatch-href", async () => {
   await warmMarkdownRenderer();
@@ -1814,11 +1834,10 @@ describe("The names a body's links read, with the engine's chunk held", () => {
     }
   });
 
-  // The inline variant draws its first block as any body draws it, a worded link as the link it
-  // is, and every later block as its plain words (`paintInline`), a link's words among them, its
-  // address left out: an address those words hold is linked on its own there, and the link's own
-  // target is never read.
-  test("an inline body reads the links its first block draws, and the addresses the words of a later block hold", async () => {
+  // The inline variant draws every block with its marks (`paintInlineMarkdown`), a later block as
+  // its first is: each worded link is the link it is, so its target is read before the engine
+  // draws the body, and an address in a link's own words is those words, which read nothing.
+  test("an inline body reads the links of every block it draws before it draws, each once, and its links read nothing more", async () => {
     const markdown = [
       "See [the plan](dispatch://CORE-7/spec) now.",
       "",
@@ -1832,12 +1851,20 @@ describe("The names a body's links read, with the engine's chunk held", () => {
     const engine = holdEngine();
     const view = render(<MarkdownBody markdown={markdown} tree={tree} variant="inline" />);
     try {
-      await waitFor(() => expect(asked()).toEqual(["CORE-1", "CORE-7"]));
+      await waitFor(() => expect(asked()).toEqual(["CORE-7", "CORE-8"]));
+      expect(
+        view.container.querySelector("a"),
+        "the body drew a link before the engine"
+      ).toBeNull();
       await engine.release();
       const plan = await within(view.container).findByRole("link", { name: /the plan/ });
       expect(plan).toHaveAttribute("href", "/issues/CORE-7/spec");
-      await within(view.container).findByRole("link", { name: "Core one" });
-      expect(asked()).toEqual(["CORE-1", "CORE-7"]);
+      const other = await within(view.container).findByRole("link", { name: /the other/ });
+      expect(other).toHaveAttribute("href", "/issues/CORE-8/spec");
+      expect(
+        within(view.container).getByRole("link", { name: "see dispatch://CORE-1/spec" })
+      ).toHaveAttribute("href", "https://example.com/notes");
+      expect(asked()).toEqual(["CORE-7", "CORE-8"]);
     } finally {
       view.unmount();
       engine.restore();

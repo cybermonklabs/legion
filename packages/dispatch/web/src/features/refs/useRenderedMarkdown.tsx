@@ -18,6 +18,7 @@ import {
   askShellSlots,
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
+import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { type EarlyNames, earlyNameReadElements, NO_EARLY_READS } from "./early-name-reads";
@@ -580,7 +581,7 @@ export function useRenderedMarkdown(
     () =>
       earlyNames === "none" || landed === markdown
         ? NO_EARLY_READS
-        : earlyNameReadElements(markdown, tree, references, earlyNames, rawHtml, namesHeld),
+        : earlyNameReadElements(markdown, tree, references, rawHtml, namesHeld),
     [earlyNames, landed, markdown, namesHeld, rawHtml, references, tree]
   );
   // Whether this render mounts any early read, read by `notifyRendered`: a body that mounts none
@@ -729,13 +730,18 @@ export function useRenderedMarkdown(
             (askDocument === undefined ? NO_ASK_HOSTS : collectAskHosts(element, askDocument))
         );
         setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
-        drawing.current = drawMermaidDiagrams(
+        const stopHighlighting = drawCodeHighlights(element);
+        const stopDiagrams = drawMermaidDiagrams(
           element,
           parsed,
           markdown,
           (source) => engine.parse(source, softBreaks, rawHtml),
           openFence
         );
+        drawing.current = () => {
+          stopHighlighting();
+          stopDiagrams();
+        };
         notifyRendered();
       };
       const layoutBatch = (): void => {
