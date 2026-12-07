@@ -3120,11 +3120,6 @@ What the operator does:
   Its new text creates `message_send_request_keys`, which holds a direct Send's request key.
   Its first text added the column `messages.send_request_key` instead.
   A database that ran the first text gets that table, and each key its column holds, from `20261206082611_message_send_request_keys_carry`, and keeps the column, which nothing reads.
-  `20261201141645_project_rank_order` is such an edit too.
-  Its new text creates `project_rank_orders`, the table of a project's delivery-rank setting, and each project that a create route makes gets its row there in the create's transaction, naming only the key, so the row holds the column's default.
-  No read of this release takes the table, since Dispatch ranks every project by one board order, and the delivery-rank cutover stores `one_board_order` in every row for the release before ("Two builds at once", above, and `20261207062052`, below).
-  Its first text added the column `projects.rank_order` instead.
-  A database that ran the first text gets that table, and each value its column holds, from `20261206233626_project_rank_orders_carry`, and keeps the column, which no build of this release reads or writes, as the carry migration's header says.
   The first replaces line names the identity the version first shipped with, and a later line goes after the ones there, in their order; the next boot accepts the row as it is.
   The line names a `<version>_<name>.up.sql` of the file's own version and 64 lower-case hex digits, and the loader refuses the whole set, naming the file and line, for a line that begins `-- replaces:` and is written any other way, and for one that Postgres reads as part of a string literal, a dollar-quoted body or a continued string, where it would declare nothing.
   A line ending in a carriage return, as a file with CRLF line endings has, is read without it.
@@ -3133,6 +3128,12 @@ What the operator does:
   On a dispatch of another branch that names none, the base is the branch's merge base with main (`.github/scripts/edited-migrations-base.sh` picks the base for each run).
   It fails a head file whose first replaces line is not the base's first identity, a head file whose replaces lines do not begin with the base's, in the base's order, then one naming the base's file itself, name and checksum, since each of those is an identity or a text a database the base accepts may record, and a base file whose version the head no longer has a file of, each naming the lines to begin with, so the pull request that edits an applied migration, a comment included, meets the refusal before any database does.
   A revert of an edit is refused there too, since a database the edited release created applied the edit's text: the revert keeps the replaces lines.
+
+- `20261201141645_project_rank_order` is another edit that changes the schema and takes a replaces line, as the item above says.
+  Its new text creates `project_rank_orders`, the table of a project's delivery-rank setting, and each project that a create route makes gets its row there in the create's transaction, naming only the key, so the row holds the column's default.
+  No read of this release takes the table, since Dispatch ranks every project by one board order, and the delivery-rank cutover stores `one_board_order` in every row for the release before ("Two builds at once", above, and `20261207062052`, below).
+  Its first text added the column `projects.rank_order` instead.
+  A database that ran the first text gets that table, and each value its column holds, from `20261206233626_project_rank_orders_carry`, and keeps the column, which no build of this release reads or writes, as the carry migration's header says.
 
 **The limit.**
 A release cannot accept a text it has never seen, so it refuses a database whose migration a later release applied from an edited text: a database that a later release created from empty when that release had edited a migration, and a production database that skipped the release which first shipped a migration, rolled back by hand to that release.
