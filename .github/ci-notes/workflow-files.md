@@ -64,5 +64,9 @@ reports every fault of every file in one run; its header says what each fault is
 reads every workflow file, so a pull request
 that changes one of them is the change it has to speak on. It refuses a job that a pull request
 can change and that names a stored secret, and a job of any other event that reads one outside
-the main-only Environment that holds it; its header says what each refusal is. It needs no scope
-and reads only the sparse checkout's `.github`.
+the main-only Environment that holds it; and, in its rules 5 to 8, a job a fork's pull request run
+reaches without a literal `cache-mode: none`, a restore of a workflow such a run reaches or of a
+composite action under .github/actions without the same-repository pair, and a pull_request_target
+or workflow_run job without its pair (.github/ci-notes/ci.md#the-fork-entry-ci-forkyaml). Its
+header says what each refusal is. It needs no scope and reads only the sparse checkout's `.github`.
+This job runs on a fork's pull request too, and restores nothing, so it carries `cache-mode: none`.

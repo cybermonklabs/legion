@@ -311,6 +311,7 @@ Caches: no step of this workflow saves an Actions cache entry.
 Its jobs restore only `setup-bazel`'s three families, `bazel-repository` (the repository and repository contents caches), `go-modules` and `bun-cache`, which `.github/workflows/ci-caches.yaml` fills on a push to main (.github/ci-notes/ci-caches.md#the-bazel-caches).
 The Go families that ci-caches.yaml still fills, go-envoy and go-envoy-test, serve the release and results workflows and the nightly's re-record job, which restore them, and no job of this workflow.
 A build or test result comes from the remote cache (#the-remote-cache-each-bazel-job-reads).
+A fork's pull request reaches none of these caches: it runs this file only through ci-fork.yaml's call, denied every cache (#the-fork-entry-ci-forkyaml).
 
 Runners: a job of this workflow runs on ubuntu-24.04-arm unless it needs an x86_64 machine, and runs on ubuntu-24.04 then. The two pools queue apart, and both
 queue. On 2026-11-16 a job of this repository waited 456 s for an ubuntu-24.04 runner at the
@@ -347,8 +348,56 @@ naming the release before that one as the two-build tests' previous build
 `schedule` starts one run a day at main's tip in the daily audit mode
 (.github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip), and a
 dispatch whose `audit` input is true runs in that mode too.
-`large-pr-lanes.yaml` calls this file at a trusted approval of a large pull request, preserving its `pull_request_review` event and requesting all configured targets.
-Its three inputs, `migration-base`, `two-builds-previous` and `audit`, remain dispatch inputs.
+`large-pr-lanes.yaml` calls this file at a trusted approval of a large same-repository pull request, preserving its `pull_request_review` event and requesting all configured targets.
+`ci-fork.yaml` calls this file for a fork's pull request with the call's one input, `fork: true`, and a fork's own `pull_request` run of this file skips every job (#the-fork-entry-ci-forkyaml).
+`migration-base`, `two-builds-previous` and `audit` remain dispatch inputs alone.
+
+## The fork entry, ci-fork.yaml
+
+A fork's pull request runs this router only through `.github/workflows/ci-fork.yaml`, with no Actions cache, no remote cache and no secret.
+GitHub runs a fork's pull request with the workflow files of its own head, so a fork's run that could read or write this repository's Actions cache could read what a trusted run saved and plant an entry a trusted run restores.
+A condition on each restore is no denial on its own, since the fork can change the file that holds it.
+GitHub's denial is a job's `cache-mode: none`: such a job gets no access to the Actions cache, whatever its steps run.
+
+What it runs.
+On a fork's `pull_request` (opened, reopened, synchronize, ready_for_review and edited), its job `ci` calls this file with `fork: true`, and its jobs `ci-ok` and `pr-title` post the two checks main's ruleset requires.
+`ci-ok` needs the call, runs after it whatever it ended with (`always()`), and fails unless the call succeeded, so the call's own verdict job, `ci / ci-ok`, decides the head's `ci-ok`.
+`pr-title` runs the two steps this file's `pr-title` job runs on a pull request, on every event but a draft's, an edit's included, since pr-title.yaml skips a fork's edit.
+The call skips an edit, as this file runs on none.
+On a same-repository pull request every job of ci-fork.yaml skips and starts no runner: one skipped run for each event of each same-repository pull request, and one run of every job of this file, cache-less, for each event of a fork's head that a person approves.
+
+Why the key is `cache-mode: none` on each job.
+Every job of ci-fork.yaml carries it, and the call's carries it for every job of this file: a called workflow's jobs take their caller job's mode, and GitHub refuses a called workflow's own `cache-mode` under a `none` caller, so this file holds no `cache-mode`.
+It is a job's key and not the workflow's because `.github/actionlint.yaml` ignores the key for the job section alone, which actionlint 1.7.12 does not know.
+The value is a literal, since GitHub reads no expression there; so one file cannot deny a fork's run and cache a same-repository one, and the fork has a file of its own.
+
+Why this file's own run of a fork's pull request skips, and carries no required name.
+This file still runs on a fork's `pull_request`, since its trigger cannot tell a fork's.
+There the term `(github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id || inputs.fork)` in the `if:` of `changes`, `browser-report`, `priority-conflicts`, `changelog-fragments` and `ci-ok` is false, and `shard`, `browser` and `lint` need `changes` and call no status function, so every job skips and no runner starts.
+`pr-title` holds the same-repository pair alone, so it skips under the fork entry's call too, where ci-fork.yaml posts that check.
+GitHub evaluates no name of a job it skips, and `ci-ok` and `pr-title` are named by expressions, so their skipped check runs carry the expressions' text and never a required name (#why-a-dispatched-run-off-main-reports-under-names-of-its-own).
+The fork entry's verdict job, `.github/workflows/ci-fork.yaml#ci-ok`, writes `always()` in its `if:` beside its name's condition, which rule 9 of check-workflow-files.sh refuses of any other job, so that rule holds the two jobs of ci-fork.yaml to their exact `name:` and `if:` texts (`.github/scripts/check-workflow-files.sh#FORK_ENTRY_JOBS`).
+
+The nested concurrency group.
+This file's group keys a pull request's run on its number, and the fork entry's call on its number and `-fork` (`format('{0}{1}', github.event.pull_request.number, inputs.fork && '-fork' || '')`).
+A fork's runs wait for an approval, and a direct run approved after the call started would otherwise share its group and cancel it; with the suffix the two never meet, and a newer push still cancels the older call.
+ci-fork.yaml's own group is `ci-fork-<number>-edited` for an edit and `ci-fork-<number>-head` for every other event, with cancel-in-progress: an edit's run, which runs `pr-title` alone, cancels no push's run, and a newer push cancels the older one.
+tests-closed.yaml joins neither group, so a closed fork's call runs to its end.
+
+The same-repository pair, and not the head repository's name.
+The pair is `github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id`: true on a same-repository pull request and on every event that carries no pull request, where both sides are empty, and false on a fork's, a deleted fork's included.
+The name form it replaces, `head.repo.full_name == '' || head.repo.full_name == github.repository`, is true on a deleted fork's pull request too.
+Every restore of a workflow a fork's pull request starts, and of every composite action, holds the pair beside the job's denial: setup-bazel's three Actions-cache restores and the step that decides whether a job reads the remote cache, whose script reads an empty head repository as no fork, and the restores of architecture-check and spec-check.
+pr-title.yaml's job, `.github/workflows/codeql.yaml#analyze`, `.github/workflows/e2e.yaml#select` (with the proofs that need it), dispatch-unit-repeat.yaml's legs, and `.github/workflows/large-pr-lanes.yaml#ci-ok` and `.github/workflows/large-pr-lanes.yaml#lead` (with the call that needs the latter) hold the pair too, so none of them runs on a fork's pull request: CodeQL reads a fork's change on the push to main, and the merge group runs its slow suites.
+large-pr-label.yaml, workflow-files.yaml and tests-closed.yaml restore nothing and run with a job-level `cache-mode: none`.
+cache-upload.yaml uploads no fork's run: its job compares the run's head repository id with this repository's.
+
+What holds it.
+`.github/scripts/check-workflow-secrets.py`'s rules 5 to 8 refuse a job a fork's pull request run reaches whose `cache-mode`, its own, its workflow's or its caller job's, is not the literal `none`, a `cache-mode` that is no literal or stands in a workflow a `none` caller calls, a restore whose `if:` lacks the pair, and a job of a `pull_request_target` or `workflow_run` workflow without its pair; its header says each in full.
+
+What a fork's run cannot do besides.
+GitHub gives a fork's run a read-only GITHUB_TOKEN and no OIDC token whatever a job grants, so the call grants the scopes this file's jobs declare, as rule 8 of check-workflow-files.sh requires, and none of them writes; the call passes no secret, so no remote cache reader starts.
+A fork's runs wait for an approval: the project's controller approves one only after it reads the diff, and refuses a fork's change under `.github/`, which could rewrite the very file that denies its run the cache.
 
 ## The daily run: every job a merge group can run, at main's tip
 
@@ -493,7 +542,9 @@ is the pull request's number: tests-closed.yaml joins this same group when the p
 closes, cancelling what still waits or runs, and a merged pull request's closed event carries
 github.ref = the base branch, so the number is the only key that names the pull request on every
 event. A reopen within about a minute of the close can race tests-closed.yaml's run:
-tests-closed.yaml says what happens and what to do. A merge group is a group of its own per
+tests-closed.yaml says what happens and what to do. ci-fork.yaml's call of this file for a fork's
+pull request keys on the number and `-fork`, a group no run of this file's own event joins
+(#the-fork-entry-ci-forkyaml). A merge group is a group of its own per
 commit (its head) and is never cancelled: the queue waits for its ci-ok. A dispatched run of a
 ref other than main keys on that ref (`ci-refs/heads/<branch>`) and cancels the ref's older
 dispatched run, waiting or running: the newer dispatch tests the ref's newer state, and the
@@ -1681,14 +1732,16 @@ the check step's .github/scripts/pr-title-check.sh runs check-pr-text.sh over ea
 whose text fails, and fails when any fails, so a group behind an entry whose title is no
 conventional commit subject fails too. pr-title.yaml runs on an
 edit alone, whose payload carries the pull
-request, so a pull request that is opened, reopened or pushed to gets its
-pr-title from this job, and a fork's head gets one too: a job's check run costs no token
+request, so a same-repository pull request that is opened, reopened or pushed to gets its
+pr-title from this job. A fork's head gets its pr-title from ci-fork.yaml's job of that name,
+which runs this job's two steps (#the-fork-entry-ci-forkyaml): a job's check run costs no token
 scope, where a POST needs `checks: write`, which a fork's run's read-only GITHUB_TOKEN does
 not carry. A dispatched run and a scheduled run carry
 neither a pull request nor a group and have no text to check, so there the checkout and the check
 are skipped and the job does nothing: it runs on them only so that GitHub evaluates its name,
 `pr-title (dispatch)` or `pr-title (schedule)`, which no ruleset reads. Its `if:` is the draft
-term alone, since the job runs on every event this workflow runs on. A job GitHub skips still posts
+term and the same-repository pair, which every event this workflow runs on holds but a fork's
+pull request and the fork entry's call. A job GitHub skips still posts
 a check run, and a skipped one is a pass; GitHub does not evaluate the name of a job it skips,
 so on a draft's run, which skips this one, the check run carries its `name:` expression's own
 text and not `pr-title`
@@ -2205,7 +2258,8 @@ Which job reads it:
 - The workflow reads `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION` and `LEGION_CACHE_READER_ROLE` from the repository's identifier secrets into its environment.
   A trusted workflow caller passes only those three secrets explicitly.
 
-- A fork or a missing identifier prints `setup-bazel: no remote cache: <why>`, starts no reader and writes no remote configuration.
+- A missing identifier prints `setup-bazel: no remote cache: <why>`, starts no reader and writes no remote configuration.
+  A fork's run skips the deciding step by the same-repository pair, since its script reads an empty head repository, a deleted fork's, as no fork, and so starts no reader either (#the-fork-entry-ci-forkyaml).
   Outside audit mode, the job runs every requested target and fails no step for that absence.
 
 - `.github/actions/setup-bazel/remote-cache.sh decide` makes that choice, and `remote-cache.test.sh` beside it holds each case.

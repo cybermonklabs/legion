@@ -73,8 +73,10 @@ jobs:
   # .github/scripts/select-e2e-proofs.sh holds that logic, beside the repository's other checks:
   # which rows a run selects, the matrix each one becomes, and every refusal, each of which names
   # the file, the row and the remedy. Its harness is select-e2e-proofs.test.sh.
+  # A fork's pull request runs no proof: the same-repository pair skips it, and the proofs with it.
+  # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
   select:
-    if: github.event_name != 'pull_request' || github.event.label.name == 'e2e'
+    if: (github.event_name != 'pull_request' || github.event.label.name == 'e2e') && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     outputs:

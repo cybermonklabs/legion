@@ -31,7 +31,9 @@ name: Large PR lanes
 # approvals carry author_association CONTRIBUTOR, as does any account with one merged commit, so
 # the association alone cannot admit the reviewer Legion uses
 # (.github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-# That condition is written in ci-ok's `name:`, in its `if:` and in `lead`'s `if:`.
+# That condition is written in ci-ok's `name:`, in its `if:` and in `lead`'s `if:`. It ends in the
+# same-repository pair, so a fork's approval starts nothing here: a fork's pull request runs ci.yaml
+# through ci-fork.yaml alone (.github/ci-notes/ci.md#the-fork-entry-ci-forkyaml).
 # The three must be one text, and rule 9 of .github/scripts/check-workflow-files.sh holds them
 # equal: a `lead` that admitted an approval ci-ok did not would run every suite with no ci-ok
 # holding the queue; a ci-ok that admitted one `lead` did not would follow nothing and fail; and
@@ -73,8 +75,8 @@ jobs:
     # (.github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own). The
     # name repeats the job's whole condition, so it is ci-ok only where the job runs even if
     # GitHub did evaluate it.
-    name: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'ci-ok' || 'large-pr-lanes (not run)' }}
-    if: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') }}
+    name: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'ci-ok' || 'large-pr-lanes (not run)' }}
+    if: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 180
     env:
@@ -108,8 +110,8 @@ jobs:
     # (`packages/daemon/internal/workflow/review.go#tellChecks`). The name repeats the job's whole
     # `if:`, so it is `lead` only where the job runs even if GitHub did evaluate it, and where it
     # runs, large-pr-lanes.sh hold finds it by that name.
-    name: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && 'lead' || 'large-pr-lanes lead (not run)' }}
-    if: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') }}
+    name: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'lead' || 'large-pr-lanes lead (not run)' }}
+    if: ${{ github.event.review.state == 'approved' && !github.event.pull_request.draft && contains(github.event.pull_request.labels.*.name, 'large-pr') && (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.review.author_association) || github.event.review.user.type == 'Bot') && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:

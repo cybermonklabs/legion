@@ -27,9 +27,10 @@ permissions: {}
 jobs:
   upload:
     # A fork's run gets no write: the program skips it too, and this only spares the job's
-    # checkout and build. The event data decides nothing but the skip.
+    # checkout and build. The event data decides nothing but the skip. It compares repository ids,
+    # which no rename changes, as rule 8 of .github/scripts/check-workflow-secrets.py holds.
     # why: .github/ci-notes/cache-upload.md#when-the-upload-runs-and-the-one-copy-it-runs
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.head_repository.full_name == github.repository }}
+    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.head_repository.id == github.event.repository.id }}
     runs-on: ubuntu-24.04
     # The program's own 15 minutes (--deadline), its build and the sign-in, within the role
     # session's hour.

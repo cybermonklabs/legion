@@ -37,6 +37,9 @@ jobs:
     if: >-
       ${{ (github.event.action != 'edited' || github.event.changes.base) &&
       (github.event.pull_request.changed_files >= 100 || github.event.pull_request.additions >= 5000 || github.event.pull_request.deletions >= 5000 || contains(github.event.pull_request.labels.*.name, 'large-pr')) }}
+    # A fork's pull request runs this job too, so it is denied the Actions cache; it restores none.
+    # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
+    cache-mode: none
     # A newer push's or retarget's run replaces an older one's, which would write the label from an
     # older size. The group is on this job, not on the run: a run-level group takes in every
     # edit's run, so a title or body edit would cancel a push's label run and then skip its own

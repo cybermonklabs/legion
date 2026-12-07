@@ -19,6 +19,9 @@ jobs:
     # A sparse checkout and one pass over .github/workflows; this bounds a hung runner, not the
     # check.
     timeout-minutes: 10
+    # A fork's pull request runs this job too, so it is denied the Actions cache; it restores none.
+    # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
+    cache-mode: none
     # why: .github/ci-notes/workflow-files.md#why-the-job-holds-no-scope
     permissions: {}
     steps:

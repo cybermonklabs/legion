@@ -1,0 +1,82 @@
+name: CI (fork)
+
+# A fork's pull request runs ci.yaml only through this file: every job here takes a literal
+# `cache-mode: none`, and the call passes ci.yaml no secret.
+# why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+
+# why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
+concurrency:
+  group: ci-fork-${{ github.event.pull_request.number }}-${{ github.event.action == 'edited' && 'edited' || 'head' }}
+  cancel-in-progress: true
+
+# why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
+permissions: {}
+
+jobs:
+  # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
+  ci:
+    if: ${{ github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id && github.event.action != 'edited' }}
+    cache-mode: none
+    # The scopes ci.yaml's jobs declare, as rule 8 of .github/scripts/check-workflow-files.sh
+    # holds; a fork's run gets a read-only token and no OIDC token whatever this grants.
+    permissions:
+      actions: write
+      checks: write
+      contents: read
+      id-token: write
+      issues: read
+      packages: write
+      pull-requests: read
+    uses: ./.github/workflows/ci.yaml
+    with:
+      fork: true
+
+  # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
+  ci-ok:
+    name: ${{ github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id && github.event.action != 'edited' && 'ci-ok' || 'ci-ok (fork entry not run)' }}
+    needs: ci
+    if: ${{ always() && github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id && github.event.action != 'edited' }}
+    cache-mode: none
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Conclude as ci.yaml's run did
+        env:
+          RESULT: ${{ needs.ci.result }}
+        run: |
+          if [ "$RESULT" != success ]; then
+            echo "::error::ci-ok is failure because the call of ci.yaml ended $RESULT: its job ci / ci-ok holds the verdict over every job of that run."
+            exit 1
+          fi
+
+  # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
+  pr-title:
+    name: ${{ github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id && !github.event.pull_request.draft && 'pr-title' || 'pr-title (fork entry not run)' }}
+    if: ${{ github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id && !github.event.pull_request.draft }}
+    cache-mode: none
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    env:
+      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+    # why: .github/ci-notes/ci.md#what-the-pr-title-jobs-scopes-are-for
+    permissions:
+      contents: read
+      issues: read # check-pr-text.sh reads the pull request's issue comments
+      pull-requests: read # the pull request, its reviews and review comments
+    steps:
+      # why: .github/ci-notes/ci.md#what-the-pr-title-job-checks-out
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+
+      # why: .github/ci-notes/ci.md#what-the-pr-title-check-step-maps-and-how-it-runs-its-scripts
+      - name: Check the pull request's title, body, branch name, commits, comments and reviews
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PRIVATE_NAME_PUBLIC_ONLY: 'yes'
+        run: '"$GITHUB_WORKSPACE/.github/scripts/pr-title-check.sh"'

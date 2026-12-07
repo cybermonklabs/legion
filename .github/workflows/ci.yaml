@@ -10,6 +10,14 @@ on:
     types: [checks_requested]
   # why: .github/ci-notes/ci.md#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head
   workflow_call:
+    inputs:
+      # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
+      fork:
+        description: >-
+          True only in ci-fork.yaml's call, a fork's pull request run with no cache and no secret.
+          The jobs a fork's direct run of this file skips run under it; pr-title skips there too.
+        type: boolean
+        default: false
     secrets:
       LEGION_CACHE_BUCKET:
         required: false
@@ -48,8 +56,9 @@ on:
 
 # why: .github/ci-notes/ci.md#what-a-newer-push-cancels-and-what-is-never-cancelled
 # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
+# why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
+  group: ci-${{ github.event_name == 'pull_request' && format('{0}{1}', github.event.pull_request.number, inputs.fork && '-fork' || '') || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && github.ref || github.event_name == 'schedule' && format('schedule-{0}', github.run_id) || github.sha }}${{ inputs.two-builds-previous && '-' || '' }}${{ inputs.two-builds-previous }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' }}
 
 # why: .github/ci-notes/ci.md#why-the-routers-permissions-block-is-empty
@@ -79,7 +88,7 @@ jobs:
   # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
   changes:
     name: changes
-    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id || inputs.fork) }}
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     # The copy's 25 minutes, which the ci-images job held for it, and the plan's queries. The
@@ -568,7 +577,7 @@ jobs:
   browser-report:
     name: browser-report
     needs: [changes, shard, browser]
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id || inputs.fork) }}
     # why: .github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64
     runs-on: ubuntu-24.04-arm
     # why: .github/ci-notes/ci.md#the-browser-report-job
@@ -688,7 +697,7 @@ jobs:
   priority-conflicts:
     name: priority-conflicts
     needs: changes
-    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id || inputs.fork) }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
@@ -728,7 +737,7 @@ jobs:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
     # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    if: ${{ !github.event.pull_request.draft }}
+    if: ${{ !github.event.pull_request.draft && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
@@ -793,7 +802,7 @@ jobs:
   # why: .github/ci-notes/ci.md#the-jobs-outside-ci-oks-accounting
   changelog-fragments:
     name: changelog-fragments
-    if: ${{ github.event_name == 'pull_request' && (github.event_name != 'merge_group' || github.run_attempt == '1') }}
+    if: ${{ github.event_name == 'pull_request' && (github.event_name != 'merge_group' || github.run_attempt == '1') && (github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id || inputs.fork) }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     continue-on-error: true
@@ -843,7 +852,7 @@ jobs:
       - lint
       - browser-report
       - priority-conflicts
-    if: ${{ always() }}
+    if: ${{ always() && (github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id || inputs.fork) }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.
     runs-on: ubuntu-24.04-arm
     # The verdict step's 10 and the hold step's 175 (the reconcile step's 10 runs only when the

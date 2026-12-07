@@ -41,6 +41,9 @@ permissions: {}
 jobs:
   cancel-ci:
     if: ${{ false }}
+    # A fork's pull request closes too: the job never runs, and is denied the cache all the same.
+    # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
+    cache-mode: none
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 30
     steps:

@@ -15,10 +15,11 @@ description: >-
 
   It posts on a merge_group run and nowhere else, so on a pull request's run — a fork's included
   — the script prints what it saw and exits 0 before it makes any GitHub call. A fork's pull
-  request gets its ci-ok from `.github/workflows/ci.yaml#ci-ok` job, whose own check run carries the verdict and
-  costs no token scope, where a POST under a fork's read-only token could never have landed one.
-  This repository takes no fork pull requests in any case: their runs wait for an approval
-  nobody gives.
+  request runs ci.yaml only through `.github/workflows/ci-fork.yaml#ci` job, with no cache and no
+  secret, once the project's controller has read the diff and approved the run; the ci-ok that
+  run carries is `.github/workflows/ci-fork.yaml#ci-ok` job's own check run, which costs no token
+  scope, where a POST under a fork's read-only token could never have landed one. A fork's change
+  under .github is refused, not run (.github/ci-notes/ci.md#the-fork-entry-ci-forkyaml).
 
 inputs:
   job:

@@ -76,10 +76,12 @@ runs:
     # holds this build alone and never the caller's caches. On a miss of the exact key, the
     # restore falls back to the newest entry of the same Go version (restore-keys), so the build
     # fetches only the modules that changed. cache-hit is true only for an exact match, so the save
-    # step below runs after such a fallback too.
+    # step below runs after such a fallback too. A fork's pull request restores nothing.
     # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+    # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
     - id: cache
       name: Restore the command's module and build caches
+      if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |

@@ -123,6 +123,9 @@ permissions:
 jobs:
   repeat:
     name: ${{ matrix.lane }} lane, round ${{ matrix.round }}
+    # A fork's pull request runs no leg: the job restores Bun on main's runs and is denied no cache.
+    # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
     runs-on: ubuntu-24.04
     # The job's budget is the matrix's job_minutes, whose arithmetic is beside it.
     # why: .github/ci-notes/dispatch-unit-repeat.md#the-budgets-measured-from-cis-own-runs

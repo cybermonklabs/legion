@@ -30,10 +30,10 @@ name: PR Title
 #     check suite, before it reads one. At the draft heads f5fc75a0 and e26c2054, where every job
 #     of ci.yaml is skipped, that run still holds a suite of 30 skipped check runs
 #     (114131780811 and 113923512090) — a skipped job is a suite all the same.
-# That costs a fork's pull request nothing: `.github/workflows/ci.yaml#pr-title` job runs on a fork's pull request
-# as on any other, and a job's check run needs no token scope, so the check lands on a fork's head
-# too. A fork's change reaches the merge queue only once a maintainer takes the branch into this
-# repository, where every event is same-repo again.
+# A fork's pull request takes its `pr-title` from `.github/workflows/ci-fork.yaml#pr-title` job
+# instead, at every push and every edit, with no cache: this file's job skips a fork's event by the
+# same-repository pair, and its skipped run carries the name expression's text, never `pr-title`
+# (.github/ci-notes/ci.md#the-fork-entry-ci-forkyaml).
 #
 # `edited` is this workflow's for every head: ci.yaml does not run on it, so nothing else checks
 # the text an edit brings before the next push.
@@ -61,8 +61,9 @@ name: PR Title
 # on the title and body as they now are, and no run in progress is cancelled (the concurrency
 # comment below). Anyone signed in can comment on a public pull request, so check-pr-text.sh, not
 # an `if:`, decides whose text counts: a skipped job posts a `pr-title` that GitHub and the daemon
-# (classify.RunResult) count as a pass, so a skipped run would turn a real failure green. The job
-# carries no `if:` at all.
+# (classify.RunResult) count as a pass, so a skipped run would turn a real failure green. The job's
+# one `if:` is the same-repository pair, which its name expression repeats, so where it skips, its
+# check run is no `pr-title` (rule 9 of .github/scripts/check-workflow-files.sh holds the two equal).
 on:
   pull_request:
     types: [edited]
@@ -93,6 +94,8 @@ permissions: {}
 
 jobs:
   pr-title:
+    name: "${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id && 'pr-title' || 'pr-title (fork: ci-fork.yaml)' }}"
+    if: ${{ github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:

@@ -21,9 +21,9 @@
 #          itself only where the payload leaves a size out. large-pr-label.yaml's job `if:`
 #          compares those same payload fields, a missing one as 0, so a payload that leaves every
 #          size out reaches that read only for a pull request that already carries the label. A
-#          fork's pull request is passed over: its token cannot write a label, and its change
-#          reaches the queue only once a maintainer takes the branch into this repository, where it
-#          is labelled at the next push.
+#          fork's pull request is passed over: its token cannot write a label, and
+#          large-pr-lanes.yaml's jobs skip a fork's approval by the same-repository pair, so its
+#          slow suites run in the merge group (.github/ci-notes/ci.md#the-fork-entry-ci-forkyaml).
 #
 #   lead   the `lead` job of large-pr-lanes.yaml: decides whether this approval runs the suites
 #          (`run=true` in GITHUB_OUTPUT) or follows the approval-time run already at this head
@@ -113,7 +113,7 @@ label() {
   fi
   IFS=$'\t' read -r number head_repo additions deletions changed has <<<"$fields"
   if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
-    echo "#$number comes from $head_repo, a fork, whose token cannot write a label: passed over; it is labelled at its first push once a maintainer takes the branch into $GITHUB_REPOSITORY"
+    echo "#$number comes from $head_repo, a fork, whose token cannot write a label: passed over; large-pr-lanes.yaml runs nothing for a fork's approval, so its slow suites run in the merge group"
     return 0
   fi
   if [ "$additions" = - ] || [ "$deletions" = - ] || [ "$changed" = - ]; then

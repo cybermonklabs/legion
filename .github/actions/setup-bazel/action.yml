@@ -24,8 +24,9 @@ description: >-
   run (git, bash, docker, jq, strace, coreutils, perl, curl, unzip, python3, bwrap, pgrep and
   dash), which .bazelrc's ci configuration passes to every test: a runner image that changes one
   of them is a new key for every test, and one that changes none keeps every key.
-  It restores from the Actions cache, never where `restore-cache` is 'false' or the pull request's
-  head repository differs from this repository: the repository and contents caches
+  It restores from the Actions cache, never where `restore-cache` is 'false' or the run is a fork's
+  pull request (its head repository's id is not its base's, a deleted fork's included): the
+  repository and contents caches
   (bazel-repository), and the Go module cache (go-modules) and Bun's install cache (bun-cache)
   unless `restore-fills` is 'false'. It restores and never saves: the caches
   are saved only by .github/workflows/ci-caches.yaml, on a push to main, or a dispatch of it on a
@@ -201,7 +202,7 @@ runs:
     # on every other commit the restore-keys prefix takes main's latest save for this platform.
     # Any external repository the shared entry lacks is still downloaded.
     # why: .github/ci-notes/ci-caches.md#the-bazel-caches
-    - if: inputs.restore-cache != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository)
+    - if: inputs.restore-cache != 'false' && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: |
@@ -214,7 +215,7 @@ runs:
     # under this key, from main, one entry for both architectures): the modules of the workspace,
     # of each pinned release's source, of the forced-order runs, of the tools gcp_test installs
     # and of golangci-lint's boundary check. The key holds their pins; a miss takes the newest prefix.
-    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository)
+    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/gomodcache
@@ -225,7 +226,7 @@ runs:
     # (ci-caches.yaml's bun-cache job saves it under this key, from main): the packages of the root
     # bun.lock and of each pinned release's, for this architecture, whose optional packages are
     # its own.
-    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository)
+    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: /tmp/legion-bazel/bun-cache
@@ -251,10 +252,11 @@ runs:
         echo "GOROOT=$goroot" >> "$GITHUB_ENV"
         echo "$goroot/bin" >> "$GITHUB_PATH"
         echo "setup-bazel: $("$goroot/bin/go" env GOVERSION) from Bazel's go_sdk at $goroot"
-    # The reader needs all three identifier secrets. A fork or an empty identifier starts no
-    # reader and fails no step for that absence.
+    # The reader needs all three identifier secrets. A fork's run skips this step by the
+    # same-repository pair; it and an empty identifier start no reader and fail no step.
     # why: .github/ci-notes/ci.md#the-remote-cache-each-bazel-job-reads
     - id: remote-cache
+      if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
       name: Decide whether this job reads the remote cache
       shell: bash
       env:

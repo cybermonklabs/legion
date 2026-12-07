@@ -72,8 +72,11 @@ jobs:
   # the matrix value the language's own job sent, so main's alerts stay in the four
   # configurations they are in. A failed step now stops the languages after it, where a failed
   # language job left the other three uploaded.
+  # A fork's pull request is analysed after it merges, on the push to main.
+  # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
   analyze:
     name: Analyze
+    if: github.event.pull_request.head.repo.id == github.event.pull_request.base.repo.id
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     # The starter workflow's least permissions: security-events: write uploads the results,
