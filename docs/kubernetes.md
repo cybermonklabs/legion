@@ -12248,6 +12248,7 @@ The daemon sends no role a message for such a pod, since no reader can show what
 The architect's copy waits while that architect is absent.
 Where the architect's copy ends with no delivery, the record says why: that architect will not hold its role again or stopped with its finished tree, its session does not take the notice's delivery mode, the listener's grant denied the forward, or the listener could not forward it and it was sent again the most times a notice is.
 A listener's report of a failed forward after the publish takes back the record's `delivered`: while a copy queued in its place waits, the record holds no end, and that copy writes the end when it ends; where no copy is queued, the record says why the notice was not delivered.
+The same report can reach the daemon before the listener's answer to that publish, and that answer then writes no `delivered` over what the report wrote.
 Where the architect's copy ended with no delivery, the controller asks the person in the architect's place (`skills/legion-controller/references/workspace-notices.md`).
 The controller's copy waits for a live controller, as every controller notice does.
 While the project is paused, both rows stay queued ([Pausing a project](#pausing-a-project)).
