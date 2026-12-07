@@ -28,14 +28,17 @@ async function drive(): Promise<number> {
       chromium: { type: "string" },
       help: { short: "h", type: "boolean" },
       "native-attachments": { type: "string" },
+      "older-dispatch": { type: "boolean" },
       "plugins-from": { type: "string" },
       "web-dist": { type: "string" },
     },
   });
   if (values.help) {
     console.log(`bun scripts/e2e/live-conversation.ts [--baseline] [--plugins-from REV] [--web-dist DIR] [--chromium PATH]
-                                       [--native-attachments plan|normal|mentions]
+                                       [--native-attachments plan|normal|mentions] [--older-dispatch]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
+--older-dispatch: the Dispatch and web under test predate event rows (c-old-clients step 2), so the
+exposure guard judges a person's row drawn from an event frame as that event.
 Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
     return 0;
   }
@@ -183,6 +186,7 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
       signal,
       async (view) => {
         browserErrors = view.errors;
+        view.olderDispatch = values["older-dispatch"] === true;
         if (profile === undefined) return scenarios(view, checkedRig, values.baseline === true);
         const terminalOptions = checkedRig.nativeModelUrl
           ? {

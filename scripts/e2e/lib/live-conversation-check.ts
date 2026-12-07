@@ -1,3 +1,4 @@
+import { isAgentStreamEventId, isAgentStreamPiCardId } from "@legion/contracts";
 import { isRenderableFrame } from "../../../packages/dispatch/web/src/features/agent-view/renderable-frame";
 import {
   type AttachmentExpectation,
@@ -741,11 +742,18 @@ export async function checkPhase({
           exposed ||= rows.some((row) => {
             const value = [row.event.source, row.event.body, ...row.text].join("\n");
             if (value.includes(piInstructionMarker)) return true;
+            // A Dispatch that predates event rows draws an event frame or a Pi Envoy card as a
+            // person's row; that row still carries the event's words, so it is judged as the
+            // event it came from.
+            const event =
+              row.testId === eventRow ||
+              (view.olderDispatch &&
+                (isAgentStreamEventId(row.id) || isAgentStreamPiCardId(row.id)));
             return (
               (row.testId === personRow ||
                 row.testId === "agent-message-other" ||
                 row.testId === eventRow) &&
-              exposes(row.id, value, row.testId === eventRow)
+              exposes(row.id, value, event)
             );
           });
           exposed ||= view.frames.some(({ frame }) => {

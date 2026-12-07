@@ -4702,6 +4702,13 @@ It uses the same driver, fixtures, and loopback services as the head run.
 For the baseline, build that dashboard from the same revision as the plugins.
 Neither command switches branches or replaces the checkout's `web/dist`.
 
+`--older-dispatch` marks a run whose Dispatch server and web app predate event rows, such as step 2 of `c-old-clients`: this checkout's plugins against `main`'s Dispatch.
+Give it a dashboard built from that older revision with `--web-dist`, and an `envoy-dispatch` built from the same revision through a `go` wrapper first on `PATH` that answers the stack's `./cmd/dispatch` build.
+An older web app draws an event frame, or an Oh My Pi Envoy card, as a person's row with the source heading as its first line.
+The exposure guard then judges that row, whose DOM id is the frame's `e:` or `c<time>:` id, as the event it came from, so the event's own words do not count as exposure.
+Every other row and every frame keep every guard.
+The run's head expectations still fail where the older web app draws rows its own way, so step 2 reads the report's browser errors, the relay refusals in `dispatch.log` and the guarded-content cases.
+
 One Chromium page sends in Dispatch's Send mode and observes its own live subscription.
 The driver opens no second subscription.
 The Send cases also watch live row insertions for a replaced Send element, lost composer or Send-row focus, and a moved reader's place.

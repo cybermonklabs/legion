@@ -90,6 +90,8 @@ export class ConversationPage {
   readonly page: Page;
   readonly url: string;
   session = "";
+  /** The Dispatch and web under test predate event rows (`--older-dispatch`). */
+  olderDispatch = false;
   private document = 0;
   private readonly foldedBodies = new Map<string, string>();
 
