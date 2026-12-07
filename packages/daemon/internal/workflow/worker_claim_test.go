@@ -99,7 +99,7 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-42", state: "blocked", reason: "GitHub answers blocked for head head-42"}
 
 	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key}}, nil)
+		addressed, err := engine.addressRoles(ctx, tx, root.Project, []roleRecipient{{issue: root.Key, role: claim.RoleReviewer, row: root.Key}}, nil, nil)
 		if err != nil {
 			return err
 		}

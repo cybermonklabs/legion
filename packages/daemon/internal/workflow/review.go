@@ -806,7 +806,7 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 		}
 		recipients = append(recipients, roleRecipient{issue: issue.Key, role: role, row: issue.Key})
 	}
-	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil)
+	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients, nil, nil)
 	if err != nil {
 		return err
 	}
@@ -2138,7 +2138,7 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 		types[role] = step.Type
 	}
 	addressed, err := e.addressRoles(ctx, tx, issue.Project, recipients,
-		e.logUnnamable(ctx, "workflow: the review round cap's prompt could not name this agent, so it is not prompted", "task", w.Task))
+		e.logUnnamable(ctx, "workflow: the review round cap's prompt could not name this agent, so it is not prompted", "task", w.Task), nil)
 	if err != nil {
 		return nil, err
 	}

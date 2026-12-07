@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // roleRecipient is one role a message is addressed to: issue, whose role it is - an architect's is
@@ -42,21 +43,24 @@ type addressedRole struct {
 //
 // A nil unnamable policy aborts the transaction if a token cannot be built. The conflict
 // and gate notices use logUnnamable so an invalid recipient does not roll back the record. A
-// failed read of the runs is the transaction's failure under either policy.
-func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error) ([]addressedRole, error) {
+// failed read of the runs is the transaction's failure under either policy. runs is the open runs
+// a caller already read in tx for every recipient's issue, so the rows are read once; nil reads
+// them here.
+func (e *Engine) addressRoles(ctx context.Context, tx pgx.Tx, project string, recipients []roleRecipient, unnamable func(roleRecipient, error) error, runs []record.Run) ([]addressedRole, error) {
 	projectToken, err := claim.ProjectToken(project)
 	if err != nil {
 		return nil, err
 	}
-	issues := make([]string, 0, len(recipients))
-	for _, recipient := range recipients {
-		if recipient.role != "" && !slices.Contains(issues, recipient.issue) {
-			issues = append(issues, recipient.issue)
+	if runs == nil {
+		issues := make([]string, 0, len(recipients))
+		for _, recipient := range recipients {
+			if recipient.role != "" && !slices.Contains(issues, recipient.issue) {
+				issues = append(issues, recipient.issue)
+			}
 		}
-	}
-	runs, err := e.store.OpenRuns(ctx, tx, issues)
-	if err != nil {
-		return nil, err
+		if runs, err = e.store.OpenRuns(ctx, tx, issues); err != nil {
+			return nil, err
+		}
 	}
 	addressed := make([]addressedRole, 0, len(recipients))
 	for _, recipient := range recipients {
