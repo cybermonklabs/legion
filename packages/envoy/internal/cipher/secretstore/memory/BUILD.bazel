@@ -1,0 +1,44 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "memory",
+    srcs = [
+        "backend.go",
+        "file.go",
+        "lock_other.go",
+        "lock_unix.go",
+        "memory.go",
+        "options.go",
+        "writer.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/secretstore/memory",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/policy",
+        "//packages/envoy/internal/cipher/secretstore",
+        "//packages/envoy/internal/cipher/settingsfields",
+        "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/redact",
+        "//packages/envoy/internal/shellword",
+    ],
+)
+
+go_test(
+    name = "memory_test",
+    srcs = [
+        "backend_test.go",
+        "create_test.go",
+        "create_unix_test.go",
+        "file_bounds_test.go",
+        "file_test.go",
+        "lock_other_test.go",
+        "memory_test.go",
+        "shown_test.go",
+        "write_unix_test.go",
+        "writer_test.go",
+    ],
+    deps = [
+        ":memory",
+        "//packages/envoy/internal/cipher/secretstore",
+    ],
+)

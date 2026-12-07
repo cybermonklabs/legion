@@ -1046,10 +1046,11 @@ except on GitHub Actions, where `.github/actions/install-claude-code` installs t
 with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the
 directory `LEGION_ENVOY_STACK_BIN` names (envoy-client's README says how). Run it with
 `(cd packages/claude-envoy && LEGION_E2E_ENVOY_STACK=1 bun run test:stall)`, with that variable
-set as the job sets it: that script is the
-command the `envoy-session-stall` job's step queues in that job's harness pool, with the one guard
-of that command, its `--timeout`, and the row-deadline preload, where a bare `bun test` of the file
-gets Bun's 5 s.
+set as the job sets it: that script is the command of `//packages/claude-envoy:bun_test_stall`,
+one of the Bazel targets the `envoy-session-stall` job's step "Run the reached session-stall
+suites with Bazel" runs, with the one guard of that command, its `--timeout`, under the step's
+`--test_timeout=900`, and the row-deadline preload, where a bare `bun test` of the file gets
+Bun's 5 s.
 
 To run `tests/answers-claude.test.ts` locally:
 

@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "execfile",
+    srcs = ["execfile.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/execfile",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/envoy/programfile"],
+)
+
+go_test(
+    name = "execfile_test",
+    srcs = ["execfile_test.go"],
+    embed = [":execfile"],
+)

@@ -1,0 +1,54 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "natsgrant",
+    srcs = [
+        "lanes.go",
+        "natsgrant.go",
+        "privatehub.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/natsgrant",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/legiontasks",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "natsgrant_test",
+    srcs = [
+        "expiry_notice_grant_live_test.go",
+        "expiry_notice_live_test.go",
+        "lanes_test.go",
+        "natsgrant_jsapi_live_test.go",
+        "natsgrant_live_test.go",
+        "natsgrant_test.go",
+        "privatehub_test.go",
+        "room_subjects_test.go",
+        "session_fixture_test.go",
+        "task_bucket_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:fixtures/session-grant.json",  # keep
+    ],
+    # Under --config=natslive its live tests start NATS containers through testcontainers.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        ":natsgrant",
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_stretchr_testify//require",
+    ],
+)

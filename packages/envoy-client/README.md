@@ -384,23 +384,25 @@ through a script each, `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:nats`
 (`src/__tests__/nats-stall.test.ts`) and `LEGION_E2E_ENVOY_STACK=1 bun run test:stall:session`
 (`test/session-stall.ts`, whose name `bun test` does not discover). The newer-subject delivery row
 (`src/__tests__/newer-subject-delivery.test.ts`) runs the same way, through
-`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command its
-step in the `envoy-session-stall` job queues in that job's harness pool, with the one guard of that
-command, its `--timeout`, and the row-deadline preload. `bun run test` is not that command: its
-first command's guard, 45000 ms, is far shorter than the stack's start when it builds natsd and
-the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up to
-558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
+`LEGION_E2E_ENVOY_STACK=1 bun run test:newer-subject`. Each script is the command of its Bazel
+target (`//packages/envoy-client:bun_test_nats_stall`, `:bun_test_session_stall` and
+`:bun_test_newer_subject_delivery`), which the `envoy-session-stall` job's step "Run the reached
+session-stall suites with Bazel" runs, with the one guard of that command, its `--timeout`, under
+the step's `--test_timeout=900`, and the row-deadline preload. `bun run test` is not that
+command: its first command's guard, 45000 ms, is far shorter than the stack's start when it builds
+natsd and the listener itself: under the calibrated load a run of the pi-envoy freeze row spent up
+to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t-fza-nrpfj).
 
 `LEGION_ENVOY_STACK_BIN`, when set and not empty, names an absolute directory holding `natsd` and
 `listener` built from this checkout (from `packages/envoy`,
 `go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
 and builds nothing, and refuses to start when the value is not absolute or either binary is not a
-regular file there. The `envoy-session-stall` job links the two once into such a directory before
-its pool starts and sets the variable on each step whose suite starts this stack, so none of those
-suites links them beside rows that read real clocks. The three scripts' guards are sized on stacks
-started that way, so run them as the job does: link the two first and add
-`LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start that builds the two itself can take
-longer under load than the guard leaves it.
+regular file there. The `envoy-session-stall` job links the two once into such a directory in a
+step before its Bazel step, which passes the variable to each target it runs
+(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
+real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
+job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
+that builds the two itself can take longer under load than the guard leaves it.
 
 `@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
 a real Dispatch server: it builds `./cmd/dispatch` with `go build` from `packages/envoy` into its

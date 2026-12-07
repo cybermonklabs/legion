@@ -1,0 +1,28 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "natsfloor_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/natsversion/cmd/natsfloor",
+    visibility = ["//visibility:private"],
+    deps = ["//packages/envoy/natsversion"],
+)
+
+go_binary(
+    name = "natsfloor",
+    embed = [":natsfloor_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "natsfloor_test",
+    srcs = [
+        "main_test.go",
+        "parallel_rule_test.go",
+    ],
+    embed = [":natsfloor_lib"],
+    deps = [
+        "//packages/envoy/natsversion",
+        "//packages/envoy/testparallel",
+    ],
+)

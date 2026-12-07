@@ -1,0 +1,157 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "oauth",
+    srcs = [
+        "approve.go",
+        "clientauth.go",
+        "codes.go",
+        "exchange.go",
+        "introspect.go",
+        "minted.go",
+        "provider.go",
+        "result_grant.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/cipher/oauth",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/answer",
+        "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/hold",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/oauthstore",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/cipher/projectaccess",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/ratelimit",
+        "@com_authelia_provider_oauth2//:oauth2",
+        "@com_authelia_provider_oauth2//compose",
+        "@com_authelia_provider_oauth2//handler/oauth2",
+        "@com_authelia_provider_oauth2//handler/rfc8693",
+        "@com_authelia_provider_oauth2//handler/rfc9449",
+        "@com_authelia_provider_oauth2//token/jose",
+        "@com_authelia_provider_oauth2//token/jwt",
+        "@com_github_google_uuid//:uuid",
+    ],
+)
+
+go_test(
+    name = "oauth_test",
+    timeout = "long",  # keep
+    srcs = [
+        "approve_grant_test.go",
+        "bounded_reads_test.go",
+        "broker_refused_test.go",
+        "claims_doc_test.go",
+        "decide_carry_test.go",
+        "dpop_proof_unstorable_test.go",
+        "ended_request_test.go",
+        "exchange_test.go",
+        "held_deadline_test.go",
+        "held_test.go",
+        "identity_registry_test.go",
+        "introspect_account_test.go",
+        "introspect_forged_test.go",
+        "k3_dispatch_states_test.go",
+        "launcher_credential_test.go",
+        "launcher_key_test.go",
+        "legion_status_test.go",
+        "minted_test.go",
+        "narrowing_test.go",
+        "parallel_rule_test.go",
+        "person_signin_test.go",
+        "pod_session_key_test.go",
+        "project_access_failures_test.go",
+        "project_scope_test.go",
+        "provider_test.go",
+        "refusal_corpus_test.go",
+        "restricted_machine_test.go",
+        "result_grant_test.go",
+        "second_signin_test.go",
+        "testmain_test.go",
+        "unreadable_key_set_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/internal/cipher/api:all_files",  # keep
+        "//packages/envoy/internal/cipher/exchange:all_files",  # keep
+        "//packages/envoy/internal/cipher/identity/github:all_files",  # keep
+        "//packages/envoy/internal/cipher/identity/google:all_files",  # keep
+        "//packages/envoy/internal/cipher/identity/kubernetes:all_files",  # keep
+        "//packages/envoy/internal/cipher/machine:all_files",  # keep
+        "//packages/envoy/internal/cipher/oauthstore:all_files",  # keep
+    ],
+    embed = [":oauth"],
+    deps = [
+        "//packages/envoy/internal/cipher/answer",
+        "//packages/envoy/internal/cipher/api",
+        "//packages/envoy/internal/cipher/ciphertest",
+        "//packages/envoy/internal/cipher/dispatchread",
+        "//packages/envoy/internal/cipher/enroll",
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/hold",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/github",
+        "//packages/envoy/internal/cipher/identity/google",
+        "//packages/envoy/internal/cipher/identity/kubernetes",
+        "//packages/envoy/internal/cipher/machine",
+        "//packages/envoy/internal/cipher/oauthstore",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/placeholder",
+        "//packages/envoy/internal/cipher/policy/policytest",
+        "//packages/envoy/internal/cipher/projectaccess",
+        "//packages/envoy/internal/cipher/projectaccess/projectaccesstest",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipher/requests",
+        "//packages/envoy/internal/cipher/secretstore/memory",
+        "//packages/envoy/internal/cipher/store",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/cipher/wire",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/ciphertoken/ciphertokentest",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/dispatch/auth",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/ratelimit",
+        "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
+        "//packages/envoy/testparallel",
+        "//packages/envoy/testpool",
+        "@com_authelia_provider_oauth2//:oauth2",
+        "@com_authelia_provider_oauth2//handler/rfc8693",
+        "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "testdata/refusal-codes.json",
+        "testdata/refusal-descriptions.json",
+    ],
+    visibility = [
+        "//packages/cipher-client:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "claims_doc_extract.txt",
+    ],
+    visibility = [
+        "//packages/envoy/internal/textcheck:__pkg__",
+    ],
+)

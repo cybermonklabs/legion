@@ -1,0 +1,116 @@
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
+
+go_library(
+    name = "runner",
+    srcs = [
+        "apalache.go",
+        "build.go",
+        "clock.go",
+        "endpoint.go",
+        "family.go",
+        "fault.go",
+        "fault_module.go",
+        "go.go",
+        "lanes.go",
+        "limit.go",
+        "pool.go",
+        "quint.go",
+        "run.go",
+        "search.go",
+        "search_batch.go",
+        "slots.go",
+        "tlc.go",
+        "tree.go",
+        "usage.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/models/internal/runner",
+    visibility = ["//tools/models:__subpackages__"],
+    deps = [
+        "//tools/models/internal/buildjob",
+        "//tools/models/internal/checker",
+        "//tools/models/internal/manifest",
+        "//tools/models/internal/modeltools",
+        "//tools/models/internal/report",
+        "//tools/models/internal/selection",
+        "//tools/models/internal/verdict",
+    ],
+)
+
+go_test(
+    name = "runner_test",
+    srcs = [
+        "apalache_fake_test.go",
+        "apalache_test.go",
+        "build_test.go",
+        "check_cancel_test.go",
+        "check_concurrency_test.go",
+        "clock_test.go",
+        "depths_test.go",
+        "enforce_limit_test.go",
+        "entries_test.go",
+        "explored_test.go",
+        "family_test.go",
+        "fault_module_test.go",
+        "fault_test.go",
+        "faults_early_test.go",
+        "faults_ready_test.go",
+        "fuzz_serial_test.go",
+        "go_limit_test.go",
+        "inputs_test.go",
+        "interrupt_report_test.go",
+        "lanes_test.go",
+        "lean_test.go",
+        "legs_test.go",
+        "limit_test.go",
+        "overlap_test.go",
+        "parallel_test.go",
+        "quint_test.go",
+        "replacement_chain_test.go",
+        "replacements_test.go",
+        "runner_test.go",
+        "search_test.go",
+        "simulate_bound_misses_test.go",
+        "simulate_fault_test.go",
+        "stage_batches_test.go",
+        "stages_test.go",
+        "temporal_attribution_test.go",
+        "test_backend_test.go",
+        "tlc_test.go",
+        "workspace_test.go",
+    ],
+    # Every test but the nested model command, which runner_nested_command_test runs.
+    args = [
+        "-test.skip",
+        anchored(["TestActualNestedModelCommand"]),
+    ],  # keep
+    embed = [":runner"],
+    deps = [
+        "//tools/internal/testcheckout",
+        "//tools/models/internal/checker",
+        "//tools/models/internal/manifest",
+        "//tools/models/internal/modeltools",
+        "//tools/models/internal/report",
+        "//tools/models/internal/selection",
+        "//tools/models/internal/verdict",
+    ],
+)
+
+# TestActualNestedModelCommand: it loads the repository's committed manifest from the checkout
+# (the checkout's copy of this package, where the package's TestMain runs the tests), copies a
+# model's tree and runs `go run ./models/cmd/models select` there with the host go, so it runs
+# outside the sandbox with the runner's module cache, and its data is the whole tree the manifest
+# names paths of.
+# keep
+go_test_part(
+    name = "runner_nested_command_test",
+    of = "runner_test",
+    args = [
+        "-test.run",
+        anchored(["TestActualNestedModelCommand"]),
+    ],
+    data = ["//:tree"],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
