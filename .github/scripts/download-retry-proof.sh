@@ -59,11 +59,12 @@
 #       .github/scripts/check-image-trigger-paths.sh refuses any image build it can read in a
 #       run step and cannot be told otherwise, and docker/build-push-action — the one form it
 #       reads — would then hold this job's trigger paths to everything the four builds read,
-#       which is the wide filter the narrow gating exists to avoid. Nothing here pushes, logs in
-#       to a registry or tags for one: every build is `--load`, into the runner's own daemon,
-#       and the runner is discarded. worker-image.yaml, browser-image.yaml and ci.yaml's
-#       envoy-smoke job are where these images are built for real, through that action, and
-#       their triggers are what check-image-trigger-paths.sh proves.
+#       which is the wide filter the narrow gating exists to avoid. Nothing here pushes or logs in
+#       to a registry. A faulted build exports nothing (`--output type=cacheonly`); the `none`
+#       build alone is `--load`ed into the runner's own daemon, and the runner is discarded.
+#       worker-image.yaml, browser-image.yaml and ci.yaml's envoy-smoke job are where these images
+#       are built for real, through that action, and their triggers are what
+#       check-image-trigger-paths.sh proves.
 #
 #   probe <name>
 #       Two requests through that proxy, made before the site's own fetch and printed as the
@@ -997,18 +998,32 @@ build() {
   mkdir -p "$state_dir"
   echo "download-retry: building $file as $tag${proxy:+ through $proxy}, its output in $build_log too"
   # --no-cache: the layers this build must run are the ones that fetch, and a cached layer
-  # fetches nothing, so a build that reused one would meet no fault. --load puts the result in
-  # the runner's daemon; nothing is pushed and no registry is logged in to. --progress plain
-  # writes every line each RUN prints, prefixed with the RUN's step number and its seconds, which
-  # is what `report` reads the attempt lines from; tee keeps that in the build log, and pipefail
-  # keeps docker's own exit status as this build's.
+  # fetches nothing, so a build that reused one would meet no fault. --progress plain writes every
+  # line each RUN prints, prefixed with the RUN's step number and its seconds, which is what
+  # `report` reads the attempt lines from; tee keeps that in the build log, and pipefail keeps
+  # docker's own exit status as this build's.
+  # The output: nothing reads a faulted build's image. `report` reads its log, and docker's exit
+  # status says whether it reached its last stage, so it exports nothing (type=cacheonly). That
+  # leaves out the export into the runner's daemon, the step in which the worker arms lost their
+  # runners (dispatch://INFRA-1545/comment/48c9297b-6f80-4aa9-b31c-3c7b1009cb91). The `none`
+  # build is the smoke image that the held-port builds take as their BASE, which BuildKit reads
+  # from the runner's daemon, so it alone is loaded there and tagged. Nothing is pushed and no
+  # registry is logged in to.
+  local output=(--output type=cacheonly)
+  [ "$name" != none ] || output=(--load --tag "$tag")
   (
     set -o pipefail
-    docker buildx build --progress plain --no-cache --load --file "$file" --tag "$tag" "${args[@]}" "$root" 2>&1 |
+    docker buildx build --progress plain --no-cache "${output[@]}" --file "$file" "${args[@]}" "$root" 2>&1 |
       tee "$build_log"
   )
-  # The tag exists only once the last stage is exported, so this is the build reaching it.
-  docker image inspect "$tag" --format 'download-retry: {{.RepoTags}} reached its last stage, {{.Id}}'
+  if [ "$name" = none ]; then
+    # The tag exists only once the last stage is exported, so this is the build reaching it.
+    docker image inspect "$tag" --format 'download-retry: {{.RepoTags}} reached its last stage, {{.Id}}'
+  else
+    # set -e ends the verb above with docker's status when the build fails, so this runs only
+    # once it reached its last stage.
+    echo "download-retry: $tag reached its last stage, and its image was not exported (--output type=cacheonly)"
+  fi
 }
 
 # The rig writes no proxy variable to $GITHUB_ENV, so none of them reaches the steps after it —

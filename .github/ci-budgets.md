@@ -321,8 +321,9 @@ a FROM is resolved by the daemon, which reads its own configuration and not thes
 download-retry-images pulls its builds' bases first, unfaulted, and builds the smoke image the held-port wrapper builds on first too, with no proxy at all;
 download-retry-images-apk and download-retry-images-worker let BuildKit pull their builds' bases inside the build, as worker-image.yaml's own build does.
 Every one of those bases is an image this repository publishes, so a failed pull is seen and not retried over.
-Each faulted build is --no-cache, since a reused layer fetches nothing and would meet no fault, and every build is --load into the runner's own daemon:
-nothing is pushed, and no registry credential is held.
+Each faulted build is --no-cache, since a reused layer fetches nothing and would meet no fault, and exports nothing (--output type=cacheonly), since nothing reads its image.
+The unfaulted smoke build alone is --load into the runner's own daemon, because the held-port builds take that image as their base.
+Nothing is pushed, and no registry credential is held.
 
 The builds are run through .github/scripts/download-retry-proof.sh rather than written into these steps, because .github/scripts/check-image-trigger-paths.sh refuses any image build it can read in a run step and cannot be told otherwise, and docker/build-push-action
 — the one form it reads — would hold this job's trigger paths to everything the four builds read, which is the wide filter this narrow gate exists to avoid.
