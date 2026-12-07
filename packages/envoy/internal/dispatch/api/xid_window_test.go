@@ -21,7 +21,7 @@ import (
 // on a fixture the size of the load harness's large specs, and judge the transaction the request
 // ran with storetest's xid rig: from the statement that gave the transaction its xid to its
 // COMMIT, no statement-free gap over 5 ms, and no more time in gaps than in statements (plan D6).
-// Every measurement declares the shape of the window it shows (storetest.XidShape): the most
+// Every xid measurement declares the shape of the window it shows (storetest.XidShape): the most
 // statements that window may hold and what they are, which the rig holds it to in every build -
 // storetest.XidBatchedWindow for a route whose write phase is one queued batch, and
 // storetest.XidWindowOf for one whose window legitimately holds more. A route that runs an
@@ -33,6 +33,8 @@ import (
 // xidFixtureSettlesNothing, past any test's deadline, so no settlement races the measured request,
 // except where a route needs settlement to have run first (the block ask). The fixture itself is
 // xid_fixture_test.go's.
+// The separate project-owner-lock measurement uses AssertXidGaps instead: it opens at the lock,
+// not the first xid, logs every statement and gap, and imposes no statement count.
 //
 // This file, the route window table's (route_xid_window_test.go and the files of its rows),
 // issue_ask_repair_xid_window_test.go and delivery's xid_window_test.go build without the race
@@ -182,13 +184,11 @@ func (f *xidFixture) uploadVerification(t *testing.T) {
 // TestXidWindowsOnTheLargeSpec measures, as steps on one fixture, every route whose request needs
 // nothing a step before it could have changed: the anchored writes and the writes beside the spec
 // first, then the versions of the spec, then the approval request and its hand-back, and the
-// claim last. The fixture's server defers each create's spec index (createIndexDeferral), the
-// create xidWindowIssueCreateWithSpec measures; its seed writes with the deferral off
-// (newXidFixture's seeding), so the fixture's own spec owes nothing to the writes on it.
+// claim last.
 func TestXidWindowsOnTheLargeSpec(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process
 	// (XidTracer.Measure fails in a parallel test).
-	runXidSteps(t, newXidFixture(t, testServerOptions{createIndexDeferral: true}, ""), false, []xidStep{
+	runXidSteps(t, newXidFixture(t, testServerOptions{}, ""), false, []xidStep{
 		{"comment create anchored", xidWindowCommentCreateAnchored},
 		{"comment create reply on anchored thread", xidWindowCommentCreateReplyOnAnchoredThread},
 		{"ask create anchored", xidWindowAskCreateAnchored},
@@ -595,15 +595,12 @@ func xidWindowIssueCreateWithSpec(t *testing.T, f *xidFixture) {
 	})
 }
 
-// The project owner lock of a create whose spec index is deferred (createIndexDeferral), measured
-// from the lock's statement to its COMMIT, is one window of the trips the deferred create takes
-// under it, with no gap between two of them over 5 ms.
 func TestTheProjectOwnerLockHoldOfACreateHasNoGapOver5ms(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process
 	// (XidTracer.MeasureFromStatement fails in a parallel test).
 	// The unseeded server needs no anchors: only the measured create uses the large spec.
 	tracer := storetest.NewXidTracer()
-	handler, database, _ := newTestServer(t, testServerOptions{tracer: tracer, settle: time.Hour, createIndexDeferral: true})
+	handler, database, _ := newTestServer(t, testServerOptions{tracer: tracer, settle: time.Hour})
 	createAdviceProject(t, handler, xidProject)
 	spec, _ := xidSpec(2)
 	awaitQuietDatabase(t, database, false)
@@ -620,12 +617,7 @@ func TestTheProjectOwnerLockHoldOfACreateHasNoGapOver5ms(t *testing.T) {
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create: status=%d body=%s", response.Code, response.Body)
 	}
-	storetest.AssertXidWindows(t, report, storetest.XidWindowOf(12,
-		"the owner-lock and number-read batch, the document-time read, the seed and version reads, "+
-			"the block-parent read, then the create's six write-phase trips through COMMIT"))
-	if len(report.Windows) != 1 {
-		t.Fatalf("project owner lock windows = %d, want one", len(report.Windows))
-	}
+	storetest.AssertXidGaps(t, report)
 }
 
 // A create naming a GitHub issue Dispatch already tracks answers that issue
@@ -718,7 +710,7 @@ func xidWindowIssueCloseWithOpenAsks(t *testing.T, f *xidFixture) {
 // document to settle first, so the close settles nothing before its transaction.
 func TestXidWindowsUnderTheParentStatusRule(t *testing.T) {
 	// Not parallel: the xid rig measures only in a test that runs alone in the process.
-	f := newXidFixture(t, testServerOptions{settle: 20 * time.Millisecond, parentStatusRule: true, createIndexDeferral: true}, "")
+	f := newXidFixture(t, testServerOptions{settle: 20 * time.Millisecond, parentStatusRule: true}, "")
 	runXidSteps(t, f, true, []xidStep{
 		{"issue create under a parent", xidWindowIssueCreateUnderAParent},
 		{"issue close with open asks", xidWindowIssueCloseUnderTheRule},

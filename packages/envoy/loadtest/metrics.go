@@ -16,7 +16,7 @@ import (
 // Dispatch's own /metrics, which the server serves on its API port (GET /metrics). The 5 s
 // sampler and the replay's bracket (readReplayMetrics) scrape it and keep every series whose name
 // starts with one of metricsPrefixes and no other: the
-// dispatch_* series and the created spec's index lag histogram in its sample (sample.Metrics), and
+// dispatch_* series in its sample (sample.Metrics), and
 // the advisory-lock timers of the first and the latest in-window scrape alone (lockScrapes). A
 // scrape it does not answer is a failed read. summarizeMetrics reduces the in-window samples to
 // the Pools and admission table, and summarizeAdvisoryLocks the lock timers to the Advisory locks
@@ -24,14 +24,9 @@ import (
 
 // advisoryLockPrefix names the two histograms Dispatch's advisory-lock registry times each lock
 // by (envoy_dispatch_advisory_lock_wait_seconds and _hold_seconds, labelled by the lock's row).
-// createdSpecIndexLagPrefix names the histogram of the time from an issue create's spec index debt
-// to its reconciliation's commit (docs' createdSpecIndexLag): its _bucket, _sum and _count series.
-const (
-	advisoryLockPrefix        = "envoy_dispatch_advisory_lock_"
-	createdSpecIndexLagPrefix = "envoy_dispatch_created_spec_index_lag_seconds"
-)
+const advisoryLockPrefix = "envoy_dispatch_advisory_lock_"
 
-var metricsPrefixes = []string{"dispatch_", advisoryLockPrefix, createdSpecIndexLagPrefix}
+var metricsPrefixes = []string{"dispatch_", advisoryLockPrefix}
 
 func metricKey(name string, labels map[string]string) string {
 	if len(labels) == 0 {

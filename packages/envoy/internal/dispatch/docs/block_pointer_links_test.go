@@ -75,47 +75,50 @@ func updatePointerTargets(t *testing.T, database *store.Store, typeName, attrNam
 	}
 }
 
-// writeIndexedDocument creates document slug of CORE-1 holding markdown as its version 1, written
-// and indexed in one transaction as an upload of a new document is, and returns its uuid.
+// writeIndexedDocument creates document slug of CORE-1 holding markdown as its version 1, written,
+// indexed and recorded in one transaction as an upload of a new document is (api's storeArtifact):
+// the version's artifact.created event, under which the index's store write is appended
+// (recordVersionEvent). It returns the document's uuid.
 func writeIndexedDocument(t *testing.T, database *store.Store, service *Service, slug, markdown string) string {
 	t.Helper()
 	prepared := mustPrepareSeed(t, markdown)
 	ctx := context.Background()
-	var id string
+	issue, alice := "CORE-1", model.Actor{Kind: "user", ID: "alice"}
+	artifact := model.Artifact{IssueKey: &issue, Project: "CORE", Slug: slug, Name: slug + ".md", Kind: "doc", CreatedBy: alice}
 	if err := database.Pool.QueryRow(ctx, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
 		values ('CORE-1', 'CORE', $1, $1 || '.md', 'doc', false, '{"kind":"user","id":"alice"}')
-		returning id::text
-	`, slug).Scan(&id); err != nil {
+		returning id::text, ref_key, created_at
+	`, slug).Scan(&artifact.ID, &artifact.RefKey, &artifact.CreatedAt); err != nil {
 		t.Fatalf("create document %s: %v", slug, err)
 	}
 	if err := joinedWrite(service, func(ctx context.Context) error {
-		written, err := service.SeedText(ctx, id, prepared, model.Actor{Kind: "user", ID: "alice"})
+		written, err := service.SeedText(ctx, artifact.ID, prepared, alice)
 		if err != nil {
 			return err
 		}
 		tx, _ := txFromContext(ctx)
-		if _, err := tx.Exec(ctx, `
+		version := model.Version{Number: 1, Authors: []model.Actor{alice}}
+		if err := tx.QueryRow(ctx, `
 			insert into artifact_versions (artifact_id, number, markdown, authors)
 			values ($1, 1, $2, '[{"kind":"user","id":"alice"}]')
-		`, id, written); err != nil {
+			returning created_at
+		`, artifact.ID, written).Scan(&version.CreatedAt); err != nil {
 			return err
 		}
-		_, write, err := service.IndexDocumentReferences(ctx, id, 1, written)
+		changes, stated, err := service.IndexDocumentReferences(ctx, artifact.ID, version.Number, written)
 		if err != nil {
 			return err
 		}
-		// The caller of IndexDocumentReferences appends the pass's tuples under the event that
-		// caused the write, as the version-write and reconciliation paths do (block_index.go's
-		// Caused). This helper writes no event, so the tuples carry the store's sentinel, which
-		// is what a version no event recorded leaves. Without this the rows and their nodes are
-		// written but the tuples are not, and the graph_edges tuple arm, which answers every row
-		// that names its node, would answer nothing for this document.
-		return causeInWritePhase(ctx, tx, write, graphstore.NoEvent)
+		artifact.Versions = []model.Version{version}
+		return recordVersionEvent(ctx, tx, service, artifact.ID, model.Event{
+			IssueKey: &issue, Type: "artifact.created", Actor: alice,
+			Payload: ArtifactCreatedEventPayload(artifact, changes),
+		}, stated)
 	}); err != nil {
 		t.Fatalf("write document %s: %v", slug, err)
 	}
-	return id
+	return artifact.ID
 }
 
 // editIndexedDocument applies ops to the document and writes the version they leave, as an agent's
@@ -388,7 +391,7 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			markdown: "Per " + r1 + ".\n\n" + claimPointing("c1", r1, "It holds."),
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
 				paragraph := holderOf(t, service, checks, "Per ")
-				tree.Children[1].Attrs[pmdoc.BlockIDAttr] = paragraph
+				tree.Children[1].Attrs.BlockID = pmdoc.Some(paragraph)
 				return paragraph
 			},
 			want: func(id string) []string { return []string{"mentions " + id + " CORE-1/target#r1"} },
@@ -397,7 +400,7 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			name:     "a claim, then a claim",
 			markdown: claimPointing("c1", r1, "It holds.") + "\n" + claimPointing("c2", r2, "So does this."),
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
-				tree.Children[1].Attrs[pmdoc.BlockIDAttr] = "c1"
+				tree.Children[1].Attrs.BlockID = pmdoc.Some("c1")
 				return "c1"
 			},
 			want: func(id string) []string { return []string{"serves " + id + " CORE-1/target#r1"} },
@@ -408,8 +411,8 @@ func TestARepeatedBlockIDWritesPointersOnlyFromItsNode(t *testing.T) {
 			repeat: func(t *testing.T, service *Service, checks string, tree *pmdoc.Node) string {
 				// The list item's id is not written in markdown, so the claim's value changes too,
 				// which the version must write.
-				tree.Children[0].Children[0].Attrs[pmdoc.BlockIDAttr] = "c1"
-				tree.Children[1].Attrs["serves"] = []any{r2}
+				tree.Children[0].Children[0].Attrs.BlockID = pmdoc.Some("c1")
+				tree.Children[1].Attrs.Block["serves"] = []string{r2}
 				return "c1"
 			},
 			want: func(id string) []string { return []string{"serves " + id + " CORE-1/target#r2"} },
@@ -484,7 +487,7 @@ func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 			writeIndexedDocument(t, database, service, "target", ":::requirement{#r1}\nOne.\n:::\n")
 			checks := writeIndexedDocument(t, database, service, "checks", claimPointing("c1", r1, "It holds."))
 			editLiveTree(t, service, checks, func(tree *pmdoc.Node) *pmdoc.Node {
-				tree.Children[0].Attrs[pmdoc.BlockIDAttr] = test.id
+				tree.Children[0].Attrs.BlockID = pmdoc.Some(test.id)
 				return tree
 			})
 			if err := joinedWrite(service, func(ctx context.Context) error {
@@ -524,7 +527,7 @@ func TestATypedBlockIDReadsBackFromTheMarkdownAsTheTreeHoldsIt(t *testing.T) {
 			if err != nil {
 				t.Fatalf("version 2 of checks.md = %q, which does not read back: %v", markdown, err)
 			}
-			if id := read.Children[0].Attrs[pmdoc.BlockIDAttr]; id != test.written {
+			if id, held := read.Children[0].Attrs.BlockID.Get(); !held || id != test.written {
 				t.Fatalf("version 2 of checks.md = %q, whose claim reads back with id %q, want %q", markdown, id, test.written)
 			}
 		})

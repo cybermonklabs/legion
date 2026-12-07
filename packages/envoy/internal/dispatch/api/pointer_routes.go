@@ -148,21 +148,12 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	// An append and a retarget assert a prevented_by at to; a retraction asserts nothing. The node
-	// the tuple goes out of may be a block of the issue's new spec, and to a check of any issue's:
-	// each spec among theirs that still owes its create's index is paid under the issues' owner
-	// locks first (payOwedSpecIndexes).
-	issues := []string{key}
+	// An append and a retarget assert a prevented_by at to; a retraction asserts nothing.
 	if input.Kind == graphstore.TuplePreventedBy && input.Action != pointerRetract {
-		if issues, err = lockReasoningOwners(ctx, tx, key, []string{input.To}); err != nil {
+		if err := lockReasoningOwners(ctx, tx, key, []string{input.To}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-	}
-	published, err := s.payOwedSpecIndexes(ctx, tx, issues...)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
 	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
@@ -211,6 +202,5 @@ func (s *server) writePointer(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	published()
 	WriteJSON(w, http.StatusOK, answer)
 }

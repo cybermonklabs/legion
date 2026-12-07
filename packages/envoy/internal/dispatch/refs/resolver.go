@@ -148,7 +148,12 @@ func writerOf(raw []byte) (model.Actor, error) {
 // the write's own transaction aborts that transaction, so the write fails at its next statement
 // whatever this answers.
 func (r *Reader) Mentions(body string) []text.Located {
-	mentions := text.PrepareMentions(body, r.origins)
+	return r.ResolveMentions(text.PrepareMentions(body, r.origins))
+}
+
+// ResolveMentions resolves a text scan prepared against this reader's server origins, without
+// scanning the text again. Its database reads and failure rule are the same as Mentions'.
+func (r *Reader) ResolveMentions(mentions text.PreparedMentions) []text.Located {
 	located, err := mentions.Resolve(r)
 	if err != nil {
 		// Unreachable: r answers every failure as nothing resolved and returns none. A build

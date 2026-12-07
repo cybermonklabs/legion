@@ -33,9 +33,11 @@ Every attempt of one press sends that one token, because the idempotency key cov
 A first upload of a name replaces no version and names no token, and neither does a document whose tree is outside the Proof schema: it renders no markdown and so has no token, and an upload is how it is repaired.
 Any other failure of that read ends the upload and says so, rather than uploading with no token: the page does not know what it would be replacing.
 
-Dispatch publishes `artifact.references_indexed` after committing an issue spec's first block
-and reference index.
-The event is on the issue's stream, with the document in `payload.artifact_id`.
+Dispatch publishes `artifact.references_indexed` after committing the late block and reference
+index of a document version whose write left it to the reconciliation, such as a version of more
+than 2,000 blocks.
+The event is on the version's own stream (its issue's, or the document's own for a project
+document), with the document in `payload.artifact_id`.
 That event refreshes the document's panel, its block reads (including cached 404s), and names
 reads that cite its owner, so an already mounted citation takes the indexed block's words
 without a reload or a focus change.
@@ -70,6 +72,7 @@ The editor takes the host's optional `highlightCode` callback and applies token 
 Without that callback it adds no colours, and highlighting writes no document text or collaboration updates.
 Existing editor colours stay mapped through edits until fresh tokens arrive.
 Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
+A read-only block keeps the keyboard focus it holds, its sideways scroll and the reader's selection when its colours arrive.
 Read-only code tokens inside search hits inherit the search mark's foreground colour.
 Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
 
@@ -241,8 +244,10 @@ rows are
 `e2e/layout-rule.stub.e2e.ts`, in the stubbed layer on every pull request: their HTTP answers are
 recorded as every stubbed row's are, and the document and live sockets beside the HAR
 (`e2e/layout-sockets.ts`); `bun run e2e:stub:record -- layout-rule.stub` records them again after
-a change to the stress layer. The rows draw the app's font stacks in faces committed under
-`e2e/fonts/` (each directory holds its licence), the faces CI resolves for them: the root's
+a change to the stress layer. Before the next width, the row moves the pointer to the viewport
+origin so a resize does not open a link preview at the previous click's position.
+The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each directory holds
+its licence), the faces CI resolves for them: the root's
 `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows)
 in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams'
 `JetBrains Mono` in DejaVu Sans Mono. A reading fails if any of them does not load. The rows run

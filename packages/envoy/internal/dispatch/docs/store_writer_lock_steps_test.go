@@ -37,14 +37,16 @@ const storeStepWait = 30 * time.Second
 //
 //   - the block-index tick's pass over an owed document (indexOwedDocument), which takes the
 //     document's owner lock in its read phase and, in its write phase, the document's
-//     document_block_versions row (the block index's queueStand), the blocks' nodes in ascending
-//     (kind, id), then their document_blocks rows; it then appends what the index stated under
-//     the event that recorded the version, an event the log held before the tick began
-//     (graphstore.QueueCaused), so it appends no event of its own and its tuples' cause is in the
-//     log before any step of it;
+//     document_block_versions row (the block index's queueStand); it then appends the
+//     settlement's artifact.references_indexed event, since the pass is the version's first
+//     index, before any row it writes, each of which takes that event's id as its stamp in its
+//     own statement (refs' BlockIndexing.QueueAnnounced), then takes the blocks' nodes in
+//     ascending (kind, id), then their document_blocks rows, and then the tuples. The tuples keep
+//     the event that recorded the version as their graph cause (graphstore.QueueCaused);
 //   - a settlement that writes a version (commitVersion): the owner lock, then, first in its write
-//     phase, the document's fence row (lockSettlementFence), the block index as the tick runs it,
-//     the artifact.version event, and then what the index stated under it (appendEvents);
+//     phase, the document's fence row (lockSettlementFence), the block index as the tick runs it
+//     but with no event of its own, the artifact.version event, and then what the index stated
+//     under it (appendEvents);
 //   - a settlement that opens an ask a session wrote as a block (createAskBlock, then
 //     appendEvents): the owner lock, the fence row, the ask's node and its asker's node, the
 //     session's, in one statement in ascending (kind, id) and marked for their cause before the
@@ -261,11 +263,14 @@ func (r *docsWriterRig) tick() docsWriter {
 				hold: holdFenceRow, at: docsStandStatement,
 				takes: []docsTableLock{{"document_block_versions", docsRowExclusiveMode}},
 			},
+			// The settlement's event comes right after the fence and before every row the pass
+			// writes, each of which takes its id as the row's stamp in its own statement.
+			docsEventAppendStep(),
 			docsBlockNodesStep(),
 			docsBlockRowsStep("the block nodes"),
 			{
-				// The tuples carry the artifact.created that recorded the version, which the log
-				// held before the tick began, so no event of this path orders them.
+				// The tuples keep artifact.created as their graph cause, while their reference
+				// stamp names the settlement event appended right after the fence.
 				name: "the block index's tuple append", order: docsTupleStep, fenced: true,
 				hold: holdDocsTableWrites("graph_tuples"), at: docsTupleStatement,
 				takes: []docsTableLock{{"graph_tuples", docsRowExclusiveMode}},

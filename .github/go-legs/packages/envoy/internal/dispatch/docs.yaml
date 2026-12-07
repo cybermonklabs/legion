@@ -97,7 +97,7 @@
   - TestARebuildAnnouncesTheDocumentsChange  # 0.9 s
   - TestARebuildFromTheLatestVersionRestoresItWhateverItWeighs  # 3.6 s
   - TestARebuildWhoseSeedPassesTheItemCapIsRefusedAsTooLarge  # 13.1 s
-  - TestAReconciledLinkKeepsItsPlaceInSince  # 1.1 s
+  - TestAReconciledLinkAppearsAfterItsVersionEventInSince  # 1.1 s
   - TestARefusedPeerUpdateLeavesTheRoomAsItsOtherPeersHoldIt  # 0.8 s
   - TestARemoteUpdateCreditsNoLocalPeerAndAttributesNoAskBlock  # 1.1 s
   - TestAReopenedDocumentsNextVersionCreditsOnlyItsOwnAuthor  # 0.6 s

@@ -247,14 +247,14 @@ takes its priority from it, since their priority stays P0. The event is quiet: i
 shown it. The stream keeps it, so a reader that follows each issue's priority, such as the Legion
 daemon, reads it there.
 
-When Dispatch settles an issue's unpaid spec-index create debt, it appends `artifact.references_indexed` on that issue's stream.
+When Dispatch's block-index reconciliation first indexes a document version whose write left its block index to it (a version of more than 2,000 blocks, or one whose tree does not render as its markdown), it appends `artifact.references_indexed` on the version's own stream: its issue's for an issue document, the document's own for a project document.
 The payload names the document by `artifact_id` and the targets whose reference reads may have changed in `references_changed`.
 The event is quiet and records no new version.
-Its id stamps the spec's mentions, including mentions an older build indexed while create debt remained.
-The graph facts keep `issue.created` as their cause.
+Its id stamps the mentions that index writes, so a mention feed whose cursor passed the version's own event still reads them.
+The graph facts keep the version's own event as their cause.
 
-Other deferred versions and re-indexes append no settlement event.
-They preserve existing provenance and use the original version event to fill missing stamps on newly indexed mentions, or leave them empty without one.
+A rebuild or re-index of a version already indexed appends no settlement event.
+It preserves existing provenance and uses the original version event to fill missing stamps on newly indexed mentions, or leaves them empty without one.
 
 Every `ask.*` event payload (`ask.opened`, `ask.edited`, `ask.answered`, `ask.resolved`,
 `ask.handed_back`, `ask.asked_of`, `ask.anchor_refreshed`, `ask.follower_added` and

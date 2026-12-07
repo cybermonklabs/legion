@@ -17,19 +17,34 @@ It uses the proposed blocks for a pointer into the writing document and the bloc
 It reads the block index and checks the missed documents for index debt in one statement, so settlement cannot clear the debt between those reads.
 When the index version is null or below the latest version, it resolves any remaining misses from that version's blocks.
 
-With `DISPATCH_CREATE_INDEX_DEFERRAL=on`, after the create commits, `indexOwedDocument` reads the spec's blocks before opening its transaction and resolves its references under the document owner's lock. A self-reference can see the issue and spec rows because the create has committed.
-It writes the block index, the links and their excerpts, and the blocks' graph facts together.
-
-With the deferral off, the default, the create resolves the spec's references in its own transaction, under the project's owner lock, as every version write resolves its own (`docs.Ledger.IndexCreatedSpec`), before its write phase inserts the issue's and the spec's rows.
+An issue create resolves the spec's references in its own transaction, under the project's owner lock, as every version write resolves its own (`docs.Ledger.IndexCreatedSpec`), before its write phase inserts the issue's and the spec's rows.
 `createIssueFrom` registers the spec's address (`RegisterPendingArtifact`, above) and the issue's key (`RegisterPendingIssue`) on the ledger, and a reference read of the transaction answers for those queued rows from it as for stored ones (`refs.Pending`, merged by `resolveIssueTargets` and `scanArtifactTargets`), so a self-reference resolves to the issue and the spec the create is writing.
+A spec of more than 2,000 blocks still indexes its document mentions and typed nodes in the create; its remaining blocks and their links are left to `indexOwedDocument` after the commit, under the document owner's lock.
 
-On settlement of unpaid create debt, the spec's rows in `refs` and `block_refs` take the `artifact.references_indexed` event's id as their `source_seq`.
+Only a document registered pending by this transaction (`Ledger.RegisterPendingArtifact`) starts with known-empty block, reference and excerpt records on the ledger.
+The caller registers only a UUID minted in that transaction: by the create's owner-lock-and-number statement, or by `QueueNewArtifact` for a new-document upload.
+The index skips six stored-state reads: blocks, block references, the block stand, cited blocks, held reference targets and moved excerpts.
+Later indexing sees the ledger's queued blocks, links, stand, reference targets and excerpt records, never an empty answer substituted for them.
+`BlockIndexing.CitedBy` reads queued citations, and `ExcerptIndex` keeps the record rule's per-row stamps, freshness and owed state across those plans.
+The block-parent comparison stays a read under the lock: it is keyed by the reference address, which an earlier document could have held (`heldBlockParentDifferences`).
+An upload or edit of an existing document, and settlement, has no pending registration and keeps those stored-state reads.
+
+The create prepares the mention scan and, for a spec of 2,000 blocks or fewer, the indexable blocks' hashes and excerpt cuts before any create lock (`docs.PrepareSeed`, `PrepareBlockTexts`); a new-document upload prepares them inside its transaction.
+They use the server's static origins for dashboard URLs.
+Each mentioned target's excerpt is still cut under the lock (`refs.MentionExcerpts`).
+`Reader.ResolveMentions` still resolves the prepared candidates in the indexing transaction, and `PlanBlocks` consumes the prepared block text through its ordinary plan.
+Every other version keeps that plan's existing text work.
+An ask repair that changes the seed refreshes the prepared products before they are consumed.
+
+When the reconciliation first indexes a version whose write left its block index to it, or one an older build wrote, it appends an `artifact.references_indexed` event right after the block index's revision fence and before any row it writes (`BlockIndexing.QueueAnnounced`).
+Each row the pass inserts in `refs` and `block_refs` takes that event's id as its `source_seq` in its insert (`Replacement.Stamped`, `VersionBlocks.Stamp`), and each `block_refs` row of the version the pass updates that holds none takes it in that same update.
 New block-link tuples take the same id as their `legacy_source_seq`.
-Mentions an older build indexed while create debt remained are restamped too.
-The graph facts keep `issue.created` as their cause.
+The graph facts keep the version's own event as their cause.
 
-Other deferred versions and re-indexes append no settlement event.
-They preserve existing provenance and fill missing stamps on newly indexed mentions from the original version event, or leave them empty without one.
+A rebuild or re-index of a version already indexed appends no settlement event.
+It preserves existing provenance, and each mention it inserts takes the original version event in its insert, or no stamp without one.
+On the document's first block index a new block mention takes its target's `refs` row's source event instead, where that row holds one (`VersionBlocks.Stamp`).
+The re-index also stamps with the original version event, where there is one, a row of the version an earlier write left unstamped (`docs.stampVersionEvent`).
 
 A comment's scope is one recursive statement at any reply depth (`commentScope`, `scope.go`): from the comment it walks the chain of `reply_to` up, each hop under the reader's visibility predicate and a cycle check over the path it walked, to the first comment that names a document itself (`commentOwnScope`: the document its anchor names, read through `store.CastableUUID`, else the one that owns it, else the scope of the ask it replies to) or to the thread's root, whose issue's spec it then is, in `scopeStep`'s order. A document the reader may not see ends the walk as none, never at a visible ancestor, and a comment the reader may not see ends it as a comment no row holds does. The same statement answers the source's owner (the comment's `issue_key`, else its `artifact_id`), that owner's revision in `question_owner_revisions`, and whether any comment or ask the walk read has another owner than the source's (`ScopeMeta.CrossedOwner`), which leaves the question map with no `ETag` (`dispatch-api`). `ScopeOf` (`scopeOf`) returns `ScopeMeta`; its statements for an ask and an issue message answer the same owner and revision in the statement that reads their scope (`ownerRevisionSQL`), and the index-time resolver (`Reader.scope`) reads `Document` alone from `scopeOf`.
 

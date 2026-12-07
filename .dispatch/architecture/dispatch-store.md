@@ -45,9 +45,9 @@ A deferred trigger at COMMIT may take `priority_members_lock`; no writer holds t
 An issue create (`createIssueFrom`) takes its project's owner lock, reads and then updates `next_number`, and takes the board's rank lock before it locks the parent row or inserts the issue.
 The update of the number is the exception to taking the rank lock before row locks and writes.
 The create's append to the new issue takes no owner lock (`events.Broker.QueueAppendForNewIssue`).
-The create writes its spec's typed nodes in that transaction under the project's owner lock: decisions and readings with their tuples and typed-tie `block_refs` projections, and native ask initialization with each ask's node, row, follow, references, parts, shaped ties and rolling-build block-attribute repair.
+The create writes its spec's whole index in that transaction within the inline bound (`docs.Ledger.IndexCreatedSpec`); past the bound its blocks remain owed and its typed nodes are still written inline.
+Native ask initialization includes each ask's node, row, follow, references, parts, shaped ties and rolling-build block-attribute repair.
 Decision and reading facts carry `issue.created`; each ask's own facts carry its `ask.opened`.
-The ordinary spec block index, mentions, excerpts and block graph remain owed in `document_block_versions` until after-commit reconciliation.
 A board PATCH (`writeIssue`) resolves its writer's credential once and reads `PlaceOnBoard` before taking locks.
 A missing or hidden named neighbour is left out of the owner-lock set and gets the same `400 RANK_INPUT` refusal, even if its row appears meanwhile.
 An unequal-rank move writes the moved issue alone and takes only its project's rank lock.
@@ -71,6 +71,11 @@ A priority create takes the list's rank lock in `prioritystore.RankAt` before it
 A priority PATCH (`patchPriorityFrom`) takes the same lock before `prioritystore.ReadForWrite` or `SetAttributes` can lock or write the row, and passes the held lock to `prioritystore.Move`.
 `TestEachRankWriteTakesTheRankLockInTheOneOrder` (`api/rank_lock_order_test.go`) checks the SQL order.
 The previous release uses the same rank lock keys but can take the locks in a different order during a roll (`cmd/dispatch/README.md`, "Two builds at once").
+
+The owner-lock hold regression uses `storetest.AssertXidGaps`: it requires one lock-to-commit window and applies the rig's gap verdict without imposing a statement count.
+It logs every statement and gap even on a pass.
+A kernel that cannot supply the rig's clocks, such as gVisor, is reported as not judging gaps; a CI run requiring gap judgment still fails there.
+Other xid-window tests retain their declared statement shapes (`AssertXidWindows`).
 
 Each process names protocol 1 (`store.OwnerLockProtocol`) at registration in `server_processes` (`processes.admit`) and at publication in `dashboard_builds` (`dashboard.Publish`).
 A publish of a build that `dashboard_builds` already holds moves only that row's `last_started_at`, so the row keeps the protocol of the publish that stored it first.
@@ -229,6 +234,14 @@ A reader's `source_seq` window filters those rows before the arm reads the block
 The newest tuple is read through `graph_tuples_current`, or through `graph_tuples_as_of_out` for a `delivered_to` link, a name a `block[]` attribute may take and which `graph_tuples_current` leaves out; the edge takes that tuple's time and stands only while it asserts.
 The tuple arm keeps every other relation the store answers: its class `store`, tested first and answered with no projection row (a `changed_by_run`, `has_kind`, `triggered_by`, `constrained_by` or `prevented_by`, and a `part_of` or `authored_by` out of an interaction, a lens, a risk or a constraint; a requirement block's `constrained_by` has no `block_refs` row, so only this arm answers it), and an ask's `shaped` with its tuple's `legacy_source_seq`.
 The `lens_block` arm after it answers those relations out of a finding of a lens as `20261126050007` states it, and the view's seven columns, its other arms and the tuples' causes are unchanged.
+
+Migration `20261203111020_graph_supertags_ask_waits_on_person` adds `waits_on_person: true` to the `ask` supertag and appends the tuple for that value.
+It uses the supertag attributes left by `20261201193844_graph_supertags_version_15` and keeps block schema version 15.
+The pre-deploy sizing census runs before that migration, so its `ask_copy` count uses the embedded manifest's waiting types when the store marks none.
+The server applies the migration before it installs the store's block schema.
+The previous build ignores the new JSON field and still treats only `ask` as waiting on a person.
+To roll back this release, roll back the image and leave the node and tuple in the store.
+A migration that makes another type wait on a person must also replace `search_document_text`, which strips fenced `:::ask{…}` blocks from search text by name.
 
 It holds the keyword table of each past version of the searchable text, in three tables with no foreign key (`20261120021308_search_text_versions`, `20261202072449_search_text_versions_spec`).
 `search_text_versions` holds one row for each version of the text that keyword search reads of an issue, a comment, an issue message or an ask; a new version is a new row.

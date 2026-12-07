@@ -83,12 +83,14 @@ func TestCoverageFlagsARequirementWithNoCheckUntilACheckServesIt(t *testing.T) {
 	}
 }
 
-// A Verification document uploaded while a new spec's create debt is still owed, the create's index
-// deferral on, can serve a requirement of that spec and is refused a block the spec does not hold,
-// and coverage counts the check once the spec's index settles.
+// A Verification document uploaded while a new spec's block index is still owed - a spec past the
+// inline bound, which its create leaves to the block-index reconciliation, the bound lowered to one
+// block (deferBlockIndexBlocks) - can serve a requirement of that spec, read off its latest stored
+// version, and is refused a block the spec does not hold, and coverage counts the check once the
+// spec's index settles.
 func TestVerificationCanServeARequirementBeforeTheSpecsBlockIndexSettles(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, createIndexDeferral: true})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, deferBlockIndexBlocks: 1})
 	issue := createInteractionIssue(t, handler, "COV", "Coverage while owed", twoRequirements)
 	owner := "/api/v1/issues/" + issue.Key
 	spec := "dispatch://" + issue.Key + "/spec"

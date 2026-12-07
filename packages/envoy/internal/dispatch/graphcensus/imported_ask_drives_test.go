@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -421,11 +422,6 @@ func askDrives(t *testing.T, r *writersRig) []graphcensus.StoreDrive {
 			if err := r.documents.SettleIssueDocuments(ctx, issue); err != nil {
 				t.Fatalf("settle the documents of %s: %v", issue, err)
 			}
-			// Settlement opens ask blocks but need not change this new spec's version.
-			// Settle its separate create-index debt before measuring the conversion.
-			if _, err := r.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
-				t.Fatalf("index the newly created spec before converting %s: %v", issue, err)
-			}
 			rows, err := r.database.Pool.Query(ctx, `select block_id from document_blocks where artifact_id = $1::uuid and type = 'heading'`, decisions)
 			if err != nil {
 				t.Fatalf("read the headings of decisions.md: %v", err)
@@ -518,7 +514,7 @@ func (r *writersRig) earlierDecisionsDocument(t *testing.T, issue, project, mark
 	`, issue, project).Scan(&document); err != nil {
 		t.Fatalf("write the decisions document of %s: %v", issue, err)
 	}
-	prepared, err := docs.PrepareSeed(markdown)
+	prepared, err := docs.PrepareSeed(markdown, text.NewOrigins(writersServerURL))
 	if err != nil {
 		t.Fatalf("prepare the decisions document's first text: %v", err)
 	}
@@ -595,7 +591,7 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 			return
 		}
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); child.Type == "ask" && id == block && len(child.Children) > 0 {
+			if child.Type == "ask" && child.ID() == block && len(child.Children) > 0 {
 				child.Children[0].Children = nil
 				emptied = pmdoc.Update(txn, fragment, tree)
 				return

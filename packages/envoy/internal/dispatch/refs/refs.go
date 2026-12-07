@@ -21,6 +21,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -111,6 +112,9 @@ type Replacement struct {
 	// forms says the replacement's settle deletes the source's rows of the forms queues as well as
 	// the whole grammar's (SettlingForms).
 	forms bool
+	// stamp is the source event each new edge takes in its insert (Stamped), graphstore.NoEvent
+	// for none.
+	stamp int64
 }
 
 // PlanReplace plans the reconciliation of fromKind/fromID's references with found against the
@@ -189,9 +193,22 @@ func (r Replacement) SettlingForms() Replacement {
 	return r
 }
 
+// Stamped is the replacement inserting each new edge with stamp as its source_seq, in the insert
+// itself: an event's id, or graphstore.LatestEvent for an event the write phase appended before
+// the replacement (store.LatestEventID). It is for a writer whose event is known before it writes
+// the edges, the late index of a version (docs' indexOwedDocument), so no statement after the
+// insert stamps them; a writer that appends its event after the replacement stamps them there
+// (QueueStamp). graphstore.NoEvent leaves the new edges with none. A surviving edge keeps its
+// source_seq either way.
+func (r Replacement) Stamped(stamp int64) Replacement {
+	r.stamp = stamp
+	return r
+}
+
 // Queue queues the replacement's writes on a write phase's batch: the delete of the edges found no
-// longer names, the insert of the new ones, and the settlement of what the source owes the
-// re-index queues (queueSettleSourceOwed). A surviving edge keeps its created_at and source_seq.
+// longer names, the insert of the new ones, with the replacement's stamp where it has one
+// (Stamped), and the settlement of what the source owes the re-index queues
+// (queueSettleSourceOwed). A surviving edge keeps its created_at and source_seq.
 func (r Replacement) Queue(b *store.WriteBatch) {
 	b.Queue("clear references", `
 		delete from refs
@@ -203,11 +220,11 @@ func (r Replacement) Queue(b *store.WriteBatch) {
 	`, r.fromKind, r.fromID, r.kinds, r.ids, nodeKinds)
 	if len(r.kinds) > 0 {
 		b.Queue("write reference", `
-			insert into refs (from_kind, from_id, to_kind, to_id, created_at)
-			select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now())
+			insert into refs (from_kind, from_id, to_kind, to_id, created_at, source_seq)
+			select $1, $2, target.kind, target.id, coalesce($5::timestamptz, now()), `+graphstore.CauseOf("$6::bigint")+`
 			from unnest($3::text[], $4::text[]) as target(kind, id)
 			on conflict (from_kind, from_id, to_kind, to_id) do nothing
-		`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt)
+		`, r.fromKind, r.fromID, r.kinds, r.ids, r.insertedAt, ownStampArg(r.stamp))
 	}
 	queueSettleSourceOwed(b, r.fromKind, r.fromID, r.forms)
 }
@@ -359,6 +376,18 @@ func queueStamp(b *store.WriteBatch, fromKind, fromID string, eventID *int64) {
 		return
 	}
 	b.Queue("stamp block references", blockRefs, blocksArgs...)
+}
+
+// ownStampArg is the source event a row takes in the statement that writes it, where its writer
+// knows the event before it writes (Replacement.Stamped, VersionBlocks.Stamp), as that statement
+// binds it and reads it through graphstore.CauseOf: null, none, for graphstore.NoEvent; the id
+// the events sequence left (store.LatestEventID) for graphstore.LatestEvent, an event the write
+// phase appended before the statement; and else the event's own id.
+func ownStampArg(stamp int64) *int64 {
+	if stamp == graphstore.NoEvent {
+		return nil
+	}
+	return &stamp
 }
 
 // CountedChangeLimit bounds the targets of one kind (issue, ask, artifact, block) an event names,

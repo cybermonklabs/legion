@@ -175,6 +175,72 @@ func readStoredRefs(t *testing.T, database *store.Store, artifactID string) map[
 	return out
 }
 
+// versionEventStamps is, for each refs row of document artifactID, the ids of the events that
+// recorded the first version of the document written at or after the row: the version whose write
+// inserted the row, which dates the row with that version's own time (IndexDocumentReferences), or,
+// for a row a test inserted itself, the next version, whose write stamps each row of the document
+// that holds no source_seq yet (refs.QueueStamp). An event records a version where it is that
+// version's artifact.version, or version 1's artifact.created, as the upload route appends them
+// (api's storeArtifact).
+func versionEventStamps(t *testing.T, database *store.Store, artifactID string) map[refs.Target][]int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select r.to_kind, r.to_id, array(
+			select e.id from events e
+			where e.type = 'artifact.version' and e.payload->>'artifact_id' = r.from_id
+			      and e.payload->'version'->>'number' = v.number::text
+			   or v.number = 1 and e.type = 'artifact.created' and e.payload->'artifact'->>'id' = r.from_id
+			order by e.id)
+		from refs r
+		cross join lateral (
+			select min(number) as number from artifact_versions
+			where artifact_id = r.from_id::uuid and created_at >= r.created_at
+		) v
+		where r.from_kind = 'artifact' and r.from_id = $1
+	`, artifactID)
+	if err != nil {
+		t.Fatalf("read the version events of the refs of %s: %v", artifactID, err)
+	}
+	defer rows.Close()
+	out := map[refs.Target][]int64{}
+	for rows.Next() {
+		var target refs.Target
+		var events []int64
+		if err := rows.Scan(&target.Kind, &target.ID, &events); err != nil {
+			t.Fatalf("scan the version events of a ref of %s: %v", artifactID, err)
+		}
+		out[target] = events
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the version events of the refs of %s: %v", artifactID, err)
+	}
+	return out
+}
+
+// versionEventOf is the id of the one artifact.version that recorded version number of document
+// artifactID, as the upload route appends it (api's storeArtifact, uploadDocumentVersion).
+func versionEventOf(t *testing.T, database *store.Store, artifactID string, number int) int64 {
+	t.Helper()
+	var events []int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		select array(
+			select id from events
+			where type = 'artifact.version' and payload->>'artifact_id' = $1 and (payload->'version'->>'number')::int = $2
+			order by id)
+	`, artifactID, number).Scan(&events); err != nil || len(events) != 1 {
+		t.Fatalf("the artifact.version events of version %d of %s are %v (%v), want one", number, artifactID, events, err)
+	}
+	return events[0]
+}
+
+// sourceSeqText is a source_seq as a failure prints it: the event's id, or null for none.
+func sourceSeqText(seq *int64) string {
+	if seq == nil {
+		return "null"
+	}
+	return fmt.Sprint(*seq)
+}
+
 func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *Service, artifactID string, version int, requireStamp int) {
 	t.Helper()
 	ctx := context.Background()
@@ -189,6 +255,7 @@ func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *
 	reader := refs.NewReader(ctx, database.Pool, record.Writer, "artifact", artifactID, service.origins)
 	want := refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), service.origins)
 	got := readStoredRefs(t, database, artifactID)
+	recorded := versionEventStamps(t, database, artifactID)
 	if len(got) != len(want) {
 		t.Fatalf("document %s has %d refs rows, want %d from MentionExcerpts", artifactID, len(got), len(want))
 	}
@@ -204,8 +271,10 @@ func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *
 		if requireStamp > 0 && *row.ExcerptVersion != requireStamp {
 			t.Fatalf("document %s target %v excerpt_version = %d, want %d", artifactID, target, *row.ExcerptVersion, requireStamp)
 		}
-		if row.SourceSeq != nil {
-			t.Fatalf("document %s target %v source_seq = %d, want nil (uploadDocumentVersion appends no event)", artifactID, target, *row.SourceSeq)
+		if stamps := recorded[target]; len(stamps) != 1 {
+			t.Fatalf("document %s target %v: the first version written at or after the row is recorded by the events %v, want one", artifactID, target, stamps)
+		} else if row.SourceSeq == nil || *row.SourceSeq != stamps[0] {
+			t.Fatalf("document %s target %v source_seq = %s, want %d, the event that recorded the first version written at or after the row", artifactID, target, sourceSeqText(row.SourceSeq), stamps[0])
 		}
 		expected, ok := want[target]
 		if !ok {
@@ -256,8 +325,9 @@ func largeListSuffix(items int) string {
 
 // A rendered version write touches only the mention rows whose excerpt changed. A large version,
 // with no process of the release before in the fleet, owes its document in one row
-// (refs.OweExcerpts) and writes no mention row in the upload request; its drains, in either order,
-// write the row whose excerpt changed and the new edge once each and the unchanged row not at all,
+// (refs.OweExcerpts) and writes no excerpt in the upload request, whose one update of a mention
+// row is its stamp of the new edge it inserted; its drains, in either order, write the row whose
+// excerpt changed and the new edge once each and the unchanged row not at all,
 // with zero writes on a forms replay. An unrendered identical upload writes no mention row, and
 // neither do its drains: every cut is the one each row holds. Each owed row is gone once the
 // drains record the version. TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes
@@ -359,10 +429,24 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		if version := blockIndexAt(t, database, doc); version != nil {
 			t.Fatalf("%s: large version block index = %d, want nil (deferred past %d blocks)", order.name, *version, deferBlockIndexBlocks)
 		}
+		// The large upload updates the version's one new edge, CORE-104, once, and changes its
+		// source_seq alone, to the id of the upload's own artifact.version: main's upload inserts
+		// the new row with no source_seq (refs.Replacement.Queue) and stamps it in the same
+		// transaction once it appends that event (api/artifacts.go's storeArtifact, through
+		// queueStampedEvent and queueLoggedEventOn in api/write_queue.go, to refs.QueueStamp in
+		// refs/refs.go), as uploadDocumentVersion does (recordVersionEvent). It writes no excerpt
+		// column: it owes the document's excerpts in one row.
 		uploadUpdates, nextSeq := refsUpdatesSince(t, database, seq)
 		seq = nextSeq
-		if len(uploadUpdates) != 0 {
-			t.Fatalf("%s: large upload updated %d rows, want none: it owes the document in one row: %+v", order.name, len(uploadUpdates), uploadUpdates)
+		if len(uploadUpdates) != 1 || uploadUpdates[0].FromKind != "artifact" || uploadUpdates[0].FromID != doc ||
+			uploadUpdates[0].ToKind != "issue" || uploadUpdates[0].ToID != "CORE-104" ||
+			!slices.Equal(uploadUpdates[0].ChangedColumns, []string{"source_seq"}) {
+			t.Fatalf("%s: large upload updated %+v, want one update, of its new edge CORE-104, changing source_seq alone: it stamps the row it inserted with its event and owes the document's excerpts in one row",
+				order.name, uploadUpdates)
+		}
+		uploadEvent := versionEventOf(t, database, doc, 2)
+		if row := readStoredRefs(t, database, doc)[refs.Target{Kind: "issue", ID: "CORE-104"}]; row.SourceSeq == nil || *row.SourceSeq != uploadEvent {
+			t.Fatalf("%s: the large upload stamped CORE-104 with %s, want %d, the id of the upload's own artifact.version", order.name, sourceSeqText(row.SourceSeq), uploadEvent)
 		}
 		if owed := owedVersionOfDocument(t, database, doc); owed != 2 {
 			t.Fatalf("%s: large upload left the owed row at %d, want 2", order.name, owed)
@@ -546,8 +630,9 @@ func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
 // Beside the release before, each upload sets the 50 rows null, as that release's does, and the
 // drains write them again. On both, every target is answered alike (refs.StoredExcerpts, the read
 // of the references routes), by its text: the document's name between an upload and its drains,
-// and the cut of the version once they ran, every row holding it (assertStoredExcerptsEqualCut),
-// the freshness at the version and the owed row gone.
+// and the cut of the version once they ran, every row holding it and the stamp of the event that
+// recorded version 1, which wrote every row (assertStoredExcerptsEqualCut), the freshness at the
+// version and the owed row gone.
 //
 // Negative control: with replaceVersionRefs queuing refs.ClearExcerpts whatever the fleet holds,
 // the uploads on the database served alone update 50 rows each; with fleetOwesExcerptsByRow

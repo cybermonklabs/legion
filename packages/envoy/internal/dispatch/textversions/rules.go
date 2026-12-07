@@ -107,7 +107,7 @@ var unchangingTypes = map[string]string{
 	"child.removed":                             "a child issue is its parent's state, not its text",
 	"child.status":                              "a child's status is its parent's state, not its text",
 	"artifact.created":                          "no primary document is created by it: an issue's spec rides issue.created",
-	"artifact.references_indexed":               "indexing the issue's first version changes no text",
+	"artifact.references_indexed":               "a late block index of a version changes no text",
 	"artifact.renamed":                          "an issue's primary document is refused a rename (ARTIFACT_PRIMARY), and a name is no text the search reads",
 	"artifact.removed":                          "it changes no issue's title or primary document version",
 	"artifact.human_edited":                     "it changes no issue's title or primary document version",

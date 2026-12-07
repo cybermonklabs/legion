@@ -1,5 +1,0 @@
-kind: Added
-body: 'Dispatch reads `DISPATCH_CREATE_INDEX_DEFERRAL` once at boot and logs its value once (`dispatch: the create''s index deferral`). `off`, or unset, the default: an issue create writes its new spec''s whole block index, references and block graph in its own transaction, as before this release, `issue.created` names the spec''s new edges, and the create records no index debt. `on`: the create writes only the spec''s typed nodes in its own transaction and leaves the rest of its spec''s index to the block-index reconciliation after its commit. Any other value refuses the boot, naming the variable. The setting gates only the create''s deferral: an edit of a spec whose create still owes its index, a write route that names a block of such a spec, and the reconciliation pay that debt wherever it stands, whatever the setting, so a process with it off pays a debt one with it on left.'
-time: 2026-12-07T12:06:03Z
-custom:
-    Issue: pr6825

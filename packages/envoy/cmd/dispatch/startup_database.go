@@ -351,10 +351,6 @@ const createStagedLine = "dispatch: this test process creates the elements its b
 // keeps it from starting the keyword fill.
 const searchFillDeferredLine = "dispatch: the keyword fill is deferred; this process fills no keyword table"
 
-// createIndexDeferralLine is the line a process logs once at boot with the value of
-// DISPATCH_CREATE_INDEX_DEFERRAL its creates take (createIndexDeferral).
-const createIndexDeferralLine = "dispatch: the create's index deferral"
-
 // searchFillTables are the tables the keyword fill writes: search_text_versions, the keyword
 // table, and search_text_versions_fill, its cursor. searchFillTableHoldsRow writes their names into
 // SQL, so they are fixed here and never read from input. The fill's process also writes

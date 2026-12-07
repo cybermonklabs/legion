@@ -866,7 +866,7 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
-		f.documents.RunBlockIndexReconciliation(loopCtx, leases, nil)
+		f.documents.RunBlockIndexReconciliation(loopCtx, leases)
 	}()
 	defer func() {
 		stopLoop()

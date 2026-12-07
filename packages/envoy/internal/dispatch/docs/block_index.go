@@ -37,7 +37,6 @@ const (
 	blockIndexWindowBatch       = 200
 	blockIndexRetireBatch       = 500
 	blockIndexStep              = 2 * time.Second
-	blockIndexWakeGap           = 100 * time.Millisecond
 	BlockIndexReconcileInterval = 30 * time.Second
 )
 
@@ -49,10 +48,9 @@ const (
 // be that pass's memory and not the request's.
 const BlockIndexLease = "block-index"
 
-// BlockIndexOwedChannel wakes the reconciliation when an issue create leaves its spec owed.
-const BlockIndexOwedChannel = "dispatch_block_index_owed"
-
-// ReferencesIndexedEvent reports that a created spec's index debt has been settled.
+// ReferencesIndexedEvent is the event the block-index reconciliation appends when it indexes a
+// version no pass indexed before, on that version's own stream, naming the targets the pass
+// moved; its id stamps the rows the pass inserted (indexOwedDocument).
 const ReferencesIndexedEvent = "artifact.references_indexed"
 
 // BlockIndexCursors is where a tick's keyset reads start, as the tick before it left them
@@ -120,10 +118,17 @@ type BlockIndexTick struct {
 	// (migration 0122's trigger) and the version this tick would have indexed, or its own
 	// artifact's created_at where it holds no markdown version at all. Zero where none is owed.
 	//
-	// create_owed_at dates a new spec's deferred index, but other index debt still has
-	// no general owed-at timestamp. This backlog age uses the version's time (or the
-	// artifact's), so rebuilding a long-unchanged document makes it read older than
-	// the rebuild's mark. The created-spec lag histogram uses create_owed_at instead.
+	// Nothing dates the debt itself. document_block_versions is (artifact_id, version) and no
+	// more (migration 0121), and neither the trigger nor rebuild-refs writes a time when it
+	// sets the version back to null, so the age is measured from the write that owed the index
+	// rather than from the mark. The two differ only where a rebuild marks a document long
+	// after its last version, and then the debt reads older than it is, which is the safe
+	// direction for a backlog nobody is watching. The smallest change that would date the mark
+	// itself: an `owed_at timestamptz not null default now()` column on
+	// document_block_versions, written wherever the version goes back to null, with a partial
+	// index on it where version is null, which would also make the oldest debt one index
+	// lookup instead of a probe for each owed row. That needs a migration and its census file
+	// (store/README.md), which this change does not.
 	//
 	// A document that holds no markdown version is owed an index for ever: indexOwedDocument
 	// passes over it, so nothing settles its mark. Its age is therefore true and keeps
@@ -170,30 +175,25 @@ func (tick BlockIndexTick) OldestOwedDocumentAge(now time.Time) time.Duration {
 // of its own blocks (comment_block_state, message_block_state and ask_block_state owed_at, set by
 // migrations 0143-0144's and 20261101143212's triggers on every write and by rebuild-refs), which
 // a build older than item blocks leaves owed.
-// One tick per lease, at start and on a committed create's wake, until ctx ends. Wakes coalesce
-// for at most 100 ms between starts; a held lease is retried at the same pace. Without a wake,
-// a full batch of documents is followed promptly and other full batches keep blockIndexStep;
-// once none is full the 30-second interval remains the backstop.
-func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases, wake <-chan struct{}) {
+// One tick per lease, at start, then every blockIndexStep while a batch is full and every
+// BlockIndexReconcileInterval once none is, until ctx ends.
+//
+// The ticks are duty.RunLeasedAfterEachPass's, each one the wait the pass before it asked for after
+// that pass returned, and so is the period each runs under: that wait, blockIndexStep while a batch
+// is full and the full interval once none is, so a tick inside it is one some process already
+// made. A tick whose lease another process holds, or whose period that process has already served,
+// waits the full interval: that process is doing this work.
+func (s *Service) RunBlockIndexReconciliation(ctx context.Context, leases duty.Leases) {
 	ctx = store.WithTransactionTracking(ctx)
 	var cursors BlockIndexCursors
 	// logged is the last tick this loop logged: a tick that indexed nothing and leaves the same
 	// counts (a document whose live text stays ahead, skipped every tick) logs nothing.
 	var logged BlockIndexTick
 	liveAhead := liveAheadDocuments{}
-	duty.RunWoken(ctx, duty.WokenLoop{
-		Lease:       BlockIndexLease,
-		Leases:      leases,
-		Logger:      s.logger,
-		Wake:        wake,
-		LeasePeriod: blockIndexWakeGap,
-		MinGap:      blockIndexWakeGap,
-		Retry:       blockIndexWakeGap,
-		Pass: func(ctx context.Context) time.Time {
-			var wait time.Duration
-			wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
-			return time.Now().Add(wait)
-		},
+	duty.RunLeasedAfterEachPassTo(ctx, s.logger, leases, BlockIndexLease, BlockIndexReconcileInterval, func(ctx context.Context, _ time.Duration) time.Duration {
+		var wait time.Duration
+		wait, cursors = s.blockIndexTick(ctx, cursors, liveAhead, &logged)
+		return wait
 	})
 }
 
@@ -238,14 +238,6 @@ func (s *Service) blockIndexTick(ctx context.Context, cursors BlockIndexCursors,
 			"oldest_owed_at", refs.OwedTimeText(tick.OldestOwedDocumentAt),
 			"oldest_owed_age_seconds", tick.OldestOwedDocumentAge(time.Now()).Seconds())
 		*logged = tick
-	}
-	if tick.Cursor.Documents != "" && tick.Documents > 0 {
-		return blockIndexWakeGap, tick.Cursor
-	}
-	if cursors.Documents != "" && tick.Cursor.Documents == "" && tick.OwedDocuments > 0 {
-		// A create can wake this pass with an id behind its cursor. Revisit the first
-		// page before sleeping for the backstop interval.
-		return blockIndexWakeGap, tick.Cursor
 	}
 	if tick.Full {
 		return blockIndexStep, tick.Cursor
@@ -1103,10 +1095,31 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // A document the server cannot read (ErrDocumentUnloadable, ErrDocOutsideSchema) or that has no
 // stored state has no block to show, so its latest version's markdown is indexed with no blocks.
 //
-// Settling a created spec's first index stamps its mentions with the settlement event, even
-// where an older build indexed them first. Other passes append no event and fill only missing
-// stamps from the event that recorded the version. Graph facts always retain that event as
-// their cause.
+// A pass that indexes a version no pass indexed before - one its write left to this
+// reconciliation, such as a version of more than blockIndexBound blocks or one whose tree its
+// write did not render, or one a build without the block index wrote - announces what it
+// indexed: it appends one ReferencesIndexedEvent about the document, on the version's own stream
+// (its issue's for an issue's document, the document's own for a project's), with the document's
+// id in its payload as artifact.version has it, whose references_changed names the targets the
+// pass moved. It appends the event in its write phase right after the revision fence, the pass's
+// first write, and before any row it writes (refs.BlockIndexing.QueueAnnounced), so each refs and
+// block_refs row the pass inserts takes that event's id as its source_seq in its insert, each
+// block_refs row of the version it updates that holds none takes it in that same update, and
+// each new block-link tuple takes it as its legacy_source_seq (indexStamp). A reader of the
+// mention feeds whose cursor passed the version's own event before this pass so reads the rows on
+// its next read. The block_refs rows the pass inserts or updates and the refs rows it inserts take
+// their stamp in their own statement, so the two updates of stampVersionEvent, after the pass's
+// writes, match none of them; a row of the version that an earlier write left unstamped takes the
+// stamp there, and for such a refs row whose excerpt the pass records (refs.QueueRecordExcerpts)
+// that is after that record, so the row is written twice. Graph facts keep the event that
+// recorded the version as their cause. A re-index of a version a pass indexed before (a rebuild's
+// mark, a mark of this build's rule) appends no event: each row it inserts takes the event that
+// recorded the version in its insert, but on the document's first block index a new block
+// mention takes its target's refs row's source event where that row holds one
+// (refs.VersionBlocks' Stamp); stampVersionEvent gives that event to a row of the version an
+// earlier write left unstamped, and a row a write already stamped keeps its stamp. A
+// conversation's document has no project and no event stream: its pass appends no event and
+// stamps nothing.
 //
 // The transaction reads, extracts and plans the whole index before its first write (queueWrites),
 // so it holds a transaction id only for the index's statements and the commit. Its re-read of the
@@ -1161,9 +1174,107 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 		return false, false, err
 	}
 	defer tx.Rollback(ctx)
-	paid, err := s.payOwedIndex(ctx, tx, document, owedText{markdown: markdown, blocks: blocks, unreadable: unreadable}, settle, false)
-	if err != nil || !paid.indexed {
-		return false, paid.liveAhead, err
+	queued, ledger := queueWrites(ctx, tx)
+	owner, _, err := lockArtifactOwner(queued, tx, document.id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	var version int
+	var stored string
+	var versionAt time.Time
+	var owed, firstIndex bool
+	var markedAt *time.Time
+	err = tx.QueryRow(queued, `
+		select v.number, v.markdown, v.created_at,
+		       b.version is null or `+refs.OwedMarkListed("b", "$2::integer")+`,
+		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id),
+		       b.version is null and not exists (
+		           select from document_indexed_versions i where i.artifact_id = b.artifact_id and i.version = v.number)
+		from document_block_versions b
+		join lateral (
+			select number, markdown, created_at from artifact_versions
+			where artifact_id = b.artifact_id and markdown is not null
+			order by number desc limit 1
+		) v on true
+		where b.artifact_id = $1
+	`, document.id, s.markingRule).Scan(&version, &stored, &versionAt, &owed, &markedAt, &firstIndex)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, fmt.Errorf("re-read the block index owed by %s: %w", document.id, err)
+	}
+	if version != document.version || !owed {
+		return false, false, nil
+	}
+	switch {
+	case unreadable || markdown == "" && len(blocks) == 0:
+		markdown, blocks = stored, nil
+	case markedAt != nil && markdown != stored:
+		return false, true, nil
+	}
+	if settle != nil {
+		owes, err := refs.StillOwed(queued, tx, *settle)
+		if err != nil || !owes {
+			return false, false, err
+		}
+	}
+	// The event that recorded this version is read before the index pass: it is the cause every
+	// node and tuple of the pass carries, and on this path it already exists, while on the
+	// request path it does not and the pass's facts travel to the caller instead
+	// (graphstore.Uncaused). A version no event recorded keeps the sentinel as its cause.
+	eventID, err := versionEventID(queued, tx, owner, document.id, version)
+	if err != nil {
+		return false, false, err
+	}
+	// Only a version's first index announces what it indexed; a conversation's document has no
+	// project and no event stream.
+	announce := firstIndex && owner.Project != ""
+	// The pass stamps each row it inserts, and each row of the version it updates that holds no
+	// stamp, in that statement (indexStamp): with the event that recorded the version, or, where
+	// the pass announces, with its own event, which the block index appends right after its
+	// revision fence, before any row names it (graphstore.LatestEvent). That append reads the
+	// event as it stands when the write phase runs, once the pass has planned what it moved.
+	stamp := indexStamp{event: eventID}
+	var settlement model.Event
+	if announce {
+		stamp.event = graphstore.LatestEvent
+		stamp.announce = func(b *store.WriteBatch) error {
+			return s.events.QueueAppend(b, settlement, func(written model.Event) { settlement = written })
+		}
+	}
+	changes, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, renderedTree{}, nil, stamp)
+	if err != nil {
+		return false, false, err
+	}
+	if announce {
+		payload := map[string]any{"artifact_id": document.id}
+		model.NameReferenceChanges(payload, changes)
+		settlement = model.Event{IssueKey: owner.IssueKey, Type: ReferencesIndexedEvent, Actor: SettlementActor, Payload: payload}
+		if owner.IssueKey == nil {
+			settlement.ArtifactID = &document.id
+		}
+	}
+	// The pass's facts go last, under the version's own event, their cause: a new block-link
+	// tuple's legacy_source_seq is the source_seq its row took in its insert (refs.VersionBlocks'
+	// Stamp), the id of the event appended after the fence where the pass announces
+	// (graphstore.LatestEvent), since no statement between that append and this one appends
+	// another event. stampVersionEvent then stamps, with the pass's own stamp, the rows of the
+	// version an earlier write left unstamped, so a refs row among them whose excerpt the pass
+	// recorded is written twice; it matches none of the block_refs rows the pass inserted or
+	// updated and none of the refs rows it inserted, which took their stamp in their own statement.
+	if err := write(queued, tx, func(b *store.WriteBatch) error {
+		graphstore.QueueCaused(b, stated, eventID)
+		stampVersionEvent(b, document.id, version, versionAt, stamp.event)
+		return nil
+	}); err != nil {
+		return false, false, err
+	}
+	if err := ledger.runQueue(ctx, nil); err != nil {
+		return false, false, err
 	}
 	if s.afterBlockIndexWrite != nil {
 		if err := s.afterBlockIndexWrite(document.id); err != nil {
@@ -1173,311 +1284,10 @@ func (s *Service) indexOwedDocument(ctx context.Context, document owedDocument, 
 	if err := tx.Commit(ctx); err != nil {
 		return false, false, err
 	}
-	s.publishPayment(paid)
+	if announce {
+		s.events.Publish(settlement)
+	}
 	return true, false, nil
-}
-
-// owedText is the text an owed document's index pass indexes (payOwedIndex): its markdown and
-// the blocks that index into it, and whether the server could not read the document, which
-// indexes its latest version's stored markdown with no blocks.
-type owedText struct {
-	markdown   string
-	blocks     []model.ArtifactBlock
-	unreadable bool
-}
-
-// owedPayment is what payOwedIndex did: whether it indexed the document, whether it found the
-// live text ahead of the version and left the document owed, the mark of the create debt it paid
-// (nil for any other debt), and the settlement event it appended, as written once its write phase
-// has run, which its caller publishes once the transaction commits.
-type owedPayment struct {
-	indexed, liveAhead bool
-	createOwedAt       *time.Time
-	settlement         *model.Event
-}
-
-// payOwedIndex is the one payment of a document's owed block index, in tx: the block-index
-// reconciliation's (indexOwedDocument), which commits it in a transaction of its own, and the
-// edit's that supersedes a created spec's first version before its debt is paid
-// (payCreatedSpecDebt), which pays it inside the edit's transaction. text is what it indexes. Its
-// writes queue on a ledger of their own (queueWrites), and it runs that ledger's write phase
-// before it returns, on a batch made for the run ctx carries. It takes the document owner's lock
-// (lockArtifactOwner), a lock the edit already holds, re-checks under it what indexOwedDocument
-// says it re-checks, and indexes as it says. createOnly pays a create debt alone: a document that
-// owes any other index is left owed.
-func (s *Service) payOwedIndex(ctx context.Context, tx pgx.Tx, document owedDocument, text owedText, settle *refs.Owed, createOnly bool) (owedPayment, error) {
-	markdown, blocks := text.markdown, text.blocks
-	queued, ledger := queueWrites(ctx, tx)
-	owner, _, err := lockArtifactOwner(queued, tx, document.id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return owedPayment{}, nil
-	}
-	if err != nil {
-		return owedPayment{}, err
-	}
-	var version int
-	var stored string
-	var versionAt time.Time
-	var owed bool
-	var markedAt *time.Time
-	var createOwedAt *time.Time
-	var alreadyIndexed bool
-	err = tx.QueryRow(queued, `
-		select v.number, v.markdown, v.created_at,
-		       b.version is null or `+refs.OwedMarkListed("b", "$2::integer")+`,
-		       (select p.marked_at from doc_settlements_pending p where p.artifact_id = b.artifact_id),
-		       case when v.number = 1 and b.store_owed_rule <= $2 then b.create_owed_at end,
-		       b.store_version is not null
-		from document_block_versions b
-		join lateral (
-			select number, markdown, created_at from artifact_versions
-			where artifact_id = b.artifact_id and markdown is not null
-			order by number desc limit 1
-		) v on true
-		where b.artifact_id = $1
-	`, document.id, s.markingRule).Scan(&version, &stored, &versionAt, &owed, &markedAt, &createOwedAt, &alreadyIndexed)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return owedPayment{}, nil
-	}
-	if err != nil {
-		return owedPayment{}, fmt.Errorf("re-read the block index owed by %s: %w", document.id, err)
-	}
-	if version != document.version || !owed || createOnly && createOwedAt == nil {
-		return owedPayment{}, nil
-	}
-	if createOwedAt != nil && text.unreadable {
-		return owedPayment{}, fmt.Errorf("cannot read the created spec %s to settle its block index", document.id)
-	}
-	switch {
-	case text.unreadable || markdown == "" && len(blocks) == 0:
-		markdown, blocks = stored, nil
-	case (markedAt != nil || createOwedAt != nil) && markdown != stored:
-		return owedPayment{liveAhead: true}, nil
-	}
-	if settle != nil {
-		owes, err := refs.StillOwed(queued, tx, *settle)
-		if err != nil || !owes {
-			return owedPayment{}, err
-		}
-	}
-	// The event that recorded this version is read before the index pass: it is the cause every
-	// node and tuple of the pass carries, and on this path it already exists, while on the
-	// request path it does not and the pass's facts travel to the caller instead
-	// (graphstore.Uncaused). A version no event recorded keeps the sentinel as its cause.
-	eventID, err := versionEventID(queued, tx, owner, document.id, version)
-	if err != nil {
-		return owedPayment{}, err
-	}
-	// Only an unpaid create index announces newly indexed references. Other deferred versions
-	// and re-indexes keep the event that recorded their version for their stamps.
-	// A conversation's artifact has no project and no version event stream.
-	reportSettlement := owner.Project != "" && createOwedAt != nil
-	changes, stated, err := s.indexRenderedVersion(queued, tx, document.id, version, versionAt, markdown, blocks, renderedTree{}, nil, reportSettlement)
-	if err != nil {
-		return owedPayment{}, err
-	}
-	var settlementEvent model.Event
-	if createOwedAt != nil {
-		if owner.IssueKey == nil || eventID == graphstore.NoEvent {
-			return owedPayment{}, fmt.Errorf("created spec %s has no issue.created event", document.id)
-		}
-		if alreadyIndexed || refs.HoldsTypedBlocks(blocks) || refs.HoldsCreatedBlocks(blocks) {
-			// The create's typed pass may already hold ties, and its pass over the requirements,
-			// checks and plan tasks their serves, as a lower-rule pass can already hold the whole
-			// index. issue.created named none of these targets, so the first settlement still
-			// reports them.
-			prior, err := createdSpecIndexedTargets(queued, tx, document.id)
-			if err != nil {
-				return owedPayment{}, err
-			}
-			changes = refs.MergeChanges(changes, prior)
-		}
-	}
-	if reportSettlement {
-		payload := map[string]any{"artifact_id": document.id}
-		model.NameReferenceChanges(payload, changes)
-		settlementEvent = model.Event{
-			IssueKey: owner.IssueKey, Type: ReferencesIndexedEvent, Actor: SettlementActor, Payload: payload,
-		}
-		if owner.IssueKey == nil {
-			settlementEvent.ArtifactID = &document.id
-		}
-	}
-	if err := write(queued, tx, func(b *store.WriteBatch) error {
-		stamp := eventID
-		if reportSettlement {
-			if err := s.events.QueueAppend(b, settlementEvent, func(written model.Event) { settlementEvent = written }); err != nil {
-				return err
-			}
-			stamp = graphstore.LatestEvent
-		}
-		// New block-link tuples read the same settlement id as their rows, without changing the
-		// event that caused the graph write. Both statements follow the append in this batch.
-		graphstore.QueueCaused(b, stated, eventID)
-		stampVersionEvent(b, document.id, version, versionAt, stamp, createOwedAt != nil)
-		return nil
-	}); err != nil {
-		return owedPayment{}, err
-	}
-	if err := ledger.runQueue(ctx, nil); err != nil {
-		return owedPayment{}, err
-	}
-	paid := owedPayment{indexed: true, createOwedAt: createOwedAt}
-	if reportSettlement {
-		paid.settlement = &settlementEvent
-	}
-	return paid, nil
-}
-
-// observeCreatedSpecIndexLag records how long a created spec owed its index, from the create's
-// debt mark, createOwedAt, to now, once the payment of that debt has committed; nil records
-// nothing.
-func (s *Service) observeCreatedSpecIndexLag(createOwedAt *time.Time) {
-	if createOwedAt != nil && s.createdSpecIndexLag != nil {
-		s.createdSpecIndexLag.Observe(max(0, time.Since(*createOwedAt).Seconds()))
-	}
-}
-
-// publishPayment is what follows the commit of a payment of an owed index (payOwedIndex): the
-// observation of the create debt's lag it paid (observeCreatedSpecIndexLag), and then the
-// publication of the settlement event it appended, where it appended one.
-func (s *Service) publishPayment(paid owedPayment) {
-	s.observeCreatedSpecIndexLag(paid.createOwedAt)
-	if paid.settlement != nil {
-		s.events.Publish(*paid.settlement)
-	}
-}
-
-// payCreatedSpecDebt is the edit's payment of a created spec's first index (spec v24, "A version
-// that an edit supersedes first"): a write that indexes version, the second version of document
-// artifactID, in tx while the first still owes the create's debt, first pays that debt
-// (payFirstIndex), so the second version is indexed against the first's rows and gives what the
-// same edit gives after the settlement: a block it keeps is unchanged, and a block it drops, a
-// node the create wrote among them, is stated gone. The settlement event the payment appends,
-// artifact.references_indexed, is recorded on the edit's ledger (ctx's), which publishes it after
-// the edit's commit, before the edit's own events, and observes the debt's lag then too. A
-// transaction with no ledger pays nothing, and neither does any other version: only the second
-// version of a spec can find its first still owing the create's debt, since the second's own index
-// clears it.
-func (s *Service) payCreatedSpecDebt(ctx context.Context, tx pgx.Tx, artifactID string, version int) error {
-	if version != 2 {
-		return nil
-	}
-	ledger := ledgerFrom(ctx)
-	if ledger == nil {
-		return nil
-	}
-	paid, err := s.payFirstIndex(ctx, tx, `a.id = $1`, artifactID)
-	if err != nil || !paid.indexed {
-		return err
-	}
-	if paid.settlement != nil {
-		ledger.RecordEvent(*paid.settlement)
-	}
-	ledger.paidCreateDebts = append(ledger.paidCreateDebts, *paid.createOwedAt)
-	return nil
-}
-
-// PayCreatedSpecIndex is a write route's payment of the create debt of issueKey's spec, in tx,
-// the route's transaction (payFirstIndex): a route that writes against a block of a new spec reads
-// that block, its node and its type off the spec's index, which the payment writes as the
-// settlement would, so the route answers what it answers after the settlement. Where it pays, the
-// payment takes the issue's owner lock, the lock the route's write takes first anyway (api's
-// lockIssueOwner) or holds already (api's lockReasoningOwners). It answers what the route runs
-// once tx commits: the observation of the debt's lag and the publication of the settlement event
-// (publishPayment), nothing where it paid nothing.
-func (s *Service) PayCreatedSpecIndex(ctx context.Context, tx pgx.Tx, issueKey string) (func(), error) {
-	paid, err := s.payFirstIndex(ctx, tx, `a.issue_key = $1 and a.is_primary`, issueKey)
-	if err != nil || !paid.indexed {
-		return func() {}, err
-	}
-	return func() { s.publishPayment(paid) }, nil
-}
-
-// createDebtQuery reads the first version of the spec its last condition names (over artifacts
-// a, from its one argument $1) while that version still owes its issue's create debt and is the
-// spec's latest stored version: its id, markdown, update cursor and renderer.
-const createDebtQuery = `
-	select a.id::text, v.markdown, coalesce(v.doc_update_version, 0), v.renderer_version
-	from artifacts a
-	join document_block_versions b on b.artifact_id = a.id and b.create_owed_at is not null
-	join artifact_versions v on v.artifact_id = a.id and v.number = 1 and v.markdown is not null
-	where not exists (select from artifact_versions later
-	                  where later.artifact_id = a.id and later.number > 1 and later.markdown is not null)
-	  and `
-
-// payFirstIndex pays, in tx, the create debt of the first version of the spec the condition where
-// names over artifacts a, with arg as its $1 (createDebtQuery), as the settlement pays it
-// (payOwedIndex), where that first version is still owed and is the spec's latest stored version:
-// the same rows, the settlement's event and stamps, and issue.created as the graph cause. The
-// first version is read from its own stored updates (readOwedVersion), never the live room, which
-// an edit is ahead of. A first version of more than blockIndexBound blocks (defersBlocks) keeps
-// the deferred rule, as one whose stored updates do not render as its markdown does: its index
-// waits for the reconciliation. The payment's writes run at once, in tx, on a batch made for no run
-// (store.WithRun(ctx, "")), so no block of the first version is changed by the caller's run, and
-// the caller's later reads in tx find the first version's rows. Where it pays, the payment takes
-// the issue's owner lock (lockArtifactOwner), the lock the caller's write takes first anyway (api's
-// lockIssueOwner) or holds already (the edit, and api's lockReasoningOwners), and no other advisory
-// lock, only row locks: the index's own, and the issue's row for its event's sequence
-// (events.Broker.QueueAppend). A spec that owes nothing - every spec of a create whose index
-// deferral was off (Deps.CreateIndexDeferral) - costs the one read and writes nothing. A test
-// observes each payment in tx (createDebtPayment).
-func (s *Service) payFirstIndex(ctx context.Context, tx pgx.Tx, where, arg string) (paid owedPayment, err error) {
-	if s.createDebtPayment != nil {
-		observed := s.createDebtPayment(ctx, tx)
-		defer func() {
-			if err == nil {
-				observed(paid.indexed)
-			}
-		}()
-	}
-	var artifactID, stored string
-	var cursor int64
-	var renderer *int
-	err = tx.QueryRow(ctx, createDebtQuery+where, arg).Scan(&artifactID, &stored, &cursor, &renderer)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return owedPayment{}, nil
-	}
-	if err != nil {
-		return owedPayment{}, fmt.Errorf("read the create debt of %s: %w", arg, err)
-	}
-	first, err := s.readOwedVersion(ctx, tx, artifactID, stored, cursor, renderer)
-	if err != nil {
-		return owedPayment{}, err
-	}
-	if first.tree == nil {
-		s.log().Warn("dispatch: a write left a created spec's first version to the block-index reconciliation: its stored updates do not render as its markdown",
-			"artifact", artifactID)
-		return owedPayment{}, nil
-	}
-	if s.defersBlocks(first) {
-		return owedPayment{}, nil
-	}
-	return s.payOwedIndex(store.WithRun(ctx, ""), tx, owedDocument{id: artifactID, version: 1},
-		owedText{markdown: first.markdown, blocks: offsetBlocks(first.offsets)}, nil, true)
-}
-
-// createdSpecIndexedTargets reads the targets already held before this settlement: the
-// create's typed ties, or the full index a lower-rule pass installed first. Its own index
-// writes are still queued, so this reads only the earlier committed work.
-func createdSpecIndexedTargets(ctx context.Context, tx pgx.Tx, artifactID string) (model.ReferenceChanges, error) {
-	rows, err := tx.Query(ctx, `
-		select to_kind, to_id from refs where from_kind = 'artifact' and from_id = $1
-		union
-		select to_kind, to_id from block_refs where artifact_id = $1::text::uuid
-	`, artifactID)
-	if err != nil {
-		return model.ReferenceChanges{}, fmt.Errorf("read the previously indexed targets of %s: %w", artifactID, err)
-	}
-	targets, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (refs.Target, error) {
-		var target refs.Target
-		err := row.Scan(&target.Kind, &target.ID)
-		return target, err
-	})
-	if err != nil {
-		return model.ReferenceChanges{}, fmt.Errorf("read the previously indexed targets of %s: %w", artifactID, err)
-	}
-	return refs.CountedChanges(ctx, tx, targets)
 }
 
 // versionEventID is the id of the event that recorded version: its artifact.version, or for
@@ -1487,8 +1297,9 @@ func createdSpecIndexedTargets(ctx context.Context, tx pgx.Tx, artifactID string
 //
 // It is read before the index pass rather than after it, because what that pass states in the
 // node and tuple store carries this event as its cause and no tuple may be updated once it is
-// appended. It also supplies missing row stamps unless the pass settles a created spec's debt.
-// That settlement stamps its mentions with its own event instead.
+// appended, and because the rows the pass inserts take it as their source_seq in their inserts,
+// unless the pass is the version's first index, whose own event, appended before them, stamps
+// them.
 func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifactID string, version int) (int64, error) {
 	var eventID int64
 	err := tx.QueryRow(ctx, `
@@ -1510,16 +1321,24 @@ func versionEventID(ctx context.Context, tx pgx.Tx, owner artifactOwner, artifac
 	return eventID, nil
 }
 
-// stampVersionEvent fills stamps left empty by the pass. A created spec's unpaid
-// first index also advances rows an older build stamped before it could clear the
-// create debt. Other re-indexes preserve existing stamps, and every path keeps dates.
-// LatestEvent names the settlement queued in this batch; otherwise use the version event.
-func stampVersionEvent(b *store.WriteBatch, artifactID string, version int, versionAt time.Time, eventID int64, settleCreate bool) {
+// stampVersionEvent queues on b, after the pass's writes, the stamp that gives the version's
+// edges that hold no source_seq the source_seq of eventID: the event that recorded that version
+// (versionEventID), or, where the pass is the version's first index, graphstore.LatestEvent, the
+// ReferencesIndexedEvent the pass appended right after its revision fence, after which no
+// statement of the write phase appends another event (indexOwedDocument). Its filter is the block
+// pairs created at this version and the document's references dated versionAt, each with a null
+// source_seq. The block_refs rows the pass inserts or updates and the refs rows it inserts take
+// their stamp in their own statement (indexStamp), so the two updates match none of them. A row
+// of the version that an earlier write left unstamped takes the stamp here, and for such a refs
+// row whose excerpt the pass records (refs.QueueRecordExcerpts) that is after that record, so the
+// row is written twice. An edge a write or rebuild-refs stamped keeps its source_seq. With no
+// such event the edges keep none and nothing is queued.
+func stampVersionEvent(b *store.WriteBatch, artifactID string, version int, versionAt time.Time, eventID int64) {
 	if eventID == graphstore.NoEvent {
 		return
 	}
-	source := "$4"
-	blockArgs, refArgs := []any{artifactID, version, settleCreate}, []any{artifactID, versionAt, settleCreate}
+	source := "$3"
+	blockArgs, refArgs := []any{artifactID, version}, []any{artifactID, versionAt}
 	if eventID == graphstore.LatestEvent {
 		source = store.LatestEventID
 	} else {
@@ -1528,10 +1347,10 @@ func stampVersionEvent(b *store.WriteBatch, artifactID string, version int, vers
 	}
 	b.Queue(fmt.Sprintf("stamp the block mentions of version %d of %s", version, artifactID), `
 		update block_refs set source_seq = `+source+`
-		where artifact_id = $1 and created_version = $2 and (source_seq is null or $3)
+		where artifact_id = $1 and created_version = $2 and source_seq is null
 	`, blockArgs...)
 	b.Queue(fmt.Sprintf("stamp the references of version %d of %s", version, artifactID), `
 		update refs set source_seq = `+source+`
-		where from_kind = 'artifact' and from_id = $1 and (source_seq is null and created_at = $2 or $3)
+		where from_kind = 'artifact' and from_id = $1 and source_seq is null and created_at = $2
 	`, refArgs...)
 }
