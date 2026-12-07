@@ -20,6 +20,10 @@
       "category": "outside-process-or-server",
       "reason": "Polls kernel process listings and procfs environment files of real spawned shell child processes after exec."
     },
+    "packages/claude-envoy/tests/codex-shared-real.test.ts": {
+      "category": "outside-process-or-server",
+      "reason": "Drives real Codex app server binaries: polls procfs and files that real processes write, holds a model stand-in answer, and watches fixed windows in which no event may come."
+    },
     "packages/claude-envoy/tests/envoy-channel-reopen.test.ts": {
       "category": "outside-process-or-server",
       "reason": "Bounds exit and observes heartbeats of a real spawned channel server subprocess outside this process clock."

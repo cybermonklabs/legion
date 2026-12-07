@@ -84,7 +84,7 @@
 #     in the tree; a configuration with no path a canary can go to fails, named; and with every
 #     configuration unchanged, a matcher Biome cannot compile and a matcher that matches nothing
 #     each name every configuration's canary as one the plugin did not report;
-#   * every run holds the list to the initial seed, the 25 paths of the harness's own SEED: as a
+#   * every run holds the list to the initial seed, the 26 paths of the harness's own SEED: as a
 #     first list, against a base that holds no list, the whole seed, the seed less one converted
 #     file, one seed path and no path pass, and the summary claims no shrink-only result; a path
 #     outside the seed, added to a first list, swapped into one for a converted seed path, or added
@@ -355,7 +355,7 @@ check "keeps Biome's summary" "$(contains "$out" '^Checked [0-9]* files in ')"
 check "says Biome skipped nothing" "$(contains "$out" '^check-biome-tree: Biome skipped no file for its size$')"
 check "says the sleep policy is clean" "$(contains "$out" '^check-biome-tree: sleep policy clean: 0 test file(s) in scope, 0 listed; ')"
 check "says it held the list to the seed alone, with no base, and proves no shrink-only result" \
-  "$(contains "$out" '; seed-bound validation only: compared with the initial seed of 25 paths, and with no base (no BIOME_SLEEP_BASE, and the event is no pull_request or merge_group), so this run proves no shrink-only result$')"
+  "$(contains "$out" '; seed-bound validation only: compared with the initial seed of 26 paths, and with no base (no BIOME_SLEEP_BASE, and the event is no pull_request or merge_group), so this run proves no shrink-only result$')"
 check "says the plugin reported the root configuration's canary" \
   "$(contains "$out" '^check-biome-tree: the plugin reported the canary of biome.json$')"
 
@@ -1109,7 +1109,7 @@ listing() {
   git -C "$root" add -A
 }
 
-# The initial seed: the 25 paths in the list's order. It is copied here, not read from the script,
+# The initial seed: the 26 paths in the list's order. It is copied here, not read from the script,
 # so a seed the script holds wrongly fails a case. Every run refuses a list key outside it.
 SEED=(
   packages/claude-envoy/tests/answers-hook.test.ts
@@ -1117,6 +1117,7 @@ SEED=(
   packages/claude-envoy/tests/codex-real.test.ts
   packages/claude-envoy/tests/codex-reopen.test.ts
   packages/claude-envoy/tests/codex-session.test.ts
+  packages/claude-envoy/tests/codex-shared-real.test.ts
   packages/claude-envoy/tests/envoy-channel-reopen.test.ts
   packages/claude-envoy/tests/envoy-channel-start-reopen.test.ts
   packages/claude-envoy/tests/open-asks-hook.test.ts
@@ -1164,7 +1165,7 @@ naming() {
 
 # outside_seed <path>: the problem line that refuses a list key outside the initial seed.
 outside_seed() {
-  printf 'check-biome-tree: .github/biome/bun-sleep-allowlist.json: %s: outside the initial seed of 25 paths, so the list cannot hold it; convert its sleeps' "$1"
+  printf 'check-biome-tree: .github/biome/bun-sleep-allowlist.json: %s: outside the initial seed of 26 paths, so the list cannot hold it; convert its sleeps' "$1"
 }
 
 echo "case: a listed file with a valid entry and its one \"!\" entry passes (the control)"
@@ -1593,7 +1594,7 @@ first_list() {
 
 # first_summary <in scope> <listed>: the clean summary of a first list against `base`, as a regex.
 first_summary() {
-  printf '^check-biome-tree: sleep policy clean: %s test file(s) in scope, %s listed; compared with the initial seed of 25 paths alone: commit %s (BIOME_SLEEP_BASE=%s) holds no list, so the seed is the limit$' \
+  printf '^check-biome-tree: sleep policy clean: %s test file(s) in scope, %s listed; compared with the initial seed of 26 paths alone: commit %s (BIOME_SLEEP_BASE=%s) holds no list, so the seed is the limit$' \
     "$1" "$2" "$base" "$base"
 }
 
@@ -1610,7 +1611,7 @@ listing "$root" "${SEED[@]}"
 run_check "$root" "BIOME_SLEEP_BASE=$base"
 check "exits 0" "$(is "$status" 0)"
 check "Biome reports no sleep in a listed file" "$(is "$(contains "$out" '^[^ ]*:[0-9]*:[0-9]* plugin')" false)"
-check "says the seed is the limit, and claims no shrink-only result" "$(contains "$out" "$(first_summary 25 25)")"
+check "says the seed is the limit, and claims no shrink-only result" "$(contains "$out" "$(first_summary 26 26)")"
 
 echo "case: the first list: the seed less one file passes once that file's sleeps are converted"
 first_list first-reduced
@@ -1619,7 +1620,7 @@ calm "$root/$converted"
 git -C "$root" add -A
 run_check "$root" "BIOME_SLEEP_BASE=$base"
 check "exits 0" "$(is "$status" 0)"
-check "says the seed is the limit, and claims no shrink-only result" "$(contains "$out" "$(first_summary 25 24)")"
+check "says the seed is the limit, and claims no shrink-only result" "$(contains "$out" "$(first_summary 26 25)")"
 
 echo "case: the first list: one seed path passes"
 first_list first-subset
@@ -1664,7 +1665,7 @@ check "fails" "$(is "$status" 1)"
 check "refuses $X as outside the initial seed, and finds nothing else" "$(only_problems "$(outside_seed "$X")")"
 check "names $X on that line alone: no unlisted sleep, parity or stale finding" "$(is "$(naming "$X")" 1)"
 check "says it held the list to the seed alone, and proves no shrink-only result" \
-  "$(contains "$out" '^check-biome-tree: the sleep policy found 1 problem(s); seed-bound validation only: compared with the initial seed of 25 paths, and with no base (no BIOME_SLEEP_BASE, and the event is no pull_request or merge_group), so this run proves no shrink-only result$')"
+  "$(contains "$out" '^check-biome-tree: the sleep policy found 1 problem(s); seed-bound validation only: compared with the initial seed of 26 paths, and with no base (no BIOME_SLEEP_BASE, and the event is no pull_request or merge_group), so this run proves no shrink-only result$')"
 
 # ---- Shrink-only: where the base holds a list, the list at HEAD against it too. Each addition,
 # swap and re-addition is of a seed path whose sleep, entry and "!" entry are valid at HEAD, so the
@@ -1680,7 +1681,7 @@ git -C "$root" add -A
 run_check "$root" "BIOME_SLEEP_BASE=$base"
 check "exits 0" "$(is "$status" 0)"
 check "says what it compared with" \
-  "$(contains "$out" "^check-biome-tree: sleep policy clean: 2 test file(s) in scope, 1 listed; compared with the initial seed of 25 paths and with the list at commit $base (BIOME_SLEEP_BASE=$base)$")"
+  "$(contains "$out" "^check-biome-tree: sleep policy clean: 2 test file(s) in scope, 1 listed; compared with the initial seed of 26 paths and with the list at commit $base (BIOME_SLEEP_BASE=$base)$")"
 
 echo "case: shrink-only: an addition fails, though its reason is valid and its configuration matches"
 root=$(fixture shrink-addition)
@@ -1797,7 +1798,7 @@ printf '{ "pull_request": { "head": { "sha": "%s" } } }\n' "$p2" > "$work/pr-2.j
 run_check "$root" GITHUB_EVENT_NAME=pull_request "GITHUB_EVENT_PATH=$work/pr-2.json"
 check "exits 0" "$(is "$status" 0)"
 check "says what it compared with" \
-  "$(contains "$out" "; compared with the initial seed of 25 paths and with the list at commit $m0 (the merge base of the pull request's head $p2 with origin/main)$")"
+  "$(contains "$out" "; compared with the initial seed of 26 paths and with the list at commit $m0 (the merge base of the pull request's head $p2 with origin/main)$")"
 
 echo "case: shrink-only: a merge group's base is the group's base commit, fetched into a one-commit-deep checkout"
 root=$(checkout_of group refs/heads/gh-readonly-queue/main/pr-1)

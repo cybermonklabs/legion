@@ -31,7 +31,7 @@ const OWN_CONFIGURATIONS = ["packages/claude-envoy", "packages/test-fixtures"];
 const SCOPE_EXCLUSIONS = [...LEFT_OUT, ...OWN_CONFIGURATIONS].map((dir) => `${dir}/**`);
 const CATEGORIES = ["outside-process-or-server", "timing-as-subject"];
 const LEAST_REASON_WORDS = 8;
-// The initial seed: the 25 test files the Bun list may hold. It is fixed here: no run reads it
+// The initial seed: the 26 test files the Bun list may hold. It is fixed here: no run reads it
 // from the list, from a scan or from a commit, and no flag turns it off. Every run refuses a key
 // outside it, so a test file that is not here, a new or a renamed one too, converts its sleeps
 // rather than joining the list. A file that leaves the list stays here: the list at the base keeps
@@ -42,6 +42,7 @@ const SEED: ReadonlySet<string> = new Set([
   "packages/claude-envoy/tests/codex-real.test.ts",
   "packages/claude-envoy/tests/codex-reopen.test.ts",
   "packages/claude-envoy/tests/codex-session.test.ts",
+  "packages/claude-envoy/tests/codex-shared-real.test.ts",
   "packages/claude-envoy/tests/envoy-channel-reopen.test.ts",
   "packages/claude-envoy/tests/envoy-channel-start-reopen.test.ts",
   "packages/claude-envoy/tests/open-asks-hook.test.ts",

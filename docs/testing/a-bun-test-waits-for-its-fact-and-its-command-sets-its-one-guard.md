@@ -15,7 +15,7 @@
   Wait for a fact with `until` or `settled`, or use `turnsUntil` under fake timers.
   A file that keeps a reported sleep needs an entry in `.github/biome/bun-sleep-allowlist.json`.
   Each entry gives one of two categories, an outside process or server or a span of time that is the test's subject, and a reason of at least eight words.
-  Only the 25 fixed seed paths can appear, and a removed entry cannot come back once the comparison list leaves it out.
+  Only the 26 fixed seed paths can appear, and a removed entry cannot come back once the comparison list leaves it out.
   A local run without a comparison commit checks the seed alone, and proves no shrink-only result.
 
 - A command whose rows wait through it loads the row-deadline preload, `--preload @legion/test-fixtures/row-deadline`, as `packages/test-fixtures`' own `test` script does.

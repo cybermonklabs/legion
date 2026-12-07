@@ -3085,7 +3085,7 @@ A test file that retains a reported sleep needs an entry in .github/biome/bun-sl
 Each entry gives one of two categories, an outside process or server or a span of time that is the test's subject, and a reason of at least eight words.
 The plugin override of its configuration leaves it out with one `!` entry.
 Biome refuses a comment in biome.json, so the reason is in the list, and the check holds the list and the `!` entries equal.
-The list holds only the 25 fixed seed paths of `.github/scripts/check-biome-tree-sleeps.ts#SEED`.
+The list holds only the 26 fixed seed paths of `.github/scripts/check-biome-tree-sleeps.ts#SEED`.
 No run derives the seed from the list, a scan or a commit, and no flag turns it off.
 So a test file outside the seed, a new or a renamed one too, converts its sleeps rather than joining the list.
 
