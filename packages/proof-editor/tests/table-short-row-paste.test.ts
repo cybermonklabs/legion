@@ -1,0 +1,424 @@
+/**
+ * A paste into a table that the editor holds with a short row throws nothing and writes what the
+ * same paste, with the same clipboard, writes into that table once the editor has repaired it; and
+ * the repair places a short row's missing cells by where the row comes from
+ * (`src/table-editing.ts`).
+ *
+ * A priority's description editor loads its text with `setMarkdown`, which keeps a short row as
+ * written, and the editor repairs the table only at the reader's first edit of it. Until then
+ * prosemirror-tables' `TableMap` holds each missing slot as `0`, the offset of the table's first
+ * row, and its `insertCells` read that `0` as a cell: a paste whose rectangle spans a row missing
+ * two cells threw `RangeError: Index 2 out of range`. The repository's patch of prosemirror-tables
+ * has `insertCells` repair the table first, in the paste's own transaction
+ * (`patches/prosemirror-tables@1.8.5.patch` at the root, docs/upstream.md).
+ *
+ * Each paste row runs the real editor stack twice over the same document, loaded by `setMarkdown`:
+ * once holding the table unrepaired, and once after an edit of the table has made the editor
+ * repair it. Both runs paste the same clipboard, a copy of six cells of a full table, so a row
+ * isolates the paste from the copy.
+ *
+ * A short row that the edit did not make shorter takes its missing cells at its end, as Markdown
+ * reads a short row and Go's parse pads it: one the table held as loaded, and one the edit brought
+ * in whole, as a paste of Markdown text or a transaction that inserts rows does. A row that the
+ * edit made shorter keeps prosemirror-tables' placement: a deletion from the paragraph before a
+ * table into its first header cell puts the header row's missing cell at its start, as Go's
+ * reject of the same cut does (`TestRejectSuggestionDeletesTheInsertsText`), so `b` stays over
+ * its column.
+ */
+
+import { expect, test } from "bun:test";
+import type { Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
+import { TextSelection } from "@milkdown/kit/prose/state";
+import { CellSelection, cellAround } from "@milkdown/kit/prose/tables";
+import type { EditorView } from "@milkdown/kit/prose/view";
+import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
+import type * as Y from "yjs";
+import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
+import { serverBlockSchema } from "./block-schema-fixture";
+import { withMarksEditor } from "./marks-editor";
+import { type Clipboard, pasteHtml, pastePlainText, placeCaret, withDomGlobals } from "./paste";
+
+/** A table whose short rows the editor holds as written once `setMarkdown` has loaded it. */
+interface ShortRowTable {
+  name: string;
+  markdown: string;
+  /** The cells each row holds as loaded. */
+  loaded: number[];
+  /** Each row of the repaired table, each cell as its type and its text. */
+  repaired: string[][];
+}
+
+const header = (...texts: string[]) => texts.map((text) => `table_header:${text}`);
+const row = (...texts: string[]) => texts.map((text) => `table_cell:${text}`);
+
+const ONE_MISSING_CELL: ShortRowTable = {
+  loaded: [2, 2, 1, 2],
+  markdown: "| h1 | h2 |\n| --- | --- |\n| a | b |\n| x |\n| c | d |\n",
+  name: "a row missing one cell",
+  repaired: [header("h1", "h2"), row("a", "b"), row("x", ""), row("c", "d")],
+};
+
+const TWO_ADJACENT_MISSING_CELLS: ShortRowTable = {
+  loaded: [3, 3, 1, 3],
+  markdown: "| h1 | h2 | h3 |\n| --- | --- | --- |\n| a | b | c |\n| x |\n| d | e | f |\n",
+  name: "a row missing two adjacent cells",
+  repaired: [header("h1", "h2", "h3"), row("a", "b", "c"), row("x", "", ""), row("d", "e", "f")],
+};
+
+const TWO_SHORT_ROWS: ShortRowTable = {
+  loaded: [2, 2, 1, 1, 2],
+  markdown: "| h1 | h2 |\n| --- | --- |\n| a | b |\n| x |\n| y |\n| c | d |\n",
+  name: "two short rows one after the other",
+  repaired: [header("h1", "h2"), row("a", "b"), row("x", ""), row("y", ""), row("c", "d")],
+};
+
+const TABLES: ShortRowTable[] = [ONE_MISSING_CELL, TWO_ADJACENT_MISSING_CELLS, TWO_SHORT_ROWS];
+
+/** The document's second table, a full one: the clipboard is copied from it, and one paste
+ *  lands in its cell `1`. */
+const SECOND_TABLE = "| p | q |\n| --- | --- |\n| 1 | 2 |\n| 3 | 4 |\n| 5 | 6 |\n";
+const SECOND_TABLE_ROWS = [header("p", "q"), row("1", "2"), row("3", "4"), row("5", "6")];
+
+/** The paragraph after both tables, at whose end one paste lands. */
+const PARAGRAPH = "After the tables.";
+
+/** Where a paste puts the caret, and whether that is in the short-row table. */
+interface Target {
+  name: string;
+  inTheShortTable: boolean;
+  text: string;
+}
+
+const TARGETS: Target[] = [
+  { inTheShortTable: true, name: "with the caret in a full row of the table", text: "a" },
+  { inTheShortTable: true, name: "with the caret in the short row", text: "x" },
+  { inTheShortTable: false, name: "with the caret in the second table", text: "1" },
+  { inTheShortTable: false, name: "with the caret after the tables", text: PARAGRAPH },
+];
+
+/** The names a copy and a paste of a table reach: `HTMLElement` for the DOM round trip of a
+ *  table, and `CSSStyleRule` for prosemirror-view's walk of `document.styleSheets` as it reads
+ *  clipboard HTML (tests/paste-matrix.test.ts). */
+const DOM_GLOBALS = ["HTMLElement", "CSSStyleRule"] as const;
+
+const EDITING = { access: "edit", blockSchema: serverBlockSchema } as const;
+
+type NodeJson = {
+  type: string;
+  attrs?: Record<string, unknown>;
+  content?: NodeJson[];
+  marks?: unknown[];
+  text?: string;
+};
+
+/** `node` as JSON without the block ids, which each load mints afresh. */
+function withoutBlockIds(node: NodeJson): NodeJson {
+  const attrs = { ...node.attrs };
+  delete attrs[BLOCK_ID_ATTR];
+  return { ...node, attrs, content: node.content?.map(withoutBlockIds) };
+}
+
+function textOf(node: NodeJson): string {
+  return node.text ?? (node.content ?? []).map(textOf).join("");
+}
+
+/** The blocks the editor holds and those the Yjs document holds, which y-prosemirror reads into
+ *  a tree as its binding does. Each is compared with its own in the other run: an attribute the
+ *  editor holds as null is no attribute in the Yjs document. */
+interface Blocks {
+  editor: NodeJson[];
+  yjsDocument: NodeJson[];
+}
+
+function blocksHeld(view: EditorView, ydoc: Y.Doc): Blocks {
+  const blocksOf = (doc: ProseMirrorNode) =>
+    withoutBlockIds(doc.toJSON() as NodeJson).content ?? [];
+  const tree = yXmlFragmentToProseMirrorRootNode(
+    ydoc.getXmlFragment("prosemirror"),
+    view.state.schema
+  );
+  return { editor: blocksOf(view.state.doc), yjsDocument: blocksOf(tree) };
+}
+
+/** `blocks` as a failure reads them: each table as its rows, each cell as its type and its text,
+ *  and any other block as its type and its text. */
+function cellsAndText({ editor, yjsDocument }: Blocks) {
+  const read = (blocks: NodeJson[]) =>
+    blocks.map((block) =>
+      block.type === "table"
+        ? (block.content ?? []).map((tableRow) =>
+            (tableRow.content ?? []).map((cell) => `${cell.type}:${textOf(cell)}`)
+          )
+        : `${block.type}:${textOf(block)}`
+    );
+  return { editor: read(editor), yjsDocument: read(yjsDocument) };
+}
+
+/** Each row of `table`, each cell as its type and its text. */
+function rowsOf(table: ProseMirrorNode): string[][] {
+  const rows: string[][] = [];
+  table.forEach((tableRow) => {
+    rows.push(tableRow.children.map((cell) => `${cell.type.name}:${cell.textContent}`));
+  });
+  return rows;
+}
+
+/** Each row of `doc`'s first table, each cell as its type and its text. */
+function firstTable(doc: ProseMirrorNode): string[][] {
+  const table = doc.firstChild;
+  if (table?.type.spec.tableRole !== "table") throw new Error("the document opens with no table");
+  return rowsOf(table);
+}
+
+/** Each table among `doc`'s blocks, as its rows (`rowsOf`). */
+function tablesOf(doc: ProseMirrorNode): string[][][] {
+  const tables: string[][][] = [];
+  doc.forEach((block) => {
+    if (block.type.spec.tableRole === "table") tables.push(rowsOf(block));
+  });
+  return tables;
+}
+
+/** The position at the end of the one text node of `doc` that reads `text` whole. */
+function endOfText(doc: ProseMirrorNode, text: string): number {
+  const ends: number[] = [];
+  doc.descendants((node, pos) => {
+    if (node.isText && node.text === text) ends.push(pos + text.length);
+    return true;
+  });
+  if (ends.length !== 1) {
+    throw new Error(`the document holds ${ends.length} text nodes reading ${JSON.stringify(text)}`);
+  }
+  return ends[0];
+}
+
+function cellHolding(doc: ProseMirrorNode, text: string) {
+  const $cell = cellAround(doc.resolve(endOfText(doc, text)));
+  if ($cell === null) throw new Error(`"${text}" stands in no cell`);
+  return $cell;
+}
+
+/** The clipboard a reader's copy of the cells `1` to `6` of the second table writes, made once:
+ *  the cell selection a drag from `1` to `6` makes, copied through a real `copy` event, which
+ *  prosemirror-view's copy handler answers by writing its clipboard serialization. */
+let copied: Required<Clipboard> | undefined;
+async function theClipboard(): Promise<Required<Clipboard>> {
+  if (copied !== undefined) return copied;
+  let made: Required<Clipboard> | undefined;
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setMarkdown(SECOND_TABLE);
+      const doc = view.state.doc;
+      view.dispatch(
+        view.state.tr.setSelection(new CellSelection(cellHolding(doc, "1"), cellHolding(doc, "6")))
+      );
+      const clipboardData = new window.DataTransfer();
+      withDomGlobals(DOM_GLOBALS, () =>
+        view.dom.dispatchEvent(
+          new window.ClipboardEvent("copy", { bubbles: true, cancelable: true, clipboardData })
+        )
+      );
+      made = {
+        html: clipboardData.getData("text/html"),
+        text: clipboardData.getData("text/plain"),
+      };
+    },
+    EDITING
+  );
+  if (made === undefined || !made.html.includes(">6<")) {
+    throw new Error("the copy of the second table's cells wrote no clipboard HTML holding them");
+  }
+  copied = made;
+  return made;
+}
+
+/** Makes the editor repair the document's first table as it does at the reader's first edit of
+ *  it: an edit that touches the table and nothing in it, the table's own attributes set again. The
+ *  edit keeps every row as it was, so the repair reads no row as one the edit made shorter. */
+function editTheTable(view: EditorView): void {
+  const table = view.state.doc.firstChild;
+  if (table === null) throw new Error("the document is empty");
+  view.dispatch(view.state.tr.setNodeMarkup(0, undefined, table.attrs));
+}
+
+/** What a run of one paste held right before the paste and right after it. */
+interface Run {
+  beforeThePaste: Blocks;
+  afterThePaste: Blocks;
+}
+
+/**
+ * Loads `table`, the second table and the paragraph with `setMarkdown`, repairs the first table
+ * where `repaired` is set, and pastes `clipboard` as prosemirror-view's `doPaste` does
+ * (`pasteHtml`), with the caret at the end of `target`'s text.
+ */
+async function paste(
+  table: ShortRowTable,
+  target: Target,
+  clipboard: Required<Clipboard>,
+  repaired: boolean
+): Promise<Run> {
+  let run: Run | undefined;
+  await withMarksEditor(
+    "",
+    ({ handle, view, ydoc }) => {
+      handle.setMarkdown(`${table.markdown}\n${SECOND_TABLE}\n${PARAGRAPH}\n`);
+      expect(
+        firstTable(view.state.doc).map((cells) => cells.length),
+        "the load did not leave the table's short rows as written"
+      ).toEqual(table.loaded);
+      if (repaired) {
+        editTheTable(view);
+        expect(firstTable(view.state.doc), "the repair of the table").toEqual(table.repaired);
+      }
+      placeCaret(view, endOfText(view.state.doc, target.text));
+      const beforeThePaste = blocksHeld(view, ydoc);
+      withDomGlobals(DOM_GLOBALS, () => pasteHtml(view, clipboard.html, clipboard.text));
+      run = { afterThePaste: blocksHeld(view, ydoc), beforeThePaste };
+    },
+    EDITING
+  );
+  if (run === undefined) throw new Error("the editor never ran the paste");
+  return run;
+}
+
+for (const table of TABLES) {
+  test(`${table.name}: the editor's repair puts each missing cell at the end of its row`, async () => {
+    await withMarksEditor(
+      "",
+      ({ handle, view }) => {
+        handle.setMarkdown(`${table.markdown}\n${PARAGRAPH}\n`);
+        expect(
+          firstTable(view.state.doc).map((cells) => cells.length),
+          "the load did not leave the table's short rows as written"
+        ).toEqual(table.loaded);
+        editTheTable(view);
+        expect(firstTable(view.state.doc)).toEqual(table.repaired);
+      },
+      EDITING
+    );
+  });
+
+  for (const target of TARGETS) {
+    test(`${table.name}: a paste ${target.name} writes what the same paste writes into the repaired table`, async () => {
+      const clipboard = await theClipboard();
+      const unrepaired = await paste(table, target, clipboard, false);
+      const repaired = await paste(table, target, clipboard, true);
+      // A paste elsewhere leaves the short-row table as it found it, repaired or not.
+      const written = ({ afterThePaste }: Run): Blocks =>
+        target.inTheShortTable
+          ? afterThePaste
+          : {
+              editor: afterThePaste.editor.slice(1),
+              yjsDocument: afterThePaste.yjsDocument.slice(1),
+            };
+      const otherwise =
+        "the paste into the table held with its short rows wrote otherwise than the same paste into the table repaired, in the editor or in the Yjs document";
+      // By cells and text first, so that a failure shows the grid each paste left.
+      expect(cellsAndText(written(unrepaired)), otherwise).toEqual(cellsAndText(written(repaired)));
+      expect(written(unrepaired), otherwise).toEqual(written(repaired));
+      if (target.inTheShortTable) {
+        expect(
+          unrepaired.afterThePaste.editor.filter((block) => block.type === "table"),
+          "the paste left another number of tables in the document"
+        ).toHaveLength(2);
+      } else {
+        const { afterThePaste: after, beforeThePaste: before } = unrepaired;
+        expect(
+          { editor: after.editor[0], yjsDocument: after.yjsDocument[0] },
+          "a paste outside the short-row table changed it"
+        ).toEqual({ editor: before.editor[0], yjsDocument: before.yjsDocument[0] });
+      }
+    });
+  }
+}
+
+/** The paragraph above a full table, at whose end a paste of Markdown text lands. */
+const PASTE_HERE = "Paste the table here.";
+
+test(`${TWO_SHORT_ROWS.name}, pasted as Markdown text above a full table: the repair puts each missing cell at the end of its row`, async () => {
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setMarkdown(`${PASTE_HERE}\n\n${SECOND_TABLE}`);
+      placeCaret(view, endOfText(view.state.doc, PASTE_HERE));
+      withDomGlobals(DOM_GLOBALS, () => pastePlainText(view, TWO_SHORT_ROWS.markdown));
+      // The pasted table is now the document's first table, the full one its second.
+      expect(tablesOf(view.state.doc)).toEqual([TWO_SHORT_ROWS.repaired, SECOND_TABLE_ROWS]);
+    },
+    EDITING
+  );
+});
+
+test("two short rows that one transaction inserts above a full table's body rows: the repair puts each missing cell at the end of its row", async () => {
+  await withMarksEditor(
+    "",
+    ({ handle, view }) => {
+      handle.setMarkdown(`${SECOND_TABLE}\n${PARAGRAPH}\n`);
+      const { schema } = view.state;
+      const { paragraph, table_cell, table_row } = schema.nodes;
+      const shortRow = (text: string) =>
+        table_row.create(null, table_cell.create(null, paragraph.create(null, schema.text(text))));
+      const headerRow = view.state.doc.firstChild?.firstChild;
+      if (!headerRow) throw new Error("the document opens with no table");
+      // Each new row takes the index a full row held before the edit.
+      view.dispatch(view.state.tr.insert(1 + headerRow.nodeSize, [shortRow("x"), shortRow("y")]));
+      expect(firstTable(view.state.doc)).toEqual([
+        header("p", "q"),
+        row("x", ""),
+        row("y", ""),
+        ...SECOND_TABLE_ROWS.slice(1),
+      ]);
+    },
+    EDITING
+  );
+});
+
+/** A table that a deletion from the paragraph before it into its first header cell cuts. */
+interface CutTable {
+  name: string;
+  markdown: string;
+  /** The cells each row of the table holds as loaded. */
+  loaded: number[];
+  /** Each row of the table after the deletion, each cell as its type and its text. */
+  repaired: string[][];
+}
+
+const CUT_TABLES: CutTable[] = [
+  {
+    loaded: [2, 2],
+    markdown: "Intro QQ\n\n| ZZNext | b |\n| --- | --- |\n| c | d |\n",
+    name: "a deletion from the paragraph before a table into its first header cell: the repair puts the header row's missing cell at its start",
+    repaired: [header("", "b"), row("c", "d")],
+  },
+  {
+    loaded: [2, 2, 1],
+    markdown: "Intro QQ\n\n| ZZNext | b |\n| --- | --- |\n| c | d |\n| e |\n",
+    name: "the same deletion above a row the table held short: the repair puts the header row's missing cell at its start and the short row's at its end",
+    repaired: [header("", "b"), row("c", "d"), row("e", "")],
+  },
+];
+
+for (const cut of CUT_TABLES) {
+  test(cut.name, async () => {
+    await withMarksEditor(
+      "",
+      ({ handle, view }) => {
+        handle.setMarkdown(cut.markdown);
+        expect(
+          tablesOf(view.state.doc).map((rows) => rows.map((cells) => cells.length)),
+          "the load did not leave the table's rows as written"
+        ).toEqual([cut.loaded]);
+        // From `QQ` through `ZZ`, deleted as Backspace's `deleteSelection` deletes a selection.
+        const { doc } = view.state;
+        const from = endOfText(doc, "Intro QQ") - "QQ".length;
+        const to = endOfText(doc, "ZZNext") - "Next".length;
+        view.dispatch(view.state.tr.setSelection(TextSelection.create(doc, from, to)));
+        view.dispatch(view.state.tr.deleteSelection());
+        expect(tablesOf(view.state.doc)).toEqual([cut.repaired]);
+      },
+      EDITING
+    );
+  });
+}

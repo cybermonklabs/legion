@@ -50,7 +50,21 @@
  * cell selection, a drag's or any other, holds the cells of its rectangle as
  * `TableMap.cellsInRect` lists them, and the repository's patch of prosemirror-tables keeps that
  * list from naming a missing slot (`patches/prosemirror-tables@1.8.5.patch` at the root,
- * docs/upstream.md).
+ * docs/upstream.md). A paste of cells reads every slot of the rectangle it writes, so the same
+ * patch has `insertCells` repair the table first, in the paste's own transaction, with each
+ * missing cell at the end of its row, since the paste has cut no row yet.
+ *
+ * The repair places a short row's missing cells by where the row comes from
+ * (`repairChangedTables`). A row the edit made shorter than it was keeps prosemirror-tables'
+ * placement, which puts the last such row's cells at its start where it is the table's first row
+ * or follows the first such row: a deletion from the block before a table into its first cell
+ * leaves each cell it kept over its own column. Every other short row takes its missing cells at
+ * its end, as Markdown reads a short row and Go's parse pads it: a row that was short before the
+ * edit, as a load keeps one, and a row the edit brought in whole, as a pasted Markdown table's.
+ * prosemirror-tables' own `fixTables` reads every short row as one the edit cut, so the repair
+ * runs its `fixTable`, which the same patch exports, told which rows the edit cut. y-prosemirror
+ * applies another writer's change, and a shared undo, as one replacement of the whole document,
+ * so each row such a change brings counts as brought in whole.
  */
 
 import { $prose } from "@milkdown/kit/utils";
@@ -58,12 +72,20 @@ import { keydownHandler } from "@milkdown/prose/keymap";
 import type { Node as ProseMirrorNode, ResolvedPos } from "@milkdown/prose/model";
 import {
   type Command,
+  type EditorState,
   Plugin,
   Selection,
   TextSelection,
   type Transaction,
 } from "@milkdown/prose/state";
-import { CellSelection, TableMap, tableEditing } from "@milkdown/prose/tables";
+import {
+  __fixTable,
+  __normalizeSelection,
+  CellSelection,
+  TableMap,
+  tableEditing,
+} from "@milkdown/prose/tables";
+import { Mapping } from "@milkdown/prose/transform";
 import type { EditorView } from "@milkdown/prose/view";
 import { ySyncPluginKey } from "y-prosemirror";
 
@@ -203,6 +225,65 @@ function waitsForAnEdit(
   return byAnotherWriter && lacksOnlyCells(before, doc);
 }
 
+/** The map from the document `transactions` made back to the one they started from. */
+function mappingBack(transactions: readonly Transaction[]): Mapping {
+  const forward = new Mapping();
+  for (const transaction of transactions) forward.appendMapping(transaction.mapping);
+  return forward.invert();
+}
+
+/**
+ * Whether the edit that `back` maps back from made `row`, at `pos` in its document, shorter than
+ * it was in `before`. The row was in `before` where the edit kept the token that opens it or the
+ * one that closes it, which `back` then maps without deleting it: a deletion from the block before
+ * a table into its first cell replaces the first row's opening and keeps its closing, and one
+ * across two rows keeps the first row's opening and the second row's closing. A row the edit
+ * brought in whole kept neither, so the edit did not make it shorter.
+ */
+function editShortened(
+  row: ProseMirrorNode,
+  pos: number,
+  back: Mapping,
+  before: ProseMirrorNode
+): boolean {
+  const opening = back.mapResult(pos, 1);
+  let old = opening.deleted ? null : before.nodeAt(opening.pos);
+  if (old?.type.spec.tableRole !== "row") {
+    const closing = back.mapResult(pos + row.nodeSize, -1);
+    old = closing.deleted ? null : before.resolve(closing.pos).nodeBefore;
+  }
+  return old !== null && old.type.spec.tableRole === "row" && old.childCount > row.childCount;
+}
+
+/**
+ * prosemirror-tables' `fixTables` for the tables that `transactions`, which took `before` to
+ * `state`'s document, changed (`eachTableOfChangedDescendants`, its walk), each repaired by its
+ * `fixTable` with the rows the edit made shorter (`editShortened`): those keep prosemirror-tables'
+ * placement, and every other short row takes its missing cells at its end.
+ */
+function repairChangedTables(
+  transactions: readonly Transaction[],
+  before: ProseMirrorNode,
+  state: EditorState
+): Transaction | undefined {
+  if (before === state.doc) return undefined;
+  let back: Mapping | undefined;
+  let tr: Transaction | undefined;
+  eachTableOfChangedDescendants(before, state.doc, 0, (table, pos) => {
+    if (TableMap.get(table).problems === null) return true;
+    back ??= mappingBack(transactions);
+    const cut: boolean[] = [];
+    for (let index = 0, at = pos + 1; index < table.childCount; index++) {
+      const row = table.child(index);
+      cut.push(editShortened(row, at, back, before));
+      at += row.nodeSize;
+    }
+    tr = __fixTable(state, table, pos, tr, (index) => cut[index]);
+    return true;
+  });
+  return tr;
+}
+
 /** What prosemirror-tables' `TableMap` holds for a slot of the table's grid that no cell fills,
  *  and what `TableMap.nextCell` answers where the next slot is one: the offset of the table's
  *  first row, which is no cell's, since each cell starts inside its row. */
@@ -312,14 +393,18 @@ const missingSlotArrows = keydownHandler({
   "Shift-ArrowDown": cellSelectionPastAMissingSlot("vert", 1),
 });
 
+/** Whether `tableEditing` lets a whole table stay node-selected, as `@milkdown/preset-gfm`'s
+ *  `tableEditingPlugin` registers it. */
+const ALLOW_TABLE_NODE_SELECTION = true;
+
 /** `tableEditing({ allowTableNodeSelection: true })` with its key, state and props, whose
  *  `appendTransaction` does nothing after a load, or after another writer's change where each table
- *  the change changed (`eachChangedTable`) lacks nothing but cells (`waitsForAnEdit`), and whose
- *  `handleKeyDown` offers each key to `missingSlotArrows` first, so that a key it answers reaches
- *  neither prosemirror-tables nor the browser. */
+ *  the change changed (`eachChangedTable`) lacks nothing but cells (`waitsForAnEdit`), and
+ *  otherwise does what `tableEditing`'s own does with the repair told which rows the edit cut
+ *  (`repairChangedTables`), and whose `handleKeyDown` offers each key to `missingSlotArrows` first,
+ *  so that a key it answers reaches neither prosemirror-tables nor the browser. */
 export const proofTableEditingPlugin = $prose(() => {
-  const tables = tableEditing({ allowTableNodeSelection: true });
-  const repair = tables.spec.appendTransaction;
+  const tables = tableEditing({ allowTableNodeSelection: ALLOW_TABLE_NODE_SELECTION });
   const keyDown = tables.spec.props?.handleKeyDown;
   return new Plugin({
     ...tables.spec,
@@ -331,10 +416,12 @@ export const proofTableEditingPlugin = $prose(() => {
       },
     },
     appendTransaction(transactions, oldState, newState) {
-      if (repair === undefined || waitsForAnEdit(transactions, oldState.doc, newState.doc)) {
-        return null;
-      }
-      return repair.call(this, transactions, oldState, newState);
+      if (waitsForAnEdit(transactions, oldState.doc, newState.doc)) return null;
+      return __normalizeSelection(
+        newState,
+        repairChangedTables(transactions, oldState.doc, newState),
+        ALLOW_TABLE_NODE_SELECTION
+      );
     },
   });
 });
