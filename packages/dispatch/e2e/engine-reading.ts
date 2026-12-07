@@ -1,7 +1,9 @@
 // Run with bun, not by Playwright: Node can't load the proof editor's TypeScript dependencies
 // from node_modules. Reads markdown on stdin and prints the headless engine's reading of it, the
 // `DocumentReading` the pmdoc fixture table stores for every corpus file: each table's rows, as
-// the text of their cells, and each paragraph's text with the text of the marks drawn in it.
+// the text of their cells, and each paragraph's text with the text of the marks drawn in it. With
+// the argument `document` it prints the parsed document instead, as `ProseMirrorNode.toJSON()`
+// writes it: the `pm_json` that table stores.
 import { readFileSync } from "node:fs";
 
 import { createHeadlessProof } from "@legion/proof-editor/headless";
@@ -21,6 +23,7 @@ const engine = await createHeadlessProof({ blockSchema });
 const window = new Window();
 const document = window.document as unknown as Document;
 Object.assign(globalThis, { document });
-const reading = readDocument(engine.parseMarkdown(readFileSync(0, "utf8")), document);
-process.stdout.write(JSON.stringify(reading));
+const doc = engine.parseMarkdown(readFileSync(0, "utf8"));
+const answer = process.argv[2] === "document" ? doc.toJSON() : readDocument(doc, document);
+process.stdout.write(JSON.stringify(answer));
 await window.happyDOM.close();
