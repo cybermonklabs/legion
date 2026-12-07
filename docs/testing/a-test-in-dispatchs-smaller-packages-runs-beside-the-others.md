@@ -1,10 +1,11 @@
 # A test in Dispatch's smaller packages runs beside the others
 
-These 20 packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other):
+These 21 packages of `packages/envoy` hold to [the rule above](a-test-in-a-package-whose-tests-run-beside-each-other.md#a-test-in-a-package-whose-tests-run-beside-each-other):
 
 - `internal/dispatch/architecture`, `internal/dispatch/architecture/notes`,
   `internal/dispatch/duty`, `internal/dispatch/events`, `internal/dispatch/files`,
-  `internal/dispatch/horizontest`, `internal/dispatch/processes`, `internal/dispatch/redeliver`,
+  `internal/dispatch/horizontest`, `internal/dispatch/mergebot/mergebotstore`,
+  `internal/dispatch/processes`, `internal/dispatch/redeliver`,
   `internal/dispatch/routes`, `internal/dispatch/sessionanswers`, `internal/dispatch/startup`,
   `internal/dispatch/textversions`;
 
@@ -13,7 +14,7 @@ These 20 packages of `packages/envoy` hold to [the rule above](a-test-in-a-packa
 
 - `natsversion`, `natsversion/cmd/natsfloor`.
 
-The eleven of them whose tests open a database (architecture, duty, events, files, processes, redeliver, routes, sessionanswers, startup, textversions and pglisten) run 4 at once:
+The twelve of them whose tests open a database (architecture, duty, events, files, mergebotstore, processes, redeliver, routes, sessionanswers, startup, textversions and pglisten) run 4 at once:
 each `TestMain` calls `storetest.SetDefaultParallel` before `storetest.Main`, `storetest.MainEager` or `storetest.Run`, and `storetest.DefaultParallel` says why it is 4.
 Each test has a database of its own (`storetest.Open`), a NATS account of its own (`testnats`, in redeliver), or nothing it shares.
 In textversions the first test to open a database is `TestTheFillWritesNothingUntilTheServerListens` (`hold_test.go`), which stays serial for its span of real time:

@@ -16,7 +16,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
+// TestMain runs the tests 4 at once (storetest.SetDefaultParallel), each on a database of its own,
+// cloned from the template storetest.Main finds or makes before the first test.
+func TestMain(m *testing.M) {
+	storetest.SetDefaultParallel()
+	os.Exit(storetest.Main(m))
+}
 
 // day is the UTC day the tests record in.
 var day = time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
