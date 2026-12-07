@@ -12,7 +12,9 @@ go_library(
         "log.go",
         "machine_login_revocations.go",
         "plans.go",
+        "question_map_revisions.go",
         "second.go",
+        "send_request_key_column.go",
         "sent.go",
         "server_template.go",
         "storetest.go",
@@ -31,6 +33,7 @@ go_library(
         "xidwindow_trace.go",
         "xidwindow_trace_other.go",
     ],
+    embedsrcs = ["testdata/20261203165018_question_map_revisions.e46dcf5c.up.sql"],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/store/storetest",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [

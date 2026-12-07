@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "install.go",
         "schemanodes.go",
+        "store_types.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes",
     visibility = ["//packages/envoy:__subpackages__"],
