@@ -21,6 +21,7 @@ import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { messageFor } from "@legion/envoy-client/errors";
 import {
   type DaemonRestartRetry,
+  LegionDaemonApiError,
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
 } from "@legion/pi-shared/daemon-client";
@@ -127,6 +128,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "read_state",
     "set_status",
     "replace_pod",
+    "confirm_pod_release",
     ...AGENT_ACTIONS,
     "pause",
     "resume",
@@ -155,6 +157,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   read_state: ["issue", "issues", "phase", "settings"],
   set_status: ["issue", "status", "sequence"],
   replace_pod: ["issue"],
+  confirm_pod_release: ["issue", "pod_uid", "reason", "confirmed_by", "source"],
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
   pause: ["reason"],
   resume: [],
@@ -624,7 +627,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "close_root's and request_backward_move's why, retry_or_escalate's optional why, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+        "close_root's and request_backward_move's why, retry_or_escalate's optional why, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, confirm_pod_release's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
       )
       .optional(),
     decision: z.enum(["retry", "escalate"]).optional(),
@@ -683,6 +686,26 @@ function toolSchema(pi: PiApi): unknown {
       .boolean()
       .describe(
         "set_p0_bound's no bound: true sets no P0 bound, whatever legion.yaml's admission_p0_bound says. Name it or bound, never both"
+      )
+      .optional(),
+    // confirm_pod_release's pod, person and reference, each required and checked before its grant
+    // is minted.
+    pod_uid: z
+      .string()
+      .describe(
+        "confirm_pod_release's pod: the exact uid of the pod the daemon keeps, as its workspace-no-reader notice and the person's answer name it"
+      )
+      .optional(),
+    confirmed_by: z
+      .string()
+      .describe(
+        "confirm_pod_release's person: who gave the affirmative answer in Dispatch that lets the pod's workspace go"
+      )
+      .optional(),
+    source: z
+      .string()
+      .describe(
+        "confirm_pod_release's reference to the person's answer, such as dispatch://<KEY>/ask/<id>"
       )
       .optional(),
   });
@@ -1140,6 +1163,21 @@ export function createLegionTool(deps: {
         "The end of a later pause can also permit another round. " +
         "The daemon also releases an unused held pod by itself after its idle period, and for a pod-owned disk only " +
         "through the same read of it. " +
+        "confirm_pod_release (issue, pod_uid, reason, confirmed_by, source) records that a person lets the workspace " +
+        "of an issue pod go. The daemon keeps a pod when no path of the pod can read its workspace, and it tells you " +
+        "once, with a workspace-no-reader notice that names the pod uid. It does not delete that pod until a person " +
+        "confirms. Call confirm_pod_release only after you read a person's affirmative answer in Dispatch that names " +
+        "that pod, and never because of a notice alone. Call it once for each exact pod uid: confirmed_by is that " +
+        "person, and source is the reference to the answer, such as dispatch://<KEY>/ask/<id>. A confirmation can " +
+        "lose work that nobody can find again. The daemon records the confirmation with your session and its own " +
+        "time, and the next release of that pod goes on under it while no role of the issue starts or starts a turn. " +
+        "The confirmation does not stop a role and does not end a turn. The answer is the issue's records: each read " +
+        "of a pod that no path could read, with the record of its two notices, and each confirmation. The same " +
+        "request again answers the first record. The daemon refuses a pod that is not the issue's pod now " +
+        "(POD_UID_MISMATCH), a pod that it does not keep for this cause (POD_NOT_NO_READER: a read that found work, " +
+        "or a read that failed for another cause, keeps the pod), an empty field (MISSING_FIELD), an issue of " +
+        "another project (ISSUE_OF_ANOTHER_PROJECT), and a request while the runtime cannot say which pod the issue " +
+        "has (POD_UNREAD). A daemon older than this operation has no route for it. Each refusal records nothing. " +
         "fresh_session (issue, role) starts one agent again in a new session, leaving behind the session it ran in: the daemon " +
         "stops the agent if it runs, forgets the session, and starts the agent, which loses everything that session held. A " +
         "phase worker that comes back owing no task is started through its issue's current phase, so it has that phase's work. " +
@@ -1380,6 +1418,34 @@ export function createLegionTool(deps: {
             const reason = requiredString(parameters, operation, "reason");
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.intakeDiscard({ grantId, ...selection, reason }));
+          }
+          // A person's confirmation that the workspace of an issue pod may go, validated whole
+          // before its grant is minted: the daemon records the person and the reference to their
+          // answer with the exact pod, so each is required. A daemon older than the operation
+          // answers 404 with no code, which the tool names as such.
+          if (operation === "confirm_pod_release") {
+            const request = {
+              issue: requiredString(parameters, operation, "issue"),
+              podUid: requiredString(parameters, operation, "pod_uid"),
+              reason: requiredString(parameters, operation, "reason"),
+              confirmedBy: requiredString(parameters, operation, "confirmed_by"),
+              source: requiredString(parameters, operation, "source"),
+            };
+            const { grantId } = await controllerGrant(active.sessionID);
+            try {
+              return jsonSuccess(await client.podReleaseConfirmation({ grantId, ...request }));
+            } catch (error) {
+              if (
+                error instanceof LegionDaemonApiError &&
+                error.status === 404 &&
+                error.code === undefined
+              ) {
+                throw new Error(
+                  "confirm_pod_release: the daemon has no route for this operation, so it is older than this plugin. Nothing is recorded."
+                );
+              }
+              throw error;
+            }
           }
           // replace_pod and set_status, each validated whole before its grant is minted. Every
           // other operation of the controller's is answered above, so one that reaches here is

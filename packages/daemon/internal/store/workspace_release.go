@@ -21,8 +21,9 @@ import (
 // ends (EndNoReaderNoticeTx); a person's confirmation that the pod's workspace may go
 // (ConfirmPodRelease); the read and the use of a confirmation at an act's decision
 // (PodReleaseConfirmationNow, UsePodReleaseConfirmation); and the read of an issue's records
-// (WorkspaceReleaseRecords). Migration 20261207034849_workspace_no_reader made the two tables. Nothing
-// deletes a row: the records outlive the decline and the pod.
+// (WorkspaceReleaseRecords) and of every issue's of a project (WorkspaceReleaseRecordsOfProjectTx).
+// Migration 20261207034849_workspace_no_reader made the two tables. Nothing deletes a row: the
+// records outlive the decline and the pod.
 
 // PodReleaseAct is an act that deletes an issue pod's disk after it reads the workspace: the idle
 // release, the close of a left pod, and an update round over a drift that does not break the pod.
@@ -513,11 +514,32 @@ func (s *Store) WorkspaceReleaseRecords(ctx context.Context, project, issue stri
 }
 
 // WorkspaceReleaseRecordsTx is issue's records as tx reads them (WorkspaceReleaseRecords), so a
-// read of the daemon's state can take them in its own snapshot. It takes no serializer: it decides
-// nothing, and a read of the state must not wait behind the facts the daemon applies.
+// route can take them in the transaction it records a confirmation in. It takes no serializer: it
+// decides nothing.
 func WorkspaceReleaseRecordsTx(ctx context.Context, tx pgx.Tx, project, issue string) (WorkspaceReleaseRecords, error) {
-	var records WorkspaceReleaseRecords
-	rows, err := tx.Query(ctx, `select w.pod_uid, w.operation, w.evidence, w.observed_at,
+	byIssue, err := readWorkspaceReleaseRecords(ctx, tx, issue, ` and w.issue = $2`, ` and issue = $2`, project, issue)
+	if err != nil {
+		return WorkspaceReleaseRecords{}, err
+	}
+	return byIssue[issue], nil
+}
+
+// WorkspaceReleaseRecordsOfProjectTx is the records of each issue of project that holds any, by
+// issue, as tx reads them (WorkspaceReleaseRecordsTx): an issue that holds none has no entry. It is
+// the read of the daemon's state, which takes them in its own snapshot with two statements for the
+// whole project rather than two for each issue. It takes no serializer: it decides nothing, and a
+// read of the state must not wait behind the facts the daemon applies.
+func WorkspaceReleaseRecordsOfProjectTx(ctx context.Context, tx pgx.Tx, project string) (map[string]WorkspaceReleaseRecords, error) {
+	return readWorkspaceReleaseRecords(ctx, tx, "project "+project, "", "", project)
+}
+
+// readWorkspaceReleaseRecords is the records of project's issues, by issue, each issue's
+// observations and confirmations newest first, as tx reads them: of every issue, or of the issues
+// the two clauses narrow the observations (`w`) and the confirmations to, each with its own
+// arguments after project. of names what is read, for the errors.
+func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, of, observed, confirmed string, args ...any) (map[string]WorkspaceReleaseRecords, error) {
+	byIssue := map[string]WorkspaceReleaseRecords{}
+	rows, err := tx.Query(ctx, `select w.issue, w.pod_uid, w.operation, w.evidence, w.observed_at,
 		w.architect_outbox_id, a.id is not null, coalesce(a.attempts, 0), coalesce(a.last_error, ''), a.next_at,
 		w.architect_delivered_at, coalesce(w.architect_outcome, ''),
 		w.controller_outbox_id, c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
@@ -528,16 +550,22 @@ func WorkspaceReleaseRecordsTx(ctx context.Context, tx pgx.Tx, project, issue st
 				or (o.kind = 'notice' and o.payload->>'resend_of' = w.architect_outbox_id::text))
 			order by o.id desc limit 1) a on true
 		left join outbox c on c.id = w.controller_outbox_id
-		where w.project = $1 and w.issue = $2
-		order by w.observed_at desc, w.pod_uid`, project, issue)
+		where w.project = $1`+observed+`
+		order by w.observed_at desc, w.pod_uid`, args...)
 	if err != nil {
-		return WorkspaceReleaseRecords{}, fmt.Errorf("read the observations of %s: %w", issue, err)
+		return nil, fmt.Errorf("read the observations of %s: %w", of, err)
 	}
-	records.Observations, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (NoReaderObservation, error) {
-		var o NoReaderObservation
+	// observationOf is one observation with the issue it is of.
+	type observationOf struct {
+		issue       string
+		observation NoReaderObservation
+	}
+	observations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (observationOf, error) {
+		var read observationOf
+		o := &read.observation
 		var operation string
 		var architectNext, architectAt, controllerNext, controllerAt *time.Time
-		err := row.Scan(&o.PodUID, &operation, &o.Evidence, &o.ObservedAt,
+		err := row.Scan(&read.issue, &o.PodUID, &operation, &o.Evidence, &o.ObservedAt,
 			&o.Architect.OutboxID, &o.Architect.Queued, &o.Architect.Attempts, &o.Architect.LastError, &architectNext,
 			&architectAt, &o.Architect.Outcome,
 			&o.Controller.OutboxID, &o.Controller.Queued, &o.Controller.Attempts, &o.Controller.LastError, &controllerNext,
@@ -545,21 +573,31 @@ func WorkspaceReleaseRecordsTx(ctx context.Context, tx pgx.Tx, project, issue st
 		o.Operation = PodReleaseAct(operation)
 		o.Architect.NextAt, o.Architect.DeliveredAt = orZero(architectNext), orZero(architectAt)
 		o.Controller.NextAt, o.Controller.DeliveredAt = orZero(controllerNext), orZero(controllerAt)
-		return o, err
+		return read, err
 	})
 	if err != nil {
-		return WorkspaceReleaseRecords{}, fmt.Errorf("read the observations of %s: %w", issue, err)
+		return nil, fmt.Errorf("read the observations of %s: %w", of, err)
+	}
+	for _, read := range observations {
+		records := byIssue[read.issue]
+		records.Observations = append(records.Observations, read.observation)
+		byIssue[read.issue] = records
 	}
 	rows, err = tx.Query(ctx, `select `+confirmationColumns+` from workspace_release_confirmations
-		where project = $1 and issue = $2 order by id desc`, project, issue)
+		where project = $1`+confirmed+` order by id desc`, args...)
 	if err != nil {
-		return WorkspaceReleaseRecords{}, fmt.Errorf("read the confirmations of %s: %w", issue, err)
+		return nil, fmt.Errorf("read the confirmations of %s: %w", of, err)
 	}
-	records.Confirmations, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (PodReleaseConfirmation, error) {
+	confirmations, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (PodReleaseConfirmation, error) {
 		return scanConfirmation(row)
 	})
 	if err != nil {
-		return WorkspaceReleaseRecords{}, fmt.Errorf("read the confirmations of %s: %w", issue, err)
+		return nil, fmt.Errorf("read the confirmations of %s: %w", of, err)
 	}
-	return records, nil
+	for _, confirmation := range confirmations {
+		records := byIssue[confirmation.Issue]
+		records.Confirmations = append(records.Confirmations, confirmation)
+		byIssue[confirmation.Issue] = records
+	}
+	return byIssue, nil
 }

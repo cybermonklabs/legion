@@ -1113,6 +1113,14 @@ type Issue struct {
 	// is under `workers` too. Absent where none waits, and absent from every issue of the body the
 	// route serves a caller below startWaitsForPodContract (shapeIssue, withoutStartWaitsForPod).
 	StartWaitsForPod []string `json:"startWaitsForPod,omitempty"`
+	// PodReleaseRecords is the record of each pod of the issue that no path could read
+	// (PodReleaseRecordsView): each observation of such a pod with the record of its two notices,
+	// and each confirmation a person gave that the pod's workspace may go, newest first, read in this
+	// state's own snapshot (store.WorkspaceReleaseRecordsOfProjectTx). The records outlive the
+	// decline and the pod. Absent for an issue that holds none, and from every issue of the body the
+	// route serves a caller below workspaceReleaseConfirmationContract (shapeIssue,
+	// withoutPodReleaseRecords).
+	PodReleaseRecords *PodReleaseRecordsView `json:"podReleaseRecords,omitempty"`
 }
 
 // BranchRefusedView is a branch row refused for good, as the state shows it (record.BranchRefusal):

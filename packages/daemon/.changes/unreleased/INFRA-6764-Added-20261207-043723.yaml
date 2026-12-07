@@ -1,0 +1,16 @@
+kind: Added
+body: |-
+  A person's confirmation that the workspace of an issue pod no reader can read may go.
+  The issue's owning architect and the project's controller each get one notice of the new kind `workspace-no-reader` for each such pod, naming the pod, the act, the read that failed and each reader that could not read.
+  The controller records the confirmation with `POST /legion/v1/issues/pod-release-confirmation`, which takes the controller's grant alone and requires the person and the reference to their word.
+  The operator records it with `POST /legion/v1/operator/issues/pod-release-confirmation`, or with `legion issue confirm-pod-release ISSUE --pod-uid UID --reason TEXT [--confirmed-by PERSON] [--source REFERENCE]`.
+  The daemon records who confirmed, the source, the reason and the time.
+  The confirmation stops no role, and a later start or turn of a role of the issue ends it.
+  So an update round over live roles, whose ask starts a turn of each role, never replaces a pod under an earlier confirmation: such a pod goes at its idle release, once a confirmation given after its last turn stands.
+  `GET /legion/v1/issues/pod-release-records?issue=`, its operator twin, `legion issue pod-release-records ISSUE` and `podReleaseRecords` on each issue of `GET /legion/v1/state` read each such read, how each of its notices ended, and each confirmation.
+  These are the daemon API contract entry `20261207043452_workspace-release-confirmation`.
+  Migration `20261207034849_workspace_no_reader` adds the decline reason `workspace_no_reader` and the tables `workspace_no_reader_observations` and `workspace_release_confirmations`.
+  Its way back, in `docs/rollbacks/20261207034849_workspace_no_reader.md`, drops both tables, so copy them out first, deletes each unsent `workspace-no-reader` notice, and writes each `workspace_no_reader` decline as `workspace_unread`.
+time: 2026-12-07T04:37:23Z
+custom:
+    Issue: INFRA-6764

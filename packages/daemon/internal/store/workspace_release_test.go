@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
@@ -22,12 +24,18 @@ import (
 // the controller's, of kind workspace-no-reader, encoded as the daemon encodes them.
 func noReaderDecline(t *testing.T, pod string, at time.Time, act PodReleaseAct) IdleReleaseDecline {
 	t.Helper()
-	reason := fmt.Sprintf("The daemon keeps the pod %s of %s. No path of the pod can read its workspace.", pod, rootIssue)
-	architect, err := record.NewOutboxRow(rootIssue, record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}, at)
+	return noReaderDeclineOf(t, rootIssue, pod, at, act)
+}
+
+// noReaderDeclineOf is noReaderDecline of issue's pod pod.
+func noReaderDeclineOf(t *testing.T, issue, pod string, at time.Time, act PodReleaseAct) IdleReleaseDecline {
+	t.Helper()
+	reason := fmt.Sprintf("The daemon keeps the pod %s of %s. No path of the pod can read its workspace.", pod, issue)
+	architect, err := record.NewOutboxRow(issue, record.Notice{Kind: record.WorkspaceNoReaderNotice, Role: claim.RoleArchitect, Reason: reason}, at)
 	if err != nil {
 		t.Fatalf("encode the architect's notice: %v", err)
 	}
-	controller, err := record.NewOutboxRow(rootIssue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, at)
+	controller, err := record.NewOutboxRow(issue, record.ControllerNotice{Kind: record.WorkspaceNoReaderNotice, Reason: reason}, at)
 	if err != nil {
 		t.Fatalf("encode the controller's notice: %v", err)
 	}
@@ -325,5 +333,63 @@ func TestWorkspaceReleaseConsentIsFencedAndSurvivesItsPod(t *testing.T) {
 	if got := records.Confirmations; len(got) != 2 || got[0].ID != second.ID || got[1].ID != first.ID ||
 		!got[0].UsedAt.Equal(usedAt) || got[0].UsedAct != PodReleaseIdleRelease || got[1].ConfirmedBy != "operator" {
 		t.Fatalf("the confirmations after the decline's delete = %+v, want the second, used, then the first, the operator's", got)
+	}
+}
+
+// The read of the records of a whole project, which the state takes for every issue it shows
+// (dispatch://INFRA-6764: the issue in `GET /legion/v1/state` gains its podReleaseRecords), is
+// each issue's own: for each issue that holds a record it answers what the read of that issue alone
+// answers, its observations and its confirmations newest first, and it answers no entry for an
+// issue that holds none and none for a record of another project.
+func TestWorkspaceReleaseRecordsOfAProjectAreEachIssuesOwn(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTree(t, st)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	for _, read := range []struct {
+		issue, pod string
+		at         time.Time
+	}{{rootIssue, "pod-a", at}, {rootIssue, "pod-b", at.Add(time.Minute)}, {childIssue, "pod-c", at.Add(2 * time.Minute)}} {
+		if _, err := st.DeclineLeftPodClose(ctx, "legion", read.issue, noReaderDeclineOf(t, read.issue, read.pod, read.at, PodReleaseLeftPodClose)); err != nil {
+			t.Fatalf("the read of %s's %s: %v", read.issue, read.pod, err)
+		}
+	}
+	confirmed, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-b", Caller: PodReleaseByOperator,
+		Reason: "The person read the reader evidence and lets the workspace go."})
+	if err != nil {
+		t.Fatalf("confirm pod-b: %v", err)
+	}
+	if _, err := st.Pool().Exec(ctx, `insert into workspace_no_reader_observations
+		(project, issue, pod_uid, operation, observed_at, architect_outbox_id, controller_outbox_id)
+		values ('other', 'OTHER-1', 'pod-x', 'idle_release', now(), 900001, 900002)`); err != nil {
+		t.Fatalf("seed another project's observation: %v", err)
+	}
+
+	byIssue, err := ReadOnly(ctx, st.Pool(), "read the project's records",
+		func(ctx context.Context, tx pgx.Tx) (map[string]WorkspaceReleaseRecords, error) {
+			return WorkspaceReleaseRecordsOfProjectTx(ctx, tx, "legion")
+		})
+	if err != nil {
+		t.Fatalf("read the project's records: %v", err)
+	}
+	if got := slices.Sorted(maps.Keys(byIssue)); !slices.Equal(got, []string{rootIssue, childIssue}) {
+		t.Fatalf("the project's records are of %v, want %s and %s alone", got, rootIssue, childIssue)
+	}
+	root, child := byIssue[rootIssue], byIssue[childIssue]
+	if got := observedPods(root); !slices.Equal(got, []string{"pod-b", "pod-a"}) || len(root.Confirmations) != 1 || root.Confirmations[0].ID != confirmed.ID {
+		t.Fatalf("%s's records = %+v, want pod-b then pod-a and the one confirmation %d", rootIssue, root, confirmed.ID)
+	}
+	if got := observedPods(child); !slices.Equal(got, []string{"pod-c"}) || len(child.Confirmations) != 0 {
+		t.Fatalf("%s's records = %+v, want pod-c and no confirmation", childIssue, child)
+	}
+	for _, issue := range []string{rootIssue, childIssue} {
+		alone, err := st.WorkspaceReleaseRecords(ctx, "legion", issue)
+		if err != nil {
+			t.Fatalf("read %s's records: %v", issue, err)
+		}
+		if !reflect.DeepEqual(alone, byIssue[issue]) {
+			t.Errorf("%s's records read alone = %+v, and read with the project's = %+v; want one record", issue, alone, byIssue[issue])
+		}
 	}
 }
