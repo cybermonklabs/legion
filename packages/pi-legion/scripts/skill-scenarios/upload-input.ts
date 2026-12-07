@@ -7,7 +7,14 @@ import { goBlankPattern, goTrimSpace } from "@legion/contracts/go-blank";
 import type { DispatchParser } from "./dispatch-blocks";
 import { parsedJson } from "./json-text";
 import { isJson, type Json, text } from "./replay-values";
-import { actorOf, jsonBody, refusal, UNKNOWN_ACTOR, type WriteRequest } from "./write-route";
+import {
+  actorOf,
+  jsonBody,
+  NotAnswered,
+  refusal,
+  UNKNOWN_ACTOR,
+  type WriteRequest,
+} from "./write-route";
 
 /** The leading bytes of a picture Dispatch stores as an image (PNG, JPEG, GIF, WebP). */
 function isPicture(bytes: Uint8Array): boolean {
@@ -19,6 +26,11 @@ function isPicture(bytes: Uint8Array): boolean {
     (starts(0x52, 0x49, 0x46, 0x46) && String.fromCharCode(...bytes.subarray(8, 12)) === "WEBP")
   );
 }
+
+/** The fields of a multipart upload Dispatch reads with http.Request.FormValue
+ *  (api/artifacts.go multipartArtifactUpload, multipartJSONField), which takes a value the URL's
+ *  query names ahead of the form's own. */
+const QUERIED_FIELDS = ["name", "summary", "actor", "precondition"] as const;
 
 /** An upload's fields, from its JSON body or its multipart form (`uploadInput`). */
 export type UploadInput = {
@@ -35,13 +47,20 @@ export type UploadInput = {
   readonly blank: boolean;
 };
 
-/** An upload's fields, from its JSON body or multipart form (replay-writes.ts `#upload`). */
+/** An upload's fields, from its JSON body or multipart form (replay-writes.ts `#upload`); a
+ *  multipart upload whose query names a field Dispatch reads ahead of the form's (QUERIED_FIELDS)
+ *  is not answered (NotAnswered), since its fields are not the form's alone. */
 export async function uploadInput(
   request: WriteRequest,
   parser: DispatchParser
 ): Promise<UploadInput> {
   const type = request.headers.get("content-type") ?? "";
   if (type.startsWith("multipart/form-data")) {
+    const queried = QUERIED_FIELDS.find((name) => request.url.searchParams.has(name));
+    if (queried !== undefined)
+      throw new NotAnswered(
+        `a multipart upload whose query names ${queried}, which Dispatch's form reads ahead of the form's own field`
+      );
     const form = await new Response(request.bytes, {
       headers: { "content-type": type },
     }).formData();

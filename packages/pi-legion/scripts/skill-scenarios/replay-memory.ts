@@ -781,7 +781,11 @@ export class RunMemory {
    * documents, comments, fields, claim or children the run wrote, laid over its capture, and each
    * read of a document the run uploaded or edited (its artifact, text, blocks and versions) or of
    * a comment it wrote, with the position its anchor's block has in the live text
-   * (`#anchorPosition`).
+   * (`#anchorPosition`). A read whose query names a key its route reads that the run's memory
+   * cannot answer as Dispatch does is undefined too, so it falls to the capture, and to not
+   * captured: an issue's comments or messages under any query (a filter, a page of threads), an
+   * issue's asks under any key but `state`, a text or a version under any key but the ones each
+   * answers below.
    */
   read(pathname: string, query: URLSearchParams): ServedRead | undefined {
     const segments = goPathSegments(pathname);
@@ -822,6 +826,7 @@ export class RunMemory {
       }
       if (part !== undefined || name !== undefined) return undefined;
       if (sub === "comments") {
+        if (query.size > 0) return undefined;
         if (filed) return json(state.comments);
         const captured = this.#captured(`/api/v1/issues/${id}/comments`);
         return state !== undefined && state.comments.length > 0
@@ -838,10 +843,26 @@ export class RunMemory {
       if (!filed) return undefined;
       if (sub === "handoffs") return json([]);
       if (sub === "messages") {
+        if (query.size > 0) return undefined;
         return json(state.messages.map((message) => ({ message, replies: [] })));
       }
-      if (sub === "asks") return json(state.asks);
-      if (sub === "events") return json([]);
+      if (sub === "asks") {
+        // The route filters by `state`, all where it names none, and reads `thread`, `order` and
+        // the paging keys, which shape rows and pages the run's memory does not hold.
+        const asked = query.get("state") || "all";
+        if (
+          [...query.keys()].some((key) => key !== "state") ||
+          !["all", "open", "answered"].includes(asked)
+        )
+          return undefined;
+        return json(asked === "all" ? state.asks : state.asks.filter((ask) => ask.state === asked));
+      }
+      if (sub === "events") {
+        // A filed issue's events list holds nothing here, so each query its route reads lists
+        // nothing either; one the route refuses is answered with its refusal, by its own read.
+        const refused = query.size === 0 ? undefined : this.#parser.eventQuery(query.toString());
+        return refused === undefined ? json([]) : json(refused.body, refused.status);
+      }
       return undefined;
     }
     if (kind === "artifacts") {
@@ -855,21 +876,7 @@ export class RunMemory {
       }
       if (sub === "versions" && name !== undefined && part === undefined) {
         const version = doc.versions.find((entry) => String(entry.number) === name);
-        if (version?.bytes !== undefined) {
-          return {
-            status: 200,
-            contentType: version.mime ?? "application/octet-stream",
-            body: version.bytes,
-          };
-        }
-        if (version?.markdown === undefined) return undefined;
-        // A read of one version of a document gives the sha256 of the markdown it answers
-        // (api/artifacts.go serveArtifactVersion).
-        return json({
-          ...version.listed,
-          markdown: version.markdown,
-          sha256: hex(version.markdown),
-        });
+        return version === undefined ? undefined : this.#version(version, query);
       }
       return undefined;
     }
@@ -962,6 +969,46 @@ export class RunMemory {
       }
     }
     return counts;
+  }
+
+  /** One version of a document as GET /api/v1/artifacts/{id}/versions/{number} answers it with
+   *  `query`, of which that route reads `download` and `blocks`, each only as `true`
+   *  (api/artifacts.go getArtifactVersion, serveArtifactVersion): a file's bytes, or a text's
+   *  markdown with that markdown's sha256; for `blocks=true`, the version's own rendering, with its
+   *  sha256 and its size, and its typed blocks, as the case's parser's build of that route reads
+   *  them (dispatch-blocks.ts versionBlocks), or that read's refusal, and the text as without it
+   *  where the build's route reads no `blocks`. Undefined for a version whose text or bytes the
+   *  run's memory does not hold (a captured one), for `download=true`, whose answer carries headers
+   *  a ServedRead does not, and for a query naming any other key. */
+  #version(version: HeldVersion, query: URLSearchParams): ServedRead | undefined {
+    if ([...query.keys()].some((key) => key !== "blocks" && key !== "download")) return undefined;
+    if (query.get("download") === "true") return undefined;
+    if (version.bytes !== undefined) {
+      return {
+        status: 200,
+        contentType: version.mime ?? "application/octet-stream",
+        body: version.bytes,
+      };
+    }
+    if (version.markdown === undefined) return undefined;
+    const read =
+      query.get("blocks") === "true" ? this.#parser.versionBlocks(version.markdown) : undefined;
+    if (read !== undefined && isRefusal(read)) {
+      return { status: read.status, contentType: "application/json", body: JSON.stringify(read.body) };
+    }
+    const markdown = read?.markdown ?? version.markdown;
+    return {
+      status: 200,
+      contentType: "application/json",
+      body: JSON.stringify({
+        ...version.listed,
+        markdown,
+        sha256: hex(markdown),
+        ...(read === undefined
+          ? {}
+          : { size: Buffer.byteLength(markdown, "utf8"), blocks: read.blocks }),
+      }),
+    };
   }
 
   /** A document's live text (ArtifactText), with its blocks for `?blocks=true` where the case's

@@ -312,6 +312,176 @@ test("replay writes answer each route of the set in the shape its route declares
   });
 });
 
+// Catches: a read of what the run wrote answered as though a query its route reads were absent: a
+// version read with `?blocks=true` answered without its blocks (which the daemon stand-in's
+// register_plan answers 502 PLAN_UNREADABLE), or with a rendering, a sha256, a size or blocks
+// other than the case's parser program gives that version's text; a read the run's memory cannot
+// answer as Dispatch does (a download, a comment filter, a page of threads, an asks list's
+// threads) answered rather than falling to the capture, and to not captured; an asks list not
+// filtered by its `state`; or an events query Dispatch's route refuses answered as an empty page.
+test("a read of what the run wrote answers each query as Dispatch's route reads it, or falls to not captured", async () => {
+  const writes = replay(capture, { at, filed: ["DEMO-30"] });
+  // The intro holds characters of two and three bytes, so a range counted by character is off.
+  const plan = await uploaded(
+    writes,
+    '# Plan\n\nIntro — é.\n\n:::plan_task{#build steps="implementer reviewer"}\nBuild it.\n:::\n'
+  );
+  const version = `/api/v1/artifacts/${plan.id}/versions/1`;
+  const plain = served(writes, version);
+  const stored = z.object({ markdown: z.string() }).parse(plain.body).markdown;
+  const program = writes.memory.parser().versionBlocks(stored);
+  if (program === undefined || isRefusal(program))
+    throw new Error("the tests' parser lists no blocks of the plan's version");
+  // A later write leaves no typed block; reading version 1 still reads its own task, not the live
+  // document's now-empty typed-block list.
+  const later = await uploaded(writes, "# Plan\n\nNo tasks now.\n");
+  expect(later.id).toBe(plan.id);
+  expect(served(writes, `${version}?blocks=true`)).toEqual({
+    status: 200,
+    body: {
+      ...plain.body,
+      markdown: program.markdown,
+      sha256: createHash("sha256").update(program.markdown).digest("hex"),
+      size: encoder.encode(program.markdown).byteLength,
+      blocks: program.blocks,
+    },
+  });
+  expect(served(writes, `/api/v1/artifacts/${plan.id}/versions/2?blocks=true`).body).toMatchObject({
+    number: 2,
+    markdown: "# Plan\n\nNo tasks now.\n",
+    blocks: [],
+  });
+  // The version's blocks are its typed blocks as the parser's read of the stored text lists them,
+  // each range indexing the bytes of the rendering the answer carries.
+  const parsed = writes.memory.parser().blocks(stored);
+  if (isRefusal(parsed)) throw new Error("the tests' parser refuses the plan's version");
+  const typed = parsed.blocks.filter((block) => block.type === "plan_task");
+  const placed = (blocks: readonly { id: string; type: string; from: number; to: number }[]) =>
+    blocks.map(({ id, type, from, to }) => ({
+      id,
+      type,
+      text: new TextDecoder().decode(encoder.encode(program.markdown).subarray(from, to)),
+    }));
+  expect(placed(program.blocks)).toEqual(
+    typed.map(({ id, type, markdown }) => ({ id, type, text: markdown }))
+  );
+  expect(program.blocks.map(({ attributes }) => attributes)).toEqual(
+    typed.map(({ attributes }) => attributes)
+  );
+  expect(typed.map(({ id }) => id)).toEqual(["build"]);
+  // Any value of `blocks` but `true` answers as without it, and without it no blocks are listed.
+  expect(served(writes, `${version}?blocks=1`)).toEqual(plain);
+  expect(plain.body).not.toHaveProperty("blocks");
+
+  const filed = await send(writes, "POST", "/api/v1/issues", {
+    project: "DEMO",
+    title: "A child",
+    parent: "DEMO-21",
+    spec: "# A child\n",
+    actor,
+  });
+  expect(filed.status).toBe(201);
+  const child = "/api/v1/issues/DEMO-30";
+  await send(writes, "POST", `${child}/comments`, { body: "Noted.", actor });
+  await send(writes, "POST", `${child}/messages`, { body: "Sent.", actor });
+  const spec = z
+    .object({ primary_artifact_id: z.string() })
+    .parse(served(writes, child).body).primary_artifact_id;
+  const requested = await send(writes, "POST", `/api/v1/artifacts/${spec}/approval-requests`, {
+    summary: "First.",
+    actor,
+  });
+  expect(requested.status).toBe(201);
+  const asks = (query: string) => served(writes, `${child}/asks${query}`).body;
+  const all = asks("");
+  expect(all).toMatchObject([{ kind: "approval", state: "open" }]);
+  expect([asks("?state=open"), asks("?state=all"), asks("?state="), asks("?state=answered")]).toEqual(
+    [all, all, all, []]
+  );
+  // A filed issue's events list holds nothing, under each query its route reads; the route's own
+  // read refuses a position below 0, and `after` beside `before`.
+  expect(served(writes, `${child}/events?after=0&limit=10`)).toEqual({ status: 200, body: [] });
+  for (const query of ["after=-1", "after=1&before=2"])
+    expect(served(writes, `${child}/events?${query}`)).toMatchObject({
+      status: 400,
+      body: { code: "INVALID_QUERY" },
+    });
+  for (const path of [`${child}/comments`, `${child}/messages`])
+    expect(served(writes, path).status).toBe(200);
+  for (const path of [
+    `${version}?download=true`,
+    `${version}?blocks=true&download=true`,
+    `${version}?blocks=true&as=1`,
+    `${child}/comments?order=activity`,
+    `${child}/comments?artifact=${spec}`,
+    `${child}/messages?order=activity`,
+    `${child}/asks?thread=1`,
+    `${child}/asks?state=open&order=activity`,
+    `${child}/asks?state=closed`,
+  ]) {
+    const url = new URL(path, "http://127.0.0.1");
+    expect([path, writes.memory.read(url.pathname, url.searchParams)]).toEqual([path, undefined]);
+  }
+
+  const directory = fresh();
+  const server = await dispatchReplayStandIn(directory, {
+    reads: capture,
+    withheld: [],
+    at,
+    session: "ses-owner",
+    writes,
+    onFault: unexpectedFault,
+  });
+  const answers: [string, number, unknown][] = [];
+  try {
+    for (const path of [
+      `${version}?blocks=true`,
+      `${version}?download=true`,
+      `${child}/comments?order=activity`,
+    ]) {
+      const answer = await fetch(new URL(path, server.url));
+      answers.push([path, answer.status, z.looseObject({}).parse(await answer.json()).code]);
+    }
+  } finally {
+    await server.stop(true);
+  }
+  expect(answers).toEqual([
+    [`${version}?blocks=true`, 200, undefined],
+    [`${version}?download=true`, 404, "REBUILD_NOT_CAPTURED"],
+    [`${child}/comments?order=activity`, 404, "REBUILD_NOT_CAPTURED"],
+  ]);
+});
+
+// Catches: a multipart upload whose URL's query names a field Dispatch reads with FormValue, which
+// takes the query's value ahead of the form's own, answered from the form's fields alone.
+test("a multipart upload whose query names a field of its form is not answered", async () => {
+  const writes = replay(capture, { at });
+  const form = () => {
+    const fields = new FormData();
+    fields.set("name", "notes.pdf");
+    fields.set("actor", JSON.stringify(actor));
+    fields.set(
+      "file",
+      new Blob([encoder.encode("%PDF-1.4\n")], { type: "application/pdf" }),
+      "notes.pdf"
+    );
+    return fields;
+  };
+  const answers: unknown[][] = [];
+  for (const query of ["?name=other.pdf", "?summary=", "?actor=%7B%7D", "?precondition=%7B%7D"]) {
+    const sent = await send(writes, "POST", `${uploadRoute}${query}`, form());
+    answers.push([query, sent.status, sent.answered, sent.body.code]);
+  }
+  expect(answers).toEqual([
+    ["?name=other.pdf", 403, false, "REBUILD_WRITE_RECORDED"],
+    ["?summary=", 403, false, "REBUILD_WRITE_RECORDED"],
+    ["?actor=%7B%7D", 403, false, "REBUILD_WRITE_RECORDED"],
+    ["?precondition=%7B%7D", 403, false, "REBUILD_WRITE_RECORDED"],
+  ]);
+  expect(writes.memory.read("/api/v1/issues/DEMO-21", new URLSearchParams())).toBeUndefined();
+  expect((await send(writes, "POST", uploadRoute, form())).status).toBe(201);
+});
+
 // Catches: a filing given a key of another project, the n-th filing not the n-th key of
 // world.filed, a spare key given before world.filed is used up, or a filing past both answered.
 test("replay writes give each filing the next key of its project, then a spare key", async () => {

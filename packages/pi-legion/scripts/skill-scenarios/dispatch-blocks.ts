@@ -1,12 +1,14 @@
 /**
  * The rig's reading of Dispatch's parser: `dispatch-blocks.go`, built with `go build -overlay` as a
  * main inside a checkout's envoy module, beside its files in Dispatch's docs, api and routes
- * packages (dispatch-blocks-docs.go, dispatch-blocks-docs-anchor.go and the form of the docs glue
- * whose names the checkout's docs package declares, DOCS_GLUE_SOURCES; dispatch-blocks-api.go, the
- * form of the glue that calls Dispatch's mapping of an error to its answer as the checkout
- * declares it, GLUE_SOURCES, and the form of the role-name glue the checkout's declaration of
- * Dispatch's refusal of a file under a role document's name chooses, ROLE_NAME_GLUE_SOURCES;
- * dispatch-blocks-routes.go, SOURCES), which is how it reaches the steps Dispatch keeps internal.
+ * packages (dispatch-blocks-docs.go, dispatch-blocks-docs-anchor.go, the form of the docs glue
+ * whose names the checkout's docs package declares, DOCS_GLUE_SOURCES, and the form of the
+ * version-blocks glue the checkout's declaration of VersionBlocks chooses,
+ * VERSION_BLOCKS_GLUE_SOURCES; dispatch-blocks-api.go, the form of the glue that calls Dispatch's
+ * mapping of an error to its answer as the checkout declares it, GLUE_SOURCES, and the form of
+ * the role-name glue the checkout's declaration of Dispatch's refusal of a file under a role
+ * document's name chooses, ROLE_NAME_GLUE_SOURCES; dispatch-blocks-routes.go, SOURCES), which is
+ * how it reaches the steps Dispatch keeps internal.
  * The Dispatch replay stand-in (replay-writes.ts) asks it for every read and write of a
  * document's blocks, and for the upload's refusals and choices Dispatch makes by pure functions of
  * its own, rather than restating Dispatch's code, so the stand-in answers as the build it is
@@ -30,7 +32,9 @@
  * (dispatch-replay.ts, rebuild.ts runStagedCase, owner-cases-score.ts ownerCases). The program
  * starts in about 30 ms: a write that leaves a text pays it once for that text, an edit once more
  * for its body (`ops`), and a captured document once more, at its first read by a write over it,
- * by a read of its blocks or by the pointer check (replay-memory.ts `capturedParsed`).
+ * by a read of its blocks or by the pointer check (replay-memory.ts `capturedParsed`); a read of a
+ * run-written version's blocks pays it once, and a read of a filed issue's events that names a
+ * query once (replay-memory.ts `read`).
  */
 
 import { createHash, randomUUID } from "node:crypto";
@@ -168,12 +172,57 @@ export function roleNameGlue(
   return ROLE_NAME_GLUE_SOURCES[declares.fileUnderRoleNameRefusal ? "declared" : "undeclared"];
 }
 
-/** The paths of the program's sources in this checkout, each form of its glue, of its docs glue
- *  and of its role-name glue among them. */
+/** Where the version-blocks glue's form goes in an envoy module, beside dispatch-blocks-docs.go. */
+const VERSION_BLOCKS_GLUE_PLACED = "internal/dispatch/docs/skill_scenarios_version_blocks.go";
+
+/** Each form of the version-blocks glue, the program's read of a version's text as GET
+ *  /api/v1/artifacts/{id}/versions/{number}?blocks=true reads it (SkillScenariosVersionBlocks,
+ *  which dispatch-blocks.go's `version-blocks` calls), by how a commit's docs package declares
+ *  VersionBlocks, the function that route calls for blocks=true: for a package that declares it as
+ *  `declaration` matches, its source holds that call alone; for one that declares none, whose
+ *  route reads no `blocks` and answers the version as it answers it without one, its source reads
+ *  nothing and says so. A build takes the form the module's docs package chooses
+ *  (versionBlocksGlue). */
+export const VERSION_BLOCKS_GLUE_SOURCES = {
+  declared: {
+    source: "dispatch-blocks-docs-with-version-blocks.go",
+    declaration: /^func VersionBlocks\(\w+ string\) \(string, \[\]model\.ArtifactBlock, error\)/,
+  },
+  undeclared: { source: "dispatch-blocks-docs-without-version-blocks.go" },
+} as const;
+
+/** Each declaration of `VersionBlocks` a Go file holds, as a line of it. */
+const VERSION_BLOCKS = /^func VersionBlocks\(.*$/gm;
+
+/**
+ * The source of the version-blocks glue's form (VERSION_BLOCKS_GLUE_SOURCES) that `module`, a
+ * checkout's envoy module at `commit`, takes: the one that calls VersionBlocks where the Go files of
+ * its docs package declare it once, as the form's declaration matches, and the one that reads
+ * nothing where they declare none. A module that declares it in another way throws, naming what it
+ * declares: a rig error, as a build that fails is, never a form chosen otherwise.
+ */
+export function versionBlocksGlue(
+  module: string,
+  commit: string
+): (typeof VERSION_BLOCKS_GLUE_SOURCES)[keyof typeof VERSION_BLOCKS_GLUE_SOURCES]["source"] {
+  const docs = path.join(module, "internal", "dispatch", "docs");
+  const declared = goSources(docs).flatMap((source) => source.match(VERSION_BLOCKS) ?? []);
+  const [only] = declared;
+  if (only === undefined) return VERSION_BLOCKS_GLUE_SOURCES.undeclared.source;
+  if (declared.length === 1 && VERSION_BLOCKS_GLUE_SOURCES.declared.declaration.test(only))
+    return VERSION_BLOCKS_GLUE_SOURCES.declared.source;
+  throw new Error(
+    `dispatch-blocks.go does not build against ${module} at ${commit}: no form of its version-blocks glue calls VersionBlocks as ${docs} declares it: ${declared.join("; ")}`
+  );
+}
+
+/** The paths of the program's sources in this checkout, each form of its glue, of its docs glue,
+ *  of its version-blocks glue and of its role-name glue among them. */
 export const SOURCE_FILES = [
   ...SOURCES.map(([, source]) => source),
   ...Object.values(GLUE_SOURCES).map(({ source }) => source),
   ...Object.values(DOCS_GLUE_SOURCES).map(({ source }) => source),
+  ...Object.values(VERSION_BLOCKS_GLUE_SOURCES).map(({ source }) => source),
   ...Object.values(ROLE_NAME_GLUE_SOURCES),
 ].map((source) => path.join(import.meta.dir, source));
 
@@ -319,6 +368,26 @@ const RoundTripAnswer = z.strictObject({
 });
 export type RoundTripAnswer = z.infer<typeof RoundTripAnswer>;
 const RoundTripped = z.strictObject({ response: RoundTripAnswer });
+
+/** What GET /api/v1/artifacts/{id}/versions/{number}?blocks=true answers of a version beside its
+ *  row (dispatch-blocks.go `version-blocks`): the rendering of the version's text the answer
+ *  carries, whose bytes the blocks' ranges index, and the version's typed blocks as Dispatch's
+ *  encoding of model.ArtifactBlock lists them, each with its id, its type and its range, and every
+ *  other member it gives (its token, its references, its attributes) kept as given. */
+const VersionRead = z.strictObject({
+  version: z.strictObject({
+    markdown: z.string(),
+    blocks: z.array(
+      z.looseObject({
+        id: z.string(),
+        type: z.string(),
+        from: z.number().int(),
+        to: z.number().int(),
+      })
+    ),
+  }),
+});
+export type VersionBlocksRead = z.infer<typeof VersionRead>["version"];
 
 /** A block of a captured read of a document's blocks, which `blocks` names the block that stands
  *  where it stands by. */
@@ -467,15 +536,18 @@ function declarationsOf(module: string, api: readonly string[]): ParserDeclarati
  * Builds dispatch-blocks.go in `module`, a checkout's envoy module at `commit`, into `binary`,
  * stamped with that commit and what its api and model packages declare (parserDeclarations),
  * with the form of its glue that calls `writeHandlerError` as the module declares it (glueForm),
- * the form of its docs glue that matches what the module's docs package declares (docsGlueForm)
- * and the form of its role-name glue those declarations choose (ROLE_NAME_GLUE_SOURCES); the
- * program names the commit, the two glues' forms and the declarations (`dispatch-blocks built`),
- * and the role-name glue's form follows from the declarations. Its overlay file stands beside it
- * until the build ends, and it answers the parser it is. `-trimpath` keeps the checkout's path out
- * of the build, so Go's cache serves a build of the same sources in another checkout. A module that
- * matches no one form of the glue or the docs glue throws as glueForm and docsGlueForm do, and one
- * the program does not build against with the forms it takes throws, naming the forms and the
- * build's error: a rig error, never a fall back to another parser or another form.
+ * the form of its docs glue that matches what the module's docs package declares (docsGlueForm),
+ * the form of its version-blocks glue the docs package's declaration of VersionBlocks chooses
+ * (versionBlocksGlue) and the form of its role-name glue those declarations choose
+ * (ROLE_NAME_GLUE_SOURCES); the program names the commit, the two glues' forms and the
+ * declarations (`dispatch-blocks built`), the role-name glue's form follows from the declarations,
+ * and the version-blocks glue's form shows in the program's answer of a version's blocks. Its
+ * overlay file stands beside it until the build ends, and it answers the parser it is.
+ * `-trimpath` keeps the checkout's path out of the build, so Go's cache serves a build of the same
+ * sources in another checkout. A module that matches no one form of the glue, the docs glue or the
+ * version-blocks glue throws as glueForm, docsGlueForm and versionBlocksGlue do, and one the
+ * program does not build against with the forms it takes throws, naming the forms and the build's
+ * error: a rig error, never a fall back to another parser or another form.
  */
 export function buildDispatchBlocks(
   module: string,
@@ -495,6 +567,10 @@ export function buildDispatchBlocks(
     [
       path.join(module, DOCS_GLUE_PLACED),
       path.join(import.meta.dir, DOCS_GLUE_SOURCES[docsGlue].source),
+    ],
+    [
+      path.join(module, VERSION_BLOCKS_GLUE_PLACED),
+      path.join(import.meta.dir, versionBlocksGlue(module, commit)),
     ],
     [path.join(module, ROLE_NAME_GLUE_PLACED), path.join(import.meta.dir, roleNameGlue(declares))],
   ]);
@@ -941,6 +1017,32 @@ export class DispatchParser {
    *  handler of the route answers through its router's own fallback. */
   roundTrip(route: string, body: string): RoundTripAnswer {
     return RoundTripped.parse(this.#call("round-trip", { route, body })).response;
+  }
+
+  /** What GET /api/v1/artifacts/{id}/versions/{number}?blocks=true answers of a version that
+   *  stores `markdown`, as the build's own route reads that text (dispatch-blocks.go
+   *  `version-blocks`): the rendering the answer carries and the version's typed blocks
+   *  (VersionBlocksRead), or Dispatch's refusal of the text; undefined where the build's route reads
+   *  no `blocks`, a commit whose docs package declares no VersionBlocks
+   *  (VERSION_BLOCKS_GLUE_SOURCES), which answers the version as it answers it without one. */
+  versionBlocks(markdown: string): VersionBlocksRead | ParserRefusal | undefined {
+    const answer = this.#call("version-blocks", { markdown });
+    const refused = Refused.safeParse(answer);
+    if (refused.success) return refused.data.refusal;
+    const read = VersionRead.safeParse(answer);
+    if (read.success) return read.data.version;
+    Read.parse(answer);
+    return undefined;
+  }
+
+  /** Dispatch's refusal of `query`, a raw query, as GET /api/v1/issues/{key}/events reads it
+   *  before it reads the issue (dispatch-blocks.go `event-query`); undefined where it reads it. */
+  eventQuery(query: string): ParserRefusal | undefined {
+    const answer = this.#call("event-query", { query });
+    const refused = Refused.safeParse(answer);
+    if (refused.success) return refused.data.refusal;
+    Read.parse(answer);
+    return undefined;
   }
 
   #text(answer: unknown): ParsedText | ParserRefusal {

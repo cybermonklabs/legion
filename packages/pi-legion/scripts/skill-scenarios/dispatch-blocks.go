@@ -6,7 +6,9 @@
 // files of its own added to the docs and api packages (dispatch-blocks-docs.go, the form of the
 // docs glue whose names the checkout's docs package declares,
 // dispatch-blocks-docs-with-renderings.go or dispatch-blocks-docs-without-renderings.go,
-// dispatch-blocks-docs-anchor.go,
+// dispatch-blocks-docs-anchor.go, the form of the version-blocks glue the checkout's declaration
+// of VersionBlocks chooses, dispatch-blocks-docs-with-version-blocks.go or
+// dispatch-blocks-docs-without-version-blocks.go,
 // dispatch-blocks-api.go, the form of the glue that calls writeHandlerError as the checkout
 // declares it, dispatch-blocks-api-with-request.go or dispatch-blocks-api-without-request.go, and
 // the form of the role-name glue the checkout's declaration of fileUnderRoleNameRefusal chooses,
@@ -59,6 +61,14 @@
 //	         /api/v1/markdown/round-trip or POST /api/v1/markdown/file-round-trip as route, given
 //	         body, answered by the route's own handler (api.SkillScenariosRoundTrip): `{response}`,
 //	         the status, the headers and the body it answers, a refusal of the text among them
+//	version-blocks {schema, markdown}: GET /api/v1/artifacts/{id}/versions/{number}?blocks=true of
+//	         a version that stores markdown, read as that route reads the version's own text
+//	         (docs.SkillScenariosVersionBlocks, the version-blocks glue's form): `{version}`, the
+//	         rendering the answer carries and the version's typed blocks as the route lists them,
+//	         `[]` where it holds none; `{refusal}`; or `{}` where the checkout's route reads no
+//	         `blocks` parameter
+//	event-query {schema, query}: GET /api/v1/issues/{key}/events' read of query, its raw query
+//	         (api.SkillScenariosEventQuery): `{}`, or `{refusal}`
 //	kind-mismatch {schema, name, artifact, kind}: the upload's artifactKindMismatch refusal
 //	file-precondition {schema}: uploadArtifactFor's ErrInvalidPrecondition of an upload stored as
 //	         a file or image that names a precondition, answered through writeHandlerError
@@ -95,7 +105,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
-const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name < request.json | schema | built"
+const usage = "usage: dispatch-blocks blocks | seed | replace | body | ops | edit | anchor | position | round-trip | version-blocks | event-query | kind-mismatch | file-precondition | create-role-name | blank-write | document-role | role-name < request.json | schema | built"
 
 // builtFrom is the commit of the checkout the program was built in, which dispatch-blocks.ts
 // stamps with -ldflags -X.
@@ -135,6 +145,7 @@ type request struct {
 	Minted     string                    `json:"minted"`
 	Slug       string                    `json:"slug"`
 	Role       string                    `json:"role"`
+	Query      string                    `json:"query"`
 }
 
 // document is a document the stand-in holds: its stored text and the id of each of its blocks,
@@ -212,6 +223,14 @@ type anchorAnswer struct {
 	BlockID *string `json:"block_id"`
 }
 
+// versionRead is what GET /api/v1/artifacts/{id}/versions/{number}?blocks=true answers of a
+// version beside its row: the rendering of its text the answer carries, which the blocks' ranges
+// index, and its typed blocks, [] where it holds none.
+type versionRead struct {
+	Markdown string                `json:"markdown"`
+	Blocks   []model.ArtifactBlock `json:"blocks"`
+}
+
 type answer struct {
 	*anchorAnswer
 	Text      *text                 `json:"text,omitempty"`
@@ -224,6 +243,7 @@ type answer struct {
 	Response  *response             `json:"response,omitempty"`
 	Position  *model.AnchorPosition `json:"position,omitempty"`
 	Role      *string               `json:"role,omitempty"`
+	Version   *versionRead          `json:"version,omitempty"`
 }
 
 func main() {
@@ -260,6 +280,7 @@ func main() {
 	commands := map[string]func(request) (answer, error){
 		"blocks": blocks, "seed": seed, "replace": replace, "body": readBody, "ops": ops, "edit": edit,
 		"anchor": anchor, "position": position, "round-trip": roundTrip,
+		"version-blocks": versionBlocks, "event-query": eventQuery,
 		"kind-mismatch": kindMismatch, "create-role-name": createRoleName, "blank-write": blankWrite,
 		"document-role": documentRole, "role-name": roleName, "file-precondition": filePrecondition,
 	}
@@ -526,6 +547,31 @@ func roundTrip(req request) (answer, error) {
 		named[name] = headers.Get(name)
 	}
 	return answer{Response: &response{Status: status, Headers: named, Body: string(body)}}, nil
+}
+
+// versionBlocks is the version route's answer of ?blocks=true for a version that stores
+// req.Markdown, through the version-blocks glue's form: the rendering and the typed blocks, the
+// empty list where it lists none, as the route answers them; VersionBlocks' refusal, which the
+// route writes through writeHandlerError; or nothing where the checkout's route reads no blocks.
+func versionBlocks(req request) (answer, error) {
+	markdown, listed, read, err := docs.SkillScenariosVersionBlocks(req.Markdown)
+	if err != nil {
+		return refused(err), nil
+	}
+	if !read {
+		return answer{}, nil
+	}
+	if listed == nil {
+		listed = []model.ArtifactBlock{}
+	}
+	return answer{Version: &versionRead{Markdown: markdown, Blocks: listed}}, nil
+}
+
+func eventQuery(req request) (answer, error) {
+	if err := api.SkillScenariosEventQuery(req.Query); err != nil {
+		return refused(err), nil
+	}
+	return answer{}, nil
 }
 
 func readBody(req request) (answer, error) {
