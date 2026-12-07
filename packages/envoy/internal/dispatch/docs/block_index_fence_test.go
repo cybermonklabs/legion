@@ -341,8 +341,9 @@ func currentPartOf(t *testing.T, database *store.Store, address string) graphsto
 // writer is read waiting at the owner's lock, or at the owner's row, rather than at a later step -
 // for a version write by requireTheWriteIsFenced's requireWaitingAtTheOwner call, on the statement
 // the write's own connection waits at (statementOf), and for the tick by the same check on its
-// backend - and a newer revision is stored while it waits; the writer then decides against that
-// revision and commits no tuple below it. The backfill takes the fence row after its owner lock
+// own backend, the one its marked context names (storetest.NewRunningCall) - and a newer revision
+// is stored while it waits; the writer then decides against that revision and commits no tuple
+// below it. The backfill takes the fence row after its owner lock
 // and reads its rows again under it, so its holder takes that row alone. The source tree is read
 // last: for any statement that writes a revision into document_block_versions outside the fence,
 // and for a revision test in refs.IndexOwedItemBlocks, which R23 reads as a writer outside the
@@ -350,7 +351,8 @@ func currentPartOf(t *testing.T, database *store.Store, address string) graphsto
 func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database, service := blockIndexService(t)
+	ticking := storetest.NewRunningCall()
+	database, service := blockIndexServiceTracedBy(t, ticking)
 	document := createOwedDocument(t, database, service, "CORE-1", "", "race", raceVersion1, "")
 	settle(t, database, document)
 	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
@@ -463,14 +465,14 @@ func TestAStaleWriteCannotAssertAParentANewerEditReplaced(t *testing.T) {
 
 	requireTheVersionWriteIsFenced(t, database, service, thisBuildRace)
 	requireTheUploadIsFenced(t, database, service, thisBuildRace)
-	requireTheTickIsFenced(t, database, service, thisBuildRace)
+	requireTheTickIsFenced(t, database, service, ticking, thisBuildRace)
 	requireTheBackfillIsFenced(t, database)
 	// From here on the release before is in the fleet, and every owner lock of this build takes
 	// the owner's row beside it.
 	registerEarlierBuildProcess(t, database)
 	requireTheVersionWriteIsFenced(t, database, service, earlierBuildRace)
 	requireTheUploadIsFenced(t, database, service, earlierBuildRace)
-	requireTheTickIsFenced(t, database, service, earlierBuildRace)
+	requireTheTickIsFenced(t, database, service, ticking, earlierBuildRace)
 	requireOnlyTheFenceWritesTheOwedRow(t)
 	requireNoRevisionTestOutsideTheFence(t)
 }
@@ -895,8 +897,9 @@ func requireTheUploadIsFenced(t *testing.T, database *store.Store, service *Serv
 // standing for a newer pass (race), takes the owner and the document's owed row while the tick
 // runs, the tick is read waiting at the owner, the row is raised to a revision above the version
 // the tick listed from under it, and released. The tick must commit no tuple below that stored
-// revision.
-func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Service, race fenceRace) {
+// revision. The tick runs under a context ticking marks, so the backend read waiting is the
+// tick's own (storetest.NewRunningCall), never another session queued behind the holder.
+func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Service, ticking *storetest.RunningStatements, race fenceRace) {
 	t.Helper()
 	ctx := context.Background()
 	writer := "the reconciliation tick (ReconcileBlockIndex) behind " + race.name
@@ -909,29 +912,24 @@ func requireTheTickIsFenced(t *testing.T, database *store.Store, service *Servic
 	}
 	defer holder.Rollback(ctx)
 	race.holdTheOwner(t, ctx, holder)
-	var holderPID uint32
-	if err := holder.QueryRow(ctx, `
-		select pg_backend_pid() from document_block_versions where artifact_id = $1 for no key update
-	`, fenced).Scan(&holderPID); err != nil {
+	if _, err := holder.Exec(ctx, `
+		select 1 from document_block_versions where artifact_id = $1 for no key update
+	`, fenced); err != nil {
 		t.Fatalf("hold the tick's owed row: %v", err)
 	}
 
 	before := highestTuple(t, database)
 	ticked := make(chan BlockIndexTick, 1)
 	go func() {
-		tick, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{})
+		tick, err := service.ReconcileBlockIndex(ticking.Within(ctx), BlockIndexCursors{}, liveAheadDocuments{})
 		if err != nil {
 			t.Errorf("the fenced tick: %v", err)
 		}
 		ticked <- tick
 	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
-	// The tick runs on the pool, so its backend is the one the holder blocks.
-	var tickPID uint32
-	if err := database.Pool.QueryRow(ctx, `
-		select pid from pg_stat_activity where $1 = any(pg_blocking_pids(pid)) order by query_start limit 1
-	`, holderPID).Scan(&tickPID); err != nil {
-		t.Fatalf("find the backend the holder of the tick's owner blocks: %v", err)
+	tickPID, early, answered := storetest.WaitForRunningQueuedBehind(t, holder, ticking, ticked)
+	if answered {
+		t.Fatalf("%s answered (%#v) without ever waiting on the owner", writer, early)
 	}
 	requireWaitingAtTheOwner(t, writer, race, statementOf(t, database, tickPID))
 	// A newer pass won the race while the tick waited: the row stands at a revision above the

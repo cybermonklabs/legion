@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // deferredItems is a bullet list of more items than a write indexes in its own request: one
@@ -162,22 +161,6 @@ func tableFingerprint(t *testing.T, database *store.Store, table string) string 
 	return fingerprint
 }
 
-// waitingStatement is the statement the one backend queued on a lock is running, which says
-// where a pass is waiting. It is read through the holder's own connection, as every lock read
-// of these tests is.
-func waitingStatement(t *testing.T, holder pgx.Tx) string {
-	t.Helper()
-	var running string
-	if err := holder.QueryRow(context.Background(), `
-		select query from pg_stat_activity
-		where datname = current_database() and `+lockwaittest.Waiting+` and pid <> pg_backend_pid()
-		order by query_start limit 1
-	`).Scan(&running); err != nil {
-		t.Fatalf("read the statement a waiting pass is running: %v", err)
-	}
-	return running
-}
-
 // The two passes that write a block index are store writers: each writes the block's node, the
 // tuples that node's rows are the projection of, and those rows themselves, in one transaction.
 //
@@ -202,7 +185,8 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	database, service := blockIndexService(t)
+	ticking := storetest.NewRunningCall()
+	database, service := blockIndexServiceTracedBy(t, ticking)
 	document := writeDocumentThroughTheRequestPath(t, service, database, "heavy", deferredList(deferredItems))
 	settle(t, database, document)
 
@@ -267,7 +251,7 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 		t.Errorf("the tick left %d blocks with a current parent, want all %d", len(parents), blocks)
 	}
 
-	requireTheTickLocksTheOwnerThenTheOwedRow(t, database, service)
+	requireTheTickLocksTheOwnerThenTheOwedRow(t, database, service, ticking)
 	requireTheItemBlockPassWritesNoStoreRow(t, database, service)
 	requireTheRebuildWritesRefsAndNoProjectedRow(t, database, document)
 }
@@ -283,8 +267,9 @@ func TestTheIndexPassesAreStoreWritersAndNoRepairExists(t *testing.T) {
 // also tries the other lock without waiting while the tick waits. Waiting at the owner, the tick
 // must hold nothing yet, so the owed row is free to take; waiting at the owed row, it must hold
 // the owner already, so the try is refused. A tick that took the two in the other order passes
-// neither try.
-func requireTheTickLocksTheOwnerThenTheOwedRow(t *testing.T, database *store.Store, service *Service) {
+// neither try. Where the tick stops is read on its own backend, the one its context, which ticking
+// marks, names (storetest.NewRunningCall), and the statement that backend runs (statementOf).
+func requireTheTickLocksTheOwnerThenTheOwedRow(t *testing.T, database *store.Store, service *Service, ticking *storetest.RunningStatements) {
 	t.Helper()
 	ctx := context.Background()
 	// Every document these steps create is issue CORE-1's.
@@ -349,15 +334,19 @@ func requireTheTickLocksTheOwnerThenTheOwedRow(t *testing.T, database *store.Sto
 			holder.Rollback(ctx)
 			t.Fatalf("hold %s: %v", step.name, err)
 		}
-		ticked := make(chan struct{})
+		ticked := make(chan error, 1)
 		go func() {
-			if _, err := service.ReconcileBlockIndex(ctx, BlockIndexCursors{}, liveAheadDocuments{}); err != nil {
+			_, err := service.ReconcileBlockIndex(ticking.Within(ctx), BlockIndexCursors{}, liveAheadDocuments{})
+			if err != nil {
 				t.Errorf("the tick waiting on %s: %v", step.name, err)
 			}
-			close(ticked)
+			ticked <- err
 		}()
-		storetest.WaitForLockWaiters(t, holder, 1)
-		if running := waitingStatement(t, holder); !strings.Contains(running, step.wantStatement) {
+		tickPID, err, early := storetest.WaitForRunningQueuedBehind(t, holder, ticking, ticked)
+		if early {
+			t.Fatalf("the tick answered (%v) without waiting on %s", err, step.name)
+		}
+		if running := statementOf(t, database, tickPID); !strings.Contains(running, step.wantStatement) {
 			t.Errorf("the tick waiting on %s is running %q, want the statement that takes it", step.name, running)
 		}
 		if rows := countRows(t, database, "document_blocks", document); rows != 0 {

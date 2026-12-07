@@ -37,11 +37,15 @@ func countExcerptLeaseLines(logged, message, lease string) int {
 // exclusive lock this test takes on reference_excerpt_freshness, which is the moment the lease is
 // about - both processes' loops woken at once. The second keeps trying, and once the first pass is
 // done it runs a pass of its own: the first may have read before whatever woke the second, so a
-// woken loop never gives its pass up to another process's.
+// woken loop never gives its pass up to another process's. The wait for the first pass is for its
+// own backend: the one of the first process's pool, whose tracer names each statement reading
+// reference_excerpt_freshness while it runs (storetest.RunningStatements), queued behind the lock.
 func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
+	freshness := storetest.NewRunningStatements("reference_excerpt_freshness")
+	firstProcess := storetest.TracedStore(t, database, freshness)
 	second := storetest.SecondProcess(t, database)
 	firstLeases, secondLeases := excerptLeases(t, database), excerptLeases(t, second)
 	document := createProjectDocument(t, database, "# Document\n\nSee dispatch://CORE-1 here.\n")
@@ -50,7 +54,7 @@ func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T)
 		t.Fatalf("index the document's mention: %v", err)
 	}
 	logs, logger := testLogger(slog.LevelInfo)
-	first, other := newExcerptServiceTo(t, database, nil, logger), newExcerptServiceTo(t, second, nil, logger)
+	first, other := newExcerptServiceTo(t, firstProcess, nil, logger), newExcerptServiceTo(t, second, nil, logger)
 
 	gate, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -62,7 +66,7 @@ func TestTwoExcerptReconciliationRunnersNeverPassAtOnceAndBothPass(t *testing.T)
 	}
 
 	runExcerpts(t, func(ctx context.Context) { first.RunReferenceExcerptReconciliation(ctx, firstLeases, nil) })
-	storetest.WaitForLockWaiters(t, gate, 1)
+	storetest.WaitForRunningQueuedBehind[struct{}](t, gate, freshness, nil)
 	runExcerpts(t, func(ctx context.Context) { other.RunReferenceExcerptReconciliation(ctx, secondLeases, nil) })
 	// The second runner's boot attempt and at least one retry find the lease held.
 	waitFor(t, 30*time.Second, "the second runner to find the lease held twice", func() bool {

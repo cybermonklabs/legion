@@ -143,8 +143,10 @@ func TestAFailedRoomsEvictionCompactionWaitsForTheLockAndFoldsOnlyOldRows(t *tes
 	ctx := context.Background()
 	unlock := holdDocumentLock(t, service.store, artifactID)
 	service.failRoom(artifactID, errors.New("test: fail the room"))
+	// The compaction's own backend: one of the compaction pool, which nothing but a compaction
+	// uses (roomLockWaitedOn), waiting on the document's lock.
 	waitFor(t, 10*time.Second, "the failed room's compaction to wait for the document's lock", func() bool {
-		return lockWaits(t, ctx, service.store, "select pg_advisory_lock(%") > 0
+		return roomLockWaitedOn(t, service.store, artifactID, service.store.Pool.Compaction)
 	})
 	requireRowsAsStored(t, service.store, artifactID, before)
 	unlock()
@@ -687,10 +689,10 @@ func TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock(t *testing.T
 	renameDocUpdatesAway(t, database)
 
 	run := compactAside(versioned, artifactID, true)
-	// The compaction's is the one advisory lock of this test's database waited for: nothing else
-	// here takes one, and the lock the test holds is granted.
+	// The compaction's own backend: one of the compaction pool, which nothing but a compaction
+	// uses, waiting on the document's lock (roomLockWaitedOn); the lock the test holds is granted.
 	deadline := time.Now().Add(roomWait(t))
-	for waitingAdvisoryLocks(t, database) == 0 {
+	for !roomLockWaitedOn(t, database, artifactID, database.Pool.Compaction) {
 		if run.returned() {
 			t.Fatalf("the compaction whose read failed returned (%+v, %v) without waiting for the document's lock", run.result, run.err)
 		}

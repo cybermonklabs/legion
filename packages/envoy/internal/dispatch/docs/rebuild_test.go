@@ -671,7 +671,9 @@ func TestARebuildIsRefusedWhileAnotherProcessHoldsTheRoom(t *testing.T) {
 // finds the head moved under the document's lock (RebuildTx) and is refused as live, rather than
 // replacing the history the first had just rebuilt. That refusal names the saved version a
 // rebuild discards every edit after and tells the caller to stop and ask a person, rather than
-// to rebuild again.
+// to rebuild again. Each rebuild runs in a transaction the test begins on its process's pool, so
+// the wait is for those two backends to queue behind the owner lock, and no other session queued
+// there is taken for either.
 func TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -692,16 +694,23 @@ func TestTwoRebuildsOnTwoProcessesAtOnceReplaceTheHistoryOnce(t *testing.T) {
 	if _, _, err := lockArtifactOwner(ctx, gate, artifactID); err != nil {
 		t.Fatalf("lock the document's owner: %v", err)
 	}
+	alice := model.Actor{Kind: "user", ID: "alice"}
 	results := make(chan error, 2)
+	var rebuilding []uint32
 	for _, service := range []*Service{taskA, taskB} {
+		tx, err := service.store.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin the rebuild's transaction: %v", err)
+		}
+		rebuilding = append(rebuilding, tx.Conn().PgConn().PID())
 		go func() {
-			results <- joinedWrite(service, func(ctx context.Context) error {
-				_, _, err := service.RebuildDocument(ctx, artifactID, nil, model.Actor{Kind: "user", ID: "alice"})
+			results <- joinedWriteIn(ctx, service, tx, func(ctx context.Context) error {
+				_, _, err := service.RebuildDocument(ctx, artifactID, nil, alice)
 				return err
 			})
 		}()
 	}
-	storetest.WaitForLockWaiters(t, gate, 2)
+	storetest.WaitForEachQueuedBehind(t, gate, rebuilding...)
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatalf("release the issue's owner lock: %v", err)
 	}

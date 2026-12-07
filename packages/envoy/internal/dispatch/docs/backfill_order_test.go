@@ -4,10 +4,12 @@ import (
 	"context"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -55,10 +57,17 @@ func TestStoredOrderBackfillStampOverAnUnstoredEdit(t *testing.T) {
 // the lock the worker has marked the edit stored and advanced the instance's cursor to its
 // version, so the gate passes and the edit is appended a second time, under the stamp. The
 // backfill's service serves this browser, as any service may: nothing keeps a browser off the
-// rooms it stamps.
+// rooms it stamps. The backfill runs under a context the test marks, on a pool whose tracer names
+// the backends of the statements sent under it (storetest.NewRunningCall), so the backend read
+// waiting on the lock is the backfill's own.
 func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T) {
 	t.Parallel()
-	service, artifactID := storedOrderService(t)
+	backfilling := storetest.NewRunningCall()
+	// storedOrderService, on the traced pool.
+	service, artifactID := newTracedTestService(t, backfilling)
+	service.settle = time.Hour
+	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
+	settleCurrentGeneration(t, service, artifactID)
 	appends, ok := service.persistence.(*PgVersioned)
 	if !ok {
 		t.Fatalf("the service appends through %T, which holds no window between a commit and its mark", service.persistence)
@@ -95,13 +104,13 @@ func TestStoredOrderBackfillDoesNotStoreTheRoomsCommittedEditTwice(t *testing.T)
 	var report BlockIDBackfill
 	backfilled := make(chan error, 1)
 	go func() {
-		report = service.backfillBlockIDs(context.Background(), artifactID)
+		report = service.backfillBlockIDs(backfilling.Within(context.Background()), artifactID)
 		backfilled <- report.Err
 	}()
 	// The backfill waits on the document's advisory lock the worker holds, which it takes as
 	// soon as its transaction begins - before it reads the room's queue, which is the whole
 	// point. Taking it at the first append instead is what stored the edit twice.
-	waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", backfilled)
+	waitForLockWait(t, context.Background(), service.store, backfilling, "%pg_advisory_xact_lock%", backfilled)
 	releaseWorker()
 	if err := testwait.Receive(t, "backfillBlockIDs to return once the worker was released", backfilled); err != nil {
 		t.Fatalf("the backfill failed: %v", err)

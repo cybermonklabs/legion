@@ -814,7 +814,7 @@ func requireEachDocsStepIsWaitedAtInTurn(t *testing.T, ctx context.Context, rig 
 		}
 	}
 	for index, step := range writer.steps {
-		run := writer.ready(t, ctx)
+		run := writer.ready(t, rig.writing.Within(ctx))
 		holder, release := rig.beginHolder(t, ctx)
 		step.hold(t, ctx, holder, run)
 		done := make(chan error, 1)
@@ -971,10 +971,14 @@ func (r *docsWriterRig) requireNothingBetweenTheStepsAndTheFence(t *testing.T, c
 // timer settles a document under a hold (blockIndexService), with three documents of issue CORE-1
 // written through the request path: versioned, whose settlements write versions; asked, whose
 // settlements open asks; and askedLive, whose settlements open asks and write versions, with the
-// ref_key every one of its blocks' node addresses starts with.
+// ref_key every one of its blocks' node addresses starts with. The service runs on a pool whose
+// tracer names the backends of the statements sent under a context writing marked
+// (storetest.NewRunningCall): each run is readied under such a context, so the backend a held
+// write is read waiting on is that write's own.
 type docsWriterRig struct {
 	database        *store.Store
 	service         *Service
+	writing         *storetest.RunningStatements
 	versioned       string
 	asked           string
 	askedLive       string
@@ -985,8 +989,9 @@ type docsWriterRig struct {
 
 func newDocsWriterRig(t *testing.T) *docsWriterRig {
 	t.Helper()
-	database, service := blockIndexService(t)
-	rig := &docsWriterRig{database: database, service: service}
+	writing := storetest.NewRunningCall()
+	database, service := blockIndexServiceTracedBy(t, writing)
+	rig := &docsWriterRig{database: database, service: service, writing: writing}
 	rig.versioned = writeDocumentThroughTheRequestPath(t, service, database, "lock-steps-versioned", "# Versioned\n\nThe first paragraph.\n")
 	rig.asked = writeDocumentThroughTheRequestPath(t, service, database, "lock-steps-asked", "# Asked\n\nThe first paragraph.\n")
 	rig.askedLive = writeDocumentThroughTheRequestPath(t, service, database, "lock-steps-asked-live", "# Asked live\n\nThe first paragraph.\n")
@@ -1117,11 +1122,11 @@ func (r *docsWriterRig) beginHolder(t *testing.T, ctx context.Context) (pgx.Tx, 
 	return holder, release
 }
 
-// queuedBackend waits for the write to queue behind holder and answers its backend: the one
-// backend waiting on a lock holder's transaction owns, read through holder's own connection. The
-// rig's service runs nothing else while a step is held, so a second backend queued there is a
-// failure of the test's own reading, named with what each runs. A write that answers first never
-// waited at the step, and one that never queues is waiting somewhere the step is not.
+// queuedBackend waits for the write to queue behind holder and answers its backend: the write's
+// own, the one its context names (docsWriterRig.writing), queued on a lock holder's transaction
+// owns, read through holder's own connection (storetest.RunningQueuedBehind). A session of any
+// other call queued there is never taken for the write's. A write that answers first never waited
+// at the step, and one that never queues is waiting somewhere the step is not.
 func (r *docsWriterRig) queuedBackend(t *testing.T, ctx context.Context, holder pgx.Tx, done <-chan error, what string) uint32 {
 	t.Helper()
 	deadline := time.Now().Add(storeStepWait)
@@ -1131,26 +1136,12 @@ func (r *docsWriterRig) queuedBackend(t *testing.T, ctx context.Context, holder 
 			t.Fatalf("%s finished without waiting there: %v", what, err)
 		default:
 		}
-		rows, err := holder.Query(ctx, `
-			select distinct pid from pg_locks
-			where not granted and pg_backend_pid() = any(pg_blocking_pids(pid))`)
+		pid, queued, err := storetest.RunningQueuedBehind(ctx, holder, r.writing)
 		if err != nil {
-			t.Fatalf("%s: read who waits on the holder: %v", what, err)
+			t.Fatalf("%s: read whether the write waits on the holder: %v", what, err)
 		}
-		waiting, err := pgx.CollectRows(rows, pgx.RowTo[uint32])
-		if err != nil {
-			t.Fatalf("%s: read who waits on the holder: %v", what, err)
-		}
-		switch len(waiting) {
-		case 0:
-		case 1:
-			return waiting[0]
-		default:
-			statements := make([]string, len(waiting))
-			for index, pid := range waiting {
-				statements[index] = fmt.Sprintf("%d: %s", pid, r.runningStatement(t, ctx, pid))
-			}
-			t.Fatalf("%s: %d backends wait on the holder, want the write's alone: %v", what, len(waiting), statements)
+		if queued {
+			return pid
 		}
 		if time.Now().After(deadline) {
 			t.Fatalf("%s never queued there within %s", what, storeStepWait)

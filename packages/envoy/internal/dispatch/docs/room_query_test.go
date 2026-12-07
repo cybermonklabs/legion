@@ -471,13 +471,15 @@ func withoutFirstTopLevelBlock(tree *pmdoc.Node) *pmdoc.Node {
 // that lock, and the version the write renders holds the agent's edit and nothing of bob's. Once
 // the write commits, bob's append lands on top of it and the stored document holds both. Read
 // without that lock, the write's fork could miss an edit the other process stored under it, and
-// the version recorded a cursor over text it did not hold.
+// the version recorded a cursor over text it did not hold. Bob's append is read waiting by its
+// own backend, which task B's pool names by the append's opening pipeline (roomAppendsOf).
 func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
-	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	appending := roomAppendsOf(artifactID)
+	taskB, _ := newTestServiceInstance(t, storetest.TracedStore(t, database, appending))
 	seedServiceText(t, taskA, artifactID, lostEditDocument)
 	if err := taskB.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load task B's room: %v", err)
@@ -495,7 +497,7 @@ func TestAColdWritesVersionIsNotRacedByTheOtherProcessesAppend(t *testing.T) {
 		t.Fatalf("bob's edit on task B: %v", err)
 	}
 	waitFor(t, roomWait(t), "bob's append to queue on the document's advisory lock", func() bool {
-		return waitingAdvisoryLocks(t, database) > 0
+		return roomLockWaitedBy(t, database, artifactID, appending.Backends())
 	})
 	if stored := storedMarkdown(t, database, artifactID); strings.Contains(stored, "by bob") {
 		t.Fatalf("bob's edit was stored while the write held the document's lock: %q", stored)

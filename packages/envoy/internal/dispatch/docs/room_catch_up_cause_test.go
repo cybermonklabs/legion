@@ -38,7 +38,7 @@ import (
 // gives up although the room holds every change.
 func TestANotifiedCatchUpThatMeetsThisProcessesOwnWriteRecordsTheHead(t *testing.T) {
 	t.Parallel()
-	service, database, artifactID, room := newHookedResidentRoom(t)
+	service, database, artifactID, room, confirming := newHookedResidentRoom(t)
 	notes := runCatchUps(t, service)
 	tx, version := holdOwnWrite(t, service, database, artifactID)
 
@@ -47,7 +47,7 @@ func TestANotifiedCatchUpThatMeetsThisProcessesOwnWriteRecordsTheHead(t *testing
 		t.Fatalf("announce another process's change: %v", err)
 	}
 	waitNote(t, notes.reads, artifactID, "the notified catch-up's read")
-	awaitVerdictUnderLock(t, database, "the notified catch-up")
+	awaitVerdictUnderLock(t, tx, confirming, "the notified catch-up")
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
@@ -65,14 +65,14 @@ func TestANotifiedCatchUpThatMeetsThisProcessesOwnWriteRecordsTheHead(t *testing
 // as this process's own catch-up, it records none.
 func TestASweptCatchUpThatMeetsThisProcessesOwnWriteRecordsTheHead(t *testing.T) {
 	t.Parallel()
-	service, database, artifactID, room := newHookedResidentRoom(t)
+	service, database, artifactID, room, confirming := newHookedResidentRoom(t)
 	tx, version := holdOwnWrite(t, service, database, artifactID)
 
 	// Room sync starts with the write in its window, so its first LISTEN's sweep meets it.
 	notes := watchCatchUps(t, service)
 	listening, _ := startRoomSync(t, newListenerHub(service), newRoomSync(service))
 	waitNote(t, notes.reads, artifactID, "the first LISTEN's sweep's read")
-	awaitVerdictUnderLock(t, database, "the sweep's catch-up")
+	awaitVerdictUnderLock(t, tx, confirming, "the sweep's catch-up")
 	if err := tx.Commit(context.Background()); err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestARetryOfANotifiedOrSweptCatchUpRecordsTheHead(t *testing.T) {
 		{"by a sweep", catchUpSwept, func(counters RoomCounters) int64 { return counters.SweptHead }},
 	} {
 		t.Run(asked.name, func(t *testing.T) {
-			service, database, artifactID, room := newHookedResidentRoom(t)
+			service, database, artifactID, room, confirming := newHookedResidentRoom(t)
 			catchUps := service.catchUps
 			now := time.Now()
 			catchUps.now = func() time.Time { return now }
@@ -114,7 +114,7 @@ func TestARetryOfANotifiedOrSweptCatchUpRecordsTheHead(t *testing.T) {
 				defer close(caught)
 				catchUps.catchUpFor(ctx, artifactID, asked.cause)
 			}()
-			awaitVerdictUnderLock(t, database, "the catch-up")
+			awaitVerdictUnderLock(t, tx, confirming, "the catch-up")
 			cancel()
 			testwait.Receive(t, "the catch-up to return once its context ended under the locked read", caught)
 			wake := catchUps.wakeIn()
@@ -153,7 +153,7 @@ func TestARetryOfANotifiedOrSweptCatchUpRecordsTheHead(t *testing.T) {
 // or ends it (catchUpLoadingTimeout).
 func TestANotifiedCatchUpOfARoomStillLoadingRecordsTheHeadOnceTheRoomIsPublished(t *testing.T) {
 	t.Parallel()
-	service, database, artifactID := newHookedService(t)
+	service, database, artifactID, _ := newHookedService(t)
 	fake := clocktest.New(time.Now())
 	catchUps := service.catchUps
 	catchUps.now = fake.Now
@@ -250,7 +250,7 @@ type heldLoad struct {
 // instance's catch-up scheduled, and read nothing: the window the rows that call it drive.
 func holdLoadPastANotification(t *testing.T) heldLoad {
 	t.Helper()
-	service, database, artifactID := newHookedService(t)
+	service, database, artifactID, _ := newHookedService(t)
 	fake := clocktest.New(time.Now())
 	catchUps := service.catchUps
 	catchUps.now = fake.Now
@@ -382,7 +382,7 @@ func TestANotifiedRetryAnsweredByASweptCatchUpRecordsBothHeads(t *testing.T) {
 	}
 
 	t.Run("found at the head", func(t *testing.T) {
-		service, database, artifactID, room := newHookedResidentRoom(t)
+		service, database, artifactID, room, _ := newHookedResidentRoom(t)
 		armNotifiedRetry(t, service, artifactID)
 
 		service.catchUps.sweep(context.Background())
@@ -393,7 +393,7 @@ func TestANotifiedRetryAnsweredByASweptCatchUpRecordsBothHeads(t *testing.T) {
 	})
 
 	t.Run("asked again in place of the close", func(t *testing.T) {
-		service, database, artifactID, room := newHookedResidentRoom(t)
+		service, database, artifactID, room, confirming := newHookedResidentRoom(t)
 		armNotifiedRetry(t, service, artifactID)
 		tx, version := holdOwnWrite(t, service, database, artifactID)
 
@@ -401,7 +401,7 @@ func TestANotifiedRetryAnsweredByASweptCatchUpRecordsBothHeads(t *testing.T) {
 		notes := watchCatchUps(t, service)
 		listening, _ := startRoomSync(t, newListenerHub(service), newRoomSync(service))
 		waitNote(t, notes.reads, artifactID, "the first LISTEN's sweep's read")
-		awaitVerdictUnderLock(t, database, "the sweep's catch-up")
+		awaitVerdictUnderLock(t, tx, confirming, "the sweep's catch-up")
 		if err := tx.Commit(context.Background()); err != nil {
 			t.Fatalf("commit the write: %v", err)
 		}
@@ -413,27 +413,31 @@ func TestANotifiedRetryAnsweredByASweptCatchUpRecordsBothHeads(t *testing.T) {
 
 // newHookedResidentRoom is a service of its own with the test hooks on, and its resident room of a
 // document of its own whose appends have all landed: what the catch-up rows above drive. Room
-// sync is not started.
-func newHookedResidentRoom(t *testing.T) (*Service, *store.Store, string, *crdt.Doc) {
+// sync is not started. It answers the tracer of the service's pool too (newHookedService).
+func newHookedResidentRoom(t *testing.T) (*Service, *store.Store, string, *crdt.Doc, *storetest.RunningStatements) {
 	t.Helper()
-	service, database, artifactID := newHookedService(t)
+	service, database, artifactID, confirming := newHookedService(t)
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
 		t.Fatalf("load the room: %v", err)
 	}
 	waitForLandedAppends(t, service, artifactID)
-	return service, database, artifactID, service.srv.GetDoc(artifactID)
+	return service, database, artifactID, service.srv.GetDoc(artifactID), confirming
 }
 
 // newHookedService is a service of its own, on a database of its own, with the test hooks on, and
-// a document of its own whose text the service has seeded; no room of it is loaded yet.
-func newHookedService(t *testing.T) (*Service, *store.Store, string) {
+// a document of its own whose text the service has seeded; no room of it is loaded yet. The
+// service's pool names, while each runs, the backends that take the document's lock on its own
+// (roomLocksOf): a catch-up's confirmation of its verdict, which nothing else of the service sends
+// while a row holds this process's own write open (awaitVerdictUnderLock).
+func newHookedService(t *testing.T) (*Service, *store.Store, string, *storetest.RunningStatements) {
 	t.Helper()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	service, _ := newTestServiceInstance(t, database)
+	confirming := roomLocksOf(artifactID)
+	service, _ := newTestServiceInstance(t, storetest.TracedStore(t, database, confirming))
 	service.hooks = newTestHooks()
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
-	return service, database, artifactID
+	return service, database, artifactID, confirming
 }
 
 // requireRoomKeptOnceAskedAgain waits for the read of the catch-up asked again in place of the
@@ -472,11 +476,16 @@ func holdOwnWrite(t *testing.T, service *Service, database *store.Store, artifac
 }
 
 // awaitVerdictUnderLock waits through the shared wait until catchUp, the catch-up a row drives
-// into this process's own write, waits for the document's lock (waitingAdvisoryLocks): there it
-// confirms its verdict.
-func awaitVerdictUnderLock(t *testing.T, database *store.Store, catchUp string) {
+// into this process's own write, held open in tx, queues behind that write's lock: there it
+// confirms its verdict. The backend waited for is the confirmation's own, which confirming names
+// (newHookedService), read through tx's connection (storetest.RunningQueuedBehind).
+func awaitVerdictUnderLock(t *testing.T, tx pgx.Tx, confirming *storetest.RunningStatements, catchUp string) {
 	t.Helper()
 	testwait.Eventually(t, catchUp+" to confirm its verdict under the document's lock", func() bool {
-		return waitingAdvisoryLocks(t, database) > 0
+		_, queued, err := storetest.RunningQueuedBehind(context.Background(), tx, confirming)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return queued
 	})
 }

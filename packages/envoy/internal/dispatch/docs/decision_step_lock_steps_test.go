@@ -76,13 +76,16 @@ func issueOwnerStep(issue *string) docsStep {
 
 // decisionStepRig is a database of its own and a document service over it that settles an hour
 // on, so no timer settles a document under a hold, and no write of another path is a write the
-// step reads.
+// step reads. The service runs on a pool whose tracer names the backends of the statements a run
+// sends under the context it is readied with (docsWriterRig.writing), and each run's step is built
+// on that pool too (the service's store), so the backend read at a step is the run's.
 func decisionStepRig(t *testing.T) *docsWriterRig {
 	t.Helper()
 	database := storetest.Open(t)
-	service := newTestServiceOn(t, database)
+	writing := storetest.NewRunningCall()
+	service := newTestServiceOn(t, storetest.TracedStore(t, database, writing))
 	service.settle = time.Hour
-	return &docsWriterRig{database: database, service: service}
+	return &docsWriterRig{database: database, service: service, writing: writing}
 }
 
 // conversionPath is the third phase's conversion of one issue (restoreIssueDecisions), run as the
@@ -327,7 +330,7 @@ func conversionPath(t *testing.T) (*docsWriterRig, docsWriter) {
 					MadeAt: at, MadeBy: DecisionStepActor, SourceEvent: graphstore.NoEvent,
 				},
 				write: func() error {
-					step := NewDecisionStep(r.database, "", nil)
+					step := NewDecisionStep(r.service.store, "", nil)
 					step.UseDocuments(r.service)
 					pass, err := step.RestoreAndConvert(ctx, project, true, false)
 					done, failed := pass.Done, pass.Failed
@@ -449,7 +452,7 @@ func followCatchUpPath(t *testing.T) (*docsWriterRig, docsWriter) {
 			})
 			caughtUp := ask
 			return docsRun{write: func() error {
-				failed, err := NewDecisionStep(r.database, catchUpCommit, nil).catchUp(ctx)
+				failed, err := NewDecisionStep(r.service.store, catchUpCommit, nil).catchUp(ctx)
 				if err != nil || failed {
 					return fmt.Errorf("the catch-up answered failed=%v: %v", failed, err)
 				}

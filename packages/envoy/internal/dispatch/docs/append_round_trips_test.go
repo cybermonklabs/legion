@@ -188,17 +188,19 @@ func (r *roundTripRecorder) roomLockRuns(room string) [][]roundTrip {
 	return runs
 }
 
-// connOf waits for a round trip naming room whose SQL holds statement, and returns the connection
-// it went on: the one the call that made it runs on, whose backend a lock wait watches
-// (storetest.WaitForQueuedBehind). pgx reports a query as it starts, before the server answers,
-// so the connection is named while the call still waits on its lock. The caller resets the
-// recorder first, so the trip found is the call's own. A result on answered, the call's, before
-// that trip is found fails the wait at once: a call that answered makes no more trips.
-func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, answered <-chan error) *pgx.Conn {
+// connOf waits for a round trip naming room whose first statement holds statement - a pipeline
+// where batch, a statement sent on its own otherwise - and returns the connection it went on: the
+// one the call that made it runs on, whose backend a lock wait watches
+// (storetest.WaitForQueuedBehind). pgx reports a query or a pipeline as it starts, before the
+// server answers, so the connection is named while the call still waits on its lock. The caller
+// resets the recorder first, so the trip found is the call's own. A result on answered, the
+// call's, before that trip is found fails the wait at once: a call that answered makes no more
+// trips. A call that answers nothing passes a nil answered.
+func (r *roundTripRecorder) connOf(t *testing.T, room, statement string, batch bool, answered <-chan error) *pgx.Conn {
 	t.Helper()
 	return testwait.Until(t, fmt.Sprintf("a round trip running %q for document %s", statement, room), func() (*pgx.Conn, bool) {
 		for _, trip := range r.recorded() {
-			if !trip.batch && !trip.prepare && trip.names(room) && strings.Contains(trip.sql[0], statement) {
+			if trip.batch == batch && !trip.prepare && trip.names(room) && strings.Contains(trip.sql[0], statement) {
 				return trip.conn, true
 			}
 		}
@@ -370,12 +372,13 @@ func TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips(t *testing.T) {
 // (appendWrites, store.WriteBatch), which is the trip named below.
 //
 // Here a transaction of the test's own holds the room's lock, Bob's keystroke queues on it and
-// the live write queues behind the keystroke, watched on its own backend: the write's one read
-// of the document is where it waits. Nothing either of them writes is stored while the lock is
-// held, and once it is free both land, one append each, with both edits in the document and
-// neither lost. Which of the two updates each stored version holds is not what this pins: the
-// write stores the keystroke's update ahead of its own (flushThrough), so either order of the
-// two writers leaves the same stored history.
+// the live write queues behind the keystroke, each watched on its own backend: the keystroke's
+// batch on the connection its opening pipeline, the first of the trips the recorder holds since
+// the lock was taken, went on, and the write's one read of the document where it waits. Nothing
+// either of them writes is stored while the lock is held, and once it is free both land, one
+// append each, with both edits in the document and neither lost. Which of the two updates each
+// stored version holds is not what this pins: the write stores the keystroke's update ahead of
+// its own (flushThrough), so either order of the two writers leaves the same stored history.
 //
 // The holder is what isolates this lock: two live writes of one document never reach it
 // together, since each takes the document's owner row first (lockArtifactOwner), while nothing
@@ -396,9 +399,13 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 
 	// The keystroke's batch lingers for the room's next keystrokes before it goes
 	// (roomAppendLinger), so it reaches the lock a linger after the room applied it; testwait's
-	// one bound, which the wait below runs on, covers that, as it covers the room's other work.
+	// one bound, which the waits below run on, covers that, as it covers the room's other work.
+	// The trips from here on are the keystroke's, so its opening pipeline, which takes the room's
+	// session-level lock, names the connection the batch runs on (connOf).
+	recorder.reset()
 	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
-	storetest.WaitForLockWaiters(t, holder, 1)
+	keystrokeConn := recorder.connOf(t, artifactID, "pg_advisory_lock(hashtext", true, nil)
+	storetest.WaitForQueuedBehind[error](t, holder, keystrokeConn.PgConn().PID(), nil)
 	written := make(chan error, 1)
 	// The write's trips from here on are its own, so the first of them that takes the room's
 	// transaction-level lock names the connection it runs on (connOf).
@@ -414,7 +421,7 @@ func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T
 	// that never waited at its read. The wait returns at once if the write answers without having
 	// queued, and the trips it has made say where it queued: its transaction, the document's
 	// owner row and the room's lock, with none of its append's.
-	writeConn := recorder.connOf(t, artifactID, "pg_advisory_xact_lock(hashtext", written)
+	writeConn := recorder.connOf(t, artifactID, "pg_advisory_xact_lock(hashtext", false, written)
 	if err, early := storetest.WaitForQueuedBehind(t, holder, writeConn.PgConn().PID(), written); early {
 		t.Fatalf("the live write answered %v before it queued behind the room's lock: it waited on no lock of the room", err)
 	}

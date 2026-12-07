@@ -1502,7 +1502,8 @@ func TestABrowserAppendQueuedBehindThisProcessesWriteIsNotRefused(t *testing.T) 
 // not the whole document.
 func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	writing := storetest.NewRunningCall()
+	service, artifactID := newTracedTestService(t, writing)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -1549,7 +1550,7 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 	var forked string
 	written := make(chan error, 1)
 	go func() {
-		written <- joinedWrite(service, func(ctx context.Context) error {
+		written <- joinedWriteWithin(writing.Within(context.Background()), service, func(ctx context.Context) error {
 			if err := service.ProjectMark(ctx, artifactID, "mark-in-the-window", MarkRecord{
 				Kind: "comment", By: "user:bob", CreatedAt: time.Now().UTC().Format(time.RFC3339Nano), Text: "note",
 			}, model.Actor{Kind: "user", ID: "bob"}); err != nil {
@@ -1567,7 +1568,8 @@ func TestAWriteDoesNotForkFromTheStoreInsideAnAppendsCursorWindow(t *testing.T) 
 	}()
 	// The write has made its fork's decision once it waits on the document's advisory lock: for
 	// the confirmation that decision needs, or, having taken it without one, for its own append.
-	waitForLockWait(t, context.Background(), service.store, "%pg_advisory_xact_lock%", written)
+	// The wait is for the write's own backend, the one its context names (storetest.NewRunningCall).
+	waitForLockWait(t, context.Background(), service.store, writing, "%pg_advisory_xact_lock%", written)
 	releaseWindow()
 	if err := <-written; err != nil {
 		t.Fatalf("a mark projection made inside the window: %v", err)
@@ -2068,19 +2070,15 @@ func TestAFailedRoomsEvictionWaitsForTheStampsCommitAndReloadsIt(t *testing.T) {
 	var read int64
 	recovered := make(chan error, 1)
 	// The room the backfill stamped fails while the stamp's transaction holds the document's
-	// lock. Its eviction cannot finish there: the compaction it ends with queues on that lock.
+	// lock. Its eviction cannot finish there: the compaction it ends with queues on that lock, on
+	// a connection of the compaction pool, which nothing but a compaction uses (roomLockWaitedOn).
 	failUnderTheStamp := func() {
 		read = storedHead(t, service.store, artifactID)
 		service.failRoom(artifactID, errors.New("test: the stamped room failed under the backfill"))
 		go func() { recovered <- service.awaitRoomRecovery(context.Background(), artifactID) }()
 		queued := false
 		for deadline := time.Now().Add(roomWait(t)); !queued && time.Now().Before(deadline); {
-			waits, err := storetest.CountLockWaits(context.Background(), service.store, "%pg_advisory_lock(hashtext%")
-			if err != nil {
-				t.Errorf("inspect the document's lock waits: %v", err)
-				return
-			}
-			queued = waits > 0
+			queued = roomLockWaitedOn(t, service.store, artifactID, service.store.Pool.Compaction)
 			if !queued {
 				time.Sleep(2 * time.Millisecond)
 			}
@@ -2177,13 +2175,16 @@ func TestARoomBehindTheHeadKeepsWritingAndCatchesUp(t *testing.T) {
 // path again - the whole stored document decoded under the document's lock for each - until a
 // notification or a settlement found the history replaced and closed it, which can take tens of
 // seconds while the listener redials. So the room is closed once that append is stored, with no
-// room sync running here, and the browser's next keystroke reaches a room loaded at the head.
+// room sync running here, and the browser's next keystroke reaches a room loaded at the head. The
+// wait for the first keystroke's append is for its own backend, named on the service's pool by
+// the append's opening pipeline (roomAppendsOf).
 func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	service, server := newTestServiceInstance(t, database)
+	keystroke := roomAppendsOf(artifactID)
+	service, server := newTestServiceInstance(t, storetest.TracedStore(t, database, keystroke))
 	seedServiceText(t, service, artifactID, "before")
 	waitForLandedAppends(t, service, artifactID)
 	appends, ok := service.persistence.(*PgVersioned)
@@ -2212,7 +2213,7 @@ func TestARoomIsReloadedOnceAKeystrokeLandsOnAHistoryACompactionFolded(t *testin
 		t.Fatalf("hold the document's lock: %v", err)
 	}
 	typeOver(t, alice, "before", "first keystroke")
-	storetest.WaitForLockWaiters(t, holder, 1)
+	storetest.WaitForRunningQueuedBehind[struct{}](t, holder, keystroke, nil)
 	foldHistoryPastRoom(t, holder, artifactID, head)
 	if err := holder.Commit(ctx); err != nil {
 		t.Fatalf("release the document's lock: %v", err)

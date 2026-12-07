@@ -1403,10 +1403,12 @@ func TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk(t *testing.T
 // lock the answer needs, and both finish. Its events lock only the copy's own row, which the
 // answer, appending on its source's owner, never takes, so a settlement that deleted the row after
 // them would wait for the answer too; what fails this test is a lock the two come to share in
-// opposite orders.
+// opposite orders. The settlement is read waiting by its own backend: the one of the service's
+// pool, whose tracer names it, that runs the delete of a pending row (copySettlementDeletes).
 func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t *testing.T) {
 	t.Parallel()
-	service, _ := newTestService(t)
+	settling := storetest.NewRunningStatements(copySettlementDeletes)
+	service, _ := newTracedTestService(t, settling)
 	service.settle = time.Hour
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
@@ -1433,7 +1435,7 @@ func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t
 			service.settleRoom(copied, generation)
 			settled <- nil
 		}()
-		waitForLockWait(t, ctx, service.store, "%delete from doc_settlements_pending%", settled)
+		waitForLockWait(t, ctx, service.store, settling, "%"+copySettlementDeletes+"%", settled)
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1459,6 +1461,11 @@ func TestACopySettlingWhileItsSourceIsAnsweredWaitsForTheAnswerAndNeitherFails(t
 		t.Fatalf("the copy's settlement did not version its text without the block:\n%s", text)
 	}
 }
+
+// copySettlementDeletes is the head of the statement a settlement deletes its document's pending
+// row with (clearSettlementPending), which nothing else of the service sends while a copy's
+// settlement waits on its source's answer.
+const copySettlementDeletes = "delete from doc_settlements_pending"
 
 // answerSource answers source, the ask of the block shared on the project document original, as
 // closeSource does, with eu-west-1. between runs right after SettleCopiesOf.
@@ -1568,14 +1575,17 @@ func closeSource(ctx context.Context, service *Service, original, blockID string
 		return nil
 	}
 	committed := make(chan error, 1)
+	closingPID, gatePID := tx.Conn().PgConn().PID(), gate.Conn().PgConn().PID()
 	go func() { committed <- ledger.Commit(ctx) }()
+	// The close's own write phase, on tx's backend, queued behind the gate's, on the connection
+	// this helper holds it on: no other session queued on the gate is taken for it.
 	reached := func() error {
 		for {
-			waiting, err := storetest.CountLockWaits(ctx, service.store, "%close_source_gate%")
+			queued, err := storetest.QueuedBehindBackend(ctx, service.store, gatePID, closingPID)
 			if err != nil {
 				return err
 			}
-			if waiting > 0 {
+			if queued {
 				return nil
 			}
 			select {
@@ -1619,12 +1629,15 @@ const closeSourceGate int64 = 0x434C4F5345474154
 // after the answer has run, and the copy shows its source's answer as an agent reads it, rendered
 // from the source's ask, while the copy's latest version holds only what a version keeps of it, on
 // a fleet of one build: the source's state, who answered and when, and the copy's provenance, from
-// the source's node (keptAskState), never the answer's words.
+// the source's node (keptAskState), never the answer's words. Each order's wait is for the
+// backend of the call that waits on the copy lock, the one of the service's pool whose tracer
+// names it running the copy lock's statement (projectCopiesLock) while the other call holds it.
 func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *testing.T) {
 	t.Parallel()
 	for _, order := range []string{"answer first", "settlement first"} {
 		t.Run(order, func(t *testing.T) {
-			service, _ := newTestService(t)
+			copying := storetest.NewRunningStatements(projectCopiesLock)
+			service, _ := newTracedTestService(t, copying)
 			service.settle = time.Hour
 			ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 			defer cancel()
@@ -1657,7 +1670,7 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 				// waits on the lock, then appends its event and commits.
 				if err := answerSource(ctx, service, original, source, func() {
 					go settle()
-					waitForLockWait(t, ctx, service.store, copyLockWait, settled)
+					waitForLockWait(t, ctx, service.store, copying, copyLockWait, settled)
 				}); err != nil {
 					t.Fatal(err)
 				}
@@ -1684,7 +1697,7 @@ func TestACopyAndItsSourcesAnswerTakingTheCopyLockInEitherOrderBothFinish(t *tes
 				}
 				answered := make(chan error, 1)
 				go func() { answered <- answerSource(ctx, service, original, source, nil) }()
-				waitForLockWait(t, ctx, service.store, copyLockWait, answered)
+				waitForLockWait(t, ctx, service.store, copying, copyLockWait, answered)
 				close(proceed)
 				awaitDone(t, ctx, "the copy's settlement", settled)
 				service.afterSettleReconcile = nil

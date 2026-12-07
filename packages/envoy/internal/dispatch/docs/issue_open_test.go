@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
 	"github.com/reearth/ygo/crdt"
 	"github.com/reearth/ygo/persistence"
 
@@ -314,13 +315,18 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenItsAppendReachesTheGateA
 // Here a transaction holds the document's lock while alice types, so her append waits on it; the
 // issue closes, and the close queues on the lock behind the append (it records the room's latest
 // edit source first, setRoomIssueOpen); the transaction writes the document and folds its history
-// before it lets go.
+// before it lets go. Each wait is for the backend of its own call, named on task A's pool by a
+// statement only that call sends then (storetest.RunningStatements): the append's opening
+// pipeline, which reads the room's append gate (roomAppendsOf), and the close's own transaction,
+// which takes the room's lock on its own (roomLocksOf) - task A arms no settlement, which sends it
+// too, in the hour its settle delay leaves.
 func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHistoryItsRoomHeld(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "before")
-	taskA, serverA := newTestServiceInstance(t, database)
+	appending, closing := roomAppendsOf(artifactID), roomLocksOf(artifactID)
+	taskA, serverA := newTestServiceInstance(t, storetest.TracedStore(t, database, multitracer.New(appending, closing)))
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
 	seedServiceText(t, taskA, artifactID, "before")
 	waitForLandedAppends(t, taskA, artifactID)
@@ -342,9 +348,10 @@ func TestAKeystrokeTakenBeforeTheIssueClosedIsStoredWhenACompactionFoldedTheHist
 		t.Fatalf("hold the document's lock: %v", err)
 	}
 	typeOver(t, alice, "before", "typed before the close")
-	storetest.WaitForLockWaiters(t, holder, 1)
+	appendPID, _, _ := storetest.WaitForRunningQueuedBehind[struct{}](t, holder, appending, nil)
 	writeIssueClosed(t, taskB.store, "DOC-1", true)
-	storetest.WaitForLockWaiters(t, holder, 2)
+	closePID, _, _ := storetest.WaitForRunningQueuedBehind[struct{}](t, holder, closing, nil)
+	storetest.WaitForEachQueuedBehind(t, holder, appendPID, closePID)
 
 	foldHistoryPastRoom(t, holder, artifactID, head)
 	alicesRoom := taskA.srv.GetDoc(artifactID)

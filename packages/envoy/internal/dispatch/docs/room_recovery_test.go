@@ -658,8 +658,11 @@ func TestAWriterWaitingForTheSlotFinishesWhenTheRoomFails(t *testing.T) {
 		returned <- err
 	}()
 	// The second write waits on the document owner's lock while the first transaction is open;
-	// once that commits, it takes the lock and goes on to wait for the first write's slot.
-	waitForLockWait(t, ctx, database, "%as owner_lock%", returned)
+	// once that commits, it takes the lock and goes on to wait for the first write's slot. The wait
+	// is for the second write's own backend, the connection of its transaction.
+	if err, early := storetest.WaitForQueuedBehind(t, first, second.Conn().PgConn().PID(), returned); early {
+		t.Fatalf("the operation returned (%v) before it queued behind the first transaction's owner lock", err)
+	}
 	if err := firstLedger.commit(ctx); err != nil {
 		t.Fatalf("commit first transaction: %v", err)
 	}

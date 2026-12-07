@@ -485,10 +485,11 @@ func TestARoomThatFailsWhileASettlementCommitsIntoItRecovers(t *testing.T) {
 	settled := settleUnderPause(t, service, pause, artifactID, generation)
 	service.failRoom(artifactID, errors.New("injected room failure"))
 	// The eviction goes as far as the held commit lets it: it retires the room's persistence worker,
-	// whose exit compaction then waits for the document's lock, or it waits for the commit to reach
-	// the room's persistence first.
+	// whose exit compaction then waits for the document's lock, on a connection of the compaction
+	// pool, which nothing but a compaction uses (roomLockWaitedOn), or it waits for the commit to
+	// reach the room's persistence first.
 	waitFor(t, 10*time.Second, "the failed room's eviction to retire its worker or wait for the repair's commit", func() bool {
-		return closeWaitsForRepair() || lockWaits(t, context.Background(), service.store, "select pg_advisory_lock(%") > 0
+		return closeWaitsForRepair() || roomLockWaitedOn(t, service.store, artifactID, service.store.Pool.Compaction)
 	})
 	pause.let()
 	select {

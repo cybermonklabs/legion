@@ -249,10 +249,12 @@ func TestAProcessForgetsItsOldHorizonAfterAPeerRecoversTheCursor(t *testing.T) {
 }
 
 // The event read keeps the generation stable while the tick waits at an owner, but it must not
-// assign an XID before that wait. Both are observable in the blocked tick's own backend.
+// assign an XID before that wait. Both are observable in the blocked tick's own backend, the one
+// its context, which the test marks, names (storetest.NewRunningCall).
 func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	reading := storetest.NewRunningCall()
+	database, service := blockIndexServiceTracedBy(t, reading)
 	ctx := testwait.Context(t)
 	appendIssueEvent(t, database)
 	awaitedBlockIndexTick(t, service)
@@ -271,22 +273,26 @@ func TestTheBlockIndexTickHoldsTheEventLogWithoutAnXIDWhileWaitingForAnOwner(t *
 	answered := make(chan error, 1)
 	go func() {
 		var tick BlockIndexTick
-		_, _, err := service.readEventsAfterCursor(store.WithTransactionTracking(ctx), &tick)
+		_, _, err := service.readEventsAfterCursor(store.WithTransactionTracking(reading.Within(ctx)), &tick)
 		answered <- err
 	}()
-	if answer, early, xids := storetest.AwaitOwnerLockWaiter(t, database, "the tick", answered); early {
+	tickPID, answer, early := storetest.WaitForRunningQueuedBehind(t, holder, reading, answered)
+	if early {
 		t.Fatalf("tick returned before waiting at its comment's owner: %v", answer)
-	} else if xids != 0 {
-		t.Errorf("%d owner-lock waiters hold an XID; want none before queued writes", xids)
+	}
+	if holdingXid, err := storetest.HoldsTransactionID(ctx, database, tickPID); err != nil {
+		t.Fatal(err)
+	} else if holdingXid {
+		t.Errorf("the tick's backend %d waits at the owner holding an XID; want none before queued writes", tickPID)
 	}
 	var holdsLog bool
 	if err := database.Pool.QueryRow(ctx, `
 		select exists (
 			select 1 from pg_stat_activity a join pg_locks l on l.pid = a.pid
-			where a.datname = current_database() and $1 = any(pg_blocking_pids(a.pid))
+			where a.datname = current_database() and a.pid = $2 and $1 = any(pg_blocking_pids(a.pid))
 			  and l.database = (select oid from pg_database where datname = current_database())
 			  and l.relation = 'events'::regclass and l.mode = 'AccessShareLock' and l.granted)
-	`, holder.Conn().PgConn().PID()).Scan(&holdsLog); err != nil {
+	`, holder.Conn().PgConn().PID(), tickPID).Scan(&holdsLog); err != nil {
 		t.Fatalf("read the waiting tick's event log lock: %v", err)
 	}
 	if !holdsLog {

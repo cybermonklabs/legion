@@ -291,7 +291,9 @@ func TestATickRunsNoRestoreAfterACatchUpThatFailed(t *testing.T) {
 // queues behind the row. An ask of another issue then stands as the release before writes it, so
 // a second process's boot owes phase 1 and takes the step's lock. That boot answers within ten
 // seconds while the pass still waits, having marked the ask, and once the row is let go the pass
-// restores the issue's answered ask.
+// restores the issue's answered ask. The tick runs on a pool whose tracer names the backends of
+// the statements sent under its context (storetest.NewRunningCall), so the backend read queued
+// behind the row is the tick's own.
 func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -312,11 +314,14 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select 1 from issues where key = 'DOC-1' for no key update`); err != nil {
 		t.Fatalf("take the issue's row: %v", err)
 	}
-	step := NewDecisionStep(issue.database, catchUpCommit, nil)
+	ticking := storetest.NewRunningCall()
+	step := NewDecisionStep(storetest.TracedStore(t, issue.database, ticking), catchUpCommit, nil)
 	step.UseDocuments(issue.service)
 	ticked := make(chan error, 1)
-	go func() { ticked <- step.Tick(ctx) }()
-	storetest.WaitForLockWaiters(t, holder, 1)
+	go func() { ticked <- step.Tick(ticking.Within(ctx)) }()
+	if _, err, early := storetest.WaitForRunningQueuedBehind(t, holder, ticking, ticked); early {
+		t.Fatalf("the tick answered %v before it queued behind the issue's row", err)
+	}
 	owedAsk, _ := seedUnmarkedAsk(t, issue.database, "OWED")
 	if owed, err := graphcensus.AsksOwed(ctx, issue.database); err != nil || !owed {
 		t.Fatalf("phase 1 owes a row %t (%v) once the release before wrote an ask, want one owed, so the boot takes the step's lock", owed, err)
@@ -357,8 +362,9 @@ func TestABootWaitsForNoPassOfTheThirdPhase(t *testing.T) {
 //
 // A second connection takes the step's lock and keeps it, as a stalled tick would. With nothing
 // owed, a boot answers nil within ten seconds. An ask then stands as the release before writes it,
-// naming no node. A boot has not answered two seconds later, and waits behind the holder. Once the
-// lock is let go, the boot answers nil, the ask names its node, and phase 1 owes nothing.
+// naming no node. A boot has not answered two seconds later, and waits behind the holder: its own
+// backend, the one its context names on a pool whose tracer names it (storetest.NewRunningCall).
+// Once the lock is let go, the boot answers nil, the ask names its node, and phase 1 owes nothing.
 func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -392,15 +398,17 @@ func TestABootWaitsForTheStepsLockOnlyWhilePhaseOneOwesARow(t *testing.T) {
 	}
 	owedCtx, cancelOwed := context.WithTimeout(ctx, time.Minute)
 	defer cancelOwed()
+	booting := storetest.NewRunningCall()
+	boot := NewDecisionStep(storetest.TracedStore(t, database, booting), catchUpCommit, nil)
 	booted := make(chan error, 1)
-	go func() { booted <- NewDecisionStep(database, catchUpCommit, nil).Boot(owedCtx) }()
+	go func() { booted <- boot.Boot(booting.Within(owedCtx)) }()
 	select {
 	case err := <-booted:
 		t.Fatalf("a boot with phase 1 owed answered %v while another session held the step's lock, want it to wait for the lock", err)
 	case <-time.After(2 * time.Second):
 	}
-	if waiting := storetest.WaitForLockWaiters(t, holder, 1); waiting != 1 {
-		t.Fatalf("%d backends wait behind the session that holds the step's lock, want the boot's", waiting)
+	if _, err, early := storetest.WaitForRunningQueuedBehind(t, holder, booting, booted); early {
+		t.Fatalf("the boot answered %v before its backend queued behind the session that holds the step's lock", err)
 	}
 	var released bool
 	if err := holder.QueryRow(ctx, `select pg_advisory_unlock($1)`, decisionStepLock).Scan(&released); err != nil || !released {

@@ -2,10 +2,13 @@ package docs
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -14,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // lockOrderServiceFor is a document service on database whose settle timer stays out of the test
@@ -38,34 +42,149 @@ func lockOrderService(t *testing.T) (*store.Store, *Service, string) {
 	return database, lockOrderServiceFor(t, database), id
 }
 
-// waitForLockWait returns once a statement matching like waits on a lock, and fails at once with
-// the waiting operation's result if it returns first. The wait has no bound of its own: its one
-// bound is the test binary's deadline less testwait's margin (testwait.Until). It reads the lock
-// waits on ctx without ctx's deadline and cancel (context.WithoutCancel), so a caller's context
-// that ends first cannot end the wait with a read error in place of the lock wait it names.
-func waitForLockWait(t *testing.T, ctx context.Context, database *store.Store, like string, returned <-chan error) {
+// waitForLockWait returns once a backend of the call under test - one running names
+// (storetest.RunningStatements: the call's own statements, on the pool the test traces for it) -
+// waits on a lock while it runs a statement matching like, and fails at once with the waiting
+// operation's result if it returns first. A backend of any other call queued on the same lock, a
+// settlement's or a room's appends, is never taken for the call's. The wait has no bound of its
+// own: its one bound is the test binary's deadline less testwait's margin (testwait.Until). It
+// reads the lock waits on ctx without ctx's deadline and cancel (context.WithoutCancel), so a
+// caller's context that ends first cannot end the wait with a read error in place of the lock
+// wait it names.
+func waitForLockWait(t *testing.T, ctx context.Context, database *store.Store, running *storetest.RunningStatements, like string, returned <-chan error) {
 	t.Helper()
 	read := context.WithoutCancel(ctx)
-	testwait.Until(t, "a statement matching "+like+" to wait on a lock", func() (int, bool) {
+	testwait.Until(t, "a backend of the call under test running a statement matching "+like+" to wait on a lock (the call's backends waiting)", func() (int, bool) {
 		select {
 		case err := <-returned:
-			t.Fatalf("the operation returned (%v) before any statement matching %s waited on a lock", err, like)
+			t.Fatalf("the operation returned (%v) before a backend of it running a statement matching %s waited on a lock", err, like)
 		default:
 		}
-		waiting := lockWaits(t, read, database, like)
+		waiting := lockWaits(t, read, database, running.Backends(), like)
 		return waiting, waiting > 0
 	})
 }
 
-// lockWaits counts the sessions of the test's database waiting on a lock whose statement matches
-// like (storetest.CountLockWaits), failing the test when it cannot read them.
-func lockWaits(t *testing.T, ctx context.Context, database *store.Store, like string) int {
+// lockWaits counts the backends of backends that wait on a lock (lockwaittest.Waiting) while they
+// run a statement matching like, read through the pool, never through a transaction, whose first
+// read of pg_stat_activity freezes the view for the rest of it (storetest.CountLockWaits). It
+// fails the test when it cannot read them.
+func lockWaits(t *testing.T, ctx context.Context, database *store.Store, backends []uint32, like string) int {
 	t.Helper()
-	waiting, err := storetest.CountLockWaits(ctx, database, like)
-	if err != nil {
-		t.Fatal(err)
+	if len(backends) == 0 {
+		return 0
+	}
+	var waiting int
+	if err := database.Pool.QueryRow(ctx, `
+		select count(*) from pg_stat_activity
+		where datname = current_database() and `+lockwaittest.Waiting+` and query like $1 and pid = any($2)
+	`, like, backends).Scan(&waiting); err != nil {
+		t.Fatalf("inspect database locks: %v", err)
 	}
 	return waiting
+}
+
+// roomAppendsOf names the backends of room's appends while they run (storetest.RunningStatements):
+// the pipeline appendRoomTx opens each with, which takes the document's lock and reads the append
+// gate of room (queueAppendGate), a read no other writer sends. A service on a pool this traces
+// (storetest.TracedStore) hands it to its room-appends pool too, which is opened from that pool's
+// configuration (store.Pool.RoomAppends).
+func roomAppendsOf(room string) *storetest.RunningStatements {
+	return storetest.NewRunningStatementsWhere(func(sql string, args []any) bool {
+		return sql == appendGateStatement && len(args) > 0 && args[0] == room
+	})
+}
+
+// roomLocksOf names the backends that run the statement taking room's transaction-level advisory
+// lock on its own (lockDocumentRoom) while they run it: a catch-up's confirmation under that lock
+// (historyReplacedUnderLock) and a closing room's bookkeeping (persistLastActor) send it, and so
+// do a live write and a settlement, which a test that watches it keeps out of its window.
+func roomLocksOf(room string) *storetest.RunningStatements {
+	return storetest.NewRunningStatementsWhere(func(sql string, args []any) bool {
+		return sql == `select pg_advisory_xact_lock(hashtext($1))` && len(args) > 0 && args[0] == room
+	})
+}
+
+// ownerLocksOf names the backends that run a statement taking owner's lock while they run it: the
+// owner lock statements, which name their result owner_lock (store.OwnerLockStatement), with
+// owner's lock key among their arguments, alone or in the list of keys a read phase locks.
+func ownerLocksOf(owner store.Owner) *storetest.RunningStatements {
+	key := owner.LockKey()
+	return storetest.NewRunningStatementsWhere(func(sql string, args []any) bool {
+		if !strings.Contains(sql, "owner_lock") {
+			return false
+		}
+		return slices.ContainsFunc(args, func(arg any) bool {
+			switch arg := arg.(type) {
+			case string:
+				return arg == key
+			case []string:
+				return slices.Contains(arg, key)
+			}
+			return false
+		})
+	})
+}
+
+// roomLockWaiter is a backend waiting on a document's advisory lock, and the application_name it
+// shows in pg_stat_activity.
+type roomLockWaiter struct {
+	pid         uint32
+	application string
+}
+
+// roomLockWaiters is every backend of database's own database waiting on room's advisory lock -
+// the key hashtext(room) that lockDocumentRoom, lockRoom and appendRoomTx take - in pid order. It
+// reads pg_locks through the pool, a fresh read each time.
+func roomLockWaiters(t *testing.T, database *store.Store, room string) []roomLockWaiter {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select l.pid::bigint, a.application_name from pg_locks l join pg_stat_activity a on a.pid = l.pid
+		where l.locktype = 'advisory' and not l.granted and l.objsubid = 1
+		  and l.database = (select oid from pg_database where datname = current_database())
+		  and ((l.classid::bigint << 32) | l.objid::bigint) = hashtext($1)::bigint
+		order by l.pid
+	`, room)
+	if err != nil {
+		t.Fatalf("read the waiters on document %s's lock: %v", room, err)
+	}
+	waiters, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (roomLockWaiter, error) {
+		var waiter roomLockWaiter
+		var pid int64
+		err := row.Scan(&pid, &waiter.application)
+		waiter.pid = uint32(pid)
+		return waiter, err
+	})
+	if err != nil {
+		t.Fatalf("read the waiters on document %s's lock: %v", room, err)
+	}
+	return waiters
+}
+
+// roomLockWaitedBy reports whether one of backends waits on room's advisory lock (roomLockWaiters).
+func roomLockWaitedBy(t *testing.T, database *store.Store, room string, backends []uint32) bool {
+	t.Helper()
+	return slices.ContainsFunc(roomLockWaiters(t, database, room), func(waiter roomLockWaiter) bool {
+		return slices.Contains(backends, waiter.pid)
+	})
+}
+
+// roomLockWaitedOn reports whether a connection of the pool open opens - a pool of database's
+// own that the product opens for one kind of work alone and names (store.Pool.RoomAppends, a
+// room's batches of browser updates; store.Pool.Compaction, a document's compactions) - waits on
+// room's advisory lock (roomLockWaiters). The name is the one the pool's configuration gives each
+// of its connections, so a connection of another pool waiting on the same lock - the shared
+// pool's, a settlement's or a live write's - is never counted.
+func roomLockWaitedOn(t *testing.T, database *store.Store, room string, open func() (*pgxpool.Pool, error)) bool {
+	t.Helper()
+	pool, err := open()
+	if err != nil {
+		t.Fatalf("open the pool whose connections' wait on document %s's lock is read: %v", room, err)
+	}
+	application := pool.Config().ConnConfig.RuntimeParams["application_name"]
+	return slices.ContainsFunc(roomLockWaiters(t, database, room), func(waiter roomLockWaiter) bool {
+		return waiter.application == application
+	})
 }
 
 func TestConditionalEditDoesNotInvertTheRoomLockOrder(t *testing.T) {

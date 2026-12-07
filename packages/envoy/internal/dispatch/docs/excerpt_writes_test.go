@@ -733,11 +733,14 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 //     again at the newer version for the next pass to record.
 //   - Order 2: the reconciliation holds the owner lock inside its recording transaction while a
 //     concurrent version write starts -> the version write waits on the owner lock until the
-//     reconciliation commits, then writes the newer version's cut and freshness.
+//     reconciliation commits, then writes the newer version's cut and freshness. The write is read
+//     waiting by its own backend, the one the service's pool names running CORE-1's owner lock
+//     statement while the paused reconciliation holds that lock (ownerLocksOf).
 func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database, service := blockIndexService(t)
+	writing := ownerLocksOf(store.IssueOwner("CORE-1"))
+	database, service := blockIndexServiceTracedBy(t, writing)
 
 	// Order 1: pause after read, commit a newer > 2,000-block version, release reconciliation.
 	doc1 := createOwedDocument(t, database, service, "CORE-1", "", "lock-order-1", "Version one mentions dispatch://CORE-10.\n", "")
@@ -861,7 +864,7 @@ func TestTheExcerptReconciliationRecordsUnderTheOwnersLock(t *testing.T) {
 		writeDone <- uploadDocumentVersionErr(service, doc2, "Version two cites dispatch://CORE-20.\n")
 	}()
 
-	waitForHeldOwnerLock(t, service, store.IssueOwner("CORE-1"), writeDone)
+	waitForHeldOwnerLock(t, service, writing, store.IssueOwner("CORE-1"), writeDone)
 	select {
 	case err := <-writeDone:
 		t.Fatalf("the version write completed (%v) while afterExcerptLock still held the owner lock", err)

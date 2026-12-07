@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -148,16 +149,22 @@ func TestANonMembersConditionalEditsCountForNothingAndAreDeleted(t *testing.T) {
 // request: while another session holds the document's queue lock, twenty admissions on one
 // process wait for it through one connection, the rest waiting in memory, and an admission whose
 // context ends while it waits there leaves. Once the lock is released every admission completes.
+// The service's pool is one the test opens for it and names (conditionalAdmissions), so the waits
+// below count that pool's backends alone queued behind the lock (storetest.LockWaitersFrom), and a
+// backend of any other pool queued there is never counted among the admissions'.
 func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection(t *testing.T) {
 	t.Parallel()
 	const storm = 20
 	// pileUpWindow is how long the test leaves the admissions to pile onto the lock: far longer
 	// than twenty goroutines take to reach Begin, and it is only the passing case that waits it out.
 	const pileUpWindow = time.Second
+	const conditionalAdmissions = "conditional-edit-admissions"
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
 	// The service's pool is its own, so its acquired connections are the admissions' alone.
-	service, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	service, _ := newTestServiceInstance(t, storetest.Reopened(t, database, func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams["application_name"] = conditionalAdmissions
+	}))
 	holder, err := database.Pool.Begin(context.Background())
 	if err != nil {
 		t.Fatalf("begin the queue lock's holder: %v", err)
@@ -178,13 +185,19 @@ func TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnect
 			results <- acquired{release: release, err: err}
 		}()
 	}
-	storetest.WaitForLockWaiters(t, holder, 1)
+	testwait.Until(t, "an admission to queue behind the document's queue lock (the admissions' backends queued)", func() (int, bool) {
+		count, err := storetest.LockWaitersFrom(context.Background(), holder, conditionalAdmissions)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return count, count > 0
+	})
 	// A reading, not a wait for a fact: the admissions get pileUpWindow to pile onto the lock, and
 	// a correct run never queues a second, so a loaded machine only shortens what the window sees
 	// and cannot fail it.
 	waiting := 0
 	testwait.Holds(pileUpWindow, 10*time.Millisecond, func() bool {
-		count, err := storetest.LockWaiters(context.Background(), holder)
+		count, err := storetest.LockWaitersFrom(context.Background(), holder, conditionalAdmissions)
 		if err != nil {
 			t.Fatal(err)
 		}

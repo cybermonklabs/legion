@@ -469,12 +469,14 @@ func TestACompactionLeavesACurrentRoomOpen(t *testing.T) {
 // (Ledger.takeRoomCursors), and so does settlement's own repair - sees a head below the cursor,
 // which reads as a replaced history. The catch-up confirms that verdict under the document's lock
 // before it closes anything (historyReplacedUnderLock), and under it the write has committed, so
-// the room stays open.
+// the room stays open. The confirmation is read waiting by its own backend, which the service's
+// pool names by the statement taking the document's lock on its own (roomLocksOf).
 func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	artifactID := createDocument(t, database, "# First")
-	service, _ := newTestServiceInstance(t, database)
+	confirming := roomLocksOf(artifactID)
+	service, _ := newTestServiceInstance(t, storetest.TracedStore(t, database, confirming))
 	seedServiceText(t, service, artifactID, "First.\n\nSecond.\n")
 	ctx := context.Background()
 	if err := service.warmLiveDocument(ctx, artifactID); err != nil {
@@ -502,9 +504,9 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 		defer close(caught)
 		service.catchUps.catchUp(ctx, artifactID)
 	}()
-	waitFor(t, roomWait(t), "the catch-up to confirm its verdict under the document's lock", func() bool {
-		return waitingAdvisoryLocks(t, database) > 0
-	})
+	if _, _, early := storetest.WaitForRunningQueuedBehind(t, tx, confirming, caught); early {
+		t.Fatal("the catch-up ended before it confirmed its verdict under the document's lock")
+	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the write: %v", err)
 	}
@@ -528,13 +530,15 @@ func TestACatchUpInsideThisProcessesOwnCommitWindowClosesNothing(t *testing.T) {
 // closed instead, the room would lose its readers over this process's own repair. The repair is
 // the answer written into the ask's block for the release before's pages, which settlement makes
 // while another build serves (rollWindowAskAttributes): on a fleet of one build an answer changes
-// no byte of the document, and the settlement after it repairs nothing.
+// no byte of the document, and the settlement after it repairs nothing. The confirmation is read
+// waiting by its own backend, as the row above reads it.
 func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
 	serveTwoBuilds(t, database)
 	artifactID := createDocument(t, database, "# First")
-	service, _ := newTestServiceInstance(t, database)
+	confirming := roomLocksOf(artifactID)
+	service, _ := newTestServiceInstance(t, storetest.TracedStore(t, database, confirming))
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	seedServiceText(t, service, artifactID, "First.\n")
 	if err := service.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -565,7 +569,7 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 			service.catchUps.catchUp(context.Background(), artifactID)
 		}()
 		waitFor(t, roomWait(t), "the catch-up to confirm its verdict under the document's lock", func() bool {
-			return waitingAdvisoryLocks(t, database) > 0
+			return roomLockWaitedBy(t, database, artifactID, confirming.Backends())
 		})
 	}
 	settleCurrentGeneration(t, service, artifactID)
@@ -584,20 +588,6 @@ func TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing(t *testing
 		t.Fatalf("latest version = %d, want %d, the repair's", latest, before+1)
 	}
 	requireRoomStillWrites(t, service, artifactID, 2)
-}
-
-// waitingAdvisoryLocks is how many advisory locks of this test's own database are waited for.
-func waitingAdvisoryLocks(t *testing.T, database *store.Store) int {
-	t.Helper()
-	var waiting int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*) from pg_locks
-		where locktype = 'advisory' and not granted
-		  and database = (select oid from pg_database where datname = current_database())
-	`).Scan(&waiting); err != nil {
-		t.Fatalf("read the advisory locks waited for: %v", err)
-	}
-	return waiting
 }
 
 // A catch-up whose read fails is tried again, the first time one catchUpRetryInterval later and

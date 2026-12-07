@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestEverySettlementWriterTakesTheStoreLockOrder drives the settlement's sites of the node and
@@ -54,15 +55,18 @@ import (
 //
 // A step whose table the path wrote at an earlier step is held by a gate (gatedDocsWrites): a
 // trigger on that table that makes the one row the step writes wait on an advisory key the holder
-// takes, so the path stops at the statement that takes that step and nowhere before it.
+// takes, so the path stops at the statement that takes that step and nowhere before it. The
+// service runs on a pool whose tracer names the backends of the statements a run sends under the
+// context it is readied with (docsWriterRig.writing), so the backend read at a step is the run's.
 func TestEverySettlementWriterTakesTheStoreLockOrder(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	database, service := blockIndexService(t)
+	writing := storetest.NewRunningCall()
+	database, service := blockIndexServiceTracedBy(t, writing)
 	// The carry's path writes only through a form gate; formKept finds no break, so the carry
 	// decides by the carry's rules alone.
 	service.SetFormGate(formKept)
-	rig := &docsWriterRig{database: database, service: service}
+	rig := &docsWriterRig{database: database, service: service, writing: writing}
 	for _, writer := range []docsWriter{
 		rig.settledAskTies(), rig.settledRetraction(), rig.settledCopy(t, ctx), rig.settledInvalidAsk(),
 		rig.settledDecision(), rig.settledCarry(),

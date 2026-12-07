@@ -126,6 +126,17 @@ func newTestServiceTo(t *testing.T, logger *slog.Logger) (*Service, string) {
 	return newTestServiceOnTo(t, database, logger), artifactID
 }
 
+// newTracedTestService is newTestService on a pool whose every statement tracer sees
+// (storetest.TracedStore), the pools the service opens from that pool's configuration among them
+// (store.Pool.RoomAppends, Compaction): a test names the backends of its call under test through
+// it (storetest.RunningStatements), while the test's own reads go through a pool tracer never sees.
+func newTracedTestService(t *testing.T, tracer pgx.QueryTracer) (*Service, string) {
+	t.Helper()
+	database := storetest.Open(t)
+	artifactID := createDocument(t, database, "# First")
+	return newTestServiceOnTo(t, storetest.TracedStore(t, database, tracer), nil), artifactID
+}
+
 func TestRepairingAnUnreadableAskBlockCountsTheAskItOpens(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
@@ -5741,9 +5752,13 @@ func TestAdversarialSettlementDoesNotMissAppendAfterClassConsume(t *testing.T) {
 	assertTableCellPipeVersionAndEventCounts(t, database, artifactID, 2, 1)
 }
 
+// The settlement the edit arms is read queued behind the blocker by its own backend: the one
+// that runs the owner lock statement of the document's issue on the service's pool, which nothing
+// else of the service takes meanwhile (ownerLocksOf).
 func TestShutdownContextDoesNotWaitForBlockedSettlement(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	settling := ownerLocksOf(store.IssueOwner("DOC-1"))
+	service, artifactID := newTracedTestService(t, settling)
 	service.settle = 5 * time.Millisecond
 	seedServiceText(t, service, artifactID, "before")
 
@@ -5756,7 +5771,7 @@ func TestShutdownContextDoesNotWaitForBlockedSettlement(t *testing.T) {
 		t.Fatalf("lock document issue: %v", err)
 	}
 	editLiveTree(t, service, artifactID, replaceRun("before", "after"))
-	waitForDatabaseLock(t, service.store)
+	storetest.WaitForRunningQueuedBehind[struct{}](t, blocker, settling, nil)
 	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
 	defer cancel()
 	result := make(chan error, 1)
@@ -5907,9 +5922,12 @@ func TestCancelledTextLoadDoesNotQuarantineRoom(t *testing.T) {
 	}
 }
 
+// The settlement is read queued behind the blocker by its own backend, as the shutdown row above
+// reads it.
 func TestSettleCapturesAuthorsAtSnapshotTime(t *testing.T) {
 	t.Parallel()
-	service, artifactID := newTestService(t)
+	settling := ownerLocksOf(store.IssueOwner("DOC-1"))
+	service, artifactID := newTracedTestService(t, settling)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, "before")
 	first := model.Actor{Kind: "user", ID: "alice"}
@@ -5933,7 +5951,9 @@ func TestSettleCapturesAuthorsAtSnapshotTime(t *testing.T) {
 		service.settleRoom(artifactID, generation)
 		close(settled)
 	}()
-	waitForDatabaseLock(t, service.store)
+	if _, _, early := storetest.WaitForRunningQueuedBehind(t, blocker, settling, settled); early {
+		t.Fatal("the settlement returned before it queued behind the blocker's owner lock")
+	}
 	service.recordActor(t, artifactID, second)
 	if err := blocker.Commit(context.Background()); err != nil {
 		t.Fatalf("release document lock: %v", err)
@@ -5943,31 +5963,6 @@ func TestSettleCapturesAuthorsAtSnapshotTime(t *testing.T) {
 	if len(version.Authors) != 2 || version.Authors[0] != first || version.Authors[1] != second {
 		t.Fatalf("settled version authors = %#v, want %v and %v", version.Authors, first, second)
 	}
-}
-
-// waitForDatabaseLock waits until a backend of this test's own database waits on a lock, which
-// is how a settlement held behind another transaction's document lock shows itself. The
-// settlement must warm the room and reach that lock first, which takes as long as the machine
-// takes, so the wait sets no span of its own and the test binary's deadline bounds it.
-func waitForDatabaseLock(t *testing.T, database *store.Store) {
-	t.Helper()
-	testwait.Until(t, "a transaction of the test's database to wait on a lock", func() (string, bool) {
-		return databaseLockWaiters(t, database)
-	})
-}
-
-// databaseLockWaiters reads how many backends of database's own database wait on a lock, as the
-// reading of a wait for one: the tests beside this one hold the same tables and lock keys in
-// databases cloned from one template, so the predicate names this database (docs/testing.md). It
-// reads the wait through lockwaittest (storetest.CountLockWaits), as every lock wait of the three
-// modules is read.
-func databaseLockWaiters(t *testing.T, database *store.Store) (string, bool) {
-	t.Helper()
-	waiting, err := storetest.CountLockWaits(context.Background(), database, "%")
-	if err != nil {
-		t.Fatalf("inspect database locks: %v", err)
-	}
-	return fmt.Sprintf("%d transactions wait on a lock", waiting), waiting > 0
 }
 
 // failingOnceVersionedStore fails the first load of the stored document, of either kind: a room's
@@ -6188,11 +6183,23 @@ func seedServiceText(t *testing.T, service *Service, artifactID, markdown string
 // tests assert on, or the transaction's, and never fails the test itself, so a goroutine may call
 // it.
 func joinedWrite(service *Service, write func(ctx context.Context) error) error {
-	ctx := context.Background()
+	return joinedWriteWithin(context.Background(), service, write)
+}
+
+// joinedWriteWithin is joinedWrite under ctx: the context a test marks as its call under test's
+// (storetest.NewRunningCall), so the write's own backends are the ones it names.
+func joinedWriteWithin(ctx context.Context, service *Service, write func(ctx context.Context) error) error {
 	tx, err := service.store.Pool.Begin(ctx)
 	if err != nil {
 		return fmt.Errorf("begin the write's transaction: %w", err)
 	}
+	return joinedWriteIn(ctx, service, tx, write)
+}
+
+// joinedWriteIn is joinedWriteWithin in tx, a transaction the caller began, so the caller knows
+// the backend the write runs on before the write starts. It rolls tx back unless write succeeds
+// and the commit does.
+func joinedWriteIn(ctx context.Context, service *Service, tx pgx.Tx, write func(ctx context.Context) error) error {
 	defer tx.Rollback(ctx)
 	joined, ledger := service.Join(ctx, tx)
 	defer ledger.Discard()

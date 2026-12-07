@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -159,7 +160,8 @@ func TestTheFormsDrainIndexesTextAnOlderBuildStored(t *testing.T) {
 // listed; the next pass indexes it and settles the row.
 func TestTheFormsDrainLeavesADocumentAnotherProcessIndexedFirstOwed(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	draining := storetest.NewRunningCall()
+	database, service := blockIndexServiceTracedBy(t, draining)
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
 	listed := formsOwedRows(t, database)
 	if len(listed) != 1 {
@@ -168,7 +170,7 @@ func TestTheFormsDrainLeavesADocumentAnotherProcessIndexedFirstOwed(t *testing.T
 
 	// The other process speaks this build's protocol: its index clears the mark beside the
 	// version, as the fence's own statement does.
-	tick := raceAnotherBlockIndex(t, database, service, notes,
+	tick := raceAnotherBlockIndex(t, database, service, draining, notes,
 		refs.RevisionFenceStatement, notes, 1, refs.BlockIndexMarkingRule)
 
 	if tick.Documents != 0 || tick.Unindexed != 1 || tick.OwedTexts != 1 {
@@ -199,14 +201,15 @@ func TestTheFormsDrainLeavesADocumentAnotherProcessIndexedFirstOwed(t *testing.T
 // and settles the forms row with its own index.
 func TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst(t *testing.T) {
 	t.Parallel()
-	database, service := blockIndexService(t)
+	draining := storetest.NewRunningCall()
+	database, service := blockIndexServiceTracedBy(t, draining)
 	notes := createIndexedNotes(t, database, service, "The plan: dispatch://CORE-2/plan.\n")
 	if listed := formsOwedRows(t, database); len(listed) != 1 {
 		t.Fatalf("the forms queue holds %v, want the notes alone", listed)
 	}
 
 	// The other process speaks an older build's protocol: its index writes the version alone.
-	tick := raceAnotherBlockIndex(t, database, service, notes,
+	tick := raceAnotherBlockIndex(t, database, service, draining, notes,
 		`update document_block_versions set version = 1 where artifact_id = $1`, notes)
 
 	if tick.Documents != 1 || tick.Unindexed != 0 || tick.OwedTexts != 0 {
@@ -224,9 +227,10 @@ func TestTheFormsDrainIndexesADocumentAnOlderBuildIndexedFirst(t *testing.T) {
 // fleet, this build takes that row too, beside its advisory lock (store.LockOwner), so the drain's
 // index waits on it. The fleet holds one here: a server_processes row with no
 // owner_lock_protocol, as api.registerEarlierBuildProcess writes one. Once the drain has owed the
-// document its block index and waits on that row, the other process records its index with
-// record and its arguments and commits, and the drain's pass goes on. It answers the drain's tick.
-func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service, document, record string, arguments ...any) RefsFormsTick {
+// document its block index and its own backend - the one its context, which draining marks, names
+// (storetest.NewRunningCall) - waits on that row, the other process records its index with record
+// and its arguments and commits, and the drain's pass goes on. It answers the drain's tick.
+func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service, draining *storetest.RunningStatements, document, record string, arguments ...any) RefsFormsTick {
 	t.Helper()
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
@@ -242,33 +246,34 @@ func raceAnotherBlockIndex(t *testing.T, database *store.Store, service *Service
 	if _, err := other.Exec(ctx, `select 1 from issues where key = 'CORE-1' for no key update`); err != nil {
 		t.Fatalf("take the document's owner row as the other process's block index does: %v", err)
 	}
-	var blocker int32
-	if err := other.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
-		t.Fatalf("read the other index's backend: %v", err)
-	}
 	type passResult struct {
 		tick RefsFormsTick
 		err  error
 	}
 	passed := make(chan passResult, 1)
 	go func() {
-		tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead())
+		tick, err := service.ReconcileRefsForms(draining.Within(ctx), refs.RefsFormsOwed, refs.Owed{}, newFormsLiveAhead())
 		passed <- passResult{tick: tick, err: err}
 	}()
 	type progress struct {
 		owedIndex bool
-		waiting   int
+		waiting   uint32
 	}
-	testwait.Until(t, "the drain to owe the document a block index and wait on its owner row", func() (progress, bool) {
+	testwait.Until(t, "the drain to owe the document a block index and wait on its owner row (whether it is owed, and the drain's backend queued)", func() (progress, bool) {
 		var read progress
 		if err := database.Pool.QueryRow(ctx, `
-			select (select version is null from document_block_versions where artifact_id = $1),
-			       (select count(*) from pg_stat_activity where datname = current_database()
-			          and $2 = any(pg_blocking_pids(pid)))
-		`, document, blocker).Scan(&read.owedIndex, &read.waiting); err != nil {
+			select version is null from document_block_versions where artifact_id = $1
+		`, document).Scan(&read.owedIndex); err != nil {
 			t.Fatalf("read the drain's progress: %v", err)
 		}
-		return read, read.owedIndex && read.waiting > 0
+		pid, queued, err := storetest.RunningQueuedBehind(ctx, other, draining)
+		if err != nil {
+			t.Fatalf("read the drain's progress: %v", err)
+		}
+		if queued {
+			read.waiting = pid
+		}
+		return read, read.owedIndex && queued
 	})
 	written, err := other.Exec(ctx, record, arguments...)
 	if err != nil {
