@@ -50,6 +50,7 @@ func rankBoot(t *testing.T, pool *pgxpool.Pool, a *Admission) {
 }
 
 func TestRankBootReadsBeforePromotingInDispatchOrder(t *testing.T) {
+	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
 	seedWaiting(t, pool, rankFirst, "A")
 	seedWaiting(t, pool, rankSecond, "B")
@@ -84,6 +85,7 @@ func TestRankBootReadsBeforePromotingInDispatchOrder(t *testing.T) {
 // finished, was read for other issues waiting for a slot than wait now: it is discarded and read
 // again, though the line, its holders and every journaled input are unchanged.
 func TestRankDiscardsAnAnswerReadForOtherIssuesWaitingForASlot(t *testing.T) {
+	t.Parallel()
 	const blocker = "LEGION-77"
 	pool, a := migratedPool(t), quiet(t, 1)
 	seedWaiting(t, pool, rankFirst, "A")
@@ -124,6 +126,7 @@ func TestRankDiscardsAnAnswerReadForOtherIssuesWaitingForASlot(t *testing.T) {
 // no key joining or leaving the line, was read for another line: Dispatch kept the order sent in
 // each band, which its first depends on. It is discarded and read again for the new order.
 func TestRankDiscardsAnAnswerReadForAnotherOrderOfTheReturnedIssues(t *testing.T) {
+	t.Parallel()
 	const older, newer = "LEGION-31", "LEGION-32"
 	pool, a := migratedPool(t), quiet(t, 1)
 	returnedAt := func(key string, at time.Time) {
@@ -164,6 +167,7 @@ func TestRankDiscardsAnAnswerReadForAnotherOrderOfTheReturnedIssues(t *testing.T
 }
 
 func TestRankUnreadIsProjectLocalAndCanBeRetried(t *testing.T) {
+	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
 	const other = "OTHER-1"
 	b := newAdmissionForProject(t, "OTHER", 1, nil, nil)
@@ -188,6 +192,7 @@ func TestRankUnreadIsProjectLocalAndCanBeRetried(t *testing.T) {
 }
 
 func TestRankDiscardsAnswersUnderTheFactLock(t *testing.T) {
+	t.Parallel()
 	const foreign, outsider, returning = "OTHER-3", "OTHER-4", spParent
 	for _, tc := range []struct {
 		name, reason string
@@ -250,6 +255,7 @@ func TestRankDiscardsAnswersUnderTheFactLock(t *testing.T) {
 }
 
 func TestRankHolderBoardMoveInvalidatesAnAnswerInFlightAndAfterAcceptance(t *testing.T) {
+	t.Parallel()
 	const holder = "LEGION-9"
 	pool, a := migratedPool(t), quiet(t, 1)
 	seedQuietRoot(t, pool, holder, "C", phase.Implementing)
@@ -293,6 +299,7 @@ func TestRankHolderBoardMoveInvalidatesAnAnswerInFlightAndAfterAcceptance(t *tes
 }
 
 func TestRankDiscardsAnswersWithTheWrongHolders(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		edit func(*record.RankDecision, func())
@@ -340,6 +347,7 @@ func TestRankDiscardsAnswersWithTheWrongHolders(t *testing.T) {
 }
 
 func TestRankBoardAloneReturnsP3BeforeStartingP1(t *testing.T) {
+	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
 	came := quietRootRecord(rankFirst, "Z", phase.Implementing)
 	came.Priority = record.P3
@@ -355,6 +363,7 @@ func TestRankBoardAloneReturnsP3BeforeStartingP1(t *testing.T) {
 }
 
 func TestRankP0ExceptionUsesTheIssuesOwnResolvedPriority(t *testing.T) {
+	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-9", "A")
 	p0Queued(t, pool, rankFirst, "B", record.P2, nil)
@@ -370,6 +379,7 @@ func TestRankP0ExceptionUsesTheIssuesOwnResolvedPriority(t *testing.T) {
 }
 
 func TestRankHiddenInputsExpireBeforeTheNextGrant(t *testing.T) {
+	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
 	seedSlotted(t, pool, "LEGION-9", "A")
 	seedWaiting(t, pool, rankFirst, "B")
@@ -396,6 +406,7 @@ func TestRankHiddenInputsExpireBeforeTheNextGrant(t *testing.T) {
 }
 
 func TestRankBootPublishesEvenAnEmptyAskOnlyOnCommit(t *testing.T) {
+	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 1)
 	wakes := 0
 	a.UseRankReads(func() { wakes++ })
@@ -421,6 +432,7 @@ func TestRankBootPublishesEvenAnEmptyAskOnlyOnCommit(t *testing.T) {
 }
 
 func TestRankFreshUnreadWaitDoesNotReportAStall(t *testing.T) {
+	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 2)
 	const quietRoot = "LEGION-9"
 	registerController(t, pool)
@@ -447,6 +459,7 @@ func TestRankFreshUnreadWaitDoesNotReportAStall(t *testing.T) {
 }
 
 func TestRankUnreadPastTheNoticePeriodReportsAStall(t *testing.T) {
+	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 2)
 	const quietRoot = "LEGION-9"
 	const period = time.Hour
@@ -485,6 +498,7 @@ func TestRankUnreadPastTheNoticePeriodReportsAStall(t *testing.T) {
 }
 
 func TestRankNewWaitingIssueDoesNotReportAStallFromAnOldDecision(t *testing.T) {
+	t.Parallel()
 	pool, a := migratedPool(t), quiet(t, 2)
 	const quietRoot = "LEGION-9"
 	const period = time.Hour
