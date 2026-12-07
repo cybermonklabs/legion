@@ -11,6 +11,13 @@ import "time"
 // names it.
 const CheckRunName = "merge-window"
 
+// GitHubCaller is the caller kind of every call the merge window makes to GitHub
+// (githubrate.WithCaller): the reconcile's complete passes and refreshes
+// (delivery.WindowReconcile), and the evaluator's passes, its token mints, the conflict worker's
+// among them, and its check-run reads and writes. Dispatch's GitHub rate reading counts the
+// window's calls of each installation under it, apart from every other caller.
+const GitHubCaller = "merge_window"
+
 // MergeWindowChannel wakes the evaluator when a repository's facts or publications change.
 // An issue write that owes a link read and the end of that read also notify it, since they
 // change whether the evaluator takes the pull request's rank as read.
@@ -105,9 +112,8 @@ type Readiness struct {
 // queue found it: the pull request it names (Number, 0 where GitHub named none) at the head it
 // names (Head), the entry's head commit (Group, "" where GitHub answered none), its place as
 // GitHub numbers it (Position, 0 where none was read) and its state (State, GitHub's
-// MergeQueueEntryState: QUEUED while GitHub builds no merge group for it, AWAITING_CHECKS,
-// MERGEABLE, LOCKED or UNMERGEABLE once it does; "" where none was read), and AgainstHeld,
-// whether a client put it in the queue against a held verdict: the window's check posted at Head
+// MergeQueueEntryState, or "" where none was read), and AgainstHeld, whether a client put it
+// in the queue against a held verdict: the window's check posted at Head
 // was a failure when a read of the queue first found it there.
 type QueueEntry struct {
 	Number, Position   int
