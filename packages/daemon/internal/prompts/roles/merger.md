@@ -59,12 +59,12 @@ Neither report holds your merge.
 
    A pull request in one of GitHub's stacked pull requests (`gh api repos/<o>/<r>/pulls/<n> --jq .stack` prints an object, not `null`) cannot be merged as it stands. GitHub refuses `gh pr merge` and `enqueuePullRequest` for a pull request in a stack, and the one call it takes for a stack, its asynchronous merge, refuses a GitHub App, which you act as, on a merge-queue base ("Enqueuer is not authorized to merge", github/gh-stack#497). That call would also land every open pull request below yours, which GitHub holds to their reviews and checks but not to their issues' acceptance or design gate. `gh api 'repos/<o>/<r>/stacks?pull_request=<n>'` lists the stack's pull requests in order, bottom first. Where one below yours is open, merge nothing: tell the architect with `envoy_publish` to its encoded role token, naming each open pull request below yours and its issue (the key in its `legion/<KEY>` branch, or that no issue owns it), and wait while each lands through its own issue's merger, bottom first. With none below open, take the stack apart with `gh api -X POST repos/<o>/<r>/stacks/<stack number>/unstack`, which removes every unmerged pull request from it and leaves each open on its own base branch, tell the architect which pull requests it removed, and begin again at this step: yours is now a pull request like any other.
 
-2. Read, in one command, the repository's default branch, its own squash-message setting and whether the base branch has a merge queue, with the base escaped in the same command that reads it (a raw `#` or `%` reads another branch):
+2. Read, in one command, the repository's default branch, whether it allows merge commits, its own squash-message setting and whether the base branch has a merge queue, with the base escaped in the same command that reads it (a raw `#` or `%` reads another branch):
 
    ```bash
    base=$(gh pr view <n> -R <o>/<r> --json baseRefName -q .baseRefName) && \
      base_path=$(jq -rn --arg b "$base" '$b | split("/") | map(@uri) | join("/")') && \
-     gh api "repos/<o>/<r>" --jq '[.default_branch, .squash_merge_commit_title, .squash_merge_commit_message] | @tsv' && \
+     gh api "repos/<o>/<r>" --jq '[.default_branch, .allow_merge_commit, .squash_merge_commit_title, .squash_merge_commit_message] | @tsv' && \
      gh api --paginate "repos/<o>/<r>/rules/branches/$base_path" --jq '.[].type'
    ```
 
@@ -88,6 +88,8 @@ Neither report holds your merge.
    ```
 
    GitHub refuses the merge when the head has moved, which is the point of naming it. `--subject` is the pull request's own title and number, the line GitHub's `PR_TITLE` setting would write, and `--body ''` is the empty body that keeps every commit message of the branch off the default branch; pass both on every merge, whatever the repository's setting says, since the setting can change under you.
+
+   A squash into a base that is not the default branch leaves each open pull request built on the merged branch a conflict of history alone, because the commits it builds on are not in the base after the squash. So into such a base, where `allow_merge_commit` is `true` and the rules step 2 read hold no `required_linear_history`, pass `--merge` in place of `--squash`, with the same head, subject and body. Otherwise squash, and once GitHub reports the merge, tell the architect with `envoy_publish` to its encoded role token which open pull requests of the tree build on the merged branch: those whose base is that branch, and those on the same base whose head holds the head you merged (`gh api repos/<o>/<r>/compare/<head>...<their head> --jq .status` answers `ahead` or `identical`). Each one whose issue stands past `implementing` and that GitHub then reports `CONFLICTING` stays in its phase: before `merging` the daemon asks its implementer to merge the base forward once the next step needs a head that merges, and in `merging` its merger merges the base forward when it merges. The implementer of one whose issue is still in `implementing` merges the base forward once GitHub reports its pull request `CONFLICTING`; the architect you told tells each such implementer whose issue it owns to expect it. Into the default branch, squash as above.
 4. A `merge_queue` rule among the base branch's rules is a base you enqueue the pull request on instead of merging it, with the head you read as `expectedHeadOid`, because `gh pr merge` on such a base turns auto-merge on while a required check is pending, which arms the pull request rather than queueing it.
 
    ```bash

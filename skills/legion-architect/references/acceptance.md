@@ -22,8 +22,8 @@ Read each check and requirement against the goal:
 
 4. `gh pr view <n> -R <owner>/<repo> --json mergeable,mergeStateStatus`: a `CONFLICTING` head whose checks passed is accepted as any other (*A conflicting head*, below).
 
-- Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue has merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
-  A `base-merged` notice tells you of that merge, and your prompt's acceptance part gives the whole rule.
+- Stacked work, a pull request based on another issue's `legion/<KEY>`: accept it only once that issue merged and `gh pr view <n> -R <owner>/<repo> --json baseRefName` reads the default branch.
+  A `base-merged` notice tells you of that merge; your prompt's acceptance part gives the whole rule.
   After a change of base, require the other pull request's merge commit as your prompt's "A head whose base moved" says.
   Read a head holding that commit as any other.
 
@@ -55,14 +55,14 @@ Use `implementing` without a preceding tester step.
 Name the children and checks in the reason.
 Ask the finished deciding worker to record an unaffected pass at the new head: no new round.
 The tester sizes that round like any other; with no tester step before yours, the implementer runs those checks at its head, then a review step decides them.
-The last round merges the base only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it, and the implementer merges the base on that trigger.
+The implementer merges the base in the last round only on a trigger every pull request has: GitHub reads the pull request `CONFLICTING` (*A conflicting head*, below), or a check that needs a child's merged code fails at the head without it.
 
 A child's merge while the parent waits needs no move of its own:
 the last round tests them all, and the daemon answers a conflict on its head (*A conflicting head*, below).
 If the pull request merged before its last round, move nothing back.
 Once the children close:
 
-1. Run each check with no `ci_check` on the default branch and record each result, yourself or by a subagent you dispatch; `wait` for a subagent's report.
+1. Run each check with no `ci_check` on the default branch and record each result, yourself or by a subagent you dispatch; `wait` for its report.
 
 2. Read each `ci_check` result in `dispatch results`.
 
@@ -84,17 +84,20 @@ When the merger reports:
   open a `dispatch ask` naming the pull request, the head and GitHub's refusal, and never bypass a rule;
 
 - a required approving review that no reviewer step gave: open a `dispatch ask` naming the base rule.
-  Do not wait for a reviewer phase the task does not have;
+  Wait for no reviewer phase the task lacks;
 
 - a required check that fails on the base too:
   the change does not fail it, so send nothing back; the merger holds the merge with a `WAITING` line naming the check.
   The base's fix is yours to track and to tell the merger of, as "A check that fails on the base" in acceptance-steps.md says.
 
-- the base is another Legion issue's recorded pull-request branch in the same project and repository:
-  the merger waits, whatever that pull request's state.
-  It waits for the base's change to reach the default branch and for this pull request to target it.
+- the base is another Legion issue's recorded pull-request branch in this project and repository:
+  the merger waits, whatever that pull request's state, until the base's change reaches the default branch and this pull request targets it.
   Start nothing.
   Other bases merge as usual.
+
+- a squash into one of those other bases, a base other than the default branch:
+  tell the implementer of each open pull request of the tree built on that branch whose issue is yours and still in `implementing` to merge that base forward.
+  Past `implementing`, the daemon asks for that merge itself (*A conflicting head*, below).
 
 ## A conflicting head
 
@@ -103,17 +106,14 @@ Until the task's last step has run, the daemon asks the implementer to merge the
 A conflict it does not act on yet is recorded: the task's steps go on at that head, and a reviewer step's approval of it ends its review round.
 Once only your step is left, in `accepting`, the conflict waits: accept the head as any other; once the issue enters `merging` the daemon asks the merger to merge the base forward,
 and a check the base's newer code breaks is the merger's to fix in that merge too.
-When it asks, the daemon tells you once by `checks-red`, naming the phase the issue stays in, the role asked, the head, the base and why; in `implementing` no notice comes.
+When it asks, the daemon tells you once by `checks-red`, naming the issue's phase, the role asked, the head, the base and why; in `implementing` no notice comes.
 You start nothing for the merge.
 
 A merge of the base restarts no phase, and a clean merge needs no new approval.
 In `accepting`, sign off at its head once the finished workers judge their passes there and, after a conflict resolution, an agent that made neither the merge nor an implementation commit approves that head by SHA.
 A reviewer step after yours reviews the new head when it runs.
 
-## A review thread GitHub will not resolve
-
-Only the pull request author's App resolves a thread, so the implementer resolves them all.
-When GitHub refuses its `resolveReviewThread`, open a `dispatch ask` with the thread's URL and GitHub's message, for a person to resolve it, with the options resolved and could not.
+A review thread GitHub will not resolve goes to a person (acceptance-steps.md).
 
 ## The close
 
