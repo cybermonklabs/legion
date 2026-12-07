@@ -3250,6 +3250,15 @@ type MyReplySession struct {
 	Name string `json:"name"`
 }
 
+// ApprovalGateLine names a step of an issue's approval gate and the document for it.
+// A primary-document-only gate has no step name. A missing document has null artifact_id
+// and approval.
+type ApprovalGateLine struct {
+	Step       string            `json:"step,omitempty"`
+	ArtifactID *string           `json:"artifact_id"`
+	Approval   *ArtifactApproval `json:"approval"`
+}
+
 // MyReplyRow is one thread the caller is reading in the Inbox: a Reply row - an ask's thread, a
 // comment thread by its root, or an issue message thread by its root, which somebody else has
 // written in - or an Agent row, one of the caller's one-off messages to an agent session with a
@@ -3262,6 +3271,8 @@ type MyReplyRow struct {
 	Ref      string           `json:"ref"`
 	Issue    *OpenAskIssue    `json:"issue,omitempty"`
 	Document *OpenAskDocument `json:"document,omitempty"`
+	// ApprovalGate is present only for issue threads in the Inbox and Dismissed states.
+	ApprovalGate []ApprovalGateLine `json:"approval_gate,omitempty"`
 	// Priority is the owning issue's coarse priority, absent on a row with no issue or none set.
 	Priority *int `json:"priority,omitempty"`
 	// ResolvedPriority and PriorityFrom are the owning issue's (Issue's), null on a row with no

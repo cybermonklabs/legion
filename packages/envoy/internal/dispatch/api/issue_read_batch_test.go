@@ -184,6 +184,15 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 	if err != nil {
 		t.Fatalf("load the design gates: %v", err)
 	}
+	stepRows, err := pool.Query(ctx, issueGatedStepsStatement, issue.Key)
+	if err != nil {
+		t.Fatalf("query the project's gated steps: %v", err)
+	}
+	steps, err := scanIssueGatedSteps(stepRows)
+	stepRows.Close()
+	if err != nil {
+		t.Fatalf("load the project's gated steps: %v", err)
+	}
 	counts, err := refs.BacklinkCounts(ctx, pool, model.Actor{}, "issue", []string{issue.Key}, nil)
 	if err != nil {
 		t.Fatalf("count the issue's backlinks: %v", err)
@@ -197,6 +206,7 @@ func sequentialIssueRead(t *testing.T, deps Deps, key string) []byte {
 		Issue:             issue,
 		Blocks:            blocks,
 		Progress:          progress,
+		ApprovalGate:      issueApprovalGate(issue, steps, artifacts),
 		CommentCount:      comments,
 		Artifacts:         artifactReads(artifacts, nil),
 		OpenAsks:          issueOpenAsksOf(asks, replies, nil),
@@ -527,12 +537,16 @@ func TestIssueReadCostsTwoRoundTrips(t *testing.T) {
 	fixture := buildFullIssueRead(t, handler)
 
 	response := countedIssueRead(t, handler, fixture.key)
-	batched := counter.take()
+	trips, batched := counter.takeBatched()
 	if response.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", response.Code, response.Body.String())
 	}
-	if len(batched) != 2 {
-		t.Fatalf("the read made %d round trips, want 2: %v", len(batched), batched)
+	if len(trips) != 2 {
+		t.Fatalf("the read made %d round trips, want 2: %v", len(trips), trips)
+	}
+	steps, versions := slices.Index(batched, issueGatedStepsStatement), slices.Index(batched, artifactVersionsStatement)
+	if steps < 0 || versions < 0 || steps >= versions {
+		t.Errorf("the project steps must be batched before the artifact details: %v", issueReadStatementNames(batched))
 	}
 
 	bareKey := bareIssue(t, handler, database, deps)
@@ -561,7 +575,9 @@ func issueReadStatementNames(statements []string) []string {
 		issueExternalLinksStatement: "issueExternalLinksStatement",
 		issueArtifactsStatement:     "issueArtifactsStatement",
 		issueBlocksStatement:        "issueBlocksStatement",
+		issueGatedStepsStatement:    "issueGatedStepsStatement",
 		issueChildrenStatement:      "issueChildrenStatement",
+		artifactVersionsStatement:   "artifactVersionsStatement",
 		issueCommentCountStatement:  "issueCommentCountStatement",
 	}
 	names := make([]string, len(statements))
@@ -627,7 +643,7 @@ func TestTheIssueRowReadAnswersTheRowAndRunsNoOtherStatement(t *testing.T) {
 	}
 	for _, member := range []string{
 		"artifacts", "open_asks", "children", "comment_count", "blocks", "progress", "design_gates",
-		"referenced_by_count", "reach", "legion", "pull_request",
+		"referenced_by_count", "reach", "legion", "pull_request", "approval_gate",
 	} {
 		if value, held := row[member]; held {
 			t.Errorf("the row read carries %s, a member of the issue's detail: %s", member, value)

@@ -79,8 +79,8 @@ jobs:
     # single Test pi-legion command took 442 s (run 46871977679, job 143429515410), also under
     # 500 s. Before the control's three runs became one,
     # the step took a median 492 s and at most 567 s on the 37 green merge groups of that day.
-    # The row's own limit is 1,200 s, so a row that reaches it still
-    # leaves the job under the 40 minutes below. Run one after another, the files took a median
+    # The row takes the file's limit, 1,025 s (rig.test.ts's rowWaits), so a row that reaches it
+    # still leaves the job under the 40 minutes below. Run one after another, the files took a median
     # 774 s on 2026-11-22. The step's second command, `test:score`, runs score.test.ts alone,
     # which gives the other 20: in main's merge-group runs 45723571545, 45721434343 and
     # 45721301880 the file took at most 20 s inside the single `--parallel` run of main's test
