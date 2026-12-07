@@ -122,8 +122,11 @@ func (f *reviewFixture) forgeCommitGraph(oid string) {
 // A commit-graph in the shared object store is a file every role that writes the workspace can
 // replace, and Git takes each commit's parents from it in place of the commit's own object. The
 // reader's Git reads none: over a graph that takes the merge base's parent edge away, Git under the
-// reader's environment moves its merge base to an older common ancestor and loses the head's revert
-// from the diff, while the verified diff starts from the true merge base and shows it.
+// reader's environment no longer sees that the older common ancestor Y is an ancestor of X, and
+// gives both for the merge bases, while the reader's verified best common ancestor is X alone and
+// the verified diff starts from X and shows the head's revert. Which of X and Y a plain
+// `git merge-base` prints over the forged graph is Git's tie-break, which differs between Git
+// releases (2.47 prints Y, 2.56 prints X), so the controls read `merge-base --all`.
 func TestReviewDiffTakesNoParentFromAForgedCommitGraph(t *testing.T) {
 	t.Parallel()
 	f := newReviewFixture(t)
@@ -136,7 +139,7 @@ func TestReviewDiffTakesNoParentFromAForgedCommitGraph(t *testing.T) {
 	f.forgeCommitGraph(h.x)
 
 	// Control: Git with the reader's environment, which reads the shared store's commit-graph,
-	// takes Y over the forged graph, and X with no commit-graph.
+	// gives X and Y for the merge bases over the forged graph, and X alone with no commit-graph.
 	run, err := reviewReaderRunner(procgroup.NoReaper, f.git)
 	if err != nil {
 		t.Fatal(err)
@@ -146,22 +149,29 @@ func TestReviewDiffTakesNoParentFromAForgedCommitGraph(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(store.close)
-	mergeBase := func(settings ...string) string {
+	mergeBases := func(settings ...string) []string {
 		t.Helper()
-		argv := slices.Concat(isolatedGit, settings, []string{"merge-base", h.base, h.head})
+		argv := slices.Concat(isolatedGit, settings, []string{"merge-base", "--all", h.base, h.head})
 		result, err := run.Run(t.Context(), Command{Argv: argv, Env: store.env(store.objects), Dir: store.metadata, Timeout: run.Timeout()})
 		if err != nil || result.ExitCode != 0 {
 			t.Fatalf("%s: exit %d, %v: %s", strings.Join(argv, " "), result.ExitCode, err, result.Stderr)
 		}
-		return strings.TrimSpace(result.Stdout)
+		bases := strings.Fields(result.Stdout)
+		slices.Sort(bases)
+		return bases
 	}
-	if got := mergeBase(); got != h.y {
-		t.Fatalf("control: Git's merge base over the forged commit-graph is %s, want Y %s", got, h.y)
+	both := []string{h.x, h.y}
+	slices.Sort(both)
+	if got := mergeBases(); !slices.Equal(got, both) {
+		t.Fatalf("control: Git's merge bases over the forged commit-graph are %v, want X %s and Y %s", got, h.x, h.y)
 	}
-	if got := mergeBase("-c", "core.commitGraph=false"); got != h.x {
-		t.Fatalf("control: Git's merge base with no commit-graph is %s, want X %s", got, h.x)
+	if got := mergeBases("-c", "core.commitGraph=false"); !slices.Equal(got, []string{h.x}) {
+		t.Fatalf("control: Git's merge bases with no commit-graph are %v, want X %s alone", got, h.x)
 	}
 
+	if best, err := store.bestCommonAncestors(t.Context(), h.base, h.head); err != nil || !slices.Equal(best, []string{h.x}) {
+		t.Fatalf("verified best common ancestors over the forged commit-graph = %v, %v; want X %s alone (Y is %s)", best, err, h.x, h.y)
+	}
 	diff, err := ReadReviewPullDiff(t.Context(), procgroup.NoReaper, f.git, f.ws.Dir, h.base, h.head, "")
 	if err != nil || diff.From != h.x || string(diff.Patch) != want {
 		t.Fatalf("verified diff over the forged commit-graph is from %s (Y is %s): %q, error %v; want it from the merge base X %s:\n%s", diff.From, h.y, diff.Patch, err, h.x, want)
