@@ -89,7 +89,7 @@ type owedVersionWrite struct {
 	slug        string
 	wantStatus  int
 	hasRecovery bool
-	request     func(t *testing.T, handler http.Handler, owner, artifactID string) (string, any)
+	request     func(t *testing.T, handler http.Handler, owner, artifactID string) (string, map[string]any)
 }
 
 // owedVersionWrites are the edit route (POST /api/v1/artifacts/{id}/edits) and the upload route
@@ -99,7 +99,7 @@ var owedVersionWrites = []owedVersionWrite{
 		name:       "the edit route",
 		slug:       "edit",
 		wantStatus: http.StatusOK,
-		request: func(_ *testing.T, _ http.Handler, _, artifactID string) (string, any) {
+		request: func(_ *testing.T, _ http.Handler, _, artifactID string) (string, map[string]any) {
 			return "/api/v1/artifacts/" + artifactID + "/edits", map[string]any{
 				"ops": []map[string]any{{"op": "replace", "find": "Opening paragraph.", "with": "Edited paragraph."}},
 			}
@@ -110,7 +110,7 @@ var owedVersionWrites = []owedVersionWrite{
 		slug:        "upload",
 		wantStatus:  http.StatusCreated,
 		hasRecovery: true,
-		request: func(t *testing.T, handler http.Handler, owner, _ string) (string, any) {
+		request: func(t *testing.T, handler http.Handler, owner, _ string) (string, map[string]any) {
 			t.Helper()
 			return owner + "/artifacts", map[string]any{
 				"name":         "notes.md",
@@ -576,9 +576,10 @@ func TestAFailedPaymentWhoseCauseIsTheServiceUnavailableIsRefused409ByEachRoute(
 
 			target, body := tc.request(t, handler, owner, document)
 			refused := dispatchRequest(t, handler, http.MethodPost, target, body, "alice")
-			if line := logs.Lines(owedUnpaidLine); !strings.Contains(line, "artifact="+document) || !strings.Contains(line, docs.ErrServiceUnavailable.Error()) {
-				t.Fatalf("the document service logged no %q line naming %s with the cause %q: the test hook failed no payment with that cause, and the case proves nothing; the lines: %q",
-					owedUnpaidLine, document, docs.ErrServiceUnavailable.Error(), line)
+			unpaid := owedLinesOf(logs, owedUnpaidLine, document)
+			if len(unpaid) == 0 || !strings.Contains(unpaid[0], docs.ErrServiceUnavailable.Error()) {
+				t.Fatalf("the document service logged no %q line naming %s with the cause %q: the test hook failed no payment with that cause, and the case proves nothing; its lines naming the document: %q",
+					owedUnpaidLine, document, docs.ErrServiceUnavailable.Error(), unpaid)
 			}
 			code, retryAfter := responseCode(t, refused), refused.Header().Get("Retry-After")
 			t.Logf("%s: POST %s answered status %d, code %s, Retry-After %q", tc.name, target, refused.Code, code, retryAfter)
@@ -600,74 +601,20 @@ func TestAFailedPaymentWhoseCauseIsTheServiceUnavailableIsRefused409ByEachRoute(
 	}
 }
 
-// An upload over a document whose version 2 owes its block index while its live text is ahead of
-// that version goes on and writes version 3, and the document service logs the skip. The payment
-// before the upload's try leaves the debt as the block-index reconciliation leaves it, since a
-// version must hold the live text first, so the document service hands that try the document as
-// kept (docs.Service.WriteAfterPayingOwedBlockIndex), and the try reads no debt under its owner
-// lock (storeArtifact) and writes in its one try. The live text moves past version 2 through the
-// live room's own call (insertLiveBlocks), which writes no version. An upload whose try read the
-// debt of the kept document would find it at each try, roll back each time and be refused 409
-// EARLIER_VERSION_INDEX_OWED after docs.OwedIndexAttempts tries: it fails at "the write goes on"
-// and at "one try".
-func TestAnUploadOverAnOwedDocumentWhoseLiveTextIsAheadGoesOnAndLogsTheSkip(t *testing.T) {
-	t.Parallel()
-	logs := &storetest.LockedLog{}
-	handler, database, deps := newTestServer(t, testServerOptions{
-		settle:                time.Hour,
-		deferBlockIndexBlocks: owedVersionBound,
-		documentLogger:        slog.New(slog.NewTextHandler(logs, nil)),
-	})
-	createReferenceAPIProject(t, handler, "AHEAD")
-	issue := createSpecIssue(t, handler, "AHEAD", "Issue spec.\n")
-	owner := "/api/v1/issues/" + issue.Key
-	document := uploadOwedVersionTwo(t, handler, database, owner)
-	if err := insertLiveBlocks(database, deps.Docs, document, "Typing no version holds yet.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("move the live text of %s past version 2: %v", document, err)
-	}
-	if latest := latestVersion(t, database, document).Number; latest != 2 {
-		t.Fatalf("the live write left version %d the latest, want 2 with the live text past it: the case proves nothing", latest)
-	}
-
-	answer := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{
-		"name":         "notes.md",
-		"content":      owedEditedMarkdown,
-		"precondition": uploadBaseNamed(t, handler, owner+"/artifacts", "notes.md"),
-	}, "alice")
-	latest := latestVersion(t, database, document).Number
-	t.Logf("the upload answered %d, and the document's latest version is %d", answer.Code, latest)
-	if answer.Code != http.StatusCreated || latest != 3 {
-		t.Errorf("the write goes on: the upload answered %d (%s) and left version %d the latest, want 201 and version 3 written over version 2's debt",
-			answer.Code, answer.Body.String(), latest)
-	}
-	if skipped := owedLinesOf(logs, owedLiveAheadLine, document); len(skipped) == 0 || !strings.Contains(skipped[0], "version=2") {
-		t.Errorf("the skip is logged: no line of the document service says %q naming document %s and version 2; its lines naming the document: %q",
-			owedLiveAheadLine, document, skipped)
-	} else {
-		t.Logf("the skip is logged: %s", skipped[0])
-	}
-	raced, refusals := owedLinesOf(logs, owedRacedLine, document), owedLinesOf(logs, owedRefusedLine, document)
-	if len(raced) != 0 || len(refusals) != 0 {
-		t.Errorf("one try: the upload rolled back %d tries over the debt its payment kept (%q) and was refused %d times (%q), want one try, which writes",
-			len(raced), raced, len(refusals), refusals)
-	} else {
-		t.Logf("one try: the upload wrote in its first try, and no try rolled back")
-	}
+// owedRig is a server of the route tests below (newTestServer): block bound owedVersionBound, no
+// settlement for an hour, the document service's test hooks on and its lines in logs, and owner,
+// an issue of a project of its own that holds no document yet.
+type owedRig struct {
+	handler   http.Handler
+	database  *store.Store
+	deps      Deps
+	documents *docs.Service
+	logs      *storetest.LockedLog
+	owner     string
 }
 
-// An upload pays a version that another upload lands between its payment and its owner lock, at
-// that version's own number, and then writes, in two tries. The document service runs the
-// upload's tries (docs.Service.WriteAfterPayingOwedBlockIndex). The first try's payment pays
-// version 2, and once that pass has committed, the hook each committed pass runs
-// (docs.Service.AfterOwedIndexPassForTest) uploads version 3, of more blocks than the bound, which
-// owes its own index before the first try's transaction opens. That try reads the debt under its
-// owner lock and rolls back without answering (storeArtifact), and the second try pays version 3
-// and writes version 4. The count of tries is read from the document service's lines: one try
-// rolled back, and no refusal. An upload whose try is handed its document as kept after a payment
-// that kept nothing reads no debt under its lock and writes version 4 over version 3's debt in one
-// try: it fails at "the landed version" and at "the tries".
-func TestAnUploadPaysAVersionThatLandsBetweenItsPaymentAndItsLockBeforeItWrites(t *testing.T) {
-	t.Parallel()
+func newOwedRig(t *testing.T, project string) *owedRig {
+	t.Helper()
 	logs := &storetest.LockedLog{}
 	handler, database, deps := newTestServer(t, testServerOptions{
 		settle:                time.Hour,
@@ -675,72 +622,322 @@ func TestAnUploadPaysAVersionThatLandsBetweenItsPaymentAndItsLockBeforeItWrites(
 		documentTestHooks:     true,
 		documentLogger:        slog.New(slog.NewTextHandler(logs, nil)),
 	})
-	createReferenceAPIProject(t, handler, "LAND")
-	issue := createSpecIssue(t, handler, "LAND", "Issue spec.\n")
-	owner := "/api/v1/issues/" + issue.Key
-	document := uploadOwedVersionTwo(t, handler, database, owner)
 	documents, ok := deps.Docs.(*docs.Service)
 	if !ok {
 		t.Fatalf("the server's document service is a %T, not a *docs.Service", deps.Docs)
 	}
+	createReferenceAPIProject(t, handler, project)
+	issue := createSpecIssue(t, handler, project, "Issue spec.\n")
+	return &owedRig{handler: handler, database: database, deps: deps, documents: documents, logs: logs, owner: "/api/v1/issues/" + issue.Key}
+}
 
-	const landedMarkdown = owedSecondMarkdown + "\nA paragraph the upload between the payment and the lock adds.\n"
+// moveLiveTextAhead moves document's live text past its latest version, 2, through the live
+// room's own call (insertLiveBlocks), which writes no version: the payment of version 2's debt
+// then leaves it owed, as the block-index reconciliation does, until a version holds that text.
+func (rig *owedRig) moveLiveTextAhead(t *testing.T, document string) {
+	t.Helper()
+	if err := insertLiveBlocks(rig.database, rig.deps.Docs, document, "Typing no version holds yet.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
+		t.Fatalf("move the live text of %s past version 2: %v", document, err)
+	}
+	if latest := latestVersion(t, rig.database, document).Number; latest != 2 {
+		t.Fatalf("the live write left version %d the latest, want 2 with the live text past it: the case proves nothing", latest)
+	}
+}
+
+// requireTheKeptPayment fails the test, as a case that proves nothing, unless the document
+// service logged that a payment left version's debt because the live text is ahead of it.
+func (rig *owedRig) requireTheKeptPayment(t *testing.T, document string, version int) {
+	t.Helper()
+	skipped := owedLinesOf(rig.logs, owedLiveAheadLine, document)
+	if len(skipped) == 0 || !strings.Contains(skipped[0], "version="+strconv.Itoa(version)) {
+		t.Fatalf("no line of the document service says %q naming document %s and version %d, so no payment kept that version's debt, and the case proves nothing; its lines naming the document: %q",
+			owedLiveAheadLine, document, version, skipped)
+	}
+	t.Logf("the payment kept version %d's debt: %s", version, skipped[0])
+}
+
+// recordPasses records, from now on, the version of each pass over document's owed block index
+// that commits (docs.Service.AfterOwedIndexPassForTest), and answers a read of them in order.
+func (rig *owedRig) recordPasses(t *testing.T, document string) func() []int {
+	t.Helper()
 	var mu sync.Mutex
 	var paid []int
-	var landed *httptest.ResponseRecorder
-	var landedOwed bool
-	if err := documents.AfterOwedIndexPassForTest(func(pass docs.OwedIndexPass) {
+	if err := rig.documents.AfterOwedIndexPassForTest(func(pass docs.OwedIndexPass) {
 		if pass.ArtifactID != document {
 			return
 		}
 		mu.Lock()
+		defer mu.Unlock()
 		paid = append(paid, pass.Version)
-		first := len(paid) == 1
-		mu.Unlock()
-		if !first {
-			return
-		}
-		// The first try's payment has committed, and that try's transaction has not opened.
-		response := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{"name": "notes.md", "content": landedMarkdown}, "alice")
-		owed := blockIndexVersion(t, database, document) == nil
-		mu.Lock()
-		landed, landedOwed = response, owed
-		mu.Unlock()
 	}); err != nil {
 		t.Fatalf("set the hook of the owed index's passes: %v", err)
 	}
+	return func() []int {
+		mu.Lock()
+		defer mu.Unlock()
+		return slices.Clone(paid)
+	}
+}
 
-	answer := dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]any{"name": "notes.md", "content": owedEditedMarkdown}, "alice")
-	mu.Lock()
-	passes, landing, owedOnLanding := slices.Clone(paid), landed, landedOwed
-	mu.Unlock()
-	if landing == nil {
-		t.Fatalf("no upload landed between the payment and the lock: no pass paid an index of %s (passes %v), and the case proves nothing", document, passes)
-	}
-	if landing.Code != http.StatusCreated || decodeBody[uploadedArtifact](t, landing).Version.Number != 3 || !owedOnLanding {
-		t.Fatalf("the upload between the payment and the lock answered %d (%s), leaving the index owed %t: want version 3 written and owing its index, and the case proves nothing",
-			landing.Code, landing.Body.String(), owedOnLanding)
-	}
-	t.Logf("the landing: version 3 was written after the payment of version 2 and before the upload's owner lock, and owes its block index")
+// owedLanding is one version a landing wrote (landBeforeTries): the upload's answer, and whether
+// the document's block index was owed right after it.
+type owedLanding struct {
+	answer *httptest.ResponseRecorder
+	owed   bool
+}
 
-	latest := latestVersion(t, database, document).Number
-	t.Logf("the upload answered %d, and the document's latest version is %d", answer.Code, latest)
-	if answer.Code != http.StatusCreated || latest != 4 {
-		t.Errorf("the outcome: the upload answered %d (%s) and left version %d the latest, want it to pay version 3 and write version 4 (201)",
-			answer.Code, answer.Body.String(), latest)
+// landBeforeTries sets the hook the document service runs before each try of a version write,
+// once that try's payment is made (docs.Service.BeforeOwedVersionTryForTest), to land a version
+// between the payment and the try's owner lock before each of the next tries tries: an upload of
+// notes.md to owner as alice, naming no token, of more blocks than owedVersionBound, so it owes
+// its block index. The landing uploads run the same hook, which lands nothing for them. It
+// answers a read of how many tries the hook ran before, the landings' own left out, and of each
+// landing, in order.
+func (rig *owedRig) landBeforeTries(t *testing.T, tries int) func() (int, []owedLanding) {
+	t.Helper()
+	var mu sync.Mutex
+	var landing bool
+	var ran int
+	var landed []owedLanding
+	if err := rig.documents.BeforeOwedVersionTryForTest(func(string) {
+		mu.Lock()
+		if landing {
+			mu.Unlock()
+			return
+		}
+		ran++
+		if len(landed) >= tries {
+			mu.Unlock()
+			return
+		}
+		landing = true
+		markdown := owedSecondMarkdown + fmt.Sprintf("\nThe paragraph landing %d adds between a payment and a lock.\n", len(landed)+1)
+		mu.Unlock()
+		answer := dispatchRequest(t, rig.handler, http.MethodPost, rig.owner+"/artifacts", map[string]any{"name": "notes.md", "content": markdown}, "alice")
+		owed := false
+		if answer.Code == http.StatusCreated {
+			owed = blockIndexVersion(t, rig.database, decodeBody[uploadedArtifact](t, answer).Artifact.ID) == nil
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		landing = false
+		landed = append(landed, owedLanding{answer: answer, owed: owed})
+	}); err != nil {
+		t.Fatalf("set the hook a version write runs before each try: %v", err)
 	}
-	indexed := owedIndexedVersions(t, database, document)
-	if !slices.Equal(passes, []int{2, 3}) || !slices.Contains(indexed, 2) || !slices.Contains(indexed, 3) {
-		t.Errorf("the landed version: the passes over the document's owed index paid versions %v, and document_indexed_versions holds %v; want versions 2 and 3 each paid at its own number",
-			passes, indexed)
+	return func() (int, []owedLanding) {
+		mu.Lock()
+		defer mu.Unlock()
+		return ran, slices.Clone(landed)
+	}
+}
+
+// requireLandings fails the test, as a case that proves nothing, unless at least one version
+// landed and the landings answered 201 with versions first, first+1 and on of one document, each
+// owing its block index right after it. It answers that document.
+func requireLandings(t *testing.T, landed []owedLanding, first int) string {
+	t.Helper()
+	if len(landed) == 0 {
+		t.Fatalf("no version landed between a payment and a try's owner lock, and the case proves nothing")
+	}
+	document := ""
+	for index, landing := range landed {
+		if landing.answer.Code != http.StatusCreated {
+			t.Fatalf("landing %d answered %d (%s), want 201: the case proves nothing", index+1, landing.answer.Code, landing.answer.Body.String())
+		}
+		uploaded := decodeBody[uploadedArtifact](t, landing.answer)
+		if document == "" {
+			document = uploaded.Artifact.ID
+		}
+		if uploaded.Artifact.ID != document || uploaded.Version.Number != first+index || !landing.owed {
+			t.Fatalf("landing %d wrote version %d of document %s, leaving its index owed %t: want version %d of %s, owing its index, and the case proves nothing",
+				index+1, uploaded.Version.Number, uploaded.Artifact.ID, landing.owed, first+index, document)
+		}
+	}
+	t.Logf("the landings: versions %d to %d of document %s, each written between a payment and a try's owner lock and owing its block index", first, first+len(landed)-1, document)
+	return document
+}
+
+// unguarded is a route's request with no token, for a write over a document another write
+// changes before its try: the landing moves the document past any token read before the request.
+func unguarded(target string, body map[string]any) (string, map[string]any) {
+	delete(body, "precondition")
+	return target, body
+}
+
+// A write over a document whose version 2 owes its block index while its live text is ahead of
+// that version goes on and writes version 3 through each route that pays first, and the document
+// service logs the skip. The payment before the write's try leaves version 2's debt as the
+// block-index reconciliation leaves it, since a version must hold the live text first, and the
+// document service hands the try that debt as the one it kept
+// (docs.Service.WriteAfterPayingOwedBlockIndex), so the try's read under its owner lock finds no
+// other debt, and it writes in its one try. A try that read the debt its payment kept as any other
+// would find it at each try, roll back each time and be refused 409 EARLIER_VERSION_INDEX_OWED
+// after docs.OwedIndexAttempts tries: it fails at "the write goes on" and at "one try".
+func TestAWriteOverAnOwedDocumentWhoseLiveTextIsAheadGoesOnAndLogsTheSkip(t *testing.T) {
+	t.Parallel()
+	for _, tc := range owedVersionWrites {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newOwedRig(t, "AHEAD")
+			document := uploadOwedVersionTwo(t, rig.handler, rig.database, rig.owner)
+			rig.moveLiveTextAhead(t, document)
+
+			target, body := tc.request(t, rig.handler, rig.owner, document)
+			answer := dispatchRequest(t, rig.handler, http.MethodPost, target, body, "alice")
+			latest := latestVersion(t, rig.database, document).Number
+			t.Logf("%s answered %d, and the document's latest version is %d", tc.name, answer.Code, latest)
+			if answer.Code != tc.wantStatus || latest != 3 {
+				t.Errorf("the write goes on: %s answered %d (%s) and left version %d the latest, want %d and version 3 written over version 2's debt",
+					tc.name, answer.Code, answer.Body.String(), latest, tc.wantStatus)
+			}
+			if skipped := owedLinesOf(rig.logs, owedLiveAheadLine, document); len(skipped) == 0 || !strings.Contains(skipped[0], "version=2") {
+				t.Errorf("the skip is logged: no line of the document service says %q naming document %s and version 2; its lines naming the document: %q",
+					owedLiveAheadLine, document, skipped)
+			} else {
+				t.Logf("the skip is logged: %s", skipped[0])
+			}
+			raced, refusals := owedLinesOf(rig.logs, owedRacedLine, document), owedLinesOf(rig.logs, owedRefusedLine, document)
+			if len(raced) != 0 || len(refusals) != 0 {
+				t.Errorf("one try: %s rolled back %d tries over the debt its payment kept (%q) and was refused %d times (%q), want one try, which writes",
+					tc.name, len(raced), raced, len(refusals), refusals)
+			} else {
+				t.Logf("one try: %s wrote in its first try, and no try rolled back", tc.name)
+			}
+		})
+	}
+}
+
+// A write pays a version that another write lands between its payment and its owner lock, at that
+// version's own number, and then writes, in two tries, through each route that pays first. The
+// first try's payment pays version 2, and the hook the document service runs before each try
+// (landBeforeTries) then uploads version 3, of more blocks than the bound, which owes its own index
+// before the first try's transaction opens. That try reads the debt under its owner lock and rolls
+// back without answering, and the second try pays version 3 and writes version 4. The count of
+// tries is read from the document service's lines: one try rolled back, and no refusal. A try that
+// read no debt under its lock after a payment that kept none writes version 4 over version 3's debt
+// in one try: it fails at "the landed version" and at "the tries".
+func TestAWritePaysAVersionThatLandsBetweenItsPaymentAndItsLockBeforeItWrites(t *testing.T) {
+	t.Parallel()
+	for _, tc := range owedVersionWrites {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newOwedRig(t, "LAND")
+			document := uploadOwedVersionTwo(t, rig.handler, rig.database, rig.owner)
+			passes := rig.recordPasses(t, document)
+			landings := rig.landBeforeTries(t, 1)
+
+			target, body := unguarded(tc.request(t, rig.handler, rig.owner, document))
+			answer := dispatchRequest(t, rig.handler, http.MethodPost, target, body, "alice")
+			_, landed := landings()
+			if landedOn := requireLandings(t, landed, 3); landedOn != document {
+				t.Fatalf("the landing wrote document %s, want %s: the case proves nothing", landedOn, document)
+			}
+			requireAPaidLandingAndTheWrite(t, rig, tc, document, answer, passes(), []int{2, 3})
+		})
+	}
+}
+
+// A write pays a version that another write lands between a payment that left version 2's debt on
+// purpose and the write's owner lock, at that version's own number, and then writes, through each
+// route that pays first: the debt the payment kept is version 2's alone. The live text is ahead of
+// version 2, so the first try's payment leaves its debt, as the reconciliation does, and hands the
+// try that debt as the one it kept; then the hook the document service runs before each try
+// (landBeforeTries) uploads version 3 over version 2's kept debt, of more blocks than the bound,
+// which owes its own index. The try's read under its owner lock finds version 3's debt, which is
+// not the one kept, so it rolls back, and the second try pays version 3 and writes version 4. A try
+// that skipped its read because its payment kept a debt writes version 4 over version 3's in one
+// try: it fails at "the landed version" and at "the tries".
+func TestAWritePaysAVersionThatLandsAfterAKeptPaymentBeforeItWrites(t *testing.T) {
+	t.Parallel()
+	for _, tc := range owedVersionWrites {
+		t.Run(tc.name, func(t *testing.T) {
+			rig := newOwedRig(t, "KEPT")
+			document := uploadOwedVersionTwo(t, rig.handler, rig.database, rig.owner)
+			rig.moveLiveTextAhead(t, document)
+			passes := rig.recordPasses(t, document)
+			landings := rig.landBeforeTries(t, 1)
+
+			target, body := unguarded(tc.request(t, rig.handler, rig.owner, document))
+			answer := dispatchRequest(t, rig.handler, http.MethodPost, target, body, "alice")
+			rig.requireTheKeptPayment(t, document, 2)
+			_, landed := landings()
+			if landedOn := requireLandings(t, landed, 3); landedOn != document {
+				t.Fatalf("the landing wrote document %s, want %s: the case proves nothing", landedOn, document)
+			}
+			requireAPaidLandingAndTheWrite(t, rig, tc, document, answer, passes(), []int{3})
+		})
+	}
+}
+
+// requireAPaidLandingAndTheWrite holds a write over which version 3 landed between its first
+// payment and its owner lock: it answered as tc writes, with version 4 the latest ("the
+// outcome"); the passes over the document's owed index paid want, version 3 among them at its own
+// number, and document_indexed_versions holds want ("the landed version"); and the write took two
+// tries, the first rolled back, with no refusal ("the tries").
+func requireAPaidLandingAndTheWrite(t *testing.T, rig *owedRig, tc owedVersionWrite, document string, answer *httptest.ResponseRecorder, paid, want []int) {
+	t.Helper()
+	latest := latestVersion(t, rig.database, document).Number
+	t.Logf("%s answered %d, and the document's latest version is %d", tc.name, answer.Code, latest)
+	if answer.Code != tc.wantStatus || latest != 4 {
+		t.Errorf("the outcome: %s answered %d (%s) and left version %d the latest, want it to pay version 3 and write version 4 (%d)",
+			tc.name, answer.Code, answer.Body.String(), latest, tc.wantStatus)
+	}
+	indexed := owedIndexedVersions(t, rig.database, document)
+	holds := slices.Equal(paid, want)
+	for _, version := range want {
+		holds = holds && slices.Contains(indexed, int64(version))
+	}
+	if !holds {
+		t.Errorf("the landed version: the passes over the document's owed index paid versions %v, and document_indexed_versions holds %v; want versions %v each paid at its own number",
+			paid, indexed, want)
 	} else {
-		t.Logf("the landed version: the upload's payments paid versions %v, each at its own number, and document_indexed_versions holds %v", passes, indexed)
+		t.Logf("the landed version: the payments paid versions %v, each at its own number, and document_indexed_versions holds %v", paid, indexed)
 	}
-	raced, refusals := owedLinesOf(logs, owedRacedLine, document), owedLinesOf(logs, owedRefusedLine, document)
+	raced, refusals := owedLinesOf(rig.logs, owedRacedLine, document), owedLinesOf(rig.logs, owedRefusedLine, document)
 	if len(raced) != 1 || !strings.Contains(raced[0], "attempt=1") || len(refusals) != 0 {
-		t.Errorf("the tries: the upload rolled back %d tries (%q) and was refused %d times (%q), want two tries: the first rolled back, and the second wrote",
-			len(raced), raced, len(refusals), refusals)
+		t.Errorf("the tries: %s rolled back %d tries (%q) and was refused %d times (%q), want two tries: the first rolled back, and the second wrote",
+			tc.name, len(raced), raced, len(refusals), refusals)
 	} else {
 		t.Logf("the tries: two of at most %d, the first rolled back: %s", docs.OwedIndexAttempts, raced[0])
+	}
+}
+
+// An upload whose lookup before its transaction finds no document makes its first try with no
+// payment, and that try counts among docs.OwedIndexAttempts: with a debt landing before each try,
+// it is refused 409 EARLIER_VERSION_INDEX_OWED with Retry-After: 1 after exactly three try
+// transactions, and writes no version. The hook the document service runs before each try
+// (landBeforeTries) uploads a version of more blocks than the bound before every try of the
+// upload: before the first, the document's version 1, which the try finds under its owner lock
+// owing its index; before each later one, after that try's payment, the next version, which owes
+// its own. The tries are counted twice: by the document service's lines, one for each try that
+// rolled back and one for the refusal, and by the hook, which runs once before each try. An upload
+// whose unpaid first try went uncounted would run four tries, each rolled back over a landed
+// version: it fails at "the tries".
+func TestAnUploadWhoseLookupFindsNoDocumentIsRefusedAfterThreeTriesInAll(t *testing.T) {
+	t.Parallel()
+	rig := newOwedRig(t, "UNPAID")
+	// One landing more than the tries allowed, so a fourth try would find a debt too.
+	landings := rig.landBeforeTries(t, docs.OwedIndexAttempts+1)
+
+	answer := dispatchRequest(t, rig.handler, http.MethodPost, rig.owner+"/artifacts", map[string]any{"name": "notes.md", "content": owedEditedMarkdown}, "alice")
+	tries, landed := landings()
+	document := requireLandings(t, landed, 1)
+
+	code, retryAfter := responseCode(t, answer), answer.Header().Get("Retry-After")
+	t.Logf("the upload answered status %d, code %s, Retry-After %q", answer.Code, code, retryAfter)
+	if answer.Code != http.StatusConflict || code != "EARLIER_VERSION_INDEX_OWED" || retryAfter != "1" {
+		t.Errorf("the refusal: the upload answered %d %s with Retry-After %q (%s), want 409 EARLIER_VERSION_INDEX_OWED with Retry-After \"1\"",
+			answer.Code, code, retryAfter, answer.Body.String())
+	}
+	raced, refusals := owedLinesOf(rig.logs, owedRacedLine, document), owedLinesOf(rig.logs, owedRefusedLine, document)
+	if len(raced) != docs.OwedIndexAttempts || len(refusals) != 1 || tries != docs.OwedIndexAttempts || len(landed) != docs.OwedIndexAttempts {
+		t.Errorf("the tries: the upload rolled back %d tries (%q), was refused %d times (%q), and the hook ran before %d tries and landed %d versions; want %d tries in all, each rolled back over a landed version, the unpaid first among them, and one refusal",
+			len(raced), raced, len(refusals), refusals, tries, len(landed), docs.OwedIndexAttempts)
+	} else {
+		t.Logf("the tries: %d in all, the unpaid first among them, each rolled back: %q, then %s", tries, raced, refusals[0])
+	}
+	if latest := latestVersion(t, rig.database, document).Number; latest != len(landed) {
+		t.Errorf("no version written: the document's latest version is %d, and %d versions landed: want every version a landing's, and none of the upload's", latest, len(landed))
+	} else {
+		t.Logf("no version written: each of the document's %d versions is a landing's", latest)
 	}
 }

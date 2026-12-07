@@ -68,8 +68,7 @@ func removedAtSQL(artifact, block string) string {
 // writes a row where it changes the text of a block, and a row with no text where it deletes the
 // block (PlanBlocks): such a block is not read. The statement reads the rows only where
 // document_indexed_versions holds N: no record holds the blocks of a version that no block-aware
-// build indexed (migration 0121). It answers a block id and a text per row and nothing else: no
-// version, no digest and no attribute of a block.
+// build indexed (migration 0121).
 const BlockIndexAtTheCutStatement = `
 		select t.block_id, t.text
 		from (select max(v.number) as number from artifact_versions v where v.artifact_id = $1) n

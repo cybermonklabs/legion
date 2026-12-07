@@ -10,10 +10,11 @@ import (
 
 // The owed-version hooks arm a fault on one document's version writes and on their payments of the
 // block index the document's latest version still owes (OwedVersionFault), which a test arms in
-// its own process or over HTTP on a running server, and report each committed pass over an owed
-// document's block index, with how long it held the document owner's lock (OwedIndexPass). A
-// service built without Deps.TestHooks holds none of this: s.hooks is nil, each seam below is a
-// nil check, and each exported hook answers ErrTestHooksOff.
+// its own process or over HTTP on a running server, report each committed pass over an owed
+// document's block index, with how long it held the document owner's lock (OwedIndexPass), and
+// run a test's own code before each try of a version write, once its payment is made
+// (BeforeOwedVersionTryForTest). A service built without Deps.TestHooks holds none of this:
+// s.hooks is nil, each seam below is a nil check, and each exported hook answers ErrTestHooksOff.
 
 // OwedVersionFault is a fault a test arms on one document's version writes on this process and on
 // their payments of the block index the document's latest version still owes
@@ -64,11 +65,13 @@ type OwedIndexPass struct {
 }
 
 // owedVersionHooks is the owed-version hooks' state in testHooks, read and written under its mu:
-// the hook each pass over an owed document's index runs once it has committed, and, per document,
-// the faults ArmOwedVersionFaultForTest armed for it.
+// the hook each pass over an owed document's index runs once it has committed, the hook a version
+// write runs before each try, and, per document, the faults ArmOwedVersionFaultForTest armed for
+// it.
 type owedVersionHooks struct {
-	pass   func(OwedIndexPass)
-	faults map[string][]OwedVersionFault
+	pass      func(OwedIndexPass)
+	beforeTry func(artifactID string)
+	faults    map[string][]OwedVersionFault
 }
 
 // ArmOwedVersionFaultForTest arms fault (OwedVersionFaults) on the version writes of artifactID
@@ -151,4 +154,35 @@ func (h *testHooks) owedIndexPassHook() func(OwedIndexPass) {
 	hook := h.owedVersions.pass
 	h.mu.Unlock()
 	return hook
+}
+
+// BeforeOwedVersionTryForTest sets the hook a version write runs before each try of its
+// transaction (WriteAfterPayingOwedBlockIndex), once that try's payment is made and before the try
+// begins, with the document the try paid, empty for a try that paid none. What the hook commits
+// lands between the try's payment and its owner lock. The hook runs on the write's own goroutine,
+// for every write run through WriteAfterPayingOwedBlockIndex, those the hook makes itself
+// included; nil clears it.
+func (s *Service) BeforeOwedVersionTryForTest(hook func(artifactID string)) error {
+	h := s.hooks
+	if h == nil {
+		return ErrTestHooksOff
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.owedVersions.beforeTry = hook
+	return nil
+}
+
+// beforeOwedVersionTry runs the hook BeforeOwedVersionTryForTest set with artifactID, outside mu,
+// and does nothing where hooks are off or none is set.
+func (h *testHooks) beforeOwedVersionTry(artifactID string) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	hook := h.owedVersions.beforeTry
+	h.mu.Unlock()
+	if hook != nil {
+		hook(artifactID)
+	}
 }

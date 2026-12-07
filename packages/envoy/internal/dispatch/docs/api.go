@@ -20,13 +20,10 @@ type API interface {
 	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error)
 	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
-	// WriteAfterPayingOwedBlockIndex runs write, one try of a version write's transaction, up to
-	// OwedIndexAttempts times, each after a payment of the block index its document still owes
-	// (none for a first try that names no document); see Service.WriteAfterPayingOwedBlockIndex.
-	WriteAfterPayingOwedBlockIndex(ctx context.Context, artifactID string, write func(kept string) (owed string)) error
-	// OwesBlockIndex reports under tx's owner lock whether artifactID still owes its block index;
-	// see Service.OwesBlockIndex.
-	OwesBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error)
+	// WriteAfterPayingOwedBlockIndex is Service.WriteAfterPayingOwedBlockIndex.
+	WriteAfterPayingOwedBlockIndex(ctx context.Context, artifactID string, write func(kept KeptDebt) (owed string)) error
+	// OwesBlockIndex is Service.OwesBlockIndex.
+	OwesBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string, kept KeptDebt) (bool, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error)
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error
