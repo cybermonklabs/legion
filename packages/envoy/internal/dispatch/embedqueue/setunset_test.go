@@ -4,9 +4,11 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testdbcost/setunset"
@@ -21,6 +23,16 @@ import (
 // (setunset.Upstream), until the server has ended the backends of the pools it closed, so each
 // helper's own wait for no session (awaitNoSessionOn) reads once. measureCoverageAtScale and
 // rebuildWindowIndexes are not here: each answers elapsed times, which no two runs share.
+//
+// The corpus's migrate runs with the runner's lock watch left out (openSmallCoverageCorpusOn), on
+// a clocktest.Fake that nothing moves, in both modes: whether the watch dials a connection of its
+// own, and what it reads on it, depends on timing, which the recorder moves
+// (store.SetLockingClockForTest says how). pgmigrate's own tests cover the watch instead:
+// TestACancelAfterTheLockWaitEndedIsNoLockTimeout,
+// TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout,
+// TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish,
+// TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout and
+// TestObserveNamesOnlyAHolderTheLatestReadingsSupport.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -53,7 +65,7 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 			}
 			var name string
 			t.Run("corpus and server copy", func(t *testing.T) {
-				database := openSmallCoverageCorpus(t)
+				database := openSmallCoverageCorpusOn(t, clocktest.New(time.Unix(0, 0).UTC()))
 				name = database.Pool.Config().ConnConfig.Database
 				var issues, embeddings int
 				err := database.Pool.QueryRow(ctx, "select (select count(*) from issues), (select count(*) from embeddings)").Scan(&issues, &embeddings)

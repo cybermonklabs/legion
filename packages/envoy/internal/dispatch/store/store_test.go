@@ -23,6 +23,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -1293,6 +1294,11 @@ type templateLadder struct {
 	// applying, when it is not nil, runs on the building test's goroutine just before a build
 	// applies each migration: a test's hook to hold a build open. The package's ladder has none.
 	applying func(t *testing.T, migration pgmigrate.Migration)
+	// lockingClock, when it is not nil, is the Clock of the lock discipline each build's store
+	// migrates under (Store.locking), set before the ladder's first ask. The set-and-unset
+	// scenario gives the package's ladder a clocktest.Fake that nothing moves, so no build's lock
+	// watch dials in its copies (setunset_test.go); every other ladder builds on the real clock.
+	lockingClock clock.Clock
 
 	// mu guards the fields below and nothing else.
 	mu sync.Mutex
@@ -1417,6 +1423,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
 	// failed build leaves no connections behind for the tests after it. Close is idempotent.
 	defer database.Pool.Close()
+	if l.lockingClock != nil {
+		database.locking.Clock = l.lockingClock
+	}
 	migrate := testdbcost.Start(t, "migrate", "store.templateLadder", testdbcost.DB(rung.name))
 	applyAbove(t, database, l.migrations(t), from, rung.version, func(migration pgmigrate.Migration) {
 		if l.applying != nil {

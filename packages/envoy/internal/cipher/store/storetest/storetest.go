@@ -69,6 +69,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testdbcost"
@@ -183,8 +184,15 @@ func loginKey(login string) string {
 // span marked reused, from before its connection until it found the template, its wait for the
 // lock included; the drop of an invalid template of the template's name and that of each
 // unfinished build are drop spans, the build a create span of its own (makeBuild), and the rename
-// that ends the build a rename span naming both names.
-func makeTemplate(raw string) (string, error) {
+// that ends the build a rename span naming both names. The build's runner runs its timers on the
+// real clock (makeTemplateOn).
+func makeTemplate(raw string) (string, error) { return makeTemplateOn(raw, nil) }
+
+// makeTemplateOn is makeTemplate with the runner of its build running its timers on c
+// (migrateTemplate), the real clock where c is nil. The set-and-unset scenarios give it a
+// clocktest.Fake that nothing moves, so the runner's lock watch never dials in their copies
+// (setunset_test.go).
+func makeTemplateOn(raw string, c clock.Clock) (string, error) {
 	digest, err := store.MigrationsDigest()
 	if err != nil {
 		return "", err
@@ -276,7 +284,7 @@ func makeTemplate(raw string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if err := makeBuild(ctx, conn, server, build); err != nil {
+	if err := makeBuild(ctx, conn, server, build, c); err != nil {
 		return "", err
 	}
 	rename := testdbcost.Start(nil, "rename", "cipher.storetest.rename", testdbcost.String("old_db", build), testdbcost.String("new_db", name))
@@ -289,10 +297,11 @@ func makeTemplate(raw string) (string, error) {
 	return name, nil
 }
 
-// makeBuild makes the database build on conn's server, migrates it (migrateTemplate) and closes it
-// to connections: makeTemplate's build of the template, whose rename then gives it the template's
-// name. It is timed as a create span, from the create until the build is closed.
-func makeBuild(ctx context.Context, conn *pgx.Conn, server *url.URL, build string) (err error) {
+// makeBuild makes the database build on conn's server, migrates it (migrateTemplate, its runner's
+// timers on c) and closes it to connections: makeTemplate's build of the template, whose rename
+// then gives it the template's name. It is timed as a create span, from the create until the build
+// is closed.
+func makeBuild(ctx context.Context, conn *pgx.Conn, server *url.URL, build string, c clock.Clock) (err error) {
 	create := testdbcost.Start(nil, "create", "cipher.storetest.template", testdbcost.String("database", "template"),
 		testdbcost.String("from", "empty"), testdbcost.DB(build))
 	defer func() { create.End(err) }()
@@ -304,7 +313,7 @@ func makeBuild(ctx context.Context, conn *pgx.Conn, server *url.URL, build strin
 	if _, err := conn.Exec(ctx, testdb.WithoutJIT(build)); err != nil {
 		return fmt.Errorf("turn JIT off in the template build: %w", err)
 	}
-	if err := migrateTemplate(ctx, server, build); err != nil {
+	if err := migrateTemplate(ctx, server, build, c); err != nil {
 		return err
 	}
 	// The terminate ends only client sessions, since the login that builds can be one that is not a
@@ -389,9 +398,10 @@ func takeTemplateLock(conn *pgx.Conn) error {
 	return nil
 }
 
-// migrateTemplate makes testSchema in the database build and migrates it there, closing every
+// migrateTemplate makes testSchema in the database build and migrates it there, the runner's
+// timers on c, the real clock where c is nil (store.SetLockingClockForTest), closing every
 // connection it opened before it returns, timed as a migrate span of the build's.
-func migrateTemplate(ctx context.Context, server *url.URL, build string) (err error) {
+func migrateTemplate(ctx context.Context, server *url.URL, build string, c clock.Clock) (err error) {
 	span := testdbcost.Start(nil, "migrate", "cipher.storetest.migrateTemplate", testdbcost.DB(build))
 	defer func() { span.End(err) }()
 	conn, err := pgx.Connect(ctx, testdb.DatabaseURL(*server, build))
@@ -408,6 +418,9 @@ func migrateTemplate(ctx context.Context, server *url.URL, build string) (err er
 		return fmt.Errorf("open the template build: %w", err)
 	}
 	defer st.Close()
+	if c != nil {
+		store.SetLockingClockForTest(st, c)
+	}
 	if err := st.Migrate(ctx); err != nil {
 		return fmt.Errorf("migrate the template build: %w", err)
 	}

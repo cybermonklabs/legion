@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testdbcost/setunset"
@@ -18,6 +20,15 @@ import (
 // it gives keeps the migration's own where the log was not empty when the triggers went in, and is
 // "where false" where it was, so the argument applyFillRow passes is in the migration's text. It
 // prints the progress row and the pairs the triggers left.
+//
+// The migrate runs with the runner's lock watch left out, on a clocktest.Fake that nothing moves,
+// in both modes: whether the watch dials a connection of its own, and what it reads on it, depends
+// on timing, which the recorder moves (store.SetLockingClockForTest says how). pgmigrate's own
+// tests cover the watch instead: TestACancelAfterTheLockWaitEndedIsNoLockTimeout,
+// TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout,
+// TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish,
+// TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout and
+// TestObserveNamesOnlyAHolderTheLatestReadingsSupport.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -30,6 +41,7 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 				t.Fatal(err)
 			}
 			defer db.Pool.Close()
+			store.SetLockingClockForTest(db, clocktest.New(time.Unix(0, 0).UTC()))
 			if err := db.MigrateThrough(ctx, issueSessionsTriggersMigration); err != nil {
 				t.Fatal(err)
 			}

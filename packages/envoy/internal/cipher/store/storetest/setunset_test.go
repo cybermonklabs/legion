@@ -5,9 +5,11 @@ import (
 	"net/url"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testdbcost/setunset"
@@ -28,6 +30,15 @@ import (
 // build is gone, the copy's migrations and search path, and the failure's text.
 // The copy and the unfinished build are dropped by their own cleanups (dropDatabase), and the
 // template and the login by newLogin's.
+//
+// The build's runner runs with its lock watch left out (makeTemplateOn), on a clocktest.Fake that
+// nothing moves, in both modes: whether the watch dials a connection of its own, and what it reads
+// on it, depends on timing, which the recorder moves (store.SetLockingClockForTest says how).
+// pgmigrate's own tests cover the watch instead: TestACancelAfterTheLockWaitEndedIsNoLockTimeout,
+// TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout,
+// TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish,
+// TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout and
+// TestObserveNamesOnlyAHolderTheLatestReadingsSupport.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -61,7 +72,8 @@ func templateScenario(t *testing.T) {
 		login.url.Path == server.Path, login.url.RawQuery == server.RawQuery)
 
 	leftover := databaseName(t, login.databaseOn(t, "", "broker_template_build_"+loginKey(login.role())))
-	name, err := makeTemplate(login.url.String())
+	unmoved := clocktest.New(time.Unix(0, 0).UTC())
+	name, err := makeTemplateOn(login.url.String(), unmoved)
 	setunset.Value(t, "makeTemplate of a login with no template: %s, %v", setunset.Normalize(name), err)
 	owner, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, testdb.DatabaseURL(login.url, lockDatabase)))
 	if err != nil {
@@ -71,7 +83,7 @@ func templateScenario(t *testing.T) {
 	err = owner.QueryRow(ctx, "select not exists (select from pg_database where datname = $1)", leftover).Scan(&gone)
 	owner.Close(ctx)
 	setunset.Value(t, "the login's unfinished build is dropped: %t, %v", gone, err)
-	again, err := makeTemplate(login.url.String())
+	again, err := makeTemplateOn(login.url.String(), unmoved)
 	setunset.Value(t, "makeTemplate again: the same template %t, %v", again == name, err)
 
 	copied := login.databaseOn(t, name, "broker_setunset_copy", "search_path="+testSchema)
@@ -87,7 +99,7 @@ func templateScenario(t *testing.T) {
 	conn.Close(ctx)
 	setunset.Value(t, "the template's copy: %d migrations, search path %s", migrations, searchPath)
 
-	setunset.Value(t, "migrateTemplate of no build: %s", setunset.Normalize(errorText(migrateTemplate(ctx, &login.url, "broker_setunset_no_build"))))
+	setunset.Value(t, "migrateTemplate of no build: %s", setunset.Normalize(errorText(migrateTemplate(ctx, &login.url, "broker_setunset_no_build", unmoved))))
 }
 
 // A leftover build is planted as the invalid-template test plants its replacement template, but
@@ -95,7 +107,8 @@ func templateScenario(t *testing.T) {
 // returned error and the leftover, then releases the session and records the successful rebuild.
 // No later setup consumes either returned template name: a changed return is a value difference,
 // not a fatal error while preparing another database. The normal copy-and-read scenario above
-// still checks the rebuilt template's contents.
+// still checks the rebuilt template's contents. Its builds' runner runs with its lock watch left
+// out, as the scenario above says.
 func TestTheTemplateDropReturnsTheSameFailureAndLeavesTheSameBuildWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -134,7 +147,8 @@ func TestTheTemplateDropReturnsTheSameFailureAndLeavesTheSameBuildWithTheRecorde
 				setunset.Value(t, "%s: template %q, error %s, leftover exists %t",
 					what, setunset.Normalize(name), setunset.Normalize(errorText(failure)), exists)
 			}
-			name, failure := makeTemplate(login.url.String())
+			unmoved := clocktest.New(time.Unix(0, 0).UTC())
+			name, failure := makeTemplateOn(login.url.String(), unmoved)
 			describe("invalid template drop error", name, failure)
 			holder.Close(ctx)
 			// This is scenario setup, not helper work: wait outside the proxy until the backend
@@ -146,7 +160,7 @@ func TestTheTemplateDropReturnsTheSameFailureAndLeavesTheSameBuildWithTheRecorde
 				}
 				return exists, !exists
 			})
-			name, failure = makeTemplate(login.url.String())
+			name, failure = makeTemplateOn(login.url.String(), unmoved)
 			describe("makeTemplate after the unfinished build's session ends", name, failure)
 		},
 	})

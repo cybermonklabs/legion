@@ -3,10 +3,12 @@ package store
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/testdbcost"
 	"github.com/sjawhar/envoy/testdbcost/setunset"
@@ -28,6 +30,16 @@ import (
 // cleanups.
 // runSessionTitlesBootScale is not here: its CHECKPOINT needs pg_checkpoint, which the issue pod's
 // test login lacks.
+//
+// The runner's lock watch is left out: the ladder's builds (templateLadder.lockingClock) and
+// migrateThrough's store migrate on a clocktest.Fake that nothing moves, in both modes, since
+// whether the watch dials a connection of its own, and what it reads on it, depends on timing,
+// which the recorder moves (SetLockingClockForTest says how). pgmigrate's own tests cover the watch
+// instead: TestACancelAfterTheLockWaitEndedIsNoLockTimeout,
+// TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout,
+// TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish,
+// TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout and
+// TestObserveNamesOnlyAHolderTheLatestReadingsSupport.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -41,6 +53,11 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 		},
 		Run: func(t *testing.T) {
 			ctx := context.Background()
+			// Every migrate of the copy runs the runner's timers on a clock that never moves, so
+			// its lock watch never dials. The copy runs this test alone, before any ask of the
+			// package's ladder.
+			unmoved := clocktest.New(time.Unix(0, 0).UTC())
+			migratedTemplates.lockingClock = unmoved
 			describe := func(t *testing.T, what string, database *Store) {
 				t.Helper()
 				var migrations int
@@ -58,6 +75,7 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 				setunset.Value(t, "migratedTemplates.template again: %t", migratedTemplates.template(t, admin, 1) == template)
 				database := openDatabaseCopy(t, admin, "dispatch_setunset_"+randomDatabaseSuffix(t), template)
 				describe(t, "openDatabaseCopy", database)
+				database.locking.Clock = unmoved
 				migrateThrough(t, database, 2)
 				describe(t, "migrateThrough", database)
 				// 0003 is past the version the copy records, so applying it by hand skips no migration.

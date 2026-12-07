@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,6 +54,16 @@ var setUnsetFilled = Filled{
 // connections and waits on a connection of its own to the server itself (setunset.Upstream), which
 // the comparison does not read, until the server has ended their backends: a drop that met one
 // would be refused (55006) and tried again a number of times the clock decides.
+//
+// The build's runner runs with its lock watch left out (migrateWithThisTreeOn), on a
+// clocktest.Fake that nothing moves, in both modes: whether the watch dials a connection of its
+// own, and what it reads on it, depends on timing, which the recorder moves
+// (store.SetLockingClockForTest says how). pgmigrate's own tests cover the watch instead:
+// TestACancelAfterTheLockWaitEndedIsNoLockTimeout,
+// TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout,
+// TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish,
+// TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout and
+// TestObserveNamesOnlyAHolderTheLatestReadingsSupport.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -141,11 +152,13 @@ func helpersScenario(t *testing.T) {
 		createRowDatabase(t, observer, leftover)
 		createRowDatabase(t, observer, other)
 		testcleanup.Add(t, func() { dropDatabases(t, observer, rowDatabases(t, observer, s.prefix)...) })
+		// The build's runner runs on a clock that never moves, so its lock watch never dials.
+		unmoved := clocktest.New(time.Unix(0, 0).UTC())
 		// endSessionsOn polls until no client session is on the build, a number of times the clock
 		// decides: the migrate waits on the server itself until its own sessions have ended, so the
 		// first look finds none in both modes.
 		migrate := func(databaseURL string) error {
-			err := migrateWithThisTree(databaseURL)
+			err := migrateWithThisTreeOn(databaseURL, unmoved)
 			build := databaseOf(t, databaseURL)
 			testwait.Until(t, "the migrate's sessions on "+build+" to end", func() (int, bool) {
 				var sessions int

@@ -78,6 +78,7 @@ import (
 	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -124,9 +125,19 @@ func Open(t testing.TB) *store.Store {
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner, and then
 // runs each of templateSteps on it, in order: a build of Open's template. It closes its pool
 // before it returns, so the build is left with no connection. Both are timed as one migrate span
-// of the build's, in which each migration the runner applies is a store run of its own.
-func migrateWithThisTree(databaseURL string) error {
+// of the build's, in which each migration the runner applies is a store run of its own. The
+// runner's timers run on the real clock (migrateWithThisTreeOn).
+func migrateWithThisTree(databaseURL string) error { return migrateWithThisTreeOn(databaseURL, nil) }
+
+// migrateWithThisTreeOn is migrateWithThisTree with the runner's timers on c
+// (store.SetLockingClockForTest), the real clock where c is nil. The set-and-unset scenario gives
+// it a clocktest.Fake that nothing moves, so the runner's lock watch never dials in its copies
+// (setunset_test.go).
+func migrateWithThisTreeOn(databaseURL string, c clock.Clock) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) (err error) {
+		if c != nil {
+			store.SetLockingClockForTest(database, c)
+		}
 		span := testdbcost.Start(nil, "migrate", "storetest.migrateWithThisTree", testdbcost.DB(database.Pool.Config().ConnConfig.Database))
 		defer func() { span.End(err) }()
 		if err := database.Migrate(ctx); err != nil {

@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -20,6 +22,15 @@ import (
 // least scale (WriteProductionShape), whose issues would collide with the first database's ACME-1
 // and ACME-2. It prints the project and issue it read back, what WriteIssue answered and what the
 // production shape wrote.
+//
+// Both migrates run with the runner's lock watch left out, on a clocktest.Fake that nothing moves,
+// in both modes: whether the watch dials a connection of its own, and what it reads on it, depends
+// on timing, which the recorder moves (store.SetLockingClockForTest says how). pgmigrate's own
+// tests cover the watch instead: TestACancelAfterTheLockWaitEndedIsNoLockTimeout,
+// TestAFirstLockThatOutlastsEveryAttemptFailsNamingTableHolderAndTimeout,
+// TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish,
+// TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout and
+// TestObserveNamesOnlyAHolderTheLatestReadingsSupport.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -28,11 +39,13 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 			"seed textversionstest.WriteProductionShape"},
 		Run: func(t *testing.T) {
 			ctx := context.Background()
+			unmoved := clocktest.New(time.Unix(0, 0).UTC())
 			database, err := store.Open(ctx, testdb.DatabaseOn(t, os.Getenv("DISPATCH_TEST_DATABASE_URL"), "", "textversions_setunset"))
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer database.Pool.Close()
+			store.SetLockingClockForTest(database, unmoved)
 			if err := database.Migrate(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -57,6 +70,7 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 				t.Fatal(err)
 			}
 			defer shaped.Pool.Close()
+			store.SetLockingClockForTest(shaped, unmoved)
 			if err := shaped.Migrate(ctx); err != nil {
 				t.Fatal(err)
 			}
