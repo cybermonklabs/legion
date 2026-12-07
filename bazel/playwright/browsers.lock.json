@@ -11,7 +11,9 @@
         "executable": "chrome-linux64/chrome"
       },
       "arm64": {
-        "urls": ["https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux-arm64/chrome-linux-arm64.zip"],
+        "urls": [
+          "https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux-arm64/chrome-linux-arm64.zip"
+        ],
         "sha256": "910a12fff6170202195f72ef3d353801c7063d301ab80b1f51b77d791fda60ce",
         "executable": "chrome-linux-arm64/chrome"
       }
@@ -20,12 +22,16 @@
       "revision": "1248",
       "browserVersion": "156.0.8078.4",
       "amd64": {
-        "urls": ["https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux64/chrome-headless-shell-linux64.zip"],
+        "urls": [
+          "https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux64/chrome-headless-shell-linux64.zip"
+        ],
         "sha256": "c3e50596aef52c58f8fda3c6b3411c33d34c88b177b3ed1c2243359fd3b8ba20",
         "executable": "chrome-headless-shell-linux64/chrome-headless-shell"
       },
       "arm64": {
-        "urls": ["https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux-arm64/chrome-headless-shell-linux-arm64.zip"],
+        "urls": [
+          "https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux-arm64/chrome-headless-shell-linux-arm64.zip"
+        ],
         "sha256": "81ab9d4d3c301dc5fdfb6c541b9e6632b16fc819a6a854460f40a76fe2b2c476",
         "executable": "chrome-headless-shell-linux-arm64/chrome-headless-shell"
       }
