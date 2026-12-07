@@ -345,7 +345,7 @@
 #   - the machine is the word `uname -m` prints, which every install action picks its row by: a
 #     row named `<tool>-aarch64` is installed on `aarch64` and any other row on `x86_64`, as the
 #     manifest's header says of its row names;
-#   - a row whose `primary` is a linux-x64 or linux-arm64 `url` of mise.lock is installed by
+#   - a row whose `primary` is a linux-x64 or linux-arm64 `mise.lock#url` is installed by
 #     .github/actions/install-mise with `tools: rows`, so a tool pinned in mise.toml and locked in
 #     mise.lock joins the inventory with its rows, and with no line of this script;
 #   - every other entry takes its callers and machines from CONSUMERS below, the one mapping of
@@ -2119,7 +2119,7 @@ ladder_report() {
 # ---------------------------------------------------------------- inventory
 
 # inventory_facts: one tab-separated line per entry of the manifest, in its own order: `row`, the
-# row's name, and `locked` where its `primary` is a linux-x64 or linux-arm64 `url` of mise.lock
+# row's name, and `locked` where its `primary` is a linux-x64 or linux-arm64 `mise.lock#url`
 # (empty where it is not); then `declined` and the name of each entry of `no_second_source:`.
 # It reads the manifest .github/scripts/ci-tools.sh reads, and the mise.lock of that manifest's
 # tree, so a disposable tree a test makes moves both with CI_TOOLS_MANIFEST.

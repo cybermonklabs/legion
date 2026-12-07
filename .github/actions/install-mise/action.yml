@@ -305,7 +305,13 @@ runs:
             echo "::error::install-mise: $row: the verified tarball holds no executable $binary at the expected install root after stripping $strip directory components, so mise would find no binary to run" >&2
             exit 1
           fi
-          mise link --force "$spec" "$install_dir"
+          # `mise link` also runs mise's lock update for the spec, and that update asks
+          # api.github.com for the tool's releases where its aqua package needs the release list
+          # to lock, as jv's does. This step sends that host to a closed port, and an install that
+          # falls back from GitHub's release assets must need no other request of GitHub to finish.
+          # mise.lock already pins the spec, held to the row by check:tool-pins, so the link runs
+          # with MISE_LOCKED=1, under which mise reads the lock as it stands and writes none of it.
+          MISE_LOCKED=1 mise link --force "$spec" "$install_dir"
           echo "install-mise: $row: $spec is now the verified tarball unpacked at $install_dir"
         done
         # The rest of mise.lock, for `locked`: actionlint, which mise builds from its Go module

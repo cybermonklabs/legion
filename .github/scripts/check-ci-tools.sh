@@ -223,8 +223,9 @@
 # .github/actions/install-mise with tools: locked): this script installs nothing.
 #
 # Run from anywhere: .github/scripts/check-ci-tools.sh
-# `mise run check:ci-tools` runs the policy's own tests and then this; check:fast and ci:lint
-# list that task, so CI runs it once, in the lint job. Its tests run in ci.yaml's test job.
+# The check:ci-tools task (`mise run check:ci-tools`) runs the policy's own tests and then this;
+# check:fast and ci:lint list that task, so CI runs it once, in the lint job. Its tests run in
+# ci.yaml's test job.
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
