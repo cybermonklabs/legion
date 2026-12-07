@@ -885,7 +885,8 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	// newRig is a Dispatch of the results route on a test Postgres, served on a port of its own,
 	// whose GitHub holds the check runs of these cases, the spec files at each commit, the
 	// workflow file and the caller file at each commit a job ran them at, and the merge commit's
-	// first parent, the base, a commit of the default branch, as GitHub's compare reads it.
+	// two parents: the base, a commit of the default branch, as GitHub's compare reads it, and the
+	// pull request's head, the head_sha of the pull request's check runs.
 	newRig := func(t *testing.T) (*actionsResultsRig, string) {
 		t.Helper()
 		rig := newActionsResultsRig(t)

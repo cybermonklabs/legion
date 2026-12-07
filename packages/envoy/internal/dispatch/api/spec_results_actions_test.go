@@ -57,8 +57,8 @@ const (
 	actionsCalledWorkflowPath = ".github/workflows/ci-job-envoy-go.yaml"
 	// The probe of a pull request review's run, #7753: its head, the head_sha of its check runs;
 	// the merge commit its run 47834167184 tested, refs/pull/7753/merge, its sha, workflow_sha and
-	// job_workflow_sha; that merge commit's first parent, the head of #7753's base
-	// legion/INFRA-6586-signin, which is no commit of main; and a commit of main.
+	// job_workflow_sha, whose two parents are the head of #7753's base legion/INFRA-6586-signin,
+	// which is no commit of main, and then that head; that first parent; and a commit of main.
 	actionsReviewHead       = "0e20692077878cae84db1ebb00b43d5a269f7daa"
 	actionsReviewMerge      = "f78705c95cf078c4d3a57e57b9b884b22b3d27b5"
 	actionsReviewProbeBase  = "24cffaae3d08ff54029c8e26052216c1c2e41aa0"
@@ -390,8 +390,10 @@ func newActionsResultsRig(t *testing.T) *actionsResultsRig {
 	return &actionsResultsRig{specResultsRig: rig, issuer: issuer, signing: signing, service: service}
 }
 
-// reviewTestedOn makes the review probe's merge commit one whose first parent is base, and
-// GitHub's compare of main with base read status.
+// reviewTestedOn makes the review probe's merge commit one whose two parents are base and
+// actionsReviewHead, the head_sha of the review probe's check runs, as the probe's own merge
+// commit's are actionsReviewProbeBase and actionsReviewHead, and GitHub's compare of main with
+// base read status.
 func reviewTestedOn(base, status string) func(*specGitHub) {
 	return func(g *specGitHub) {
 		g.parents[actionsReviewMerge] = []string{base, actionsReviewHead}
@@ -587,7 +589,9 @@ func TestActionsTokenWritesTheResultOfItsCheckRun(t *testing.T) {
 
 // TestActionsTokenReadsTheDefaultBranchOnceAWindow: the route keeps the default branch it read for
 // a window (specresults.Reads.DefaultBranch), so two results of a pull request's run written in
-// one window read the repository of GitHub once.
+// one window read the repository of GitHub once. Where the window changed between the test's
+// first look at the clock and its last, the two writes may have fallen in two windows, and two
+// reads are right too.
 func TestActionsTokenReadsTheDefaultBranchOnceAWindow(t *testing.T) {
 	t.Parallel()
 	rig := newActionsResultsRig(t)
@@ -595,15 +599,10 @@ func TestActionsTokenReadsTheDefaultBranchOnceAWindow(t *testing.T) {
 	first := window()
 	stored201(t, rig.postBearer(t, actionsProject, rig.actionsToken(t, actionsProbeOwnClaims, workflowRefs(actionsCIWorkflowPath)), actionsPassOf(actionsGoChecksCheck, actionsPullHead)))
 	stored201(t, rig.postBearer(t, actionsProject, rig.actionsToken(t, actionsProbeCalledClaims, workflowRefs(actionsCalledWorkflowPath)), actionsPassOf(actionsEnvoyGoCheck, actionsPullHead)))
-	want := 1
-	if !window().Equal(first) {
-		// The two writes fell on either side of a window's end.
-		want = 2
-	}
 	rig.github.mu.Lock()
 	defer rig.github.mu.Unlock()
-	if rig.github.repositoryReads != want {
-		t.Fatalf("two results read the repository %d times, want %d", rig.github.repositoryReads, want)
+	if reads := rig.github.repositoryReads; reads != 1 && (window().Equal(first) || reads != 2) {
+		t.Fatalf("two results read the repository %d times, want 1, or 2 where the window changed during the test", reads)
 	}
 }
 
@@ -626,10 +625,14 @@ func TestActionsTokenReadsTheDefaultBranchOnceAWindow(t *testing.T) {
 // no parent, and one whose merge commit or compare GitHub refuses or does not answer; a result for
 // another commit than the head_sha of the token's check run, the merge commit the pull request's
 // run tested; a merge queue's and a scheduled run's check run whose head_sha is not the token's
-// sha; a check run whose name maps to no job of the file the job ran, refused with JobOf's
-// reason, a pull_request_review check run whose name does not start with large-pr-lanes.yaml's
-// approval, a name two jobs of the file can make and a name whose job name two jobs of the file
-// have; and a check whose test.job is not the job JobOf gives.
+// sha; a pull_request_review token with no base_ref whose merge commit, whose first parent is a
+// commit of the default branch, has that one parent alone, or three, or a second parent that is
+// another commit than the check run's head_sha; a pull_request_review run whose
+// large-pr-lanes.yaml GitHub refuses Dispatch or does not answer for at the token's workflow_sha;
+// a check run whose name maps to no job of the file the job ran, refused with JobOf's reason, a
+// pull_request_review check run whose name does not start with large-pr-lanes.yaml's approval, a
+// name two jobs of the file can make and a name whose job name two jobs of the file have; and a
+// check whose test.job is not the job JobOf gives.
 func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 	t.Parallel()
 	pullRequest := workflowRefs(actionsCIWorkflowPath)
@@ -714,8 +717,10 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 			check:  actionsProbeCheck, commit: actionsReviewHead, status: http.StatusServiceUnavailable, code: "TESTED_BASE_UNREADABLE",
 			says: "GitHub did not answer the read of the merge commit " + actionsReviewMerge},
 		{name: "a pull_request_review token with no base_ref whose compare GitHub does not show", base: actionsProbeReviewClaims,
-			github: func(g *specGitHub) { g.parents[actionsReviewMerge] = []string{actionsReviewMainCommit} },
-			check:  actionsProbeCheck, commit: actionsReviewHead, status: http.StatusForbidden, code: "TESTED_BASE_NOT_SHOWN",
+			github: func(g *specGitHub) {
+				g.parents[actionsReviewMerge] = []string{actionsReviewMainCommit, actionsReviewHead}
+			},
+			check: actionsProbeCheck, commit: actionsReviewHead, status: http.StatusForbidden, code: "TESTED_BASE_NOT_SHOWN",
 			says: "GitHub refuses Dispatch the read of the compare of " + actionsReviewMainCommit},
 		{name: "a pull_request_review token with no base_ref whose compare GitHub does not answer for", base: actionsProbeReviewClaims,
 			github: func(g *specGitHub) {
@@ -732,6 +737,41 @@ func TestActionsTokenIsRefusedByEachCheck(t *testing.T) {
 		{name: "a scheduled run's check run of another commit than the token's", base: actionsProbeOwnClaims,
 			changes: []func(map[string]any){scheduledRun, set("check_run_id", strconv.Itoa(actionsScheduleStrayCheckRun))},
 			check:   actionsGoChecksCheck, commit: actionsOtherCommit, status: http.StatusForbidden, code: "CHECK_RUN_NOT_THE_RUNS"},
+		{name: "a pull_request_review token with no base_ref whose merge commit has one parent, a commit of the default branch", base: actionsProbeReviewClaims,
+			github: func(g *specGitHub) {
+				reviewTestedOn(actionsReviewMainCommit, "behind")(g)
+				g.parents[actionsReviewMerge] = []string{actionsReviewMainCommit}
+			},
+			check: actionsProbeCheck, commit: actionsReviewHead, status: http.StatusForbidden, code: "TESTED_HEAD_NOT_THE_CHECK_RUNS",
+			says: "has the parents " + actionsReviewMainCommit + ", and GitHub names commit " + actionsReviewHead},
+		{name: "a pull_request_review token with no base_ref whose merge commit has three parents", base: actionsProbeReviewClaims,
+			github: func(g *specGitHub) {
+				reviewTestedOn(actionsReviewMainCommit, "behind")(g)
+				g.parents[actionsReviewMerge] = []string{actionsReviewMainCommit, actionsReviewHead, actionsOtherCommit}
+			},
+			check: actionsProbeCheck, commit: actionsReviewHead, status: http.StatusForbidden, code: "TESTED_HEAD_NOT_THE_CHECK_RUNS",
+			says: "has the parents " + actionsReviewMainCommit + ", " + actionsReviewHead + ", " + actionsOtherCommit + ", and GitHub names commit " + actionsReviewHead},
+		{name: "a pull_request_review token with no base_ref whose merge commit's second parent is another commit than the check run's head_sha", base: actionsProbeReviewClaims,
+			github: func(g *specGitHub) {
+				reviewTestedOn(actionsReviewMainCommit, "behind")(g)
+				g.parents[actionsReviewMerge] = []string{actionsReviewMainCommit, actionsOtherCommit}
+			},
+			check: actionsProbeCheck, commit: actionsReviewHead, status: http.StatusForbidden, code: "TESTED_HEAD_NOT_THE_CHECK_RUNS",
+			says: "has the parents " + actionsReviewMainCommit + ", " + actionsOtherCommit + ", and GitHub names commit " + actionsReviewHead},
+		{name: "a pull_request_review run whose large-pr-lanes.yaml GitHub does not show at the token's workflow_sha", base: actionsProbeReviewClaims,
+			github: func(g *specGitHub) {
+				reviewTestedOn(actionsReviewMainCommit, "behind")(g)
+				delete(g.workflows[actionsReviewMerge], actionsReviewWorkflowPath)
+			},
+			check: actionsProbeCheck, commit: actionsReviewHead, status: http.StatusConflict, code: "WORKFLOW_NOT_SHOWN",
+			says: "GitHub refuses Dispatch the read of " + actionsReviewWorkflowPath + " of " + actionsRepository + " at " + actionsReviewMerge + ", the workflow file the run entered through"},
+		{name: "a pull_request_review run whose large-pr-lanes.yaml GitHub does not answer for at the token's workflow_sha", base: actionsProbeReviewClaims,
+			github: func(g *specGitHub) {
+				reviewTestedOn(actionsReviewMainCommit, "behind")(g)
+				g.pathStatus = map[string]int{actionsReviewWorkflowPath: http.StatusBadGateway}
+			},
+			check: actionsProbeCheck, commit: actionsReviewHead, status: http.StatusServiceUnavailable, code: "WORKFLOW_UNREADABLE",
+			says: "GitHub did not answer the read of " + actionsReviewWorkflowPath + " of " + actionsRepository + " at " + actionsReviewMerge + ", the workflow file the run entered through"},
 		{name: "a check run whose name is no job's", base: actionsProbeOwnClaims,
 			changes: []func(map[string]any){pullRequest, set("check_run_id", strconv.Itoa(actionsLintCheckRun))},
 			check:   actionsGoChecksCheck, commit: actionsPullHead, status: http.StatusConflict, code: "CHECK_RUN_NO_JOB",

@@ -1936,9 +1936,11 @@ action reads large-pr-lanes.yaml through git at the token's workflow_sha and han
 spec-check and ci-report as `--caller-workflow`, which take the name after `approval / ` as the
 name of a run of ci.yaml. Its token names no base_ref (run 47834167184), so the action reads the
 pull request's base from the event's payload, and Dispatch from the first parent of the merge
-commit the run tested, which must be a commit of the default branch. Each run that reads its
-token prints one notice that names the run the token names, its event, refs, commits and check
-run, and never the token.
+commit the run tested, which must be a commit of the default branch; that merge commit must have
+two parents, the second of them the check run's head_sha, since a stale refs/pull/<n>/merge could
+run an older head while the run's check runs name the newer one. Each run that reads its token
+prints one notice that names the run the token names, its event, refs, commits and check run, and
+never the token.
 
 A job no check names pays the token request, one read of its check run from GitHub's API, and a
 `go build` of spec-check, which took 24 s in a pod of two CPUs with an empty build cache and the
