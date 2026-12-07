@@ -50,7 +50,7 @@ import {
  *  opening it. */
 export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Omit<
   UseMutationOptions<TData | null, DefaultError, TVariables, TContext>,
-  "mutationFn" | "networkMode"
+  "mutationFn" | "networkMode" | "onSuccess"
 > & {
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
@@ -78,6 +78,14 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
    *  rollback in its place before the hold ends. A write of queries other people write names its
    *  event, or holds nothing. */
   readonly holds?: (variables: TVariables) => ReadHold;
+  /** A press whose onSuccess refreshes its own queries even when Dispatch kept no answer. */
+  readonly refreshesUnanswered?: (variables: TVariables) => boolean;
+  readonly onSuccess?: (
+    data: TData | null,
+    variables: TVariables,
+    result: TContext,
+    context: MutationFunctionContext
+  ) => unknown;
   /** `false` for a write that goes under no key whatever its method (`WriteSpec.keyed`). */
   readonly keyed?: false;
   /** Names the surface subject each press belongs to (`WriteSpec.subject`), such as
@@ -624,6 +632,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   onMutate,
   onSettled,
   onSuccess,
+  refreshesUnanswered,
   request,
   subject,
   target,
@@ -676,6 +685,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         label: label(variables),
         made: typeof made === "function" ? made(variables) : made,
         presentation: "indicator",
+        refreshesUnanswered: refreshesUnanswered?.(variables),
         subject: subject?.(variables),
       } as const;
       // A press made again under its own key (`again`) whose stopped row the shell's line still
@@ -918,6 +928,12 @@ export function useSubjectWrites<TData>({
   // surface names no `onKeptError` and is drawn under no host's hold: only this surface goes on
   // showing it, and as an alert.
   const [refusedRetry, setRefusedRetry] = useState<RefusedRetry | undefined>(undefined);
+  // The two as the outcome listener reads them, set with them, so an outcome of any other write
+  // sets neither and draws the surface again for nothing.
+  const alertedKeptRef = useRef(alertedKeptId);
+  alertedKeptRef.current = alertedKeptId;
+  const refusedRetryRef = useRef(refusedRetry);
+  refusedRetryRef.current = refusedRetry;
   const [alertedDrawnFor, setAlertedDrawnFor] = useState<string | undefined>(drawnFor);
   if (drawnFor !== alertedDrawnFor) {
     setAlertedDrawnFor(drawnFor);
@@ -1100,6 +1116,7 @@ export function useSubjectWrites<TData>({
             } else if (outcome.kind === "refused" && outcome.refusal instanceof SendStoppedError) {
               // This surface's own Retry ended stopped in this page, so its kept note is an alert
               // on this surface alone.
+              alertedKeptRef.current = outcome.write.id;
               setAlertedKeptId(outcome.write.id);
             } else if (outcome.kind === "refused" && retriesRef.current === undefined) {
               // Under a host's hold the hold hears Dispatch's refusal in this surface's place
@@ -1112,14 +1129,22 @@ export function useSubjectWrites<TData>({
               } else if (refusal !== undefined) {
                 // The surface says no refusal of its own, so its kept note says Dispatch's, as an
                 // alert on this surface alone, while the store holds the write refused with it.
-                setRefusedRetry({ id: outcome.write.id, refusal, refused: outcome.refusal });
+                const shown = { id: outcome.write.id, refusal, refused: outcome.refusal };
+                refusedRetryRef.current = shown;
+                setRefusedRetry(shown);
               }
             }
           }
           return;
         }
-        setAlertedKeptId((current) => (current === outcome.write.id ? undefined : current));
-        setRefusedRetry((current) => (current?.id === outcome.write.id ? undefined : current));
+        if (alertedKeptRef.current === outcome.write.id) {
+          alertedKeptRef.current = undefined;
+          setAlertedKeptId(undefined);
+        }
+        if (refusedRetryRef.current?.id === outcome.write.id) {
+          refusedRetryRef.current = undefined;
+          setRefusedRetry(undefined);
+        }
         // Any non-own write of `drawnFor` that lands in the store: a reload's resume, Pending
         // changes' Retry, or another surface's press or Retry.
         if (

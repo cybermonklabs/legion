@@ -1,0 +1,24 @@
+20261203131223_step_suspension_and_delivery_agent adds the column `claims.step_suspended`, whether a claim is suspended because the preparation of a step's or a retro's start suspended it as the daemon so its session can be left behind for the step's own agent, and the column `pending_task_deliveries.agent`, the agent the send records on a running claim that records none; it touches none of the six columns the phase entry's block drops, so that block holds over it; a rollback past it runs the way back its header gives after 20261203182606_release_suspends_claims and then 20261203182604_pod_resume_claim, where the rollback runs them, and before 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times and the older releases' ways back, which takes `releaseResume` off each queued supervise row, drops both columns and its version row ([Rolling back the release that marks a claim's step suspension and records a delivery's agent](#rolling-back-the-release-that-marks-a-claims-step-suspension-and-records-a-deliverys-agent)).
+
+#### Rolling back the release that marks a claim's step suspension and records a delivery's agent
+
+This release's migration `20261203131223_step_suspension_and_delivery_agent.up.sql` adds two columns, each at its default.
+
+`claims.step_suspended` is whether the claim is suspended because the preparation of a step's start, or of the retro Legion runs after a close, suspended it as the daemon so its session — another agent's than the step's — can be left behind for the agent's own start.
+A start that names no agent — a cancelled idle release's resume, or a retro wake — does not resume such a claim: it waits, suspended, for the start of its step's own agent, which leaves that session and begins a new one.
+The decision that brings the claim back clears it, and every other suspension leaves it false, so a start that names no agent resumes a linger's, a park's, a close's, a stopped task's or an idle release's suspension as before.
+
+`pending_task_deliveries.agent` is the agent of the step the start that queued the task is a run of, carried onto the delivery so the send can record it: a running claim that records no agent of its session takes this agent as that session's when the task reaches it, judged by the send's own drops, so the agent is never recorded for a task the issue has left.
+
+An earlier release names each column of `claims` and `pending_task_deliveries` it reads and writes, so it neither reads nor writes these, and every row it inserts takes the default: a claim records no step suspension, and a delivery no agent.
+A step suspension a daemon of that release meets reads as every other daemon suspension, so a start that names no agent resumes it, which is the behaviour this column exists to change; a delivery it reads records no agent, and a running claim that records none takes the next named start's agent, as before this release numbered them.
+
+This release also writes a new key of a supervise start, `releaseResume`, the mark a cancelled idle release's resume carries, by which a start that names no agent finishes on a step-suspended claim.
+An earlier release refuses a queued row that carries it.
+
+At the rollback, with every project's daemon on that database stopped and before the earlier image is pinned, run the way back in the migration's header (`migrations.WayBack`): it takes `releaseResume` off each queued supervise row, drops both columns and deletes the migration's version row, so the roll-forward's `Migrate` adds the columns again at their defaults.
+Run `20261203182606_release_suspends_claims` first, then `20261203182604_pod_resume_claim`, then this way back, where the rollback runs them.
+Next run `20261207001429_production_check_of_each_merge`, `20261205212853_claim_launch_failure_times`, `20261205174728_release_cyber_policy_holds`, `20261205154717_claim_starting_since`, `20261204085751_cap_prompt`, then the older releases, in that order.
+The claim-session-agent way back follows those newer releases ([Rolling back the release that records the agent of a claim's session](20261203110224_claim_session_agent.md#rolling-back-the-release-that-records-the-agent-of-a-claims-session)).
+Newest means the newest to reach main, not the largest migration stamp.
+What the way back costs is the record of each claim's step suspension and each delivery's agent: after the roll-forward a claim records no step suspension, so a start that names no agent resumes one the step preparation had suspended, and a delivery records no agent, so a running claim that records none takes the next named start's agent, each as the release before had it.

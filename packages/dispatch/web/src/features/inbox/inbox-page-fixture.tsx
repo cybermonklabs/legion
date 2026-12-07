@@ -114,19 +114,24 @@ function DrawerHostedInbox(): ReactNode {
  *  it is answered, snoozed and assigned. The page reads one row at a time at every width, and the
  *  rows that drive a card in its row drive that list. `client` is the client the page draws
  *  over, for a row whose store already holds a write (`reloadWith`), and `beside` what the shell
- *  draws beside the Inbox, such as Pending changes (`PendingWritesIndicator`). */
+ *  draws beside the Inbox, such as Pending changes (`PendingWritesIndicator`). `main` draws the
+ *  Inbox inside the app's own `<main id="main-content" tabIndex={-1}>` (`app.tsx`), the element a
+ *  pointer press on a spot of the page that takes no focus focuses, for a test whose press lands
+ *  where it lands in the page; every other test draws no `main`. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
     beside,
     client,
     commits,
+    main = false,
     pane = true,
     runtime,
   }: {
     beside?: ReactNode;
     client?: QueryClient;
     commits?: Commits<null>;
+    main?: boolean;
     pane?: boolean;
     runtime?: DocumentRuntimeValue;
   } = {}
@@ -137,7 +142,14 @@ export function renderInbox(
     new QueryClient({
       defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
     });
-  const list = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const page = pane ? <Inbox /> : <DrawerHostedInbox />;
+  const list = main ? (
+    <main id="main-content" tabIndex={-1}>
+      {page}
+    </main>
+  ) : (
+    page
+  );
   const inbox = (
     <KeymapProvider>
       <RouteProbe />

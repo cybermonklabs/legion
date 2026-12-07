@@ -600,6 +600,7 @@ const rules: Record<string, Rule> = {
     refreshes: ["inbox", "projects"],
     spares: ["replies"],
   },
+  // Moving CORE-1 can change its approval gate, and the Inbox caches its open ask.
   "a reparent refreshes every issue detail and the panels of the old parent and the new": {
     event: event(
       "issue.updated",
@@ -619,8 +620,9 @@ const rules: Record<string, Rule> = {
       "prioritySummary",
       "advancesWork",
       "parkedWork",
+      "inbox",
     ],
-    spares: ["unrelatedPanel", "issuePanel", "summary", "projects", "inbox", "pinned"],
+    spares: ["unrelatedPanel", "issuePanel", "summary", "projects", "pinned"],
   },
   "a component change refreshes every issue detail and the component tree": {
     event: event("issue.updated", issue({ ancestors: ["CORE-0"], changed: ["components"] })),
@@ -1662,6 +1664,7 @@ const rules: Record<string, Rule> = {
   },
   // An update can move the project's default repository, which every issue of the project that
   // names no repository resolves to: every loaded issue list and issue detail reads again.
+  // The project's gated steps can also change, and the Inbox caches rows of CORE.
   "a project's update refreshes the project list and every issue list and detail, and leaves the defaults read alone":
     {
       event: event(
@@ -1682,8 +1685,9 @@ const rules: Record<string, Rule> = {
         "pinned",
         "detail",
         "unrelatedDetail",
+        "inbox",
       ],
-      spares: ["projectDefaultAssignees", "inbox"],
+      spares: ["projectDefaultAssignees"],
     },
   // A message's correction names the logins with a row on its thread, as its create does: a
   // viewer it does not name, and who did not write it, reads no thread row again.

@@ -3,6 +3,7 @@ import { Fragment, type ReactNode, useContext, useId, useState } from "react";
 import type { AskRead, AskUrgency, OpenAskOwner } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { ChevronIcon } from "../../components/DisclosureToggle";
+import { QueryError } from "../../components/QueryError";
 import { useTooltips } from "../../components/tooltips";
 import { compareTimestamps } from "../../lib/timestamps";
 import { askUrgencyAccent, pageHairBorder, pagePaperBg } from "../../theme/classes";
@@ -17,7 +18,7 @@ import { AskEditHistory, type AskFrame } from "../ask-body/AskCompletionCard";
 import { AskUrgencyNotch, useNotchRoom } from "../ask-body/AskHeader";
 import { ASK_CARD_WORDS, ASK_SHARED_WORDS } from "../ask-body/ask-body-words";
 import { markdownText } from "../ask-body/ask-text";
-import { getAskThread } from "../ask-body/ask-writes";
+import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ReferencedBy, ReferencedByToggle } from "../refs/ReferencedBy";
 import { buildDispatchReference, type DocumentOwner, itemRoute } from "../refs/routes";
 import { composerFirst } from "../threads/thread-layout";
@@ -28,6 +29,7 @@ import { AskThread, askUploadOwner } from "./AskThread";
 import { AskThreadDisclosure } from "./AskThreadDisclosure";
 import type { OwnedAsk } from "./ask-name";
 import { askUrgency } from "./ask-urgency";
+import { INBOX_NOT_REFRESHED } from "./inbox-read-back";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { useAskAnswerForm } from "./useAskAnswerForm";
 
@@ -60,7 +62,7 @@ export interface AskCardProps {
    *  already on that document, so the link would point at the page under it. */
   documentLink?: boolean;
   /** Called once the server has recorded the reader's answer from this card. */
-  onAnswered?: (id: string) => void;
+  onAnswered?: AskAnswered;
   /** `change` opens the seeded form when the viewer may replace the current answer. */
   mode?: "answer" | "change";
   /** The pressed row's one chance to give its focus to the form opened in `change` mode. */
@@ -303,6 +305,10 @@ export function AskCard({
       urgencyWord={false}
     />
   );
+  const readNotice =
+    form.unsettled === undefined ? null : (
+      <QueryError message={`${INBOX_NOT_REFRESHED} ${form.unsettled}.`} />
+    );
 
   // A settled ask's record, then its references and its thread under it.
   if (completed !== null) {
@@ -310,6 +316,7 @@ export function AskCard({
       <>
         {questionReads}
         {body}
+        {readNotice}
         {referencedByNode}
         {threadNode}
       </>
@@ -322,6 +329,7 @@ export function AskCard({
   const answerBlock = (
     <Fragment key="answer">
       {body}
+      {readNotice}
       {handlesNode}
       <AskEditHistory ask={displayedAsk} edits={edits} renderText={markdownText} />
       {referencedByNode}

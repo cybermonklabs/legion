@@ -1,7 +1,7 @@
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 
-import { firstFocusableIn } from "../../components/focus-place";
+import { ARM_ON_PRESS, firstFocusableIn } from "../../components/focus-place";
 import { QueryError } from "../../components/QueryError";
 import { RefusableButton } from "../../components/RefusableButton";
 import { Dot, KindBullet } from "../../components/RowMarks";
@@ -206,6 +206,7 @@ export function AskBody({
     answerRefusal,
     answers,
     answerText,
+    answerWriting,
     askChanged,
     canChangeAnswer,
     cancelChanging,
@@ -217,8 +218,10 @@ export function AskBody({
     displayedAsk,
     edits,
     formRefusal,
+    inInbox,
     isApproval,
     mutation,
+    onFormAttached,
     otherSelected,
     reasonFieldShownBefore,
     reasonRequired,
@@ -272,6 +275,7 @@ export function AskBody({
   // the form (`useAnswerFormFocus`).
   const [formRef, trackForm] = useAnswerFormFocus({
     formRefusal,
+    onFormAttached,
     pending: mutation.isPending || mutation.keptPending,
     takeFormRefusalFocus,
   });
@@ -317,19 +321,21 @@ export function AskBody({
     ? `${primaryButtonBg} ${primaryButtonEnabledHoverBg} ${primaryButtonDisabled}`
     : ON_PAGE.filled;
   const answerLabel = changing ? ASK_FORM_WORDS.save_answer : ASK_FORM_WORDS.answer;
-  /** Whether this body's answer is out (`isPending` or `keptPending`). */
-  const answering = mutation.isPending || mutation.keptPending;
+  /** Whether this body's answer is out: the write itself (`answerWriting`, not the Inbox's read
+   *  after it) or a kept answer of the ask (`keptPending`). */
+  const answering = answerWriting || mutation.keptPending;
   /** Whether this body's question back is out, the same way. */
   const askingBack = clarification.isPending || clarification.keptPending;
   /** What Answer says while it is busy: this body's own send, or an upload the draft is waiting
    *  on, which keeps the label while the picture lands. */
-  const answerBusy = answering
-    ? changing
-      ? ASK_FORM_WORDS.saving
-      : ASK_FORM_WORDS.answering
-    : uploading
-      ? answerLabel
-      : undefined;
+  const answerBusy =
+    refusing && answering
+      ? changing
+        ? ASK_FORM_WORDS.saving
+        : ASK_FORM_WORDS.answering
+      : uploading
+        ? answerLabel
+        : undefined;
   // Each `RefusableButton` send refuses the draft as it stands with its reason, as its accessible
   // description and, once the reader presses it or its Ctrl/Cmd+Enter, on a line under the box.
   // Every one of them is held while the form refuses (`held={refusing}`), and its own send in
@@ -362,7 +368,7 @@ export function AskBody({
         </button>
         <RefusableButton
           busy={
-            answering
+            refusing && answering
               ? ASK_FORM_WORDS.answering
               : uploading
                 ? ASK_FORM_WORDS.answer_anyway
@@ -691,11 +697,18 @@ export function AskBody({
       ) : null}
       {/* The options, and under them the answer box, which always stands in place. */}
       <form
+        {...(inInbox ? ARM_ON_PRESS : undefined)}
         className="mt-3 space-y-3"
         data-ask-answer-at={displayedAsk.answer?.at}
         data-ask-answer-form={displayedAsk.id}
-        onClickCapture={answerPress.onClickCapture}
-        onKeyDownCapture={answerPress.onKeyDownCapture}
+        onClickCapture={(event) => {
+          if (inInbox) ARM_ON_PRESS.onClickCapture(event);
+          answerPress.onClickCapture(event);
+        }}
+        onKeyDownCapture={(event) => {
+          if (inInbox) ARM_ON_PRESS.onKeyDownCapture(event);
+          answerPress.onKeyDownCapture(event);
+        }}
         // While the body refuses a submit sends nothing: a press of Answer, or Enter in an
         // option, still reaches it then (`refusing`).
         onSubmit={(event) => {

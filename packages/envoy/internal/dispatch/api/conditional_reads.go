@@ -33,10 +33,10 @@ import (
 // (getCommentBodyV2) names the comment's revision, which decides every byte of its answer and is
 // read in the one statement that reads the body, so its 304 saves no read either, and its tag is
 // one for every content coding. On /api/v2 a file version's bytes and a document's Markdown
-// download carry a quoted tag of the stored hash, or of the Markdown, and the file name, and
-// answer their own 304 (versionETag); on /api/v1 a file version keeps its bare stored hash and
-// answers no 304 (serveFileVersion). The layer passes each of these through with its own tag: no
-// hash of the body replaces a validator a route chose.
+// download carry a quoted tag of the stored hash, or of the Markdown, the file name and the type
+// the answer sends, and answer their own 304 (versionETag); on /api/v1 a file version keeps its
+// bare stored hash and answers no 304 (serveFileVersion). The layer passes each of these through
+// with its own tag: no hash of the body replaces a validator a route chose.
 //
 // The layer sits outside compressAnswers, so the bytes it hashes are the bytes that go on the
 // wire: a gzip answer and a plain one of the same read carry different tags, as each content coding
