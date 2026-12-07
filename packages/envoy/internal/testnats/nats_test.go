@@ -1193,6 +1193,41 @@ func TestStartConfigAwaitsTheSeedItNames(t *testing.T) {
 	conn.Close()
 }
 
+// refusedSeedDeadline is the deadline TestStartConfigFailsAtOnceWhenItsServerRefusesTheSeed gives
+// its recorder: the waits of the start it records end halfway to it (testDeadline), 30 s in, where
+// the server's start and its refusal at the callout's timeout (CalloutAuthTimeout) take seconds.
+const refusedSeedDeadline = time.Minute
+
+// StartConfig's AwaitSeed fails the test at once, naming the user by its public key, when the
+// server refuses the user it waits for: nats-server checks a user against the configuration it
+// loaded before it accepted the connection, so every later try would be refused alike. The row
+// starts a server with an auth callout and waits for a user its auth_users leaves out, as the hub's
+// start in packages/envoy/infra/core once waited for the static user a row had taken out of its
+// auth_users: the server sends that user to the callout and, with no service to answer, refuses it
+// at its authorization timeout. The recorder's deadline is its own (refusedSeedDeadline), so a
+// wait that tried the refusal again would fail the row 30 s in, naming its end, and not at the
+// test binary's deadline.
+func TestStartConfigFailsAtOnceWhenItsServerRefusesTheSeed(t *testing.T) {
+	t.Parallel()
+	keys := NewCalloutKeys(t)
+	seed, public := User(t)
+	began := time.Now()
+	refused := deadlineRecorder{fatalRecorder: &fatalRecorder{TB: t}, deadline: began.Add(refusedSeedDeadline)}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		StartConfig(refused, CalloutConfig(keys), []string{"-js"}, false, AwaitSeed(seed))
+	}()
+	receive(t, boundOf(t), "the start that waits for a user its server refuses to end", done)
+	took := time.Since(began).Round(time.Millisecond)
+	for _, want := range []string{"refused the nkey user " + public, "the server's configuration refuses that user"} {
+		if !strings.Contains(refused.message, want) {
+			t.Fatalf("a start waiting for a user its server refuses ended after %s with %q, want it to say %q", took, refused.message, want)
+		}
+	}
+	t.Logf("the start failed %s after it began: %s", took, refused.message)
+}
+
 // frozenRequest is how long a request to a frozen server waits before it counts as unanswered:
 // nats.go's own request timer is the span that proves the freeze held the bytes, since an answer
 // the server never sent leaves no state to read and nothing the test does later orders against

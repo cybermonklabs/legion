@@ -105,11 +105,14 @@ var hubArgs = []string{"-js"}
 // startOn runs the hub's server on config, with the rig's auth service, which holds each answer
 // for answerDelay before it gives it, and returns the client URL once the service's user is
 // connected. The server starts on config itself, callout and all, and StartConfig's wait is for
-// the rig's static user, whom no callout holds (testnats.AwaitSeed): a probe with no credential
-// would wait out the callout's timeout. options go to StartConfig (testnats.KeepShortFirstPing).
+// the service's user (testnats.AwaitSeed), whom auth_users lists in every configuration a test
+// starts here, the one that takes the static user out of it among them, so no callout holds it. A
+// probe with no credential would wait out the callout's timeout, and the static user is no probe
+// either: that configuration sends it to a callout no service answers yet, and the server refuses
+// it. options go to StartConfig (testnats.KeepShortFirstPing).
 func (r *calloutRig) startOn(t *testing.T, config string, answerDelay time.Duration, options ...testnats.StartOption) string {
 	t.Helper()
-	_, uri := testnats.StartConfig(t, config, hubArgs, false, append([]testnats.StartOption{testnats.AwaitSeed(r.staticSeed)}, options...)...)
+	_, uri := testnats.StartConfig(t, config, hubArgs, false, append([]testnats.StartOption{testnats.AwaitSeed(r.serviceSeed)}, options...)...)
 	r.serve(t, uri, answerDelay)
 	return uri
 }

@@ -61,8 +61,9 @@ const (
 var monitorHTTP = &http.Client{Timeout: 2 * time.Second}
 
 // startHubOn runs the hub's server on config with its monitoring port open, waiting for rig's
-// static user, whom no callout holds, rather than for a probe with no credential
-// (calloutRig.startOn says why). It returns the client URL and the monitoring endpoint.
+// static user, whom auth_users lists in every configuration a test of this file starts, so no
+// callout holds it, rather than for a probe with no credential, which would wait out the callout's
+// timeout (calloutRig.startOn). It returns the client URL and the monitoring endpoint.
 func startHubOn(t *testing.T, rig *calloutRig, config string) (uri, monitor string) {
 	t.Helper()
 	server, uri := testnats.StartConfig(t, config, []string{"-js", "-m", "8222"}, false, testnats.AwaitSeed(rig.staticSeed))
