@@ -421,11 +421,12 @@ The mark's request fields depend on how the run ends:
    request and server part are those of the attempt that answered.
 3. An Inbox open whose result still waits at the bound for its thread's own read, while that read
    is out, sends its mark at the bound with `request_pending: true` and that read's
-   `request_route`. Its own read is the ask, the comment list, the message list or the session's
-   messages the open reads. That read can be one that was already out before the press, or the
+   `request_route`. Its own read is the ask, the comment list or the message list the open reads.
+   That read can be one that was already out before the press, or the
    refetch of a list the cache held without the thread's root. Only a read the result still needs
    can be pending: a refetch made after the result had its data is not that read, even while it is
    still out at the bound. A document read the result also waits on is never named.
+   An Agent row's open reads nothing: its conversation comes with the one Inbox read.
 4. A measured Inbox open served by the cache or an untimed read names no request field. Untimed
    reads include one already out before the press and a refetch of a cached list. A measured open
    whose own read's first attempt answered with no timing ID also names no request field. It
