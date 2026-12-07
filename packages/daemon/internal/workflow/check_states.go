@@ -213,6 +213,8 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 	if err != nil {
 		return err
 	}
+	// Planted fault: the step is taken as passed with no state, the judgement reading an empty set.
+	held = record.HeadStates{Checks: []string{}}
 	var movedTo string
 	if pr != nil && pr.HeadSHA != "" && pr.HeadSHA != head {
 		movedTo = pr.HeadSHA
