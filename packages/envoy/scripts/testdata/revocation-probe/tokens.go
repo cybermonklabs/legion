@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dpopproof"
 )
 
 // tokensRows is every row tokens mode reports, c-runtime-tokens' rows.
@@ -537,7 +537,7 @@ func (w *tokensWorld) crossRows(ctx context.Context) {
 		map[string]any{"holder_commit": out.Commit, "holder_version": out.Version, "outcome": outcome})
 }
 
-// --- Compact proofs only (R8), through the token endpoint ------------------------------------------
+// --- Compact proofs only (R8), at a route Cipher's shared JWS routine reads first -------------------
 
 // jsonSerializations is a compact JWS's two JSON forms, each carrying exactly its three segments,
 // as internal/cipher/jws/jwstest builds them.
@@ -551,40 +551,96 @@ func jsonSerializations(compact string) map[string]string {
 	return map[string]string{"flattened JSON": string(flattened), "general JSON": string(general)}
 }
 
-func (w *tokensWorld) proofRows(ctx context.Context) {
-	b := w.candidate
-	form := func() url.Values {
-		return exchangeForm(w.iss.mint(adaPodAccount, exchangeAudience, w.adaUID), w.adaSession)
+// proofJTI is the jti a compact proof's payload carries, "" for none.
+func proofJTI(compact string) string {
+	parts := strings.Split(compact, ".")
+	if len(parts) != 3 {
+		return ""
 	}
-	refusals := map[string]string{}
-	refused := true
-	compact, err := dpopproof.Sign(w.key, http.MethodPost, b.base+"/v1/oauth/token", "", "")
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		refused = false
+		return ""
 	}
-	for name, serialized := range jsonSerializations(compact) {
-		got, err := b.postForm(ctx, "/v1/oauth/token", form(), "", http.Header{"Dpop": {serialized}})
-		refusals[name] = fmt.Sprintf("%d %s", got.status, got.code())
-		if err != nil || got.status != http.StatusBadRequest || got.text("error") != "invalid_dpop_proof" || got.text("access_token") != "" {
+	var claims struct {
+		JTI string `json:"jti"`
+	}
+	_ = json.Unmarshal(payload, &claims)
+	return claims.JTI
+}
+
+// selfPath is the session route proofRows sends its proofs to. Its session authentication
+// (sessionAuth, through server.sessionCaller) hands the Proof header to proof.Verifier.Verify,
+// whose first step, before it reads any claim, enrollment or jti, is Cipher's shared JWS routine,
+// jws.Verify. No other reader of the header runs before it.
+const selfPath = "/v1/enrollments/self"
+
+// sharedJWSRefusal is the error words of selfPath's 401 PROOF_INVALID for a proof jws.Verify does
+// not parse as one compact ES256 JWS: proof.ErrInvalid wrapping jws.Verify's own refusal.
+const sharedJWSRefusal = "proof invalid: not a single compact ES256 JWS"
+
+// sendSelf signs a fresh session proof of p's enrollment for GET selfPath at the candidate, sends
+// it in serialization ("compact", or one of jsonSerializations' names), and answers the broker's
+// answer and the proof's jti.
+func (w *tokensWorld) sendSelf(ctx context.Context, p pod, serialization string) (answer, string, error) {
+	compact, err := proof.Sign(p.key, p.enrollmentID, http.MethodGet, w.candidate.base+selfPath, time.Now())
+	if err != nil {
+		return answer{}, "", err
+	}
+	text := compact
+	if serialization != "compact" {
+		text = jsonSerializations(compact)[serialization]
+	}
+	got, err := w.candidate.send(ctx, http.MethodGet, selfPath, "", nil, "", http.Header{"Proof": {text}})
+	return got, proofJTI(compact), err
+}
+
+// proofRows sends three fresh, otherwise valid session proofs of an enrollment it makes itself to
+// selfPath: one in each JSON serialization, flattened and general, then the compact control. Each
+// proof is signed apart, so each carries a jti of its own and no JSON form is refused for a jti
+// another proof spent: a broker whose shared routine takes JSON answers each JSON form 200, as it
+// does the compact one. The token endpoint's refusal of a JSON DPoP proof is the OAuth library's,
+// made before Cipher's own reread, so it counts for nothing here and no row sends one.
+func (w *tokensWorld) proofRows(ctx context.Context) {
+	serializations := []string{"flattened JSON", "general JSON", "compact"}
+	answers, jtis, jtiDigests := map[string]string{}, map[string]bool{}, map[string]string{}
+	for _, serialization := range serializations {
+		answers[serialization] = "not sent"
+	}
+	uid := newPodUID("proof-worker")
+	p, err := w.candidate.logInAndEnroll(ctx, "proof-pod", serviceName, w.iss.mint(serviceLoginAccount, brokerAudience, ""),
+		uid, w.iss.mint(servicePodAccount, brokerAudience, uid))
+	refused, accepted := err == nil, false
+	for _, serialization := range serializations {
+		if err != nil {
+			break
+		}
+		var got answer
+		var jti string
+		if got, jti, err = w.sendSelf(ctx, p, serialization); err != nil {
+			break
+		}
+		if jti != "" {
+			jtis[jti] = true
+		}
+		jtiDigests[serialization] = digest(jti)
+		answers[serialization] = strings.TrimSpace(fmt.Sprintf("%d %s", got.status, got.code()))
+		if words := got.text("error"); words != "" {
+			answers[serialization] += ": " + words
+		}
+		if serialization == "compact" {
+			accepted = got.status == http.StatusOK && got.text("enrollment_id") == p.enrollmentID && got.text("kind") == "pod"
+		} else if got.status != http.StatusUnauthorized || got.code() != "PROOF_INVALID" || got.text("error") != sharedJWSRefusal {
 			refused = false
 		}
 	}
-	w.rep.check("tokens.proof.json-refused", refused && len(refusals) == 2,
-		"the token endpoint refuses a DPoP proof in either JSON serialization, 400 invalid_dpop_proof with no access token",
-		fmt.Sprintf("it answered %v", refusals), map[string]any{"answers": refusals})
-	fresh, err := dpopproof.Sign(w.key, http.MethodPost, b.base+"/v1/oauth/token", "", "")
-	status := 0
-	if err == nil {
-		var got answer
-		got, err = b.postForm(ctx, "/v1/oauth/token", form(), "", http.Header{"Dpop": {fresh}})
-		status = got.status
-		if err == nil && got.text("access_token") == "" {
-			err = fmt.Errorf("no access token (%s)", got.code())
-		}
-	}
-	w.rep.check("tokens.proof.compact-accepted", err == nil && status == http.StatusOK,
-		"the same exchange with the compact proof is answered 200 with an access token",
-		fmt.Sprintf("it answered %d: %s", status, errText(err)), nil)
+	w.rep.check("tokens.proof.json-refused", err == nil && refused && accepted && len(jtis) == len(serializations),
+		"GET "+selfPath+", whose first reader of the Proof header is Cipher's shared JWS routine (proof.Verifier.Verify calls jws.Verify before it reads any claim, enrollment or jti), refuses a fresh, otherwise valid session proof of the probe's own enrollment in each JSON serialization, flattened and general, 401 PROOF_INVALID with the shared routine's words \""+sharedJWSRefusal+"\", while the compact control of the same enrollment on the same route answers 200; each of the three proofs carries a jti of its own",
+		fmt.Sprintf("flattened JSON answered %s; general JSON answered %s; the compact control answered %s; %d distinct jtis of %d; %s",
+			answers["flattened JSON"], answers["general JSON"], answers["compact"], len(jtis), len(serializations), errText(err)),
+		map[string]any{"route": "GET " + selfPath, "answers": answers, "jti_digests": jtiDigests})
+	w.rep.check("tokens.proof.compact-accepted", err == nil && accepted,
+		"the compact control: a fresh compact session proof of the same enrollment, sent to GET "+selfPath+" after the two JSON forms, answers 200 naming that enrollment, a pod",
+		fmt.Sprintf("it answered %s, naming its own pod enrollment: %t; %s", answers["compact"], accepted, errText(err)), nil)
 }
 
 // --- Typed principals (R9): a person's pod and a service's pod, through the real flows ---------------

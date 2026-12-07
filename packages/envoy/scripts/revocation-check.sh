@@ -55,6 +55,11 @@
 #                              internal/ciphertoken and -X main.renewerValidity=receipt: validity is
 #                              counted from the answer's arrival; tokens.validity.delay-3s,
 #                              tokens.validity.delay-4.9s and tokens.validity.exhausted.
+#            json-jws          the candidate's broker, and the cipherd the probe runs issuer-keys
+#                              with, built from this checkout with controls/json-jws.patch over
+#                              internal/cipher/jws: the shared routine takes either JSON
+#                              serialization (jose.ParseSigned); tokens.proof.json-refused, while
+#                              tokens.proof.compact-accepted still passes.
 #   airlock  baseline          CIPHER_BASELINE_BINARY in the candidate's place; the airlock.mint.*,
 #                              airlock.evict.* or airlock.etag.grant-isolation rows.
 #            header-shim       the probe adds Cipher-Proxy-Values-Removed to every 407 that carries
@@ -122,7 +127,7 @@ MODE="$1"
 CONTROL="${REVOCATION_CHECK_CONTROL:-}"
 case "$MODE" in
 tokens)
-  CONTROLS="receipt-validity"
+  CONTROLS="receipt-validity json-jws"
   ROLES=(candidate baseline)
   RUN_DEFAULT=2400
   ;;
@@ -150,7 +155,7 @@ fi
 
 tools=(go git jq psql curl)
 [ "$MODE" != tokens ] || tools+=(tar)
-case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady | watch-16s) tools+=(patch) ;; esac
+case "$CONTROL" in receipt-validity | shared-bucket | undercounted-peak | short-steady | watch-16s | json-jws) tools+=(patch) ;; esac
 for tool in "${tools[@]}"; do
   command -v "$tool" >/dev/null || refuse "$tool is required on PATH"
 done
@@ -410,6 +415,19 @@ watch-16s)
   CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT with controls/watch-16s.patch"
   WATCH_SOURCE="$SRC/watch-16s/tree/packages/envoy/internal/cipher/proxy/proxy.go"
   ;;
+json-jws)
+  # The candidate role's broker runs this build in CIPHER_BINARY's place, and so does the probe's
+  # issuer-keys on its database (--cipher-binary below); the baseline broker and both holders are
+  # the check's own.
+  echo "revocation-check: building the json-jws control's broker from this checkout..." >&2
+  control_overlay json-jws ||
+    stack_failed "controls/json-jws.patch does not apply to this checkout's internal/cipher/jws"
+  (cd "$ENVOY_DIR" && go build -overlay "$SRC/json-jws/overlay.json" -ldflags "-X main.buildCommit=$CIPHER_COMMIT" \
+    -o "$BIN/cipherd-json-jws" ./cmd/cipherd) ||
+    stack_failed "the json-jws control's broker did not build from this checkout"
+  CANDIDATE_ROLE_BINARY="$BIN/cipherd-json-jws"
+  CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT with controls/json-jws.patch"
+  ;;
 baseline)
   CANDIDATE_ROLE_BINARY="$BASELINE_BINARY"
   CANDIDATE_ROLE_IDENTITY="the baseline $CIPHER_BASELINE_COMMIT, in the candidate's place"
@@ -491,7 +509,7 @@ probe_args=("$MODE" --dir "$PROBE_DIR" --summary "$SUMMARY" --head "$CIPHER_COMM
 [ "$NEEDS_BASELINE" = false ] || probe_args+=(--baseline "$CIPHER_BASELINE_COMMIT")
 [ "$MODE" != airlock ] || probe_args+=(--watch-interval "$WATCH_INTERVAL")
 if [ "$MODE" = tokens ]; then
-  probe_args+=(--cipher-binary "$CANDIDATE_BINARY" --candidate-holder "$BIN/candidate-holder" --baseline-holder "$BIN/baseline-holder")
+  probe_args+=(--cipher-binary "$CANDIDATE_ROLE_BINARY" --candidate-holder "$BIN/candidate-holder" --baseline-holder "$BIN/baseline-holder")
 fi
 # The database settings reach the probe through its environment alone, never its arguments.
 REVOCATION_PROBE_DATABASE_URL="${ROLE_DATABASE_URL[$PROBE_ROLE]}" REVOCATION_PROBE_ADMIN_DATABASE_URL="$ADMIN_URL" \

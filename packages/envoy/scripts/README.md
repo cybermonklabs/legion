@@ -1976,7 +1976,7 @@ creates anything.
 | `TMPDIR` | Where the work directory is made. |
 
 It needs `go`, `git`, `jq`, `psql` and `curl` on `PATH`, `tar` in tokens mode, and `patch` for the
-`receipt-validity`, `shared-bucket`, `undercounted-peak`, `short-steady` and `watch-16s` controls.
+`receipt-validity`, `json-jws`, `shared-bucket`, `undercounted-peak`, `short-steady` and `watch-16s` controls.
 
 ### What a run does
 
@@ -2058,8 +2058,8 @@ person the same way.
 | `tokens.continuity.pending-code-at-120s` | The old key's pending user code, approved 120 s after activation through the real routes, redeems. |
 | `tokens.cross.candidate-holder-baseline-broker` | The candidate's strict holder, against the baseline broker, reports `broker_unreachable` and admits nothing. |
 | `tokens.cross.baseline-holder-candidate-broker` | The baseline's holder, against the candidate broker, reads its additive answer: `verified`. |
-| `tokens.proof.json-refused` | The token endpoint refuses a DPoP proof in either JSON serialization, 400 `invalid_dpop_proof`, with no access token. |
-| `tokens.proof.compact-accepted` | The same exchange with the compact proof is answered 200 with an access token. |
+| `tokens.proof.json-refused` | `GET /v1/enrollments/self`, whose first reader of the `Proof` header is Cipher's shared JWS routine (`proof.Verifier.Verify` calls `jws.Verify` before it reads any claim, enrollment or jti), refuses a session proof of an enrollment the probe makes itself in each JSON serialization, flattened and general: 401 `PROOF_INVALID`, `proof invalid: not a single compact ES256 JWS`. The compact control of the same enrollment on the same route answers 200. Each of the three proofs is fresh and otherwise valid, with a jti of its own, so a broker whose shared routine takes JSON answers the JSON forms 200. The token endpoint's refusal of a JSON DPoP proof is the OAuth library's, made before Cipher's reread, so the row sends none. |
+| `tokens.proof.compact-accepted` | That compact control, sent after the two JSON forms, answers 200 naming its own pod enrollment. It replaces the token endpoint's compact exchange, which every exchange of the run already sends, because the JSON row's control must be on the JSON row's route and enrollment. |
 | `tokens.principal.person` | A pod that `BROKER_POD_OPERATORS` maps to ada acts for ada: her agent-tier secret granted, her human-tier one pending, the service's denied, and its enrollment names her. |
 | `tokens.principal.workload` | A pod that `BROKER_SERVICES` binds acts for its service: the service's secret granted, ada's pending, and its enrollment names no person. |
 | `tokens.principal.baseline-parity` | The same flows on the baseline broker give the same outcomes. |
@@ -2180,6 +2180,7 @@ A build, setup or transport failure (`<mode>.stack`, `<mode>.setup`) is not the 
 | Mode | `REVOCATION_CHECK_CONTROL` | What changes | Rows that must fail |
 | --- | --- | --- | --- |
 | tokens, tenfold | `receipt-validity` | The probe is built with `testdata/revocation-probe/controls/receipt-validity.patch`, applied to `internal/ciphertoken` through `go build -overlay`, and with `-X main.renewerValidity=receipt`. The probe's `ciphertoken.Verifier` and its batch renewer then count validity from the answer's arrival. | tokens: `tokens.validity.delay-3s`, `tokens.validity.delay-4.9s`, `tokens.validity.exhausted`. tenfold: `tenfold.*.revocation.scalar`, `tenfold.*.revocation.batch`. |
+| tokens | `json-jws` | The candidate's broker, and the `cipherd` the probe runs `issuer-keys` with, are built from this checkout with `controls/json-jws.patch`, applied to `internal/cipher/jws` through `go build -overlay`. They take `CIPHER_BINARY`'s place, and the identity row names them `<CIPHER_COMMIT> with controls/json-jws.patch`. `jws.Verify` then parses with `jose.ParseSigned`, which takes either JSON serialization, in place of `jose.ParseSignedCompact`. The baseline broker and both holders are unchanged. | `tokens.proof.json-refused`, while `tokens.proof.compact-accepted` still passes. |
 | airlock | `baseline` | `CIPHER_BASELINE_BINARY` runs in the candidate's place. | One or more of `airlock.mint.*`, `airlock.evict.*` and `airlock.etag.grant-isolation`. |
 | airlock | `header-shim` | The probe adds `Cipher-Proxy-Values-Removed` to every 407 that has none, and deletes nothing. | `airlock.evict.http1`, `airlock.evict.http2` and `airlock.evict.unknown-placeholder` (the gauge comparison). |
 | airlock | `watch-16s` | The candidate's broker is built from this checkout with `controls/watch-16s.patch`, applied to `internal/cipher/proxy` through `go build -overlay`, so its watch reads each carried grant every 16 s. The probe phases on that interval the same way, so the read after the revocation begins more than 15 s after its send. | `airlock.ws.revoked-closes`. |
@@ -2190,8 +2191,10 @@ A build, setup or transport failure (`<mode>.stack`, `<mode>.setup`) is not the 
 
 The tokens check's other two negative controls are rows of every run. The baseline broker, with the
 candidate's strict holder, must give `broker_unreachable`
-(`tokens.cross.candidate-holder-baseline-broker`). A JSON-serialized proof must be refused while the
-compact one succeeds (`tokens.proof.json-refused`, `tokens.proof.compact-accepted`).
+(`tokens.cross.candidate-holder-baseline-broker`). A JSON-serialized session proof must be refused
+at a route Cipher's shared JWS routine reads first while the compact one succeeds there
+(`tokens.proof.json-refused`, `tokens.proof.compact-accepted`); the `json-jws` control is the broker
+whose shared routine takes JSON.
 The script, like `approve-check.sh`, never writes the checkout: a control's patch is applied to
 copies of the files it changes, under the work directory.
 

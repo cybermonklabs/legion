@@ -58,8 +58,9 @@ var buildCommit string
 // The controls REVOCATION_CHECK_CONTROL names, which the script passes as --control. Each makes
 // one row of its check fail; the rows of a run without one must all pass. receipt-validity,
 // undercounted-peak and short-steady are builds of this probe (renewerValidity above and the
-// patches the script applies), shared-bucket and watch-16s builds of the broker and baseline the
-// baseline broker in the candidate's place, all the script's; the other three are this process's.
+// patches the script applies), shared-bucket, watch-16s and json-jws builds of the broker and
+// baseline the baseline broker in the candidate's place, all the script's; the other three are
+// this process's.
 const (
 	controlNone             = ""
 	controlReceiptValidity  = "receipt-validity"
@@ -71,6 +72,7 @@ const (
 	controlBaseline         = "baseline"
 	controlHeaderShim       = "header-shim"
 	controlWatch16s         = "watch-16s"
+	controlJSONJWS          = "json-jws"
 )
 
 // options is what the command line says.
@@ -129,7 +131,8 @@ func run(args []string) int {
 		return 2
 	}
 	known := []string{controlNone, controlReceiptValidity, controlSharedBucket, controlUndercountedPeak, controlShortSteady,
-		controlIntrospect503, controlIntrospectHang, controlBaseline, controlHeaderShim, controlWatch16s}
+		controlIntrospect503, controlIntrospectHang, controlBaseline, controlHeaderShim, controlWatch16s,
+		controlJSONJWS}
 	if !slices.Contains(known, o.control) {
 		fmt.Fprintf(os.Stderr, "revocation-probe: --control %q is none of %s\n", o.control, strings.Join(known[1:], ", "))
 		return 2
