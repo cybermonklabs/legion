@@ -106,6 +106,7 @@ func standing(issue record.Issue, atChecker bool) record.Issue {
 // still read by phase (workflow's startAgent) and is none for step until the workflow's own task
 // reads the role there.
 func TestTheAdmissionReadsTheRunningDeploymentRole(t *testing.T) {
+	t.Parallel()
 	t.Run("a promotion starts the checker", func(t *testing.T) {
 		pool, admission, engine := seedFinishingTree(t)
 		const atStep = planning
