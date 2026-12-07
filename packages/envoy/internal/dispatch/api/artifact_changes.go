@@ -157,7 +157,7 @@ func (s *server) writeArtifactChanges(w http.ResponseWriter, r *http.Request, ar
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	changes, err := compareVersions(before, after)
+	changes, err := compareVersions(before, after, nil)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -254,21 +254,23 @@ type cutBlock struct {
 }
 
 // compareVersions is the change set from the stored markdown before to the stored markdown after
-// (artifactChanges), its document and version numbers left for the caller to fill in.
+// (artifactChanges), its document and version numbers left for the caller to fill in. reads is
+// told what each step of the cut of each version's typed blocks reads (writtenIDs' reads); nil,
+// which every request passes, counts nothing.
 //
 // It names what differs first (nameChanges), and then says whether the change set is unchanged,
 // here and in no other place: one that is not decision-only and names no unit and no block is
 // unchanged, whatever its two texts were. So no pair of texts can answer a change that names
 // nothing. Two stored texts that are the same are never parsed, since they cut to one text and
 // name nothing, and the same line makes them unchanged.
-func compareVersions(before, after string) (artifactChanges, error) {
+func compareVersions(before, after string, reads func(bytes int)) (artifactChanges, error) {
 	changes := artifactChanges{Sections: []artifactSectionChange{}, Blocks: []artifactBlockChange{}}
 	if before != after {
-		earlier, err := readCutVersion(before)
+		earlier, err := readCutVersion(before, reads)
 		if err != nil {
 			return artifactChanges{}, err
 		}
-		later, err := readCutVersion(after)
+		later, err := readCutVersion(after, reads)
 		if err != nil {
 			return artifactChanges{}, err
 		}
@@ -364,8 +366,8 @@ func keyRuns(earlier, later []cutUnit) {
 // readCutVersion parses one stored version with the parser every read of a stored text uses
 // (pmdoc.ParseRendering, as typedBlocksIn parses), cuts its ask blocks out of the tree
 // (docs.WithoutAskBlocks) and renders what is left once, with the offset of every block in that
-// text.
-func readCutVersion(markdown string) (cutVersion, error) {
+// text. reads is told what the cut of its typed blocks reads (cutTypedBlocks).
+func readCutVersion(markdown string, reads func(bytes int)) (cutVersion, error) {
 	tree, err := pmdoc.ParseRendering(markdown)
 	if err != nil {
 		return cutVersion{}, err
@@ -375,7 +377,7 @@ func readCutVersion(markdown string) (cutVersion, error) {
 	if err != nil {
 		return cutVersion{}, err
 	}
-	return cutVersion{text: text, units: cutUnits(cut, text, offsets), blocks: cutTypedBlocks(cut, markdown)}, nil
+	return cutVersion{text: text, units: cutUnits(cut, text, offsets), blocks: cutTypedBlocks(cut, markdown, reads)}, nil
 }
 
 // cutUnits cuts a version's cut text into its top-level units, in document order: its `##`
@@ -468,8 +470,9 @@ func cutUnits(doc *pmdoc.Node, text string, offsets []pmdoc.BlockOffset) []cutUn
 // The stored text is read once, at the first typed block, and each block's id is then looked up
 // in what that read found (writtenIDs), with the answer a search of the whole text for it would
 // give. So the work grows with the text's size, never with its size times its blocks, and every
-// request reads two versions.
-func cutTypedBlocks(doc *pmdoc.Node, stored string) []cutBlock {
+// request reads two versions. reads is told what each step of that read and of each look-up reads
+// (writtenIDs' reads); nil, which every request passes, counts nothing.
+func cutTypedBlocks(doc *pmdoc.Node, stored string, reads func(bytes int)) []cutBlock {
 	var written *writtenIDs
 	var blocks []cutBlock
 	pmdoc.Walk(doc, func(node *pmdoc.Node) bool {
@@ -477,7 +480,7 @@ func cutTypedBlocks(doc *pmdoc.Node, stored string) []cutBlock {
 			return true
 		}
 		if written == nil {
-			written = writtenIDsIn(stored)
+			written = writtenIDsIn(stored, reads)
 		}
 		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); written.names(id) {
 			blocks = append(blocks, cutBlock{id: id, node: node})
@@ -492,22 +495,31 @@ func cutTypedBlocks(doc *pmdoc.Node, stored string) []cutBlock {
 // of the characters a written `#id` cannot hold, `#` among them, or `id="…"`, the id's `"` written
 // as a character reference. shortcuts is the text after each `#` of the stored text up to its next
 // `#` or its end, sorted, and quoted is the text between each `id="` and the first `"` after it.
+//
+// reads, where a test passes it, is told how many bytes each step of the typed-block cut that
+// made it reads at most (readOf): each step of the scan of the stored text (writtenIDsIn), each
+// comparison of two texts (compareWritten), and each look up of a written id (names). A test
+// bounds that work by the size of the text, as pmdoc's counted growth rows (countedVerdict, in
+// pmdoc/counted_verdict_test.go) bound a parse's and a render's: by counting what the cut does
+// rather than timing it on a machine another process may load. Every cut a request makes leaves
+// it nil.
 type writtenIDs struct {
 	shortcuts []string
 	quoted    map[string]struct{}
+	reads     func(bytes int)
 }
 
 // writtenIDsIn reads stored once, from its first byte to its last, for its `#`s and its `"`s
 // (writtenIDs). A `"` closes the value of the `id="` before it, and is itself the end of an `id="`
 // that opens the next value when `id=` stands before it: `id="aid="b"` holds both `id="aid="` and
 // `id="b"`. A text after a `#` that is empty holds no id, since every id written after a `#` has a
-// character, and is not kept. Each step of the scan tells writtenIDReads what it reads: each
+// character, and is not kept. Each step of the scan tells reads what it reads (readOf): each
 // search for the next `#` or `"`, which reads up to and with the byte it finds, or to the text's
 // end where it finds none, each value it keeps, and the `id=` it looks for before each `"`. So the
 // counted total is the scan's own work, and a scan that read the text again for each id would
 // count each of those reads.
-func writtenIDsIn(stored string) *writtenIDs {
-	written := &writtenIDs{quoted: map[string]struct{}{}}
+func writtenIDsIn(stored string, reads func(bytes int)) *writtenIDs {
+	written := &writtenIDs{quoted: map[string]struct{}{}, reads: reads}
 	// hash is where the last `#` stands and value where the open `id="` value starts, -1 for none.
 	hash, value := -1, -1
 	shortcut := func(end int) {
@@ -518,10 +530,10 @@ func writtenIDsIn(stored string) *writtenIDs {
 	for at := 0; at < len(stored); at++ {
 		next := strings.IndexAny(stored[at:], `#"`)
 		if next < 0 {
-			readOf(len(stored) - at)
+			written.readOf(len(stored) - at)
 			break
 		}
-		readOf(next + 1)
+		written.readOf(next + 1)
 		at += next
 		if stored[at] == '#' {
 			shortcut(at)
@@ -529,17 +541,17 @@ func writtenIDsIn(stored string) *writtenIDs {
 			continue
 		}
 		if value >= 0 {
-			readOf(at - value)
+			written.readOf(at - value)
 			written.quoted[stored[value:at]] = struct{}{}
 			value = -1
 		}
-		readOf(min(at, len("id=")))
+		written.readOf(min(at, len("id=")))
 		if strings.HasSuffix(stored[:at], "id=") {
 			value = at + 1
 		}
 	}
 	shortcut(len(stored))
-	slices.SortFunc(written.shortcuts, compareWritten)
+	slices.SortFunc(written.shortcuts, written.compareWritten)
 	return written
 }
 
@@ -554,38 +566,30 @@ func writtenIDsIn(stored string) *writtenIDs {
 func (written *writtenIDs) names(id string) bool {
 	spelled := pmdoc.TypedBlockIDAttribute(id)
 	if shortcut, ok := strings.CutPrefix(spelled, "#"); ok {
-		at, _ := slices.BinarySearchFunc(written.shortcuts, shortcut, compareWritten)
+		at, _ := slices.BinarySearchFunc(written.shortcuts, shortcut, written.compareWritten)
 		if at == len(written.shortcuts) {
 			return false
 		}
-		readOf(len(shortcut))
+		written.readOf(len(shortcut))
 		return strings.HasPrefix(written.shortcuts[at], shortcut)
 	}
 	quoted := strings.TrimSuffix(strings.TrimPrefix(spelled, `id="`), `"`)
-	readOf(len(quoted))
+	written.readOf(len(quoted))
 	_, held := written.quoted[quoted]
 	return held
 }
 
 // compareWritten is strings.Compare, which reads at most the shorter of the two texts, and tells
-// writtenIDReads so.
-func compareWritten(a, b string) int {
-	readOf(min(len(a), len(b)))
+// written's reads so.
+func (written *writtenIDs) compareWritten(a, b string) int {
+	written.readOf(min(len(a), len(b)))
 	return strings.Compare(a, b)
 }
 
-// writtenIDReads, while a test sets it, is told how many bytes each step of a typed-block cut
-// reads at most: each step of the scan of the stored text (writtenIDsIn), each comparison of two
-// texts (compareWritten), and each look up of a written id (writtenIDs.names). A test bounds that
-// work by the size of the text, as pmdoc's counted growth rows (countedVerdict, in
-// pmdoc/counted_verdict_test.go) bound a parse's and a render's: by counting what the cut does
-// rather than timing it on a machine another process may load. The server leaves it nil.
-var writtenIDReads func(bytes int)
-
-// readOf tells writtenIDReads, when a test has set it, of a read of bytes bytes.
-func readOf(bytes int) {
-	if writtenIDReads != nil {
-		writtenIDReads(bytes)
+// readOf tells written's reads, where a test passed it, of a read of bytes bytes.
+func (written *writtenIDs) readOf(bytes int) {
+	if written.reads != nil {
+		written.reads(bytes)
 	}
 }
 

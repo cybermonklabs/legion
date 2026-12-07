@@ -11,7 +11,6 @@ import (
 
 	"golang.org/x/sync/errgroup"
 
-	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -38,13 +37,16 @@ import (
 // (ciReadBound), which runs on the server's clock.
 const ciReadDeadline = 10 * time.Second
 
-// ciReadBound is ctx bounded by ciReadDeadline on c, the server's clock (s.clock(): Deps.Clock,
-// the real clock in production), the bound of each read of GitHub a results read makes: the reads
-// of every head together (readCIHeads), and each head's read inside it (readCIRuns). A var so a
-// test can end a bound on an event of its own, once the reads it waits for have ended, and never
-// on a clock a stopped scheduler runs past.
-var ciReadBound = func(ctx context.Context, c clock.Clock) (context.Context, context.CancelFunc) {
-	return c.WithTimeout(ctx, ciReadDeadline)
+// ciReadBound is ctx bounded by ciReadDeadline on s's clock (s.clock(): Deps.Clock, the real
+// clock in production), the bound of each read of GitHub a results read makes: the reads of every
+// head together (readCIHeads), and each head's read inside it (readCIRuns). A server whose test
+// set ciReadHold bounds each read by that instead, so the test can end a bound on an event of its
+// own, once the reads it waits for have ended, and never on a clock a stopped scheduler runs past.
+func (s *server) ciReadBound(ctx context.Context) (context.Context, context.CancelFunc) {
+	if s.ciReadHold != nil {
+		return s.ciReadHold(ctx)
+	}
+	return s.clock().WithTimeout(ctx, ciReadDeadline)
 }
 
 // ciHeadReadConcurrency is how many heads' check runs one results read reads at one time: the
@@ -450,7 +452,7 @@ type ciHeadRead struct {
 // time, all under one ciReadDeadline: a head whose read did not end by then answers its error,
 // and every other head keeps its own answer. Each answer is at the index of its head.
 func (s *server) readCIHeads(ctx context.Context, heads []delivery.NewestHead, names map[string]struct{}) []ciHeadRead {
-	ctx, cancel := ciReadBound(ctx, s.clock())
+	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
 	reads := make([]ciHeadRead, len(heads))
 	group, groupCtx := errgroup.WithContext(ctx)
@@ -546,7 +548,7 @@ func (s *server) readCIRuns(ctx context.Context, head delivery.NewestHead, names
 	if err != nil {
 		return nil, fmt.Errorf("the pull request row's %w", err)
 	}
-	ctx, cancel := ciReadBound(ctx, s.clock())
+	ctx, cancel := s.ciReadBound(ctx)
 	defer cancel()
 	runs, err := s.readCIRunPages(ctx, owner, repo, head.HeadSHA, names)
 	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {

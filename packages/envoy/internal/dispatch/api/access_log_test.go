@@ -672,7 +672,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		// it runs under a budget of the wall clock (searchFallbackAllowance), which a loaded machine
 		// must not end before the fallback answers: the row sets it past the run.
 		served.searchFallbackBudget = pastTheRun
-		endSearchStatementsAt(t, 100*time.Millisecond)
+		endSearchStatementsAt(t, served, 100*time.Millisecond)
 		release := holdMeaningStatements(t, database)
 		defer release()
 		query := url.Values{"q": {"lighthouse"}, "kind": {"issue"}}
@@ -692,7 +692,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		// The warning this row reads is logged only while the fallback's budget has not ended
 		// (runMeaningSearchWithFallback), so the row sets that budget past the run as well.
 		served.searchFallbackBudget = pastTheRun
-		endSearchStatementsAt(t, bound)
+		endSearchStatementsAt(t, served, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
 		t.Cleanup(func() { searchKeywordScan = settings })
@@ -718,7 +718,7 @@ func TestASearchsRequestLineNamesItsKeyAndShape(t *testing.T) {
 		// ended when it failed, however late the search reads the failure.
 		const hedge, bound = 100 * time.Millisecond, 2 * time.Second
 		w := newHedgeWorld(t, hedge)
-		endSearchStatementsAt(t, bound)
+		endSearchStatementsAt(t, w.served, bound)
 		settings := searchKeywordScan
 		searchKeywordScan = []string{`set local statement_timeout = 'not a duration'`}
 		t.Cleanup(func() { searchKeywordScan = settings })

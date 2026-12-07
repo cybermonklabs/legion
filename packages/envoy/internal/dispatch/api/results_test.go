@@ -3780,10 +3780,18 @@ func (f *checkRunsFake) serve(w http.ResponseWriter, r *http.Request) {
 // resultsGitHubCheckRuns is resultsGitHub over acme/widgets whose check runs fake lists.
 func resultsGitHubCheckRuns(t *testing.T) (http.Handler, *store.Store, *checkRunsFake) {
 	t.Helper()
-	fake := newCheckRunsFake()
-	handler, database, _ := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
-		func(string, string) (int, string) { return http.StatusOK, "diverged" }, fake.serve)
+	handler, database, fake, _ := resultsGitHubCheckRunsServed(t)
 	return handler, database, fake
+}
+
+// resultsGitHubCheckRunsServed is resultsGitHubCheckRuns answering also the server its handler
+// mounts, for a test that holds that server's reads of GitHub (holdCIReadBounds).
+func resultsGitHubCheckRunsServed(t *testing.T) (http.Handler, *store.Store, *checkRunsFake, *server) {
+	t.Helper()
+	fake := newCheckRunsFake()
+	handler, database, served := resultsGitHubServed(t, map[string]bool{"acme/widgets": true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "diverged" }, fake.serve)
+	return handler, database, fake, served
 }
 
 // ciRunCompletedAt is when every concluded run of these tests concluded.
@@ -3973,8 +3981,8 @@ func assertUnread(t *testing.T, check model.CheckBlock, words ...string) {
 // bound is what ends it, and the detail names that deadline. The GitHub client's own bound on a
 // call (githubapp.RequestTimeout) is left as production sets it.
 func TestCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
-	// Not parallel: it swaps the package variable ciReadBound through holdCIReadBounds.
-	handler, database, fake := resultsGitHubCheckRuns(t)
+	t.Parallel()
+	handler, database, fake, served := resultsGitHubCheckRunsServed(t)
 	issue := issueInRepository(t, handler, "RESCU", "acme/widgets", "Unread")
 	uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", ciCheckBlock("c1", ciCheckKept))
 	writeHead(t, database, "acme/widgets", 7, headCommit, "open", issue.Key)
@@ -3987,7 +3995,7 @@ func TestCIResultIsUnreadWhenGitHubCannotBeRead(t *testing.T) {
 	fake.failWith(0)
 	// A read held until its caller gives up: the test ends the read's bound as ciReadDeadline would,
 	// once the read has reached GitHub, so no clock decides whether the read ended in time.
-	bounds := holdCIReadBounds(t)
+	bounds := holdCIReadBounds(t, served)
 	held := fake.holdEveryRead(t)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {

@@ -763,6 +763,17 @@ type server struct {
 	// own share of the bound (searchBoundsAtACut). Only a test sets it, so a row whose verdict
 	// needs the fallback to run is not a race against one second of wall clock.
 	searchFallbackBudget time.Duration
+	// searchBound overrides the bound each regular search statement runs under
+	// (statementBound); zero, which every server the deployment builds leaves it, means
+	// SearchStatementBound. Only a test sets it (endSearchStatementsAt), so a statement the test
+	// holds is ended at a bound of its own rather than at production's fifteen seconds, on that
+	// test's server alone and on no server of the tests beside it.
+	searchBound time.Duration
+	// searchCutKeywordBudget overrides the part of the bound a search at a cut keeps for the
+	// keyword statement its meaning timeout falls back to (searchBoundsAtACut); zero, which every
+	// server the deployment builds leaves it, means searchKeywordBudgetAtACut. Only a test sets
+	// it, beside searchBound (splitSearchStatementsAtACut).
+	searchCutKeywordBudget time.Duration
 	// sweepBatch overrides deliverySweepBatch, how many attempts of each kind one pass of the
 	// delivery sweep reads (sweepBatchSize); zero, which every server the deployment builds leaves
 	// it, means deliverySweepBatch. Only a test sets it, so a row that fills a batch to prove what a
@@ -859,6 +870,12 @@ type server struct {
 	// an answer is believed for is the test's choice rather than a wait of that span on the wall
 	// clock.
 	resultsClock func() time.Time
+	// ciReadHold replaces the bound of each read of GitHub a results read makes (ciReadBound);
+	// nil, which every server the deployment builds leaves it, bounds each read by ciReadDeadline
+	// on the server's clock. Only a test sets it (holdCIReadBounds), to end a read's bound on an
+	// event of its own once the reads it waits for have ended, never on a clock a stopped
+	// scheduler runs past, on that test's server alone.
+	ciReadHold func(ctx context.Context) (context.Context, context.CancelFunc)
 	// repeatFoundInFlight is called when the keyed layer finds a repeat's key held by a first
 	// request still running, before it reads a byte of the repeat's body; nil, which every server
 	// the deployment builds leaves it, calls nothing. Only a test sets it, to send the rest of a
