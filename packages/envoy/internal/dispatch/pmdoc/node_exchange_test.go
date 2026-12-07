@@ -1593,14 +1593,17 @@ func TestExchangeCarriesTheSpansTheEditorStores(t *testing.T) {
 		{"column widths more than the columns the cell spans", 1, []any{120, 80}},
 		{"a column span its widths do not cover", 2, []any{120}},
 	} {
-		cells := make([]*Node, stored.colspan)
-		for index := range cells {
-			cells[index] = cell("table_cell", fmt.Sprintf("under-%d", index), 1, 1, nil)
-		}
-		table := &Node{Type: "table", Attrs: Attrs{BlockIDAttr: "t"}, Children: []*Node{
-			row("table_header_row", "head", cell("table_header", "spanning", stored.colspan, 1, stored.colwidth)),
-			row("table_row", "body", cells...),
-		}}
-		roundTripExchange(t, stored.name, &Node{Type: "doc", Children: []*Node{table}})
+		t.Run(stored.name, func(t *testing.T) {
+			t.Parallel()
+			cells := make([]*Node, stored.colspan)
+			for index := range cells {
+				cells[index] = cell("table_cell", fmt.Sprintf("under-%d", index), 1, 1, nil)
+			}
+			table := &Node{Type: "table", Attrs: Attrs{BlockIDAttr: "t"}, Children: []*Node{
+				row("table_header_row", "head", cell("table_header", "spanning", stored.colspan, 1, stored.colwidth)),
+				row("table_row", "body", cells...),
+			}}
+			roundTripExchange(t, stored.name, &Node{Type: "doc", Children: []*Node{table}})
+		})
 	}
 }
