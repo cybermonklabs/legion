@@ -94,7 +94,7 @@ func Watch(t testing.TB, bound Bound) {
 	}
 	started := time.Now()
 	if bound.Site == "" {
-		bound.Site = callSite()
+		bound.Site = CallerSite(packagePrefix)
 	}
 	w.bounds = append(w.bounds, observedBound{
 		Bound:         bound,
@@ -227,12 +227,17 @@ func watcherKey(t testing.TB) any {
 
 func clockOf(t time.Time) string { return t.UTC().Format("15:04:05.000Z") }
 
-func callSite() string {
+// CallerSite is the source line, as file:line, that asked a package for a bound: the first frame
+// of the calling goroutine's stack, from CallerSite's caller on, whose function does not begin with
+// prefix, or whose file is a _test.go file. A member that takes its bound from another member of
+// its package so names its own caller's line, at whatever depth the bound was taken. It reads the
+// first 32 frames, and is "an unknown line" where none of them is such a frame.
+func CallerSite(prefix string) string {
 	pcs := make([]uintptr, 32)
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
 	for {
 		frame, more := frames.Next()
-		if !strings.HasPrefix(frame.Function, packagePrefix) || strings.HasSuffix(frame.File, "_test.go") {
+		if !strings.HasPrefix(frame.Function, prefix) || strings.HasSuffix(frame.File, "_test.go") {
 			return filepath.Base(frame.File) + ":" + fmt.Sprint(frame.Line)
 		}
 		if !more {
@@ -241,4 +246,5 @@ func callSite() string {
 	}
 }
 
+// packagePrefix begins the name of each function of this package, for Watch's CallerSite.
 var packagePrefix = reflect.TypeOf(watcher{}).PkgPath() + "."

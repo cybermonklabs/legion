@@ -53,7 +53,7 @@
 // after that line only where no give-up of the binary has printed them yet (shared.Diagnostics).
 // A wait with a failure text of its own that takes its bound from Bounded, Remaining, Left or
 // Context gets the same stacks, read at that bound's end and printed when its test fails
-// (watchBound).
+// (shared.Watch).
 //
 // # The waits
 //
@@ -171,7 +171,7 @@ func Eventually(t testing.TB, what string, holds func() bool) {
 func eventuallyEnd(t testing.TB, now time.Time) (end time.Time, when, description string) {
 	end, when, description = now.Add(time.Minute), afterTheMinute, "Eventually's one minute"
 	if deadline, bounded := deadlineOf(t); bounded && deadline.Add(-eventuallySpare).Before(end) {
-		end, when, description = deadline.Add(-eventuallySpare), aSecondBeforeTheDeadline, "the test binary's deadline less "+eventuallySpare.String()
+		end, when, description = deadline.Add(-eventuallySpare), aSecondBeforeTheDeadline, shared.DeadlineLess(eventuallySpare)
 	}
 	return end, when, description
 }
@@ -203,7 +203,6 @@ func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan
 	t.Helper()
 	started := currentClock().Now()
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !started.Before(end)
 	var expired <-chan time.Time
 	over := false
 	for {
@@ -212,7 +211,7 @@ func UntilChanged[T any](t testing.TB, what string, read func() (T, bool, <-chan
 			return value
 		}
 		if over || bounded && !currentClock().Now().Before(end) {
-			gaveUp(t, what, started, end, spent, func() string { return describe(value) })
+			gaveUp(t, what, started, end, func() string { return describe(value) })
 			return value
 		}
 		// The end's timer is armed once, only once a reading before the end did not hold, as an
@@ -235,12 +234,11 @@ func Receive[T any](t testing.TB, what string, ch <-chan T) T {
 	t.Helper()
 	started := currentClock().Now()
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !started.Before(end)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	value, ok := received(ch, expired)
 	if !ok {
-		gaveUp(t, what, started, end, spent, nil)
+		gaveUp(t, what, started, end, nil)
 	}
 	return value
 }
@@ -331,7 +329,6 @@ func Next[T any](t testing.TB, what string, s *Stream[T], match func(T) bool) T 
 	t.Helper()
 	started := currentClock().Now()
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !started.Before(end)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	var last T
@@ -356,7 +353,7 @@ func Next[T any](t testing.TB, what string, s *Stream[T], match func(T) bool) T 
 			over = true
 		}
 	}
-	gaveUp(t, what, started, end, spent, func() string {
+	gaveUp(t, what, started, end, func() string {
 		if !seen {
 			return "none"
 		}
@@ -387,8 +384,8 @@ func deadlineOf(t testing.TB) (time.Time, bool) {
 
 // Context gives a context whose deadline is the binary's deadline less the margin (GiveUpAt),
 // cancelled when t ends. Under -timeout 0 it has no deadline. Its deadline is watched
-// (watchBound): a test that fails after a call under it gave up prints the goroutine stacks as that
-// deadline came.
+// (shared.Watch): a test that fails after a call under it gave up prints the goroutine stacks as
+// that deadline came.
 func Context(t testing.TB) context.Context {
 	end, bounded := GiveUpAt(t)
 	if !bounded {
@@ -396,7 +393,7 @@ func Context(t testing.TB) context.Context {
 		t.Cleanup(cancel)
 		return ctx
 	}
-	watchBound(t, "Context", end, false, "the test binary's deadline less "+margin.String(), callerSite())
+	shared.Watch(t, shared.Bound{Function: "Context", End: end, EndDescription: shared.DeadlineLess(margin), Site: callerSite()})
 	ctx, cancel := context.WithDeadline(context.Background(), end)
 	t.Cleanup(cancel)
 	return ctx
@@ -411,7 +408,6 @@ func Span(t testing.TB, d time.Duration, why string) {
 	requireWhy(t, "Span", why, whyNoProofReaches)
 	started := currentClock().Now()
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !started.Before(end)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	span := time.NewTimer(d)
@@ -419,7 +415,7 @@ func Span(t testing.TB, d time.Duration, why string) {
 	select {
 	case <-span.C:
 	case <-expired:
-		gaveUp(t, fmt.Sprintf("the end of a %s span (%s)", d, why), started, end, spent, nil)
+		gaveUp(t, fmt.Sprintf("the end of a %s span (%s)", d, why), started, end, nil)
 	}
 }
 
@@ -433,7 +429,6 @@ func Quiet[T any](t testing.TB, what string, ch <-chan T, d time.Duration, why s
 	requireWhy(t, "Quiet", why, whyNoProofReaches)
 	started := currentClock().Now()
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !started.Before(end)
 	expired, stop := expiryAt(end, bounded)
 	defer stop()
 	span := time.NewTimer(d)
@@ -447,7 +442,7 @@ func Quiet[T any](t testing.TB, what string, ch <-chan T, d time.Duration, why s
 		t.Fatalf("testwait: %s: %s yielded %+v within %s, where it was to stay quiet (%s)", t.Name(), what, value, d, why)
 	case <-span.C:
 	case <-expired:
-		gaveUp(t, fmt.Sprintf("the end of a %s quiet span of %s (%s)", d, what, why), started, end, spent, nil)
+		gaveUp(t, fmt.Sprintf("the end of a %s quiet span of %s (%s)", d, what, why), started, end, nil)
 	}
 }
 
@@ -506,9 +501,8 @@ func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 	t.Helper()
 	started := currentClock().Now()
 	end, bounded := GiveUpAt(t)
-	spent := bounded && !started.Before(end)
 	if !asked(end, bounded, holds) {
-		gaveUp(t, what, started, end, spent, reading)
+		gaveUp(t, what, started, end, reading)
 	}
 }
 
@@ -649,12 +643,13 @@ func announce(name, what, when string, reading func() string) string {
 
 // gaveUp ends a wait in t that the margin ended: it announces the failure, then fails t with the
 // same text through the shared tail (fail), which, once t has failed, prints the wait's
-// diagnostics after that line. started is when the wait began on the waits' clock, end the moment
-// it gave up at (GiveUpAt), and spent whether started was not before end; the diagnostics take the
-// moment it gave up from the same clock, now, so the spans they print are that clock's. reading is
-// the wait's last reading, or nil for a wait that has none.
-func gaveUp(t testing.TB, what string, started, end time.Time, spent bool, reading func() string) {
+// diagnostics after that line. started is when the wait began on the waits' clock and end the
+// moment it gave up at (GiveUpAt); the wait is spent where started was not before end. Each caller
+// gives up only when it has an end (bounded). The diagnostics take the moment it gave up from the
+// same clock, now, so the spans they print are that clock's. reading is the wait's last reading,
+// or nil for a wait that has none.
+func gaveUp(t testing.TB, what string, started, end time.Time, reading func() string) {
 	t.Helper()
 	text := announce(t.Name(), what, beforeTheDeadline, reading)
-	fail(t, text, shared.Wait{What: what, Began: started, End: end, GaveUp: currentClock().Now(), Spent: spent, EndDescription: "the test binary's deadline less " + margin.String()})
+	fail(t, text, shared.Wait{What: what, Began: started, End: end, GaveUp: currentClock().Now(), Spent: !started.Before(end), EndDescription: shared.DeadlineLess(margin)})
 }

@@ -37,7 +37,7 @@ var deadlineOf = (*testing.T).Deadline
 // its end prints (diagnostics): that its give-up is collateral, and the longest completed testwait
 // wait recorded so far, or that none is recorded yet, then the goroutine stacks where no give-up of
 // the binary has printed them yet. Otherwise the span it gives ends at the deadline less
-// giveUpMargin, which is watched (watchBound): a test that fails after its wait gave up there
+// giveUpMargin, which is watched (shared.Watch): a test that fails after its wait gave up there
 // prints the goroutine stacks as that moment came. It calls t.Fatalf, so it must be called from
 // the goroutine running the test.
 func Remaining(t *testing.T) time.Duration {
@@ -52,8 +52,8 @@ func Remaining(t *testing.T) time.Duration {
 	if left <= giveUpMargin {
 		text := fmt.Sprintf("testwait.Remaining: the test binary's deadline %s is %s away, less than the %s margin a wait leaves its test to fail in and run its cleanups",
 			deadline.Format(time.RFC3339Nano), left.Round(time.Millisecond), giveUpMargin)
-		fail(t, text, shared.Wait{Began: started, End: end, Spent: true, EndDescription: "the test binary's deadline less " + giveUpMargin.String()})
+		fail(t, text, shared.Wait{Began: started, End: end, Spent: true, EndDescription: shared.DeadlineLess(giveUpMargin)})
 	}
-	watchBound(t, "Remaining", end, false, "the test binary's deadline less "+giveUpMargin.String(), callerSite())
+	shared.Watch(t, shared.Bound{Function: "Remaining", End: end, EndDescription: shared.DeadlineLess(giveUpMargin), Site: callerSite()})
 	return left - giveUpMargin
 }

@@ -38,7 +38,7 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 		deadline, _ := t.Deadline()
 		text := err.Error()
 		_, _ = os.Stderr.WriteString(text + "\n")
-		fail(t, text, shared.Wait{Began: started, End: deadline.Add(-spare), Spent: true, EndDescription: "the test binary's deadline less " + spare.String()})
+		fail(t, text, shared.Wait{Began: started, End: deadline.Add(-spare), Spent: true, EndDescription: shared.DeadlineLess(spare)})
 	}
 	return left
 }
@@ -47,7 +47,7 @@ func Remaining(t *testing.T, spare time.Duration) time.Duration {
 // a goroutine other than the test's, where t.Fatal would end the hook rather than the test: with
 // spare or less of the deadline left it fails nothing and returns, as an error, the line Remaining
 // fails with, "testwait: <test>: " and the cause (spent). Otherwise the span it gives ends at the
-// deadline less spare, which is watched (watchBound): a test that fails after its wait gave up
+// deadline less spare, which is watched (shared.Watch): a test that fails after its wait gave up
 // there prints the goroutine stacks as that moment came.
 // A2's callers still use this; A2 deletes it with its last caller.
 func Left(t *testing.T, spare time.Duration) (time.Duration, error) {
@@ -64,7 +64,7 @@ func leftOf(t *testing.T, spare time.Duration, fn, site string) (time.Duration, 
 		timeout, known := binaryTimeout()
 		return 0, errors.New(oneLine.Replace("testwait: " + t.Name() + ": " + spent(left, spare, timeout, known)))
 	}
-	watchBound(t, fn, deadline.Add(-spare), false, "the test binary's deadline less "+spare.String(), site)
+	shared.Watch(t, shared.Bound{Function: fn, End: deadline.Add(-spare), EndDescription: shared.DeadlineLess(spare), Site: site})
 	return left - spare, nil
 }
 

@@ -24,10 +24,6 @@ func fail(t testing.TB, text string, wait shared.Wait) {
 	shared.Fail(t, text, wait)
 }
 
-func watchBound(t testing.TB, function string, end time.Time, span bool, endDescription, site string) {
-	shared.Watch(t, shared.Bound{Function: function, End: end, Span: span, EndDescription: endDescription, Site: site})
-}
-
 // callerSite is the source line that asked an internal testwait helper for a bound.
 func callerSite() string {
 	_, file, line, _ := runtime.Caller(2)

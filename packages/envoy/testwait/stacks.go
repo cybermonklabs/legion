@@ -42,6 +42,12 @@ type Wait struct {
 	When string
 }
 
+// DeadlineLess is the EndDescription of a Wait or a Bound that ends at the test binary's deadline
+// less spare.
+func DeadlineLess(spare time.Duration) string {
+	return "the test binary's deadline less " + spare.String()
+}
+
 // waited is a completed wait that can explain a later one that begins after its end.
 type waited struct {
 	test, what string
