@@ -330,13 +330,13 @@ func WithSessionClock(now func() time.Time) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) { o.now = now }
 }
 
-// WithSessionRequestWait sets the JetStream MaxWait OpenSessionRegistry gives its handle, which
-// bounds every bucket open, read, write, age update and cache watch the registry makes on it,
-// sessionBucketRequestWait (10 s) unless a test sets it, except the delete-marker read of
-// GetLatest on a key that is missing, which waits the owning bus client's request wait
-// (bus.WithRequestWait) and bus.RequestTimeout where none owns the connection: a test whose rows
-// need each call answered sets the time left to its shared give-up here and on that client, so a
-// call the server answers late is not ended at 10 s. A d of zero or less keeps
+// WithSessionRequestWait sets the JetStream MaxWait of the handle OpenSessionRegistry opens and
+// of its watcher's move (Rewatch). It bounds every bucket open, read, write, age update and cache
+// watch the registry makes on it, sessionBucketRequestWait (10 s) unless a test sets it, except the
+// delete-marker read of GetLatest on a key that is missing. That read waits the owning bus
+// client's request wait (bus.WithRequestWait), or bus.RequestTimeout where none owns the connection.
+// A test whose rows need each call answered sets the time left to its shared give-up here and on
+// that client, so a call the server answers late is not ended at 10 s. A d of zero or less keeps
 // sessionBucketRequestWait. No deployment sets it.
 func WithSessionRequestWait(d time.Duration) SessionRegistryOption {
 	return func(o *sessionRegistryOpts) {
@@ -596,7 +596,7 @@ func OpenSessionRegistry(ctx context.Context, conn *nats.Conn, options ...Sessio
 		log:               opts.log,
 	}
 	r.cache = newSessionCopy(r)
-	r.watcher = kvwatch.New("session registry", kv, sessionCache{r}, kvwatch.WithLogger(opts.log))
+	r.watcher = kvwatch.New("session registry", kv, sessionCache{r}, kvwatch.WithLogger(opts.log), kvwatch.WithRequestWait(opts.requestWait))
 	// The watcher populates the cache asynchronously. A synchronous Keys()+per-key Get() loop
 	// blocks for seconds when the KV stream leader is on a remote node.
 	r.watcher.Start()

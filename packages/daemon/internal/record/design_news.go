@@ -40,8 +40,8 @@ const (
 type DesignTold struct {
 	Issue    string
 	Audience DesignAudience
-	// Agent is the agent whose record a holder row is: the name of the agent of a step of the issue
-	// in the issue's generation (RunningStep.Agent). It is "" for the architect's row, and for the
+	// Agent is the agent whose record a holder row is: the agent of a step of the issue in the
+	// issue's generation, by RunningStep.RunsAsAgent. It is "" for the architect's row, and for the
 	// issue's own holder record: the record of a step of the key owner, whose agent has no name on
 	// the issue, and the record store migration 20261201070351_design_news_agents keeps for an issue
 	// whose phase no agent holds. A holder agent with no row of its own reads and writes the issue's
@@ -327,9 +327,9 @@ const (
 	UntoldHeldBack UntoldReason = "held-back"
 )
 
-// MemberNews is what one agent of a step of a member is owed (Agent, as RunningStep.Agent names
-// it, "" for the issue's own record): the items its record has not taken, none where its record
-// owes the opening alone (OwedNews).
+// MemberNews is what one agent of a step of a member is owed (Agent, as RunningStep.RunsAsAgent
+// names it, "" for the issue's own record): the items its record has not taken, none where its
+// record owes the opening alone (OwedNews).
 type MemberNews struct {
 	Issue string
 	Agent claim.Agent
@@ -489,18 +489,18 @@ type newsRecord struct {
 }
 
 // newsRecords is each record OwedNews weighs member on: the own record (ToldRow) of the agent of
-// each of member's running steps (Issue.Running, RunningStep.Agent), each agent once, in task id
-// order, a held step's and an architect's step's among them, so a member held or in accepting is
-// named by the record of the agent of the step it holds; and, for a member that runs no step, every
-// holder record of the issue folded into one (foldedTold), under the issue's own record's agent
-// (""), which says why it is owed nothing (untold): each credit raised the record of the agent it
-// went to, and each write of the opening reached the record of the agent it was written for, so no
-// one of them holds what the issue took.
+// each of member's running steps (Issue.Running, by RunningStep.RunsAsAgent), each agent once, in
+// task id order, a held step's and an architect's step's among them, so a member held or in
+// accepting is named by the record of the agent of the step it holds; and, for a member that runs
+// no step, every holder record of the issue folded into one (foldedTold), under the issue's own
+// record's agent (""), which says why it is owed nothing (untold): each credit raised the record of
+// the agent it went to, and each write of the opening reached the record of the agent it was
+// written for, so no one of them holds what the issue took.
 func newsRecords(told []DesignTold, member Issue) []newsRecord {
 	var records []newsRecord
 	for _, step := range member.Running {
-		if !slices.ContainsFunc(records, func(weighed newsRecord) bool { return weighed.agent == step.Agent }) {
-			records = append(records, newsRecord{agent: step.Agent, told: ToldRow(told, member.Key, AudienceHolder, step.Agent)})
+		if !slices.ContainsFunc(records, func(weighed newsRecord) bool { return weighed.agent == step.RunsAsAgent }) {
+			records = append(records, newsRecord{agent: step.RunsAsAgent, told: ToldRow(told, member.Key, AudienceHolder, step.RunsAsAgent)})
 		}
 	}
 	if len(records) == 0 {
