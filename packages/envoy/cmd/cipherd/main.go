@@ -171,8 +171,8 @@ func main() {
 	// A subcommand is read before flag.Parse, and serves nothing: it is the whole of what this
 	// process does. Reading it here is what makes an older image refuse `broker end-sessions`
 	// rather than fall through to serving - and so to migrating the database - when a
-	// deployment asks it for a subcommand it does not have (cmd/dispatch/main.go's own
-	// precedent, runSubcommand there).
+	// deployment asks it for a subcommand it does not have (cmd/dispatch's own precedent:
+	// prepareStartup in cmd/dispatch/startup_preflight.go calls runSubcommand first).
 	if len(os.Args) > 1 {
 		os.Exit(runSubcommand(context.Background(), os.Args[1:], os.Stdout, os.Stderr))
 	}
@@ -2077,8 +2077,8 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 // IAM token minter included (openStore), and it binds no listener. It does not migrate: an image
 // older than this subcommand cannot be allowed to boot and migrate the database because a
 // deployment asked it to end some sessions, so the schema is whatever the servers have already
-// applied (cmd/dispatch/main.go's subcommands take the opposite view, and say why: each of them
-// exists to work on a schema it brings up to date first).
+// applied (cmd/dispatch's subcommands, in cmd/dispatch/subcommands.go, take the opposite view, and
+// say why: each of them exists to work on a schema it brings up to date first).
 func endSessions(ctx context.Context, login string, stdout, stderr io.Writer) int {
 	// The form every login comparison in the module is made in (record.CanonicalLogin), and the
 	// form oidc.WorkspaceLogin stores a session under: a login typed in another case ends the
