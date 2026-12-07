@@ -899,8 +899,9 @@ func TestUpdateTaskNamesItsRoundItsMomentInUTCItsReasonsAndTheKeep(t *testing.T)
 }
 
 // The ask of a round over a drift that breaks the pod (runtime.BreakingDrift at the start of the
-// round's reasons) names its round and its moment as any ask does, and offers no keep: no role
-// can keep working in that pod, so the daemon replaces it whatever the read finds.
+// round's reasons) names its round and its moment as any ask does, and offers the keep in no form:
+// it holds no updateKeep, which each form of the keep that UpdateTask prints holds. No role can
+// keep working in that pod, so the daemon replaces it whatever the read finds.
 func TestUpdateTaskOfARoundThatBreaksThePodPromisesNoKeep(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.UTC)
 	text := UpdateTask(testRound, runtime.BreakingDrift+"account default, now legion-worker", endsAt)

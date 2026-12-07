@@ -501,8 +501,8 @@ func runTheDeploySteps(t *testing.T, ctx context.Context, database *store.Store,
 	}
 }
 
-// appliedBeforeLaterMigrations is each migration that a deployment applies before any later
-// migration that needs the census's size exemptions, such as a type migration, in ascending order.
+// appliedBeforeLaterMigrations is, in ascending order, the migration each deploy step ends at, as
+// deploySteps reads it: each of them that the store has not applied ends a step.
 // 20261125125703_btree_gin, the newest migration of legion-envoy-v35.4.0, holds a `create
 // extension`, which takes the census's size exemptions from every pending migration after it, so
 // its release note (the change entry btree-gin-extension of packages/envoy) requires its release to

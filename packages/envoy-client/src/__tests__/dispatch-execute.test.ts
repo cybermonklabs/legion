@@ -10479,16 +10479,16 @@ describe("executeDispatchTool", () => {
       ...recorded,
       block_id: "k5",
       ref: "dispatch://DSP-42/artifact/verification-md#b-k5",
-      text: "The contracts job passes at the head.",
+      text: "The Go checks pass at the head.",
       run: "",
-      ci_check: "contracts",
+      ci_check: "go-checks",
       pass_stands: { answer: "yes", roles: ["ci"] },
       ci: {
-        run: "contracts",
+        run: "go-checks",
         state: "pass",
         case: "success",
-        detail: `CI run contracts concluded success at ${headCommit}, the head of owner/repo#3530.`,
-        line: `- Check k5 (before_merge): pass at ${headCommit}, from CI run contracts. The contracts job passes at the head.`,
+        detail: `CI run go-checks concluded success at ${headCommit}, the head of owner/repo#3530.`,
+        line: `- Check k5 (before_merge): pass at ${headCommit}, from CI run go-checks. The Go checks pass at the head.`,
       },
       results: [
         {
@@ -10508,7 +10508,7 @@ describe("executeDispatchTool", () => {
             basis: { kind: "pull_request", commit: headCommit, pull_request: 3530 },
           },
           surface: "the test run",
-          run: "contracts",
+          run: "go-checks",
           observed:
             "conclusion: success\nAll checks passed\nhttps://github.com/owner/repo/actions/runs/7/job/9001",
           negative_control: "Break one case and see the run fail.",
@@ -10589,8 +10589,8 @@ describe("executeDispatchTool", () => {
     // commit, the producer, the run and that run's case at the commit, and the pull request whose
     // head that commit is; whether a pass stands names the producer; the reading keeps one line.
     expect(proven).toHaveLength(3);
-    const [contracts = [], e2e = [], lint = []] = proven.map((check) => check.split("\n"));
-    const [passed = "", passStands = "", passLine = "", ...reading] = contracts;
+    const [goChecks = [], e2e = [], lint = []] = proven.map((check) => check.split("\n"));
+    const [passed = "", passStands = "", passLine = "", ...reading] = goChecks;
     expect(passed.startsWith(`- ${derived.block_id} `)).toBe(true);
     expect(passed).toMatch(/\bpass\b/);
     expect(passed).toMatch(/\bci\b/);
