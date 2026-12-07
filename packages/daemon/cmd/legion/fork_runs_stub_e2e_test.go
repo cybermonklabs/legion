@@ -36,8 +36,8 @@ func TestForkRunsSendsItsRequestsToTheStubUnderTheTag(t *testing.T) {
 	ghJournalOpenUnit(t, env, "fork-runs-stub")
 	env[ghJournalUnitVar] = "fork-runs-stub"
 	code, stdout, stderr := legionIn(t, t.TempDir(), env, "", "fork-runs", "--repo", "acme/widgets", "--head", forkRunsTestHead)
-	if result := forkRunsOutput(t, code, stdout, stderr); !result.Complete || result.Requests != 2 || len(result.Runs) != 150 {
-		t.Errorf("the read = complete %v, %d requests, %d runs; want the stub's 150 runs in 2", result.Complete, result.Requests, len(result.Runs))
+	if result := forkRunsOutput(t, code, stdout, stderr); result.Result != forkRunsComplete || result.Requests != 2 || len(result.Runs) != 150 {
+		t.Errorf("the read = %s, %d requests, %d runs; want the stub's 150 runs in 2, complete", result.Result, result.Requests, len(result.Runs))
 	}
 	searches := stub.taken()
 	if len(searches) != 2 || slices.ContainsFunc(searches, func(search forkRunsSearch) bool { return search.authorization != "" }) {

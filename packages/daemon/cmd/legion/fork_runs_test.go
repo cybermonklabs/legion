@@ -35,16 +35,20 @@ type forkRunsSearch struct {
 	listed        []int64
 	since, before time.Time
 	authorization string
+	// at is the read's clock when the server answered, where the row gives the server its clock.
+	at time.Time
 }
 
 // forkRunsGitHub answers GET /repos/acme/widgets/actions/runs?head_sha=…&per_page=100&page=…
 // [&created=<from>..<to>] from runs, newest first, as GitHub does. With ceiling set, it answers
 // every search with 1,000 results or more instead, each page full: a head whose every slice keeps
-// the ceiling, down to one second (RE5).
+// the ceiling, down to one second (RE5). at, where set, is the read's clock, which each answer
+// records.
 type forkRunsGitHub struct {
 	t       *testing.T
 	runs    []forkRun
 	ceiling bool
+	at      func() time.Time
 
 	mu       sync.Mutex
 	searches []forkRunsSearch
@@ -81,6 +85,9 @@ func (g *forkRunsGitHub) answer(w http.ResponseWriter, r *http.Request) bool {
 		return true
 	}
 	search := forkRunsSearch{created: query.Get("created"), page: page, authorization: r.Header.Get("Authorization")}
+	if g.at != nil {
+		search.at = g.at()
+	}
 	matching := g.runs
 	if search.created != "" {
 		from, to, ok := strings.Cut(search.created, "..")
@@ -181,8 +188,8 @@ func forkRunsListed(t *testing.T, result forkRunsResult, want []forkRun) {
 	}
 }
 
-// RE1: a head with 250 runs is read in 3 pages of its own search, with no created slice, and is
-// complete.
+// RE1: a head with 250 runs is read in 3 pages of its own search, with no created slice, and its
+// result is complete.
 func TestForkRunsReadsEveryPageOfAHeadUnderTheCeiling(t *testing.T) {
 	t.Parallel()
 	var times []time.Time
@@ -191,8 +198,8 @@ func TestForkRunsReadsEveryPageOfAHeadUnderTheCeiling(t *testing.T) {
 	}
 	g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...)}
 	result := forkRunsServe(t, g, time.Now, time.Time{})
-	if !result.Complete || len(result.Incomplete) != 0 || result.Requests != 3 {
-		t.Errorf("the read = complete %v, incomplete %v, %d requests; want complete in 3", result.Complete, result.Incomplete, result.Requests)
+	if result.Result != forkRunsComplete || len(result.Incomplete) != 0 || result.Requests != 3 {
+		t.Errorf("the read = %s, incomplete %v, %d requests; want complete in 3", result.Result, result.Incomplete, result.Requests)
 	}
 	var pages []int
 	for _, search := range g.taken() {
@@ -210,7 +217,7 @@ func TestForkRunsReadsEveryPageOfAHeadUnderTheCeiling(t *testing.T) {
 // RE2: a head with 2,600 runs over a day, past the ceiling, is split by created time, each slice
 // at the ceiling halved into two that meet with no gap and no overlap, and every run is listed
 // once: the runs its own first page listed again in the slices are listed once, and so are the
-// two runs on each side of the first halving's boundary. The read is complete.
+// two runs on each side of the first halving's boundary. Its result is complete.
 func TestForkRunsSplitsASearchPastTheCeilingByCreatedTime(t *testing.T) {
 	t.Parallel()
 	// The first halving of [forkRunsFloor, newest] ends its first half at mid.
@@ -221,8 +228,8 @@ func TestForkRunsSplitsASearchPastTheCeilingByCreatedTime(t *testing.T) {
 	}
 	g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...)}
 	result := forkRunsServe(t, g, time.Now, time.Time{})
-	if !result.Complete || len(result.Incomplete) != 0 {
-		t.Errorf("the read = complete %v, incomplete %v; want complete", result.Complete, result.Incomplete)
+	if result.Result != forkRunsComplete || len(result.Incomplete) != 0 {
+		t.Errorf("the read = %s, incomplete %v; want complete", result.Result, result.Incomplete)
 	}
 	forkRunsListed(t, result, g.runs)
 	searches := g.taken()
@@ -253,8 +260,8 @@ func TestForkRunsSplitsASearchPastTheCeilingByCreatedTime(t *testing.T) {
 		}
 		half := search.since.Unix() + (search.before.Unix()-search.since.Unix())/2
 		for _, slice := range []forkRunsSlice{{search.since.Unix(), half}, {half + 1, search.before.Unix()}} {
-			if _, ok := firsts[forkRunsTime(slice.from)+".."+forkRunsTime(slice.to)]; !ok {
-				t.Errorf("the slice %s returned %d and its half %s..%s was not read", created, search.total, forkRunsTime(slice.from), forkRunsTime(slice.to))
+			if _, ok := firsts[forkRunsSecond(slice.from)+".."+forkRunsSecond(slice.to)]; !ok {
+				t.Errorf("the slice %s returned %d and its half %s..%s was not read", created, search.total, forkRunsSecond(slice.from), forkRunsSecond(slice.to))
 			}
 		}
 	}
@@ -271,9 +278,10 @@ func TestForkRunsSplitsASearchPastTheCeilingByCreatedTime(t *testing.T) {
 	}
 }
 
-// RE3: a head with 1,200 runs created in one second is not complete: the one-second slice still
-// returns the ceiling and stays incomplete, and the 1,000 runs GitHub lists of it are listed.
-func TestForkRunsReportsAOneSecondSliceAtTheCeilingIncomplete(t *testing.T) {
+// RE3: a head with 1,200 runs created in one second has the result ceiling: the one-second slice
+// still returns the ceiling and stays incomplete, and the 1,000 runs GitHub lists of it are
+// listed.
+func TestForkRunsReportsAOneSecondSliceAtTheCeiling(t *testing.T) {
 	t.Parallel()
 	times := make([]time.Time, 1200)
 	for i := range times {
@@ -282,8 +290,8 @@ func TestForkRunsReportsAOneSecondSliceAtTheCeilingIncomplete(t *testing.T) {
 	g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...)}
 	result := forkRunsServe(t, g, time.Now, time.Time{})
 	want := []forkRunsSlice{{forkRunsNewest.Unix(), forkRunsNewest.Unix()}}
-	if result.Complete || !slices.Equal(result.Incomplete, want) {
-		t.Errorf("the read = complete %v, incomplete %v; want incomplete with the one second %s alone", result.Complete, result.Incomplete, forkRunsNewest)
+	if result.Result != forkRunsCeilingResult || !slices.Equal(result.Incomplete, want) {
+		t.Errorf("the read = %s, incomplete %v; want ceiling with the one second %s alone", result.Result, result.Incomplete, forkRunsNewest)
 	}
 	forkRunsListed(t, result, g.runs[:forkRunsCeiling])
 	if data, err := json.Marshal(result.Incomplete); err != nil || string(data) != `[{"from":"2026-12-07T12:00:00Z","to":"2026-12-07T12:00:00Z"}]` {
@@ -291,26 +299,55 @@ func TestForkRunsReportsAOneSecondSliceAtTheCeilingIncomplete(t *testing.T) {
 	}
 }
 
-// RE4: a deadline that passes while slices remain stops the read before its next request: it is
-// not complete, the slices left are its incomplete ones, and every run it did not list was
-// created within one of them. The clock is the read's own, one second a reading.
+// forkRunsClock is a read's clock that moves one second at each reading, from start, and the
+// reading the server records each answer at (forkRunsGitHub.at).
+func forkRunsClock(start time.Time) (now, last func() time.Time) {
+	var mu sync.Mutex
+	readings := 0
+	now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		readings++
+		return start.Add(time.Duration(readings-1) * time.Second)
+	}
+	last = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return start.Add(time.Duration(max(readings-1, 0)) * time.Second)
+	}
+	return now, last
+}
+
+// forkRunsBefore fails where the server answered a request whose clock reading was at or after
+// until.
+func forkRunsBefore(t *testing.T, g *forkRunsGitHub, until time.Time) {
+	t.Helper()
+	for _, search := range g.taken() {
+		if !search.at.Before(until) {
+			t.Errorf("the read sent page %d of %q at %s, at or after its deadline %s", search.page, search.created, search.at, until)
+		}
+	}
+}
+
+// RE4: a deadline that passes while slices remain stops the read before its next request: its
+// result is time, no request goes at or after the deadline, the slices left are its incomplete
+// ones, and every run it did not list was created within one of them. The clock is the read's
+// own, one second a reading.
 func TestForkRunsStopsAtItsDeadlineWithTheSlicesLeft(t *testing.T) {
 	t.Parallel()
 	var times []time.Time
 	for i := range 2600 {
 		times = append(times, forkRunsNewest.Add(-time.Duration(i)*33*time.Second))
 	}
-	g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...)}
 	start := time.Date(2026, time.December, 7, 13, 0, 0, 0, time.UTC)
-	readings := 0
-	clock := func() time.Time {
-		readings++
-		return start.Add(time.Duration(readings-1) * time.Second)
+	clock, last := forkRunsClock(start)
+	g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...), at: last}
+	until := start.Add(5 * time.Second)
+	result := forkRunsServe(t, g, clock, until)
+	if result.Result != forkRunsTime || len(result.Incomplete) == 0 || result.Requests != 4 || len(g.taken()) != 4 {
+		t.Fatalf("the read = %s, incomplete %v, %d requests; want time, stopped with slices left after 4", result.Result, result.Incomplete, result.Requests)
 	}
-	result := forkRunsServe(t, g, clock, start.Add(5*time.Second))
-	if result.Complete || len(result.Incomplete) == 0 || result.Requests != 4 || len(g.taken()) != 4 {
-		t.Fatalf("the read = complete %v, incomplete %v, %d requests; want it stopped incomplete after 4", result.Complete, result.Incomplete, result.Requests)
-	}
+	forkRunsBefore(t, g, until)
 	listed := map[int64]bool{}
 	for _, run := range result.Runs {
 		listed[run.ID] = true
@@ -327,6 +364,123 @@ func TestForkRunsStopsAtItsDeadlineWithTheSlicesLeft(t *testing.T) {
 	}
 }
 
+// RE6: --until bounds the head search's own pages too. A first search of 3 pages whose deadline
+// comes after page 1 sends no page 2 or 3: its result is time, with the whole range left. A
+// deadline already past reads nothing, in the read and in the command itself: no request, result
+// time.
+func TestForkRunsSendsNoPageOfItsFirstSearchAfterItsDeadline(t *testing.T) {
+	t.Parallel()
+	var times []time.Time
+	for i := range 250 {
+		times = append(times, forkRunsNewest.Add(-time.Duration(i)*14*time.Second))
+	}
+	start := time.Date(2026, time.December, 7, 13, 0, 0, 0, time.UTC)
+	whole := []forkRunsSlice{{forkRunsFloor, start.Unix()}}
+	t.Run("after page 1", func(t *testing.T) {
+		t.Parallel()
+		clock, last := forkRunsClock(start)
+		g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...), at: last}
+		// The clock reads start for the range, start+1s before page 1 and start+2s before page 2.
+		until := start.Add(2 * time.Second)
+		result := forkRunsServe(t, g, clock, until)
+		var pages []int
+		for _, search := range g.taken() {
+			pages = append(pages, search.page)
+		}
+		if result.Result != forkRunsTime || result.Requests != 1 || !slices.Equal(pages, []int{1}) || !slices.Equal(result.Incomplete, whole) {
+			t.Errorf("the read = %s, %d requests, pages %v, incomplete %v; want time after page 1 alone, the whole range left", result.Result, result.Requests, pages, result.Incomplete)
+		}
+		if len(result.Runs) != forkRunsPerPage {
+			t.Errorf("the read listed %d runs, want page 1's %d", len(result.Runs), forkRunsPerPage)
+		}
+		forkRunsBefore(t, g, until)
+	})
+	t.Run("a deadline already past", func(t *testing.T) {
+		t.Parallel()
+		clock, last := forkRunsClock(start)
+		g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...), at: last}
+		result := forkRunsServe(t, g, clock, start.Add(-time.Second))
+		if result.Result != forkRunsTime || result.Requests != 0 || len(g.taken()) != 0 || len(result.Runs) != 0 || !slices.Equal(result.Incomplete, whole) {
+			t.Errorf("the read = %s, %d requests (the server answered %d), %d runs, incomplete %v; want time, nothing read and the whole range left", result.Result, result.Requests, len(g.taken()), len(result.Runs), result.Incomplete)
+		}
+	})
+	t.Run("the command with a deadline already past", func(t *testing.T) {
+		t.Parallel()
+		g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...)}
+		env, proxy := forkRunsRig(t, g)
+		ghJournalOpenUnit(t, env, "fork-runs-past")
+		env[ghJournalUnitVar] = "fork-runs-past"
+		code, stdout, stderr := legionIn(t, t.TempDir(), env, "", "fork-runs", "--repo", "acme/widgets", "--head", forkRunsTestHead,
+			"--until", time.Now().Add(-time.Hour).UTC().Format(time.RFC3339))
+		if result := forkRunsOutput(t, code, stdout, stderr); result.Result != forkRunsTime || result.Requests != 0 || len(result.Runs) != 0 || len(result.Incomplete) != 1 {
+			t.Errorf("legion fork-runs past its deadline = %s, %d requests, %d runs, %d slices left; want time and nothing read", result.Result, result.Requests, len(result.Runs), len(result.Incomplete))
+		}
+		if sent := proxy.relayTake(); len(sent) != 0 || len(g.taken()) != 0 {
+			t.Errorf("the command past its deadline sent %d requests", len(sent))
+		}
+		if shape := ghJournalShape(ghJournalRead(t, env, "fork-runs-past")); !slices.Equal(shape, []string{"unit_open"}) {
+			t.Errorf("the journal holds %q, want the registration alone", shape)
+		}
+	})
+}
+
+// ceilingRead says whether the server answered the last page of a one-second slice at the
+// ceiling.
+func (g *forkRunsGitHub) ceilingRead() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.ContainsFunc(g.searches, func(s forkRunsSearch) bool {
+		return s.created != "" && s.since.Equal(s.before) && s.total >= forkRunsCeiling && s.page == forkRunsCeiling/forkRunsPerPage
+	})
+}
+
+// Where a one-second slice still at the ceiling and the deadline both come, the result is time
+// only where the deadline stopped a request the read still had to make: a ceiling slice read
+// before a deadline that leaves newer slices unread is time, and one whose reading is the read's
+// last, a deadline coming after it, is ceiling. The deadline here passes the moment the ceiling
+// slice's last page is answered.
+func TestForkRunsAnswersTimeOnlyWhereTheDeadlineStoppedARequestStillToMake(t *testing.T) {
+	t.Parallel()
+	until := time.Date(2026, time.December, 7, 13, 0, 0, 0, time.UTC)
+	clock := func(g *forkRunsGitHub) func() time.Time {
+		return func() time.Time {
+			if g.ceilingRead() {
+				return until
+			}
+			return until.Add(-time.Hour)
+		}
+	}
+	t.Run("slices left", func(t *testing.T) {
+		t.Parallel()
+		old := forkRunsNewest.Add(-72 * time.Hour)
+		var times []time.Time
+		for range 1200 {
+			times = append(times, old)
+		}
+		for i := range 1500 {
+			times = append(times, forkRunsNewest.Add(-time.Duration(i)*50*time.Second))
+		}
+		g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...)}
+		result := forkRunsServe(t, g, clock(g), until)
+		ceilingSlice := forkRunsSlice{old.Unix(), old.Unix()}
+		if result.Result != forkRunsTime || !slices.Contains(result.Incomplete, ceilingSlice) || len(result.Incomplete) < 2 {
+			t.Errorf("the read = %s, incomplete %v; want time, with the ceiling slice and the slices the deadline left", result.Result, result.Incomplete)
+		}
+	})
+	t.Run("the ceiling slice last", func(t *testing.T) {
+		t.Parallel()
+		times := make([]time.Time, 1200)
+		for i := range times {
+			times[i] = forkRunsNewest
+		}
+		g := &forkRunsGitHub{t: t, runs: forkRunsAt(times...)}
+		result := forkRunsServe(t, g, clock(g), until)
+		if want := []forkRunsSlice{{forkRunsNewest.Unix(), forkRunsNewest.Unix()}}; result.Result != forkRunsCeilingResult || !slices.Equal(result.Incomplete, want) {
+			t.Errorf("the read = %s, incomplete %v; want ceiling, the deadline having stopped nothing", result.Result, result.Incomplete)
+		}
+	})
+}
+
 // forkRunsRig is the environment of a `legion fork-runs` run as the controller makes it, through
 // ghRelayRig's capture proxy, which answers the head's run searches from g.
 func forkRunsRig(t *testing.T, g *forkRunsGitHub) (map[string]string, *captureProxy) {
@@ -341,7 +495,7 @@ func forkRunsRig(t *testing.T, g *forkRunsGitHub) (map[string]string, *capturePr
 type forkRunsPrinted struct {
 	Repository string              `json:"repository"`
 	HeadSHA    string              `json:"head_sha"`
-	Complete   bool                `json:"complete"`
+	Result     string              `json:"result"`
 	Requests   int                 `json:"requests"`
 	Runs       []forkRun           `json:"runs"`
 	Incomplete []map[string]string `json:"incomplete"`
@@ -356,11 +510,14 @@ func forkRunsOutput(t *testing.T, code int, stdout, stderr string) forkRunsPrint
 		t.Fatalf("legion fork-runs = exit %d, stdout %.300q, stderr %q; want exit 0 and one JSON object", code, stdout, stderr)
 	}
 	keys := slices.Sorted(maps.Keys(shape))
-	if want := []string{"complete", "head_sha", "incomplete", "repository", "requests", "runs"}; !slices.Equal(keys, want) {
+	if want := []string{"head_sha", "incomplete", "repository", "requests", "result", "runs"}; !slices.Equal(keys, want) {
 		t.Errorf("the output's keys are %q, want %q", keys, want)
 	}
 	if printed.Repository != "acme/widgets" || printed.HeadSHA != forkRunsTestHead || printed.Runs == nil || printed.Incomplete == nil {
 		t.Errorf("the output names %q at %q, runs %v and incomplete %v; want acme/widgets, the head and two arrays", printed.Repository, printed.HeadSHA, printed.Runs == nil, printed.Incomplete == nil)
+	}
+	if !slices.Contains([]string{forkRunsComplete, forkRunsTime, forkRunsCeilingResult}, printed.Result) || (printed.Result == forkRunsComplete) != (len(printed.Incomplete) == 0) {
+		t.Errorf("the output's result is %q with %d slices left; want complete, time or ceiling, and slices left exactly when not complete", printed.Result, len(printed.Incomplete))
 	}
 	for _, slice := range printed.Incomplete {
 		if _, err := time.Parse(time.RFC3339, slice["from"]); err != nil || len(slice) != 2 {
@@ -385,8 +542,8 @@ func TestForkRunsJournalsEachRequestInTheUnit(t *testing.T) {
 	env[ghJournalUnitVar] = "fork-runs-1"
 	code, stdout, stderr := legionIn(t, t.TempDir(), env, "", "fork-runs", "--repo", "acme/widgets", "--head", forkRunsTestHead)
 	result := forkRunsOutput(t, code, stdout, stderr)
-	if !result.Complete || result.Requests != 2 || len(result.Runs) != 150 {
-		t.Errorf("the read = complete %v, %d requests, %d runs; want complete, 2 requests and 150 runs", result.Complete, result.Requests, len(result.Runs))
+	if result.Result != forkRunsComplete || result.Requests != 2 || len(result.Runs) != 150 {
+		t.Errorf("the read = %s, %d requests, %d runs; want complete, 2 requests and 150 runs", result.Result, result.Requests, len(result.Runs))
 	}
 	sent := proxy.relayTake()
 	if len(sent) != 2 {
@@ -410,7 +567,7 @@ func TestForkRunsJournalsEachRequestInTheUnit(t *testing.T) {
 }
 
 // RE5: the command itself, `legion fork-runs --until <2 seconds ahead>`, against a server whose
-// every slice keeps the ceiling, prints complete: false with the slices left, and ends no later
+// every slice keeps the ceiling, prints the result time with the slices left, and ends no later
 // than the deadline plus its longest request. It reads the deadline before each request, so
 // every request but its last reached the relay before the deadline, and the last one less than
 // one request's time after it (the relay journals a start as it sends it upstream, a moment after
@@ -426,8 +583,8 @@ func TestForkRunsReturnsByItsDeadlineWhenEverySliceKeepsTheCeiling(t *testing.T)
 		"--until", until.UTC().Format(time.RFC3339Nano))
 	ended := time.Now()
 	result := forkRunsOutput(t, code, stdout, stderr)
-	if result.Complete || len(result.Incomplete) == 0 || result.Requests < 2 {
-		t.Fatalf("the read = complete %v, %d slices left, %d requests; want incomplete, with slices left", result.Complete, len(result.Incomplete), result.Requests)
+	if result.Result != forkRunsTime || len(result.Incomplete) == 0 || result.Requests < 2 {
+		t.Fatalf("the read = %s, %d slices left, %d requests; want time, with slices left", result.Result, len(result.Incomplete), result.Requests)
 	}
 	var longest time.Duration
 	var starts []time.Time
@@ -484,8 +641,8 @@ func TestForkRunsIgnoresTheStubVariableInADefaultBuild(t *testing.T) {
 	env, _ := forkRunsRig(t, g)
 	env["LEGION_FORK_RUNS_STUB_URL"] = server.URL
 	code, stdout, stderr := legionIn(t, t.TempDir(), env, "", "fork-runs", "--repo", "acme/widgets", "--head", forkRunsTestHead)
-	if result := forkRunsOutput(t, code, stdout, stderr); !result.Complete || len(result.Runs) != 2 {
-		t.Errorf("the read = complete %v, %d runs; want GitHub's 2", result.Complete, len(result.Runs))
+	if result := forkRunsOutput(t, code, stdout, stderr); result.Result != forkRunsComplete || len(result.Runs) != 2 {
+		t.Errorf("the read = %s, %d runs; want GitHub's 2, complete", result.Result, len(result.Runs))
 	}
 	if searches := stub.taken(); len(searches) != 0 {
 		t.Errorf("the stub got %d requests in a default build", len(searches))

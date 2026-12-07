@@ -26,13 +26,14 @@ import (
 
 // `legion fork-runs` is the fork route's read of the workflow runs at one head, which the
 // controller runs: `GET repos/<owner>/<repo>/actions/runs?head_sha=<sha>&per_page=100`, every
-// page. GitHub lists at most 1,000 results of a run search filtered by head_sha or created
-// ("List workflow runs for a repository", GitHub's REST reference), so a search that reports
-// 1,000 or more is split by created time, each slice that still does is halved down to one
-// second, and the runs are deduplicated by id. Every request goes through the `legion gh` relay of
-// this process (ghRelays), as `legion gh api`'s do: it is budgeted, cached, counted on the call's
-// line and, under LEGION_GH_JOURNAL_UNIT, journaled (ghJournal) exactly as gh's own requests are.
-// docs/deployment.md names the output.
+// page it reaches before --until. GitHub lists at most 1,000 results of a run search filtered by
+// head_sha or created ("List workflow runs for a repository", GitHub's REST reference), so a
+// search that reports 1,000 or more is split by created time, each slice that still does is
+// halved down to one second, and the runs are deduplicated by id. It answers complete, time or
+// ceiling (forkRunsResult). Every request goes through the `legion gh` relay of this process
+// (ghRelays), as `legion gh api`'s do: it is budgeted, cached, counted on the call's line and,
+// under LEGION_GH_JOURNAL_UNIT, journaled (ghJournal) exactly as gh's own requests are; the result
+// itself is the output's, and no journal record. docs/deployment.md names the output.
 
 const (
 	// forkRunsPerPage is the most GitHub lists on one page of a run search.
@@ -80,21 +81,35 @@ type forkRunsPage struct {
 // epoch, as GitHub's created qualifier reads `<from>..<to>`.
 type forkRunsSlice struct{ from, to int64 }
 
-func forkRunsTime(seconds int64) string {
+func forkRunsSecond(seconds int64) string {
 	return time.Unix(seconds, 0).UTC().Format(time.RFC3339)
 }
 
 func (s forkRunsSlice) MarshalJSON() ([]byte, error) {
-	return json.Marshal(map[string]string{"from": forkRunsTime(s.from), "to": forkRunsTime(s.to)})
+	return json.Marshal(map[string]string{"from": forkRunsSecond(s.from), "to": forkRunsSecond(s.to)})
 }
 
-// forkRunsResult is the output, one JSON object. Complete is true only when every run of the head
-// was listed: no one-second slice still reported 1,000 or more, and the deadline did not pass.
-// Incomplete holds each slice left unread or still at the ceiling, and is empty when complete.
+// The read's three results (forkRunsResult.Result).
+const (
+	// forkRunsComplete is a read that listed every run of the head.
+	forkRunsComplete = "complete"
+	// forkRunsTime is a read that --until stopped before a request it still had to make.
+	forkRunsTime = "time"
+	// forkRunsCeilingResult is a read that made every request it could, and found a one-second
+	// slice that still reports 1,000 or more, whose runs past GitHub's first 1,000 no slicing can
+	// reach.
+	forkRunsCeilingResult = "ceiling"
+)
+
+// forkRunsResult is the output, one JSON object. Result is time where the deadline stopped a
+// request the read still had to make, whatever else it found, since a later read can make it;
+// otherwise ceiling where a one-second slice still reported the ceiling; and complete only where
+// every run of the head was listed. Incomplete holds each slice left unread and each one-second
+// slice at the ceiling, and is empty only when complete.
 type forkRunsResult struct {
 	Repository string          `json:"repository"`
 	HeadSHA    string          `json:"head_sha"`
-	Complete   bool            `json:"complete"`
+	Result     string          `json:"result"`
 	Requests   int             `json:"requests"`
 	Runs       []forkRun       `json:"runs"`
 	Incomplete []forkRunsSlice `json:"incomplete"`
@@ -114,7 +129,7 @@ type forkRunsClient struct {
 func (c forkRunsClient) page(ctx context.Context, slice *forkRunsSlice, n int) (forkRunsPage, error) {
 	query := url.Values{"head_sha": {c.head}, "per_page": {strconv.Itoa(forkRunsPerPage)}, "page": {strconv.Itoa(n)}}
 	if slice != nil {
-		query.Set("created", forkRunsTime(slice.from)+".."+forkRunsTime(slice.to))
+		query.Set("created", forkRunsSecond(slice.from)+".."+forkRunsSecond(slice.to))
 	}
 	path := "/repos/" + c.repo.Owner() + "/" + c.repo.Name() + "/actions/runs"
 	ctx, cancel := context.WithTimeout(ctx, forkRunsRequestBound)
@@ -155,17 +170,27 @@ func (c forkRunsClient) page(ctx context.Context, slice *forkRunsSlice, n int) (
 }
 
 // forkRunsRead is one enumeration of the runs at a head. now is the clock the deadline until is
-// read against, and a zero until is no deadline.
+// read against, and a zero until is no deadline. stopped is whether the deadline stopped a
+// request the read still had to make, and ceiling whether a one-second slice still reported the
+// ceiling.
 type forkRunsRead struct {
 	client forkRunsClient
 	now    func() time.Time
 	until  time.Time
 
-	result forkRunsResult
-	seen   map[int64]bool
+	result           forkRunsResult
+	seen             map[int64]bool
+	stopped, ceiling bool
 }
 
-func (r *forkRunsRead) passed() bool { return !r.until.IsZero() && !r.now().Before(r.until) }
+// passed reads the clock before a request: the read makes no request at or after until, the first
+// search's own pages included.
+func (r *forkRunsRead) passed() bool {
+	if !r.until.IsZero() && !r.now().Before(r.until) {
+		r.stopped = true
+	}
+	return r.stopped
+}
 
 func (r *forkRunsRead) fetch(ctx context.Context, slice *forkRunsSlice, n int) (forkRunsPage, error) {
 	r.result.Requests++
@@ -205,8 +230,10 @@ func (r *forkRunsRead) rest(ctx context.Context, slice *forkRunsSlice, total int
 // or more, its created slices, from forkRunsFloor to the newest run its first page lists, each
 // halved while it still reports the ceiling, down to one second. The halves are read depth first,
 // older half first, so the slices waiting are at most two for each halving, about 60. A one-second
-// slice at the ceiling lists what GitHub shows of it and stays incomplete. Where the deadline
-// passes, the slice being read and every slice not yet read stay incomplete.
+// slice at the ceiling lists what GitHub shows of it and stays incomplete. The clock is read
+// before every request, the head search's own first and later pages included: once the deadline
+// passes, the read starts no request, and the slice being read and every slice not yet read stay
+// incomplete; a deadline already past reads nothing, and the whole range stays incomplete.
 func (r *forkRunsRead) run(ctx context.Context) (forkRunsResult, error) {
 	r.seen = map[int64]bool{}
 	r.result.Runs, r.result.Incomplete = []forkRun{}, []forkRunsSlice{}
@@ -264,13 +291,14 @@ func (r *forkRunsRead) run(ctx context.Context) (forkRunsResult, error) {
 			break
 		}
 		if page.TotalCount >= forkRunsCeiling {
+			r.ceiling = true
 			r.result.Incomplete = append(r.result.Incomplete, slice)
 		}
 	}
 	return r.finish(), nil
 }
 
-// finish orders the runs newest first, and the slices left oldest first.
+// finish orders the runs newest first and the slices left oldest first, and names the result.
 func (r *forkRunsRead) finish() forkRunsResult {
 	slices.SortFunc(r.result.Runs, func(a, b forkRun) int {
 		if c := strings.Compare(b.CreatedAt, a.CreatedAt); c != 0 {
@@ -279,7 +307,14 @@ func (r *forkRunsRead) finish() forkRunsResult {
 		return int(min(max(b.ID-a.ID, -1), 1))
 	})
 	slices.SortFunc(r.result.Incomplete, func(a, b forkRunsSlice) int { return int(min(max(a.from-b.from, -1), 1)) })
-	r.result.Complete = len(r.result.Incomplete) == 0
+	switch {
+	case r.stopped:
+		r.result.Result = forkRunsTime
+	case r.ceiling:
+		r.result.Result = forkRunsCeilingResult
+	default:
+		r.result.Result = forkRunsComplete
+	}
 	return r.result
 }
 
@@ -360,7 +395,7 @@ func newForkRunsCommand(stdout, stderr io.Writer) *cobra.Command {
 	flags := cmd.Flags()
 	repoFlag := flags.String("repo", "", "the repository, <owner>/<repo>")
 	head := flags.String("head", "", "the head commit's full SHA")
-	until := flags.String("until", "", "the deadline, an RFC 3339 time: once it passes, the read stops and prints what it read, complete: false")
+	until := flags.String("until", "", "the deadline, an RFC 3339 time: the read starts no request at or after it, and prints what it read, result time")
 	cmd.RunE = runs(func(ctx context.Context, _ []string) (status int) {
 		repo, err := ghrepo.Parse("--repo", *repoFlag)
 		if err != nil {
