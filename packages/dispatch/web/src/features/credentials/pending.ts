@@ -13,9 +13,9 @@ import type { CredentialPendingResponse, CredentialPendingRow } from "../../api/
  *  the requests keeps them, as the view's body does, and a first read has none to show. A process
  *  that refuses the view - one of an older build, which does not serve it, or Dispatch, which
  *  could not answer it - has the route (`GET /api/v1/credential-requests?approver=me`) read once
- *  into the read, which fails from then until the view's next frame, the next socket's snapshot,
- *  holding the route's rows: the Inbox lists them marked as not current
- *  (`CredentialRequests.current`). */
+ *  for each run of refusals in a row, whatever their codes, which the view's next frame ends; the
+ *  read fails from the refusal until that frame, holding the route's rows, which the Inbox lists
+ *  marked as not current (`CredentialRequests.current`). */
 const credentialRequestsList: LiveList<"pending", CredentialPendingResponse | null> = {
   view: { kind: "credential_requests" },
   list: "pending",

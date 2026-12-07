@@ -211,8 +211,8 @@ function ExpiredRowLines({ row }: { row: CredentialPendingRow }): ReactNode {
  *  every session the list's rows name once (before either early return, so the hook always runs),
  *  rather than once per `CredentialSessionLines` instance, for every row's directory and machine,
  *  from the scoped view of the page's set that the shell holds, so N listed rows never hold N
- *  views of their own (LEGION-587's review, round 3). A Dispatch sign-in names no session, so its
- *  row shows its reason where another shows its session (`SignInReasonLine`). */
+ *  views of their own. A Dispatch sign-in names no session, so its row shows its reason where
+ *  another shows its session (`SignInReasonLine`). */
 export function CredentialRequestsSection({
   credentials: { current, requests, status },
 }: {

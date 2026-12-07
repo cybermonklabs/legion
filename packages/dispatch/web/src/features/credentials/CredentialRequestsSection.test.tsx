@@ -496,12 +496,12 @@ test("surfaces a failure to load the list instead of hiding the section", () => 
   expect(screen.getByText("Couldn't load credential requests.")).toBeDefined();
 });
 
-// INFRA-7334: a process of an older build refuses the credential requests' view, and its route
-// read lands in a read that fails until the view's next frame, which the next socket's snapshot
-// brings. The section draws the route's rows marked as not current (`ListNotCurrent`), never as
-// current and never hidden behind a failure, and the mark goes with that snapshot. A list its
-// view's frame answered draws no mark.
-test("a refused view's rows are drawn marked not current until the next socket's snapshot", async () => {
+// A process of an older build refuses the credential requests' view, and its route read lands in
+// a read that fails until the view's next frame, which the next socket's resume brings. The
+// section draws the route's rows marked as not current (`ListNotCurrent`), never as current and
+// never hidden behind a failure, and the mark goes with that frame. A list its view's frame
+// answered draws no mark.
+test("a refused view's rows are drawn marked not current until the view's next frame", async () => {
   const views = serveListViews();
   views.credentials.serve([pendingSecretRow()]);
   const routed = pendingSecretRow({ identifiers: ["ROUTE_KEY"], record_id: "req-route" });
@@ -531,7 +531,7 @@ test("a refused view's rows are drawn marked not current until the next socket's
     await waitFor(() =>
       expect(
         screen.queryByText(LIST_NOT_CURRENT),
-        "the mark after the next socket's snapshot"
+        "the mark after the view's next frame"
       ).toBeNull()
     );
     expect(screen.getByText("ANTHROPIC_API_KEY")).toBeDefined();

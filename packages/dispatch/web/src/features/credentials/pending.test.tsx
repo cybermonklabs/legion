@@ -99,10 +99,10 @@ test("a first answer whose broker read failed is a failed list", async () => {
   }
 });
 
-// INFRA-7334: a process of an older build refuses the view, and its route read lands in a read
-// that fails until the view's next frame, which the next socket's snapshot brings. The route's
-// rows are listed and counted, as the section draws them, and they are not current until then.
-test("a refused view lists the route's rows, not current until the next socket's snapshot", async () => {
+// A process of an older build refuses the view, and its route read lands in a read that fails
+// until the view's next frame, which the next socket's resume brings. The route's rows are listed
+// and counted, as the section draws them, and they are not current until then.
+test("a refused view lists the route's rows, not current until the view's next frame", async () => {
   const views = serveListViews();
   views.credentials.serve([REQUEST]);
   const routed: CredentialPendingRow = { ...REQUEST, record_id: "req-route" };

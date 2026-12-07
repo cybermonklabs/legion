@@ -826,11 +826,11 @@ test("Blocked on you draws no number after the credential list's first read fail
   }
 });
 
-// INFRA-7334: a process of an older build refuses the Inbox's view, and its route read lands in a
-// read that fails until the view's next frame, which the next socket's snapshot brings. The Inbox
-// draws the route's rows marked as not current (`ListNotCurrent`) rather than saying it could not
-// load, and the mark goes with that snapshot. A list its view's frame answered draws no mark.
-test("a refused Inbox view's rows are drawn marked not current until the next socket's snapshot", async () => {
+// A process of an older build refuses the Inbox's view, and its route read lands in a read that
+// fails until the view's next frame, which the next socket's resume brings. The Inbox draws the
+// route's rows marked as not current (`ListNotCurrent`) rather than saying it could not load, and
+// the mark goes with that frame. A list its view's frame answered draws no mark.
+test("a refused Inbox view's rows are drawn marked not current until the view's next frame", async () => {
   const served = issueAsk({ id: "ask-served", question: "Served question?" });
   const routed = issueAsk({ id: "ask-routed", question: "Routed question?" });
   mocks.views.inbox.serve([served]);
@@ -854,7 +854,7 @@ test("a refused Inbox view's rows are drawn marked not current until the next so
     await waitFor(() =>
       expect(
         screen.queryByText(LIST_NOT_CURRENT),
-        "the mark after the next socket's snapshot"
+        "the mark after the view's next frame"
       ).toBeNull()
     );
     expect(rowIds()).toEqual(["ask-served"]);
