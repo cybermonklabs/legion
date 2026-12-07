@@ -128,8 +128,9 @@ func migrateWithThisTree(databaseURL string) error {
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
 // directory laid out as the embedded one (store.Store.MigrateSet), and then runs each of
 // templateSteps on it, in order: a build of Open's template, over the embedded set
-// (migrateWithThisTree), and OpenAtSendRequestKeyColumn's template. It closes its pool before it
-// returns, so the database is left with no connection.
+// (migrateWithThisTree), OpenAtSendRequestKeyColumn's template, and the question revision
+// templates, over the sets of their database histories. It closes its pool before it returns, so
+// the database is left with no connection.
 func migrateWith(databaseURL string, set fs.FS) error {
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
 		if err := database.MigrateSet(ctx, set); err != nil {
@@ -347,9 +348,10 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 // (search_index_test.go, docs' block_index_test.go).
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
-// templateSteps are the statements storetest runs on Open's template after the migrations, each
-// in turn, in this order (migrateWithThisTree). The list also names the template (templateForm),
-// so a step added here changes the template's name.
+// templateSteps are the statements migrateWith runs, each in turn and in this order, on each
+// template it builds, after the migrations. It builds Open's template and the two question revision
+// templates (question_map_revisions.go). The list also names Open's template alone (templateForm,
+// server_template.go), so a step added here changes that template's name.
 var templateSteps = []string{embeddingsStatistics}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
