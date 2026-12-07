@@ -391,7 +391,10 @@ test.each([true, false])(
       const { result } = renderStream(PLANNER);
       const socket = sockets.latest();
       act(() => socket.open());
-      // One responder verdict comes before both the live turn and the replay.
+      // No relay of this build sends a live turn between the responder verdict and the replay. A
+      // Dispatch process of an older build, which retries the replay asynchronously but does not
+      // hold the session's frames for it, can send one while a release rolls, when two builds
+      // serve at once. So the page's fallback for a live turn before the replay still runs.
       responder(socket, PLANNER, true);
       liveFrame(socket, PLANNER, turn("t3", 3, 103));
       expect(result.current.replays).toBe(0);

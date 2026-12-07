@@ -32,9 +32,11 @@ import (
 //
 // A session that answers no replay request in time gets none of its frames to the page until it
 // answers a re-arm's request: the page marks a gap before a frame that comes ahead of any replay,
-// but can load that gap only from the cursor a replay gives, so the replay goes first. Should such
-// a session stop listening instead, the view ends (behind), and the one the page opens again is
-// told that nobody answers.
+// but can load that gap only from the cursor a replay gives, so the replay goes first. Its view
+// shows no new record until then: the first re-arm comes agentStreamWatchInterval after the first
+// replay's wait ends, so that is at least agentStreamWatchInterval after the open, and one interval
+// more for each re-arm the session misses. Should such a session stop listening instead, the view
+// ends (behind), and the one the page opens again is told that nobody answers.
 //
 // A viewer that cannot keep up ends its subscription (behind) rather than losing a frame. The relay
 // reads only the timing fields and kind, so it cannot tell a superseded snapshot from the settled

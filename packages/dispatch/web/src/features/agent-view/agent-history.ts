@@ -119,16 +119,13 @@ export interface AgentHistory {
    * between two records that an earlier reply showed side by side: Oh My Pi stamps a steered
    * message when it is queued and publishes it after the tool batch, among whose results it can
    * sort. While the view's relay subscription is live, every record the host publishes reaches the
-   * view live, or the subscription ends (`ended`: the relay fell behind or dropped the view). So a
-   * proof that two records are adjacent holds only within the connection in which one replay or
-   * one page delivered them side by side: two records it gave next to each other, or a page's last
-   * record and the record after the cursor it read (`recordAfterCursor`). Live arrival proves
-   * nothing. Every end of the connection drops every proof (`pauseHistory`), a cursor's first turn
-   * included, and only the replays and pages read after it prove again.
-   *
-   * One exception remains: a reconnect of Dispatch's own NATS connection does not end the view
-   * yet, so a frame published during that reconnect can be lost with no end, and a proof made
-   * before it is kept. LINUX-2834's pull request makes the relay end the view then.
+   * view live, or the subscription ends (`ended`: the relay fell behind or dropped the view, or
+   * Dispatch lost its own NATS connection). So a proof that two records are adjacent holds only
+   * within the connection in which one replay or one page delivered them side by side: two
+   * records it gave next to each other, or a page's last record and the record after the cursor
+   * it read (`recordAfterCursor`). Live arrival proves nothing. Every end of the connection drops
+   * every proof (`pauseHistory`), a cursor's first turn included, and only the replays and pages
+   * read after it prove again.
    *
    * What each end does, by the same rule:
    * - `recordAfterCursor` is no proof, and stays. It names the record a cursor was issued before,
