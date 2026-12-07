@@ -113,6 +113,8 @@ type checkStatesSettler struct {
 	leases            duty.Leases
 	schedule          checkStatesSchedule
 	hooks             checkStatesHooks
+	// lastPublished is each state this settler published last, kept in memory.
+	lastPublished map[checkStateKey]publishedCheckState
 }
 
 // newCheckStatesSettler is the settler of a server of deps, on leases, the process's reservation
@@ -887,12 +889,13 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 		return int64(event.Seq), nil
 	}
 	kept, keptSets := map[checkStateKey]bool{}, map[checkSetKey]bool{}
+	remembered := map[checkStateKey]publishedCheckState{}
 	for _, head := range computed.heads {
 		var lastSeq int64
 		for _, state := range head.states {
 			key := checkStateKey{head.repo, head.head, state.check}
 			kept[key] = true
-			if row, held := published[key]; held && row.sameState(state) {
+			if row, held := c.lastPublished[key]; held && row.sameState(state) {
 				continue
 			}
 			check, version, answer := state.check, state.version, state.state
@@ -905,6 +908,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 				return nil, err
 			}
 			lastSeq = seq
+			remembered[key] = publishedCheckState{state: state.state, reason: state.reason, roles: state.roles, ciCase: state.ciCase}
 			if err := upsertCheckState(ctx, tx, issue, key, artifact, state, seq); err != nil {
 				return nil, err
 			}
@@ -978,6 +982,12 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, marks []
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, fmt.Errorf("commit the settle of %s: %w", issue, err)
+	}
+	if c.lastPublished == nil {
+		c.lastPublished = map[checkStateKey]publishedCheckState{}
+	}
+	for key, row := range remembered {
+		c.lastPublished[key] = row
 	}
 	return events, nil
 }
