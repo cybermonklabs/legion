@@ -3,7 +3,7 @@
 Read it when you find a problem that your issue does not cover.
 Such a problem is a defect in another component, repository or tool, or a gap in Legion itself.
 Read it also when another agent needs an action, or when a production check look fails.
-It holds for every Legion role and its subagents, and replaces the filing step of `skill://dispatch-first`.
+It holds for every Legion role and its subagents, and replaces the filing step of `skill://using-dispatch`.
 A child's own architect opens no ask itself.
 It sends the finding to the architect above it, and the root's architect opens the ask.
 
@@ -52,7 +52,7 @@ A fault of Legion's own machinery that holds your phase is a finding too.
 It is never a request to another session to act on your agent or your session.
 Tell the owning architect too where a stop rule says so.
 
-Search first (`skill://dispatch-first`).
+Search first (`skill://using-dispatch`).
 An open issue that tracks the problem gets your evidence, or what you fixed, as a comment.
 Wait only when it is claimed and `in_progress`, and its holder said on Envoy that it works on it now.
 Then tell that holder what you need and by when, and fix it yourself once that time has passed.

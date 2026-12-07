@@ -72,7 +72,7 @@ dispatch://PROJECT/artifact/<slug>/ask/<id>
 dispatch://PROJECT/artifact/<slug>/comment/<id>#b-<block>[@vN]
 ```
 
-A bare id or path, or `dispatch://` outside Dispatch, is no link: give the `https://` one. Write ids whole.
+A bare id or path, or `dispatch://` outside Dispatch, is no link: give the `https://` one. `skill://using-dispatch` says how Dispatch reads a short id.
 
 ## Setup and the HTTP API
 

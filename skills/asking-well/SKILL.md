@@ -22,11 +22,6 @@ A function's return type is usually an engineering choice, not a person's decisi
 When the default is clear, take it and record what you did.
 Ask when the remaining question needs the person's authority, taste, risk judgment or something only they can provide.
 
-A wait on their answer or approval needs an ask.
-CI, a runtime and another agent follow their own wait protocols.
-A pending broker request follows its existing approval protocol, with no duplicate ask.
-Results, logs and done reports belong in the work record, not an ask or thread reply.
-
 ## 2. Draft an answerable question
 
 Write at the person's decision level: the outcome, cost or risk they control.
@@ -37,15 +32,11 @@ Measure claims that need measurements.
 Do not call an approach unavailable without evidence that its precondition fails.
 
 Put the relevant content and examples inline.
-Define unfamiliar terms, labels, names and numbers by what they mean for this decision.
 Link each record you name, such as a repository, an issue, a commit, a run or a comment, with words that describe it, as `skill://plain-words` explains.
-A bare name, ID or hash does not explain the decision.
-Dispatch supports unique ID prefixes of at least eight hex digits in references. Use its supported links.
-Dispatch displays the author, so omit a writer introduction.
 
 Describe real choices and their costs when choices exist.
 A recommendation is useful when it adds judgment the person needs.
-Neither a recommendation nor a fixed number of options is required.
+Neither a recommendation nor a fixed number of options is required, unless your role prompt asks for them.
 Do not manufacture bad choices to fill a form.
 Do not recommend approval merely because you wrote the document.
 For an act only the person can perform, explain the act, its effect and how they can perform it.
@@ -73,8 +64,6 @@ The facts the decision rests on, then the question, in one or more paragraphs.
 ```
 
 For a question with no relevant document, use a standalone ask.
-A question in ordinary prose, a comment or a reply to a resolved ask does not create that request.
-Continue clarification on an existing open ask rather than opening a duplicate.
 An answered ask stays fixed. A new decision needs a new ask.
 Read the command's help for editing, approval and reply operations.
 

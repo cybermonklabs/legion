@@ -210,7 +210,7 @@ A child may wait on a sibling's merge in the same repository: release it with `-
 A child is never a place for a to-do, a review fix of the issue's own code, a proof of the root's acceptance or a part of your own work (`skill://legion-architect/references/decomposition.md`, "Creating children").
 A repeated change is one child, never one per instance.
 A child that duplicates another issue and is not yet released is never released.
-A duplicate child, recorded or not, takes your `done`, with a `--reason` that names the issue you keep, also where `skill://dispatch-first` says to comment instead.
+A duplicate child, recorded or not, takes your `done`, with a `--reason` that names the issue you keep, also where `skill://using-dispatch` says to report the duplicate instead.
 Write `done`, with its `--reason` (`dispatch issue-update --issue <KEY> --status done --reason '<why>'`), when the work of a child is done, folded into another issue or no longer needed.
 For a fold, name in the reason the issue that carries the work.
 Write `backlog` or `icebox` only when a person asked for that move, or as the first step of a restart (`backlog`, then `rerun_child`).
@@ -220,11 +220,12 @@ its parent (`dispatch issue-update --issue <KEY> --parent ''`); nobody files a c
 daemon follows this for a child it has not released, but a released child stays in the daemon's
 tree, and runs as a child, until cybermonklabs/legion#4596 merges. A
 cross-tree conflict goes to the other tree's architect, as a Dispatch comment on its issue that
-mentions its role. A problem outside the tree is never an issue you file. A clear defect is this
+mentions its role. A problem outside the tree is never an issue you file, apart from the cross-project route here. A clear defect is this
 tree's to fix, in whichever repository it is: in its own pull request from the default branch, or in a child.
-When it is in a repository this tree's token does not reach, it goes to the controller of the
-project that repository maps to, or to your own project's
-controller when Dispatch maps it to none, to file. A defect that needs a person's
+When it is in a repository this tree's token does not reach and that maps to another project, file a Dispatch issue there with the evidence.
+Do not message that project's controller.
+When it maps to your own project or none, write to your own project's
+controller, which files it. A defect that needs a person's
 decision, a deploy window or work much larger than this tree's own, and any other problem that
 needs a decision, is a `dispatch ask`
 (`skill://legion-worker/references/findings.md`).

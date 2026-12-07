@@ -8,7 +8,7 @@ description: "Use when a plan version is finished and must be reviewed before it
 Find each fault of a finished plan that would derail the work. Use several fresh readers at one time, each with one lens. Then decide each finding yourself.
 
 **Done when:**
-- each lens read the same plan version
+- both `plan-reviewer` calls and each lens that found something read the final version
 - each finding is fixed in the plan or answered with evidence
 - both `plan-reviewer` calls answer `approved` for that version
 
@@ -34,5 +34,5 @@ Find each fault of a finished plan that would derail the work. Use several fresh
    - A finding that the spec, the code or a recorded decision rules out gets your answer with that evidence. Write it in a comment on your task's block.
    - A finding that would cross a boundary of the Design goes to the architect as a question on your task. So does one that would change a goal, a requirement or a non-goal. Do not complete while it is open.
    - `ce-doc-review` may edit the copy. Treat each edit as a finding, and carry into the plan only the ones that you accept.
-4. **Review the changed version.** Give each lens that found something the new version and its earlier blockers, in a new call. A round can close no blocker and find no new one, or `plan-reviewer` can answer `No progress`. Then send the open blockers and both rounds to the architect.
+4. **Review the changed version.** Give the new version to both `plan-reviewer` calls and to each other lens that found something, each in a new call with its earlier blockers. A round can close no blocker and find no new one, or `plan-reviewer` can answer `No progress`. Then send the open blockers and both rounds to the architect.
 5. **Name the result.** The pass is both `plan-reviewer` answers `approved` at one version, with no other finding left undecided. Name that version and each lens's verdict in your completion.

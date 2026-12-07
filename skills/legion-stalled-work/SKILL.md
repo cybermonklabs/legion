@@ -28,7 +28,7 @@ Each entry is advice that the architect weighs against the evidence. None is a l
 | So much work is in flight that the work conflicts with itself. | Lower the work in progress, and order the parts that touch the same files. |
 | A pull request has nobody who drives it to its merge. | Name its owner, and have that owner take it to the merge. |
 | Workers wait for another daemon turn to answer each other. | Have them talk directly on Envoy and settle the open points at one head. |
-| Three rounds sent the work back. | The planner and the tester revise the plan so that it answers every finding. Then the implementer, the tester and the reviewer finish it together, in place of another round. |
+| Round after round sends the work back. | The planner and the tester revise the plan so that it answers every finding. Then the implementer, the tester and the reviewer finish it together, in place of another round. |
 | The same blocker is reported again. | Ask what changed since the last report, what evidence makes it real, and what work can go on meanwhile. |
 | CI or repeated reviews limit how fast work merges. | Make the slow part fast, and keep each useful check. |
 | One round runs for hours. | Look for work that iterates on a full run where a smaller case would give the same signal in minutes. `skill://legion-fast-feedback` describes that loop. Elapsed time alone is no proof that a worker is idle: read its own progress first. |
@@ -42,7 +42,3 @@ A `pr-blocked` notice means that the counted review rounds reached the cap. Requ
 - **Accept the rounds:** each round found less than the one before, and the last found no defect in the change.
 
 A finding that changes what the spec requires or a check proves is also a spec change for the person. It never takes the place of the choice.
-
-## New advice
-
-A retro can find advice of the same kind, generic and not tied to one issue. It proposes that advice as a row of this table in its learnings. State the advice, never the incident behind it.

@@ -5,7 +5,7 @@ Where it says to ask a person, a child's own architect sends the question to the
 
 ## Retro's result
 
-Retro's output is in `skill://legion-retro`, steps 3 to 5.
+Retro's output is in `skill://legion-retro`, in its steps "Report each defect", "Record the learnings" and "Update the body".
 When it reports it cannot compute, read or write the pull request body, it has not completed:
 answer it on its role topic from the deployment instructions, or open a `dispatch ask` naming the missing instruction.
 

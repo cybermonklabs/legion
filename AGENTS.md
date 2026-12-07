@@ -53,6 +53,9 @@ Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITE
 - This repository is public: no name of the private infrastructure it deploys into (a hostname, tailnet machine, account id, IAM role, token audience, secret-store id, bucket or alert channel) goes in a file, a path, a commit or a pull request.
   Use placeholders (`<name>.internal.example`, `<name>.<tailnet>.ts.net`, `example/<service>/<name>`), and make a value a live script needs a required input.
 
+- A comment, a document or a commit message says what the code does and why.
+  It quotes no Dispatch issue and keeps no history of incidents.
+
 - A skill, a role prompt, an `AGENTS.md` and an `ARCHITECTURE.md` name no person: write "a person", "the operator" or "the human".
   A login or a path that holds a name is fine.
 

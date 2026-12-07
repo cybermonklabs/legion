@@ -2115,6 +2115,8 @@ packages/daemon/internal/prompts/legacy/roles/planner.md	no
 packages/daemon/internal/prompts/legacy/roles/reviewer.md	no
 packages/daemon/internal/prompts/legacy/roles/tester.md	no
 packages/daemon/internal/prompts/profile_test.go	no
+packages/daemon/internal/prompts/repository_role.go	no
+packages/daemon/internal/prompts/repository_role_test.go	no
 packages/daemon/internal/prompts/roles/architect-child.md	no
 packages/daemon/internal/prompts/roles/claude-mechanics.md	no
 packages/daemon/internal/prompts/roles/controller-headless.md	no

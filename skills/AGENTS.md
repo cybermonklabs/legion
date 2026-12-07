@@ -2,7 +2,8 @@
 
 Each directory here is one skill.
 The root `ARCHITECTURE.md`, in the item "Skills, in `skills/`" under "Components", says which plugin ships each skill and how one skill links to another.
-A new skill joins one list in `scripts/pi-plugin-prepack.sh` and that plugin's version arguments in `.github/workflows/release.yaml` (`PI_ENVOY_VERSION_ARGS` or `PI_LEGION_VERSION_ARGS`).
+A new `@sjawhar/pi-envoy` skill joins the skill list of that plugin in `scripts/pi-plugin-prepack.sh`, and a new Legion skill joins a row of `packages/pi-shared/src/role-skills.json` or `packages/pi-shared/src/legacy-skills.json`.
+Either also joins its plugin's version arguments in `.github/workflows/release.yaml` (`PI_ENVOY_VERSION_ARGS` or `PI_LEGION_VERSION_ARGS`).
 
 ## What a skill holds
 

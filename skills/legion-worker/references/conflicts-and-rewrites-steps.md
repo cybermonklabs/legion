@@ -8,7 +8,7 @@ Fetch the head and the base, and use their full SHAs as `<head-sha>` and `<base-
 Run `git -C "$LEGION_WORKSPACE" merge-tree --write-tree <head-sha> <base-sha>`.
 Exit status 1 with a tree id on the first line is a conflict, and the lines after it name the files.
 Any other answer confirms nothing: `git merge-tree` also exits 1 for a revision it cannot read.
-Two reads of `gh pr view <n> -R <owner>/<repo> --json headRefOid,mergeStateStatus` at one head, a minute or more apart, that both give `DIRTY` also confirm it.
+For a head not in the merge queue, two reads of `gh pr view <n> -R <owner>/<repo> --json headRefOid,mergeStateStatus` at one head, a minute or more apart, that both give `DIRTY` also confirm it.
 Make the second read at a later wake, not in a loop.
 
 ## The forward merge

@@ -54,7 +54,7 @@ A child may wait on a sibling's merge in the same repository: release it with `-
 A repeated change is one child, never one per instance.
 A child is never a place for a to-do, a review fix of the issue's own code, a proof of your own issue's acceptance or a part of your own work (`skill://legion-architect/references/decomposition.md`, "Creating children").
 A child that duplicates another issue and is not yet released is never released.
-A duplicate child, recorded or not, takes your `done`, with a `--reason` that names the issue you keep, also where `skill://dispatch-first` says to comment instead.
+A duplicate child, recorded or not, takes your `done`, with a `--reason` that names the issue you keep, also where `skill://using-dispatch` says to report the duplicate instead.
 Write `done`, with its `--reason` (`dispatch issue-update --issue <KEY> --status done --reason '<why>'`), when the work of a child is done, folded into another issue or no longer needed.
 For a fold, name in the reason the issue that carries the work.
 Write `backlog` or `icebox` only when a person asked for that move, or as the first step of a restart (`backlog`, then `rerun_child`).

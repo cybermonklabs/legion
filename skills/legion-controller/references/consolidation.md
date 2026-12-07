@@ -17,7 +17,7 @@ dispatch related --project <PROJECT> --title '<its title>' --text-file - \
   --exclude-issue <KEY> --exclude-issue <each ancestor> --exclude-issue <each descendant>
 ```
 
-Skip a pair the issues already settle: one closed as a duplicate of the other, one reopened after such a close (both in `dispatch read --issue <KEY> --all-events`), or one a child of the other (`Links:`, `Referenced by:`). Check each finding against its records, then fold each pair that is the same work by the duplicate rule of `skill://dispatch-first`. An issue with the `legion` label, or another holder's claim, gets a comment naming the kept issue instead of a close; a pair inside a Legion tree goes to that tree's architect, as a Dispatch comment on the tree's root that names both issues and mentions the architect's role.
+Skip a pair the issues already settle: one closed as a duplicate of the other, one reopened after such a close (both in `dispatch read --issue <KEY> --all-events`), or one a child of the other (`Links:`, `Referenced by:`). Check each finding against its records, then fold each pair that is the same work by the duplicate rule of `skill://using-dispatch`. An issue with the `legion` label, or another holder's claim, gets a comment naming the kept issue instead of a close; a pair inside a Legion tree goes to that tree's architect, as a Dispatch comment on the tree's root that names both issues and mentions the architect's role.
 
 ## 2. Recurring causes
 

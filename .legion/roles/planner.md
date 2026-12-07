@@ -15,7 +15,6 @@
   It edits no contract number.
 
 - **Each task's fast loop** is a targeted command, such as `go -C packages/daemon test ./internal/<package> -run '^TestName$'` or `(cd packages/<package> && bun test <file> -t '<test name>')`.
-  CI runs the whole-module runs.
 
 - **A change to a launch, a pod or the daemon's run** names the live proof of `scripts/e2e/` as the task's full check.
 

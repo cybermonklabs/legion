@@ -56,7 +56,7 @@ GitHub refuses a body over 65,536 characters: past about 48,000, link evidence r
 The implementer keeps `Outcome`, `Why`, `Change`, `Proven by` and `Size` true after every push.
 At each round the reviewer writes `Look at first`, and a risk on the `Not proven / risk` line where one stands.
 With no reviewer step, the implementer writes both, including what its own evidence does not prove; where the body claims a check that has not concluded at the head, the implementer names that check under `Not proven / risk`.
-With no reviewer step, at retro the implementer updates `Not proven / risk` after reading the tester's handoff where the task has a tester step.
+At retro the implementer changes no `Not proven / risk` line: the retro's Dispatch comment names each run still going (`skill://legion-retro`, "Answer the bot threads").
 Apply the gap rule in `skill://legion-worker/references/results.md#what-a-result-is` to the `Not proven / risk` line.
 A stale `Outcome` is a finding against the implementer; the merger rewrites nothing.
 

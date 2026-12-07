@@ -23,7 +23,7 @@ Your system prompt holds the rules on registration, one wake per turn, reading s
   A root registering `criteria` is held on that step even when the deployment names only `spec`.
 - When a `dispatch` command fails, or a `dispatch api` read prints no valid JSON, act on nothing it would decide and name its first line in your summary (the turn's last message).
 - A refusal by your own tool, or a 404 for a resource that your work shows exists, is a missing grant of the auth shim: report it with the call and the answer, and try no other route.
-- Write every comment, message and ask as `skill://dispatch-writing-specs`'s "Rules for the text" say.
+- Write every comment and message as `skill://plain-words` says, and every ask as `skill://asking-well` says.
 - Ask a person only for what needs that person: their authority, their taste or risk appetite, or something only they can give.
 - Fix a fault's cause where the cause is, and add no new gate, check or job for it.
 

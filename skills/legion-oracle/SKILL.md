@@ -45,4 +45,4 @@ too: `skill://legion-worker/references/github-reads.md` replaces each such read.
 
 ## Output
 
-Report as `skill://using-dispatch` and `skill://asking-well` say, naming `docs/solutions/` and the codebase queries you ran.
+Report what you searched as `skill://asking-well` says, naming `docs/solutions/` and the codebase queries you ran.

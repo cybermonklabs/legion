@@ -14,13 +14,13 @@ Take a queued entry out, or enter its head again, only as the rows below say. Ne
 | --- | --- |
 | A finding, the change's own failure or a confirmed conflict needs a new head | Push it: the push takes the entry out. Enqueue the new head once its required reviews and checks pass. |
 | `DIRTY`, or the daemon's merge-forward message, for a queued head | Neither shows a conflict alone. Test the head with `git merge-tree` against the base's tip. A conflict: merge the base (`skill://legion-pr-state` part 4). A clean tree: take nothing out and push nothing. |
-| A `merge_conflict` removal | Test the head the same way. A conflict: merge the base. A clean tree: the conflict was with an entry ahead. Enqueue the same head once more, once for each head. |
+| A `merge_conflict` removal | Test the head the same way. A conflict: merge the base. A clean tree: the conflict was with an entry ahead. Enqueue the same head once more, once for each head, and record it as below. |
 | `UNMERGEABLE` with no merge group, and a clean tree | Wait while an entry ahead conflicts with the head. Then take the entry out and enqueue the same head again, once for each head. |
 | `UNMERGEABLE` on a merge group | Take nothing out. Decide the failed check's cause as below. The change's own fault and the base's newer code each get a new head. For another cause, tell the architect once. |
 | A `failed_checks` removal | Decide its cause as below. |
 | A `manual` removal | Follow the recorded cause, or ask the architect. |
 
-Before each take-out, post a comment on the issue that names the cause. Its first line starts `Merge queue entry UNMERGEABLE at <head>:`. That comment also records the further enqueue.
+Before each take-out, post a comment on the issue that names the cause. Its first line starts `Merge queue entry UNMERGEABLE at <head>:`. That comment also records the further enqueue. A further enqueue after a `merge_conflict` removal has no take-out: record it in a comment whose first line starts `Merge queue entry enqueued once more at <head>:`. Before a further enqueue, read these comments. Where one already records a further enqueue of this head, enqueue nothing, and tell the architect.
 
 ## A merge group that failed
 

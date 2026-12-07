@@ -21,7 +21,6 @@
 
   - `bun scripts/semantic-line-breaks.ts <file>` for each guide and `ARCHITECTURE.md` that you changed.
 
-  CI runs the whole-module test runs, vet runs and builds.
   Finish each fix batch completely before you push it.
 
 - **In the pod**, set `DISPATCH_TEST_DATABASE_URL` and `BROKER_TEST_DATABASE_URL` to `$LEGION_TEST_PG_DSN`.
@@ -45,8 +44,5 @@
 
 - **The architecture records.**
   When a component's responsibilities or dependencies change, update its package's `ARCHITECTURE.md` and its `.dispatch/architecture/<id>.md` note in the same pull request.
-
-- **This repository is public.**
-  No file, path or commit names the private infrastructure that Legion deploys into.
 
 - **A base merge across a structural move** uses `legion-carry` (`tools/moves/`).
