@@ -222,8 +222,8 @@ func OpenRequestPoolForTest(ctx context.Context, system *Pool) (*Pool, error) {
 
 // OpenRequestPoolAsOwnerForTest is OpenRequestPoolForTest with no role: the same wrapper, which
 // sends the same viewer settings, on connections that run as the login that owns the tables, so
-// the functions that read the settings read them while no policy is met. It is for one test alone,
-// whose baseline server answers as Dispatch did before row security
+// the functions that read the settings read them while no policy is met. It is for the tests whose
+// baseline server answers as Dispatch did before row security
 // (storetest.RequestAsOwner, plan D1); nothing that serves calls it.
 func OpenRequestPoolAsOwnerForTest(ctx context.Context, system *Pool) (*Pool, error) {
 	return openRequestPool(ctx, system, asOwnerForTest, testRequestPoolSize(system))
