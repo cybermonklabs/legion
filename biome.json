@@ -26,6 +26,7 @@
       "!!packages/envoy/internal/dispatch/pmdoc/testdata",
       "!!packages/envoy/internal/dispatch/text/testdata",
       "!!packages/envoy/internal/dispatch/tables/testdata/catalog",
+      "!!packages/envoy/cmd/dispatch-modules/testdata/golangci",
       "!!packages/contracts/src/dashboard-pages.json",
       "!!packages/envoy/internal/dispatch/text/dashboard-pages.json",
       "!!packages/envoy/internal/dispatch/api/testdata/golden_delivery",

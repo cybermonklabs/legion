@@ -15,7 +15,7 @@ one that needs another's effect is written after that one has merged.
 **Each table has one owner, and only that owner's code writes it.**
 `internal/dispatch/tables/records/` holds one YAML record for each Dispatch table: its owner, its class, its lifecycle, its past-time treatment, and the triggers, functions and notifies the catalog reports on it.
 `internal/dispatch/tables/owners/` holds one file for each owner, a module of `.dispatch/architecture/`, with lists for `functions`, `views`, `sequences` and `types`.
-The lint job runs golangci-lint built with the `sqlowner` analyzer (`packages/envoy/sqlcheck`), with `.golangci-boundaries.yml`, over the packages that `internal/dispatch/tables/lint-packages.txt` lists, which `go run ./internal/dispatch/tables/cmd/tables -lint-packages` writes from the module notes' `paths`.
+The lint job runs golangci-lint built with the `sqlowner` analyzer (`packages/envoy/sqlcheck`), with `.golangci-boundaries.yml`, over the packages that `internal/dispatch/tables/lint-packages.txt` lists, which `go run ./cmd/dispatch-modules write` writes from the module notes' `paths`.
 In Go code, `sqlowner` refuses SQL outside the owner's store package (`place`), an SQL call whose statement it cannot read (`dynamic`), and a write to a table whose record names another owner (`owner`).
 A read-only statement outside a store passes when each record of its tables lists the reading package.
 In the database, `TestNoTriggerOrFunctionWritesATableItsOwnerDoesNotOwn` refuses a trigger or function that writes a table of an owner other than the one whose owner file names it.
@@ -155,7 +155,7 @@ Under such a context `Pool` binds each statement before it sends it (`asof.Bind`
 PostgreSQL resolves the table's name to that member before the table, so the statement reads the table as it stood at the cut.
 So a read at a cut runs the filters, the joins, the order and the pages of the read at the present.
 A shadow answers the columns of its table at the cut (`asof.ShadowedTables`, `TestEveryShadowAnswersEveryColumnOfItsTable`).
-It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
+It reads `events`, the append-only tables, `post_body_history`, `schema_migrations`, and the present rows of `issues`, `issue_links`, `issue_components`, `priority_tuples`, `projects`, `project_rank_orders`, `asks`, `comments`, `messages`, `comment_deliveries`, `message_deliveries` and `artifacts`.
 It keeps a present row only where the row existed at the cut, and takes the row's values at the cut from the events where they record them.
 The cut is a `timestamptz` literal in each shadow, written from the parsed time and never from the text of a request.
 Each base table in a shadow is named with the schema `public`, so no shadow reads another shadow.

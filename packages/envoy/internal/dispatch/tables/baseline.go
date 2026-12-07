@@ -12,10 +12,8 @@ import (
 // BaselineDir is relative to the repository root.
 const BaselineDir = "packages/envoy/internal/dispatch/tables/baseline"
 
-const (
-	FunctionBaselineFile = "functions.txt"
-	LintPackagesFile     = "lint-packages.txt"
-)
+// FunctionBaselineFile is the baseline file, in BaselineDir, of the SQL functions' owner findings.
+const FunctionBaselineFile = "functions.txt"
 
 // ParseBaselineFile reads a baseline file named relative to BaselineDir.
 func ParseBaselineFile(name string, r io.Reader, knownRule func(string) bool) (Baseline, error) {

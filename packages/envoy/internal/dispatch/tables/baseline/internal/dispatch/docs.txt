@@ -89,6 +89,7 @@ place decl issueDocumentsStatement sites=1 writes=
 place decl latestApprovedReviewQuery sites=1 writes=
 place decl latestPrimaryVersion sites=1 writes=
 place decl latestReviewByQuery sites=1 writes=
+place decl legacyVersionStatement sites=1 writes=
 place decl newestReviewQuery sites=1 writes=
 place decl nextEditNoticeDue sites=1 writes=
 place decl openEditNotice sites=1 writes=document_edit_notices
@@ -131,6 +132,7 @@ place func PgVersioned.writeCompaction sites=4 writes=doc_compaction_owed,doc_up
 place func ProjectsInLockOrder sites=1 writes=
 place func QueueNewArtifact sites=2 writes=artifacts
 place func ReadDecisionsCensus sites=1 writes=
+place func ReadLegacySourceView sites=1 writes=
 place func ReturnDeclined sites=1 writes=
 place func Service.BackfillBlockIDs sites=1 writes=
 place func Service.ClosedIssueVersions sites=1 writes=

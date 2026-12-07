@@ -68,7 +68,7 @@ func TestEveryRecordLoads(t *testing.T) {
 
 func moduleFixture() fstest.MapFS {
 	return fstest.MapFS{
-		architectureDir + "/dispatch-server.md": {Data: []byte("---\ntitle: Dispatch\n---\nDispatch.\n")},
+		ArchitectureDir + "/dispatch-server.md": {Data: []byte("---\ntitle: Dispatch\n---\nDispatch.\n")},
 	}
 }
 
@@ -77,7 +77,7 @@ func putNote(repo fstest.MapFS, name, parent string, claims ...string) {
 	for _, name := range claims {
 		body += "  - '" + name + "'\n"
 	}
-	repo[architectureDir+"/"+name+".md"] = &fstest.MapFile{Data: []byte(body + "---\nA note.\n")}
+	repo[ArchitectureDir+"/"+name+".md"] = &fstest.MapFile{Data: []byte(body + "---\nA note.\n")}
 }
 
 func TestTheMostSpecificClaimWins(t *testing.T) {
@@ -88,11 +88,10 @@ func TestTheMostSpecificClaimWins(t *testing.T) {
 	putNote(repo, "alpha-child", "dispatch-alpha")
 	putNote(repo, "alpha-grandchild", "alpha-child", "distant")
 	putNote(repo, "dispatch-beta", "dispatch-server", "code/deep", "code/glob*.go", literal, brackets, "code/cistore/read.go")
-	for _, name := range []string{literal, brackets, "distant/pkg/main.go", "code/deep/main.go", "code/graphstore/io.go", "code/cistore/read.go", "code/cistore/write.go", "code/route_kx.go", "code/globbed.go"} {
+	for _, name := range []string{literal, brackets, "distant/pkg/main.go", "code/deep/main.go", "code/cistore/read.go", "code/cistore/write.go", "code/route_kx.go", "code/globbed.go"} {
 		repo[name] = &fstest.MapFile{}
 	}
-	empty := fstest.MapFS{".": {Mode: os.ModeDir}}
-	set, err := LoadFS(repo, empty, empty)
+	set, err := ReadModules(repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -115,16 +114,10 @@ func TestTheMostSpecificClaimWins(t *testing.T) {
 			}
 		})
 	}
-	if want := []string{"code/cistore", "code/graphstore"}; !slices.Equal(set.StorePackages("alpha"), want) {
-		t.Errorf("alpha store packages: got %v, want %v", set.StorePackages("alpha"), want)
-	}
-	if want := []string{"code/cistore"}; !slices.Equal(set.StorePackages("beta"), want) {
-		t.Errorf("beta store packages: got %v, want %v", set.StorePackages("beta"), want)
-	}
 
 	t.Run("overlapping file globs", func(t *testing.T) {
 		putNote(repo, "dispatch-gamma", "dispatch-server", "code/*bed.go")
-		set, err := LoadFS(repo, empty, empty)
+		set, err := ReadModules(repo)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -136,11 +129,33 @@ func TestTheMostSpecificClaimWins(t *testing.T) {
 
 	t.Run("same claim in two notes", func(t *testing.T) {
 		putNote(repo, "dispatch-gamma", "dispatch-server", "code/deep")
-		_, err := LoadFS(repo, empty, empty)
+		_, err := ReadModules(repo)
 		if err == nil || !strings.Contains(err.Error(), "dispatch-beta.md") || !strings.Contains(err.Error(), "dispatch-gamma.md") {
-			t.Errorf("LoadFS: got %v, want both conflicting notes", err)
+			t.Errorf("ReadModules: got %v, want both conflicting notes", err)
 		}
 	})
+
+	claimRulesOfTheOrder(t)
+}
+
+func TestEachModuleHoldsTheStoresOfTheFilesItClaims(t *testing.T) {
+	repo := moduleFixture()
+	putNote(repo, "dispatch-alpha", "dispatch-server", "code")
+	putNote(repo, "dispatch-beta", "dispatch-server", "code/deep", "code/cistore/read.go")
+	for _, name := range []string{"code/deep/main.go", "code/graphstore/io.go", "code/cistore/read.go", "code/cistore/write.go"} {
+		repo[name] = &fstest.MapFile{}
+	}
+	empty := fstest.MapFS{".": {Mode: os.ModeDir}}
+	set, err := LoadFS(repo, empty, empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"code/cistore", "code/graphstore"}; !slices.Equal(set.StorePackages("alpha"), want) {
+		t.Errorf("alpha store packages: got %v, want %v", set.StorePackages("alpha"), want)
+	}
+	if want := []string{"code/cistore"}; !slices.Equal(set.StorePackages("beta"), want) {
+		t.Errorf("beta store packages: got %v, want %v", set.StorePackages("beta"), want)
+	}
 }
 
 func TestEveryOwnerHasAModuleNote(t *testing.T) {

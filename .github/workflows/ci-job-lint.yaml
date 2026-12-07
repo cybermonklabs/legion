@@ -507,11 +507,12 @@ jobs:
       - name: Test the citation check, then check every citation under .github is a token whose file holds its name
         run: .github/scripts/harness-pool.sh start ci-citations bash -c '.github/scripts/ci-citations.test.sh && .github/scripts/ci_citations.py'
 
-      # This step and the boundary step below are plain steps after every pooled command is queued,
-      # so they run while the pool works, and before the quality report is queued, so they and the
-      # report never run at once: this step builds the linter with a golangci-lint it installs into
-      # the directory the report runs golangci-lint from, the boundary step runs the linter it
-      # built, and a second golangci-lint started while one runs fails.
+      # The custom linter's build and the two steps below are plain steps after every pooled
+      # command is queued, so they run while the pool works, and before the quality report is
+      # queued, so they and the report never run at once: this step builds the linter with a
+      # golangci-lint it installs into the directory the report runs golangci-lint from, the
+      # boundary step runs the linter it built, and a second golangci-lint started while one runs
+      # fails.
       # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
       - name: Prepare the custom Dispatch linter
         id: custom-gcl
@@ -520,14 +521,36 @@ jobs:
         with:
           go-version: ${{ steps.setup-go.outputs.go-version }}
 
+      # Dispatch's server reaches Envoy only through the module's public packages, each Dispatch
+      # package imports only what its module note allows, and Dispatch's SQL stays in its owner's
+      # store: the custom golangci-lint the step above built, at the version
+      # `tools/quality/internal/tools/golangci.go#GolangciVersion` pins and with sqlowner, with
+      # packages/envoy/.golangci-boundaries.yml, over the packages of
+      # packages/envoy/internal/dispatch/tables/lint-packages.txt, refuses a new import of a package
+      # under packages/envoy/internal, a new use of the bus client's raw NATS handles, a new import
+      # that the module order refuses, a new pgx import outside a store and new SQL outside its
+      # owner's store, and this step blocks. Before that lint, dispatch-modules holds the committed
+      # rules, list and baseline to the module notes (`check`, or `check --exact` where
+      # .github/scripts/dispatch-modules-mode.sh chooses it) and proves each rule's refusals with the
+      # same golangci-lint (`prove`). The step records each of those commands' statuses and fails at
+      # its end when any failed; the mode script fails it at once. It runs where the notices step
+      # runs, after the go-notices restore, since its go commands write the module cache that
+      # restore names. It runs the custom golangci-lint for `prove` and then for the lint, one after
+      # the other.
       # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
       # why: .github/ci-notes/ci-job-lint.md#why-the-boundary-step-ends-before-the-quality-report-starts
       - name: Dispatch reaches Envoy through public packages
         if: inputs.changes-result != 'success' || inputs.go_notices == 'true'
+        working-directory: packages/envoy
         run: |
-          cd packages/envoy
-          # shellcheck disable=SC2046 # This file lists whitespace-separated Go package patterns.
-          "$RUNNER_TEMP/custom-gcl" run -c .golangci-boundaries.yml --tests=false $(cat internal/dispatch/tables/lint-packages.txt)
+          golangci="$RUNNER_TEMP/custom-gcl"
+          mode=$(../../.github/scripts/dispatch-modules-mode.sh)
+          status=0
+          go run ./cmd/dispatch-modules $mode || status=1
+          go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
+          patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
+          if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+          exit "$status"
 
       # why: .github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages
       - name: Check the Dispatch SQL and pgx baselines only shrink

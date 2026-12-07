@@ -1,0 +1,8 @@
+table: project_rank_orders
+owner: projects
+class: settings
+lifecycle: lasting
+as_of: shadowed
+triggers: []
+functions: []
+written_by: []

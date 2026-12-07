@@ -16,7 +16,7 @@ func IsStoreFile(name string) bool {
 
 // StorePlace gives the repository-relative store and module note to use when adding a store.
 func StorePlace(owner string) (store, note string) {
-	return path.Join(dispatchDir, "domains", owner, "store"), path.Join(architectureDir, "dispatch-"+owner+".md")
+	return path.Join(dispatchDir, "domains", owner, "store"), path.Join(ArchitectureDir, "dispatch-"+owner+".md")
 }
 
 // IsTestSupport takes a repository-relative package directory, not a source filename.
@@ -39,7 +39,7 @@ func (s *Set) StorePackages(owner string) []string {
 	return slices.Clone(s.stores()[owner])
 }
 
-func (s *Set) findStorePackages(repo fs.FS) map[string][]string {
+func (s *Set) findStorePackages() map[string][]string {
 	stores := make(map[string][]string)
 	type placement struct{ module, dir string }
 	seen := make(map[placement]bool)
@@ -64,16 +64,16 @@ func (s *Set) findStorePackages(repo fs.FS) map[string][]string {
 		case fileClaim:
 			add(c.path)
 		case globClaim:
-			matches, _ := fs.Glob(repo, c.path) // A valid glob skips paths it cannot read.
+			matches, _ := fs.Glob(s.repo, c.path) // A valid glob skips paths it cannot read.
 			for _, name := range matches {
-				info, err := fs.Stat(repo, name)
+				info, err := fs.Stat(s.repo, name)
 				if err == nil && !info.IsDir() {
 					add(name)
 				}
 			}
 		case directoryClaim:
 			// Store locations are diagnostic suggestions. An unreadable directory supplies none.
-			_ = fs.WalkDir(repo, c.path, func(name string, entry fs.DirEntry, err error) error {
+			_ = fs.WalkDir(s.repo, c.path, func(name string, entry fs.DirEntry, err error) error {
 				if err != nil {
 					return nil
 				}

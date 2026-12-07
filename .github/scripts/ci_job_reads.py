@@ -733,21 +733,37 @@ def legion_release_paths_runs():
     return out
 
 
-# lint's boundary and SQL baseline steps run under the notices step's condition. The custom
-# golangci-lint binary uses the quality report's version pin, checked by CUSTOM_GCL_ACTION.
-# The boundary run loads BOUNDARY_PACKAGES without their tests: BOUNDARY_CONFIG sets run.tests
-# to false. Both scripts are outside the simple form, so boundary_steps pins each whole.
+# lint's boundary step (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages):
+# from packages/envoy, DISPATCH_MODULES_MODE picks `check` or `check --exact`, and the step runs
+# `go run ./cmd/dispatch-modules` with it, its `prove` with the custom golangci-lint that
+# CUSTOM_GCL_ACTION built in the step before it, and that golangci-lint with the envoy module's
+# boundary configuration over the patterns of BOUNDARY_PACKAGE_FILE that `patterns` prints. The
+# custom golangci-lint is the release the quality report installs
+# (`tools/quality/internal/tools/golangci.go#GolangciVersion`, the one pin, which CUSTOM_GCL_ACTION
+# checks) built with the sqlowner plugin. Its runs are outside the simple form, so
+# .github/ci-gates/lint.go_notices.py pins the step whole: one Run for the dispatch-modules
+# command, and one for what golangci-lint loads, BOUNDARY_PACKAGES without their tests, since
+# BOUNDARY_CONFIG sets run.tests to false. `patterns` prints the list's patterns that cover a
+# package, so those load no package the whole list does not. lint's SQL baseline step runs under
+# the notices step's condition too, and its script is outside the simple form as well, so
+# boundary_steps pins both scripts whole.
 BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
 BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
 BOUNDARY_PACKAGE_FILE = "internal/dispatch/tables/lint-packages.txt"
 BOUNDARY_PACKAGES = (REPO / ENVOY / BOUNDARY_PACKAGE_FILE).read_text().split()
-BOUNDARY_PIN = "tools/quality/internal/tools/golangci.go"
+GOLANGCI_PIN = "tools/quality/internal/tools/golangci.go"
 CUSTOM_GCL_ACTION = ".github/actions/custom-gcl/action.yml"
 DISPATCH_LINT_ADMISSION = ".github/scripts/dispatch-lint-admission.sh"
+DISPATCH_MODULES_MODE = ".github/scripts/dispatch-modules-mode.sh"
 BOUNDARY_SCRIPT = r'''
-cd packages/envoy
-# shellcheck disable=SC2046 # This file lists whitespace-separated Go package patterns.
-"$RUNNER_TEMP/custom-gcl" run -c .golangci-boundaries.yml --tests=false $(cat internal/dispatch/tables/lint-packages.txt)
+golangci="$RUNNER_TEMP/custom-gcl"
+mode=$(../../.github/scripts/dispatch-modules-mode.sh)
+status=0
+go run ./cmd/dispatch-modules $mode || status=1
+go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
+patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
+if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
+exit "$status"
 '''.strip()
 
 BASELINE_STEP = "Check the Dispatch SQL and pgx baselines only shrink"
@@ -765,10 +781,13 @@ go run ./sqlcheck/cmd/sqlbaseline -check -base "$base" "${admission[@]}"'''
 
 def boundary_steps():
     return [
-        pinned_step("lint", BOUNDARY_STEP, ".", BOUNDARY_SCRIPT, [
+        pinned_step("lint", BOUNDARY_STEP, ENVOY, BOUNDARY_SCRIPT, [
+            (ENVOY, ["./cmd/dispatch-modules"],
+             "go run builds dispatch-modules, which runs check or check --exact, prove and patterns", {"mode": "build"}),
             (ENVOY, BOUNDARY_PACKAGES,
-             f"custom-gcl loads and type-checks those packages and everything they import, their tests aside "
-             f"({BOUNDARY_CONFIG} sets run.tests to false)", {"mode": "build"}),
+             f"custom-gcl run over the patterns of {ENVOY}/{BOUNDARY_PACKAGE_FILE}, which loads and type-checks "
+             f"those packages and everything they import, their tests aside ({BOUNDARY_CONFIG} sets run.tests to false)",
+             {"mode": "build"}),
         ]),
         pinned_step("lint", BASELINE_STEP, ".", BASELINE_SCRIPT, [
             (ENVOY, ["./sqlcheck/cmd/sqlbaseline"], "go run compares the baselines", {"mode": "build"}),

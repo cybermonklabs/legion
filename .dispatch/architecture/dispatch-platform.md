@@ -18,6 +18,8 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode
   - packages/envoy/internal/dispatch/architecture/notes
   - packages/envoy/internal/dispatch/routefile
+  - packages/envoy/internal/dispatch/tables
   - packages/envoy/cmd/dispatch-route-adopt
+  - packages/envoy/cmd/dispatch-modules
   - packages/envoy/internal/tests3
 ---

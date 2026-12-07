@@ -31,7 +31,11 @@ dynamic func tryMachineLoginApprovals sites=1 writes=
 owner decl IssueResolvedFill sites=1 writes=issue_resolved
 owner decl PriorityMembersFieldsFill sites=2 writes=priority_members
 owner decl PriorityMembersFill sites=1 writes=priority_members
+owner decl deleteSearchItemsQuery sites=1 writes=search_items
+owner decl drainSearchItemsQueueQuery sites=1 writes=search_items_queue
+owner decl moveSearchItemsFillQuery sites=1 writes=search_items_fill
 owner decl revokeSessionsSQL sites=1 writes=user_sessions
+owner decl upsertSearchItemsQuery sites=1 writes=search_items
 owner func DPoPProofs.CheckAndSetDPoPProofUsed sites=1 writes=dpop_proofs
 owner func DPoPProofs.Sweep sites=1 writes=dpop_proofs
 owner func GitHubReadAttempts.Record sites=1 writes=github_read_attempts
@@ -48,3 +52,7 @@ owner func PgPeopleStore.retire sites=1 writes=people
 owner func PgSessionStore.EnsureSession sites=1 writes=user_sessions
 owner func PgSessionStore.RevokeSessions sites=1 writes=user_sessions
 owner func RecordMachineLoginRevocation sites=1 writes=machine_login_revocations
+owner func Store.DrainSearchItemsQueue sites=2 writes=search_items,search_items_queue
+owner func Store.SettleSeedDocumentSearchFill sites=1 writes=document_search_backfill
+owner func Store.fillSearchItemsBatch sites=1 writes=search_items_fill
+owner func upsertSearchItems sites=1 writes=search_items

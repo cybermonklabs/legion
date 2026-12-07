@@ -1,4 +1,3 @@
-// Package tables reads Dispatch's table owners and the architecture notes that claim their code.
 package tables
 
 import (
@@ -60,21 +59,6 @@ type Owner struct {
 	Types     []string `yaml:"types,omitempty"`
 }
 
-// Set indexes table records, owner files, and the owners of each listed schema object.
-// Modules are in note ID order.
-type Set struct {
-	Records        map[string]Record
-	Owners         map[string]Owner
-	FunctionOwners map[string]string
-	ViewOwners     map[string]string
-	SequenceOwners map[string]string
-	TypeOwners     map[string]string
-	Modules        []Module
-
-	claims []claim
-	stores func() map[string][]string
-}
-
 // FunctionWrites lists the tables each owned function can write, in table-name
 // order. Owned functions with no writes are present with a nil slice.
 func (s *Set) FunctionWrites() map[string][]string {
@@ -112,7 +96,11 @@ func LoadFS(repo, records, owners fs.FS) (*Set, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := set.readModules(repo); err != nil {
+	model, err := readArchitectureNotes(repo)
+	if err != nil {
+		return nil, err
+	}
+	if err := set.setModules(repo, model); err != nil {
 		return nil, err
 	}
 	return set, nil

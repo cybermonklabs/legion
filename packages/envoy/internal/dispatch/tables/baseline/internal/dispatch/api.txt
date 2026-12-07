@@ -197,7 +197,7 @@ owner func server.completeCommentDelivery sites=1 writes=comment_deliveries
 owner func server.completeMessageDelivery sites=1 writes=message_deliveries
 owner func server.createAgentTokenFrom sites=2 writes=agent_read_tokens,agent_tokens
 owner func server.createIssueFrom sites=4 writes=artifacts,issue_external_links,issues,projects
-owner func server.createProjectFrom sites=1 writes=projects
+owner func server.createProjectFrom sites=2 writes=project_rank_orders,projects
 owner func server.createStoredMessage sites=3 writes=message_deliveries,message_send_request_keys,messages
 owner func server.deleteArchitectureSourceAs sites=1 writes=architecture_sources
 owner func server.deleteCommentAs sites=1 writes=comment_fallback_copies
@@ -286,6 +286,7 @@ place decl commentThreadPageQuery sites=1 writes=
 place decl controllerP0Select sites=1 writes=
 place decl definitionJoinsQuery sites=1 writes=
 place decl documentMarksQuery sites=1 writes=
+place decl duplicateEqualLexemesQuery sites=1 writes=
 place decl duplicateKeyLexemesQuery sites=1 writes=
 place decl eventSelect sites=1 writes=
 place decl everySuggestion sites=1 writes=
@@ -605,7 +606,7 @@ place func server.completeSubscriptionRemoval sites=1 writes=
 place func server.computeWriteAdvice sites=2 writes=
 place func server.createAgentTokenFrom sites=3 writes=agent_read_tokens,agent_tokens
 place func server.createIssueFrom sites=7 writes=artifacts,issue_external_links,issues,projects
-place func server.createProjectFrom sites=1 writes=projects
+place func server.createProjectFrom sites=2 writes=project_rank_orders,projects
 place func server.createStoredMessage sites=4 writes=message_deliveries,message_send_request_keys,messages
 place func server.decisionEntries sites=1 writes=
 place func server.deleteArchitectureSourceAs sites=1 writes=architecture_sources
