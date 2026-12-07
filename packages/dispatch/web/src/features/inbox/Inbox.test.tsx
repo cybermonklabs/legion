@@ -6583,6 +6583,7 @@ test("a one read held during a row press cannot move the list or its column befo
     });
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
     expect(selectedIds()).toEqual(["ask-a"]);
+    // The down of the same raw press, sent alone now that the read has landed after its move.
     fireEvent.pointerDown(age);
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
     expect(selectedIds()).toEqual(["ask-a"]);
