@@ -117,8 +117,8 @@ What it predicts for a run with no cache, with the plan's own placement over thi
 | `lint` (30-minute limit) | 1,253.8 | 23.4 |
 
 Four arm64 entries do not fit: the arm64 labels' cold seconds sum to 13,961.6, and four entries of 57.5 minutes of Bazel hold 13,800.
-So ci.yaml plans five, the architect's decision (dispatch://INFRA-7803/comment/46fe27c6-5662-4320-8c9d-6db773883851): a seventh x86-64 entry would make a merge-group run 25 jobs, over R9's 24.
-With five, a pull-request run gives 23 jobs a runner (`changes`, 11 shards, 4 browser, `lint`, `browser-report`, `priority-conflicts`, `changelog-fragments`, `pr-title` and `ci-ok`), and a merge-group run 24 (no `changelog-fragments`; `private-names` and `cancel-started`), as each job's `if:` gives.
+So ci.yaml plans five, the architect's decision (dispatch://INFRA-7803/comment/46fe27c6-5662-4320-8c9d-6db773883851); a seventh x86-64 entry would make a merge-group run 24 jobs, R9's whole limit.
+With five, a pull-request run gives at most 22 jobs a runner (`changes`, 11 shards, 4 browser, `lint`, `browser-report`, `priority-conflicts`, `changelog-fragments`, `pr-title` and `ci-ok`), and a merge-group run at most 23 (no `changelog-fragments`; `private-names` and `cancel-started`), as each job's `if:` gives.
 The cache upload after Bazel is not in the prediction, and `timeout-minutes` counts it: in run 47736009707 it took 0.57 to 21.28 minutes for 0.45 to 9.43 GB, under the old placement.
 With the upload its entry had in that run added, `x86-64-1` (21.28) and `x86-64-5` (19.21) would pass 60 minutes, at 64.6 and 62.6; the 34.6 GB the six x86-64 entries uploaded, spread evenly, is about 13 minutes each.
 At five arm64 entries, `arm64-1` with its 2.64 ends at 51.7 and `arm64-4` with its 7.31 at 56.4; the logs of arm64-2 and arm64-3 are gone and no arm64-5 ran, so their uploads are not known.
@@ -367,7 +367,7 @@ The router starts these jobs subject to the plan's membership policy, and no tar
 | Job | Jobs started | Runner | What it does |
 | --- | --- | --- | --- |
 | `changes` | 1 | arm64 | the image copy and the shard plan (#what-the-changes-job-does-the-image-copy-and-the-shard-plan) |
-| `shard` | at most 10 | the entry's | the plan's shard entries (#the-shard-browser-and-lint-jobs-run-the-plans-entries) |
+| `shard` | at most 11 | the entry's | the plan's shard entries, six x86-64 and five arm64 (#the-shard-browser-and-lint-jobs-run-the-plans-entries) |
 | `browser` | 1 to 4 | x86-64 | the plan's browser entries |
 | `lint` | 1 | arm64 | the plan's lint entry and the Runner.Worker case |
 | `browser-report` | 1 | arm64 | the merged browser report and the two database skip reports (#the-browser-report-job, #the-database-skip-reports) |
@@ -376,9 +376,11 @@ The router starts these jobs subject to the plan's membership policy, and no tar
 | `changelog-fragments` | 1, on a pull request | arm64 | #the-jobs-outside-ci-oks-accounting |
 | `private-names` | 1, on a merge group | arm64 | #the-private-names-job-on-a-merge-group |
 | `cancel-started` | 1, on a merge group | arm64 | #the-merge-queues-cancel-act-mains-queue-builds-each-group-on-top |
+| `formal-models-deep` | on a `formal-models-deep` dispatch alone: `formal-models`, then one `formal-models-legs` job for each model | arm64 | the formal models at deep depth (#a-dispatch-can-run-the-formal-models-at-deep-depth) |
 | `ci-ok` | 1 | arm64 | the verdict (#the-verdict-one-of-the-checks-mains-ruleset-requires-of-this-router) |
 
-So a pull request's run starts at most 21 jobs and a merge group's at most 22, within the 24 of R11 of dispatch://INFRA-7803/spec.
+So a pull request's run gives a runner to at most 22 jobs and a merge group's to at most 23, within the 24 of R9 of dispatch://INFRA-7803/spec, which counts a job that GitHub gave a runner; `formal-models-deep` runs in neither.
+Run 47789266992, a pull request's run with one browser entry, gave a runner to 19.
 `ci-ok` fails when a job it holds to success did not succeed: `changes` and every job of the table but the ones outside its accounting (#the-jobs-that-run-on-every-change).
 Main's ruleset requires ci-ok and pr-title, and private-names once an administrator adds it after
 .github/workflows/private-names.yaml reports it; this file posts private-names on a merge group
