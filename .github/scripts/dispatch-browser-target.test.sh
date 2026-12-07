@@ -1,16 +1,23 @@
 #!/usr/bin/env bash
 # Tests for .github/scripts/dispatch-browser-target.sh, what every Dispatch browser target runs
-# before its leg, for the reporters .github/scripts/dispatch-browser-shard-suite.sh runs, and the
-# class case: every browser target that configurations.json names makes the row comparison of its
-# kind.
+# before its leg, for the suites the browser targets run through it: the reporters of the shard
+# and alone suites and the row check each makes of its blob report, and the row check that the
+# embedder, multiprocess and visual suites make of each Playwright run against the `--list` of its
+# declared selection; and the class case: every browser target that configurations.json names
+# makes the row comparison of its kind.
 #
-# Each case copies the script under test into a miniature checkout under a temporary directory,
-# with stand-in binaries, a stand-in dashboard and a stand-in bun, bunx and weed first on PATH, and
-# runs it as a target runs it under bazel test, with TEST_TMPDIR and TEST_UNDECLARED_OUTPUTS_DIR
-# set. The shard suite's case holds the json reporter to its place in the reporter list and the
-# JSON report to the file Bazel keeps as test.outputs/playwright-report.json: the stand-in bunx
-# writes the report where PLAYWRIGHT_JSON_OUTPUT_FILE names it only when `json` is a reporter it
-# was given, as Playwright does.
+# Each case copies the scripts under test into a miniature checkout under a temporary directory,
+# with stand-in binaries, a stand-in dashboard and a stand-in bun, bunx, docker and weed first on
+# PATH, and runs one as a target runs it under bazel test, with TEST_TMPDIR and
+# TEST_UNDECLARED_OUTPUTS_DIR set. The suites' cases hold the json reporter to its place in the
+# reporter list and the JSON report to the file Bazel keeps as test.outputs/playwright-report.json:
+# the stand-in Playwright writes the report where PLAYWRIGHT_JSON_OUTPUT_FILE names it only when
+# `json` is a reporter it was given, as Playwright does. It writes the blob report the same way,
+# when `blob` is one, and that report is a real one Playwright 1.64.1 wrote, printed beside the
+# list reporter's output of the same run (testdata/browser-rows/README.md), so the row check is
+# held to Playwright's own format. What it prints for the other three suites, a run's output and a
+# `--list`'s, is real Playwright output too (testdata/browser-list-rows/README.md). The visual
+# suite's cases run the real e2e/visual-run.sh, with Bun's and Docker's parts stood in for.
 #
 # The class case's members are every //packages/dispatch:e2e_* pattern of each pattern set of
 # .github/ci/configurations.json whose from starts with dispatch-browser/ or dispatch-browser-pr/,
@@ -37,14 +44,19 @@ trap 'rm -rf "$work"' EXIT
 
 source "$script_dir/test-lib.sh"
 
-# checkout <name>: a miniature checkout with the two scripts under test, the stand-ins on its own
-# PATH directory, six stand-in binaries and a dashboard; prints its root.
+# checkout <name>: a miniature checkout with the scripts under test, the stand-ins on its own PATH
+# directory, six stand-in binaries and a dashboard; prints its root.
 checkout() {
   local root="$work/$1"
   mkdir -p "$root/.github/scripts" "$root/packages/dispatch/e2e" "$root/packages/envoy/internal/tests3" \
     "$root/packages/contracts/src" "$root/bin" "$root/bazel-out/e2e-bin" "$root/bazel-out/dashboard/web" \
     "$root/test/tmp" "$root/test/outputs"
-  cp "$script_dir/dispatch-browser-target.sh" "$script_dir/dispatch-browser-shard-suite.sh" "$root/.github/scripts/"
+  cp "$script_dir/dispatch-browser-target.sh" "$script_dir/dispatch-browser-shard-suite.sh" \
+    "$script_dir/dispatch-browser-alone-suite.sh" "$script_dir/dispatch-browser-embedder-suite.sh" \
+    "$script_dir/dispatch-browser-multiprocess-suite.sh" "$script_dir/dispatch-browser-visual-suite.sh" \
+    "$script_dir/dispatch-browser-list-rows.sh" "$root/.github/scripts/"
+  cp "$repo_root/packages/dispatch/e2e/visual-run.sh" "$root/packages/dispatch/e2e/"
+  chmod +x "$root/packages/dispatch/e2e/visual-run.sh"
   for binary in broker dev-oidc-issuer dispatch natsd requestseed; do
     printf '#!/bin/sh\necho %s\n' "$binary" > "$root/bazel-out/e2e-bin/$binary"
   done
@@ -143,45 +155,329 @@ run_target "$root" "$root/bazel-out/e2e-bin/dispatch" "$root/bazel-out/dashboard
 check "fails" "$(is "$status" 2)"
 check "says what it takes" "$(contains "$out" "takes the binaries, the dashboard and the leg's command")"
 
-echo "case: the shard leg runs the json reporter into the file Bazel keeps"
-root=$(checkout shard)
-outputs="$root/test/outputs"
-# The leg's own neighbours, each a stand-in: the store's wait and check, the sampler and the record.
-printf '#!/bin/sh\nexit 0\n' > "$root/.github/scripts/dispatch-browser-wait-for-store.sh"
-printf '#!/bin/sh\n[ "$1" != sample ] || exec sleep 300\n' > "$root/.github/scripts/dispatch-browser-samples.sh"
-printf '#!/bin/sh\nmkdir -p "$RUNNER_TEMP/dispatch-e2e-record"\n' > "$root/.github/scripts/dispatch-browser-shard-record.sh"
-printf '#!/bin/sh\nexit 0\n' > "$root/packages/envoy/internal/tests3/one-collection.sh"
-printf '#!/bin/sh\nexec sleep 300\n' > "$root/bin/weed"
-cat > "$root/bin/bunx" <<'SH'
+# Real Playwright 1.64.1 blob reports, each beside the list reporter's output of the same run
+# (testdata/browser-rows/README.md): retried.*, six rows and seven results, one row flaky and two
+# skipped; failed.*, the same six rows with one failed.
+fixtures="$script_dir/testdata/browser-rows"
+# Real Playwright 1.64.1 output of runs of one three-row selection and of its `--list`
+# (testdata/browser-list-rows/README.md): skip.txt, 2 passed and a row that skipped itself;
+# none.txt, every row skipped itself; failed.txt, a row failed; filtered.txt, skip.txt's run with
+# `--grep-invert=row 3` on its command; list.txt, `Total: 3`; list-filtered.txt, the `--list` with
+# that filter, `Total: 2`.
+listings="$script_dir/testdata/browser-list-rows"
+
+# suite_checkout <name>: a checkout as `checkout` makes it, with a stand-in for each of a leg's
+# neighbours (the store's wait and check, the sampler, the two records, the history fetch, weed)
+# and a stand-in Playwright, which bunx runs, `bun run <script> --` runs as package.json's script
+# would, and docker runs as e2e/visual-run.sh's container would. The stand-in Playwright appends
+# each call to $STAND_IN_CALLS: how it was run, the variables of the environment that pick a
+# multiprocess run's rows, and its arguments. A `--list` prints $STAND_IN_LIST, and a
+# `merge-reports` writes the JSON report. A run records its arguments in $STAND_IN_ARGS, writes the
+# JSON report where Playwright would when `json` is among its reporters, copies $STAND_IN_BLOB where
+# the blob report goes when `blob` is among them and $STAND_IN_BLOB is not empty, prints
+# $STAND_IN_LOG as Playwright's output and exits $STAND_IN_STATUS. A run or a `--list` that carries
+# `--grep-invert=row 3` prints what real Playwright printed for that filter instead
+# (filtered.txt and list-filtered.txt). The docker stand-in prints none.txt, every row skipped,
+# where no DISPATCH_E2E_VISUAL_SEED reaches the container, as each row of visual.e2e.ts skips
+# itself without one. Prints the checkout's root.
+suite_checkout() {
+  local root
+  root=$(checkout "$1")
+  printf '#!/bin/sh\nexit 0\n' > "$root/.github/scripts/dispatch-browser-wait-for-store.sh"
+  printf '#!/bin/sh\n[ "$1" != sample ] || exec sleep 300\n' > "$root/.github/scripts/dispatch-browser-samples.sh"
+  for record in shard alone; do
+    printf '#!/bin/sh\nmkdir -p "$RUNNER_TEMP/dispatch-e2e-record"\n' > "$root/.github/scripts/dispatch-browser-$record-record.sh"
+  done
+  printf '#!/bin/sh\nexit 0\n' > "$root/.github/scripts/fetch-main-history.sh"
+  printf '#!/bin/sh\nexit 0\n' > "$root/packages/envoy/internal/tests3/one-collection.sh"
+  printf '#!/bin/sh\nexec sleep 300\n' > "$root/bin/weed"
+  cat > "$root/bin/playwright-stand-in" <<'SH'
 #!/usr/bin/env bash
+{
+  printf 'call: via=%s' "$STAND_IN_VIA"
+  for name in PLAYWRIGHT_BLOB_OUTPUT_NAME DISPATCH_E2E_WEB_DIST_B DISPATCH_E2E_PG_STALL_DIR \
+    DISPATCH_E2E_PROCESSES DISPATCH_E2E_SIGNIN; do
+    [ -z "${!name:-}" ] || printf ' %s=%s' "$name" "${!name}"
+  done
+  printf ' args:'
+  printf ' %s' "$@"
+  echo
+} >> "$STAND_IN_CALLS"
+filtered=false
+for argument in "$@"; do
+  [ "$argument" != "--grep-invert=row 3" ] || filtered=true
+done
+case " $* " in
+  *" --list "*)
+    if $filtered; then cat "$STAND_IN_LISTINGS/list-filtered.txt"; else cat "$STAND_IN_LIST"; fi
+    exit 0
+    ;;
+  " merge-reports "*)
+    echo '{"suites": []}' > "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+    exit 0
+    ;;
+esac
 printf '%s\n' "$@" > "$STAND_IN_ARGS"
-echo "blob=$PLAYWRIGHT_BLOB_OUTPUT_DIR/$PLAYWRIGHT_BLOB_OUTPUT_NAME" >> "$STAND_IN_ARGS"
+echo "blob=${PLAYWRIGHT_BLOB_OUTPUT_DIR:-}/${PLAYWRIGHT_BLOB_OUTPUT_NAME:-}" >> "$STAND_IN_ARGS"
 for argument in "$@"; do
   case $argument in
-    --reporter=*) [[ ,${argument#--reporter=}, == *,json,* ]] && echo '{"suites": []}' > "$PLAYWRIGHT_JSON_OUTPUT_FILE" ;;
+    --reporter=*)
+      reporters=,${argument#--reporter=},
+      [[ $reporters == *,json,* ]] && echo '{"suites": []}' > "$PLAYWRIGHT_JSON_OUTPUT_FILE"
+      if [[ $reporters == *,blob,* && -n $STAND_IN_BLOB ]]; then
+        mkdir -p "$PLAYWRIGHT_BLOB_OUTPUT_DIR"
+        cp "$STAND_IN_BLOB" "$PLAYWRIGHT_BLOB_OUTPUT_DIR/$PLAYWRIGHT_BLOB_OUTPUT_NAME"
+      fi
+      ;;
   esac
 done
-echo "Running 3 tests using 4 workers, shard 1 of 6"
+if $filtered; then cat "$STAND_IN_LISTINGS/filtered.txt"; else cat "$STAND_IN_LOG"; fi
+exit "$STAND_IN_STATUS"
 SH
-chmod +x "$root"/.github/scripts/*.sh "$root/packages/envoy/internal/tests3/one-collection.sh" "$root/bin/weed" "$root/bin/bunx"
-set +e
-out=$(cd "$root/packages/dispatch" &&
-  PATH="$root/bin:$PATH" STAND_IN_ARGS="$root/args.txt" \
-    TEST_TMPDIR="$root/test/tmp" TEST_UNDECLARED_OUTPUTS_DIR="$outputs" \
-    PLAYWRIGHT_JSON_OUTPUT_FILE="$outputs/playwright-report.json" \
-    "$root/.github/scripts/dispatch-browser-shard-suite.sh" 1 full 1012 6 2>&1)
-status=$?
-set -e
+  cat > "$root/bin/bunx" <<'SH'
+#!/usr/bin/env bash
+[ "$1" != playwright ] || shift
+STAND_IN_VIA="bunx playwright" exec "$(dirname "$0")/playwright-stand-in" "$@"
+SH
+  cat > "$root/bin/bun" <<'SH'
+#!/usr/bin/env bash
+case $1 in
+  run)
+    script=$2
+    shift 2
+    [ "${1:-}" != -- ] || shift
+    STAND_IN_VIA="bun run $script" exec "$(dirname "$0")/playwright-stand-in" "$@"
+    ;;
+  # e2e/visual-run.sh's stack: its variables, then up until it is signalled; and its seed.
+  e2e/harness-up.ts)
+    echo "export DISPATCH_E2E_REUSE_SERVERS=1"
+    exec sleep 300
+    ;;
+  e2e/visual-seed.ts) echo '{}' > "$2" ;;
+  *)
+    echo "stand-in bun: nothing stands in for bun $*" >&2
+    exit 2
+    ;;
+esac
+SH
+  cat > "$root/bin/docker" <<'SH'
+#!/usr/bin/env bash
+seeded=false
+for argument in "$@"; do
+  case $argument in
+    DISPATCH_E2E_VISUAL_SEED=?*) seeded=true ;;
+  esac
+done
+$seeded || STAND_IN_LOG=$STAND_IN_LISTINGS/none.txt
+STAND_IN_VIA=docker exec "$(dirname "$0")/playwright-stand-in" "$@"
+SH
+  chmod +x "$root"/.github/scripts/*.sh "$root/packages/envoy/internal/tests3/one-collection.sh" "$root"/bin/*
+  echo "$root"
+}
+
+# run_suite <root> <log> <blob> <code> <suite> <argument>...: dispatch-browser-<suite>-suite.sh
+# from packages/dispatch, as dispatch-browser-target.sh runs it, with the stand-in Playwright
+# printing <log> for a run, writing <blob> as the blob report (none where <blob> is empty) and
+# exiting <code>, and printing list.txt for a `--list`.
+run_suite() {
+  local root=$1 log=$2 blob=$3 code=$4 suite=$5
+  shift 5
+  set +e
+  out=$(cd "$root/packages/dispatch" &&
+    PATH="$root/bin:$PATH" STAND_IN_ARGS="$root/args.txt" STAND_IN_CALLS="$root/calls.txt" STAND_IN_LOG="$log" \
+      STAND_IN_BLOB="$blob" STAND_IN_STATUS="$code" STAND_IN_LIST="$listings/list.txt" STAND_IN_LISTINGS="$listings" \
+      TEST_TMPDIR="$root/test/tmp" TEST_UNDECLARED_OUTPUTS_DIR="$root/test/outputs" TMPDIR="$root/test/tmp" \
+      PLAYWRIGHT_JSON_OUTPUT_FILE="$root/test/outputs/playwright-report.json" \
+      "$root/.github/scripts/dispatch-browser-$suite-suite.sh" "$@" 2>&1)
+  status=$?
+  set -e
+}
+
+# suite_cases <suite> <leg> <reporters> <argument>...: the cases of dispatch-browser-<suite>-suite.sh
+# run with <argument>...: <leg> is the name its blob report and its row count take, and <reporters>
+# the reporter list it must name. Each case's checkout is its own, since the stand-in bunx, unlike
+# Playwright's blob reporter, empties no blob report directory a run before it wrote.
+suite_cases() {
+  local suite=$1 leg=$2 reporters=$3 root outputs blob count
+  shift 3
+  # leg_checkout <case>: a checkout for the case, and its outputs, blob report and row count.
+  leg_checkout() {
+    root=$(suite_checkout "$suite-$1")
+    outputs="$root/test/outputs"
+    blob="$outputs/blob-report/report-$leg.zip"
+    count="$outputs/rows/$leg.txt"
+  }
+
+  echo "case: the $suite leg's blob report holds a result for each row it printed"
+  leg_checkout equal
+  run_suite "$root" "$fixtures/retried.txt" "$fixtures/retried.zip" 0 "$suite" "$@"
+  check "exits 0" "$(is "$status" 0)"
+  check "names json among the reporters, beside list and blob" \
+    "$(contains "$(cat "$root/args.txt")" "^--reporter=$reporters$")"
+  check "writes the JSON report at the top of the test's undeclared outputs" \
+    "$(is "$(cat "$outputs/playwright-report.json" 2>/dev/null)" '{"suites": []}')"
+  check "writes its blob report there too, named for the leg" \
+    "$(contains "$(cat "$root/args.txt")" "^blob=$blob$")"
+  check "keeps the traces of failed rows there" "$(contains "$(cat "$root/args.txt")" "^$outputs/test-results$")"
+  check "writes the row count it printed" "$(is "$(cat "$count")" 6)"
+  check "prints the report's rows and the count, equal, with their files: a retried row is one row, a skipped row a row" \
+    "$(contains "$out" "^rows: $blob holds results for 6 rows; $count holds 6, the count the run printed$")"
+  check "keeps its record" "$(is "$([ -d "$outputs/record" ] && echo kept)" kept)"
+
+  echo "case: the $suite leg's blob report holds one row fewer than the count it printed"
+  leg_checkout fewer
+  echo 'Running 7 tests using 1 worker' > "$root/log.txt"
+  run_suite "$root" "$root/log.txt" "$fixtures/retried.zip" 0 "$suite" "$@"
+  check "fails" "$(is "$status" 1)"
+  check "names both numbers and both files" \
+    "$(contains "$out" "^::error::rows: $blob holds results for 6 rows; $count holds 7, the count the run printed; they differ$")"
+  check "keeps its record all the same" "$(is "$([ -d "$outputs/record" ] && echo kept)" kept)"
+
+  echo "case: the $suite leg's run wrote no blob report"
+  leg_checkout missing
+  run_suite "$root" "$fixtures/retried.txt" "" 0 "$suite" "$@"
+  check "fails" "$(is "$status" 1)"
+  check "names the missing report and the count" \
+    "$(contains "$out" "^::error::rows: $blob is missing or cannot be read; $count holds 6$")"
+
+  echo "case: the $suite leg's blob report is no zip"
+  leg_checkout unreadable
+  run_suite "$root" "$fixtures/retried.txt" "$fixtures/retried.txt" 0 "$suite" "$@"
+  check "fails" "$(is "$status" 1)"
+  check "names the report it cannot read" \
+    "$(contains "$out" "^::error::rows: $blob is missing or cannot be read; $count holds 6$")"
+
+  echo "case: the $suite leg's run printed no count"
+  leg_checkout no-count
+  : > "$root/log.txt"
+  run_suite "$root" "$root/log.txt" "$fixtures/retried.zip" 0 "$suite" "$@"
+  check "fails" "$(is "$status" 1)"
+  check "says so, with the report's rows" \
+    "$(contains "$out" "^::error::rows: $blob holds results for 6 rows; $count holds no count, since the run printed no 'Running N tests' line$")"
+
+  echo "case: a failed run of the $suite leg keeps its own status"
+  leg_checkout failed
+  run_suite "$root" "$fixtures/failed.txt" "$fixtures/failed.zip" 1 "$suite" "$@"
+  check "exits 1, the run's own status, though the row check passed" "$(is "$status" 1)"
+  check "counts the failed row as a row" \
+    "$(contains "$out" "^rows: $blob holds results for 6 rows; $count holds 6, the count the run printed$")"
+  leg_checkout interrupted
+  run_suite "$root" "$fixtures/retried.txt" "" 130 "$suite" "$@"
+  check "an interrupted run with no blob report exits 130, its own status, not the row check's 1" "$(is "$status" 130)"
+}
+
+suite_cases shard shard-1 'list,blob,json,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts' 1 full 1012 6
+suite_cases alone alone-chromium-alone 'list,blob,json,./e2e/failure-reporter.ts' chromium-alone 1012
+
+# The rows of each run of the embedder, multiprocess and visual legs, against their listing. The
+# line each run's row check prints: rows_line <run> <log> <listing> <counts>, with <counts> as
+# dispatch-browser-list-rows.sh writes them, `2 passed, 0 flaky, 1 skipped, 0 failed`.
+rows_line() {
+  echo "^rows: $1: the list reporter gave 3 rows a final result in $2 ($4); $3 counts 3 in the selection$"
+}
+
+echo "case: the embedder leg's run gives each row of its selection a final result, one row having skipped itself"
+root=$(suite_checkout embedder)
+run_suite "$root" "$listings/skip.txt" "" 0 embedder
+calls=$(cat "$root/calls.txt")
 check "exits 0" "$(is "$status" 0)"
-check "names json among the reporters, beside list and blob" \
-  "$(contains "$(cat "$root/args.txt")" '^--reporter=list,blob,json,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts$')"
-check "writes the JSON report at the top of the test's undeclared outputs" \
-  "$(is "$(cat "$outputs/playwright-report.json" 2>/dev/null)" '{"suites": []}')"
-check "writes its blob report there too, named for the leg" \
-  "$(contains "$(cat "$root/args.txt")" "^blob=$outputs/blob-report/report-shard-1.zip$")"
-check "keeps the traces of failed rows there" "$(contains "$(cat "$root/args.txt")" "^$outputs/test-results$")"
-check "writes the row count it printed" "$(is "$(cat "$outputs/rows/shard-1.txt")" 3)"
-check "keeps its record" "$(is "$([ -d "$outputs/record" ] && echo kept)" kept)"
+check "runs package.json's e2e:embedder:run with its reporters and its outputs" \
+  "$(contains "$calls" "^call: via=bun run e2e:embedder:run args: --reporter=list,json,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts --output $root/test/outputs/test-results$")"
+check "lists that one selection, and nothing of the run's own command" \
+  "$(contains "$calls" "^call: via=bun run e2e:embedder:run args: --list --reporter=list$")"
+check "keeps the run's output in the log" "$(contains "$out" "^Running 3 tests using 1 worker$")"
+check "writes the JSON report" "$(is "$(cat "$root/test/outputs/playwright-report.json" 2>/dev/null)" '{"suites": []}')"
+check "prints both numbers and both files on one line" \
+  "$(contains "$out" "$(rows_line embedder "$root/test/tmp/playwright-log.txt" "$root/test/tmp/playwright-list.txt" "2 passed, 0 flaky, 1 skipped, 0 failed")")"
+
+echo "case: a copy of the embedder leg whose run's command carries a filter its selection does not"
+root=$(suite_checkout embedder-filtered)
+copy="$root/.github/scripts/dispatch-browser-embedder-suite.sh"
+sed -i 's/^{ "${selection\[@\]}" --reporter=/{ "${selection[@]}" "--grep-invert=row 3" --reporter=/' "$copy"
+check "the copy's run carries the filter" "$(contains "$(cat "$copy")" '"--grep-invert=row 3" --reporter=')"
+run_suite "$root" "$listings/skip.txt" "" 0 embedder
+check "fails" "$(is "$status" 1)"
+check "names the rows its run reported and its selection's count" \
+  "$(contains "$out" "^::error::rows: embedder: the list reporter gave 2 rows a final result in .*; .* counts 3 in the selection; they differ$")"
+
+echo "case: a failed run of the embedder leg keeps its own status"
+root=$(suite_checkout embedder-failed)
+run_suite "$root" "$listings/failed.txt" "" 1 embedder
+check "exits 1, the run's own status, though the row check passed" "$(is "$status" 1)"
+check "counts the failed row as a row" \
+  "$(contains "$out" "$(rows_line embedder "$root/test/tmp/playwright-log.txt" "$root/test/tmp/playwright-list.txt" "1 passed, 0 flaky, 1 skipped, 1 failed")")"
+
+echo "case: an embedder run in which no row passed or was flaky"
+root=$(suite_checkout embedder-none)
+run_suite "$root" "$listings/none.txt" "" 0 embedder
+check "fails" "$(is "$status" 1)"
+check "says so" "$(contains "$out" "^::error::rows: embedder: .*; no row passed or was flaky$")"
+
+echo "case: the multiprocess leg's three runs, each held to the --list of its own selection"
+root=$(suite_checkout multiprocess)
+run_suite "$root" "$listings/skip.txt" "" 0 multiprocess "$root/previous"
+calls=$(cat "$root/calls.txt")
+stall="$root/test/tmp/pg-stall"
+check "exits 0" "$(is "$status" 0)"
+check "runs the two-builds rows with B's dashboard and their filter" \
+  "$(contains "$calls" "^call: via=bun run e2e:multiprocess:run PLAYWRIGHT_BLOB_OUTPUT_NAME=two-builds.zip DISPATCH_E2E_WEB_DIST_B=$root/previous/web args: two-builds.multiprocess --reporter=list,blob,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts --output $root/test/outputs/test-results/two-builds$")"
+check "lists them with the same environment and filter" \
+  "$(contains "$calls" "^call: via=bun run e2e:multiprocess:run DISPATCH_E2E_WEB_DIST_B=$root/previous/web args: two-builds.multiprocess --list --reporter=list$")"
+check "lists the dashboard rows with the disk stall" \
+  "$(contains "$calls" "^call: via=bun run e2e:multiprocess:run DISPATCH_E2E_PG_STALL_DIR=$stall args: --list --reporter=list$")"
+check "lists the sign-in rows with two processes and the OIDC sign-in" \
+  "$(contains "$calls" "^call: via=bunx playwright DISPATCH_E2E_PG_STALL_DIR=$stall DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc args: test --config e2e/playwright.config.ts --list --reporter=list$")"
+for run in two-builds dashboard sign-in; do
+  check "prints the $run run's line" \
+    "$(contains "$out" "$(rows_line "$run" "$root/test/tmp/$run.log" "$root/test/tmp/$run.list" "2 passed, 0 flaky, 1 skipped, 0 failed")")"
+done
+check "merges the runs into the JSON report" "$(is "$(cat "$root/test/outputs/playwright-report.json" 2>/dev/null)" '{"suites": []}')"
+
+echo "case: a multiprocess run in which no row passed or was flaky stops the leg"
+root=$(suite_checkout multiprocess-none)
+run_suite "$root" "$listings/none.txt" "" 0 multiprocess "$root/previous"
+check "fails" "$(is "$status" 1)"
+check "names the run" "$(contains "$out" "^::error::rows: two-builds: .*; no row passed or was flaky$")"
+check "and starts no later run" "$(is "$(grep -c 'PLAYWRIGHT_BLOB_OUTPUT_NAME=' "$root/calls.txt")" 1)"
+
+echo "case: a failed multiprocess run keeps its own status"
+root=$(suite_checkout multiprocess-failed)
+run_suite "$root" "$listings/failed.txt" "" 1 multiprocess "$root/previous"
+check "exits 1, the run's own status, though the row check passed" "$(is "$status" 1)"
+check "counts the failed row as a row" \
+  "$(contains "$out" "$(rows_line two-builds "$root/test/tmp/two-builds.log" "$root/test/tmp/two-builds.list" "1 passed, 0 flaky, 1 skipped, 1 failed")")"
+check "and starts no later run" "$(is "$(grep -c 'PLAYWRIGHT_BLOB_OUTPUT_NAME=' "$root/calls.txt")" 1)"
+
+echo "case: the visual leg's run, seeded, gives each row of its selection a final result"
+root=$(suite_checkout visual)
+run_suite "$root" "$listings/skip.txt" "" 0 visual 1012
+calls=$(cat "$root/calls.txt")
+selection="--config e2e/playwright.config.ts --project=visual --project=visual-phone"
+check "exits 0" "$(is "$status" 0)"
+check "runs Playwright in the container with the seed and the leg's selection" \
+  "$(contains "$calls" "^call: via=docker args: run .* -e DISPATCH_E2E_VISUAL_SEED=/tmp/dispatch-visual-seed.json .* node node_modules/@playwright/test/cli.js test $selection $selection --reporter=list,json,./e2e/failure-reporter.ts --output $root/test/outputs/test-results$")"
+check "lists that selection on the host" \
+  "$(contains "$calls" "^call: via=bunx playwright args: test $selection --list --reporter=list$")"
+check "writes the JSON report" "$(is "$(cat "$root/test/outputs/playwright-report.json" 2>/dev/null)" '{"suites": []}')"
+check "prints both numbers and both files on one line" \
+  "$(contains "$out" "$(rows_line visual "$root/test/tmp/playwright-log.txt" "$root/test/tmp/playwright-list.txt" "2 passed, 0 flaky, 1 skipped, 0 failed")")"
+
+echo "case: a copy of the visual leg whose container gets no DISPATCH_E2E_VISUAL_SEED"
+root=$(suite_checkout visual-unseeded)
+copy="$root/packages/dispatch/e2e/visual-run.sh"
+sed -i '/-e "DISPATCH_E2E_VISUAL_SEED=/d' "$copy"
+check "the copy sets no seed" "$(is "$(grep -c 'DISPATCH_E2E_VISUAL_SEED=\$seed_in_container' "$copy")" 0)"
+run_suite "$root" "$listings/skip.txt" "" 0 visual 1012
+check "fails, every row having skipped itself" "$(is "$status" 1)"
+check "says no row passed or was flaky" \
+  "$(contains "$out" "^::error::rows: visual: the list reporter gave 3 rows a final result in .* (0 passed, 0 flaky, 3 skipped, 0 failed); .* counts 3 in the selection; no row passed or was flaky$")"
+
+echo "case: a failed visual run keeps its own status"
+root=$(suite_checkout visual-failed)
+run_suite "$root" "$listings/failed.txt" "" 1 visual 1012
+check "exits 1, the run's own status, though the row check passed" "$(is "$status" 1)"
+check "counts the failed row as a row" \
+  "$(contains "$out" "$(rows_line visual "$root/test/tmp/playwright-log.txt" "$root/test/tmp/playwright-list.txt" "1 passed, 0 flaky, 1 skipped, 1 failed")")"
 
 # class_checkout <name>: a checkout as `checkout` makes it, holding every dispatch-browser-*.sh
 # beside this harness and e2e/visual-run.sh, with a stand-in for each of a leg's neighbours (the
@@ -368,4 +664,4 @@ for member in "${members[@]}"; do
   done
 done
 
-summary "dispatch-browser-target.sh, the shard suite's reporters and the row comparison of every browser target"
+summary "dispatch-browser-target.sh, the browser suites' reporters and row checks, and the row comparison of every browser target"

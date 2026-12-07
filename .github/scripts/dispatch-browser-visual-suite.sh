@@ -17,6 +17,11 @@
 # $TEST_UNDECLARED_OUTPUTS_DIR/test-results, both of which Bazel keeps as the target's
 # test.outputs/.
 #
+# After the run it holds the rows the list reporter gave a final result to the count that `--list`
+# prints for the leg's selection (dispatch-browser-list-rows.sh), and fails where they differ or
+# where no row passed or was flaky, which is a run whose every row skipped itself because
+# DISPATCH_E2E_VISUAL_SEED did not reach it; a failed run keeps its own status.
+#
 # Run from packages/dispatch under bazel test, through dispatch-browser-target.sh:
 #   bazel test --config=ci <the flags of .github/ci/configurations.json's browser-visual> \
 #     //packages/dispatch:e2e_visual
@@ -30,6 +35,7 @@ usage() {
 
 [ "$#" -eq 1 ] || usage "$@"
 connections=$1
+root=$(cd "$(dirname "$0")/../.." && pwd)
 
 # The stack's run directory is made under TMPDIR, the test's own, which dispatch-browser-target.sh
 # exported.
@@ -50,4 +56,29 @@ export DISPATCH_E2E_PG_CONNECTIONS=$connections
 #
 # The reporters are named, as the shard legs name theirs: a `--reporter` on the command line
 # replaces the config's list, so `./e2e/failure-reporter.ts` is named beside `list` and `json`.
-e2e/visual-run.sh --reporter=list,json,./e2e/failure-reporter.ts --output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results"
+#
+# The leg's selection: the configuration and its two visual projects, which the run and the
+# `--list` below both take from here. e2e/visual-run.sh, a person's command as well as this leg's,
+# names the same two before the arguments it is given, and Playwright reads a configuration or a
+# project named twice as once. The listing runs on the host, where no row runs and the
+# container's environment changes no project and no row. A filter added to the run's command
+# alone, here or in e2e/visual-run.sh, leaves rows that the listing counts and the run does not
+# report.
+selection=(--config e2e/playwright.config.ts --project=visual --project=visual-phone)
+# The run's output goes to the log as before and to a file the row check reads; its status is
+# carried in a file, for the reason dispatch-browser-shard-suite.sh gives.
+rm -f "$TEST_TMPDIR/suite-status"
+{ e2e/visual-run.sh "${selection[@]}" --reporter=list,json,./e2e/failure-reporter.ts \
+    --output "$TEST_UNDECLARED_OUTPUTS_DIR/test-results" 2>&1 || echo "$?" > "$TEST_TMPDIR/suite-status"; } |
+  tee "$TEST_TMPDIR/playwright-log.txt"
+status=0
+[ ! -f "$TEST_TMPDIR/suite-status" ] || status=$(cat "$TEST_TMPDIR/suite-status")
+# A listing that fails prints no count, and the row check fails on that by name.
+bunx playwright test "${selection[@]}" --list --reporter=list > "$TEST_TMPDIR/playwright-list.txt" || :
+rows_status=0
+"$root/.github/scripts/dispatch-browser-list-rows.sh" visual "$TEST_TMPDIR/playwright-log.txt" \
+  "$TEST_TMPDIR/playwright-list.txt" || rows_status=$?
+# A failed run ends the leg on its own status, so the row check never turns it green; a run that
+# passed ends it on the row check's.
+[ "$status" -ne 0 ] || status=$rows_status
+exit "$status"

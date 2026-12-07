@@ -23,6 +23,9 @@
 # (.github/scripts/dispatch-browser-shard-suite.sh's header says what each is), and the scripts it
 # calls read and write under $RUNNER_TEMP, here the test's own $TEST_TMPDIR.
 #
+# It fails where its blob report holds results for more or fewer rows than the count its run
+# printed, as well as where its Playwright run fails; a failed run keeps its own status.
+#
 # Run from packages/dispatch under bazel test, through dispatch-browser-target.sh:
 #   bazel test --config=ci <the flags of .github/ci/configurations.json's browser-alone> \
 #     //packages/dispatch:e2e_webkit_alone
@@ -86,7 +89,8 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # name it would record no row and keep its run directory whether it passed or failed.
 #
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
-# for the reason dispatch-browser-shard-suite.sh gives at length.
+# for the reason dispatch-browser-shard-suite.sh gives at length; the script exits on it at the
+# end, or on the row check below where the run passed.
 rm -f "$RUNNER_TEMP/suite-status"
 { bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 \
     --reporter=list,blob,json,./e2e/failure-reporter.ts --output "$out/test-results" 2>&1 ||
@@ -98,10 +102,32 @@ kill "$sampler" 2>/dev/null || true
 # `merge-reports` sees zips alone.
 sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwright-log.txt" |
   tail -n 1 > "$out/rows/alone-$project.txt"
+# The rows of the blob report, held to that count as dispatch-browser-shard-suite.sh holds a shard
+# leg's, and for its reasons: one row a test with an `onTestEnd` event in the zip's report.jsonl,
+# counted once by its testId whatever its outcome.
+blob=$PLAYWRIGHT_BLOB_OUTPUT_DIR/$PLAYWRIGHT_BLOB_OUTPUT_NAME
+count=$out/rows/alone-$project.txt
+printed=$(cat "$count")
+reported=$(unzip -p "$blob" report.jsonl |
+  jq -n '[inputs | select(.method == "onTestEnd") | .params.test.testId] | unique | length') || reported=
+rows_status=1
+if [ -z "$reported" ]; then
+  echo "::error::rows: $blob is missing or cannot be read; $count holds ${printed:-no count}"
+elif [ -z "$printed" ]; then
+  echo "::error::rows: $blob holds results for $reported rows; $count holds no count, since the run printed no 'Running N tests' line"
+elif [ "$reported" -ne "$printed" ]; then
+  echo "::error::rows: $blob holds results for $reported rows; $count holds $printed, the count the run printed; they differ"
+else
+  echo "rows: $blob holds results for $reported rows; $count holds $printed, the count the run printed"
+  rows_status=0
+fi
 # The sampler's two readings, titled with this leg so a run's notices say which leg each is from,
 # then what the run left behind, kept under the leg's record. After the suite and before the exit
-# below, so this leg still ends on the suite's own status.
+# below, so a failed run or a failed row check still keeps them.
 "$root/.github/scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$project"
 "$root/.github/scripts/dispatch-browser-alone-record.sh"
 cp -R "$RUNNER_TEMP/dispatch-e2e-record" "$out/record"
+# A failed run ends the leg on its own status, so the row check never turns it green; a run that
+# passed ends it on the row check's.
+[ "$status" -ne 0 ] || status=$rows_status
 exit "$status"

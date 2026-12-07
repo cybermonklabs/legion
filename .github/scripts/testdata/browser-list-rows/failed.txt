@@ -1,0 +1,49 @@
+
+Running 3 tests using 1 worker
+
+  ✓  1 [chromium] › rows.e2e.ts:12:7 › row 1 (4ms)
+  -  2 [chromium] › rows.e2e.ts:12:7 › row 2
+  ✘  3 [chromium] › rows.e2e.ts:12:7 › row 3 (9ms)
+  ✘  4 [chromium] › rows.e2e.ts:12:7 › row 3 (retry #1) (13ms)
+
+
+  1) [chromium] › rows.e2e.ts:12:7 › row 3 ─────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 0
+
+      14 |     test.skip(skips, "this row skips itself");
+      15 |     if (mode === "flaky") expect(test.info().retry).toBe(1);
+    > 16 |     if (mode === "failed" && row === 3) expect(test.info().retry).toBe(2);
+         |                                                                   ^
+      17 |   });
+      18 | }
+      19 |
+        at /legion/scratch/tmp/r1rows.MvSGd8/listcap/rows.e2e.ts:16:67
+
+    Error Context: ../lc-results/rows.e2e.ts-row-3-chromium/error-context.md
+
+    Retry #1 ───────────────────────────────────────────────────────────────────────────────────────
+
+    Error: expect(received).toBe(expected) // Object.is equality
+
+    Expected: 2
+    Received: 1
+
+      14 |     test.skip(skips, "this row skips itself");
+      15 |     if (mode === "flaky") expect(test.info().retry).toBe(1);
+    > 16 |     if (mode === "failed" && row === 3) expect(test.info().retry).toBe(2);
+         |                                                                   ^
+      17 |   });
+      18 | }
+      19 |
+        at /legion/scratch/tmp/r1rows.MvSGd8/listcap/rows.e2e.ts:16:67
+
+    Error Context: ../lc-results/rows.e2e.ts-row-3-chromium-retry1/error-context.md
+
+  1 failed
+    [chromium] › rows.e2e.ts:12:7 › row 3 ──────────────────────────────────────────────────────────
+  1 skipped
+  1 passed (1.6s)

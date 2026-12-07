@@ -1,0 +1,9 @@
+
+Running 3 tests using 1 worker
+
+  ✓  1 [chromium] › rows.e2e.ts:12:7 › row 1 (4ms)
+  -  2 [chromium] › rows.e2e.ts:12:7 › row 2
+  ✓  3 [chromium] › rows.e2e.ts:12:7 › row 3 (1ms)
+
+  1 skipped
+  2 passed (918ms)

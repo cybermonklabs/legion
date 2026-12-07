@@ -1,0 +1,9 @@
+
+[2mRunning [22m3[2m tests using [22m1[2m worker[22m
+
+  [32m✓[39m  [2m1 [22m[chromium] › rows.e2e.ts:12:7 › row 1[2m (4ms)[22m
+  [32m-[39m  [2m2 [22m[36m[chromium] › rows.e2e.ts:12:7 › row 2[39m
+  [32m✓[39m  [2m3 [22m[chromium] › rows.e2e.ts:12:7 › row 3[2m (1ms)[22m
+
+[33m  1 skipped[39m
+[32m  2 passed[39m[2m (821ms)[22m

@@ -483,7 +483,8 @@ _SHARDS = 6
 # the target holds, so a new pin runs it again; then the dashboard against two server processes,
 # both serving this tree's dashboard; then a sign-in across them
 # (.github/scripts/dispatch-browser-multiprocess-suite.sh). e2e/playwright.config.ts runs the
-# two-builds spec only in a run that names a B.
+# two-builds spec only in a run that names a B. Each run's row check is
+# .github/scripts/dispatch-browser-list-rows.sh.
 step_test(
     name = "e2e_multiprocess",
     timeout = "long",
@@ -495,6 +496,7 @@ step_test(
         ":e2e-bin/dispatch",
         ":e2e_dashboard",
         ":e2e_data",
+        "//.github/scripts:dispatch-browser-list-rows.sh",
         "//.github/scripts:dispatch-browser-multiprocess-suite.sh",
         "//.github/scripts:fetch-main-history.sh",
         "//packages/envoy/scripts:build-dispatch-build.sh",
@@ -576,23 +578,20 @@ step_test(
 )
 
 # The embedder leg (the full lane), on the runner: "the bar's two tiers against a counting
-# embedder", each stack's Postgres a `docker run` of DISPATCH_E2E_PG_IMAGE.
+# embedder", each stack's Postgres a `docker run` of DISPATCH_E2E_PG_IMAGE, and its row check
+# (.github/scripts/dispatch-browser-embedder-suite.sh).
 step_test(
     name = "e2e_embedder",
     timeout = "moderate",
     command = ["../../.github/scripts/dispatch-browser-target.sh"] + _E2E_PLACE + [
-        "bun",
-        "run",
-        "e2e:embedder:run",
-        "--",
-        "--reporter=list,json,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts",
-        "--output",
-        "$${TEST_UNDECLARED_OUTPUTS_DIR}/test-results",
+        "../../.github/scripts/dispatch-browser-embedder-suite.sh",
     ],
     data = [
         ":e2e-bin/dispatch",
         ":e2e_dashboard",
         ":e2e_data",
+        "//.github/scripts:dispatch-browser-embedder-suite.sh",
+        "//.github/scripts:dispatch-browser-list-rows.sh",
     ],
     directory = "packages/dispatch",
     tags = [
@@ -603,7 +602,8 @@ step_test(
 )
 
 # The visual leg (the full lane): the dashboard against its baselines, the stack on the runner and
-# Playwright in the pinned Playwright image (e2e/visual-run.sh).
+# Playwright in the pinned Playwright image (e2e/visual-run.sh), and its row check
+# (.github/scripts/dispatch-browser-visual-suite.sh).
 step_test(
     name = "e2e_visual",
     timeout = "moderate",
@@ -615,6 +615,7 @@ step_test(
         ":e2e-bin/dispatch",
         ":e2e_dashboard",
         ":e2e_data",
+        "//.github/scripts:dispatch-browser-list-rows.sh",
         "//.github/scripts:dispatch-browser-visual-suite.sh",
     ],
     directory = "packages/dispatch",
@@ -737,7 +738,9 @@ filegroup(
 )
 
 # The file the step targets of //.github/ci/jobs read: the visual run, which
-# .github/scripts/check-ci-images.sh reads an image reference out of.
+# .github/scripts/check-ci-images.sh reads an image reference out of; and the harness of the
+# browser suites (//.github/scripts:dispatch_browser_target_test), which runs it as the visual leg
+# does, with stand-ins for Bun and Docker.
 # keep
 exports_files(
     [
@@ -745,6 +748,7 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//.github/scripts:__pkg__",
     ],
 )
 
