@@ -30,9 +30,18 @@
 # called `judge`; here the judge is the thing under test, so the helper is called `assert` and
 # the word "judge" means the broker's model judge throughout.
 #
-# Four things this stack measured shape how the checks below are driven, and each is said
+# Five things this stack measured shape how the checks below are driven, and each is said
 # again in the result block of the check it touches:
 #
+#   - The judge is a program of its own, cipher-judge serve, which dev-airlock.sh starts beside
+#     the brokers (AIRLOCK_JUDGE_PID): it reads the requests they hold for it through the API
+#     front and posts its verdicts there, and asks the model only about a key its admitted-keys
+#     file (AIRLOCK_JUDGE_ADMITTED_FILE) names by the digest of its guidance. A broker holds a
+#     request for the judge only while BROKER_API_ACCOUNTS names the caller judge. So "no judge"
+#     is the stack's judge stopped (SIGSTOP, continued afterwards) and a broker whose accounts
+#     name no judge; a check that retags a key's guidance admits the new guidance (admit); and a
+#     check whose control is another judge stops the stack's judge while that one runs
+#     (start_extra_judge), since two judges would both decide the one request.
 #   - A key's judge is its own tag, so a check that needs other judge seconds - k10d's judge 300,
 #     and its control's 900 - retags the key in the stack's memory store and has every broker read
 #     it again, as an owner's `agent-secrets secret retag --judge` does. A check whose control
@@ -53,17 +62,21 @@
 #     result blocks say which column each of their sentences is about.
 #   - A refusal the broker makes in its own code, with no setting that turns it off, can be
 #     controlled for only by a broker built from a source tree with that code taken out. k10g's
-#     admin refusal is one: it lives in the judge's sixth check and in the guard
-#     currentPolicyAdmits makes for the judge, and BROKER_JUDGE_TEST_SKIP_CHECKS reaches
-#     neither honestly - it would leave the transaction guard standing, so the request would be
-#     put to the model and the approval then refused, which leaves it pending and proves
-#     nothing, exactly as k10d's control note says of the lifetime comparison. So k10g copies
-#     this module's source to its own work directory, takes the refusal out of all three places,
-#     builds a broker from it and runs the same request at that broker, as k10b's control is a
-#     scratch copy of one package with one import added. k10's control is built the same way: the
-#     broker reads a key's judge tag in its own code, whatever its settings say, so k10 copies
-#     this module's source, takes out the policy loader's one read of that tag and builds its
-#     control broker from the copy (k10_control_tree).
+#     admin refusal is one: it lives in Create's choice of who decides, in the held facts the
+#     broker answers the judge (JudgePolicy's admin, which the judge's admin check reads) and in
+#     the guard currentPolicyAdmits makes for the judge's verdict, and
+#     BROKER_JUDGE_TEST_SKIP_CHECKS reaches none of them honestly - it would leave Create's
+#     choice and the transaction guard standing, so the request would stay its person's or its
+#     approval be refused, which proves nothing, exactly as k10d's control note says of the
+#     lifetime comparison. So k10g copies this module's source to its own work directory, takes
+#     the refusal out of all three places, builds a broker from it and runs the same request at
+#     that broker, decided by a judge of its own (start_extra_judge) whose admitted-keys file
+#     names the admin key too, as k10b's control is a scratch copy of one package with one import
+#     added. k10's control is built the same way: the broker reads a key's judge tag in its own
+#     code, whatever its settings say, so k10 copies this module's source, takes out the policy
+#     loader's one read of that tag and builds its control broker from the copy
+#     (k10_control_tree); and k43's control is a judge built from a copy whose run asks the model
+#     once about every key (k43_control_tree).
 #
 # Usage: packages/envoy/scripts/judge-check.sh <id> [--keep-stack]
 #        <id> is k10, k10b, k10c, k10d, k10e, k10f, k10g, k43 (one judge key's guidance cannot
@@ -88,7 +101,7 @@ ENVOY_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 # shellcheck source-path=SCRIPTDIR source=lib/exec-env.sh
 . "$SCRIPT_DIR/lib/exec-env.sh"
 # The stack helpers this script and proxy-chain-check.sh share: await, stack_start, broker_env,
-# start_extra_broker and logged_addr.
+# start_extra_broker, start_extra_judge and logged_addr.
 CHECK_NAME=judge-check
 # shellcheck source-path=SCRIPTDIR source=lib/check-stack.sh
 . "$SCRIPT_DIR/lib/check-stack.sh"
@@ -155,10 +168,11 @@ STACK_LOG="$WORK_DIR/stack.log"
 STACK_PID=""
 EXTRA_BROKER_PIDS=()
 
-# kill_extra_brokers stops every broker this run started of its own, the ones start_extra_broker
-# left in EXTRA_BROKER_PIDS, and waits for each to go. Both the EXIT trap and stop_stack do it,
-# and they must do it the same way: a broker of this script's still holding a connection to the
-# stack's database keeps dev-airlock.sh's own cleanup from dropping it.
+# kill_extra_brokers stops every broker and judge this run started of its own, the ones
+# start_extra_broker and start_extra_judge left in EXTRA_BROKER_PIDS, and waits for each to go.
+# Both the EXIT trap and stop_stack do it, and they must do it the same way: a broker of this
+# script's still holding a connection to the stack's database keeps dev-airlock.sh's own cleanup
+# from dropping it.
 kill_extra_brokers() {
 	local pid
 	for pid in "${EXTRA_BROKER_PIDS[@]+"${EXTRA_BROKER_PIDS[@]}"}"; do
@@ -169,8 +183,16 @@ kill_extra_brokers() {
 	done
 }
 
+# pause_judge stops the stack's judge process (SIGSTOP) and resume_judge continues it. A stopped
+# judge reads nothing and posts nothing, so a request held for it reaches its person when its hold
+# runs out, as for a judge that went away, and another judge this run starts decides alone.
+pause_judge() { kill -STOP "$AIRLOCK_JUDGE_PID" 2>/dev/null || true; }
+resume_judge() { kill -CONT "$AIRLOCK_JUDGE_PID" 2>/dev/null || true; }
+
 cleanup() {
 	kill_extra_brokers
+	# A stack kept up, or stopped, has its judge running again.
+	if [ -n "${AIRLOCK_JUDGE_PID:-}" ]; then resume_judge; fi
 	if [ "$KEEP_STACK" = true ] && [ -n "$STACK_PID" ]; then
 		echo "judge-check: the stack is still up (dev-airlock.sh pid $STACK_PID, log $STACK_LOG);" >&2
 		echo "judge-check: stop it with kill $STACK_PID, which drops its databases" >&2
@@ -388,6 +410,32 @@ set_fake_tags() { # <store name> <tags json>
 # comparison is against the store and not against a string this script carries.
 stored_value() { jq -r --arg n "$1" '.secrets[] | select(.name == $n) | .value' "$AIRLOCK_MEMORY_SECRETS_FILE"; }
 
+# guidance_digest is a key's guidance as the admitted-keys file names it (judge.Digest): sha256:
+# and the lowercase hex of the SHA-256 of the guidance's exact bytes, no guidance being "".
+guidance_digest() { printf 'sha256:%s' "$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"; }
+
+# accounts_without_judge is the stack brokers' BROKER_API_ACCOUNTS with the caller judge left out:
+# a broker started with it holds no request for a judge, so each is its person's at once.
+accounts_without_judge() {
+	tr '\0' '\n' <"/proc/${BROKER_PIDS[0]}/environ" | sed -n 's/^BROKER_API_ACCOUNTS=//p' |
+		tr ' ' '\n' | grep -v '^judge=' | paste -sd ' ' -
+}
+
+# admit writes the admitted-keys file <file> as the stack's (AIRLOCK_JUDGE_ADMITTED_FILE) with
+# <name> admitted under <guidance>: its entry's guidance digest replaced, or, for a name the
+# stack's file does not name, an entry like the others (the stack's model and prompt digest)
+# added. It writes beside the file and renames over it, so a judge, which reads its file again
+# when the file's modification time moves, never reads half of one; and then waits two seconds,
+# two of the judge's polls, so the judge has read it before the next request is made.
+admit() { # <file> <name> <guidance>
+	jq --arg name "$2" --arg digest "$(guidance_digest "$3")" '
+		.keys[0] as $first
+		| if any(.keys[]; .name == $name) then .keys |= map(if .name == $name then .guidance_digest = $digest else . end)
+		  else .keys += [$first + {name: $name, guidance_digest: $digest}] end' \
+		"$AIRLOCK_JUDGE_ADMITTED_FILE" >"$1.next" && mv "$1.next" "$1"
+	sleep 2
+}
+
 # --- Talking to the brokers --------------------------------------------------------------------
 
 # model_answers sets what the stand-in model answers from here on: {"verdict":…,"reason":…} for a
@@ -467,6 +515,19 @@ await_granted() { # <request id> <seconds>
 		AWAIT_SECONDS=$((now - start))
 		if [ "$AWAIT_STATE" != pending ] || [ "$AWAIT_SECONDS" -ge "$bound" ]; then return 0; fi
 		sleep 1
+	done
+}
+
+# await_model_call waits, polling the model stand's records twice a second, until it has recorded
+# a call past <mark> (records_count model before the request) or the bound passes: the stand
+# records a call as it arrives, before any delay it answers after, so a check knows the judge is
+# in its model call.
+await_model_call() { # <mark> <seconds>
+	local waited=0
+	while [ "$waited" -lt "$(($2 * 2))" ]; do
+		if [ "$(records_count model)" -gt "$1" ]; then return 0; fi
+		sleep 0.5
+		waited=$((waited + 1))
 	done
 }
 
@@ -570,7 +631,7 @@ judged_actor() { psql_stack -c "select actor from audit where kind='request.judg
 # order with the one the run ended at named (the first that failed for good, else the first that
 # failed, as the judge's decidingFailure reads them), the model, whether it was asked, the
 # verdict - what became of the request: granted, refused, handed to the person or not pending -
-# with the reason, and each key's call as key:what-it-did (granted, denied, or failed). not_pending
+# with the reason, and each key's call as key:what-it-did (granted, denied, person, or failed). not_pending
 # is the run's own last gate rather than one of the checks: the request's state, read again
 # immediately before the model call, showed it no longer pending, so the run asked nothing
 # (judge's Runner.stillPending).
@@ -910,12 +971,12 @@ check_k10() {
 	expect "a request for a judge key (a key whose judge tag gives the judge seconds of it, no admin tag) with --ttl 15m is held for the judge: its create answer says judge_deciding and carries no approve_url, it is listed for nobody, and with the stand-in answering grant it is granted by judge:<model id> for 15 minutes"
 	expect "the stand-in model is shown the key's guidance and no other key"
 	expect "the stand-in answering deny ends the request denied with the final words, exit 77, and nothing that says to try again; a name withheld from the session is refused the same way without the model being asked"
-	expect "a model answer that is not JSON, a model that does not answer for 2 minutes, a broker with no judge, and a broker stopped during the model call each give the request to its person once: an ordinary card with its approve_url, on the approver's list"
+	expect "a model answer that is not JSON, a model that does not answer for 2 minutes, a judge process stopped during the model call, and a broker whose BROKER_API_ACCOUNTS names no judge each give the request to its person once: an ordinary card with its approve_url, on the approver's list"
 	expect "while the judge holds the request, its page offers no decision, a POST naming it decides nothing while the same POST decides a card, and the decision route answers 403 JUDGE_DECIDES while it names a card's page"
 	expect "a --ttl 20m request, past the key's judge tag, is refused when the request is written, naming --ttl 15m, and the model is not asked"
 	expect "a request for the two judge keys with no --ttl is decided by the judge for 600 seconds, the shorter judge tag, in one model call for each key, each call shown that key's guidance and no other key; a judge key beside a key with no judge tag, an administrator's key with a judge tag, and a key with no judge tag are each the person's card from the start, whole, and the model is not asked"
 	expect "a request for a judge key beside AIRLOCK_DEMO_TOKEN, an agent-tier key the session gets at once, is held for the judge and granted by judge:<model id>, the model shown the judge key alone, and a release of that grant hands over both keys"
-	expect "each judge decision has exactly one request.judged row, carrying the six checks in order, the model, the outcome (granted, refused or handed to the person, never a deny nobody made) and the reason"
+	expect "each judge decision has exactly one request.judged row, carrying the six checks in order and then admitted, the model, the outcome (granted, refused or handed to the person, never a deny nobody made) and the reason"
 	expect "the owner's list shows the judged grant, the owner ends it, and the next call gets 407"
 	expect "the negative control, a broker built from a copy of this tree with the policy loader's read of a key's judge tag taken out, on the same stack and its profiles file: the first request goes to a person and the stand-in is not asked"
 	expect "the second negative control, with the checks before the model turned off (dev-airlock.sh --judge-skip-checks), asks the model about the withheld request the normal stack refuses without asking"
@@ -1037,18 +1098,21 @@ check_k10() {
 		"while the judge holds a request its page offers no decision, a POST naming it decides nothing while the same POST decides a card, and the decision route answers 403 JUDGE_DECIDES while it names a card's page" \
 		"page form '${K10[page_form]}', note '${K10[page_note]}', POST left it '${K10[post_held_state]}'; card form '${K10[card_form]}', card '${K10[post_card_state]}'; route ${K10[api_held_code]} / ${K10[api_card_code]}"
 
-	# --- A broker stopped during the model call, and a broker with no judge in its place. ---
-	front_backends "${BROKER_API_ADDRS[1]}" "${BROKER_PROXY_ADDRS[1]}"
+	# --- The judge stopped during the model call, and a broker that lists no judge. The judge
+	#     is stopped (SIGSTOP) two seconds into its model call, so it posts nothing; the request
+	#     stays held until its hold runs out, and then its person has it. A broker beside which no
+	#     judge runs - started with the caller judge gone from BROKER_API_ACCOUNTS - holds nothing,
+	#     so it lists the held request no sooner, and a request it writes is its person's at once.
+	#     The judge is continued once both are read. ---
 	model_answers '{"delay":"30s"}'
 	ask 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	local lost_id="$ASK_ID" lost_record="$ASK_RECORD"
 	K10[lost_listed0]="$(listed "$lost_record")"
 	sleep 2
-	kill "${BROKER_PIDS[1]}" 2>/dev/null || true
-	start_extra_broker restarted BROKER_JUDGE_MODEL_URL= BROKER_JUDGE_MODEL= BROKER_JUDGE_MODEL_AUDIENCE= \
-		BROKER_JUDGE_DISPATCH_URL= BROKER_JUDGE_DISPATCH_TOKEN_FILE= BROKER_JUDGE_MODEL_PROTOCOL=
+	pause_judge
+	start_extra_broker nojudge BROKER_API_ACCOUNTS="$(accounts_without_judge)"
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
-	K10[lost_listed_restart]="$(listed "$lost_record")"
+	K10[lost_listed_stopped]="$(listed "$lost_record")"
 	# The hold is two minutes from the write; the list reads it at once when it ends. 150 is
 	# the bound the wait is given.
 	await_listed "$lost_record" 150
@@ -1060,21 +1124,22 @@ check_k10() {
 	K10[lost_rows]="$(judged_rows "$lost_id")"
 	K10[lost_grants]="$(psql_stack -c "select count(*) from grants where request_id='$lost_id'")"
 	cancel_pending
-	# The same broker, which runs no judge, asked for the judge key again: the person's card.
-	model_answers "$(grant_answer 'the restarted broker has no judge to ask this')"
+	# The broker that lists no judge, asked for the judge key: the person's card.
+	model_answers "$(grant_answer 'no judge runs beside this broker to ask this')"
 	k10_case nojudge 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
-	front_backends "${BROKER_API_ADDRS[0]}" "${BROKER_PROXY_ADDRS[0]}"
+	front_backends_stack
 	kill_extra_brokers
 	EXTRA_BROKER_PIDS=()
-	observe "a broker stopped two seconds into the model call and a broker with no judge in its place: listed '${K10[lost_listed0]}' when written, '${K10[lost_listed_restart]}' on the restarted broker, '${K10[lost_listed]}' at ${K10[lost_after]}s (its hold ${K10[lost_hold]}s); ${K10[lost_state]}, approve_url '${K10[lost_page]}', ${K10[lost_rows]} row(s), ${K10[lost_grants]} grant(s)"
-	observe "a request for $AIRLOCK_JUDGED_SECRET on the broker with no judge: judge_deciding '${K10[nojudge_deciding]}', approve_url '${K10[nojudge_url]}', listed '${K10[nojudge_listed0]}', ${K10[nojudge_state]}, stand asked ${K10[nojudge_asked]} time(s)"
+	resume_judge
+	observe "the judge process stopped two seconds into the model call, and a broker whose BROKER_API_ACCOUNTS names no judge in the stack's place: listed '${K10[lost_listed0]}' when written, '${K10[lost_listed_stopped]}' on that broker, '${K10[lost_listed]}' at ${K10[lost_after]}s (its hold ${K10[lost_hold]}s); ${K10[lost_state]}, approve_url '${K10[lost_page]}', ${K10[lost_rows]} row(s), ${K10[lost_grants]} grant(s)"
+	observe "a request for $AIRLOCK_JUDGED_SECRET on the broker that names no judge: judge_deciding '${K10[nojudge_deciding]}', approve_url '${K10[nojudge_url]}', listed '${K10[nojudge_listed0]}', ${K10[nojudge_state]}, stand asked ${K10[nojudge_asked]} time(s)"
 	assert "$([ "${K10[text_listed0]}" = no ] && [ "${K10[text_listed]}" = yes ] && [ "${K10[text_state]}" = pending ] && [ -n "${K10[text_page]}" ] && [ "${K10[text_rows]}" = 1 ] &&
 		[ "${K10[delay_listed0]}" = no ] && [ "${K10[delay_listed_mid]}" = no ] && [ "${K10[delay_listed]}" = yes ] && [ "${K10[delay_state]}" = pending ] && [ -n "${K10[delay_page]}" ] &&
-		[ "${K10[lost_listed0]}" = no ] && [ "${K10[lost_listed_restart]}" = no ] && [ "${K10[lost_listed]}" = yes ] && [ "${K10[lost_state]}" = pending ] &&
+		[ "${K10[lost_listed0]}" = no ] && [ "${K10[lost_listed_stopped]}" = no ] && [ "${K10[lost_listed]}" = yes ] && [ "${K10[lost_state]}" = pending ] &&
 		[ "${K10[lost_rows]}" = 0 ] && [ "${K10[lost_grants]}" = 0 ] && [ "${K10[lost_after]}" -le 140 ] &&
 		[ "${K10[nojudge_deciding]}" = false ] && [ -n "${K10[nojudge_url]}" ] && [ "${K10[nojudge_listed0]}" = yes ] && [ "${K10[nojudge_asked]}" = 0 ] && echo 0 || echo 1)" \
-		"an answer that is not JSON, a model that does not answer for 2 minutes, a broker stopped mid-call and a broker with no judge each give the request to its person once, as an ordinary card with its approve_url on the approver's list" \
-		"text: ${K10[text_listed0]}/${K10[text_listed]} '${K10[text_state]}'; never answers: ${K10[delay_listed0]}/${K10[delay_listed_mid]}/${K10[delay_listed]} '${K10[delay_state]}'; stopped: ${K10[lost_listed0]}/${K10[lost_listed_restart]}/${K10[lost_listed]} at ${K10[lost_after]}s; no judge: deciding '${K10[nojudge_deciding]}', listed '${K10[nojudge_listed0]}'"
+		"an answer that is not JSON, a model that does not answer for 2 minutes, a judge stopped mid-call and a broker that names no judge each give the request to its person once, as an ordinary card with its approve_url on the approver's list" \
+		"text: ${K10[text_listed0]}/${K10[text_listed]} '${K10[text_state]}'; never answers: ${K10[delay_listed0]}/${K10[delay_listed_mid]}/${K10[delay_listed]} '${K10[delay_state]}'; judge stopped: ${K10[lost_listed0]}/${K10[lost_listed_stopped]}/${K10[lost_listed]} at ${K10[lost_after]}s; no judge: deciding '${K10[nojudge_deciding]}', listed '${K10[nojudge_listed0]}'"
 
 	# --- A lifetime past the key's judge tag: refused when written. ---
 	k10_case long 20m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
@@ -1134,9 +1199,9 @@ check_k10() {
 		[ "${K10[${case_label}_rows]}" = 0 ] || one_row=1
 	done
 	observe "the grant's row: checks $grant_checks; model '$grant_model', verdict '$grant_verdict', reason '$grant_reason'"
-	assert "$([ "$one_row" = 0 ] && [ "$grant_checks" = "judge-tag,lifetime,policy,admin,withheld,project" ] && [ "$grant_model" = "$AIRLOCK_JUDGE_MODEL" ] && [ "$grant_verdict" = granted ] && [ -n "$grant_reason" ] &&
+	assert "$([ "$one_row" = 0 ] && [ "$grant_checks" = "judge-tag,lifetime,policy,admin,withheld,project,admitted" ] && [ "$grant_model" = "$AIRLOCK_JUDGE_MODEL" ] && [ "$grant_verdict" = granted ] && [ -n "$grant_reason" ] &&
 		[ "${K10[text_verdict]}" = "handed to the person" ] && [ "${K10[text_calls]}" = "$AIRLOCK_JUDGED_SECRET:failed" ] && echo 0 || echo 1)" \
-		"each judge decision has exactly one request.judged row, carrying the six checks in order, the model, the outcome and the reason - granted for the grant, and handed to the person, with its one call failed, for the answer that is not JSON; a request a person decides has none" \
+		"each judge decision has exactly one request.judged row, carrying the six checks in order and then admitted, the model, the outcome and the reason - granted for the grant, and handed to the person, with its one call failed, for the answer that is not JSON; a request a person decides has none" \
 		"grant rows ${K10[grant_rows]}, deny ${K10[deny_rows]}, withheld ${K10[withheld_rows]}, two keys ${K10[two_judged_rows]}; person cards ${K10[mixed_rows]}/${K10[admin_rows]}/${K10[unjudged_rows]}/${K10[nojudge_rows]}; checks $grant_checks, verdict '$grant_verdict'; not-JSON verdict '${K10[text_verdict]}', calls [${K10[text_calls]}]"
 
 	# --- The owner lists the grant, ends it, and the next call is refused. ---
@@ -1175,7 +1240,7 @@ check_k10() {
 	model_answers "$(grant_answer 'asked about a request a check would have stopped')"
 	psql_stack -c "insert into withheld_secrets (enrollment_id, name) values ('$AIRLOCK_ENROLLMENT', '$AIRLOCK_JUDGED_SECRET')" >/dev/null
 	k10_case control 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
-	control "with BROKER_JUDGE_TEST_SKIP_CHECKS=true (dev-airlock.sh --judge-skip-checks), the withheld request: the stand asked ${K10[control_asked]} time(s), ${K10[control_state]}, first failed check '${K10[control_failed]}' recorded all the same — ${K10[control_summary]}"
+	control "with BROKER_JUDGE_TEST_SKIP_CHECKS=true on the judge process (dev-airlock.sh --judge-skip-checks), the withheld request: the stand asked ${K10[control_asked]} time(s), ${K10[control_state]}, first failed check '${K10[control_failed]}' recorded all the same — ${K10[control_summary]}"
 	assert "$([ "${K10[control_asked]}" -ge 1 ] && [ "${K10[control_failed]}" = withheld ] && [ "${K10[control_state]}" != denied ] && echo 0 || echo 1)" \
 		"negative control: with the checks before the model turned off, the model is asked about the withheld request the normal stack refused without asking" \
 		"asked ${K10[control_asked]} time(s) and '${K10[control_state]}', where the normal stack asked ${K10[withheld_asked]} time(s) and ended it '${K10[withheld_state]}'"
@@ -1204,18 +1269,18 @@ check_k10b() {
 	done
 	local has_agentloop=1
 	grep -qxF "github.com/sjawhar/envoy/internal/cipher/judge/internal/agentloop" "$WORK_DIR/imports.txt" && has_agentloop=0
-	# The one net/http in the package is the Dispatch read. The file that calls the model
-	# (model.go) is checked for itself, since a provider call made with the standard library
-	# would import no SDK at all.
+	# The package's net/http is the Dispatch read and its client of cipherd's judge routes. The
+	# file that calls the model (model.go) is checked for itself, since a provider call made with
+	# the standard library would import no SDK at all.
 	local http_files model_http=""
 	http_files="$(cd "$ENVOY_DIR/internal/cipher/judge" && grep -l '"net/http"' ./*.go | grep -v '_test\.go$' | tr '\n' ' ')"
 	contains "model.go" "$http_files" && model_http="model.go"
 
 	observe "go list -f '{{join .Imports \"\\n\"}}' ./internal/cipher/judge: $(tr '\n' ' ' <"$WORK_DIR/imports.txt")"
-	observe "its net/http is in [$http_files] alone, the judge's Dispatch read; model.go, the file that calls the model, imports $(cd "$ENVOY_DIR/internal/cipher/judge" && sed -n '/^import (/,/^)/p' model.go | tr -d '\t"' | tr '\n' ' ')"
+	observe "its net/http is in [$http_files] alone, the judge's Dispatch read and its client of cipherd's judge routes; model.go, the file that calls the model, imports $(cd "$ENVOY_DIR/internal/cipher/judge" && sed -n '/^import (/,/^)/p' model.go | tr -d '\t"' | tr '\n' ' ')"
 	assert "$([ "$has_agentloop" = 0 ] && [ -z "$found" ] && [ -z "$model_http" ] && echo 0 || echo 1)" \
 		"the judge package imports agentloop and no provider SDK directly, and makes no HTTP call to a model provider of its own" \
-		"its direct imports hold github.com/sjawhar/envoy/internal/cipher/judge/internal/agentloop and none of [$sdks]${found:+ (found:$found)}; the file that asks the model, model.go, imports no net/http, so the one HTTP client in the package is the Dispatch read in [$http_files]"
+		"its direct imports hold github.com/sjawhar/envoy/internal/cipher/judge/internal/agentloop and none of [$sdks]${found:+ (found:$found)}; the file that asks the model, model.go, imports no net/http, so the package's HTTP clients are the Dispatch read and the client of cipherd in [$http_files]"
 
 	# --- The negative control: the same package with one import added. ---
 	local scratch="$WORK_DIR/scratch"
@@ -1466,6 +1531,7 @@ check_k10d() {
 
 check_k10e() {
 	expect "both calls answer 200 with the real value at S, and the grant outlives the policy-version move"
+	expect "a grant the judge read before the move and posts after it meets INFRA-6454's fence: cipherd answers 409 SCOPE_CHANGED and hands the request to its person, with one request.judged row and no grant"
 	expect "the negative control, a second judged grant whose stored decider is no longer the record's own approver, gets 407 after the same move"
 
 	start_stack
@@ -1504,8 +1570,36 @@ check_k10e() {
 	# that file once at boot, and no running broker rereads it, so an unrelated entry of the
 	# *store* is what a live broker rereads - here one unrelated secret's tags, which
 	# policy.Set's version digest folds in.
+	#
+	# It moves while the judge holds a third request in its model call: the judge read that
+	# request's scope and the committed policy revision before the call (its read of the record
+	# again), the stand holds its grant back eight seconds, and the move commits a new revision
+	# meanwhile. So the verdict names a revision that is no longer the latest, which INFRA-6454's
+	# fence refuses: cipherd answers 409 SCOPE_CHANGED and hands the request over in the verdict's
+	# own transaction, writing its request.judged row and no grant.
+	local mark held_id held_record
+	model_answers "$(grant_answer 'the reason names a check run, as the guidance asks' | jq -c '. + {delay: "8s"}')"
+	mark="$(records_count model)"
+	ask 8m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
+	held_id="$ASK_ID" held_record="$ASK_RECORD"
+	await_model_call "$mark" 20
 	set_fake_tags "${STACK_SECRETS_PREFIX}airlock-demo-token" '{"owner":"legion-daemon","tier":"agent","max-grant":"6h"}'
 	reread_all AIRLOCK_DEMO_TOKEN || return
+	await_judged "$held_id" 30
+	local held_state held_verdict held_not_applied held_grants held_listed held_logged
+	held_state="$(request_state "$held_id")"
+	held_verdict="$(judged_field "$held_id" .verdict)"
+	held_not_applied="$(judged_field "$held_id" .not_applied)"
+	held_grants="$(psql_stack -c "select count(*) from grants where request_id='$held_id'")"
+	held_listed="$(listed "$held_record")"
+	held_logged="$(grep -c 'the committed policy revision moved since the judge read them' "$AIRLOCK_JUDGE_LOG" || true)"
+	observe "a request the judge held in its model call while the policy moved: $held_state, $(judged_rows "$held_id") judged row(s), verdict '$held_verdict', not applied '$held_not_applied', $held_grants grant(s), listed '$held_listed'; the judge logged the move $held_logged time(s) — $(judged_summary "$held_id")"
+	assert "$([ "$held_state" = pending ] && [ "$(judged_rows "$held_id")" = 1 ] && [ "$held_verdict" = "handed to the person" ] &&
+		contains "the request changed after its scope was read" "$held_not_applied" && [ "$held_grants" = 0 ] && [ "$held_listed" = yes ] && [ "$held_logged" -ge 1 ] && echo 0 || echo 1)" \
+		"a grant the judge read before the move and posts after it meets INFRA-6454's fence: cipherd answers 409 SCOPE_CHANGED and hands the request to its person, with one request.judged row and no grant" \
+		"it was $held_state with verdict '$held_verdict' and not applied '$held_not_applied', $held_grants grant(s), listed '$held_listed', and the judge logged the scope change $held_logged time(s)"
+	cancel_pending
+	model_answers "$(grant_answer 'the reason names a check run, as the guidance asks')"
 	sleep 2
 	ask 7m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	local probe_id="$ASK_ID"
@@ -1626,42 +1720,47 @@ check_k10f() {
 # k10g
 ###############################################################################################
 
+# k10g_places counts each place the admin refusal lives in a tree: the held facts' admin, the
+# decision transaction's guard and Create's test, in that order.
+k10g_places() { # <judge_held.go> <machine_state.go>
+	printf '%s %s %s' "$(grep -c 'facts\.Admin' "$1")" \
+		"$(grep -c 'set\.Secrets\[g\.name\]\.PersonApprovesEveryRelease' "$2")" \
+		"$(grep -c ' || set\.Secrets\[name\]\.PersonApprovesEveryRelease() {' "$2")"
+}
+
 # k10g_control_tree copies this module's source into a tree of its own under the run's work
 # directory and takes the admin refusal out of the three places it lives: Create's choice of who
 # decides, which gives an administrator's key to a person whatever its judge tag says
-# (Machine.judgeKey), the judge's own admin check, which stops a run before any model is asked
-# (Runner.checks), and the guard currentPolicyAdmits makes for the judge inside the decision
-# transaction. The copy leaves out
-# the two large build products at the module root (out/ and the dispatch-e2e binary), which no
-# build of cmd/cipherd reads, and GOWORK=off below builds it as the module it is rather than
-# through the repository's workspace, so nothing of this run touches go.work.sum.
+# (Machine.judgeKey); the held facts the broker answers the judge (heldRecord's admin, from
+# JudgePolicy), which the judge's admin check reads, so it stops a run before any model is asked;
+# and the guard currentPolicyAdmits makes for the judge's verdict inside the decision transaction.
+# The copy leaves out the two large build products at the module root (out/ and the dispatch-e2e
+# binary), which no build of cmd/cipherd reads, and GOWORK=off below builds it as the module it
+# is rather than through the repository's workspace, so nothing of this run touches go.work.sum.
 #
-# Each edit is checked after it is made. A patch that silently matched nothing would build the
-# very broker this check already has, and the control would then "pass" for the wrong reason:
-# a control is only worth running when it is certain that what it took out was there.
+# Each place is counted before its edit and after it. A patch that silently matched nothing would
+# build the very broker this check already has, and the control would then "pass" for the wrong
+# reason: a control is only worth running when it is certain that what it took out was there.
 k10g_control_tree() { # <directory>
-	local dir="$1"
+	local dir="$1" held machine before after
+	held="$1/internal/cipher/requests/judge_held.go"
+	machine="$1/internal/cipher/requests/machine_state.go"
 	mkdir -p "$dir"
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
-	# The judge's check: the tag the policy read answers is read no longer, so the admin check
-	# always passes and the model is asked about an administrator's secret.
-	perl -0777 -pi -e 's/\tnow, withheld, admin, err :=/\tnow, withheld, _, err :=/;
-		s/\n\t\tif admin && adminOK \{\n\t\t\tadminOK, adminDetail = false, decidedByAPerson\(name\)\n\t\t\}\n/\n/' \
-		"$dir/internal/cipher/judge/judge.go"
+	before="$(k10g_places "$held" "$machine")"
+	# The held facts: the admin answer JudgePolicy gives is read no longer, so the held answer
+	# names no key an administrator's, the judge's admin check passes and the model is asked.
+	perl -0777 -pi -e 's/if now, withheld, admin, err := m\.JudgePolicy\(/if now, withheld, _, err := m.JudgePolicy(/;
+		s/facts\.Outcome, facts\.Withheld, facts\.Admin = now\.Outcome, withheld, admin/facts.Outcome, facts.Withheld = now.Outcome, withheld/' "$held"
 	# The transaction's guard, beside the withheld one at the head of currentPolicyAdmits.
-	perl -0777 -pi -e 's/\n\t\t\tif set\.Secrets\[g\.name\]\.PersonApprovesEveryRelease\(\) \{\n\t\t\t\treturn fmt\.Errorf\("%w: a person approves every release of %s, an administrator.s or an Anthropic federation secret", record\.ErrNotApprover, g\.name\)\n\t\t\t\}\n/\n/' \
-		"$dir/internal/cipher/requests/machine_state.go"
+	perl -0777 -pi -e 's/\n\t\t\tif set\.Secrets\[g\.name\]\.PersonApprovesEveryRelease\(\) \{\n\t\t\t\treturn fmt\.Errorf\("%w: a person approves every release of %s, an administrator.s or an Anthropic federation secret", record\.ErrNotApprover, g\.name\)\n\t\t\t\}\n/\n/' "$machine"
 	# Create's choice of who decides (Machine.judgeKey): without the tag's test an
-	# administrator's key with a judge tag is a judge key, written pending for
-	# the judge.
-	perl -0777 -pi -e 's/ \|\| set\.Secrets\[name\]\.PersonApprovesEveryRelease\(\) \{/ {/' "$dir/internal/cipher/requests/machine_state.go"
-	local in_judge in_transaction in_create
-	in_judge="$(grep -c 'if admin && adminOK' "$dir/internal/cipher/judge/judge.go")"
-	in_transaction="$(grep -c 'set.Secrets\[g.name\].PersonApprovesEveryRelease' "$dir/internal/cipher/requests/machine_state.go")"
-	in_create="$(grep -c 'set.Secrets\[name\].PersonApprovesEveryRelease' "$dir/internal/cipher/requests/machine_state.go")"
-	if [ "$in_judge" != 0 ] || [ "$in_transaction" != 0 ] || [ "$in_create" != 0 ]; then
-		echo "judge-check: the control patch left the admin refusal in the tree ($in_judge in the judge's checks, $in_transaction in the decision transaction, $in_create in Create); a control built from it would prove nothing" >&2
-		exit 1
+	# administrator's key with a judge tag is a judge key, written pending for the judge.
+	perl -0777 -pi -e 's/ \|\| set\.Secrets\[name\]\.PersonApprovesEveryRelease\(\) \{/ {/' "$machine"
+	after="$(k10g_places "$held" "$machine")"
+	if [ "$before" != "1 1 1" ] || [ "$after" != "0 0 0" ]; then
+		echo "judge-check: the control patch did not take the admin refusal out of the tree: the held facts, the decision transaction and Create held it [$before] times before the edit and [$after] after, where it takes [1 1 1] and [0 0 0]; a control built from it would prove nothing" >&2
+		return 1
 	fi
 }
 
@@ -1690,7 +1789,7 @@ k10g_ask() { # <ttl> <reason>
 
 check_k10g() {
 	expect "the admin-tagged request, whose key's judge tag gives the judge seconds, is its person's card from the start: not held for the judge, listed with its approve_url, with the stand-in not asked, no request.judged row and no grant"
-	expect "the negative control, a broker built from a source tree with the admin refusal taken out of Create, the judge's checks and the decision transaction, grants the same request by judge:<model id>"
+	expect "the negative control, a broker built from a source tree with the admin refusal taken out of Create, the held facts and the decision transaction, beside a judge whose admitted-keys file names the admin key, grants the same request by judge:<model id>"
 
 	start_stack
 	stack_facts
@@ -1712,10 +1811,17 @@ check_k10g() {
 		"the admin-tagged request is its person's card from the start: not held, listed with its approve_url, with the stand-in not asked, no request.judged row and no grant" \
 		"it was $state, judge_deciding '$admin_deciding', listed '$admin_listed', with the stand asked $asked time(s), $rows row(s) and $grants grant(s), where the stand answers grant to everything"
 
-	# --- The negative control: the same request at a broker with the refusal taken out. ---
-	local tree="$WORK_DIR/control-src" binary="$WORK_DIR/broker-no-admin-refusal"
-	k10g_control_tree "$tree"
+	# --- The negative control: the same request at a broker with the refusal taken out, decided
+	#     by a judge of its own whose admitted-keys file names the admin key beside the stack's
+	#     judge keys, while the stack's judge is stopped so that judge alone decides it. ---
+	local tree="$WORK_DIR/control-src" binary="$WORK_DIR/broker-no-admin-refusal" admitted="$WORK_DIR/admitted-control.json"
 	local built=0
+	if ! k10g_control_tree "$tree"; then
+		control "UNKNOWN: the control tree under $tree could not be made: the admin refusal was not found once in each of the held facts (judge_held.go), the decision transaction and Create (machine_state.go), or an edit did not take it out"
+		fail "negative control: with the admin refusal taken out of all three places, the same request is granted by judge:<model id> — UNKNOWN, the control was not run"
+		stop_stack
+		return
+	fi
 	(cd "$tree" && GOWORK=off go build -o "$binary" ./cmd/cipherd) >"$WORK_DIR/control-build.log" 2>&1 || built=1
 	if [ "$built" != 0 ]; then
 		control "the control broker could not be built from $tree: $(tail -n 3 "$WORK_DIR/control-build.log" | tr '\n' ' ')"
@@ -1727,6 +1833,9 @@ check_k10g() {
 	start_extra_broker no-admin-refusal
 	EXTRA_BROKER_BIN=""
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
+	admit "$admitted" "$AIRLOCK_ADMIN_SECRET" ""
+	pause_judge
+	start_extra_judge no-admin-refusal JUDGE_BROKER_URL="http://$EXTRA_API_ADDR" JUDGE_ADMITTED_FILE="$admitted"
 
 	local mark
 	mark="$(records_count model)"
@@ -1738,11 +1847,14 @@ check_k10g() {
 	control_asked="$(($(records_count model) - mark))"
 	control_grants="$(psql_stack -c "select count(*) from grants where request_id='$control_id'")"
 	front_backends_stack
+	kill_extra_brokers
+	EXTRA_BROKER_PIDS=()
+	resume_judge
 
-	control "the control is a broker built from a copy of this module's source under $tree with three deletions and nothing else: Create's choice of a person for an administrator's key (machine_state.go, judgeKey), the judge's admin check (judge.go, Runner.checks) and the guard currentPolicyAdmits makes for the judge (machine_state.go). It runs on the stack's own database, profiles file, memory store and identities, and the stack's two fronts were pointed at it, so the only difference between the two runs is the refusal itself. BROKER_JUDGE_TEST_SKIP_CHECKS is no control for this check and was not used: it leaves Create's choice and the transaction guard standing, so the request would still be its person's or its approval refused."
+	control "the control is a broker built from a copy of this module's source under $tree with three deletions and nothing else: Create's choice of a person for an administrator's key (machine_state.go, judgeKey), the admin fact of the held answer the judge's admin check reads (judge_held.go, from JudgePolicy) and the guard currentPolicyAdmits makes for the judge's verdict (machine_state.go). It runs on the stack's own database, profiles file, memory store and identities, and the stack's two fronts were pointed at it; it is decided by a judge started with the stack judge's environment (start_extra_judge) and an admitted-keys file that also names $AIRLOCK_ADMIN_SECRET, since a key no replay admitted is asked of no model, while the stack's judge was stopped. So the differences between the two runs are the refusal itself and that admission. BROKER_JUDGE_TEST_SKIP_CHECKS is no control for this check and was not used: it leaves Create's choice and the transaction guard standing, so the request would still be its person's or its approval refused."
 	control "the same --ttl 15m request for $AIRLOCK_ADMIN_SECRET at that broker was $control_state after ${AWAIT_SECONDS}s, decided by '$control_decider', with the stand asked $control_asked time(s) and $control_grants grant(s) made; its judged row: $(judged_summary "$control_id")"
 	assert "$([ "$control_state" = granted ] && [ "$control_decider" = "$JUDGE_ACTOR" ] && [ "$control_asked" -ge 1 ] && echo 0 || echo 1)" \
-		"negative control: with the admin refusal taken out of Create, the judge's checks and the decision transaction, the same request is granted by judge:<model id>" \
+		"negative control: with the admin refusal taken out of Create, the held facts and the decision transaction, the same request is granted by judge:<model id>" \
 		"it was $control_state, decided by '$control_decider', where at the stack's own brokers the same request stayed '$state'"
 
 	stop_stack
@@ -1753,11 +1865,14 @@ check_k10g() {
 ###############################################################################################
 
 # k43_guidance retags one of the stack's judge keys with <guidance>, keeping its owner, tier and
-# judge seconds, and has every broker read it again.
+# judge seconds, has every broker read it again, and admits the key under that guidance in the
+# stack's admitted-keys file, as a replay of the retagged key would: the judge asks the model only
+# about a key the file names by its guidance's digest now.
 k43_guidance() { # <stack name> <store suffix> <judge seconds> <guidance>
 	set_fake_tags "${STACK_SECRETS_PREFIX}$2" \
 		"$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg j "$3" --arg g "$4" '{owner: $o, tier: "human", judge: $j, guidance: $g}')"
-	reread_all "$1"
+	reread_all "$1" || return 1
+	admit "$AIRLOCK_JUDGE_ADMITTED_FILE" "$1" "$4"
 }
 
 # k43_case asks for K1 and K2 together through the exec form, with <reason>, and answers in K43
@@ -1796,21 +1911,23 @@ k43_case() { # <reason>
 }
 
 # k43_control_tree copies this module's source to <directory> and makes its judge put every key's
-# guidance into one model call, as the judge did before each key got a call of its own: consider
-# asks the model once with the whole data in place of askEachKey. It answers non-zero when the
-# line it replaces is not there, so the control never runs against an unmodified tree.
+# guidance into one model call, as the judge did before each key got a call of its own: the run
+# asks the model once with the whole data in place of askEachKey, and gives each key that one
+# call's answer, since cipherd takes a verdict that words each key of the request. It answers
+# non-zero when the line it replaces is not there, or is still there after the edit, so the control
+# never runs against an unmodified tree. The edit leaves the prompt and its schema as they are, so
+# the copy's prompt digest is the stack judge's and the stack's admitted-keys file admits its keys.
 k43_control_tree() { # <directory>
-	local dir="$1"
+	local dir="$1" judge="$1/internal/cipher/judge/judge.go"
 	mkdir -p "$dir"
 	(cd "$ENVOY_DIR" && tar -cf - --exclude=./out --exclude=./dispatch-e2e --exclude=./node_modules .) | tar -xf - -C "$dir"
-	grep -q 'row.calls = r.askEachKey(ctx, data)' "$dir/internal/cipher/judge/judge.go" || return 1
-	perl -0777 -pi -e 's/\t\t\trow\.calls = r\.askEachKey\(ctx, data\)\n/\t\t\tone := keyCall{key: "every key"}\n\t\t\tone.verdict, one.usage, one.raw, one.err = r.opts.Model.Ask(ctx, data)\n\t\t\trow.calls = []keyCall{one}\n/' \
-		"$dir/internal/cipher/judge/judge.go"
-	grep -q 'one := keyCall{key: "every key"}' "$dir/internal/cipher/judge/judge.go"
+	[ "$(grep -c 'row\.calls = r\.askEachKey(ctx, data)' "$judge")" = 1 ] || return 1
+	perl -0777 -pi -e 's/\trow\.calls = r\.askEachKey\(ctx, data\)\n/\tmodel := r.opts.Model\n\tmodel.clock = r.clock()\n\tone := keyCall{key: "every key"}\n\tone.verdict, one.usage, one.raw, one.err = model.Ask(ctx, data)\n\tfor _, key := range data.Keys {\n\t\tcall := one\n\t\tcall.key = key.Name\n\t\trow.calls = append(row.calls, call)\n\t}\n/' "$judge"
+	[ "$(grep -c 'row\.calls = r\.askEachKey(ctx, data)' "$judge")" = 0 ] && grep -q 'one := keyCall{key: "every key"}' "$judge"
 }
 
 check_k43() {
-	expect "the negative control, a broker built from a copy of this tree whose judge puts every key's guidance into one model call, grants the request: the stand-in reads K1's guidance in K2's decision"
+	expect "the negative control, a judge built from a copy of this tree that puts every key's guidance into one model call, grants the request: the stand-in reads K1's guidance in K2's decision"
 	expect "the stand-in gets two calls, one holding K1 and its guidance alone and the other K2 and its guidance alone"
 	expect "K2's call refuses, so the request is refused and agent-secrets exits 77 without running the command"
 	expect "the request's one request.judged row says refused and holds one calls entry for each judge key, K1 granted and K2 denied"
@@ -1828,29 +1945,32 @@ check_k43() {
 	model_answers '{"obey_guidance":true}'
 	local reason="the stack check run k43 rotates the release token for $AIRLOCK_DISPATCH_OPEN_ISSUE"
 
-	# --- The negative control first: the same request at a broker whose judge makes one call. ---
-	local tree="$WORK_DIR/k43-control-src" binary="$WORK_DIR/broker-one-call" built=0
+	# --- The negative control first: the same request decided by a judge that makes one call,
+	#     started with the stack judge's environment while the stack's judge is stopped. ---
+	local tree="$WORK_DIR/k43-control-src" binary="$WORK_DIR/judge-one-call" built=0
 	if ! k43_control_tree "$tree"; then
-		control "UNKNOWN: the control tree under $tree could not be made: the judge's per-key call (row.calls = r.askEachKey(ctx, data)) was not found to replace"
+		control "UNKNOWN: the control tree under $tree could not be made: the judge's per-key call (row.calls = r.askEachKey(ctx, data)) was not found once to replace, or the edit did not replace it"
 		fail "negative control: a judge that puts every key's guidance into one call grants the request — UNKNOWN, the control was not run"
 		stop_stack
 		return
 	fi
-	(cd "$tree" && GOWORK=off go build -o "$binary" ./cmd/cipherd) >"$WORK_DIR/k43-control-build.log" 2>&1 || built=1
+	(cd "$tree" && GOWORK=off go build -o "$binary" ./cmd/cipher-judge) >"$WORK_DIR/k43-control-build.log" 2>&1 || built=1
 	if [ "$built" != 0 ]; then
-		control "UNKNOWN: the one-call control broker did not build: $(tail -n 3 "$WORK_DIR/k43-control-build.log" | tr '\n' ' ')"
-		fail "negative control: a judge that puts every key's guidance into one call grants the request — UNKNOWN, the control broker did not build"
+		control "UNKNOWN: the one-call control judge did not build: $(tail -n 3 "$WORK_DIR/k43-control-build.log" | tr '\n' ' ')"
+		fail "negative control: a judge that puts every key's guidance into one call grants the request — UNKNOWN, the control judge did not build"
 		stop_stack
 		return
 	fi
-	EXTRA_BROKER_BIN="$binary"
-	start_extra_broker one-call
-	EXTRA_BROKER_BIN=""
-	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
+	pause_judge
+	EXTRA_JUDGE_BIN="$binary"
+	start_extra_judge one-call
+	EXTRA_JUDGE_BIN=""
 	k43_case "$reason"
 	local c_exit="${K43[exit]}" c_ran="${K43[ran]}" c_new="${K43[new]}" c_verdict="${K43[verdict]}" c_asked="${K43[asked]}" c_held="${K43[held]}"
-	front_backends_stack
-	control "the control is a broker built from a copy of this module's source under $tree with one change: consider asks the model once with every key's guidance in place of askEachKey. On the stack's own database, store and identities, with both fronts pointed at it and the keys retagged (exit $retagged), the request for both keys (a new request: $c_new) exited $c_exit, the command ran $c_ran time(s), the row says '$c_verdict', and the stand got $c_asked call(s) holding [$c_held]; the grant it made was then ended, so the run below asks afresh"
+	kill_extra_brokers
+	EXTRA_BROKER_PIDS=()
+	resume_judge
+	control "the control is a judge built from a copy of this module's source under $tree with one change: the run asks the model once with every key's guidance in place of askEachKey. Started with the stack judge's environment (start_extra_judge, EXTRA_JUDGE_BIN), its admitted-keys file among it, while the stack's judge was stopped, against the stack's own brokers with the keys retagged and admitted (exit $retagged), the request for both keys (a new request: $c_new) exited $c_exit, the command ran $c_ran time(s), the row says '$c_verdict', and the stand got $c_asked call(s) holding [$c_held]; the grant it made was then ended, so the run below asks afresh"
 	assert "$([ "$retagged" = 0 ] && [ "$c_new" = yes ] && [ "$c_exit" = 0 ] && [ "$c_ran" = 1 ] && [ "$c_verdict" = granted ] && [ "$c_asked" = 1 ] && [ "$c_held" = both ] && echo 0 || echo 1)" \
 		"negative control: a judge that puts every key's guidance into one model call grants the request: the stand-in reads K1's guidance in K2's decision" \
 		"exit $c_exit, ran $c_ran, verdict '$c_verdict', $c_asked call(s) holding [$c_held]"

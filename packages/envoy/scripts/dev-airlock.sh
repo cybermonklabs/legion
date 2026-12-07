@@ -6,8 +6,9 @@
 #
 #   - Postgres, dev-oidc-issuer and that script's own broker, by running scripts/dev-broker.sh
 #     and reading what it prints. Everything this script needs of a local stack but the airlock
-#     itself is there already - the six built binaries, dev-airlock-stands among them, the local
-#     token issuer with a pod's, a registrar's and two listed callers' tokens, the broker's own
+#     itself is there already - the seven built binaries, dev-airlock-stands and cipher-judge
+#     among them, the local token issuer with a pod's, a registrar's and four listed callers'
+#     tokens, the broker's own
 #     sign-in client, and the Postgres server - so this script builds and starts none of it a
 #     second time. What that costs is three processes of dev-broker.sh's that this script never
 #     points at: its broker, on a database and a profiles file of its own, the front of that
@@ -39,10 +40,20 @@
 #     chain of test root, test intermediate and leaf. Both brokers and the stand read one clock
 #     file (BROKER_PROXY_TEST_CLOCK_OFFSET_FILE), "0s" until a check writes another duration
 #     into it to move their certificates' days on.
-#   - The model judge, on every broker: the six BROKER_JUDGE_* settings pointed at the model
-#     and Dispatch stands, and GCE_METADATA_HOST at the metadata stand, so a human-tier request
-#     whose key's judge tag gives the judge seconds of it is decided by the model rather than by
-#     a person.
+#   - The model judge, as production runs it: one cipher-judge serve process of its own, started
+#     after the brokers, which reads the requests they hold for it at GET /v1/judge/held through
+#     the API front and posts its verdicts there, calling as the caller judge with the issuer's
+#     judge token. The brokers list that caller (and the caller access-review, whose token
+#     cipher-judge replay reads the grant log with) in BROKER_API_ACCOUNTS, which is what makes
+#     each of them hold a human-tier request whose key's judge tag gives the judge seconds of it,
+#     so the model decides it rather than a person. The judge's settings are its own and no
+#     broker's: the model's (BROKER_JUDGE_MODEL_*) pointed at the model stand, its Dispatch pair
+#     at the Dispatch stand, GCE_METADATA_HOST at the metadata stand, and the admitted-keys file
+#     (JUDGE_ADMITTED_FILE) this script writes, which names each judge key of the stack with the
+#     digest of its guidance, the model and the judge's prompt digest (cipher-judge
+#     prompt-digest), so the judge asks the model about those keys and no other. The brokers keep
+#     the Dispatch pair as their reader of a Legion pod's issue's assignee, and GCE_METADATA_HOST
+#     for the anthropic-federation minter.
 #     AIRLOCK_JUDGE_DISPATCH_URL, when set, points the judge at that Dispatch instead of the
 #     Dispatch stand (a local stack's, whose access log then shows each judge read and the
 #     User-Agent it names); the judge presents the stand's token either way, so such a
@@ -130,9 +141,9 @@
 #   --idle-seconds N  BROKER_AIRLOCK_IDLE_SECONDS (check k9's control sets 60)
 #   --one-broker      start one broker rather than two, each front over that one
 #   --judge-skip-checks
-#                     BROKER_JUDGE_TEST_SKIP_CHECKS=true (the judge's negative control: its
-#                     checks before the model are off, so a request one of them would hold back
-#                     is put to the model anyway)
+#                     BROKER_JUDGE_TEST_SKIP_CHECKS=true on the judge process (the judge's
+#                     negative control: its checks before the model are off, so a request one of
+#                     them would hold back is put to the model anyway)
 #   --help            print this and exit
 set -euo pipefail
 
@@ -148,14 +159,15 @@ usage: dev-airlock.sh [--keep-values] [--no-kind] [--idle-seconds N] [--one-brok
 
 Starts the airlock's whole local stack - dev-broker.sh's Postgres, issuer and broker, the
 stand-in services, a certificate authority, a profiles file, two brokers behind one API front and
-one proxy front, and an enrolled pod session - and prints the exports a check needs.
+one proxy front, the model judge (cipher-judge serve) beside them, and an enrolled pod session -
+and prints the exports a check needs.
 
   --keep-values     BROKER_AIRLOCK_TEST_KEEP_VALUES=true, check k5's negative control
   --no-kind         BROKER_AIRLOCK_TEST_NO_KIND=true, check k6's negative control
   --idle-seconds N  BROKER_AIRLOCK_IDLE_SECONDS, between 10 and 3600; check k9's control sets 60
   --one-broker      start one broker rather than two
   --judge-skip-checks
-                    BROKER_JUDGE_TEST_SKIP_CHECKS=true, the model judge's negative control
+                    BROKER_JUDGE_TEST_SKIP_CHECKS=true on the judge, the model judge's negative control
   --help            print this
 EOF
 }
@@ -206,6 +218,9 @@ PROFILES_FILE="$WORK_DIR/profiles.json"
 MEMORY_SECRETS_FILE="$WORK_DIR/memory-secrets.json"
 AZURE_TOKEN_FILE="$WORK_DIR/azure-identity-token"
 JUDGE_DISPATCH_TOKEN_FILE="$WORK_DIR/judge-dispatch-token"
+# The judge process's log, and the admitted-keys file it reads (JUDGE_ADMITTED_FILE).
+JUDGE_LOG="$WORK_DIR/judge.log"
+ADMITTED_FILE="$WORK_DIR/admitted-keys.json"
 KEY_DIR="$WORK_DIR/session-key"
 ENROLL_JSON="$WORK_DIR/enrollment.json"
 RENEW_LOG="$WORK_DIR/renew.log"
@@ -328,7 +343,7 @@ JUDGE_GUIDANCE="grant for the stack check runs that name the run in the reason"
 SECOND_JUDGE_GUIDANCE="grant for the stack release job"
 # What the judge is configured with: the model id its verdicts are recorded under
 # (record.JudgeActor writes "judge:<id>"), the protocol the model stand speaks, and the
-# audience of the identity token the broker mints for it at the metadata stand.
+# audience of the identity token the judge mints for it at the metadata stand.
 JUDGE_MODEL="the-stand-in-judge-model"
 JUDGE_MODEL_PROTOCOL="anthropic-messages"
 JUDGE_MODEL_AUDIENCE="https://model.airlock.test"
@@ -386,17 +401,20 @@ RENEW_PID=""
 STANDS_PID=""
 API_FRONT_PID=""
 PROXY_FRONT_PID=""
+JUDGE_PID=""
 BROKER_PIDS=()
 CREATED_DB=false
 
 cleanup() {
-  # This stack's own processes first, the session's renewer before the brokers it renews at,
-  # then dev-broker.sh, whose own EXIT trap stops its broker and its issuer and drops its
-  # database.
+  # This stack's own processes first, the session's renewer and the judge before the brokers
+  # they call, then dev-broker.sh, whose own EXIT trap stops its broker and its issuer and drops
+  # its database. A check may have stopped a process (judge-check.sh stops the judge with
+  # SIGSTOP), which a SIGTERM reaches only once it continues, so each is continued too.
   local pid
-  for pid in "$RENEW_PID" "${BROKER_PIDS[@]+"${BROKER_PIDS[@]}"}" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$STANDS_PID" "$DEV_BROKER_PID"; do
+  for pid in "$RENEW_PID" "$JUDGE_PID" "${BROKER_PIDS[@]+"${BROKER_PIDS[@]}"}" "$API_FRONT_PID" "$PROXY_FRONT_PID" "$STANDS_PID" "$DEV_BROKER_PID"; do
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       kill "$pid" 2>/dev/null || true
+      kill -CONT "$pid" 2>/dev/null || true
       wait "$pid" 2>/dev/null || true
     fi
   done
@@ -415,7 +433,7 @@ trap cleanup EXIT
 
 echo "dev-airlock: workdir $WORK_DIR" >&2
 
-# --- dev-broker.sh: Postgres, dev-oidc-issuer, the six binaries and its own broker. Its output
+# --- dev-broker.sh: Postgres, dev-oidc-issuer, the seven binaries and its own broker. Its output
 # is teed to a log of this run's own and to this script's stderr, so a human sees it live and
 # this script can read the identities and addresses out of it. tee ignores SIGTERM and SIGINT so
 # a signal to the process group reaches dev-broker.sh and tee together. ---
@@ -465,14 +483,17 @@ fi
 BASE_BIN_DIR="$BASE_DIR/bin"
 BROKER_BIN="$BASE_BIN_DIR/broker"
 AGENT_SECRETS_BIN="$BASE_BIN_DIR/agent-secrets"
+JUDGE_BIN="$BASE_BIN_DIR/cipher-judge"
 STANDS_BIN="$BASE_BIN_DIR/dev-airlock-stands"
 ACCOUNT_TOKEN_FILE="$BASE_DIR/account-token"
 LISTENER_TOKEN_FILE="$BASE_DIR/listener-token"
+JUDGE_TOKEN_FILE="$BASE_DIR/judge-token"
+REVIEW_TOKEN_FILE="$BASE_DIR/review-token"
 REGISTRAR_TOKEN_FILE="$BASE_DIR/registrar-token"
 POD_TOKEN_FILE="$BASE_DIR/pod-token"
 SIGNIN_SECRET_FILE="$BASE_DIR/signin-client-secret"
-for needed in "$BROKER_BIN" "$AGENT_SECRETS_BIN" "$STANDS_BIN" "$ACCOUNT_TOKEN_FILE" \
-  "$LISTENER_TOKEN_FILE" "$REGISTRAR_TOKEN_FILE" "$POD_TOKEN_FILE" "$SIGNIN_SECRET_FILE"; do
+for needed in "$BROKER_BIN" "$AGENT_SECRETS_BIN" "$JUDGE_BIN" "$STANDS_BIN" "$ACCOUNT_TOKEN_FILE" \
+  "$LISTENER_TOKEN_FILE" "$JUDGE_TOKEN_FILE" "$REVIEW_TOKEN_FILE" "$REGISTRAR_TOKEN_FILE" "$POD_TOKEN_FILE" "$SIGNIN_SECRET_FILE"; do
   if [ ! -s "$needed" ]; then
     echo "dev-airlock: dev-broker.sh left no $needed; this script reads its work directory" >&2
     exit 1
@@ -509,6 +530,8 @@ issuer_field() {
 }
 API_ACCOUNT="$(issuer_field "$ACCOUNT_TOKEN_FILE" account)"
 LISTENER_ACCOUNT="$(issuer_field "$LISTENER_TOKEN_FILE" account)"
+JUDGE_ACCOUNT="$(issuer_field "$JUDGE_TOKEN_FILE" account)"
+REVIEW_ACCOUNT="$(issuer_field "$REVIEW_TOKEN_FILE" account)"
 REGISTRAR_ACCOUNT="$(issuer_field "$REGISTRAR_TOKEN_FILE" account)"
 POD_ACCOUNT="$(issuer_field "$POD_TOKEN_FILE" account)"
 BROKER_AUDIENCE="$(issuer_field "$POD_TOKEN_FILE" audience)"
@@ -773,12 +796,14 @@ PROXY_FRONT_URL="$(jq -r .url "$PROXY_FRONT_JSON")"
 # at the first, spending the access token the metadata stand answers, and trades it at the
 # second, as it mints at Google and Anthropic in production.
 #
-# Each also gets the model judge: the six BROKER_JUDGE_* settings, which are all-or-none, and
-# GCE_METADATA_HOST. The credential the judge presents to its model endpoint is the broker's
-# own Google machine identity, read from the metadata server at call time; pointing
-# GCE_METADATA_HOST at the metadata stand rather than adding a test-only setting that hands the
-# broker a token leaves that path exactly as production runs it, so what this stack exercises
-# is the code a deployment runs and not a shortcut around it.
+# Each lists the callers judge and access-review beside dispatch and listener
+# (BROKER_API_ACCOUNTS), each the account of the issuer's token for it: a broker that lists the
+# caller judge holds for the judge a request whose every key needing a decision is a judge key
+# (the judge process below decides it), and the caller access-review reads the grant log a replay
+# reads. No broker gets a model setting or BROKER_JUDGE_TEST_SKIP_CHECKS, which a broker refuses:
+# those are the judge process's alone. Each keeps BROKER_JUDGE_DISPATCH_URL and its token file,
+# its reader of a Legion pod's issue's assignee, and GCE_METADATA_HOST, which the
+# anthropic-federation minter spends the metadata stand's access token through.
 #
 # And each is started with KUBERNETES_SERVICE_HOST empty. Kubernetes sets it in every container,
 # so a run in a Legion pod would hand it to both brokers, and a broker with an airlock that sees it
@@ -800,7 +825,7 @@ start_broker() {
   BROKER_DRAIN_SECONDS=0 \
   BROKER_K8S_OIDC_ISSUER="$ISSUER_URL" \
   BROKER_K8S_OIDC_AUDIENCE="$BROKER_AUDIENCE" \
-  BROKER_API_ACCOUNTS="dispatch=$API_ACCOUNT listener=$LISTENER_ACCOUNT" \
+  BROKER_API_ACCOUNTS="dispatch=$API_ACCOUNT listener=$LISTENER_ACCOUNT judge=$JUDGE_ACCOUNT access-review=$REVIEW_ACCOUNT" \
   BROKER_SERVICE_LOGINS="$SERVICE=$REGISTRAR_ACCOUNT" \
   BROKER_SERVICES="$SERVICE=$POD_ACCOUNT" \
   BROKER_SIGNIN_ISSUER="$ISSUER_URL" \
@@ -827,13 +852,8 @@ start_broker() {
   BROKER_AIRLOCK_TEST_KEEP_VALUES="$KEEP_VALUES" \
   BROKER_AIRLOCK_TEST_NO_KIND="$NO_KIND" \
   BROKER_AIRLOCK_TEST_AZURE_AUTHORITY="$MICROSOFT_HOST" \
-  BROKER_JUDGE_MODEL_URL="$MODEL_URL" \
-  BROKER_JUDGE_MODEL="$JUDGE_MODEL" \
-  BROKER_JUDGE_MODEL_PROTOCOL="$JUDGE_MODEL_PROTOCOL" \
-  BROKER_JUDGE_MODEL_AUDIENCE="$JUDGE_MODEL_AUDIENCE" \
   BROKER_JUDGE_DISPATCH_URL="$JUDGE_DISPATCH_URL" \
   BROKER_JUDGE_DISPATCH_TOKEN_FILE="$JUDGE_DISPATCH_TOKEN_FILE" \
-  BROKER_JUDGE_TEST_SKIP_CHECKS="$JUDGE_SKIP_CHECKS" \
   GCE_METADATA_HOST="$METADATA_ADDRESS" \
   KUBERNETES_SERVICE_HOST='' \
   "$BROKER_BIN" > >(trap '' TERM INT; exec tee -a "$log" >&2) 2>&1 &
@@ -879,6 +899,52 @@ if [ "$ready" != true ]; then
   exit 1
 fi
 
+# --- The model judge: one cipher-judge serve process beside the brokers, started once the API
+# front reaches them, since its first act is to read the requests they hold for it there. It
+# calls as the caller judge, with the issuer's judge token, which the issuer rewrites in place.
+# The admitted-keys file names each judge key of the stack - the two of the approver's and the
+# shared one, each by the digest of its guidance tag's exact bytes (no tag is the empty guidance)
+# - with the model and the prompt digest of the very binary started here, so the judge asks the
+# model about those keys and hands every other one to its person. No replay made it, so it names
+# no report (report_sha256 ""). A check that retags a key's guidance writes the file again, which
+# the judge rereads when its modification time moves.
+#
+# The credential the judge presents to its model endpoint is its machine's Google identity,
+# read from the metadata server at call time; pointing GCE_METADATA_HOST at the metadata stand
+# rather than adding a test-only setting that hands the judge a token leaves that path exactly as
+# production runs it, so what this stack exercises is the code a deployment runs and not a
+# shortcut around it. ---
+guidance_digest() { printf 'sha256:%s' "$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"; }
+PROMPT_DIGEST="$("$JUDGE_BIN" prompt-digest)"
+jq -n --arg model "$JUDGE_MODEL" --arg prompt "$PROMPT_DIGEST" \
+  --arg judged "$JUDGED_SECRET" --arg judged_digest "$(guidance_digest "$JUDGE_GUIDANCE")" \
+  --arg second "$SECOND_JUDGED_SECRET" --arg second_digest "$(guidance_digest "$SECOND_JUDGE_GUIDANCE")" \
+  --arg shared "$SHARED_SECRET" --arg shared_digest "$(guidance_digest "")" \
+  'def admit($name; $digest): {name: $name, guidance_digest: $digest, model: $model, prompt_digest: $prompt, report_sha256: ""};
+   {version: 1, keys: [admit($judged; $judged_digest), admit($second; $second_digest), admit($shared; $shared_digest)]}' \
+  >"$ADMITTED_FILE"
+
+# start_judge starts the judge process, teed to its own log as each broker is.
+start_judge() {
+  : >"$JUDGE_LOG"
+  JUDGE_BROKER_URL="$API_FRONT_URL" \
+  JUDGE_BROKER_TOKEN_FILE="$JUDGE_TOKEN_FILE" \
+  JUDGE_ADMITTED_FILE="$ADMITTED_FILE" \
+  BROKER_JUDGE_MODEL_URL="$MODEL_URL" \
+  BROKER_JUDGE_MODEL="$JUDGE_MODEL" \
+  BROKER_JUDGE_MODEL_PROTOCOL="$JUDGE_MODEL_PROTOCOL" \
+  BROKER_JUDGE_MODEL_AUDIENCE="$JUDGE_MODEL_AUDIENCE" \
+  BROKER_JUDGE_DISPATCH_URL="$JUDGE_DISPATCH_URL" \
+  BROKER_JUDGE_DISPATCH_TOKEN_FILE="$JUDGE_DISPATCH_TOKEN_FILE" \
+  BROKER_JUDGE_TEST_SKIP_CHECKS="$JUDGE_SKIP_CHECKS" \
+  GCE_METADATA_HOST="$METADATA_ADDRESS" \
+  "$JUDGE_BIN" serve > >(trap '' TERM INT; exec tee -a "$JUDGE_LOG" >&2) 2>&1 &
+  JUDGE_PID=$!
+}
+echo "dev-airlock: starting the model judge (cipher-judge serve)..." >&2
+start_judge
+await "the judge" 60 "$JUDGE_LOG" 'judge serving' "$JUDGE_PID"
+
 # --- The pod session. agent-secrets makes the key and prints its thumbprint; the enrolment
 # logs the registrar account in and enrols the pod under it, as the Legion daemon does; the
 # enrollment id goes beside the key, which is the whole of what AGENT_SECRETS_KEY_DIR holds. ---
@@ -911,9 +977,10 @@ AGENT_SECRETS_URL="$API_FRONT_URL" AGENT_SECRETS_KEY_DIR="$KEY_DIR" \
 RENEW_PID=$!
 echo "dev-airlock: renewing pod session $ENROLLMENT_ID's lease (agent-secrets renew, pid $RENEW_PID, log $RENEW_LOG)" >&2
 
-# One banner line per broker and one for the session's renewer, built here rather than
-# substituted into the banner below: a command substitution there would lose the last line's
-# newline.
+# One banner line per broker, one for the judge and one for the session's renewer, built here
+# rather than substituted into the banner below: a command substitution there would lose the last
+# line's newline. The judge's line ends with its log path, which lib/check-stack.sh reads to the
+# end of the line, so a path with a space is read whole.
 BROKER_BANNER=""
 for n in $(seq 1 "$BROKER_COUNT"); do
   if [ -n "$BROKER_BANNER" ]; then
@@ -921,6 +988,7 @@ for n in $(seq 1 "$BROKER_COUNT"); do
   fi
   BROKER_BANNER+="  broker $n:            api ${BROKER_API_ADDRS[n]}, proxy ${BROKER_PROXY_ADDRS[n]}, pid ${BROKER_PIDS[n]}, log ${BROKER_LOGS[n]}"
 done
+BROKER_BANNER+=$'\n'"  judge: pid $JUDGE_PID, log $JUDGE_LOG"
 BROKER_BANNER+=$'\n'"  session renewer:     pid $RENEW_PID, agent-secrets renew --pod-token-file $POD_TOKEN_FILE, log $RENEW_LOG"
 
 cat <<EOF
@@ -984,6 +1052,12 @@ dev-airlock: ready.
   export AIRLOCK_ANTHROPIC_KIND_ACCOUNT=$ANTHROPIC_KIND_ACCOUNT
   export AIRLOCK_JUDGE_MODEL=$JUDGE_MODEL
   export AIRLOCK_JUDGE_AUDIENCE=$JUDGE_MODEL_AUDIENCE
+  export AIRLOCK_JUDGE_PID=$JUDGE_PID
+  export AIRLOCK_JUDGE_LOG=$JUDGE_LOG
+  export AIRLOCK_JUDGE_BIN=$JUDGE_BIN
+  export AIRLOCK_JUDGE_ADMITTED_FILE=$ADMITTED_FILE
+  export AIRLOCK_JUDGE_TOKEN_FILE=$JUDGE_TOKEN_FILE
+  export AIRLOCK_REVIEW_TOKEN_FILE=$REVIEW_TOKEN_FILE
   export AIRLOCK_JUDGE_SECONDS=$JUDGE_SECONDS
   export AIRLOCK_SECOND_JUDGE_SECONDS=$SECOND_JUDGE_SECONDS
   export AIRLOCK_JUDGED_SECRET=$JUDGED_SECRET
@@ -1017,10 +1091,15 @@ $BROKER_BANNER
                        ($ANTHROPIC_TOKEN_URL), which answers an expires_in of 3600 until a check
                        POSTs {"expires_in": <seconds>} to $ANTHROPIC_ANSWER_URL; what each minted is
                        at $IAM_TOKENS_URL and $ANTHROPIC_TOKENS_URL
-  judge:               $JUDGE_MODEL at $MODEL_URL, which answers grant until a check
-                       POSTs another answer to $MODEL_ANSWER_URL; it reads, as data for the
+  model judge:         cipher-judge serve (the judge line above), calling the API front as the
+                       caller judge ($JUDGE_ACCOUNT, token $JUDGE_TOKEN_FILE); the brokers list
+                       it, and the caller access-review ($REVIEW_ACCOUNT, token $REVIEW_TOKEN_FILE),
+                       whose token cipher-judge replay reads the grant log with. It asks
+                       $JUDGE_MODEL at $MODEL_URL, which answers grant until a check
+                       POSTs another answer to $MODEL_ANSWER_URL, about the keys its
+                       admitted-keys file $ADMITTED_FILE names; it reads, as data for the
                        model, $DISPATCH_OPEN_ISSUE (open) and $DISPATCH_DONE_ISSUE (done) at
-                       $DISPATCH_URL and the one ask that stand holds, $DISPATCH_ANSWERED_ASK on
+                       $JUDGE_DISPATCH_URL and the one ask the stand holds, $DISPATCH_ANSWERED_ASK on
                        $DISPATCH_OPEN_ISSUE, answered by $APPROVER_LOGIN, and mints its own
                        credential at the metadata stand on $METADATA_ADDRESS.
                        Who decides each key is its own judge tag: the judge decides up to

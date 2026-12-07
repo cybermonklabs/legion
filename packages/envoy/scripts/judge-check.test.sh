@@ -2,14 +2,17 @@
 # packages/envoy/scripts/judge-check.test.sh
 #
 # Proves, with no stack, no broker build and no Postgres, how judge-check.sh and
-# proxy-chain-check.sh start the stack and a broker of their own (lib/check-stack.sh, which both
-# source), the one helper they, airlock-check.sh and dev-stack.sh start a process with
+# proxy-chain-check.sh start the stack, a broker and a judge of their own (lib/check-stack.sh,
+# which both source), the one helper they, airlock-check.sh and dev-stack.sh start a process with
 # (lib/exec-env.sh's exec_with_env), and how judge-check.sh says a run's result:
 #   (a) start_extra_broker gives the broker exactly the stack broker's environment and the
-#       overrides it names, copied from a stand-in stack broker whose BROKER_DATABASE_URL holds a
-#       password, and that password is in no process's arguments: not the broker's own, and not
-#       those of any env the start ran, which a recording env first on PATH would show (env -i
-#       once carried every setting there);
+#       overrides it names, none of them a model setting of the judge's, copied from a stand-in
+#       stack broker whose BROKER_DATABASE_URL holds a password, and that password is in no
+#       process's arguments: not the broker's own, and not those of any env the start ran, which a
+#       recording env first on PATH would show (env -i once carried every setting there); and
+#       start_extra_judge gives the judge it starts, `EXTRA_JUDGE_BIN serve`, exactly the stack
+#       judge's environment and its overrides, holding a credential of that environment in no
+#       process's arguments;
 #   (b) a readonly variable the starting shell exports reaches the started program no more: no
 #       unset removes it, and exec_with_env takes off its export instead;
 #   (c) a start that names a readonly variable among its settings is refused, naming the variable,
@@ -18,9 +21,10 @@
 #       variables, still gives an extra broker that starts, holding neither;
 #   (e) under bash -x, broker_env_of and with_broker_env trace nothing of what they copy;
 #   (f) stack_start passes its options to dev-airlock.sh and reads its banner: every export, each
-#       broker's API and proxy address, pid and log, and the broker binary;
+#       broker's API and proxy address, pid and log, the broker binary, and the judge line's pid and
+#       log, a log path with a space whole;
 #   (g) judge-check.sh and proxy-chain-check.sh each source lib/check-stack.sh and define none of
-#       its six functions themselves, so a copy that comes back is caught here;
+#       its seven functions themselves, so a copy that comes back is caught here;
 #   (h) judge-check.sh's report says UNKNOWN, and fails, when the run evaluated no property, and
 #       counts a run with one property failing as failed;
 #   (i) log_records returns the complete JSON lines of its named message alone, omits malformed
@@ -28,9 +32,16 @@
 #   (j) k10's control tree (k10_control_tree), made from this module's own load.go, differs from it
 #       by the policy loader's read of the judge tag alone, and k10's control (k10_tag_control)
 #       builds its broker in that copy. For a tree with no such read to take out, or one whose read
-#       the edit does not match, the control reports UNKNOWN and builds nothing;
+#       the edit does not match, the control reports UNKNOWN and builds nothing. k10g's control tree,
+#       made from this module's own judge_held.go and machine_state.go, takes the admin refusal out
+#       of the held facts, the decision transaction and Create, and k43's, made from its own
+#       judge.go, replaces the per-key calls with one; each refuses a tree it finds nothing to take
+#       out of;
 #   (k) page_of and post_decision send every signed scope_digest from the page.
-#       The stand-in refuses a missing digest with 403 PAGE_TOKEN_INVALID.
+#       The stand-in refuses a missing digest with 403 PAGE_TOKEN_INVALID;
+#   (n) judged_summary prints a key's person call, and judged_failed_check names the check a row's
+#       run ended at when it is bound, admitted or issue, the checks the judge's process and cipherd
+#       name beside the six.
 # The lib is sourced into this shell, each other function is read out of the script that defines
 # it, and all of them run here. Needs bash, jq, perl and Linux's /proc.
 set -euo pipefail
@@ -110,7 +121,7 @@ done
   { printf 'FAIL: the stand-in broker is not sleep after 5 s: %s\n' "$(stand_in_cmdline)"; exit 1; }
 # shellcheck disable=SC2034 # each is read by the functions eval'd above
 BROKER_PIDS=("$stand_in") WORK_DIR="$work" BROKER_BIN="$work/broker" EXTRA_BROKER_PIDS=()
-PATH="$work/bin:$PATH" start_extra_broker test BROKER_JUDGE_MODEL=
+PATH="$work/bin:$PATH" start_extra_broker test BROKER_API_ACCOUNTS=dispatch=stand-in-account
 for pid in "${EXTRA_BROKER_PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
 no_password_in_arguments() {
   [[ -s "$work/broker-cmdline" ]] && ! grep -q not-a-secret "$work/broker-cmdline" &&
@@ -119,13 +130,52 @@ no_password_in_arguments() {
 check "the shared extra broker start puts the stack broker's password in no process's arguments" \
   no_password_in_arguments
 if ! no_password_in_arguments; then cat "$work/argv" "$work/broker-cmdline" 2>/dev/null || true; fi
-want_environ="$(printf '%s\n' BROKER_AIRLOCK_LISTEN_ADDR BROKER_DATABASE_URL BROKER_JUDGE_MODEL BROKER_LISTEN_ADDR BROKER_METRICS_LISTEN_ADDR PATH STAND_IN | sort)"
+want_environ="$(printf '%s\n' BROKER_AIRLOCK_LISTEN_ADDR BROKER_API_ACCOUNTS BROKER_DATABASE_URL BROKER_LISTEN_ADDR BROKER_METRICS_LISTEN_ADDR PATH STAND_IN | sort)"
 got_environ="$(cat "$work/broker-environ" 2>/dev/null || true)"
-check "the shared extra broker start gives the broker exactly the stack broker's environment and its overrides" \
+check "the shared extra broker start gives the broker exactly the stack broker's environment and its overrides, and no model setting" \
   test "$got_environ" = "$want_environ"
 [[ "$got_environ" == "$want_environ" ]] || printf 'the broker had: %s\n' "$(tr '\n' ' ' <<<"$got_environ")"
 check "the shared extra broker start answers the addresses, the log and the pid of the broker it started" \
   test "${EXTRA_API_ADDR:-} ${EXTRA_PROXY_ADDR:-} ${EXTRA_LOG:-} ${EXTRA_PID:-}" = "127.0.0.1:1 127.0.0.1:2 $work/broker-test.log ${EXTRA_BROKER_PIDS[0]:-none}"
+
+# --- (a) start_extra_judge, on a stand-in stack judge whose environment holds the judge's model
+# setting, its admitted-keys file and a broker URL that carries a credential: the judge it starts
+# runs `EXTRA_JUDGE_BIN serve` with exactly that environment and the override it names. ---
+"$real_env" -i PATH="$work/bin:/usr/bin:/bin" BROKER_JUDGE_MODEL=the-stand-in-model \
+  JUDGE_BROKER_URL='http://judge:not-a-secret-judge@127.0.0.1:1' JUDGE_ADMITTED_FILE=/stand-in/admitted.json sleep 60 &
+judge_stand_in=$!
+for _ in $(seq 1 50); do
+  [[ "$(tr '\0' ' ' <"/proc/$judge_stand_in/cmdline" 2>/dev/null)" == sleep* ]] && break
+  sleep 0.1
+done
+cat >"$work/judge" <<EOF
+#!/usr/bin/env bash
+tr '\0' ' ' </proc/\$\$/cmdline >"$work/judge-cmdline"
+tr '\0' '\n' </proc/\$\$/environ | sort >"$work/judge-environ"
+echo 'time=2026-01-01T00:00:00Z level=INFO msg="judge serving"'
+exec sleep 60
+EOF
+chmod +x "$work/judge"
+: >"$work/argv"
+EXTRA_BROKER_PIDS=()
+# shellcheck disable=SC2034 # each is read by start_extra_judge
+AIRLOCK_JUDGE_PID="$judge_stand_in" EXTRA_JUDGE_BIN="$work/judge"
+PATH="$work/bin:$PATH" start_extra_judge test JUDGE_ADMITTED_FILE=/stand-in/control.json
+for pid in "${EXTRA_BROKER_PIDS[@]}"; do kill "$pid" 2>/dev/null || true; done
+kill "$judge_stand_in" 2>/dev/null || true
+want_judge_environ="$(printf '%s\n' BROKER_JUDGE_MODEL=the-stand-in-model JUDGE_ADMITTED_FILE=/stand-in/control.json \
+  'JUDGE_BROKER_URL=http://judge:not-a-secret-judge@127.0.0.1:1' "PATH=$work/bin:/usr/bin:/bin" | sort)"
+got_judge_environ="$(cat "$work/judge-environ" 2>/dev/null || true)"
+# The stand-in is a script, so its command line is its interpreter's: bash, then the script and
+# its arguments.
+judge_ran="$(cat "$work/judge-cmdline" 2>/dev/null || true)|$got_judge_environ"
+check "the shared extra judge start runs EXTRA_JUDGE_BIN serve with exactly the stack judge's environment and its override" \
+  test "$judge_ran" = "bash $work/judge serve |$want_judge_environ"
+[[ "$judge_ran" == "bash $work/judge serve |$want_judge_environ" ]] || printf 'the judge ran as: %s\n' "$(tr '\n' ' ' <<<"$judge_ran")"
+check "the shared extra judge start puts the stack judge's credential in no process's arguments" \
+  bash -c '[[ -s "$1" ]] && ! grep -q not-a-secret-judge "$1" && ! grep -qs not-a-secret-judge "$2"' _ "$work/judge-cmdline" "$work/argv"
+check "the shared extra judge start answers the log and the pid of the judge it started, which its caller's cleanup stops" \
+  test "${EXTRA_JUDGE_LOG:-} ${EXTRA_JUDGE_PID:-}" = "$work/judge-test.log ${EXTRA_BROKER_PIDS[0]:-none}"
 
 # --- (b) and (c) exec_with_env and a readonly variable of the starting shell, each run in a
 # subshell of its own in the background, as its callers run it: `( exec_with_env ... ) >log &`.
@@ -195,8 +245,8 @@ check "under bash -x, broker_env_of and with_broker_env trace no line holding a 
 [[ -z "$traced" ]] || printf 'trace lines holding the password: %s\n' "$traced"
 
 # --- (f) stack_start, on a stand-in dev-airlock.sh that prints the banner's shape: dev-broker.sh's
-# export block, two brokers, the ready line and the airlock's own exports, then waits as the real
-# one waits. ---
+# export block, two brokers, the judge, the ready line and the airlock's own exports, then waits as
+# the real one waits. ---
 mkdir -p "$work/stack-scripts"
 cat >"$work/stack-scripts/dev-airlock.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -208,6 +258,7 @@ dev-airlock: ready.
 
   broker 1:            api 127.0.0.1:4001, proxy 127.0.0.1:5001, pid 101, log /stand in/broker-1.log
   broker 2:            api 127.0.0.1:4002, proxy 127.0.0.1:5002, pid 102, log /stand in/broker-2.log
+  judge: pid 103, log /stand in/judge.log
   export AIRLOCK_PROXY_URL=http://127.0.0.1:13381
 BANNER
 exec sleep 60
@@ -227,13 +278,15 @@ check "stack_start reads each broker's API and proxy address, pid and log, a log
 [[ "$stack_read" == "2 127.0.0.1:4001|"* && "$stack_read" == *"/2 /stand in/broker-1.log|"* ]] || printf 'stack_start read: %s\n' "$stack_read"
 check "stack_start evaluates every export, the airlock's last, so it wins where both name one" \
   test "${AIRLOCK_PROXY_URL:-}" = "http://127.0.0.1:13381"
+check "stack_start reads the judge line's pid and log, a log path with a space whole" \
+  test "${AIRLOCK_JUDGE_PID:-}|${AIRLOCK_JUDGE_LOG:-}" = "103|/stand in/judge.log"
 
 # --- (g) Each check sources the lib and keeps no copy of what it holds. ---
 for script in judge-check.sh proxy-chain-check.sh; do
   # shellcheck disable=SC2016 # the line as each script writes it, $SCRIPT_DIR unexpanded
   check "$script sources lib/check-stack.sh" grep -qxF '. "$SCRIPT_DIR/lib/check-stack.sh"' "$script_dir/$script"
-  copies="$(grep -cE '^(await|stack_start|broker_env|start_extra_broker|log_records|logged_addr)\(\) \{' "$script_dir/$script" || true)"
-  check "$script defines none of the lib's six functions itself" test "$copies" = 0
+  copies="$(grep -cE '^(await|stack_start|broker_env|start_extra_broker|start_extra_judge|log_records|logged_addr)\(\) \{' "$script_dir/$script" || true)"
+  check "$script defines none of the lib's seven functions itself" test "$copies" = 0
 done
 
 # --- (h) judge-check.sh's result: a run that asserted nothing proved nothing. Its pass, fail,
@@ -322,6 +375,75 @@ built_in="$(cat "$work/control-go-ran" 2>/dev/null || true)"
 check "k10's control builds its broker in its own copy of the tree, whose load.go reads no judge tag" \
   test "$built_in" = "$work/control-work/k10-control-src 0"
 [[ "$built_in" == "$work/control-work/k10-control-src 0" ]] || printf 'the stand-in go ran as [%s]; the control said: %s\n' "$built_in" "$said"
+
+# k10g's and k43's control trees, each on a fixture module holding this module's own files, so a
+# change to the code either edit takes out that the edit no longer matches fails here, and not in
+# a run of k10g or k43 by hand; and each on a module whose file holds nothing to take out, which
+# it refuses. ---
+for function in k10g_places k10g_control_tree k43_control_tree; do
+  definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/judge-check.sh")"
+  [[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no %s()\n' "$function"; exit 1; }
+  eval "$definition"
+done
+own_requests="$script_dir/../internal/cipher/requests"
+own_judge="$script_dir/../internal/cipher/judge/judge.go"
+mkdir -p "$work/k10g-module/internal/cipher/requests" "$work/k10g-bare/internal/cipher/requests" \
+  "$work/k43-module/internal/cipher/judge" "$work/k43-bare/internal/cipher/judge"
+cp "$own_requests/judge_held.go" "$own_requests/machine_state.go" "$work/k10g-module/internal/cipher/requests/"
+cp "$own_requests/judge_held.go" "$work/k10g-bare/internal/cipher/requests/"
+printf 'package requests\n' >"$work/k10g-bare/internal/cipher/requests/machine_state.go"
+cp "$own_judge" "$work/k43-module/internal/cipher/judge/judge.go"
+printf 'package judge\n' >"$work/k43-bare/internal/cipher/judge/judge.go"
+tree_status=0
+ENVOY_DIR="$work/k10g-module" k10g_control_tree "$work/k10g-tree" 2>"$work/k10g-tree.err" || tree_status=$?
+k10g_seen="$tree_status|$(k10g_places "$work/k10g-tree/internal/cipher/requests/judge_held.go" "$work/k10g-tree/internal/cipher/requests/machine_state.go")|$(k10g_places "$own_requests/judge_held.go" "$own_requests/machine_state.go")"
+check "k10g's control tree takes the admin refusal out of this module's held facts, decision transaction and Create, and leaves the source as it was" \
+  test "$k10g_seen" = "0|0 0 0|1 1 1"
+[[ "$k10g_seen" == "0|0 0 0|1 1 1" ]] || printf 'k10g_control_tree answered, left in the copy and in the source: %s; it said: %s\n' "$k10g_seen" "$(cat "$work/k10g-tree.err")"
+tree_status=0
+ENVOY_DIR="$work/k10g-bare" k10g_control_tree "$work/k10g-bare-tree" 2>"$work/k10g-bare.err" || tree_status=$?
+check "k10g's control tree refuses a tree whose Create and decision transaction hold no admin refusal to take out" \
+  bash -c '[[ "$1" != 0 && "$2" == *"control patch did not take the admin refusal out"* ]]' _ "$tree_status" "$(cat "$work/k10g-bare.err")"
+tree_status=0
+ENVOY_DIR="$work/k43-module" k43_control_tree "$work/k43-tree" || tree_status=$?
+k43_removed="$(diff "$own_judge" "$work/k43-tree/internal/cipher/judge/judge.go" | grep '^<' || true)"
+check "k43's control tree replaces this module's per-key model calls with one call, that line alone, and leaves the source as it was" \
+  bash -c '[[ "$1" == 0 && "$2" == "< 	row.calls = r.askEachKey(ctx, data)" ]] && grep -q "one := keyCall{key: \"every key\"}" "$3" && cmp -s "$4" "$5"' \
+  _ "$tree_status" "$k43_removed" "$work/k43-tree/internal/cipher/judge/judge.go" "$own_judge" "$work/k43-module/internal/cipher/judge/judge.go"
+tree_status=0
+ENVOY_DIR="$work/k43-bare" k43_control_tree "$work/k43-bare-tree" || tree_status=$?
+check "k43's control tree refuses a tree whose judge makes no per-key call to replace" test "$tree_status" != 0
+
+# --- (n) judged_summary and judged_failed_check on request.judged rows of the shapes the judge's
+# process and cipherd write beside the six checks: a key's call that answered person, a hand-over
+# that met a bound of the judge process (bound alone), a key the admitted-keys file did not admit
+# (admitted, after the six), and a grant whose reason named another issue (issue, after admitted).
+# The two readers are read out of the script and run on a judged_detail that answers each row from
+# a file of its own. ---
+for function in judged_summary judged_failed_check; do
+  definition="$(sed -n "/^${function}() {/,/^}/p" "$script_dir/judge-check.sh")"
+  [[ -n "$definition" ]] || { printf 'FAIL: judge-check.sh defines no %s()\n' "$function"; exit 1; }
+  eval "$definition"
+done
+# shellcheck disable=SC2329 # judged_summary and judged_failed_check, eval'd above, call it
+judged_detail() { cat "$work/judged-$1.json" 2>/dev/null || true; }
+six='{"check":"judge-tag","passed":true},{"check":"lifetime","passed":true},{"check":"policy","passed":true},{"check":"admin","passed":true},{"check":"withheld","passed":true},{"check":"project","passed":true}'
+printf '{"checks":[%s,{"check":"admitted","passed":true}],"model":"m","asked":true,"verdict":"handed to the person","reason":"r","calls":[{"key":"K","verdict":"person","reason":"the owner decides"}]}' "$six" >"$work/judged-person.json"
+printf '{"checks":[{"check":"bound","passed":false,"detail":"queue"}],"model":"m","asked":false,"verdict":"handed to the person","reason":""}' >"$work/judged-bound.json"
+printf '{"checks":[%s,{"check":"admitted","passed":false,"detail":"K is not in the admitted-keys file"}],"model":"m","asked":false,"verdict":"handed to the person","reason":""}' "$six" >"$work/judged-admitted.json"
+printf '{"checks":[%s,{"check":"admitted","passed":true},{"check":"issue","passed":false,"detail":"the verdict names another issue"}],"model":"m","asked":true,"verdict":"handed to the person","reason":"r","calls":[{"key":"K","verdict":"granted"}]}' "$six" >"$work/judged-issue.json"
+person_summary="$(judged_summary person)"
+check "judged_summary prints a key's person call, the row handed to the person, and no failed check" \
+  bash -c '[[ "$1" == *" calls=K:person"* && "$1" == *" verdict=handed to the person "* && "$1" == *" failed=none "* ]]' _ "$person_summary"
+[[ "$person_summary" == *" calls=K:person"* ]] || printf 'judged_summary printed: %s\n' "$person_summary"
+failed_checks="$(judged_failed_check person) $(judged_failed_check bound) $(judged_failed_check admitted) $(judged_failed_check issue) $(judged_failed_check none)"
+check "judged_failed_check names bound, admitted and issue, where a row's run ended at one, none for a row whose checks passed and no-row for no row" \
+  test "$failed_checks" = "none bound admitted issue no-row"
+[[ "$failed_checks" == "none bound admitted issue no-row" ]] || printf 'judged_failed_check named: %s\n' "$failed_checks"
+bound_summary="$(judged_summary bound)"
+check "judged_summary names the bound a hand-over met as its failed check and its detail" \
+  bash -c '[[ "$1" == "checks=bound=false failed=bound detail=queue "* ]]' _ "$bound_summary"
+[[ "$bound_summary" == "checks=bound=false failed=bound detail=queue "* ]] || printf 'judged_summary printed: %s\n' "$bound_summary"
 
 # --- (k) page_of and post_decision against a stand-in approval page with two
 # record=digest fields. Each signed digest must come back as printed or the

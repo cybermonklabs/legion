@@ -604,24 +604,51 @@ func TestAnIssueWithNoSpecIsShownOnItsKeyTitleAndStatus(t *testing.T) {
 
 // TestSkipChecksAsksTheModelAboutARequestACheckWouldHaveStopped is the negative control of the
 // six checks: with the switch on, a request that fails one still reaches the model, and the verdict
-// still records which check failed.
+// still records which check failed. No check of such a run refuses the request: a check that would
+// have failed for good (a key withheld from the session) is posted as failed and not final, so
+// cipherd does not refuse on it (requests' actOf) and the model's grant meets cipherd's own guard
+// in the decision transaction, as it did before the judge ran apart from cipherd.
 func TestSkipChecksAsksTheModelAboutARequestACheckWouldHaveStopped(t *testing.T) {
-	dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
-	options := testOptions(t, dispatch, model, broker)
-	options.SkipChecks = true
-	request := pending()
-	request.LifetimeSeconds = new(3600)
-	New(t.Context(), options).consider(t.Context(), broker.request(request))
+	for _, c := range []struct {
+		name    string
+		want    string
+		request func(*pendingRequest)
+		broker  func(*fakeBroker)
+	}{
+		{name: "a lifetime past the key's judge seconds", want: checkLifetime,
+			request: func(p *pendingRequest) { p.LifetimeSeconds = new(3600) }},
+		{name: "a key withheld from the session, which fails for good", want: checkWithheld,
+			broker: func(f *fakeBroker) { f.withheld = true }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			dispatch, model, broker := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newBroker()
+			if c.broker != nil {
+				c.broker(broker)
+			}
+			options := testOptions(t, dispatch, model, broker)
+			options.SkipChecks = true
+			request := pending()
+			if c.request != nil {
+				c.request(&request)
+			}
+			New(t.Context(), options).consider(t.Context(), broker.request(request))
 
-	if model.asked() != 1 {
-		t.Fatalf("the model got %d requests; want the switch to put the request to it anyway", model.asked())
-	}
-	granted, handedOver := broker.rows()
-	if len(granted) != 1 || len(handedOver) != 0 {
-		t.Fatalf("the run posted %d grants and %d hand-overs; want the model's grant posted", len(granted), len(handedOver))
-	}
-	if failed := failedCheck(t, granted[0]); failed != checkLifetime {
-		t.Errorf("the verdict names %q as the check that failed; want the lifetime check recorded all the same", failed)
+			if model.asked() != 1 {
+				t.Fatalf("the model got %d requests; want the switch to put the request to it anyway", model.asked())
+			}
+			granted, handedOver := broker.rows()
+			if len(granted) != 1 || len(handedOver) != 0 || len(broker.refused()) != 0 {
+				t.Fatalf("the run posted %d grants, %d hand-overs and %d refusals; want the model's grant posted and no check refusing it", len(granted), len(handedOver), len(broker.refused()))
+			}
+			if failed := failedCheck(t, granted[0]); failed != c.want {
+				t.Errorf("the verdict names %q as the check that failed; want %q recorded all the same", failed, c.want)
+			}
+			for _, check := range granted[0].Checks {
+				if check.Final {
+					t.Errorf("the verdict posts the check %s as final; want no check of a skip-checks run final", check.Check)
+				}
+			}
+		})
 	}
 }
 

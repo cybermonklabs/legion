@@ -822,13 +822,21 @@ type verdictRow struct {
 // digest, its checks, and for a run that asked the model each key's word and reason, each key's
 // call, the calls' usage and what failed. A run that asked the model decides, as does a run a
 // check refused for good; every other run, the bound's hand-over among them, hands the request to
-// its person.
+// its person. Under Options.SkipChecks no check is posted final, so none refuses the request in
+// cipherd (requests' actOf): a grant the model gave a request a check would have stopped meets
+// cipherd's own guard in the decision transaction, which refuses the approval and hands the request
+// to its person.
 func (r *Runner) verdict(p request, row verdictRow) wire.JudgeVerdict {
 	v := wire.JudgeVerdict{
 		RecordID: p.RecordID, ScopeDigest: row.scopeDigest, PolicyRevision: row.policyRevision,
 		Model: r.opts.Model.ID, PromptDigest: PromptDigest(), Outcome: wire.VerdictHandOver,
 		Checks: append([]wire.JudgeCheck{}, row.checks...), Keys: []wire.JudgeVerdictKey{}, Calls: []wire.JudgeCall{},
 		RawAnswer: row.raw, Bound: row.bound,
+	}
+	if r.opts.SkipChecks {
+		for i := range v.Checks {
+			v.Checks[i].Final = false
+		}
 	}
 	if row.err != nil {
 		v.Error = record.Sanitize(row.err.Error(), maxRawAnswer)

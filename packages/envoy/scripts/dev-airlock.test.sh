@@ -4,7 +4,7 @@
 # Proves what dev-airlock.sh's own shell driver decides, with no real Postgres, no real network
 # bind and no Go build: fakes `psql`, `curl` and `go` on PATH, where the fake `go build -o
 # <path> ./cmd/<pkg>` installs a stub at <path> rather than compiling. The stubs stand in for
-# every process the stack starts - dev-oidc-issuer, the broker, agent-secrets and
+# every process the stack starts - dev-oidc-issuer, the broker, cipher-judge, agent-secrets and
 # dev-airlock-stands in its three modes - and each records what it was given, so the assertions
 # below read the stack's own decisions rather than a broker's behaviour. The broker's own
 # airlock lives in Go and has its own rows; what lives in this script is which processes are
@@ -18,8 +18,11 @@
 # It asserts, one PASS line each: that the run's work directory, and dev-broker.sh's own, are
 # under TMPDIR; that it builds no binary of its own, running the dev-airlock-stands that
 # dev-broker.sh built instead; that two broker processes are started, each with the
-# whole BROKER_AIRLOCK_* block and both on one database; that every broker is given the model
-# judge - the six BROKER_JUDGE_* settings and the metadata host its own credential is minted at;
+# whole BROKER_AIRLOCK_* block and both on one database; that the model judge is one process of
+# its own, given every judge setting, the metadata host its own credential is minted at, the
+# issuer's judge token and an admitted-keys file naming each judge key of the stack by its
+# guidance's digest, while no broker gets a model setting or the skip-checks switch and each lists
+# the callers judge and access-review, and that the banner names the judge's pid and log;
 # that the judge's five human-tier secrets are in the store, tagged as they must be for it to
 # decide three of them, leave the fourth and refuse the administrator's fifth; that the profiles
 # file is in the kinds form - every kind with a host, no profile with a proxy object, every
@@ -34,7 +37,7 @@
 # KUBERNETES_SERVICE_HOST empty, as local processes outside the pod's cluster;
 # that one front stands over the two API ports and one over the two proxy ports, and that both
 # brokers name those fronts as their public and proxy URLs; that --keep-values, --no-kind,
-# --idle-seconds and --judge-skip-checks reach the brokers' environment and --one-broker starts
+# --idle-seconds reach the brokers' environment, --judge-skip-checks the judge's alone, and --one-broker starts
 # one; that the pod session's enrolment id is written beside its key where
 # AGENT_SECRETS_KEY_DIR names it; that the session's renewer runs against the API front with that
 # key directory and the pod's token file; that a usage error exits 2; that the cleanup stops
@@ -199,18 +202,42 @@ echo "dev-oidc-issuer: issuer listening url=http://127.0.0.1:$$" >&2
 exec sleep 999999
 ISSUER
     ;;
+  */cipher-judge)
+    # The two forms the stack runs: `prompt-digest`, which prints a digest of the judge's prompt in
+    # the admitted-keys file's form; and `serve`, the judge, which logs the whole of what it was
+    # configured with and the line the stack waits for, then stays alive until it is stopped.
+    cat >"$out" <<'JUDGE'
+#!/usr/bin/env bash
+case "${1:-}" in
+  prompt-digest)
+    echo "sha256:$(printf '%064d' 7)"
+    ;;
+  serve)
+    printf '%s\n' "$$" >>"${DEV_AIRLOCK_TEST_PIDS:?}"
+    echo "fake judge: pid=$$ broker_url=${JUDGE_BROKER_URL:-} token_file=${JUDGE_BROKER_TOKEN_FILE:-} admitted=${JUDGE_ADMITTED_FILE:-} model_url=${BROKER_JUDGE_MODEL_URL:-} model=${BROKER_JUDGE_MODEL:-} protocol=${BROKER_JUDGE_MODEL_PROTOCOL:-} audience=${BROKER_JUDGE_MODEL_AUDIENCE:-} dispatch=${BROKER_JUDGE_DISPATCH_URL:-} dispatch_token_file=${BROKER_JUDGE_DISPATCH_TOKEN_FILE:-} skip_checks=${BROKER_JUDGE_TEST_SKIP_CHECKS:-} metadata_host=${GCE_METADATA_HOST:-}" >&2
+    echo "time=2026-01-01T00:00:00Z level=INFO msg=\"judge serving\" model=${BROKER_JUDGE_MODEL:-}" >&2
+    exec sleep 999999
+    ;;
+  *)
+    echo "fake cipher-judge: unexpected form $*" >&2
+    exit 2
+    ;;
+esac
+JUDGE
+    ;;
   */cipherd)
-    # Logs the whole of what it was configured with, the model judge's settings included, then
-    # the JSON lines the stack reads its addresses from, as the real broker writes them: the
-    # API port always, the proxy port only with a profiles file, exactly as the real broker binds a
-    # proxy port only for a deployment that has one, and the metrics port always, after both.
+    # Logs the whole of what it was configured with, the callers it lists and the judge's settings
+    # it must not be given (each "unset" when it was not) included, then the JSON lines the stack
+    # reads its addresses from, as the real broker writes them: the API port always, the proxy port
+    # only with a profiles file, exactly as the real broker binds a proxy port only for a
+    # deployment that has one, and the metrics port always, after both.
     cat >"$out" <<'BROKER'
 #!/usr/bin/env bash
 printf '%s\n' "$$" >>"${DEV_AIRLOCK_TEST_PIDS:?}"
 echo "fake broker: pid=$$ db=${BROKER_DATABASE_URL:-} public=${BROKER_PUBLIC_URL:-} services=${BROKER_SERVICES:-} logins=${BROKER_SERVICE_LOGINS:-} fake_secrets=${BROKER_MEMORY_SECRETS_FILE:-} azure_secret=${BROKER_AZURE_LOGIN_SECRET:-} machine_login=${BROKER_MACHINE_LOGIN_URL:-} metrics=${BROKER_METRICS_LISTEN_ADDR:-}" >&2
 echo "fake broker airlock: pid=$$ profiles=${BROKER_PROFILES_FILE:-} proxy_url=${BROKER_AIRLOCK_PROXY_URL:-} ca_cert=${BROKER_AIRLOCK_CA_CERT_FILE:-} ca_key=${BROKER_AIRLOCK_CA_KEY_FILE:-} listen=${BROKER_AIRLOCK_LISTEN_ADDR:-} idle=${BROKER_AIRLOCK_IDLE_SECONDS:-} keep_values=${BROKER_AIRLOCK_TEST_KEEP_VALUES:-} no_kind=${BROKER_AIRLOCK_TEST_NO_KIND:-} github=${BROKER_AIRLOCK_TEST_GITHUB_API_BASE:-} google=${BROKER_AIRLOCK_TEST_GOOGLE_TOKEN_URL:-} anthropic=${BROKER_AIRLOCK_TEST_ANTHROPIC_TOKEN_URL:-} iam=${BROKER_AIRLOCK_TEST_IAM_CREDENTIALS_URL:-} service_accounts=[${BROKER_SERVICE_ACCOUNT_SECRETS:-}] upstream_ca=${BROKER_AIRLOCK_TEST_UPSTREAM_CA_FILE:-} azure_authority=${BROKER_AIRLOCK_TEST_AZURE_AUTHORITY:-} dial_allow=[${BROKER_AIRLOCK_TEST_DIAL_ALLOW:-}] resolve=[${BROKER_AIRLOCK_TEST_RESOLVE:-}] kubernetes_service_host=[${KUBERNETES_SERVICE_HOST-unset}]" >&2
 echo "fake broker proxy: pid=$$ profiles=${BROKER_PROFILES_FILE:-} pool=${BROKER_PROXY_CA_POOL:-} test_ca_url=${BROKER_PROXY_TEST_CA_URL:-} clock_file=${BROKER_PROXY_TEST_CLOCK_OFFSET_FILE:-} margin=${BROKER_PROXY_TEST_RENEWAL_MARGIN-unset} release_roots=${BROKER_PROXY_RELEASE_ROOTS_FILE-unset}" >&2
-echo "fake broker judge: pid=$$ model_url=${BROKER_JUDGE_MODEL_URL:-} model=${BROKER_JUDGE_MODEL:-} protocol=${BROKER_JUDGE_MODEL_PROTOCOL:-} audience=${BROKER_JUDGE_MODEL_AUDIENCE:-} dispatch=${BROKER_JUDGE_DISPATCH_URL:-} token_file=${BROKER_JUDGE_DISPATCH_TOKEN_FILE:-} skip_checks=${BROKER_JUDGE_TEST_SKIP_CHECKS:-} metadata_host=${GCE_METADATA_HOST:-}" >&2
+echo "fake broker judge: pid=$$ accounts=[${BROKER_API_ACCOUNTS:-}] model_url=${BROKER_JUDGE_MODEL_URL-unset} model=${BROKER_JUDGE_MODEL-unset} protocol=${BROKER_JUDGE_MODEL_PROTOCOL-unset} audience=${BROKER_JUDGE_MODEL_AUDIENCE-unset} skip_checks=${BROKER_JUDGE_TEST_SKIP_CHECKS-unset} dispatch=${BROKER_JUDGE_DISPATCH_URL:-} token_file=${BROKER_JUDGE_DISPATCH_TOKEN_FILE:-} metadata_host=${GCE_METADATA_HOST:-}" >&2
 printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"broker listening","addr":"127.0.0.1:%s"}\n' "$$" >&2
 if [[ -n "${BROKER_PROFILES_FILE:-}" ]]; then
   printf '{"time":"2026-01-01T00:00:00Z","severity":"INFO","message":"airlock proxy listening","addr":"127.0.0.1:1%s"}\n' "$$" >&2
@@ -384,7 +411,7 @@ printf 'PASS: the run keeps its own work directory (%s) and dev-broker.sh'"'"'s 
 # a second time.
 if grep -q 'dev-airlock: building' "$log"; then
   grep 'dev-airlock: building' "$log" >&2
-  echo "FAIL: the run builds a binary of its own; dev-broker.sh built all six" >&2
+  echo "FAIL: the run builds a binary of its own; dev-broker.sh built all seven" >&2
   exit 1
 fi
 printf 'PASS: the run builds nothing of its own and runs dev-broker.sh'"'"'s dev-airlock-stands (%s)\n' \
@@ -506,15 +533,15 @@ for line in "${airlock_lines[@]}"; do
 done
 printf 'PASS: a run in a pod starts both brokers with KUBERNETES_SERVICE_HOST empty, as local processes outside its cluster\n'
 
-# The model judge, on every broker that has an airlock: the six settings and the metadata host,
-# each the address or the name the banner exported. dev-broker.sh's own broker configures no
-# judge, which is what its empty model_url keeps out of these lines.
-mapfile -t judge_lines < <(grep -o 'fake broker judge: .*' "$log" | grep -v 'model_url= ')
-if [[ "${#judge_lines[@]}" -ne 2 ]]; then
-  cat "$log" >&2
-  echo "FAIL: ${#judge_lines[@]} broker(s) were started with a model judge; want 2" >&2
-  exit 1
-fi
+# The model judge is one process of its own, cipher-judge serve, and no broker's: each airlock
+# broker lists the callers judge and access-review, each the account of the issuer's token for it,
+# beside dispatch and listener, and is given no model setting and no skip-checks switch, keeping
+# the Dispatch pair (its assignee reader) and the metadata host (the anthropic minter's); the judge
+# is given every setting, each the address or the name the banner exported, the issuer's judge
+# token and the admitted-keys file, and the banner names its pid and log.
+issued_to() { sed -n "s#^dev-oidc-issuer: $1 holds \(.*\)'s token for audience .*#\1#p" "$log" | head -n1; }
+judge_account="$(issued_to "$dev_broker_dir/judge-token")"
+review_account="$(issued_to "$dev_broker_dir/review-token")"
 model_url="$(exported AIRLOCK_MODEL_URL)"
 model_answer_url="$(exported AIRLOCK_MODEL_ANSWER_URL)"
 dispatch_url="$(exported AIRLOCK_DISPATCH_URL)"
@@ -522,22 +549,68 @@ dispatch_token_file="$(exported AIRLOCK_DISPATCH_TOKEN_FILE)"
 judge_model="$(exported AIRLOCK_JUDGE_MODEL)"
 judge_audience="$(exported AIRLOCK_JUDGE_AUDIENCE)"
 metadata_url="$(exported AIRLOCK_METADATA_URL)"
-for line in "${judge_lines[@]}"; do
-  for want in "model_url=$model_url" "model=$judge_model" "protocol=anthropic-messages" \
-    "audience=$judge_audience" "dispatch=$dispatch_url" "token_file=$dispatch_token_file" \
-    "skip_checks=false" "metadata_host=${metadata_url#http://}"; do
+admitted_file="$(exported AIRLOCK_JUDGE_ADMITTED_FILE)"
+if [[ -z "$judge_account" || -z "$review_account" ]]; then
+  echo "FAIL: dev-broker.sh's issuer minted no judge token ($judge_account) or no access-review token ($review_account)" >&2
+  exit 1
+fi
+for airlock_line in "${airlock_lines[@]}"; do
+  pid="$(printf '%s' "$airlock_line" | sed -E 's/.*pid=([0-9]+).*/\1/')"
+  line="$(grep -o "fake broker judge: pid=$pid .*" "$log" || true)"
+  for want in "accounts=[dispatch=" " judge=$judge_account " " access-review=$review_account]" \
+    "model_url=unset " "model=unset " "protocol=unset " "audience=unset " "skip_checks=unset " \
+    "dispatch=$dispatch_url " "token_file=$dispatch_token_file " "metadata_host=${metadata_url#http://}"; do
     if [[ "$line" != *"$want"* ]]; then
-      echo "FAIL: a broker's judge was started without $want: $line" >&2
+      echo "FAIL: an airlock broker was started without $want: ${line:-no judge line for broker $pid}" >&2
       exit 1
     fi
   done
 done
+mapfile -t judge_lines < <(grep -o 'fake judge: .*' "$log")
+if [[ "${#judge_lines[@]}" -ne 1 ]]; then
+  cat "$log" >&2
+  echo "FAIL: ${#judge_lines[@]} judge process(es) were started; want 1" >&2
+  exit 1
+fi
+for want in "broker_url=$api_front_url " "token_file=$dev_broker_dir/judge-token " "admitted=$admitted_file " \
+  "model_url=$model_url " "model=$judge_model " "protocol=anthropic-messages " "audience=$judge_audience " \
+  "dispatch=$dispatch_url " "dispatch_token_file=$dispatch_token_file " "skip_checks=false " \
+  "metadata_host=${metadata_url#http://}"; do
+  if [[ "${judge_lines[0]}" != *"$want"* ]]; then
+    echo "FAIL: the judge process was started without $want: ${judge_lines[0]}" >&2
+    exit 1
+  fi
+done
+judge_pid="$(printf '%s' "${judge_lines[0]}" | sed -E 's/.*pid=([0-9]+).*/\1/')"
+judge_banner="$(grep -E '^  judge: pid [0-9]+, log ' "$log" || true)"
+if [[ "$judge_banner" != "  judge: pid $judge_pid, log $airlock_dir/judge.log" || "$(exported AIRLOCK_JUDGE_PID)" != "$judge_pid" ||
+  "$(exported AIRLOCK_JUDGE_LOG)" != "$airlock_dir/judge.log" || "$(exported AIRLOCK_JUDGE_BIN)" != "$dev_broker_dir/bin/cipher-judge" ]]; then
+  echo "FAIL: the banner names the judge as [$judge_banner] and exports AIRLOCK_JUDGE_PID=$(exported AIRLOCK_JUDGE_PID) AIRLOCK_JUDGE_LOG=$(exported AIRLOCK_JUDGE_LOG) AIRLOCK_JUDGE_BIN=$(exported AIRLOCK_JUDGE_BIN); want pid $judge_pid, log $airlock_dir/judge.log and $dev_broker_dir/bin/cipher-judge" >&2
+  exit 1
+fi
 if [[ ! -s "$dispatch_token_file" ]]; then
   echo "FAIL: the judge's Dispatch token file ($dispatch_token_file) is empty; the judge reads it at call time, never at boot" >&2
   exit 1
 fi
-printf 'PASS: every broker is given the model judge (model %s at %s, Dispatch %s, its token file, and the metadata server its own credential is minted at)\n' \
+printf 'PASS: the judge settings reach one judge process (model %s at %s, Dispatch %s and its token file, the metadata server, the issuer'"'"'s judge token and the admitted-keys file) and no broker, the brokers list the callers judge and access-review, and the banner names the judge'"'"'s pid and log\n' \
   "$judge_model" "$model_url" "$dispatch_url"
+
+# The admitted-keys file names each judge key of the stack - the two of the approver's and the
+# shared one - by the digest of its guidance tag's exact bytes in the store (no tag being the
+# empty guidance), with the model and the prompt digest cipher-judge prompt-digest printed.
+store_guidance() { jq -r --arg n "$1" '.secrets[] | select(.name | endswith("/" + $n)) | .tags.guidance // ""' "$(exported AIRLOCK_MEMORY_SECRETS_FILE)"; }
+digest_of() { printf 'sha256:%s' "$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"; }
+want_admitted="$(jq -cn --arg model "$judge_model" --arg prompt "sha256:$(printf '%064d' 7)" \
+  --arg a "$(exported AIRLOCK_JUDGED_SECRET)" --arg ad "$(digest_of "$(store_guidance airlock-judged-token)")" \
+  --arg b "$(exported AIRLOCK_SECOND_JUDGED_SECRET)" --arg bd "$(digest_of "$(store_guidance airlock-second-judged-token)")" \
+  --arg c "$(exported AIRLOCK_SHARED_SECRET)" --arg cd "$(digest_of "")" \
+  '{version: 1, keys: [[$a, $ad], [$b, $bd], [$c, $cd]] | map({name: .[0], guidance_digest: .[1], model: $model, prompt_digest: $prompt, report_sha256: ""})}')"
+got_admitted="$(jq -c . "$admitted_file" 2>/dev/null || echo unread)"
+if [[ "$got_admitted" != "$want_admitted" || "$(store_guidance airlock-judged-token)" == "" ]]; then
+  echo "FAIL: the admitted-keys file holds $got_admitted; want $want_admitted" >&2
+  exit 1
+fi
+printf 'PASS: the admitted-keys file names the stack'"'"'s three judge keys, each by its guidance'"'"'s digest, with the model and the judge'"'"'s prompt digest\n'
 
 # The judged secrets: their judge tags give the judge seconds of four of them and nothing of the
 # fifth, no proxy block names a judge any more, and the memory store holds all five at human tier -
@@ -791,7 +864,7 @@ printf 'PASS: the session'"'"'s lease is renewed by one agent-secrets renew agai
 # The cleanup: every process this run started is gone, and the database it created is dropped.
 mapfile -t started_pids <"$pids_file"
 if [[ "${#started_pids[@]}" -lt 4 ]]; then
-  echo "FAIL: the run started only ${#started_pids[@]} processes; want the issuer, three brokers, two fronts and the stands" >&2
+  echo "FAIL: the run started only ${#started_pids[@]} processes; want the issuer, three brokers, the judge, two fronts and the stands" >&2
   exit 1
 fi
 airlock_db="${airlock_dbs[0]##*/}"
@@ -862,14 +935,15 @@ for want in "keep_values=true" "no_kind=true" "idle=60"; do
     exit 1
   fi
 done
-judge_line="$(grep -o 'fake broker judge: .*' "$log" | grep -v 'model_url= ' | head -n1)"
-if [[ "$judge_line" != *"skip_checks=true"* ]]; then
-  echo "FAIL: --judge-skip-checks did not reach the broker: $judge_line" >&2
+judge_line="$(grep -o 'fake judge: .*' "$log" | head -n1)"
+broker_skips="$(grep -o 'fake broker judge: .*' "$log" | grep -c -v 'skip_checks=unset ' || true)"
+if [[ "$judge_line" != *"skip_checks=true "* || "$broker_skips" != 0 ]]; then
+  echo "FAIL: --judge-skip-checks did not reach the judge process alone: the judge was started as [$judge_line], and $broker_skips broker(s) were given BROKER_JUDGE_TEST_SKIP_CHECKS" >&2
   exit 1
 fi
 stop_stack
 unset DEV_AIRLOCK_TEST_DROP_FAILS
-printf 'PASS: --keep-values, --no-kind, --idle-seconds 60 and --judge-skip-checks reach the broker as BROKER_AIRLOCK_TEST_KEEP_VALUES, BROKER_AIRLOCK_TEST_NO_KIND, BROKER_AIRLOCK_IDLE_SECONDS and BROKER_JUDGE_TEST_SKIP_CHECKS, and --one-broker starts one\n'
+printf 'PASS: --keep-values, --no-kind, --idle-seconds 60 and --judge-skip-checks reach the broker as BROKER_AIRLOCK_TEST_KEEP_VALUES, BROKER_AIRLOCK_TEST_NO_KIND and BROKER_AIRLOCK_IDLE_SECONDS and the judge process as BROKER_JUDGE_TEST_SKIP_CHECKS, and --one-broker starts one\n'
 failed_db=$(grep -o 'drop database if exists dev_airlock_[a-z0-9]*' "$psql_calls" | head -n 1 | awk '{print $NF}')
 if [[ -z "$failed_db" ]] || grep -q "dropped this instance's database" "$log" \
   || ! grep -qF "dev-airlock: could not drop this instance's database ${failed_db}" "$log"; then

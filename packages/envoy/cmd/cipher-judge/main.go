@@ -1,8 +1,9 @@
 // Command cipher-judge is the secrets broker's model judge as a program of its own (R1), which
-// links no store and calls cipherd as the caller judge. It has two subcommands:
+// links no store and calls cipherd as the caller judge. It has three subcommands:
 //
 //	cipher-judge serve
 //	cipher-judge replay --key NAME [--key NAME ...] [--cases FILE] --admitted FILE --report FILE
+//	cipher-judge prompt-digest
 //
 // serve is the judge (judge.Runner.Serve): each second it reads the requests cipherd holds for the
 // judge (GET /v1/judge/held), decides each, and posts one verdict for each run (POST
@@ -20,6 +21,10 @@
 // which names each key that passed. It writes nothing to cipherd. Its settings are read from the
 // environment (judgeconfig.LoadReplay). It exits 0 when every key passed, 1 when a key failed or
 // the replay could not finish, and 2 for a command line, a setting or a cases file it refuses.
+//
+// prompt-digest prints the judge's prompt digest (judge.PromptDigest), the digest an admitted-keys
+// file must name a key with for serve to ask the model about it, and exits 0. It reads no setting,
+// so a local stack writes its admitted-keys file with the digest of the binary it runs.
 package main
 
 import (
@@ -64,7 +69,8 @@ const dispatchTimeout = 10 * time.Second
 const brokerTimeout = 30 * time.Second
 
 const usage = `usage: cipher-judge serve
-       cipher-judge replay --key NAME [--key NAME ...] [--cases FILE] --admitted FILE --report FILE`
+       cipher-judge replay --key NAME [--key NAME ...] [--cases FILE] --admitted FILE --report FILE
+       cipher-judge prompt-digest`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Getenv, os.Stdout, os.Stderr))
@@ -78,6 +84,9 @@ func run(args []string, getenv func(string) string, stdout, stderr io.Writer) in
 		return exitPassed
 	case len(args) > 0 && args[0] == "serve":
 		return serveCommand(args[1:], getenv, stderr)
+	case len(args) == 1 && args[0] == "prompt-digest":
+		fmt.Fprintln(stdout, judge.PromptDigest())
+		return exitPassed
 	case len(args) == 0 || args[0] != "replay":
 		fmt.Fprintln(stderr, usage)
 		return exitUsage

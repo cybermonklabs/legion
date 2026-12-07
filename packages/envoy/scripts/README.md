@@ -158,7 +158,7 @@ A full run takes about ten minutes. CI runs it as the `envoy-refill` job of
 
 Brings up the whole local surface the airlock's checks run on, with no container
 runtime and no cluster, and prints the exports a check needs. It runs
-`dev-broker.sh` for Postgres, `dev-oidc-issuer`, the six built binaries and that
+`dev-broker.sh` for Postgres, `dev-oidc-issuer`, the seven built binaries and that
 script's own broker, and reads what it printed, rather than starting any of that a
 second time. On top it starts a `cmd/dev-proxy-stands` of its own (the stand-in
 services S and T, the GitHub, Google and Microsoft endpoints and the AWS service, the `ca` stand,
@@ -196,6 +196,23 @@ duration into it. `PROXY_CA_URL` and `PROXY_CA_POOL` name the stand and the pool
 `PROXY_STANDS_CA_CERT_FILE` and `PROXY_STANDS_CA_KEY_FILE` the stands' own authority, which
 a check can mount as a broker's self-signed pair.
 
+The model judge runs as production runs it, as a process of its own: once the brokers answer
+behind the API front, the script starts one `cipher-judge serve`, which reads the requests the
+brokers hold for it at `GET /v1/judge/held` through that front and posts its verdicts there, as
+the caller `judge`, with the token `dev-oidc-issuer` keeps for it. The brokers list that caller,
+and the caller `access-review` whose token `cipher-judge replay` reads the grant log with, in
+`BROKER_API_ACCOUNTS`, which is what makes each of them hold for the judge a human-tier request
+whose key's judge tag gives it seconds; no broker gets a model setting or
+`BROKER_JUDGE_TEST_SKIP_CHECKS`. The judge gets the model's settings pointed at the model stand,
+its own Dispatch pair, `GCE_METADATA_HOST` at the metadata stand, and an admitted-keys file
+(`JUDGE_ADMITTED_FILE`) the script writes: each judge key of the stack by the digest of its
+guidance, with the model and the prompt digest `cipher-judge prompt-digest` prints, so the judge
+asks the model about those keys and hands any other to its person. The script waits for the
+judge's `judge serving` line, and the banner names it in `  judge: pid P, log L` and exports
+`AIRLOCK_JUDGE_PID`, `AIRLOCK_JUDGE_LOG`, `AIRLOCK_JUDGE_BIN`, `AIRLOCK_JUDGE_ADMITTED_FILE`,
+`AIRLOCK_JUDGE_TOKEN_FILE` and `AIRLOCK_REVIEW_TOKEN_FILE`. `--judge-skip-checks` is
+`BROKER_JUDGE_TEST_SKIP_CHECKS=true` on the judge, the model judge's negative control.
+
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/dev-airlock.sh
 ```
@@ -218,7 +235,7 @@ broker mints at the IAM and token exchange stands (`BROKER_AIRLOCK_TEST_IAM_CRED
 Options: `--keep-values` and `--no-kind`, the two negative controls
 (`BROKER_AIRLOCK_TEST_KEEP_VALUES` and `BROKER_AIRLOCK_TEST_NO_KIND`),
 `--idle-seconds N` (`BROKER_AIRLOCK_IDLE_SECONDS`; check k9's control sets 60),
-`--one-broker`, and `--help`. A usage error exits 2.
+`--one-broker`, `--judge-skip-checks`, and `--help`. A usage error exits 2.
 
 `dev-airlock.test.sh` proves the driver's own decisions behind fake binaries — the
 work directories under `TMPDIR`, two brokers with the whole airlock block on one
@@ -226,7 +243,9 @@ database, each taking its intermediate from the `ca` stand on the one clock file
 policy given before the brokers start, the file of both roots, the profiles file in the kinds form
 with every secret but the plain App behind a kind of it by its `proxy` tag, the `anthropic` kind as
 the spec writes it and its two secrets tagged and bound, one front over each pair of ports, the
-options reaching the brokers, the enrolment written beside the session key, the session's renewer,
+judge's settings reaching the one judge process and no broker, the brokers listing the callers
+`judge` and `access-review`, the admitted-keys file, the banner's judge line, the options reaching
+the brokers and the judge, the enrolment written beside the session key, the session's renewer,
 the usage error, and the cleanup stopping everything it started — with no real Postgres, no network
 and no Go build; CI runs it in the `envoy-go-checks` job
 (`.github/workflows/ci-job-envoy-go-checks.yaml`).
@@ -252,9 +271,9 @@ clock with `openssl s_client` under `agent-secrets`, through the grant's own pro
 verifying the chain the broker presented against the test root alone at that moment
 (`-attime`). A step that needs another broker starts one beside the stack's, with the stack
 broker's environment (`lib/exec-env.sh`), and points the two fronts at it. The stack's start, its
-banner reading and the extra-broker launch are `lib/check-stack.sh`, which `judge-check.sh`
-sources too; `judge-check.test.sh` tests that file, with no stack, and that `judge-check.sh`'s
-report of a run that evaluated no property says `UNKNOWN` and fails.
+banner reading and the extra-broker and extra-judge launches are `lib/check-stack.sh`, which
+`judge-check.sh` sources too; `judge-check.test.sh` tests that file, with no stack, and that
+`judge-check.sh`'s report of a run that evaluated no property says `UNKNOWN` and fails.
 
 ```bash
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/proxy-chain-check.sh [k27|k21|compat]
