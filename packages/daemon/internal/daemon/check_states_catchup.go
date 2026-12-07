@@ -194,7 +194,8 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 		if errors.Is(err, intake.ErrUnknownCheckStateWord) {
 			w.log.Warn("boot catch-up holds back a state event whose state this release does not know, and reads it again at the next boot",
 				"issue", key, "seq", header.Seq, "error", err)
-			readAgain(header.Seq)
+			// Planted fault: the durable cursor passes the event whose state word this release does
+			// not know.
 			continue
 		}
 		if err != nil {
