@@ -205,11 +205,13 @@ jobs:
   # languages, steps and uploads, step for step (their comments are analyze's), in a job of its
   # own, since the fork's run takes a literal `cache-mode: none`, which no expression sets, and a
   # same-repository run keeps analyze's caches. A change to a step of either job is made in both.
-  # No continue-on-error: a refused upload fails this job, in its own log.
+  # No continue-on-error: a refused upload fails this job, in its own log. Its `if:` is the fork
+  # term and the draft term of analyze's `if:` on main, so a fork's draft skips the analysis, as a
+  # same-repository draft does.
   # why: .github/ci-notes/ci.md#the-fork-entry-ci-forkyaml
   analyze-fork:
     name: Analyze (fork)
-    if: github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id
+    if: github.event.pull_request.head.repo.id != github.event.pull_request.base.repo.id && !github.event.pull_request.draft
     cache-mode: none
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
