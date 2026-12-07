@@ -22,9 +22,10 @@ import (
 // before the open P0 issues it arrives with, is what leaves no gap: every event at or below the
 // head was committed and is final before the reads that follow it (those P0 issues, each view's
 // recompute) run, and every event above it arrives on the feed. The listener's connection
-// (onConnected) catches the change log up after its LISTEN for the same reason, and marks every
+// (onConnected) catches the change log up after its LISTEN for the same reason, marks every
 // Legion view, which a notification lost before that LISTEN would otherwise leave stale until
-// the next one came, with no bound (dirtyLegionViews).
+// the next one came, with no bound (dirtyLegionViews), and reads the freshness row again, which a
+// freshness notification lost then would leave older on every open page (readFreshness).
 func (h *deliveryHub) intake(g *hubGeneration) {
 	var feed relaySubscription
 	var held, open bool
@@ -60,7 +61,10 @@ func (h *deliveryHub) intake(g *hubGeneration) {
 		case <-g.connected:
 			h.catchUp(g)
 			h.dirtyLegionViews(g)
+			h.readFreshness(g)
 			h.note(deliveryHubNote{what: "connected"})
+		case <-g.wakeFreshness:
+			h.readFreshness(g)
 		case done := <-g.barrier:
 			h.catchUp(g)
 			close(done)
@@ -538,10 +542,18 @@ func (view *deliveryView) touchedByDeliveryRow(change delivery.Change, now time.
 		case string(delivery.DeliveryRunKindDeploy):
 			switch view.spec.kind {
 			case deliveryLiveTimeline, deliveryLiveMeasures:
-				// The timeline's waiting line at the window's start reads deploy runs of any age,
-				// and the measures' deploys_with_prs reads the runs created before the window too:
-				// a run of any age whose production job lands late can ship a pull request a deploy
-				// of the window shipped first until then (pop.windowShipped).
+				// A change of a deploy run or of one of its jobs can move the deploy
+				// delivery.RecordProductionDeploys records of the run, whenever GitHub created it: a
+				// new row, which the attribution step may then store as pull requests' deploy (each
+				// store logs a change of its pull request, which the arm above takes), or a new
+				// deployed_at of the row it holds. A deploys row logs no change of its own, so the
+				// run's change, dated by the run, is all a view is told of it. Each pull request
+				// attributed to that deploy reads its ship time from the row: the timeline's waiting
+				// line at the window's start holds a pull request merged before the window until
+				// then, whenever its deploy's run was created. The measures read the ship times of
+				// the window's own pull requests, and a run started before the window is the deploy
+				// of one of them only where GitHub created the run before it recorded a merge the
+				// run's commit holds; nothing Dispatch reads rules that out, so it marks them too.
 				return true
 			default:
 				return len(times) == 0 || some(atOrAfterFrom)

@@ -8,19 +8,21 @@ import (
 	"io/fs"
 	"strings"
 
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
 // ReadReviewFile returns the verified blob at name in the recorded review head, read from the
-// shared object store of the workspace dir with the Git executable git.
-func ReadReviewFile(ctx context.Context, git, dir, head, name string) ([]byte, error) {
+// shared object store of the workspace dir with the Git executable git, each Git started with start
+// (reviewReaderRunner).
+func ReadReviewFile(ctx context.Context, start procgroup.Starter, git, dir, head, name string) ([]byte, error) {
 	if !reviewround.IsHead(head) {
 		return nil, fmt.Errorf("review requires a full recorded commit ID, got %q", head)
 	}
 	if name == "." || !fs.ValidPath(name) || strings.ContainsRune(name, 0) {
 		return nil, fmt.Errorf("invalid review file path %q: name a file by its slash-separated path from the repository root, with no empty, \".\" or \"..\" element", name)
 	}
-	run, err := reviewReaderRunner(git)
+	run, err := reviewReaderRunner(start, git)
 	if err != nil {
 		return nil, err
 	}

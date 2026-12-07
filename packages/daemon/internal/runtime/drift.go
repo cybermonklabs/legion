@@ -5,10 +5,13 @@ import "slices"
 // DriftKind is one facet of a pod's configuration that PodDrift reads, and so one kind of reason a
 // running pod no longer matches what a pod made now would be built from. Each kind is declared
 // once (DriftDeclarations) as one the pod's roles keep working under, which drains, or one they
-// cannot, which breaks. Breaking drift can open an update round. A launch that waits
-// on compatible pod settings can also open a round (DriftKind.StartWaits).
-// Both normally use the opening limits. Other draining drift leaves the pod on its old configuration
-// until the usual release or close replaces it. An undeclared kind breaks.
+// cannot, which breaks. Breaking drift can open an update round, and so can a kind a start waits on
+// (DriftKind.StartWaits) although it drains: a role the pod was built without, whose start or claim
+// waits until the pod is replaced; the task-branch adoption it was built without, which a start on a
+// task's own branch waits on the same way; and the worker image a reviewer waits for. Both normally
+// use the opening limits. Any other kind that drains leaves the pod on its old configuration until
+// the usual release or close replaces it, and the next pod is built from the configuration then. A
+// kind no declaration names breaks, since nothing shows its roles can keep working under it.
 type DriftKind string
 
 // The kinds of drift, one per facet PodDrift reads (the Sandbox runtime's podShapeDrift,
@@ -43,8 +46,11 @@ const (
 )
 
 // DriftDeclaration is one kind's answer, whether a pod's roles keep working under it, with the
-// reason that answers it. StartWaits marks drift that can open a round because a role must wait.
-// The sweep still applies the opening limits and preserves a pod that holds work.
+// reason that answers it. StartWaits is whether a start waits on drift of the kind: the pod cannot
+// run the start's role, lacks task-branch adoption for a start on a task's own branch, or runs
+// another image than the one a reviewer waits for. Such drift can open an update round although
+// the pod's roles keep working (Drains); the sweep still applies the opening limits, and the
+// round's read of the workspace keeps a pod that holds work.
 type DriftDeclaration struct {
 	Kind       DriftKind
 	Drains     bool
@@ -76,11 +82,15 @@ var driftDeclarations = []DriftDeclaration{
 	{Kind: DriftUnreadableShape, Reason: "A recorded shape this daemon cannot read says nothing it can " +
 		"compare, so nothing shows the pod's roles can keep working."},
 	{Kind: DriftRoles, Drains: true, StartWaits: true, Reason: "A pod's launcher runs only the roles its template was " +
-		"built with, and every one of them keeps working in it. Only a role the deployment defined since " +
-		"cannot start in it: a start with a row waits on that row (roleWaitsForItsPod), and a launch with " +
-		"no row is refused with a wait that names the pod and is charged nothing (AwaitsPodUpdate); " +
-		"neither writes anything. So the drift opens a round only where a start or a claim of such a " +
-		"role waits, and that round, whose read keeps a pod that holds work, asks each role to push first."},
+		"built with, and every one of them keeps working in it. A role the deployment defined since, or an " +
+		"agent the issue's plan named since under a name no role has (its slot, PlanSlotsDrift), cannot start " +
+		"in it: a start with a row waits on that row (roleWaitsForItsPod), and a launch with no row is refused " +
+		"with a wait that names the pod and is charged nothing (AwaitsPodUpdate); neither writes anything. A " +
+		"start on a task's own branch waits on its row the same way where the pod records a contract below the " +
+		"task-branch adoption entry, or none, since the pod's shim cannot adopt that branch " +
+		"(taskBranchWaitsForItsPod). So the drift opens a round only where such a start, or a start or a claim " +
+		"of such a role, waits, or where the plan names such an agent, and that round, whose read keeps a pod " +
+		"that holds work, asks each role to push first."},
 	{Kind: DriftLeakCheck, Drains: true, Reason: "A pod keeps the leak check its install was made under, and a kept pod's " +
 		"roles are told that digest (keptPod.checker), so every push stays checked."},
 	{Kind: DriftAccount, Reason: "The ServiceAccount is the identity every call of the pod's roles carries, " +

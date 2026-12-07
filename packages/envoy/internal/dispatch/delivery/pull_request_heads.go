@@ -273,6 +273,10 @@ func markHeadNotStored(err error) error {
 // (ReadThroughCommitPulls). Both statements are `on conflict … do update`, so a write made
 // again writes the same pair and costs nothing.
 //
+// A write with a delivery id in ctx (deliveryIDOf: the intake's) claims its effect (claimEffect,
+// effectPullRequestHead) in the same transaction, so a delivery seen again writes the head, its
+// event and its branch commit no second time.
+//
 // broker is what the attribution's own events are appended through, and it may be nil: a nil
 // broker writes the row and appends nothing, so a caller that holds none hands over nothing
 // else. The two writers that hold one hand it over — the `pull_request` envelope the intake's
@@ -308,6 +312,12 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 		return fmt.Errorf("%w: open the write of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
+	if claimed, err := claimEffect(ctx, tx, effectPullRequestHead); err != nil || !claimed {
+		if err != nil {
+			return fmt.Errorf("%w: record the delivery of the head of %s#%d: %w", ErrHeadNotStored, head.Repo, head.Number, err)
+		}
+		return nil
+	}
 	if _, err := tx.Exec(ctx, lockHeadLinkRead, head.Repo, head.Number); err != nil {
 		return markHeadNotStored(err)
 	}
@@ -348,6 +358,11 @@ func UpsertPullRequestHead(ctx context.Context, pool *store.Pool, broker *events
 	var moved []model.Event
 	if applied {
 		recordMove := records && !sameText(left, head.IssueKey)
+		if recordMove {
+			if _, err := claimEffect(ctx, tx, effectAttribution); err != nil {
+				return markHeadNotStored(err)
+			}
+		}
 		if moved, err = writeHeadAttributionAndLinkRead(ctx, tx, broker, head, left, recordMove); err != nil {
 			return markHeadNotStored(err)
 		}
@@ -634,7 +649,7 @@ const insertHeadForAttribution = `
 
 // The head write and the park use the same transaction advisory lock even when no head or
 // owed row exists. Hash the lowercased repository and number in a namespace reserved for this
-// lock, as lockDeployRepository does for deployments. Read in a statement after taking it.
+// lock, as lockDeployProgram does for deploys. Read in a statement after taking it.
 const headLinkReadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
 const lockHeadLinkRead = `select pg_advisory_xact_lock(` + headLinkReadLockKey + `) from (values ($2::bigint)) pr(number)`
 
@@ -772,6 +787,12 @@ type AttributedHead struct {
 	AttributionRule int
 	// NewestMerged is selected by SQL with newestMergeFirst, not a second Go ordering rule.
 	NewestMerged bool
+	// NewestMergedInRepo is NewestMerged among the rows of the row's own repository alone, the
+	// repository's name compared without case: the same SQL merge order (newestMergeFirst), taken
+	// in each repository apart, and not a second Go ordering rule. The results read of a check
+	// that names the repository its CI runs in (`ci_repo`) reads it, so the merged pull request
+	// that merged last there is told from the one that merged last in the whole issue.
+	NewestMergedInRepo bool
 }
 
 // MergeTime is one merged pull request row as a read that orders merged pull requests by when
@@ -1287,7 +1308,9 @@ func (a HeadAnswers) args() []any {
 // issue does not resolve to, which is what the name says.
 var headsAttributedQuery = `
 	select repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule,
-		(not is_open and row_number() over (partition by is_open order by ` + newestMergeFirst + `) = 1) as newest_merged from (
+		(not is_open and row_number() over (partition by is_open order by ` + newestMergeFirst + `) = 1) as newest_merged,
+		(not is_open and row_number() over (partition by is_open, lower(repo) order by ` + newestMergeFirst + `) = 1)
+			as newest_merged_in_repo from (
 		select distinct on (number, head_sha, checked_at, event_at)
 			repo, number, head_sha, is_open, checked_at, event_at, linked_repo, merged_at, attribution_rule
 		from (
@@ -1341,7 +1364,7 @@ func (a *Attributor) HeadsAttributedTo(ctx context.Context, q refs.Queryer, issu
 	for rows.Next() {
 		var head AttributedHead
 		if err := rows.Scan(&head.Repo, &head.Number, &head.HeadSHA, &head.Open, &head.CheckedAt, &head.EventAt,
-			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.NewestMerged); err != nil {
+			&head.LinkedRepo, &head.MergedAt, &head.AttributionRule, &head.NewestMerged, &head.NewestMergedInRepo); err != nil {
 			return nil, fmt.Errorf("read the pull request heads of %s: %w", issueKey, err)
 		}
 		heads = append(heads, head)

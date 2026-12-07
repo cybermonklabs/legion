@@ -40,9 +40,9 @@ func TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox(t
 	ctx, st, api, logs, childKey, childSandbox, implementer := f.ctx, f.st, f.api, f.logs, f.childKey, f.childSandbox, f.implementer
 	f.cleanupAndSweep()
 
-	// Then the new tree's start of the implementer. The fixture runs no controller, so the launch
-	// creates the Sandbox, writes its pod template and Running patch into it, then ends at its wait
-	// for a pod; what it wrote is what the assertions read.
+	// Then the new tree's start of the implementer. The controller acknowledges suspension but
+	// creates no pod, so the launch writes its template and Running patch into the new Sandbox,
+	// then ends at its wait for a pod. The assertions read what it wrote.
 	clock := time.Now()
 	runner := &outbox{pool: f.pool, records: f.records, project: "legion", dispatchProject: "LEGION", supervisor: f.sup, trees: st, tokens: outboxTokens{},
 		stateDir: t.TempDir(), githubAPI: newBranchGitHub(t, nil, branchExists).url,
@@ -51,9 +51,11 @@ func TestAnOldTreesCleanupBeforeTheNewTreesStartDeletesTheCarriedChildsSandbox(t
 	}
 	enqueueOutbox(t, f.pool, f.records, mustOutboxRow(t, childKey, record.SuperviseRequest{Op: "start", Tree: childKey, Role: claim.RoleImplementer,
 		Generation: 2, Phase: phase.Implementing, Task: "Issue: " + childKey + ". Phase: implementing. Resume the existing phase work.", ResumeTask: true}, clock))
+	stopController := api.runSuspensionOnly(t)
 	if err := runner.RunOnce(ctx); err != nil {
 		t.Fatalf("the new tree's start: %v", err)
 	}
+	stopController()
 	if !slices.Contains(api.created, childSandbox) || api.uid(childSandbox) == "" || api.uid(childSandbox) == "sandbox-uid-child" {
 		t.Fatalf("the new tree's start created %v and left Sandbox uid %q; want a Sandbox of its own in place of the deleted one",
 			api.created, api.uid(childSandbox))

@@ -153,6 +153,7 @@ func (m *Machine) ReviewHeadHolds(ctx context.Context) (bool, error) {
 		return false, ErrMachineBusy
 	}
 	defer m.unlock()
+	m.section = "ReviewHeadHolds"
 	switch m.claim.State {
 	case StateReady, StateIdle, StateWorking:
 		return m.reviewHeadHolds(ctx, false)

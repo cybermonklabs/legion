@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
@@ -58,7 +59,7 @@ func newReviewReadCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command 
 			return err
 		}
 		if !diff {
-			data, err := workspace.ReadReviewFile(cmd.Context(), launch.git, launch.workspace, launch.head, args[0])
+			data, err := workspace.ReadReviewFile(cmd.Context(), procgroup.NoReaper, launch.git, launch.workspace, launch.head, args[0])
 			if err != nil {
 				return fmt.Errorf("read %s at the recorded head %s in %s=%s: %w", args[0], launch.head, reviewWorkspaceEnv, launch.workspace, err)
 			}
@@ -69,7 +70,7 @@ func newReviewReadCommand(stdout io.Writer, ws workspaceProcess) *cobra.Command 
 		if len(args) != 0 {
 			previous = args[0]
 		}
-		review, err := workspace.ReadReviewPullDiff(cmd.Context(), launch.git, launch.workspace, launch.base, launch.head, previous)
+		review, err := workspace.ReadReviewPullDiff(cmd.Context(), procgroup.NoReaper, launch.git, launch.workspace, launch.base, launch.head, previous)
 		if err != nil {
 			return fmt.Errorf("diff the recorded head %s in %s=%s: %w", launch.head, reviewWorkspaceEnv, launch.workspace, err)
 		}

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
@@ -38,10 +39,12 @@ type reviewStagePlan struct{ Self, Mount, Path string }
 // workspace, so nothing the workspace holds is in the directories its agent discovers project
 // configuration in. The workspace holds a benign project setting (.omp/config.yml): the reviewer's
 // start directory and its ancestors hold none, and the control is the tester and the implementer,
-// which start in the workspace and do see it. The reviewer reads each recorded head through the
-// workspace it is told, even after another role moves the local branch; a missing commit stops
-// role initialization before its shim starts. No role sees a retired review clone kept on the
-// volume, and the implementer's checkout does not move.
+// which start in the workspace and do see it. The reviewer starts though it is the first role on
+// the volume and no shim has yet made the TMPDIR on the volume that every role is told. The
+// reviewer reads each recorded head through the workspace it is told, even after another role
+// moves the local branch; a missing commit stops role initialization before its shim starts. No
+// role sees a retired review clone kept on the volume, and the implementer's checkout does not
+// move.
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
@@ -79,6 +82,7 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	}
 	report := reported(string(output))
 	for _, want := range []struct{ key, value, why string }{
+		{"stage tmpdir-before", "absent", "nothing made the roles' TMPDIR on the volume before the reviewer, the first role, started"},
 		{"stage reviewer status", "0", "the reviewer starts"},
 		{"agent-reviewer pwd", reviewerStartDir(), "the reviewer starts in its own start directory"},
 		{"agent-reviewer workspace", report["stage workspace"], "the reviewer is told the issue workspace"},
@@ -250,7 +254,11 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	if err := os.WriteFile(filepath.Join(located.Dir, ".omp", "config.yml"), []byte("# a project setting of the issue workspace\n"), 0o644); err != nil {
 		return err
 	}
-	fmt.Printf("stage workspace=%s\nstage first=%s\n", located.Dir, first)
+	// Each reviewer generation is told the TMPDIR the runtime tells a pod's roles, on the issue's
+	// volume (sandbox.roleEnvironment's scratch). Nothing makes it before the reviewer, the first
+	// role, starts: a cold issue pod has not run the shim that creates it.
+	tmp := filepath.Join(state, "scratch", "tmp")
+	fmt.Printf("stage workspace=%s\nstage first=%s\nstage tmpdir-before=%s\n", located.Dir, first, presence(tmp))
 
 	roleInitLaunch = roleInitHelperLaunch(t, self)
 	cover := RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot}
@@ -258,9 +266,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		roleEnv := append(slices.Clip(env), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1",
 			reviewAgentEnv+"="+label+" "+workspace.ReviewRoot(state))
 		if head != "" {
-			roleEnv = append(roleEnv, workspace.ReviewHeadEnv+"="+head, workspace.ReviewBaseEnv+"="+base)
-			// A cold issue pod has not run the shim that creates $TMPDIR.
-			roleEnv = append(roleEnv, "TMPDIR="+filepath.Join(state, "scratch", "tmp"))
+			roleEnv = append(roleEnv, workspace.ReviewHeadEnv+"="+head, workspace.ReviewBaseEnv+"="+base, "TMPDIR="+tmp)
 		}
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: cover, Role: role, Generation: 1,
@@ -345,7 +351,7 @@ func TestReviewAgentHelper(t *testing.T) {
 		// This stand-in runs after role-init but does not run the real shim's
 		// directory setup. Use the role's temporary directory for this read.
 		t.Setenv("TMPDIR", "/tmp")
-		data, err := workspace.ReadReviewFile(t.Context(), os.Getenv(workspace.ReviewGitExecEnv), told, head, "notes.txt")
+		data, err := workspace.ReadReviewFile(t.Context(), procgroup.NoReaper, os.Getenv(workspace.ReviewGitExecEnv), told, head, "notes.txt")
 		if err != nil {
 			t.Fatal(err)
 		}

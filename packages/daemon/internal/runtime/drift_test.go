@@ -25,12 +25,17 @@ var (
 // they cannot (it breaks), with the reason beside it. The image, the resources, the volumes, the
 // mounts, the disk, the sandbox class, the role overlays, the leak check digest, a GitHub owner
 // the pod lacks, an exchange identity its roles are still served a credential under and the roles
-// a pod was built without drain. A reviewer image mismatch also drains: the pod's other roles
-// keep working. The account, old gh layouts, enrollment, unserved exchange identity, session
-// store, unreadable shape, floor and the repository the issue left break. The roles a pod lacks
-// and a reviewer waiting on its image open a round without treating either drift as breaking.
-// That round's workspace read keeps a pod that holds work. An undeclared kind breaks,
-// and no start waits on it, since nothing shows its roles can keep working under it.
+// a pod was built without (every role it was built with keeps working in it) drain. A reviewer
+// image mismatch also drains: the pod's other roles keep working. The account, the two gh layouts
+// from before contract 152, the enrollment, the exchange identity a launch into the pod is refused
+// for (R7 of #5285, spec v26), the session store, a recorded shape that cannot be read, the floor
+// and a repository the issue's record has left (R3 of #3712) break. The roles a pod was built
+// without (a role of the deployment defined since cannot start in the pod, nor can a start on a
+// task's own branch in a pod that lacks task-branch adoption, whose reason is of this kind too) and
+// a reviewer waiting on its image are the kinds a start waits on, so they open a round
+// (DriftReasons.OpensRound) though they drain, and that round's read keeps a pod that holds work. A
+// kind no declaration names breaks, and no start waits on it, since nothing shows its roles can
+// keep working under it.
 func TestTheDriftKindDeclarations(t *testing.T) {
 	seen := map[DriftKind]bool{}
 	for _, d := range DriftDeclarations() {

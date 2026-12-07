@@ -38,8 +38,6 @@ export function inboundOffChannelSession(options: {
     observe: () => undefined,
     messageOf: () => undefined,
     async rememberRole(role) {
-      // A stopping session keeps no role: a claim the listener granted after the stop began is
-      // not held here and leaves no record.
       if (stopping()) return
       await writePersistedRole(roleStateFile(stateDirectory, identity.id), {
         session_id: identity.id,
@@ -55,10 +53,6 @@ export function inboundOffChannelSession(options: {
   }
 }
 
-/**
- * The MCP server, as `serverInfo`, of a session whose Envoy is off: no tool, every call refused
- * with `refusal`, and nothing subscribed, until stdin ends or a signal stops it.
- */
 export async function serveEnvoyOff(
   serverInfo: { readonly name: string; readonly version: string },
   refusal: string,

@@ -1,4 +1,5 @@
-/** The decision card's first line, read across the window's widths on each surface that draws an
+/** @stack real
+ *  The decision card's first line, read across the window's widths on each surface that draws an
  *  agent's decision: from 32rem of card the heading stands beside the end
  *  (the kind, the author where the surface draws one, and the time) only where it keeps 20rem,
  *  and otherwise takes the whole row with the end on the next line from its left edge; under

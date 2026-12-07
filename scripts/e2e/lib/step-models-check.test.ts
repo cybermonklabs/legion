@@ -52,8 +52,6 @@ const sonnet = "anthropic/claude-sonnet-4-5";
 const A1Passes = `PASS: c-real: harness omp: ${A} default 2 step attempt 1: ${omp}=4,${fallback}=2`;
 const A6Passes = `PASS: live-at-both-reads: harness omp: ${A} default 2 step attempt 6: ${omp}=2`;
 
-/** What `dispatch steps --issue <issue>` prints of these lines: a header that counts steps runs,
- *  by default one for each line, then each line. */
 function answer(issue: string, lines: string[], steps = lines.length): string {
   return `${[`${issue}: ${steps} steps in 1 tasks`, ...lines].join("\n")}\n`;
 }
@@ -109,8 +107,6 @@ const readOf = fakeDispatchRead(script, dir, []);
 // The run needs bun on its PATH beside the fake, for lib/step-models-check.ts.
 const path = `${dir}:${dirname(process.execPath)}:/usr/bin:/bin`;
 
-/** One run on each issue's records, in the order given, with the log and the agents file. A
- *  header counts more.steps runs where it is given. */
 function check(
   records: Readonly<Record<string, string[]>>,
   agents: string,
@@ -207,7 +203,6 @@ describe("step-models-check.sh", () => {
     expect(run.stdout).toContain(
       `FAIL: c-real: harness omp: ${A} default 2 step attempt 2: its counts total 0`
     );
-    // Its counts equal the transcript's none, so only the clause of at least 1 call fails it.
     expect(run.stdout).not.toContain("between the two reads");
     expect(run.verdicts).toEqual(["c-real: FAIL", "live-at-both-reads: UNKNOWN"]);
     expect(run.code).toBe(1);
@@ -301,11 +296,6 @@ describe("step-models-check.sh", () => {
     expect(run.code).toBe(2);
   });
 
-  // After its 16 words a run's line ends with ` at <start>..<end>` where its record holds a
-  // commit, each commit its first 10 hex digits or `-`, and then, for a fix, ` fix of <check>`,
-  // the rest of the line: a plain word, or one JSON string, which may hold a space (steps.ts). The
-  // comparator reads each such line as the run of its 16 words, so A1 passes with each, as it
-  // passes without them.
   test("a run's line that ends with its commits and the check a fix fixes is a run: the comparison passes", () => {
     for (const tail of [
       " at a1b2c3d4e5..b2c3d4e5f6",
@@ -321,11 +311,6 @@ describe("step-models-check.sh", () => {
     }
   });
 
-  // Any other end after the 16 words is no run: a word the command never prints there, a commit
-  // with no end or of another length or case, a check that is missing, of two words or with a
-  // backslash, a JSON string that is cut, followed by more or holding an escape JSON has not, the
-  // two in the other order, either one twice, or a second space before them. The comparison is
-  // UNKNOWN, naming the line.
   test("a run's line that ends with anything else after its 16 words is no run: UNKNOWN, exit 2", () => {
     for (const tail of [
       " more",
@@ -465,7 +450,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("the printer renders printed-steps-16.txt from its records", async () => {
-    /** One run of a step, as Dispatch holds it: the fields its printed line shows. */
     const run = (
       issue: string,
       fields: Pick<
@@ -602,7 +586,6 @@ describe("step-models-check.sh", () => {
         answers: null,
       }),
     ];
-    // The second issue's file is made to the same shape, so the printer holds it too.
     const recordsB: StepRecord[] = [
       testing(B, 1, "2026-10-30T09:01:20.079934Z", "2026-10-30T09:01:45.093118446Z", "passed", 2),
       testing(B, 2, "2026-10-30T09:01:46.081234Z", "2026-10-30T09:02:05.097531246Z", "stopped", 1),
@@ -645,13 +628,10 @@ describe("step-models-check.sh", () => {
     expect(run.stdout).not.toContain("FAIL");
     expect(run.verdicts).toEqual(["c-real: PASS", "live-at-both-reads: PASS"]);
     expect(run.code).toBe(0);
-    // Each issue is read once, with `dispatch steps --issue <KEY>`, in the order given.
     expect(run.calls).toBe(`steps --issue ${A}\nsteps --issue ${B}\n`);
   });
 
   test("a captured Claude Code session counts each main response once and no subagent response", () => {
-    // The input holds what the row needs. One response has two lines, and the main ids are the
-    // list's. The subagent's file holds the one line of the list's subagent response.
     const [mainLines, subagentLines] = [captured, capturedSubagent].map((name) =>
       lines(name)
         .map((line) => JSON.parse(line))
@@ -671,7 +651,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("a captured session holds its set model", () => {
-    // The input holds what the row needs: Claude Code asked for claude-model, which never answered.
     expect(servedMain.length).toBeGreaterThan(0);
     for (const response of servedMain) {
       expect(response).toMatchObject({ asked: "claude-model", model: "claude-served-model" });
@@ -687,8 +666,6 @@ describe("step-models-check.sh", () => {
     const [headerA, ...recordsA] = lines("printed-steps-16-captured-A.txt");
     const [headerB, ...recordsB] = lines("printed-steps-16-captured-B.txt");
     const [issueA, issueB] = [headerA, headerB].map((header) => header.split(":")[0]);
-    // The chain's own run judged these records before a step's completion call counted. Its two
-    // live-at-both-reads PASS lines stand, and its c-real answer was UNKNOWN.
     const compared = lines("compare-captured.txt");
     const livePasses = compared.filter((line) => line.startsWith("PASS: live-at-both-reads: "));
     expect(livePasses.length).toBe(2);
@@ -758,8 +735,6 @@ describe("step-models-check.sh", () => {
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 4 (omp): start read 2026-11-21T10:03:00.000318273Z: the last response ended 49.000 s before it, the next 1.000 s after it. end read 2026-11-21T10:03:10.000216347Z: the last response ended 4.000 s before it, the next 3.000 s after it. The end read leaves out the response of 2026-11-21T10:03:09.950Z, which holds the completion call and ended 0.050 s before it. Not taken: a response ended within 2 s of its start read.`
     );
-    // D5's only response is the completion's, 1 s after its start read. The start read leaves out
-    // no response.
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 5 (omp): start read 2026-11-21T10:04:00.000318273Z: the last response ended 47.000 s before it, the next 1.000 s after it. end read 2026-11-21T10:04:01.050216347Z: the last response ended 48.050 s before it, the next 3.000 s after it. The end read leaves out the response of 2026-11-21T10:04:01.000Z, which holds the completion call and ended 0.050 s before it. Not taken: a response ended within 2 s of its start read.`
     );
@@ -773,7 +748,6 @@ describe("step-models-check.sh", () => {
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 6 (omp): start read 2026-11-21T10:05:00.000318273Z: the last response ended 55.950 s before it, the next 3.000 s after it. end read 2026-11-21T10:05:10.000216347Z: the last response ended 4.000 s before it, the next 3.080 s after it. The end read leaves out the response of 2026-11-21T10:05:10.080Z, which holds the completion call and ended 0.080 s after it.`
     );
-    // The count holds that response too, so it equals the record's 3.
     expect(run.stdout).toContain(
       `PASS: c-real: harness omp: ${D} default 2 step attempt 6: ${omp}=3`
     );
@@ -792,7 +766,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("a step whose transcript holds no completion call keeps the plain 2 s rule", () => {
-    // The real cut session holds no `content`, and A1's reads are more than 2 s from any response.
     const run = check({ [A]: [A1] }, agentsFile("implementer"));
     expect(run.stdout).toContain(
       `GAP: ${A} default 2 step attempt 1 (omp): start read 2026-11-20T00:00:30.000913551Z: no response ended before it, the next 3.044 s after it. end read 2026-11-20T00:07:30.003562114Z: the last response ended 3.563 s before it, the next 3.346 s after it. No response holds the completion call, so the end read leaves out none.`
@@ -803,7 +776,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("a legion call of another op is no completion call", () => {
-    // D8's last response before its end read calls the `legion` tool with `ready_for_update`.
     const run = check({ [D]: [D8] }, agentsFile("d-implementer"), { log: completionLog });
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 8 (omp): start read 2026-11-21T10:07:00.000318273Z: the last response ended 47.000 s before it, the next 3.000 s after it. end read 2026-11-21T10:07:10.000216347Z: the last response ended 0.050 s before it, the next 3.000 s after it. No response holds the completion call, so the end read leaves out none. Not taken: a response ended within 2 s of its end read.`
@@ -814,7 +786,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("the step's completion call is the last one between its reads", () => {
-    // D9's agent called handoff_complete 5.000 s before the end read, and again 0.050 s before it.
     const run = check({ [D]: [D9] }, agentsFile("d-implementer"), { log: completionLog });
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 9 (omp): start read 2026-11-21T10:08:00.000318273Z: the last response ended 47.000 s before it, the next 3.000 s after it. end read 2026-11-21T10:08:10.000216347Z: the last response ended 3.000 s before it, the next 3.000 s after it. The end read leaves out the response of 2026-11-21T10:08:09.950Z, which holds the completion call and ended 0.050 s before it.`
@@ -827,8 +798,6 @@ describe("step-models-check.sh", () => {
   });
 
   test("a call after the end read and after the claim's next read is no completion call", () => {
-    // D10's only call of the `legion` tool ends 0.080 s after its end read, as D6's does. A read
-    // of the same claim for its next step comes 0.040 s after the end read, before that call.
     const run = check({ [D]: [D10] }, agentsFile("d-implementer"), { log: completionLog });
     expect(run.stdout).toContain(
       `GAP: ${D} default 2 step attempt 10 (omp): start read 2026-11-21T10:09:00.000318273Z: the last response ended 47.000 s before it, the next 3.000 s after it. end read 2026-11-21T10:09:10.000216347Z: the last response ended 4.000 s before it, the next 0.080 s after it. No response holds the completion call, so the end read leaves out none. Not taken: a response ended within 2 s of its end read.`

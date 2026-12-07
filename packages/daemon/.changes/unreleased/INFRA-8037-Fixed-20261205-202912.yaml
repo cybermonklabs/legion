@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  A pod's reviewer whose issue's pull request merged and whose branch was then deleted now starts on the pull request's last head. The shared clone does not hold that head, so the reviewer's role-init fetches it from GitHub into the issue's existing object store with the reviewer's own credential helper, by its full commit ID and never by a branch, so the deleted branch does not matter; a head GitHub does not hold either still refuses the start, naming it.
+time: 2026-12-05T20:29:12Z
+custom:
+  Issue: INFRA-8037

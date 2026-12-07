@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
@@ -90,12 +91,14 @@ type reviewObjectStore struct {
 }
 
 // reviewReaderRunner runs the reader's Git with none of the reviewer's environment: the variables
-// each command sets (reviewObjectStore.env) and the runner's own pins are all it gets.
-func reviewReaderRunner(git string) (Runner, error) {
+// each command sets (reviewObjectStore.env) and the runner's own pins are all it gets. start
+// starts each command (execRunner.start), and the caller names it: `legion review-read`'s is
+// procgroup.NoReaper.
+func reviewReaderRunner(start procgroup.Starter, git string) (Runner, error) {
 	if !filepath.IsAbs(git) {
 		return nil, fmt.Errorf("review needs an absolute Git executable, got %q", git)
 	}
-	return NewRunnerIn([]string{"LC_ALL=C"}, CommandTimeout, map[string]string{"git": git}), nil
+	return NewRunnerIn(start, []string{"LC_ALL=C"}, CommandTimeout, map[string]string{"git": git}), nil
 }
 
 // openReviewObjectStore is a store over the shared object store of the workspace dir, whose Git

@@ -29,7 +29,7 @@ const BODY = exclusions(
   ],
   [under("actor", ACTOR_MEMBERS), "writer identity and origin"],
   [
-    "add.[] remove.[] asked_of holders.[].role holders.[].session mentions.[].target target",
+    "add.[] remove.[] asked_of holders.[].claim holders.[].role holders.[].session mentions.[].target target",
     "routing or membership",
   ],
   [
@@ -45,7 +45,7 @@ const BODY = exclusions(
     "references to code, deployments or attachments",
   ],
   [
-    "code idempotency_key options.[].id selected.[] scopes.[] text_sha256 turn",
+    "code idempotency_key options.[].id selected.[] scopes.[] text_sha256 turn turn_id",
     "keys, selectors or scope codes",
   ],
   [
@@ -75,7 +75,7 @@ const BODY = exclusions(
 );
 
 const EDIT_OPERATIONS = exclusions([
-  under("ops.[]", "after before block find markdown op type with"),
+  under("ops.[]", "after before block find into markdown op type with"),
   "operation input; judged from the edit's authoritative readback",
 ]);
 const DOCUMENT_PRECONDITION = exclusions([
@@ -84,7 +84,8 @@ const DOCUMENT_PRECONDITION = exclusions([
 ]);
 const UPLOAD_FORM = exclusions(
   ["actor", "writer identity and origin"],
-  ["precondition", "write precondition, not the replacement"]
+  ["precondition", "write precondition, not the replacement"],
+  ["upload_source", "source marker whose one accepted value is file-picker"]
 );
 
 const SCOPED_BODY = [
@@ -101,6 +102,16 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([["POST", "/api/v1/messages/{id}/deliveries/{attempt}/accept"]]),
+    fields: exclusions(
+      ["envoy_stored_at", "machine delivery timing (RFC3339 timestamp), not person-written prose"],
+      [
+        "plugin_receipt_to_accept_ms",
+        "machine delivery timing (finite elapsed number in ms), not person-written prose",
+      ]
+    ),
+  },
+  {
     match: routes([
       ["PATCH", "/api/v1/priorities/{id}"],
       ["PATCH", "/api/v2/priorities/{id}"],
@@ -108,6 +119,16 @@ const SCOPED_BODY = [
     fields: exclusions([
       "expected.description expected.description.[] expected.title expected.title.[]",
       "write precondition, not the replacement",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/deploys"],
+      ["POST", "/api/v2/deploys"],
+    ]),
+    fields: exclusions([
+      "config_fingerprint image_digest",
+      "the deployed build's image and configuration identifiers",
     ]),
   },
   {
@@ -156,6 +177,16 @@ const SCOPED_BODY = [
     fields: exclusions([
       "negative_control observed run surface",
       "result dry run; nothing is recorded",
+    ]),
+  },
+  {
+    match: routes([
+      ["POST", "/api/v1/projects/{key}/delivery-rank"],
+      ["POST", "/api/v2/projects/{key}/delivery-rank"],
+    ]),
+    fields: exclusions([
+      "holding.[] returned.[] starting.[] waiting.[]",
+      "issue keys of a read-only rank request",
     ]),
   },
   {

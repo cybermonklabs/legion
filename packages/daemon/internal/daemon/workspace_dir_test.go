@@ -19,10 +19,11 @@ import (
 // under tmux, for the repository the issue's record names
 // (TestTheWorkspaceDirIsTheAgentContainersWorkingDirectory and
 // TestTheWorkspaceDirIsThePanesStartDirectory hold each runtime's own process to that directory).
-// Every task names that same workspace. A task on its own branch
-// names a sibling working copy. If the recorded repository cannot be parsed, the task names
-// only the branch. For a launch with no repository, tmux supplies a directory and Sandbox does
-// not.
+// Every role's task, the reviewer's included, names that same workspace. A task on a branch of its
+// own asks for the name of its working copy, <KEY>.<part>, in place of the key, and gets that
+// name's directory beside the issue's, lower-cased as the issue's is (workspace.Location). If the
+// recorded repository cannot be parsed, or the record holds none, the task names only the branch.
+// For a launch with no repository, tmux supplies a directory and Sandbox does not.
 func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", Phase: phase.Implementing}
@@ -88,6 +89,11 @@ func TestEachTaskNamesTheDirectoryItsRuntimeStartsTheAgentIn(t *testing.T) {
 			sameWorkspace := "Working copy: branch legion/LEGION-208, directory " + tc.want + "." + rest
 			if got := engine.WorkingCopyAtSend(sameWorkspace, issue.Key, repo); got != sameWorkspace {
 				t.Fatalf("the task sent to an existing workspace = %q, want %q", got, sameWorkspace)
+			}
+			wantTaskB := filepath.Join(filepath.Dir(tc.want), "legion-208.b")
+			taskB := "Working copy: branch legion/LEGION-208.b, directory " + wantTaskB + "." + rest
+			if got := engine.WorkingCopyAtSend(taskB, issue.Key, repo); got != taskB {
+				t.Fatalf("a task naming a task's working copy sent to its own workspace = %q, want %q", got, taskB)
 			}
 		})
 	}

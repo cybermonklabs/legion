@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strconv"
 
+	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
@@ -31,15 +32,16 @@ func (d ReviewDiff) Decision() string {
 // ReadReviewPullDiff diffs the recorded head against previous when previous is a verified ancestor
 // of head, else against the verified merge base of base and head. No previous head, one the shared
 // store does not hold, or one verified not to be an ancestor gives the full diff and says why
-// (ReviewDiff.Full). A previous head whose object or ancestry cannot be read refuses the read.
-func ReadReviewPullDiff(ctx context.Context, git, dir, base, head, previous string) (ReviewDiff, error) {
+// (ReviewDiff.Full). A previous head whose object or ancestry cannot be read refuses the read. Each
+// Git starts with start (reviewReaderRunner).
+func ReadReviewPullDiff(ctx context.Context, start procgroup.Starter, git, dir, base, head, previous string) (ReviewDiff, error) {
 	if !reviewround.IsHead(base) || !reviewround.IsHead(head) {
 		return ReviewDiff{}, fmt.Errorf("review needs full base and head commit IDs, got %q and %q", base, head)
 	}
 	if previous != "" && !reviewround.IsHead(previous) {
 		return ReviewDiff{}, fmt.Errorf("review needs a full previous commit ID, got %q", previous)
 	}
-	run, err := reviewReaderRunner(git)
+	run, err := reviewReaderRunner(start, git)
 	if err != nil {
 		return ReviewDiff{}, err
 	}
