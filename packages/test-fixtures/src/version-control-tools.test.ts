@@ -1,10 +1,10 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import * as os from "node:os";
+import { mkdir, writeFile } from "node:fs/promises";
 import * as path from "node:path";
 import { captureEnvironment } from "./environment";
 import { skipWithout } from "./host-tools";
+import { temporaryDirectories } from "./temporary-directories";
 import { gitBinary, jjBinary } from "./version-control-tools";
 
 // jjBinary and gitBinary answer the binary the first `jj` and `git` on PATH run, read from the
@@ -16,17 +16,12 @@ import { gitBinary, jjBinary } from "./version-control-tools";
 // hide their only run in CI, so on Actions a missing tool fails them by name ("jj is not on PATH").
 const skip = process.env["GITHUB_ACTIONS"] !== "true" && skipWithout("jj", "git");
 const withProc = existsSync("/proc/self");
+const makeDirectory = temporaryDirectories("test-version-control-tools");
 
 const cleanup: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
   for (const undo of cleanup.splice(0).reverse()) await undo();
 });
-
-async function scratch(): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), "test-version-control-tools-"));
-  cleanup.push(() => rm(dir, { recursive: true, force: true }));
-  return dir;
-}
 
 /** Puts a wrapper named `name` that runs `target` first on this process's PATH until the test
  *  ends, and answers its path. */
@@ -54,7 +49,7 @@ for (const [name, resolve] of tools) {
   test.skipIf(skip || !withProc)(
     `with /proc, ${name} first on PATH as a wrapper resolves to the binary the wrapper runs`,
     async () => {
-      const dir = await scratch();
+      const dir = makeDirectory();
       const binary = await resolve(dir);
       const wrapper = await wrapperFirst(dir, name, binary);
       expect(firstOnPath(name)).toBe(wrapper);
@@ -65,7 +60,7 @@ for (const [name, resolve] of tools) {
   test.skipIf(skip)(
     `with no /proc to read, ${name} resolves to the first ${name} on PATH, as before it read one`,
     async () => {
-      const dir = await scratch();
+      const dir = makeDirectory();
       const onPath = firstOnPath(name);
       if (onPath === null) throw new Error(`${name} is not on PATH`);
       const noProc = path.join(dir, "no-proc");

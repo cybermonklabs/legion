@@ -1,7 +1,10 @@
-import { afterAll, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { describe, expect, test } from "bun:test";
+import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories";
 import { gitBinary } from "@legion/test-fixtures/version-control-tools";
 import { analysePullRequest, classifyFixes, resolveFixes } from "../analyse.ts";
 import { GitRepo } from "../git.ts";
@@ -17,7 +20,8 @@ const UPSTREAM = "refs/remotes/origin/main";
 /** An oid no test repository holds, and that `file:///nonexistent` cannot provide. */
 const ABSENT = "0123456789abcdef0123456789abcdef01234567";
 const CHANGELOG = "packages/x/CHANGELOG.md";
-const directories: string[] = [];
+const gitProbe = temporaryDirectory("conflicts-analyse-git");
+const makeDirectory = temporaryDirectories("conflicts-analyse");
 
 /** The git binary every row runs, for its own commits and the code under test's reads alike: the
  * one `git` on PATH runs (`gitBinary`), read once, at the first row that asks. A machine's own
@@ -25,16 +29,9 @@ const directories: string[] = [];
  * that refuse it where the shim cannot read its term list, which failed every row. */
 let binary: Promise<string> | undefined;
 function realGit(): Promise<string> {
-  binary ??= mkdtemp(join(tmpdir(), "conflicts-analyse-git-")).then((dir) => {
-    directories.push(dir);
-    return gitBinary(dir);
-  });
+  binary ??= gitBinary(gitProbe);
   return binary;
 }
-
-afterAll(async () => {
-  await Promise.all(directories.map((dir) => rm(dir, { recursive: true, force: true })));
-});
 
 /** A throwaway work tree whose git (`realGit`) runs with a fixed identity, no user config, and a
  * clock that advances one minute per command, so commit oids and dates are reproducible. */
@@ -48,8 +45,7 @@ class Scratch {
 
   static async create(): Promise<Scratch> {
     const program = await realGit();
-    const dir = await mkdtemp(join(tmpdir(), "conflicts-analyse-"));
-    directories.push(dir);
+    const dir = makeDirectory();
     const scratch = new Scratch(dir, program);
     await scratch.git(["init", "-q", "-b", "main"]);
     return scratch;
