@@ -24,7 +24,7 @@ import { realClock } from "./fake-clock";
 import { elementPaint, elementTimingObserver, spyOnRum } from "./first-screen-timing";
 import { type GraphNode, graphNode } from "./graph-fixture";
 import { answerIssuePageReads } from "./issue-page-reads";
-import { installFakeLiveSockets } from "./live-socket-harness";
+import { serveListViews } from "./live-socket-harness";
 import { messageCorrectionFields } from "./message-fixture";
 import { answerAgentStates } from "./send-answers";
 // The live view's page, the issue page and the margin are lazy parts of the shell. They load with
@@ -136,8 +136,8 @@ const conversation: MessageRead[] = [
 
 /** What the server holds for a row beyond the shell's own reads. */
 interface Held {
-  /** The sessions Dispatch lists and the workspace holds open, in order: `agent` alone unless a
-   *  row names more. */
+  /** The sessions Dispatch's agents views list and the workspace holds open, in order: `agent`
+   *  alone unless a row names more. */
   readonly agents?: readonly Agent[];
   /** The comments `GET /api/v1/comments/{id}` answers. */
   readonly comments?: readonly Comment[];
@@ -165,10 +165,12 @@ function RouterHandle({ hand }: { hand: (navigate: NavigateFunction) => void }):
 /**
  * Runs `body` against the real shell under `BrowserRouter`, loaded at `at` in this tab, with the
  * sessions of `held.agents` (else `agent`) open in the workspace, the issues `issue` and `owner`,
- * what else `held` names, and RUM tracking on. Each row starts a page with
- * `observeBrowserTimings`, at `at` and with its real window listeners, as `main.tsx` does before
- * the first render: the page's first visit is the row's first visit, in whatever order rows run.
- * Every timer is on the fake clock, so the first-screen watcher's 15 s limit counts no real time.
+ * what else `held` names, and RUM tracking on. Dispatch's list views answer on the tab's live
+ * socket (`serveListViews`): the agents views list the same sessions, and the Inbox and the
+ * credential requests none. Each row starts a page with `observeBrowserTimings`, at `at` and with
+ * its real window listeners, as `main.tsx` does before the first render: the page's first visit
+ * is the row's first visit, in whatever order rows run. Every timer is on the fake clock, so the
+ * first-screen watcher's 15 s limit counts no real time.
  */
 async function onTimedShell(
   at: string,
@@ -179,7 +181,8 @@ async function onTimedShell(
   const elementTiming = elementTimingObserver();
   const matchMedia = window.matchMedia;
   const liveViewsReport = window.__dispatchLiveViews;
-  const sockets = installFakeLiveSockets();
+  const views = serveListViews();
+  views.agents.serve([...(held.agents ?? [agent])]);
   const spies: { mockRestore: () => void }[] = [];
   const listeners: Parameters<typeof window.addEventListener>[] = [];
   let queryClient: QueryClient | undefined;
@@ -192,12 +195,9 @@ async function onTimedShell(
     spies.push(
       rumSpies,
       spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: LOGIN }),
-      spyOn(api, "getCredentialPending").mockResolvedValue(null),
-      spyOn(api, "getInbox").mockResolvedValue([]),
       spyOn(api, "getMyAgentState").mockResolvedValue({}),
       spyOn(api, "getMyState").mockResolvedValue({}),
       spyOn(api, "listAgentMessages").mockResolvedValue(conversation),
-      spyOn(api, "listAgents").mockResolvedValue([...(held.agents ?? [agent])]),
       spyOn(api, "listIssues").mockResolvedValue([]),
       spyOn(api, "listMyReplies").mockImplementation(async (query) => ({
         as_of: "2026-10-12T00:00:00Z",
@@ -315,7 +315,7 @@ async function onTimedShell(
     for (const args of listeners) window.removeEventListener(...args);
     realClock();
     for (const spy of spies.splice(0)) spy.mockRestore();
-    sockets.restore();
+    views.restore();
     window.matchMedia = matchMedia;
     elementTiming.restore();
     window.sessionStorage.removeItem(OPEN_KEY);
