@@ -12,6 +12,7 @@ package daemon
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"testing"
@@ -19,6 +20,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/capabilities/capabilitiestest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
@@ -332,11 +335,21 @@ func TestLaunchProfileTracksActualRuns(t *testing.T) {
 
 // newProfileRig is the walk of one issue on the whole daemon over the real Dispatch, its project's
 // role_profile setting ("" for none) and its phase workers' backends (nil for Oh My Pi alone).
+// Where a backend is claude, every boot's daemon reads the test process's environment with
+// stand-ins for what boot resolves Claude Code from (resolveClaude): a `claude` and a `bun` that
+// are empty scripts, and a scratch claude-envoy root that holds every file a launch loads. The
+// fake runtime starts none of them.
 func newProfileRig(t *testing.T, setting config.RoleProfile, backends map[claim.Role]runtime.Backend) *stepRecordsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
 	proof.cfg.WorkerBackends = backends
-	return newStepRecordsRigOn(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{RoleProfile: setting})
+	var environ []string
+	if slices.Contains(proof.cfg.Backends(), runtime.BackendClaude) {
+		tools := t.TempDir()
+		environ = append(os.Environ(), toolEnv("claude")+"="+executable(t, tools, "claude"), toolEnv("bun")+"="+executable(t, tools, "bun"),
+			claudePluginDirEnv+"="+capabilitiestest.ClaudeRoot(t, strconv.Itoa(api.DaemonAPIVersion())))
+	}
+	return newStepRecordsRigOn(t, proof, startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{RoleProfile: setting}, environ)
 }
 
 // plannerTakes is the planner's launch taking its task, its model answering once, and the

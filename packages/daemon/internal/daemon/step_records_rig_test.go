@@ -92,6 +92,9 @@ type stepRecordsRig struct {
 	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
 	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
 	clock supervise.Clock
+	// environ is the environment each boot's daemon reads (overrides.environ), nil for the test
+	// process's own.
+	environ []string
 }
 
 // taskConfirmations counts, by claim and delivery, each fact that a role's agent took its work
@@ -163,15 +166,17 @@ func newStepRecordsRig(t *testing.T, issues int) *stepRecordsRig {
 // admitted, its gate approved, on an open pull request of its own GitHub reports clean, boots the
 // daemon at Dispatch and registers each tree's architect. The admission pass then starts planning,
 // the first step of each walk. The walk's steps act on the first issue until on moves them. The
-// project names no setting of its own (newStepRecordsRigOn).
+// project names no setting of its own, and the daemon reads the test process's environment
+// (newStepRecordsRigOn).
 func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int) *stepRecordsRig {
 	t.Helper()
-	return newStepRecordsRigOn(t, proof, dispatch, issues, config.Project{})
+	return newStepRecordsRigOn(t, proof, dispatch, issues, config.Project{}, nil)
 }
 
 // newStepRecordsRigOn is newStepRecordsRigWith over a project of the settings project gives, such
-// as the role profile every launch of its first boot runs.
-func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project) *stepRecordsRig {
+// as the role profile every launch of its first boot runs, with environ the environment every boot's
+// daemon reads (nil for the test process's own).
+func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, environ []string) *stepRecordsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
@@ -187,7 +192,7 @@ func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatc
 		t.Fatal(err)
 	}
 	r := &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{},
-		waits: make(chan claim.Token, 16)}
+		waits: make(chan claim.Token, 16), environ: environ}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -334,6 +339,7 @@ func (r *stepRecordsRig) boot() {
 		return nil
 	}
 	o := fakeRuntime(r.rt, r.built)
+	o.environ = r.environ
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	o.streamWaitBegan = func(token claim.Token) {
