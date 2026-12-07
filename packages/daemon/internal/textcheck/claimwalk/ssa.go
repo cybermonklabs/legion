@@ -38,11 +38,12 @@ func loadSourceProgram(root, target string) (*sourceProgram, error) {
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {
 		return nil, fmt.Errorf("read the module of %s: %w", root, err)
 	}
+	// The caller owns the build's resources: go list and the compilers it starts
+	// inherit its GOMAXPROCS and GOGC, and go's -p defaults to that GOMAXPROCS.
 	config := &packages.Config{
-		Dir:        root,
-		Mode:       packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedModule,
-		Env:        append(os.Environ(), "GOWORK=off", "GOOS="+target, "CGO_ENABLED=0", "GOMAXPROCS=1", "GOGC=20"),
-		BuildFlags: []string{"-p=1"},
+		Dir:  root,
+		Mode: packages.NeedName | packages.NeedFiles | packages.NeedImports | packages.NeedModule,
+		Env:  append(os.Environ(), "GOWORK=off", "GOOS="+target, "CGO_ENABLED=0"),
 	}
 	listed, err := packages.Load(config, "./...")
 	if err != nil {
