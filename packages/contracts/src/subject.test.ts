@@ -5,6 +5,7 @@ import { PROJECT_KEY_PATTERN } from "./dispatch-tools";
 import {
   agentSubject,
   dispatchIssueSubject,
+  githubForkPullRequestSubject,
   legacyAgentSubject,
   legacyDispatchIssueSubject,
   legionControllerNoticeSubject,
@@ -45,6 +46,8 @@ const builders: Record<string, (...args: string[]) => string> = {
   roleSubject: (project = "", role = "") => roleSubject(project, role),
   legionWakeSubject: (token = "") => legionWakeSubject(token),
   legionStateSubject: (token = "") => legionStateSubject(token),
+  githubForkPullRequestSubject: (owner = "", repo = "", pullRequestNumber = "") =>
+    githubForkPullRequestSubject(owner, repo, pullRequestNumber),
 };
 
 const fixture = JSON.parse(

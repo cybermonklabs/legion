@@ -1,7 +1,7 @@
 package contracts
 
 //ci:reads packages/contracts/fixtures/github-envelopes/* TestGithubTopicKindsHoldEveryTokenAfterTheRepository
-//ci:reads packages/envoy/scripts/fixtures/github/* TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload and TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold; githubFixture reads workflow-run-default-branch-schedule.json, workflow-run-default-branch-push.json, workflow-run-other-branch-dispatch.json and workflow-run-fork-pull-request.json for the TestGithubEnvelopesDefaultBranchWorkflow tests
+//ci:reads packages/envoy/scripts/fixtures/github/* TestEveryPublishedGithubEnvelopeCarriesAJSONObjectPayload and TestAGithubEnvelopeStaysUnderNATSMaxPayloadWhateverItsFieldsHold; githubFixture reads workflow-run-default-branch-schedule.json, workflow-run-default-branch-push.json, workflow-run-other-branch-dispatch.json and workflow-run-fork-pull-request.json for the TestGithubEnvelopesDefaultBranchWorkflow tests, and pull-request-fork-opened.json, pull-request-fork-deleted.json and pull-request-opened.json for the fork-lane tests (TestGithubEnvelopesForkPullRequestCopy and the three after it)
 
 import (
 	"encoding/json"
@@ -336,6 +336,9 @@ func TestGithubIsBotSender(t *testing.T) {
 	}
 }
 
+// A pull request's number is its topic's last token. This body names no head repository, which is
+// how GitHub sends a pull request whose fork was deleted, so its fork-lane copy goes first
+// (TestGithubEnvelopesDeletedForkCopy).
 func TestGithubEnvelopesPRNumber(t *testing.T) {
 	t.Parallel()
 	items := GithubEnvelopes(GithubEnvelopeInput{
@@ -361,11 +364,14 @@ func TestGithubEnvelopesPRNumber(t *testing.T) {
 			},
 		},
 	}, "@legion")
-	if len(items) != 1 {
-		t.Fatalf("expected 1 envelope, got %d", len(items))
+	if len(items) != 2 {
+		t.Fatalf("expected 2 envelopes, got %d", len(items))
 	}
-	if items[0].Topic != "notifications.github.sjawhar.envoy.pr.42" {
-		t.Fatalf("unexpected topic: %s", items[0].Topic)
+	if items[0].Topic != "notifications.github.sjawhar.envoy.fork.pr.42" {
+		t.Fatalf("unexpected fork-lane topic: %s", items[0].Topic)
+	}
+	if items[1].Topic != "notifications.github.sjawhar.envoy.pr.42" {
+		t.Fatalf("unexpected topic: %s", items[1].Topic)
 	}
 }
 
@@ -748,6 +754,9 @@ func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
 		// subject from the same values.
 		{GithubDefaultBranchWorkflowSubject("acme.co", "site.io", "ci.yml", "completed", "workflow_dispatch"), "notifications.github.acme_co.site_io.default_branch.workflow.ci_yml.completed.workflow_dispatch"},
 		{GithubJobSubject("acme", "site.io", "500", "completed"), "notifications.github.acme.site_io.job.500.completed"},
+		// The TypeScript row of githubForkPullRequestSubject (envelope.test.ts) names the same
+		// subject from the same values.
+		{GithubForkPullRequestSubject("acme.co", "site.io", "7"), "notifications.github.acme_co.site_io.fork.pr.7"},
 		{GithubSubject("acme", "widgets", "pr.7.checks"), "notifications.github.acme.widgets.pr.7.checks"},
 	} {
 		if tc.got != tc.want {
@@ -759,7 +768,8 @@ func TestGithubSubjectsWriteADottedOwnerOrNameAsOneSegment(t *testing.T) {
 // The listener reads GithubTopicKinds as where a repository name ends in a topic, so every token
 // Envoy publishes right after a repository's owner and name is one: the kind and parent kind of
 // every event the two tables name (an event they do not name is published nowhere), the mention,
-// push, workflow, default-branch workflow, job and checks topics, and every golden envelope's topic.
+// push, workflow, default-branch workflow, fork-lane, job and checks topics, and every golden
+// envelope's topic.
 func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 	t.Parallel()
 	const prefix = "notifications.github.example-org.example-repo."
@@ -768,6 +778,7 @@ func TestGithubTopicKindsHoldEveryTokenAfterTheRepository(t *testing.T) {
 		GithubPushSubject("example-org", "example-repo", "branch", "main"),
 		GithubWorkflowSubject("example-org", "example-repo", "ci.yml", "completed"),
 		GithubDefaultBranchWorkflowSubject("example-org", "example-repo", "ci.yml", "completed", "schedule"),
+		GithubForkPullRequestSubject("example-org", "example-repo", "7"),
 		GithubJobSubject("example-org", "example-repo", "500", "completed"),
 		GithubSubject("example-org", "example-repo", "pr.7.checks"),
 	}
@@ -1012,6 +1023,16 @@ func TestDefaultBranchWorkflowIsAGithubTopicKind(t *testing.T) {
 	t.Parallel()
 	if !slices.Contains(GithubTopicKinds, "default_branch") {
 		t.Fatalf("GithubTopicKinds = %v, want it to hold default_branch", GithubTopicKinds)
+	}
+}
+
+// A fork-lane copy's token after the repository is fork, so the listener reads a subscription to
+// the lane (….fork.pr.*) as the repository the topic names (cmd/listener's
+// parseGithubRepositoryTopic), not as a repository whose name holds a dot.
+func TestForkIsAGithubTopicKind(t *testing.T) {
+	t.Parallel()
+	if !slices.Contains(GithubTopicKinds, "fork") {
+		t.Fatalf("GithubTopicKinds = %v, want it to hold fork", GithubTopicKinds)
 	}
 }
 
@@ -2114,6 +2135,119 @@ func TestGithubEnvelopesDefaultBranchWorkflowRunMissingAFieldHasNoCopy(t *testin
 				t.Fatalf("topics = %q, want %q alone", got, workflowTopic)
 			}
 		})
+	}
+}
+
+// pullRequestEnvelopes is what the listener publishes for a pull_request webhook body, in the order
+// it publishes them.
+func pullRequestEnvelopes(body map[string]any) []Envelope {
+	return GithubEnvelopes(GithubEnvelopeInput{Event: "pull_request", Delivery: "d-pr", EventID: "e-pr", TraceID: "t-pr", Body: body}, "@legion")
+}
+
+// requireForkCopyFirst requires that items are the fork-lane copy on forkTopic and then the
+// envelope on prTopic, each valid, and that the copy differs from the envelope in its topic alone,
+// so the two carry one event id and one dedupe key.
+func requireForkCopyFirst(t *testing.T, items []Envelope, forkTopic, prTopic string) {
+	t.Helper()
+	if got, want := envelopeTopics(items), []string{forkTopic, prTopic}; !slices.Equal(got, want) {
+		t.Fatalf("topics = %q, want %q: the fork-lane copy first, then the pull request's own envelope", got, want)
+	}
+	for _, item := range items {
+		if err := item.Validate(); err != nil {
+			t.Fatalf("the envelope on %s does not validate: %v", item.Topic, err)
+		}
+	}
+	copied, own := items[0], items[1]
+	if copied.EventID != "e-pr" || own.EventID != "e-pr" || copied.DedupeKey != "github.d-pr" || own.DedupeKey != "github.d-pr" {
+		t.Fatalf("event ids %q and %q, dedupe keys %q and %q; want e-pr and github.d-pr for both",
+			copied.EventID, own.EventID, copied.DedupeKey, own.DedupeKey)
+	}
+	equalised := copied
+	equalised.Topic = own.Topic
+	if !reflect.DeepEqual(equalised, own) {
+		t.Fatalf("the copy differs from the pull request's envelope in more than its topic:\ncopy %+v\nown  %+v", copied, own)
+	}
+}
+
+// An open fork pull request of cybermonklabs/legion (#7169, from Liam-DeVoe/legion), opened, is
+// published twice: on its fork lane first, then on its pr.<n> topic, the copy differing in its
+// topic alone. Both payloads name the fork as head_repo.
+func TestGithubEnvelopesForkPullRequestCopy(t *testing.T) {
+	t.Parallel()
+	items := pullRequestEnvelopes(githubFixture(t, "pull-request-fork-opened"))
+	requireForkCopyFirst(t, items,
+		"notifications.github.cybermonklabs.legion.fork.pr.7169",
+		"notifications.github.cybermonklabs.legion.pr.7169")
+	for _, item := range items {
+		if got := decodePayload(t, item.Payload)["head_repo"]; got != "Liam-DeVoe/legion" {
+			t.Errorf("the payload on %s names head_repo %q, want Liam-DeVoe/legion", item.Topic, got)
+		}
+	}
+}
+
+// A pull request whose head is a branch of the repository itself is published on its pr.<n> topic
+// alone: the placeholder repository's own pull request, and the fork's pull request with its head
+// moved to the repository.
+func TestGithubEnvelopesSameRepositoryHasNoForkCopy(t *testing.T) {
+	t.Parallel()
+	if got, want := envelopeTopics(pullRequestEnvelopes(githubFixture(t, "pull-request-opened"))), []string{"notifications.github.example-org.example-repo.pr.42"}; !slices.Equal(got, want) {
+		t.Fatalf("topics = %q, want %q alone", got, want)
+	}
+	body := githubFixture(t, "pull-request-fork-opened")
+	mapValue(nested(body, "pull_request", "head", "repo"))["full_name"] = "cybermonklabs/legion"
+	if got, want := envelopeTopics(pullRequestEnvelopes(body)), []string{"notifications.github.cybermonklabs.legion.pr.7169"}; !slices.Equal(got, want) {
+		t.Fatalf("topics = %q, want %q alone", got, want)
+	}
+}
+
+// GitHub sends a null head repository once a fork is deleted (pull-request-fork-deleted.json, the
+// captured fork pull request with head.repo set to null, since no closed fork pull request of
+// cybermonklabs/legion had one), and such a head is no branch of the repository's own, so the
+// event has its fork-lane copy. A head that names no repository in any other way has it too.
+func TestGithubEnvelopesDeletedForkCopy(t *testing.T) {
+	t.Parallel()
+	const (
+		forkTopic = "notifications.github.cybermonklabs.legion.fork.pr.7169"
+		prTopic   = "notifications.github.cybermonklabs.legion.pr.7169"
+	)
+	items := pullRequestEnvelopes(githubFixture(t, "pull-request-fork-deleted"))
+	requireForkCopyFirst(t, items, forkTopic, prTopic)
+	for _, item := range items {
+		if got, named := decodePayload(t, item.Payload)["head_repo"]; named {
+			t.Errorf("the payload on %s names head_repo %q, want none", item.Topic, got)
+		}
+	}
+	for name, change := range map[string]func(pullRequest map[string]any){
+		"no head":            func(pullRequest map[string]any) { delete(pullRequest, "head") },
+		"no head repository": func(pullRequest map[string]any) { delete(mapValue(pullRequest["head"]), "repo") },
+		"an empty full_name": func(pullRequest map[string]any) { mapValue(nested(pullRequest, "head", "repo"))["full_name"] = "" },
+		"a head repository that is no object": func(pullRequest map[string]any) {
+			mapValue(pullRequest["head"])["repo"] = "cybermonklabs/legion"
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := githubFixture(t, "pull-request-fork-opened")
+			change(mapValue(body["pull_request"]))
+			requireForkCopyFirst(t, pullRequestEnvelopes(body), forkTopic, prTopic)
+		})
+	}
+}
+
+// The head repository is compared with the repository without case, as GitHub compares names, so
+// a head spelled Owner/Repo of the repository owner/repo is the repository's own and has no copy,
+// whichever side holds the capitals.
+func TestGithubEnvelopesForkCompareIgnoresCase(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ head, repository string }{
+		{head: "Owner/Repo", repository: "owner/repo"},
+		{head: "owner/repo", repository: "Owner/Repo"},
+	} {
+		body := githubFixture(t, "pull-request-fork-opened")
+		mapValue(nested(body, "pull_request", "head", "repo"))["full_name"] = tc.head
+		body["repository"] = map[string]any{"name": "repo", "full_name": tc.repository, "owner": map[string]any{"login": "owner"}}
+		if got, want := envelopeTopics(pullRequestEnvelopes(body)), []string{"notifications.github.owner.repo.pr.7169"}; !slices.Equal(got, want) {
+			t.Errorf("head %s of %s: topics = %q, want %q alone", tc.head, tc.repository, got, want)
+		}
 	}
 }
 

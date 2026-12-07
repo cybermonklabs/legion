@@ -113,6 +113,9 @@ func TestTheGeneratedBuildersWriteTheSharedFixturesNames(t *testing.T) {
 		"roleSubject":          func(args []string) string { return RoleSubject(args[0], args[1]) },
 		"legionWakeSubject":    func(args []string) string { return LegionWakeSubject(args[0]) },
 		"legionStateSubject":   func(args []string) string { return LegionStateSubject(args[0]) },
+		"githubForkPullRequestSubject": func(args []string) string {
+			return GithubForkPullRequestSubject(args[0], args[1], args[2])
+		},
 	}
 	for _, row := range readSubjectProjectFixture(t).Builders {
 		build, ok := builders[row.Fn]
