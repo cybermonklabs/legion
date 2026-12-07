@@ -21,6 +21,7 @@ import { READING_PANE_QUERY } from "../shell/useDialog";
 import { Inbox } from "./Inbox";
 import { issueAsk } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
+import { useInboxCount } from "./useInboxCount";
 
 export function inboxIssue(
   id: string,
@@ -102,6 +103,14 @@ function DrawerHostedInbox(): ReactNode {
   );
 }
 
+/** What the shell holds around every page for the Inbox number (`app.tsx`): its `useInboxCount`
+ *  call, whose observer keeps the count reads active, so a write's settlement that invalidates
+ *  them reads them again. The Inbox calls no count hook itself. */
+function ShellInboxCount(): null {
+  useInboxCount();
+  return null;
+}
+
 /** `route` is the whole history when it is a list, the last entry being where the reader is:
  *  whether a filter change replaces its entry or pushes one is only visible from a history that
  *  has something underneath it. An entry may carry the state its history entry holds, as one the
@@ -112,14 +121,22 @@ function DrawerHostedInbox(): ReactNode {
  *  each commit's `host` is null. `pane: false` is the list of cards, mounted as the Peek drawer
  *  mounts it (`DrawerHostedInbox`): the one screen that draws a question's card in its row, where
  *  it is answered, snoozed and assigned. The page reads one row at a time at every width, and the
- *  rows that drive a card in its row drive that list. */
+ *  rows that drive a card in its row drive that list. `shellCount` mounts beside the Inbox the
+ *  shell's hold on the Inbox number's reads (`ShellInboxCount`), for a test that waits for a
+ *  write to read the counts again. */
 export function renderInbox(
   route: InitialEntry | readonly InitialEntry[] = "/",
   {
     commits,
     pane = true,
     runtime,
-  }: { commits?: Commits<null>; pane?: boolean; runtime?: DocumentRuntimeValue } = {}
+    shellCount = false,
+  }: {
+    commits?: Commits<null>;
+    pane?: boolean;
+    runtime?: DocumentRuntimeValue;
+    shellCount?: boolean;
+  } = {}
 ) {
   const entries = Array.isArray(route) ? [...route] : [route as InitialEntry];
   const queryClient = new QueryClient({
@@ -129,6 +146,7 @@ export function renderInbox(
   const inbox = (
     <KeymapProvider>
       <RouteProbe />
+      {shellCount ? <ShellInboxCount /> : null}
       {commits === undefined ? list : <commits.Recorded host={null}>{list}</commits.Recorded>}
     </KeymapProvider>
   );

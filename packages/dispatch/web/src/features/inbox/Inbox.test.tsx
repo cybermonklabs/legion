@@ -7126,7 +7126,9 @@ test("the reader's own answer takes its row off the list and selects the next on
   mocks.views.inbox.serve(() => served);
   const getAsk = mockAskReads([first, second]);
   const getIssue = mockIssueReads();
-  // The reader's ask counts, which the Inbox number reads (`useInboxCount`).
+  // The reader's ask counts, which the Inbox number adds up. The shell holds their reads on every
+  // page (`useInboxCount`, `app.tsx`) and the Inbox calls no count hook, so the row mounts that
+  // hold beside the Inbox (`shellCount`).
   const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
   const answerAsk = spyOn(api, "answerAsk").mockImplementation(async () => {
     served = [second];
@@ -7136,7 +7138,7 @@ test("the reader's own answer takes its row off the list and selects the next on
       state: "answered",
     };
   });
-  const { unmount } = renderInbox();
+  const { unmount } = renderInbox("/", { shellCount: true });
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
@@ -7151,8 +7153,8 @@ test("the reader's own answer takes its row off the list and selects the next on
     expect(address()).toBe("/?item=ask-b");
     expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
     expect(answerAsk).toHaveBeenCalledTimes(1);
-    // The answer, once it settles, reads the counts again: they hold no row it could take out,
-    // so the Inbox number moves on its answer as well as on its event.
+    // The answer, once it settles, reads again the counts the shell holds: they hold no row it
+    // could take out, so the Inbox number moves on its answer as well as on its event.
     await waitFor(() => expect(getAsksWaitingCount.mock.calls.length).toBeGreaterThan(countReads));
   } finally {
     unmount();
@@ -7182,8 +7184,10 @@ test("an answer the server refuses keeps its question in the column, and a retry
   const getIssue = mockIssueReads();
   const refusal = Promise.withResolvers<never>();
   const answerAsk = spyOn(api, "answerAsk").mockImplementation(() => refusal.promise);
+  // The reader's ask counts, whose reads the shell holds on every page (`useInboxCount`,
+  // `app.tsx`): the row mounts that hold beside the Inbox, which calls no count hook.
   const getAsksWaitingCount = spyOn(api, "getAsksWaitingCount").mockResolvedValue({ count: 1 });
-  const { unmount } = renderInbox();
+  const { unmount } = renderInbox("/", { shellCount: true });
 
   try {
     const pane = await screen.findByTestId("inbox-pane");
