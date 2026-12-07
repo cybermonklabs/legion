@@ -878,7 +878,7 @@ func TestPodUpdateARestartLeavesTheHeldTaskToNoTurnButItsOwn(t *testing.T) {
 // The ask names its round, the moment the round ends in RFC 3339 UTC whatever zone the daemon
 // holds that moment in, and the reasons the daemon read, and it offers the keep. Each fact is read
 // by the value the ask carries, and the keep by the piece of the text that offers it (updateKeep),
-// not by the sentence around it.
+// not by the sentence around it: once in what the read does and once in how long the task is held.
 func TestUpdateTaskNamesItsRoundItsMomentInUTCItsReasonsAndTheKeep(t *testing.T) {
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.FixedZone("UTC+2", 2*60*60))
 	reasons := `image "sha256:1"`
@@ -887,11 +887,13 @@ func TestUpdateTaskNamesItsRoundItsMomentInUTCItsReasonsAndTheKeep(t *testing.T)
 		{"the round", testRound},
 		{"the moment in UTC", "2026-11-13T12:30:00Z"},
 		{"the reasons", reasons},
-		{"the keep", updateKeep},
 	} {
 		if !strings.Contains(text, fact.value) {
 			t.Errorf("the ask does not name %s, %q:\n%s", fact.name, fact.value, text)
 		}
+	}
+	if n := strings.Count(text, updateKeep); n != 2 {
+		t.Errorf("the ask offers the keep (%q) %d time(s), want 2, in what the read does and in how long the task is held:\n%s", updateKeep, n, text)
 	}
 	if local := endsAt.Format(time.RFC3339); strings.Contains(text, local) {
 		t.Errorf("the ask names the moment in the daemon's zone, %q, not in UTC:\n%s", local, text)

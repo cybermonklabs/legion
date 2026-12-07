@@ -10479,7 +10479,7 @@ describe("executeDispatchTool", () => {
       ...recorded,
       block_id: "k5",
       ref: "dispatch://DSP-42/artifact/verification-md#b-k5",
-      text: "The Go checks pass at the head.",
+      text: "The Go test job passes at the head.",
       run: "",
       ci_check: "go-checks",
       pass_stands: { answer: "yes", roles: ["ci"] },
@@ -10488,7 +10488,7 @@ describe("executeDispatchTool", () => {
         state: "pass",
         case: "success",
         detail: `CI run go-checks concluded success at ${headCommit}, the head of owner/repo#3530.`,
-        line: `- Check k5 (before_merge): pass at ${headCommit}, from CI run go-checks. The Go checks pass at the head.`,
+        line: `- Check k5 (before_merge): pass at ${headCommit}, from CI run go-checks. The Go test job passes at the head.`,
       },
       results: [
         {
