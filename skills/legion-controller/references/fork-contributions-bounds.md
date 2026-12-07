@@ -1,6 +1,6 @@
 # Fork contributions: request bounds
 
-Read this for the GitHub reads of `skill://legion-controller/references/fork-contributions.md`: their pages, the findings past a page, the run read, the filtered reads, and the caps.
+Read this for the GitHub reads of `skill://legion-controller/references/fork-contributions.md`: the journal units and their spacing, the pages, the findings past a page, the filtered reads, and the caps.
 `<owner>/<name>` is the brief's repository, `<n>` a pull request, `<sha>` its head, `<base>` its base branch and `<login>` the brief's owner login.
 
 ## Pages
@@ -14,30 +14,25 @@ Read this for the GitHub reads of `skill://legion-controller/references/fork-con
 - A list past its cap or its one page, or a head with more `ci-fork.yaml` runs that are not held than the brief's `ci_fork_jobs_runs_per_head`, is step 9's finding.
   Append to the day's journal file, after the unit's close, `{"list_finding":{"unit":"<unit>","list":"<open|closed|runs|jobs|checks|reviews|rules|ci_fork_runs|run_slices>","total_count":"<n>","cap":"<n>","pages":"<n>"}}`, numbers as decimal strings.
   For `ci_fork_runs`, `total_count` is the runs at the head that are not held, `cap` that brief number, and `pages` the jobs pages the unit read.
-  For `run_slices`, the run read below, `total_count` is the runs `legion fork-runs` counts after duplicates are removed, `cap` is "1", and `pages` every page of the search and its slices.
+  For `run_slices`, the run read's overflow (`skill://legion-controller/references/fork-contributions-runs.md`), `total_count` is the runs `legion fork-runs` counts after duplicates are removed, `cap` is "1", and `pages` every page of the search and its slices.
   Send the finding to the brief's destination, and name it in the daily report.
 
-## The run read
+## Units and spacing
 
-- Step 9 reads the runs at a head with `legion fork-runs --repo <owner>/<name> --head <sha> [--until <RFC 3339>]`, run with `LEGION_GH_JOURNAL_UNIT` set, since it reads through `legion gh`.
-  It prints one JSON object: `complete`, `runs` (each `id`, `name`, `path`, `event`, `status`, `conclusion`, `created_at`, `html_url` and `head_sha`), `requests`, and `incomplete`, the slices left.
+A reconcile is one list unit, with no subject, and one unit with `--subject` and `--reconcile` for each pull request it works.
+An event is one unit with `--subject`.
+Publish each unit's registration before its first request, and its journal after its close.
+An event turn skips an event whose unit the journal holds: the next reconcile covers it.
 
-- GitHub returns at most 1,000 results for a run search filtered by `head_sha` or `created` (https://docs.github.com/en/rest/actions/workflow-runs#list-workflow-runs-for-a-repository).
-  When a search at a head returns 1,000, `legion fork-runs` splits it by `created` time, halves each slice that still returns 1,000, and removes duplicates by run id.
-  Its extra requests, the `created` slices, are the overflow finding, printed above the bound.
-
-- The no-run, edit's-run and no-tests refusals of step 9, and step 10's none held, use only a list that `legion fork-runs` reports complete.
-
-- A held run that the list shows may be approved after the diff read, complete or not, since its approval depends on no other run.
-
-- Call it with `--until` the earlier of two times: the head's R2 deadline on the fork record less 10 minutes, and the turn's end, its start plus `controller_wake_interval_seconds`.
-  When it returns `complete: false` at the R2 time, the same turn, before the R2 bound passes, posts this comment on the pull request as the first decision, and the finding goes to the brief's destination:
-  "This head has more workflow runs than GitHub lists, so the route cannot read them all.
-  Push a new commit to start a new set of runs."
-  When it returns `complete: false` at the turn's end, the next turn reads on.
-
-- A later head of a pull request whose R2 deadline has passed passes the turn's end alone as `--until`, so no call starts with its deadline past.
-  When that call returns `complete: false`, the same turn posts the coverage comment as that head's decision.
+The list unit holds the lists and the reads of route work.
+Register each unit of work on one due pull request, from an event or a reconcile, with `--subject` before its first request.
+A pull request whose unit was registered less than half the tick interval earlier, complete or not, waits for the first turn past that spacing.
+Each reconcile works the owed first decisions first, earliest R2 deadline first, before any follow-up work.
+A pull request outside the due population gets no GitHub request.
+Each turn, tick or start, skips its reconcile while the published journal holds a list unit registered less than half the tick interval earlier, complete or not.
+The first turn past that spacing reconciles, and recovers missed work.
+That spacing counts list units alone.
+Spacing, here and at step 2, reads the published journal's newest two days' files, not only a local copy: each unit's start, `--subject` and close.
 
 ## Filtered reads
 

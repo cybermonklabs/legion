@@ -2,9 +2,10 @@ kind: Added
 body: |-
   The `legion-controller` skill has an opt-in procedure for pull requests from forks
   (`references/fork-contributions.md`, its commands in `references/fork-contributions-steps.md`,
-  its activation proof, due population, fork record, journal units and list reads in
-  `references/fork-contributions-lists.md`, and its request bounds in
-  `references/fork-contributions-bounds.md`).
+  its activation proof, due population, fork record and list reads in
+  `references/fork-contributions-lists.md`, its request bounds, journal units and spacing in
+  `references/fork-contributions-bounds.md`, and its run read with its time rules in
+  `references/fork-contributions-runs.md`).
   For a repository its deployment instructions name as active, the controller subscribes to the
   fork lane at each fresh start before triage, and reconciles the repository's fork pull requests at
   its start and on each tick, spaced by the journal it publishes on its report issue. It reads each

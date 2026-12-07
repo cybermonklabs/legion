@@ -46,7 +46,7 @@ The journal of each unit:
 - The diff: `git -C <clone> fetch origin +refs/pull/<n>/head:refs/fork/<n> +refs/heads/<base>:refs/base/<base>`, check that `refs/fork/<n>` is `<sha>`, then `git -C <clone> diff refs/base/<base>...refs/fork/<n>`, its digest that output's `sha256sum`.
   The reviewer's copy: `git -C <clone> worktree add --detach "$TMPDIR/fork-route/<n>-<sha>" <sha>`.
 
-- The runs: `legion fork-runs --repo <repo> --head <sha> [--until <RFC 3339>]` (bounds file), keeping each run whose `path` starts `.github/workflows/ci-fork.yaml`.
+- The runs: `legion fork-runs --repo <repo> --head <sha> --until <RFC 3339>` (`fork-contributions-runs.md`), keeping each run whose `path` starts `.github/workflows/ci-fork.yaml`.
   GitHub gives a held run `completed` with the conclusion `action_required`.
   A run is in flight at `queued`, `in_progress`, `waiting`, `pending` or `requested`.
 

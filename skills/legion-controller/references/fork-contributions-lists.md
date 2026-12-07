@@ -1,6 +1,6 @@
-# Fork contributions: activation, due work, the fork record, units and lists
+# Fork contributions: activation, due work, the fork record and the lists
 
-Read this for steps 3 to 6 of `skill://legion-controller/references/fork-contributions.md`.
+Read this for steps 3, 5 and 6 of `skill://legion-controller/references/fork-contributions.md`.
 `<owner>` and `<name>` name the brief's repository, `<login>` the brief's owner login, and `<n>` a pull request.
 
 ## Activation
@@ -51,23 +51,10 @@ A fork record is an issue of your project, a child of the report issue, found or
 It is `in_progress` while the pull request is open, `done` once it closes, with no `legion` label and no route.
 Repeated events reuse it.
 
-Its comments are one line each, opening with its kind: `seen` (head, state, base, draft or ready, the owner's decision and its commit, first seen, the lists that found it: the change last decided), `deadline` (the head's R2 deadline: 24 hours from its opening, or from activation for one open then), `diff` (digest, time), `runs` (each id, status and conclusion), `decision` (kind, time, link), `approve` (run, answer), `verdict` (verdict, its public object's kind and node id), `ask`, `owner`, `merge` (action, answer), each with its SHA, or `outside the scope`.
+Its comments are one line each, opening with its kind, each with its SHA: `seen` (head, state, base, draft or ready, the owner's decision and its commit, first seen, the lists that found it: the change last decided), `deadline` (the R2 deadline D of the first decision), `diff` (digest, time), `runs` (each id, status and conclusion), `read` (each `legion fork-runs` call's result and read time), `total` (the head's run-read time with no `complete`), `notice` (the head's time notice), `late` (the late mark at D with no first decision), `decision` (kind, time, link), `approve` (run, answer), `verdict` (verdict, its public object's kind and node id), `ask`, `owner`, `merge` (action, answer), or `outside the scope`.
 
-## Units and spacing
-
-A reconcile is one list unit, with no subject, and one unit with `--subject` and `--reconcile` for each pull request it works.
-An event is one unit with `--subject`.
-Publish each unit's registration before its first request, and its journal after its close.
-An event turn skips an event whose unit the journal holds: the next reconcile covers it.
-
-The list unit holds the lists and the reads of route work.
-Register each unit of work on one due pull request, from an event or a reconcile, with `--subject` before its first request.
-A pull request whose unit was registered less than half the tick interval earlier, complete or not, waits for the first turn past that spacing.
-A pull request outside the due population gets no GitHub request.
-Each turn, tick or start, skips its reconcile while the published journal holds a list unit registered less than half the tick interval earlier, complete or not.
-The first turn past that spacing reconciles, and recovers missed work.
-That spacing counts list units alone.
-Spacing, here and at step 2, reads the published journal's newest two days' files, not only a local copy: each unit's start, `--subject` and close.
+D is activation plus 24 hours for each of the activation record's frozen pull requests, those that closed before activation included, and for every other pull request open at activation.
+For a pull request opened after activation, D is its opening plus 24 hours.
 
 ## The lists
 

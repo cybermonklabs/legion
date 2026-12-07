@@ -12,14 +12,14 @@ Send each finding to the brief's destination.
    When it names no activation record, outside-reply citation, merge path, destination for findings, list page caps or technical-review author, act on nothing here, and report the gap on the report issue.
 
 2. At each fresh start, before triage and intake, read the opt-in heading on the default branch and the activation record, then subscribe to the fork lane.
-   Then reconcile past the lists file's spacing.
+   Then reconcile past the spacing of step 4.
 
 3. Act only on the activation record's state `on`, set after the readiness proof (`skill://legion-controller/references/fork-contributions-lists.md#activation`).
    On `off`, or with no opt-in heading, write nothing.
    On `stopped`, write nothing, and name the stop in the daily report.
    A pull request outside the record's scope gets only a fork record, marked `outside the scope`.
 
-4. Journal each reconcile and each event in units, as the lists file's "Units and spacing" says.
+4. Journal each reconcile and each event in units, as `skill://legion-controller/references/fork-contributions-bounds.md#units-and-spacing` says.
 
 5. Reconcile the due population, as the lists file says, with step 9's page rule.
 
@@ -61,8 +61,8 @@ Send each finding to the brief's destination.
 
    - **The run and jobs reads, and a list past one page:** read the runs with `legion fork-runs`, and the jobs of each `ci-fork.yaml` run at the head that is not held, and of no other run: step 10 uses those jobs and reads none.
      A run, jobs, check-runs or reviews list past one page is read whole all the same, and so is a list past the brief's cap.
-     Such a list, or a head with more of those runs than the brief's `ci_fork_jobs_runs_per_head`, is a finding (`skill://legion-controller/references/fork-contributions-bounds.md`).
-     An incomplete run list decides as that file says, the coverage comment included.
+     Such a list, or a head with more of those runs than the brief's `ci_fork_jobs_runs_per_head`, is a finding (bounds file).
+     The run read's result decides as `skill://legion-controller/references/fork-contributions-runs.md` says.
      Steps 5, 10 and 14 follow this rule.
 
 10. Read the head and the base again.
