@@ -289,6 +289,11 @@ type PendingRequest struct {
 	// Approver the record's approver: the secret's owner, or record.AnyoneApprover for a
 	// shared one. The judge decides in that approver's place and names it in its log line.
 	Reason, Approver string
+	// HoldEnds is the request's judge_until as insertRequest wrote it, JudgeHold after the
+	// database's own now(): the judge reads how much of its hold is left from it, so the time a
+	// run needs (judge.runBudget) is measured against the hold the database holds, and not against
+	// a moment the judge's own clock chose.
+	HoldEnds time.Time
 }
 
 type Machine struct {
@@ -1102,9 +1107,12 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// Both branches end the same way — commit, then the one grant-log line for the request.created
 	// audit row insertRequest wrote — so only how req is produced differs between them.
 	var req Request
+	// holdEnds is the judge_until insertRequest wrote for a request the judge holds, zero for
+	// every other.
+	var holdEnds time.Time
 	if e.state != "pending" {
 		req = Request{ID: r.id, State: r.state, Secrets: r.decisions, LifetimeSeconds: r.lifetime, Detail: nullable(r.decisionDetail())}
-		if err := m.insertRequest(ctx, tx, r); err != nil {
+		if _, err := m.insertRequest(ctx, tx, r); err != nil {
 			return Request{}, err
 		}
 		if r.state == "granted" {
@@ -1117,12 +1125,12 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	} else {
 		r.pendingExpiresAt = m.clock().Now().Add(m.PendingTTL)
 		r.judgeHolds = judgeHolds
-		pending, err := m.createPending(ctx, tx, enr, r, obj)
+		pending, until, err := m.createPending(ctx, tx, enr, r, obj)
 		if err != nil {
 			return Request{}, err
 		}
 		pending.JudgeDeciding = judgeHolds
-		req = pending
+		req, holdEnds = pending, until
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Request{}, err
@@ -1139,7 +1147,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		m.Judge(PendingRequest{
 			RecordID: deref(req.RecordID), RequestID: r.id, EnrollmentID: enrollmentID,
 			SessionID: enr.SessionID, Secrets: r.names(), Decided: decidedNames(r.decisions), LifetimeSeconds: r.lifetime,
-			Reason: r.reason, Approver: deref(req.Approver),
+			Reason: r.reason, Approver: deref(req.Approver), HoldEnds: holdEnds,
 		})
 	}
 	return req, nil
@@ -1587,8 +1595,10 @@ func (r newRequest) createdRequestLogEvent(enr enrollmentRow) store.GrantLogEven
 }
 
 // insertRequest writes the request row, its per-secret decisions, and its request.created audit
-// row. A pending row's record_id is filled in by createPending in the same transaction.
-func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) error {
+// row, and answers the judge_until it wrote: JudgeHold after the database's own now() for a
+// request the judge holds, zero for every other. A pending row's record_id is filled in by
+// createPending in the same transaction.
+func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) (time.Time, error) {
 	var pendingExpires *time.Time
 	var holdSeconds *int
 	if r.state == "pending" {
@@ -1600,23 +1610,33 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest) er
 		}
 	}
 	detail := r.decisionDetail()
-	if _, err := tx.Exec(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second')`,
-		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds); err != nil {
-		return err
+	var holdEnds *time.Time
+	if err := tx.QueryRow(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second')
+		returning judge_until`,
+		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds).
+		Scan(&holdEnds); err != nil {
+		return time.Time{}, err
 	}
 	for _, d := range r.decisions {
 		if _, err := tx.Exec(ctx, `insert into request_secrets (request_id, name, decision, source, airlock_digest, airlock_kind, target_account, target_repositories, github_app_field, github_app_read_only) values ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10)`,
 			r.id, d.Name, d.Decision, d.Source, d.ProfileDigest, d.Kind.column(), nullable(d.Target.Account), d.Target.Repositories, r.gitHubAppField, r.gitHubAppReadOnly); err != nil {
-			return err
+			return time.Time{}, err
 		}
 	}
-	return audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, "session:"+r.enrollmentID, r.auditDetail())
+	if err := audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, "session:"+r.enrollmentID, r.auditDetail()); err != nil {
+		return time.Time{}, err
+	}
+	if holdEnds == nil {
+		return time.Time{}, nil
+	}
+	return *holdEnds, nil
 }
 
 // createPending writes, in Create's transaction, a pending request and its credential-request
-// record, with the person the record is listed for (r.notify, NULL for everyone).
-func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRow, r newRequest, obj record.RequestObject) (Request, error) {
+// record, with the person the record is listed for (r.notify, NULL for everyone), and answers
+// the judge_until insertRequest wrote for it.
+func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRow, r newRequest, obj record.RequestObject) (Request, time.Time, error) {
 	body := record.Body{
 		Request:         obj.Compact,
 		Approver:        r.approver,
@@ -1628,13 +1648,14 @@ func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRo
 	recordID := body.ID()
 	if _, err := tx.Exec(ctx, `insert into credential_requests (id, body, kind, approver, enrollment_id, expires_at, notify) values ($1,$2,'agent_secret',$3,$4,$5,$6)`,
 		recordID, body.Canonical(), body.Approver, r.enrollmentID, body.ExpiresAt, nullable(r.notify)); err != nil {
-		return Request{}, err
+		return Request{}, time.Time{}, err
 	}
 	r.recordID = recordID
-	if err := m.insertRequest(ctx, tx, r); err != nil {
-		return Request{}, err
+	holdEnds, err := m.insertRequest(ctx, tx, r)
+	if err != nil {
+		return Request{}, time.Time{}, err
 	}
-	return Request{ID: r.id, State: "pending", Secrets: r.decisions, RecordID: &recordID, Approver: &body.Approver, LifetimeSeconds: r.lifetime}, nil
+	return Request{ID: r.id, State: "pending", Secrets: r.decisions, RecordID: &recordID, Approver: &body.Approver, LifetimeSeconds: r.lifetime}, holdEnds, nil
 }
 
 // lockPendingNames takes one advisory lock for each requested secret in this enrollment, in sorted

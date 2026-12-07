@@ -18,7 +18,7 @@ import (
 // (proof run 44858316560 of the Legion answer loop: a reply form sent in another order changed
 // what the model wrote), so the order the judge declares is the order its model decides in.
 func TestTheJudgesReplySchemaReachesTheModelWithReasonBeforeVerdict(t *testing.T) {
-	m := newModel(t, verdictReply(Grant, "The reason names the issue."))
+	m := newModel(t, verdictReply(Grant, grantReason))
 	model := Model{ID: testModel, Endpoint: agentloop.Endpoint{
 		Kind: agentloop.OpenAIChat, BaseURL: m.server.URL,
 		Token: func(context.Context) (string, error) { return "gateway-token", nil },

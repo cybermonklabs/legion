@@ -1,0 +1,66 @@
+{
+  "items": [
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "issue_key": "ACME-1",
+      "project": "ACME",
+      "session_id": null,
+      "ref_key": "ACME-1/spec",
+      "slug": "spec",
+      "name": "spec.md",
+      "kind": "doc",
+      "primary": true,
+      "created_by": {
+        "kind": "session",
+        "id": "00000000-0000-4000-8000-000000000001",
+        "origin": {
+          "host": "stand-in host",
+          "machine": "stand-in machine",
+          "cwd": "stand-in cwd",
+          "tmux": "stand-in tmux",
+          "pane": "stand-in pane",
+          "session_title": "stand-in session_title"
+        },
+        "owner": "person@example.com"
+      },
+      "created_at": "2026-11-29T21:08:24.329189Z",
+      "latest_version": 12,
+      "latest_version_at": "2026-12-07T03:06:43.286168Z",
+      "latest_version_size": 178156,
+      "version_count": 12,
+      "approval": {
+        "state": "approved",
+        "latest_version": 12,
+        "version": 12,
+        "by": {
+          "kind": "user",
+          "id": "person@example.com",
+          "proven": true
+        },
+        "at": "2026-12-07T03:25:45.953675Z",
+        "seq": 244,
+        "ask_id": "00000000-0000-4000-8000-000000000003",
+        "content_sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "content_sha256_source": "insert",
+        "kind": "person"
+      },
+      "markdown": "## Summary\n\nThe widget writes each record once.\n\n## Requirements\n\n**R1.** The widget writes each record once, and a second write changes nothing.\n",
+      "token": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+      "version": 12,
+      "unsettled": false,
+      "asks": [
+        {
+          "block_id": "the-widget-block",
+          "state": "answered",
+          "answered_by": "person@example.com",
+          "answered_at": "2026-12-06T19:46:09.807147Z",
+          "selected": [],
+          "answer": "Yes, as the plan says."
+        }
+      ]
+    }
+  ],
+  "total": 1,
+  "limit": 20,
+  "offset": 0
+}

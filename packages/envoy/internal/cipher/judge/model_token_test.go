@@ -45,7 +45,7 @@ func tokenData() Data {
 func TestTheJudgePresentsTheMetadataIdentityTokenWithNoAccount(t *testing.T) {
 	ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
-	model := newModel(t, verdictReply(Grant, "The reason names the issue."))
+	model := newModel(t, verdictReply(Grant, grantReason))
 	account := ciphertoken.NewGoogleAccount(gatewayAudience)
 	account.IAMCredentialsURL = iam.Server.URL
 
@@ -67,7 +67,7 @@ func TestTheJudgePresentsTheMetadataIdentityTokenWithNoAccount(t *testing.T) {
 func TestTheJudgePresentsTheMintedTokenWithAnAccount(t *testing.T) {
 	metadata := ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
-	model := newModel(t, verdictReply(Grant, "The reason names the issue."))
+	model := newModel(t, verdictReply(Grant, grantReason))
 	account := ciphertoken.NewGoogleAccount(gatewayAudience)
 	account.ServiceAccount = judgeAccount
 	account.IAMCredentialsURL = iam.Server.URL
@@ -107,7 +107,7 @@ func TestTheJudgeHandsTheRequestOverWhenTheMintIsRefused(t *testing.T) {
 	metadata := ciphertokentest.NewMetadataStand(t)
 	iam := ciphertokentest.NewIAMStand(t)
 	iam.AnswersStatus(http.StatusForbidden, `{"error":{"code":403,"message":"Permission 'iam.serviceAccounts.getOpenIdToken' denied on resource (or it may not exist).","status":"PERMISSION_DENIED"}}`)
-	model := newModel(t, verdictReply(Grant, "The reason names the issue."))
+	model := newModel(t, verdictReply(Grant, grantReason))
 	account := ciphertoken.NewGoogleAccount(gatewayAudience)
 	account.ServiceAccount = judgeAccount
 	account.IAMCredentialsURL = iam.Server.URL

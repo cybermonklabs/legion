@@ -1,5 +1,5 @@
 // Every read of Dispatch a run makes before the ask (the policy check's, the project check's and
-// the issue read's two GETs) is under the one bound of its Dispatch phase, requests.JudgeDispatchOn,
+// the issue read's four GETs) is under the one bound of its Dispatch phase, requests.JudgeDispatchOn,
 // and the ask read has a dispatchBound of its own. The run's request.judged row is written on a
 // context of its own, so neither a slow Dispatch nor the run's own deadline can leave a run that
 // asked the model without its row.
@@ -45,14 +45,14 @@ func (b *boundTransport) calls() []bool {
 // TestEveryDispatchReadOfARunIsUnderTheOneBound is the judge's half of the class test whose
 // machine half is requests' TestNoDispatchReadOnTheJudgesPathSkipsItsBound: the policy check
 // (JudgePolicy, which reads what Dispatch holds of a tagged name), the project check
-// (JudgeProject) and both of the issue read's GETs run under requests.JudgeDispatchOn, the one
+// (JudgeProject) and every one of the issue read's GETs run under requests.JudgeDispatchOn, the one
 // bound the run's arithmetic gives its Dispatch phase. A run that made none of them, or no GET, is
 // a failure too: a list without them cannot say whether they are bounded. It runs on the broker's
 // own phase, JudgeDispatchOn on the wall clock as a Runner with no Options.Clock makes it, so it
 // also holds that phase's length: the deadline the phase's first read saw falls dispatchBound
 // after a moment inside the run, and a judge that cut the phase short before that read fails here.
 func TestEveryDispatchReadOfARunIsUnderTheOneBound(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 	opts := testOptions(t, dispatch, model, machine)
 	transport := &boundTransport{inner: opts.Dispatch.HTTP.Transport}
 	client := *opts.Dispatch.HTTP
@@ -87,8 +87,8 @@ func TestEveryDispatchReadOfARunIsUnderTheOneBound(t *testing.T) {
 		}
 	}
 	gets := transport.calls()
-	if len(gets) != 2 {
-		t.Errorf("the issue check sent %d requests; want its 2 GETs", len(gets))
+	if len(gets) != 4 {
+		t.Errorf("the issue check sent %d requests; want its 4 GETs: the issue, its spec, its plan and its asks", len(gets))
 	}
 	for i, bounded := range gets {
 		if !bounded {
@@ -104,7 +104,7 @@ func TestEveryDispatchReadOfARunIsUnderTheOneBound(t *testing.T) {
 // written on the run's context would find that context ended, and nothing would be written.
 func TestTheJudgedRowIsWrittenOnAContextOfItsOwn(t *testing.T) {
 	t.Parallel()
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 	machine.applyTakes = time.Hour
 	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
 	ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
@@ -141,7 +141,7 @@ func TestADispatchFailureAtTheApprovalIsNoRefusal(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			var records logtest.Recorder
 			logtest.SetDefault(t, &records)
-			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 			machine.applyErr = c.failure
 			New(t.Context(), testOptions(t, dispatch, model, machine)).write(t.Context(), pending(), verdictRow{asked: true, verdict: Verdict{Word: Grant, Reason: "yes"}})
 			if _, logged := machine.rows(); len(logged) != 1 {

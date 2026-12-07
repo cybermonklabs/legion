@@ -422,6 +422,13 @@ run_reason() {
 	printf 'the stack check run k10 reaches s.airlock.test for %s' "$AIRLOCK_DISPATCH_OPEN_ISSUE"
 }
 
+# grant_answer is the stand-in model's grant, whose reason is why and then the open issue every
+# request of this run names (run_reason): the judge takes a grant only when its reason names the
+# request's issue (judge.Model.Ask), as the model is told to name the issue it read.
+grant_answer() { # <why>
+	jq -nc --arg reason "$1, for $AIRLOCK_DISPATCH_OPEN_ISSUE" '{verdict: "grant", reason: $reason}'
+}
+
 # deciding answers "true" when the create answer in ASK_JSON says the model judge holds the
 # request, and "false" when it does not.
 deciding() { printf '%s' "$ASK_JSON" | jq -r '.judge_deciding // false' 2>/dev/null; }
@@ -854,7 +861,7 @@ k10_tag_control() {
 	start_extra_broker no-judge-tag
 	EXTRA_BROKER_BIN=""
 	front_backends "$EXTRA_API_ADDR" "$EXTRA_PROXY_ADDR"
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers "$(grant_answer 'the reason names a check run, as the guidance asks')"
 	local mark
 	mark="$(records_count model)"
 	ask 15m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
@@ -893,7 +900,7 @@ check_k10() {
 	local mark
 
 	# --- A judge key's request with the stand answering grant, for 15 minutes. ---
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers "$(grant_answer 'the reason names a check run, as the guidance asks')"
 	k10_case grant 15m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	local grant_other_keys
 	grant_other_keys="$(k10_other_keys "$AIRLOCK_JUDGED_SECRET")"
@@ -928,7 +935,7 @@ check_k10() {
 		"state '${K10[deny_state]}', detail '${K10[deny_detail]}', exec exit $deny_exec_exit"
 
 	# --- A name withheld from the session: refused by the judge's check, no model asked. ---
-	model_answers '{"verdict":"grant","reason":"a check would have stopped this"}'
+	model_answers "$(grant_answer 'a check would have stopped this')"
 	psql_stack -c "insert into withheld_secrets (enrollment_id, name) values ('$AIRLOCK_ENROLLMENT', '$AIRLOCK_JUDGED_SECRET')" >/dev/null
 	k10_case withheld 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	psql_stack -c "delete from withheld_secrets where enrollment_id='$AIRLOCK_ENROLLMENT'" >/dev/null
@@ -1029,7 +1036,7 @@ check_k10() {
 	K10[lost_grants]="$(psql_stack -c "select count(*) from grants where request_id='$lost_id'")"
 	cancel_pending
 	# The same broker, which runs no judge, asked for the judge key again: the person's card.
-	model_answers '{"verdict":"grant","reason":"the restarted broker has no judge to ask this"}'
+	model_answers "$(grant_answer 'the restarted broker has no judge to ask this')"
 	k10_case nojudge 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	front_backends "${BROKER_API_ADDRS[0]}" "${BROKER_PROXY_ADDRS[0]}"
 	kill_extra_brokers
@@ -1052,7 +1059,7 @@ check_k10() {
 		"exit ${K10[long_exit]}, '${K10[long_err]}', state '${K10[long_state]}', asked ${K10[long_asked]}"
 
 	# --- Several keys, and keys a person decides. ---
-	model_answers '{"verdict":"grant","reason":"both keys meet their guidance"}'
+	model_answers "$(grant_answer 'both keys meet their guidance')"
 	k10_case two_judged "" "$(run_reason)" "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_SECOND_JUDGED_SECRET"
 	local two_calls two_other_keys
 	two_calls="$(k10_pair_calls)"
@@ -1108,7 +1115,7 @@ check_k10() {
 		"grant rows ${K10[grant_rows]}, deny ${K10[deny_rows]}, withheld ${K10[withheld_rows]}, two keys ${K10[two_judged_rows]}; person cards ${K10[mixed_rows]}/${K10[admin_rows]}/${K10[unjudged_rows]}/${K10[nojudge_rows]}; checks $grant_checks, verdict '$grant_verdict'; not-JSON verdict '${K10[text_verdict]}', calls [${K10[text_calls]}]"
 
 	# --- The owner lists the grant, ends it, and the next call is refused. ---
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers "$(grant_answer 'the reason names a check run, as the guidance asks')"
 	ask 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	local owned_id="$ASK_ID"
 	await_granted "$owned_id" 60
@@ -1140,7 +1147,7 @@ check_k10() {
 	#     the stack above refused without asking the model is asked about here. ---
 	start_stack --judge-skip-checks
 	stack_facts
-	model_answers '{"verdict":"grant","reason":"asked about a request a check would have stopped"}'
+	model_answers "$(grant_answer 'asked about a request a check would have stopped')"
 	psql_stack -c "insert into withheld_secrets (enrollment_id, name) values ('$AIRLOCK_ENROLLMENT', '$AIRLOCK_JUDGED_SECRET')" >/dev/null
 	k10_case control 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	control "with BROKER_JUDGE_TEST_SKIP_CHECKS=true (dev-airlock.sh --judge-skip-checks), the withheld request: the stand asked ${K10[control_asked]} time(s), ${K10[control_state]}, first failed check '${K10[control_failed]}' recorded all the same — ${K10[control_summary]}"
@@ -1273,7 +1280,7 @@ check_k10c() {
 	judged_value="$(stored_value "${STACK_SECRETS_PREFIX}airlock-judged-token")"
 
 	# --- The judge's own grant. ---
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers "$(grant_answer 'the reason names a check run, as the guidance asks')"
 	ask 15m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
 	await_granted "$ASK_ID" 60
 	local judged_state="$AWAIT_STATE" judged_grant
@@ -1374,7 +1381,7 @@ check_k10d() {
 	start_stack
 	stack_facts
 	local open="$AIRLOCK_DISPATCH_OPEN_ISSUE"
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers "$(grant_answer 'the reason names a check run, as the guidance asks')"
 
 	# The test secret's judge tag lowered to 300 and read again by every broker of the stack.
 	local retagged=0
@@ -1441,7 +1448,7 @@ check_k10e() {
 	local open="$AIRLOCK_DISPATCH_OPEN_ISSUE"
 	local judged_value
 	judged_value="$(stored_value "${STACK_SECRETS_PREFIX}airlock-judged-token")"
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers "$(grant_answer 'the reason names a check run, as the guidance asks')"
 
 	# Two judged grants of the owned human-tier test secret, both made before the move, so the
 	# release re-check runs over each: the lifetimes differ, since a request for the same names
@@ -1528,7 +1535,7 @@ check_k10f() {
 	stack_facts
 	local open="$AIRLOCK_DISPATCH_OPEN_ISSUE"
 	local first="$AIRLOCK_APPROVER" second="someone-else@${AIRLOCK_APPROVER#*@}"
-	model_answers '{"verdict":"grant","reason":"the reason names a check run, as the guidance asks"}'
+	model_answers "$(grant_answer 'the reason names a check run, as the guidance asks')"
 
 	# A judged grant of the shared human-tier test secret, which nobody owns and anyone signed
 	# in approves (record.AnyoneApprover).
@@ -1665,7 +1672,7 @@ check_k10g() {
 	local open="$AIRLOCK_DISPATCH_OPEN_ISSUE"
 	# The stand answers grant to everything from here on, so nothing but the broker's own
 	# refusal can keep this request from a grant.
-	model_answers '{"verdict":"grant","reason":"grant"}'
+	model_answers "$(grant_answer 'grant')"
 
 	k10g_ask 15m "$(run_reason)"
 	local id="$K10G_ID" state="$K10G_STATE" asked="$K10G_ASKED" rows="$K10G_ROWS"

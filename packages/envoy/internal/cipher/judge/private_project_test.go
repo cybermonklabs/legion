@@ -24,7 +24,7 @@ func TestTheJudgeLeavesAPrivateProjectsSecretToItsPerson(t *testing.T) {
 		{"a project whose state could not be read", "could not be read", func(f *fakeRequests) { f.projectErr = errors.New("dispatch answered 503") }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 			c.machine(machine)
 			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
 
@@ -56,10 +56,10 @@ func TestTheJudgeLeavesAPrivateProjectsSecretToItsPerson(t *testing.T) {
 
 // TestTheJudgeOfAnUntaggedRequestAsksDispatchNothingNew: a request for a secret of no private
 // project passes the project check and goes on exactly as before it existed — the six checks
-// in their order, the issue and spec reads it always made and no other Dispatch route, and the
-// model's grant applied.
+// in their order, the issue read's four GETs (the issue, its spec, its plan and its asks) and no
+// other Dispatch route, and the model's grant applied.
 func TestTheJudgeOfAnUntaggedRequestAsksDispatchNothingNew(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
 
 	applied, logged := machine.rows()
@@ -81,12 +81,7 @@ func TestTheJudgeOfAnUntaggedRequestAsksDispatchNothingNew(t *testing.T) {
 	if !slices.Equal(names, want) {
 		t.Errorf("the run made the checks %v; want %v, the project check after withheld and before the Dispatch reads", names, want)
 	}
-	for _, call := range dispatch.got() {
-		if !strings.HasPrefix(call.path, "/api/v1/issues/") {
-			t.Errorf("Dispatch got %s %s; want only the issue and spec reads the judge always made", call.method, call.path)
-		}
-	}
-	if len(dispatch.got()) != 2 {
-		t.Errorf("Dispatch got %d requests; want the issue read and the spec read: %v", len(dispatch.got()), dispatch.got())
+	if got, want := sortedCalls(dispatch.got()), issueReads("Bearer projected-token"); !slices.Equal(got, want) {
+		t.Errorf("Dispatch got %+v; want only the issue read's four GETs, %+v", got, want)
 	}
 }

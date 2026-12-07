@@ -14,8 +14,10 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -49,6 +51,9 @@ const (
 	testAsk           = "4f3c2a10-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
 	testQuestion      = "Spend the Deel key on the broker's own tests?"
 	testAnswerText    = "Yes, on this issue's own runs."
+	// grantReason is the reason of a grant the model gives a request whose reason names
+	// testIssue: it names that issue, as Model.Ask holds every grant's reason to (R9).
+	grantReason = "The request is within the work of " + testIssue + " and meets the guidance."
 )
 
 // testPolicy is a live policy whose tags give the judge 900 seconds of testSecret and 300 of
@@ -80,7 +85,8 @@ func guidedPolicy(t *testing.T, first, second string) *policy.Current {
 const agentKey = "AGENT_KEY"
 
 // pending is a request the judge holds: one judge key, which is the key it decides, a signed
-// lifetime of 15 minutes, and a reason naming an issue. citedPending is the same request whose
+// lifetime of 15 minutes, a reason naming an issue, and the whole of the judge's hold
+// (requests.JudgeHold) ahead of it on the wall clock. citedPending is the same request whose
 // reason also cites the ask its approver answered on that issue.
 func pending() requests.PendingRequest {
 	return requests.PendingRequest{
@@ -89,6 +95,7 @@ func pending() requests.PendingRequest {
 		LifetimeSeconds: new(900),
 		Reason:          "Running the broker's own tests for " + testIssue,
 		Approver:        testApprover,
+		HoldEnds:        time.Now().Add(requests.JudgeHold),
 	}
 }
 
@@ -118,53 +125,78 @@ func answeredAsk() map[string]any {
 	}
 }
 
-// dispatchCall is one request the Dispatch stand-in got.
+// dispatchCall is one request the Dispatch stand-in got: its method, its path with its query
+// where it carried one, and its Authorization.
 type dispatchCall struct{ method, path, authorization string }
 
-// dispatchStandIn answers the issue read, the spec read and the ask read, and records every
-// request it got so a test can see which routes the judge called and what it presented.
+// dispatchStandIn answers the judge's reads of Dispatch — the issue, its spec and its plan on the
+// v2 artifact list, the asks on it, and the ask a reason cites — and records every request it got
+// so a test can see which routes the judge called and what it presented.
 type dispatchStandIn struct {
 	server *httptest.Server
 
 	mu    sync.Mutex
 	calls []dispatchCall
-	// issueStatus, specStatus and askStatus are what each route answers, and issue, spec and
-	// ask the JSON bodies it answers with when that status is 200.
-	issueStatus, specStatus, askStatus int
-	issue, spec, ask                   map[string]any
-	// askRaw, when it is not empty, is written as the ask read's whole 200 body in place of
-	// ask, which is how a test drives an answer that is no JSON object.
-	askRaw string
+	// issueStatus, specStatus, planStatus, asksStatus and askStatus are what each route
+	// answers, and issue, spec, plan, asks and ask the JSON it answers with when that status
+	// is 200. spec and plan are the document's row of the v2 artifact list (documentRow), nil
+	// for an issue that holds no such document, which the list answers as no row; asks are the
+	// rows of the issue's v2 asks list, which it answers a page of at a time (listPage).
+	issueStatus, specStatus, planStatus, asksStatus, askStatus int
+	issue, spec, plan, ask                                     map[string]any
+	asks                                                       []any
+	// pageSize, when not 0, is the most rows one page of a v2 list holds, whatever limit the
+	// read asked for, which is how a test serves a list over several pages.
+	pageSize int
+	// specRaw, planRaw, asksRaw and askRaw, when not empty, are each written as that route's
+	// whole 200 body in place of the value above, which is how a test serves a captured answer
+	// of Dispatch's (testdata/dispatch) or drives an answer that is no JSON object.
+	specRaw, planRaw, asksRaw, askRaw string
 	// delay holds each answer back, which is how a test spends the Dispatch phase's
 	// bound. A read the judge gave up on ends the handler at once, so a stand-in told to
 	// wait longer than the bound never keeps the server from closing.
 	delay time.Duration
-	// answerAt, when set, is when the issue and spec reads answer, in place of delay: it is
-	// given how many of them came before (0 for the first) and answers a moment on the
-	// stand-in's clock. The ask read keeps delay. A test that places each read at a fixed
-	// point of the phase keeps each read's moment its own, where a delay per read would
+	// answerAt, when set, is when the issue read and the issue's other three reads answer, in
+	// place of delay: it is given how many of them came before (0 for the first) and answers a
+	// moment on the stand-in's clock. The ask read keeps delay. A test that places each read at
+	// a fixed point of the phase keeps each read's moment its own, where a delay per read would
 	// place each after the one before it.
 	answerAt func(earlier int) time.Time
-	// phaseReads is how many issue and spec reads came so far, which answerAt is given.
+	// phaseReads is how many of the issue's reads came so far, which answerAt is given.
 	phaseReads int
 	// clock is what delay and answerAt are waited on, the wall clock when nil (standInWait).
 	clock clock.Clock
 }
 
-// newDispatch is a Dispatch holding one open issue with a spec document, and the ask on it that
-// testApprover answered.
+// newDispatch is a Dispatch holding one open issue with a spec document no review approved, no
+// plan and no ask answered on it, and the ask on it that testApprover answered, which a reason
+// cites.
 func newDispatch(t *testing.T, status, markdown string) *dispatchStandIn {
 	t.Helper()
 	d := &dispatchStandIn{
-		issueStatus: http.StatusOK, specStatus: http.StatusOK, askStatus: http.StatusOK,
+		issueStatus: http.StatusOK, specStatus: http.StatusOK, planStatus: http.StatusOK,
+		asksStatus: http.StatusOK, askStatus: http.StatusOK,
 		issue: map[string]any{"key": testIssue, "title": "The broker's model judge", "status": status,
 			"project": "INFRA", "number": 1353},
-		spec: map[string]any{"markdown": markdown, "version": 12, "token": "sha256:standin"},
+		spec: documentRow(specSlug, "spec.md", markdown, 12, map[string]any{"state": "draft", "latest_version": 12}),
+		asks: []any{},
 		ask:  answeredAsk(),
 	}
 	d.server = httptest.NewServer(http.HandlerFunc(d.serve))
 	t.Cleanup(d.server.Close)
 	return d
+}
+
+// documentRow is one document's row of the v2 artifact list read with include=text, as
+// api.artifactV2 answers it: its slug and name, its markdown and the version that markdown is,
+// and its approval (model.ArtifactApproval).
+func documentRow(slug, name, markdown string, version int, approval map[string]any) map[string]any {
+	return map[string]any{
+		"id": "5e1f0c2a-7b3d-4a9e-8c6f-0d1e2f3a4b5c", "issue_key": testIssue, "project": "INFRA",
+		"name": name, "slug": slug, "kind": "doc",
+		"markdown": markdown, "version": version, "token": "sha256:standin", "unsettled": false,
+		"approval": approval,
+	}
 }
 
 // askField sets one field of the ask this stand-in answers with, and askAnswerField one field of
@@ -181,14 +213,50 @@ func (d *dispatchStandIn) askAnswerField(name string, value any) {
 	d.ask["ask"].(map[string]any)["answer"].(map[string]any)[name] = value
 }
 
+// listPage is the page of rows a v2 list answers for the read's limit and offset, at most
+// pageSize rows when pageSize is not 0, as {items, total, limit, offset}.
+func listPage(rows []any, query url.Values, pageSize int) map[string]any {
+	limit, _ := strconv.Atoi(query.Get("limit"))
+	if limit < 1 {
+		limit = 50
+	}
+	if pageSize > 0 {
+		limit = min(limit, pageSize)
+	}
+	offset, _ := strconv.Atoi(query.Get("offset"))
+	offset = max(offset, 0)
+	items := append([]any{}, rows[min(offset, len(rows)):min(offset+limit, len(rows))]...)
+	return map[string]any{"items": items, "total": len(rows), "limit": limit, "offset": offset}
+}
+
+// documentRows is the v2 artifact list's rows for one slug: the document's row, or no row for an
+// issue that holds none.
+func documentRows(row map[string]any) []any {
+	if row == nil {
+		return nil
+	}
+	return []any{row}
+}
+
 func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	d.mu.Lock()
-	d.calls = append(d.calls, dispatchCall{r.Method, r.URL.Path, r.Header.Get("Authorization")})
-	status, body, delay, raw, clk := d.issueStatus, d.issue, d.delay, "", d.clock
+	path := r.URL.Path
+	if r.URL.RawQuery != "" {
+		path += "?" + r.URL.RawQuery
+	}
+	d.calls = append(d.calls, dispatchCall{r.Method, path, r.Header.Get("Authorization")})
+	var body any = d.issue
+	status, delay, raw, clk := d.issueStatus, d.delay, "", d.clock
+	query := r.URL.Query()
 	ask := false
 	switch {
-	case strings.HasSuffix(r.URL.Path, "/artifacts/spec/text"):
-		status, body = d.specStatus, d.spec
+	case strings.HasPrefix(r.URL.Path, "/api/v2/issues/") && strings.HasSuffix(r.URL.Path, "/artifacts"):
+		status, body, raw = d.specStatus, listPage(documentRows(d.spec), query, d.pageSize), d.specRaw
+		if query.Get("slug") == planSlug {
+			status, body, raw = d.planStatus, listPage(documentRows(d.plan), query, d.pageSize), d.planRaw
+		}
+	case strings.HasPrefix(r.URL.Path, "/api/v2/issues/") && strings.HasSuffix(r.URL.Path, "/asks"):
+		status, body, raw = d.asksStatus, listPage(d.asks, query, d.pageSize), d.asksRaw
 	case strings.HasPrefix(r.URL.Path, "/api/v1/asks/"):
 		status, body, raw = d.askStatus, d.ask, d.askRaw
 		ask = true
@@ -198,7 +266,13 @@ func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 	if !ask {
 		d.phaseReads++
 	}
+	// The body is encoded under the lock, so a test that changes the stand-in's values while a
+	// read is in flight changes no map this answer is still reading.
+	encoded, err := json.Marshal(body)
 	d.mu.Unlock()
+	if err != nil {
+		panic(err)
+	}
 	if answerAt != nil && !ask {
 		delay = answerAt(earlier).Sub(standInClock(clk).Now())
 	}
@@ -215,7 +289,7 @@ func (d *dispatchStandIn) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, raw)
 		return
 	}
-	_ = json.NewEncoder(w).Encode(body)
+	_, _ = w.Write(encoded)
 }
 
 func (d *dispatchStandIn) got() []dispatchCall {

@@ -4,8 +4,8 @@
 // session gets at once may stand beside them; it needs no decision, so the judge decides nothing
 // of it and its grant releases it with the rest. The broker holds such a request for the judge
 // (requests.judge_until): it is on no person's list and no person may decide it while the run
-// lasts. The judge grants it or refuses it, and a refusal is final; a run that cannot decide
-// hands the request to its person, once.
+// lasts. The judge grants it, refuses it, or hands it to its person; a refusal is final, and a
+// run that cannot decide hands the request to its person, once.
 //
 // One run is one request. It makes six checks of its own before any model is asked — the judge
 // tag of every key it decides, the request's lifetime against each of those keys' judge
@@ -19,13 +19,20 @@
 // person, and the grant asks again (requests.Machine.decisionFacts). The refusal's own write asks
 // Dispatch nothing, so it stands whatever project the request belongs to; the checks that lead to
 // a refusal read Dispatch as every check does. A run whose checks pass reads what the reason
-// points at in Dispatch — the issue it names and the ask it cites — as data, and, if the machine
-// still shows the request pending (Runner.stillPending), puts each key it decides to one model
+// points at in Dispatch — the issue it names, with its spec, its plan and its recorded approvals,
+// and the ask it cites — as data, and, if the machine still shows the request pending
+// (Runner.stillPending), puts each key it decides to one model
 // through internal/agentloop, in a call of its own (Runner.askEachKey): the call holds that
 // key's guidance as the instruction to follow, no other key's, and everything an agent wrote as
-// data to judge (D15). A request is granted only when every key's call grants; one that denies
-// refuses it. Grant is written with the approval itself, in one transaction, and deny with the
-// refusal itself; a model that gives no verdict for a key hands the request over.
+// data to judge (D15). Each call answers one of three words (R9): a request is granted only when
+// every key's call grants; one that denies refuses it; and one that answers person, gives no
+// verdict, or grants with a reason that names no issue of the request's, hands the whole request to
+// its person. Grant is written with the approval itself, in one transaction, and deny with the
+// refusal itself.
+//
+// The runs of one process are bounded (R3, bound.go): at most eight model calls at once, two runs
+// for each requester, a queue of sixteen, and one run for a record while its hold lasts. A
+// request one of those bounds stops goes to its person at once, with a row that names the bound.
 //
 // Nothing a run does is on a caller's path. A run that goes past its budget, and a broker that
 // stops serving under one, write nothing at all, and the hold then runs out, which hands the
@@ -35,6 +42,7 @@ package judge
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -118,6 +126,10 @@ const (
 	// at, recorded as a failed check when a read fails, so the row says why the request went to
 	// its person.
 	checkDispatch = "dispatch"
+	// checkBound is no check of the request either: it is the process's bound a request met
+	// before any run of it started (R3, scheduler.offer), recorded as the one failed check of the
+	// row that hands the request to its person, with the bound's name as its detail.
+	checkBound = "bound"
 )
 
 // check is one check and what it found. Detail says what the check read, and is written for a
@@ -216,7 +228,8 @@ type Options struct {
 	// the broker's local stack alone (BROKER_JUDGE_TEST_SKIP_CHECKS).
 	SkipChecks bool
 	// Clock is the time each bound the judge itself arms is armed on: the run's runBudget
-	// (Consider), its Dispatch phase (requests.JudgeDispatchOn), the ask read's dispatchBound
+	// (Runner.begin), the time a request's hold has left when the scheduler reads it
+	// (scheduler.offer), its Dispatch phase (requests.JudgeDispatchOn), the ask read's dispatchBound
 	// (Runner.ask), each model call's modelBound and its one retry's pause (Model.Ask, through
 	// agentloop.Request.Clock), and the deadline the run's request.judged row is written under
 	// (rowContext). The decision's own reads of Dispatch before its transaction
@@ -231,30 +244,46 @@ type Options struct {
 type Runner struct {
 	ctx  context.Context
 	opts Options
+	// sched is the process's run scheduler (R3): every request Consider is handed goes through
+	// it, and it starts the runs, queues them or hands them over.
+	sched *scheduler
 }
 
 // New is the runner for one broker. ctx is that broker's serving lifetime.
 func New(ctx context.Context, o Options) *Runner {
-	return &Runner{ctx: ctx, opts: o}
+	r := &Runner{ctx: ctx, opts: o}
+	r.sched = newScheduler(r.clock(), r.begin, r.handOver)
+	return r
 }
 
 // clock is the time a run's bounds are armed on: Options.Clock, or the wall clock when it is nil.
 func (r *Runner) clock() clock.Clock { return cmp.Or[clock.Clock](r.opts.Clock, clock.Real()) }
 
-// Consider starts one run for one pending request, on a goroutine of its own off the runner's
-// context, and returns at once: the request that created p is already answered, and nothing a run
-// does belongs on its path. The run ends runBudget from its start, or at the runner's own deadline
-// when that comes first, since the run's context ends there too, and its Dispatch phase and its
-// row's deadline are reckoned from that end. The end is armed on the run's clock and carried in
-// the run's context (runEnd), since a context a clock other than the wall clock made need not
-// report its deadline (a clocktest.Fake's does not).
-//
-// There is no bound on the runs in flight and no queue. A queue would leave a legitimate request
-// waiting while another request's model call ran, which is the wait the judge exists to take
-// away, and no load the broker has met needs one: a run is its Dispatch reads under two bounds,
-// one model call for each key it decides, made side by side, and one short transaction.
+// Consider offers one pending request to the process's scheduler and returns at once: the
+// request that created p is already answered, and nothing a run does belongs on its path. The
+// scheduler starts its run, queues it, or hands it to its person with a row that names the
+// bound it met, and a record it has already taken while its hold lasts it takes no more
+// (scheduler.offer).
 func (r *Runner) Consider(p requests.PendingRequest) {
+	r.sched.offer(p)
+}
+
+// begin starts one run of p on a goroutine of its own off the runner's context, under the
+// model-call slots the scheduler took for it, and calls done once the run has written its row,
+// which frees them. The run ends runBudget from its start, or at the runner's own deadline when
+// that comes first, since the run's context ends there too, and its Dispatch phase and its row's
+// deadline are reckoned from that end. The end is armed on the run's clock and carried in the
+// run's context (runEnd), since a context a clock other than the wall clock made need not report
+// its deadline (a clocktest.Fake's does not).
+//
+// A request that waited in the queue is read again first (Requests.JudgeRequestState): one its
+// session cancelled, one decided, and one whose pending window passed while it waited leaves the
+// queue with no run and no row, as one whose hold ended does (scheduler.walk). A state that could
+// not be read is no such answer, so the run goes on, and its own read before the model
+// (Runner.stillPending) records what it finds.
+func (r *Runner) begin(p requests.PendingRequest, queued bool, done func()) {
 	go func() {
+		defer done()
 		c := r.clock()
 		end := c.Now().Add(runBudget)
 		if deadline, ok := r.ctx.Deadline(); ok && deadline.Before(end) {
@@ -262,16 +291,31 @@ func (r *Runner) Consider(p requests.PendingRequest) {
 		}
 		ctx, cancel := c.WithDeadline(r.ctx, end)
 		defer cancel()
-		r.consider(context.WithValue(ctx, runEndKey{}, end), p)
+		ctx = context.WithValue(ctx, runEndKey{}, end)
+		if queued {
+			if state, err := r.opts.Requests.JudgeRequestState(ctx, p.RecordID); err == nil && state != "pending" {
+				slog.Info("broker judge: a queued request left the judge's hold before its run started; nothing is written",
+					"record", p.RecordID, "request", p.RequestID, "state", state)
+				return
+			}
+		}
+		r.consider(ctx, p)
 	}()
 }
 
-// runEndKey is the key of the run's end in the context Consider gives the run.
+// handOver hands p to its person, on a goroutine of its own, with the request.judged row whose
+// one failed check is the process's bound p met (checkBound), its name as the check's detail. It
+// asks neither Dispatch nor the model, and writes through LogJudged as every hand-over does.
+func (r *Runner) handOver(p requests.PendingRequest, bound string) {
+	go r.write(r.ctx, p, verdictRow{checks: []check{{Check: checkBound, Detail: bound}}, verdict: Verdict{Word: Deny}})
+}
+
+// runEndKey is the key of the run's end in the context begin gives the run.
 type runEndKey struct{}
 
-// runEnd is when the run whose context ctx is ends: the end Consider carries in it, on the run's
+// runEnd is when the run whose context ctx is ends: the end begin carries in it, on the run's
 // clock, which is runBudget from the run's start or the runner's own deadline when that comes
-// first; else the deadline ctx reports, as the context a caller other than Consider passes, such
+// first; else the deadline ctx reports, as the context a caller other than begin passes, such
 // as a test's own, does; else zero, for a run with no end of its own.
 func runEnd(ctx context.Context) time.Time {
 	if end, ok := ctx.Value(runEndKey{}).(time.Time); ok {
@@ -298,11 +342,14 @@ func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 	r.write(ctx, p, row)
 }
 
-// What one key's call did, as the row's calls name it: the model granted the key, denied it, or
-// gave no verdict (a fault, a time-out, an answer outside the two words), which is no deny.
+// What one key's call did, as the row's calls name it: the model granted the key, denied it,
+// answered person, which sends the request to its person and is no deny, or gave no verdict (a
+// fault, a time-out, an answer outside the three words, a grant naming no issue of the
+// request's), which is no deny either.
 const (
 	callGranted = "granted"
 	callDenied  = "denied"
+	callPerson  = "person"
 	callFailed  = "failed"
 )
 
@@ -321,6 +368,8 @@ func (c keyCall) did() string {
 		return callFailed
 	case c.verdict.Word == Grant:
 		return callGranted
+	case c.verdict.Word == Person:
+		return callPerson
 	default:
 		return callDenied
 	}
@@ -331,8 +380,9 @@ func (c keyCall) did() string {
 // nothing of any other key. One owner's guidance is an instruction only for that owner's key: a
 // guidance that tries to steer another key cannot reach that key's call, which never holds it.
 // The calls run side by side, each under modelBound, so a request of N judge keys makes N calls
-// and waits as long as the slowest of them, not their sum. The answers come back in data's key
-// order.
+// and waits as long as the slowest of them, not their sum. They run under the model-call slots
+// the scheduler took for the run before it began, one for each key (scheduler.tryStart), which
+// the run frees only at its end. The answers come back in data's key order.
 func (r *Runner) askEachKey(ctx context.Context, data Data) []keyCall {
 	calls := make([]keyCall, len(data.Keys))
 	// Each call's bounds are armed on the run's clock: the copy of the one Model carries it.
@@ -355,9 +405,11 @@ func (r *Runner) askEachKey(ctx context.Context, data Data) []keyCall {
 }
 
 // combine is the run's verdict from its calls: grant only when every call granted; deny, final,
-// when any call denied, with the first denying key's reason; and otherwise no verdict, handed to
-// the request's person, when a call failed to give one. A deny beats a failed call: a key's owner
-// said no, and asking the person would only ask past that. Usage is the sum of every call's. Where
+// when any call denied, with the first denying key's reason; and otherwise no grant, handed to the
+// request's person: when a call failed to give a verdict, with that call's error, and when a call
+// answered person, with its reason. A deny beats every other answer: a key's owner said no, and
+// asking the person would only ask past that. Until INFRA-7995, a person answer of one key hands
+// the whole request to its person, as a failed call does. Usage is the sum of every call's. Where
 // the run decided several keys, each reason and error it carries names its key; one key's reason
 // is the model's own words, as it always was.
 func combine(calls []keyCall) (Verdict, agentloop.Usage, string, error) {
@@ -387,6 +439,11 @@ func combine(calls []keyCall) (Verdict, agentloop.Usage, string, error) {
 			return Verdict{Word: Deny}, usage, c.raw, fmt.Errorf("the call deciding %s: %w", c.key, c.err)
 		}
 	}
+	for _, c := range calls {
+		if c.verdict.Word == Person {
+			return Verdict{Word: Person, Reason: record.Sanitize(said(c), maxReasonRunes)}, usage, "", nil
+		}
+	}
 	reasons := make([]string, 0, len(calls))
 	for _, c := range calls {
 		reasons = append(reasons, said(c))
@@ -405,10 +462,11 @@ func combine(calls []keyCall) (Verdict, agentloop.Usage, string, error) {
 // judged: the state machine refuses a decision on it, so the model call would buy nothing at all,
 // and the requester is told nothing by it either.
 //
-// What it does not do is bound how many model calls one session can start: each create makes a
-// request of its own, live for the milliseconds this run spends before the model calls, so a
-// session that loops create, cancel, create pays for one model call per judge key per round. D8
-// decides not to cap the runs in flight or limit a session's creates.
+// It bounds nothing itself. The process's scheduler does (R3): it starts one run for a record
+// while the record's hold lasts and at most two runs for each requester at once, so a session
+// that loops create, cancel, create still pays for one model call per judge key of each new
+// record, but never runs more than two of them at once, and a request past its two runs and its
+// two places in the queue goes to its person.
 //
 // A run stopped here still writes its row. No request row is ever deleted — a cancel and an
 // expiry are state changes — so LogJudged finds the request and the enrollment it hangs off,
@@ -472,7 +530,7 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	}
 
 	// The Dispatch phase: from here to the issue read, every read of Dispatch — the policy
-	// check's, the project check's and the issue's two GETs — runs under one
+	// check's, the project check's and the issue's four GETs — runs under one
 	// requests.JudgeDispatchOn, armed on the run's clock and ended JudgeRowReserve before the
 	// run's end (runEnd) at the latest, so however slowly Dispatch answers, the ask read, the
 	// model call and the row's write keep the parts of runBudget the arithmetic gives them.
@@ -562,8 +620,39 @@ func (r *Runner) beforeTheModel(ctx context.Context, p requests.PendingRequest) 
 	}
 	if ok, detail := r.ask(ctx, p, &data); !ok {
 		add(checkDispatch, false, detail, false)
+		return checks, data
+	}
+	if ok, detail := inputFits(data); !ok {
+		add(checkDispatch, false, detail, false)
 	}
 	return checks, data
+}
+
+// maxModelInput bounds the user message of one model call: the data object (Data) one key's call
+// is shown, encoded. Nothing else bounds it: agentloop bounds a call's time and its output tokens
+// and nothing of its input, and the spec extract is the only part the judge cuts (specRunes). The
+// model's own bound is its context window, 200,000 tokens for the Claude models the judge runs,
+// which English markdown fills at about four bytes a token, so about 800 KB; this takes half of
+// it, for the tokenizer's spread, the system prompt and the output. It is also below
+// maxDispatchAnswer, the bound of one Dispatch read.
+const maxModelInput = 400 << 10
+
+// inputFits is whether each key's call of data fits maxModelInput. R9 shows the model the whole
+// plan and every recorded approval, and cuts nothing: data past the bound hands the request to
+// its person with no model call, and the failed check's detail starts "too-large".
+func inputFits(data Data) (bool, string) {
+	for _, key := range data.Keys {
+		one := data
+		one.Keys = []KeyData{key}
+		block, err := json.Marshal(one)
+		if err != nil {
+			return false, fmt.Sprintf("the data for the model could not be encoded: %v", err)
+		}
+		if len(block) > maxModelInput {
+			return false, fmt.Sprintf("too-large: the call deciding %s would show the model %d bytes, past the %d its input takes; nothing is cut", key.Name, len(block), maxModelInput)
+		}
+	}
+	return true, ""
 }
 
 // judgeTags is the first check: every key the judge decides carries a judge tag in the policy the
@@ -622,12 +711,13 @@ func decidedByAPerson(name string) string {
 }
 
 // issue reads the Dispatch issue the signed reason names, when it names one, into data, so the
-// model can read it against the keys' guidance. A key Dispatch holds no issue for is shown as not
-// found; a read that failed answers false, and the run hands the request over.
+// model can read the act against it: its spec extract, its whole plan, and every approval it
+// records, newest first. A key Dispatch holds no issue for is shown as not found; a read that
+// failed answers false, and the run hands the request over with no model call.
 //
 // ctx is the Dispatch phase's, which the policy and project checks' reads have already spent part
-// of: its two GETs share what is left of one dispatchBound, so the phase costs the run what
-// runBudget gave it however the reads go.
+// of: the issue's reads share what is left of one dispatchBound, so the phase costs the run
+// what runBudget gave it however the reads go.
 func (r *Runner) issue(ctx context.Context, p requests.PendingRequest, data *Data) (bool, string) {
 	key := record.IssueKeyInReason(p.Reason)
 	if key == "" {
@@ -644,9 +734,23 @@ func (r *Runner) issue(ctx context.Context, p requests.PendingRequest, data *Dat
 	}
 	data.Issue = &IssueData{
 		Key: issue.Key, Title: issue.Title, Status: issue.Status,
-		Spec: specExtract(issue.Spec), SpecPresent: issue.HasSpec, Found: true,
+		Spec: specExtract(issue.Spec), SpecPresent: issue.HasSpec,
+		Plan:      PlanData{Text: issue.Plan, Version: issue.PlanVersion, Present: issue.HasPlan},
+		Approvals: newestFirst(issue.Approvals),
+		Found:     true,
 	}
 	return true, ""
+}
+
+// newestFirst is every approval of an issue as the model is shown it, newest first; an approval
+// nobody gave yet (a document still a draft) has no time and comes last. It is an empty list,
+// never null, for an issue that records none, so the model reads that no approval is recorded.
+func newestFirst(approvals []Approval) []ApprovalData {
+	shown := make([]ApprovalData, 0, len(approvals))
+	for _, a := range slices.SortedStableFunc(slices.Values(approvals), func(a, b Approval) int { return b.At.Compare(a.At) }) {
+		shown = append(shown, ApprovalData{Document: a.Document, State: a.State, Version: a.Version, ByKind: a.ByKind, Answer: a.Answer})
+	}
+	return shown
 }
 
 // ask reads the Dispatch ask the signed reason cites, when it cites one, into data: its issue,
@@ -779,9 +883,10 @@ func (v verdictRow) detail(modelID string) map[string]any {
 // the judge holds can come to. A grant verdict goes through ApplyJudgeDecision, which commits the
 // approval and the row together. A deny verdict, and a check that fails finally, go through
 // DenyJudged, which refuses the request for good. Everything else — a check that fails other than
-// finally, a Dispatch read that failed, a model that gave no verdict, an approval the machine
-// then refused or could not make, and a request that is no longer pending — writes the row
-// through LogJudged, which hands the request to its person. That row is written on a context of
+// finally, a bound of the process the request met before any run (checkBound), a Dispatch read
+// that failed, a model that answered person or gave no verdict, an approval the machine then
+// refused or could not make, and a request that is no longer pending — writes the row through
+// LogJudged, which hands the request to its person. That row is written on a context of
 // its own (rowContext), so the run's deadline cannot cancel the one write that records what the
 // judge was asked. What a failed approval's line says is decided once that row is written, since
 // only LogJudged can tell an approval that did not apply from one whose COMMIT applied and whose
@@ -808,6 +913,9 @@ func (r *Runner) write(ctx context.Context, p requests.PendingRequest, row verdi
 		// Handed over: the request is its person's.
 	case row.asked && row.err != nil:
 		// The model gave no verdict: handed over.
+	case row.asked && row.verdict.Word == Person:
+		// The model answered person: no verdict for the key and no refusal; handed over, and
+		// the row's call says person.
 	case row.asked && row.verdict.Word == Grant:
 		dec, err := r.opts.Requests.ApplyJudgeDecision(ctx, p.RecordID, modelID, row.detail(modelID))
 		if err == nil {

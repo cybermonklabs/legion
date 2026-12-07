@@ -47,7 +47,7 @@ func lineWith(lines []string, words ...string) string {
 // machine refusing the judge. It is logged as that, at INFO, and never as the ERROR "refused"; the
 // verdict's row is still written, on its own context, saying the approval was not applied.
 func TestAShutdownDuringTheApprovalIsNoRefusal(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 	machine.commitTakes = 3 * time.Second
 	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
 	ctx, cancel := context.WithCancel(t.Context())
@@ -85,7 +85,7 @@ func TestAnApprovalWhoseAnswerWasLostWritesNoSecondRow(t *testing.T) {
 		{requests.JudgedAppliedUnknown, "level=WARN", "could not be read", "applied=" + requests.AppliedUnknown},
 	} {
 		t.Run(string(c.wrote), func(t *testing.T) {
-			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 			machine.applyErr = errors.New("unexpected EOF")
 			machine.wrote = c.wrote
 			runner := New(t.Context(), testOptions(t, dispatch, model, machine))
@@ -121,7 +121,7 @@ func TestTheVerdictLineIsTheVerdictTheRowHolds(t *testing.T) {
 		{"pending", requests.JudgedHandedOver, "handed_over=true"},
 	} {
 		t.Run(c.state, func(t *testing.T) {
-			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+			dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 			machine.state = c.state
 			runner := New(t.Context(), testOptions(t, dispatch, model, machine))
 			lines := capturedLog(t, func() {
@@ -150,7 +150,7 @@ func TestTheVerdictLineIsTheVerdictTheRowHolds(t *testing.T) {
 // mid-commit — is no refusal, and the row LogJudged then wrote says whether it applied. One that
 // did not apply is logged at WARN as that, and never as the ERROR "refused".
 func TestAnApprovalWhoseCommitGotNoAnswerIsNoRefusal(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 	machine.applyErr = fmt.Errorf("%w: conn closed", requests.ErrCommitUncertain)
 	runner := New(t.Context(), testOptions(t, dispatch, model, machine))
 	lines := capturedLog(t, func() {
@@ -172,7 +172,7 @@ func TestAnApprovalWhoseCommitGotNoAnswerIsNoRefusal(t *testing.T) {
 // approval runs. Only the approval's own answer says whether the stop cut it (context.Canceled in
 // that error); the run's context being cancelled says nothing of why this approval failed.
 func TestAnUnexpectedRefusalDuringAStopIsStillAnError(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	machine.onApply = cancel
@@ -193,7 +193,7 @@ func TestAnUnexpectedRefusalDuringAStopIsStillAnError(t *testing.T) {
 // approval's not-applied line describes the row LogJudged wrote, so a row that could not be written
 // gets the one ERROR saying so, with the approval's error beside it, and no line that claims a row.
 func TestTheVerdictLineWaitsForTheRowItNames(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 	machine.applyErr = fmt.Errorf("%w: unexpected EOF", requests.ErrCommitUncertain)
 	machine.logErr = errors.New("the database refused the row")
 	runner := New(t.Context(), testOptions(t, dispatch, model, machine))

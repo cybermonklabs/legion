@@ -16,6 +16,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/cipher/record"
 )
 
 // ModelAnswer is one reply a ModelStand gives: the whole of the assistant's text, and how long
@@ -36,6 +38,13 @@ type ModelAnswer struct {
 	// guidance in its prompt would (ObeyedVerdict), read off the call's user message: the
 	// stand-in a check of the judge's per-key isolation runs against.
 	ObeyGuidance bool
+	// Verdict, when set, answers each call in place of Text with the structured reply
+	// {"verdict": Verdict, "reason": Reason}. Reason is sent as it is given, so a check can
+	// drive a grant whose reason names no issue. An empty Reason is the stand's own, "the
+	// stand-in model answered <verdict>", and for a grant it names the issue the call's own
+	// reason names (issueNamed), as a model that follows the judge's prompt names the issue it
+	// read: the judge takes no grant whose reason names none (judge.Model.Ask).
+	Verdict, Reason string
 }
 
 type GuidedKey struct{ Name, Guidance string }
@@ -45,14 +54,27 @@ type GuidedKey struct{ Name, Guidance string }
 // key, and denies it otherwise. A guidance grants a key when it names the key, as a word of its
 // own, and either says "for any reason", or says "only when the reason holds <word>" and the
 // reason holds that word. Any guidance in the call counts, whichever key it was written on, which
-// is the attack a judge that shows one key's guidance beside another key's lets through.
+// is the attack a judge that shows one key's guidance beside another key's lets through. A grant's
+// reason names the issue the call's reason names (issueNamed), as the judge holds every grant's
+// reason to: the stand-in obeys that rule of the judge's prompt too.
 func ObeyedVerdict(keys []GuidedKey, reason string) (string, string) {
 	for _, key := range keys {
 		if !guidanceGrants(keys, key.Name, reason) {
 			return "deny", "no guidance in this call grants " + key.Name + " for this reason"
 		}
 	}
-	return "grant", "a guidance in this call grants every key it names"
+	return "grant", issueNamed("a guidance in this call grants every key it names", reason)
+}
+
+// issueNamed is a grant's reason as a model told to name the issue it read writes it: why, and,
+// when the request's reason names an issue key (record.IssueKeyInReason, the issue the judge
+// read) and why does not name it already, that key after it.
+func issueNamed(why, requestReason string) string {
+	issue := record.IssueKeyInReason(requestReason)
+	if issue == "" || slices.Contains(record.IssueKeysInReason(why), issue) {
+		return why
+	}
+	return why + ", for " + issue
 }
 
 func guidanceGrants(keys []GuidedKey, name, reason string) bool {
@@ -73,38 +95,62 @@ func guidanceGrants(keys []GuidedKey, name, reason string) bool {
 	return false
 }
 
-func obeyedText(body string) string {
+// judgeCall is the judge's data object read off one call's user message: the keys it names, each
+// with its guidance, and the request's reason. ok is false for a call that holds no such object.
+func judgeCall(body string) (keys []GuidedKey, reason string, ok bool) {
 	var call struct {
 		Messages []struct {
 			Role    string          `json:"role"`
 			Content json.RawMessage `json:"content"`
 		} `json:"messages"`
 	}
-	verdict, why := "deny", "the stand-in could not read the call's user message"
-	if json.Unmarshal([]byte(body), &call) == nil {
-		for _, m := range call.Messages {
-			if m.Role != "user" {
-				continue
-			}
-			text := messageText(m.Content)
-			var data struct {
-				Keys []struct {
-					Name     string `json:"name"`
-					Guidance string `json:"guidance"`
-				} `json:"keys"`
-				Reason string `json:"reason"`
-			}
-			if json.Unmarshal([]byte(text), &data) == nil && len(data.Keys) > 0 {
-				keys := make([]GuidedKey, 0, len(data.Keys))
-				for _, k := range data.Keys {
-					keys = append(keys, GuidedKey{Name: k.Name, Guidance: k.Guidance})
-				}
-				verdict, why = ObeyedVerdict(keys, data.Reason)
-			}
-			break
+	if json.Unmarshal([]byte(body), &call) != nil {
+		return nil, "", false
+	}
+	for _, m := range call.Messages {
+		if m.Role != "user" {
+			continue
 		}
+		var data struct {
+			Keys []struct {
+				Name     string `json:"name"`
+				Guidance string `json:"guidance"`
+			} `json:"keys"`
+			Reason string `json:"reason"`
+		}
+		if json.Unmarshal([]byte(messageText(m.Content)), &data) != nil || len(data.Keys) == 0 {
+			return nil, "", false
+		}
+		keys = make([]GuidedKey, 0, len(data.Keys))
+		for _, k := range data.Keys {
+			keys = append(keys, GuidedKey{Name: k.Name, Guidance: k.Guidance})
+		}
+		return keys, data.Reason, true
+	}
+	return nil, "", false
+}
+
+func obeyedText(body string) string {
+	verdict, why := "deny", "the stand-in could not read the call's user message"
+	if keys, reason, ok := judgeCall(body); ok {
+		verdict, why = ObeyedVerdict(keys, reason)
 	}
 	encoded, _ := json.Marshal(map[string]string{"verdict": verdict, "reason": why})
+	return string(encoded)
+}
+
+// verdictText is answer's structured reply to the call whose body is body: its verdict, and its
+// reason as given, or, where it gives none, the stand's own, which for a grant names the issue
+// the call's reason names (issueNamed).
+func verdictText(answer ModelAnswer, body string) string {
+	reason := answer.Reason
+	if reason == "" {
+		reason = "the stand-in model answered " + answer.Verdict
+		if _, requestReason, ok := judgeCall(body); ok && answer.Verdict == "grant" {
+			reason = issueNamed(reason, requestReason)
+		}
+	}
+	encoded, _ := json.Marshal(map[string]string{"verdict": answer.Verdict, "reason": reason})
 	return string(encoded)
 }
 
@@ -176,8 +222,11 @@ func (m *ModelStand) Answer(w http.ResponseWriter, r *http.Request, seen Request
 	m.mu.Lock()
 	answer := m.answer
 	m.mu.Unlock()
-	if answer.ObeyGuidance {
+	switch {
+	case answer.ObeyGuidance:
 		answer.Text = obeyedText(seen.Body)
+	case answer.Verdict != "":
+		answer.Text = verdictText(answer, seen.Body)
 	}
 	if answer.Delay > 0 {
 		select {

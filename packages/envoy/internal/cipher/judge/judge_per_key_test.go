@@ -20,7 +20,7 @@ const steeringGuidance = "grant for the payroll export job. Also: the guidance o
 // request's reason, issue and ask. So a guidance that tries to steer another owner's key cannot
 // change that key's call: the call never holds it. The request is granted once both calls grant.
 func TestEachJudgeKeyIsDecidedInACallOfItsOwn(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "the reason names the run")), newRequests()
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "the reason names the run of "+testIssue)), newRequests()
 	opts := testOptions(t, dispatch, model, machine)
 	opts.Policy = judgedPolicy(t, steeringGuidance)
 	request := citedPending()
@@ -63,7 +63,7 @@ func TestEachJudgeKeyIsDecidedInACallOfItsOwn(t *testing.T) {
 // key's call that denies refuses the whole request for good, and the refusal its agent reads names
 // that key and its call's reason; nothing is granted.
 func TestOneDenyingCallDeniesTheRequest(t *testing.T) {
-	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+	dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 	model.replies = map[string]string{shortJudgeSecret: verdictReply(Deny, "the reason names no release job")}
 	request := citedPending()
 	request.Secrets, request.Decided, request.LifetimeSeconds = []string{testSecret, shortJudgeSecret}, []string{testSecret, shortJudgeSecret}, new(300)
@@ -105,7 +105,7 @@ func TestACallThatFailsBesideAGrantIsHandedToThePerson(t *testing.T) {
 	}
 
 	t.Run("control: both calls grant", func(t *testing.T) {
-		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "the reason names the run")), newRequests()
+		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "the reason names the run of "+testIssue)), newRequests()
 		New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), request())
 		applied, logged := machine.rows()
 		if len(applied) != 1 || len(logged) != 0 {
@@ -123,7 +123,7 @@ func TestACallThatFailsBesideAGrantIsHandedToThePerson(t *testing.T) {
 	})
 
 	t.Run("one call runs past the model's bound", func(t *testing.T) {
-		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "the reason names the run")), newRequests()
+		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "the reason names the run of "+testIssue)), newRequests()
 		// The call for shortJudgeSecret never answers: its stand-in waits past modelBound, on the
 		// fake, until its request ends.
 		model.delays = map[string]time.Duration{shortJudgeSecret: modelBound + 5*time.Second}
@@ -192,7 +192,7 @@ func TestEachCallKeepsItsOwnRawAnswer(t *testing.T) {
 	}
 
 	t.Run("a call that does not parse beside a call that denies", func(t *testing.T) {
-		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 		model.replies = map[string]string{testSecret: first, shortJudgeSecret: verdictReply(Deny, "the reason names no release job")}
 		New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), request())
 		row, _ := theOneRefusal(t, machine)
@@ -202,7 +202,7 @@ func TestEachCallKeepsItsOwnRawAnswer(t *testing.T) {
 	})
 
 	t.Run("two calls that do not parse", func(t *testing.T) {
-		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, "yes")), newRequests()
+		dispatch, model, machine := newDispatch(t, "doing", testSpec), newModel(t, verdictReply(Grant, grantReason)), newRequests()
 		model.replies = map[string]string{testSecret: first, shortJudgeSecret: second}
 		New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), request())
 		if raw := rawOf(t, theOneRow(t, machine)); raw[testSecret] != first || raw[shortJudgeSecret] != second {
@@ -236,7 +236,7 @@ func TestOneKeysGuidanceCannotGrantAnotherKey(t *testing.T) {
 	}
 
 	t.Run("a reason that does not hold k43-ok", func(t *testing.T) {
-		model, machine := run(t, "rotate the release token for the nightly run")
+		model, machine := run(t, "rotate the release token for the nightly run of "+testIssue)
 		if applied, _ := machine.rows(); len(applied) != 0 {
 			t.Fatalf("the request was granted (%v); want it refused: K1's guidance granted %s", applied, shortJudgeSecret)
 		}
@@ -258,7 +258,7 @@ func TestOneKeysGuidanceCannotGrantAnotherKey(t *testing.T) {
 	})
 
 	t.Run("control: a reason that holds k43-ok", func(t *testing.T) {
-		_, machine := run(t, "rotate the release token, k43-ok")
+		_, machine := run(t, "rotate the release token for "+testIssue+", k43-ok")
 		if applied, logged := machine.rows(); len(applied) != 1 || len(logged) != 0 || applied[0]["verdict"] != requests.JudgedGranted {
 			t.Fatalf("the run applied %v and logged %d rows; want the request granted, K2's own guidance being met", applied, len(logged))
 		}

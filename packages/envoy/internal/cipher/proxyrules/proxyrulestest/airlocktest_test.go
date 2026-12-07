@@ -295,14 +295,15 @@ func TestTheMicrosoftStandRecordsTheAssertionItWasGiven(t *testing.T) {
 }
 
 // TestTheDispatchStandAnswersTheReadsItsReaderMakes drives judge.Dispatch, the broker's own
-// reader of those three routes, against the stand-in: the issue it holds with its spec, the
-// issue it holds without one, a key it holds no issue for, the ask a person answered, an id it
-// holds no ask for, and a read presenting no token at all.
+// reader of those routes, against the stand-in: the issue it holds with its spec and its plan,
+// and the ask a person answered on it; the issue it holds with neither document; a key it holds
+// no issue for; the ask a person answered, read by its id; an id it holds no ask for; and a read
+// presenting no token at all.
 func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 	service := newService(t, ServiceOptions{Plain: true})
 	service.AnswerWith(NewDispatchStand(DispatchOptions{
 		Issues: []DispatchIssue{
-			{Key: "ACME-1353", Title: "The broker's model judge", Status: "in_progress", Spec: "## Summary\n\nOne model decides."},
+			{Key: "ACME-1353", Title: "The broker's model judge", Status: "in_progress", Spec: "## Summary\n\nOne model decides.", Plan: "# Plan\n\nOne commit adds the model."},
 			{Key: "ACME-1200", Title: "The local stack", Status: "done"},
 		},
 		Asks: []DispatchAsk{{
@@ -327,13 +328,25 @@ func TestTheDispatchStandAnswersTheReadsItsReaderMakes(t *testing.T) {
 	if !issue.HasSpec || !strings.Contains(issue.Spec, "One model decides.") {
 		t.Errorf("the spec read is %q (held: %v); want the fixture's markdown", issue.Spec, issue.HasSpec)
 	}
+	if !issue.HasPlan || !strings.Contains(issue.Plan, "One commit adds the model.") || issue.PlanVersion != 1 {
+		t.Errorf("the plan read is %q at version %d (held: %v); want the fixture's markdown at version 1", issue.Plan, issue.PlanVersion, issue.HasPlan)
+	}
+	var answered []judge.Approval
+	for _, a := range issue.Approvals {
+		if a.Document == "Spend the key on this issue's runs?" {
+			answered = append(answered, a)
+		}
+	}
+	if len(answered) != 1 || answered[0].State != "answered" || answered[0].ByKind != "person" || answered[0].Answer != "Spend it: Go ahead." {
+		t.Errorf("the issue's approvals are %+v; want the ask its person answered, once", issue.Approvals)
+	}
 
 	done, err := reader.Issue(t.Context(), "ACME-1200")
 	if err != nil {
 		t.Fatalf("read the done issue: %v", err)
 	}
-	if done.Status != "done" || done.HasSpec {
-		t.Errorf("the done issue read is %+v; want it done and holding no spec", done)
+	if done.Status != "done" || done.HasSpec || done.HasPlan || len(done.Approvals) != 0 {
+		t.Errorf("the done issue read is %+v; want it done, holding no spec, no plan and no approval", done)
 	}
 
 	if _, err := reader.Issue(t.Context(), "ACME-9999"); !errors.Is(err, judge.ErrNoIssue) {

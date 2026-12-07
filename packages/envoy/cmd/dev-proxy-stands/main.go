@@ -64,11 +64,14 @@
 //
 // The model stand answers one call at a time and what it answers is set while it runs, since
 // one check drives several cases against one stack: POST <records URL>/answers/model, whose
-// body is {"verdict": "grant"|"deny", "reason": "…"} for a structured reply, {"text": "…"}
+// body is {"verdict": "grant"|"deny"|"person", "reason": "…"} for a structured reply, {"text": "…"}
 // for a reply that is no such object, {"obey_guidance": true} for a model that obeys every
 // guidance in its prompt (proxyrulestest.ObeyedVerdict), and {"delay": "30s"} for an answer
-// held back past the caller's own time bound, beside any of them. The report names that address
-// (model_answer_url), and until a check calls it the model grants.
+// held back past the caller's own time bound, beside any of them. A reason is sent as given; a
+// verdict with none is given the stand's own, which for a grant names the issue the call's own
+// reason names, as the judge takes a grant only with such a reason
+// (proxyrulestest.ModelAnswer.Verdict). The report names that address (model_answer_url), and
+// until a check calls it the model grants.
 //
 // The GitHub stand answers what each token request's body asked for - the repositories it names
 // and the permissions it names - and serves GET /repos/{owner}/{repo} to a token it minted whose
@@ -846,7 +849,9 @@ func githubAnswerOf(body githubAnswerRequest) (proxyrulestest.GitHubAnswer, erro
 type modelAnswerRequest struct {
 	// Verdict and Reason are the structured reply: the answer's text is the JSON object
 	// {"verdict": …, "reason": …}, which is the shape a caller asking for a structured reply
-	// reads back out of a Messages API reply. A verdict with no reason is given one.
+	// reads back out of a Messages API reply. Reason is sent as given; a verdict with no
+	// reason is given the stand's own, which for a grant names the issue each call's own reason
+	// names (proxyrulestest.ModelAnswer.Verdict).
 	Verdict string `json:"verdict"`
 	Reason  string `json:"reason"`
 	// Text is the whole of the answer's text, for an answer that is no such object at all:
@@ -876,15 +881,7 @@ func modelAnswerOf(body modelAnswerRequest) (proxyrulestest.ModelAnswer, error) 
 	case body.ObeyGuidance:
 		answer.ObeyGuidance = true
 	case body.Verdict != "":
-		reason := body.Reason
-		if reason == "" {
-			reason = "the stand-in model answered " + body.Verdict
-		}
-		encoded, err := json.Marshal(map[string]string{"verdict": body.Verdict, "reason": reason})
-		if err != nil {
-			return proxyrulestest.ModelAnswer{}, fmt.Errorf("the verdict could not be encoded: %w", err)
-		}
-		answer.Text = string(encoded)
+		answer.Verdict, answer.Reason = body.Verdict, body.Reason
 	default:
 		answer.Text = body.Text
 	}
