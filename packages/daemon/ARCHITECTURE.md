@@ -134,6 +134,13 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - Every issue's roles share one workspace except the reviewer, whose `LEGION_WORKSPACE` names its own clone at the head under review; no other role writes it (`internal/workspace`, `internal/launcher`).
   That review clone's `origin` is the issue's shared clone, and `github` is the repository on GitHub.
 
+- Every clone, fetch and repository-cache fill reaches the repository at GitHub, or at `git_base_url` where `legion.yaml` sets it, and the shared clone's `origin` remote names the same place (`workspace.GitOrigin`, `internal/workspace/origin.go`).
+  Under a base the shared clone also keeps a `github` remote of the repository on GitHub, as the review clone does, since `gh` takes a command's repository from remotes on github.com alone; a removed setting takes away only that remote, its key and its copy.
+  A `git_ca_file` bundle reaches git only as `http.<base>/.sslCAInfo`, which git applies to that base's scheme, host, port and path prefix alone: in the clone's own configuration beside a copy in its git directory, in provisioning's git environment, and on the command line of the leak guard's destination read (`internal/leakguard/held.go`).
+  The daemon reads the bundle once at boot and hands it to every launch as a launch secret, and under Kubernetes to `workspace-init` and the repository cache through their provisioning Secret (`internal/runtime/sandbox/gitorigin.go`).
+  A repository cache's pod is made again, on its Sandbox and volume, when its template names another base or bundle than the configuration (`templateReoriginated`).
+  GitHub's REST and GraphQL APIs stay on GitHub, and the setting is the deployment's defence, not a boundary against a role, which runs as the same user.
+
 - `internal/workspace` warms the codegraph index when a role starts, under the `.codegraph/legion-warm.lock` lease; roles query the index rather than run an index action.
 
 - Under Kubernetes, one issue pod runs all its roles in the single `roles` container and shares one memory limit (`internal/runtime/sandbox/podkind.go`).

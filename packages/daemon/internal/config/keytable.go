@@ -309,6 +309,16 @@ var topLevelKeys = func() []keyDescriptor {
 			Read:        reads(readGitHubApps, func(f *fileConfig, v *GitHubApps) { f.GitHubApps = v }),
 		},
 		{
+			Name: "git_base_url", Default: "`https://github.com`: every clone and fetch reaches GitHub, and each clone's origin remote names it", RequiredBy: "no",
+			Description: "The https base URL of the git server the deployment's repositories live on, under which `<owner>/<name>` is each repository: every clone, fetch and repository-cache fill reaches it, and each clone's origin remote, which the roles fetch from and push to, names it, an existing clone's included at its next provision. It takes no user information, query or fragment, and no scheme but https. GitHub's REST and GraphQL APIs are not moved by it.",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.GitBaseURL = v }),
+		},
+		{
+			Name: "git_ca_file", Default: "git trusts the system's certificate authorities alone", RequiredBy: "no",
+			Description: "A PEM bundle of the certificate authorities git trusts for `git_base_url` and for no other host, which the daemon reads at boot and hands to every launch, pod workspace-init and repository cache; it is refused without `git_base_url`. The bundle reaches each git as `http.<git_base_url>/.sslCAInfo`, a defence of the deployment's processes and not a boundary against a role, which runs as the same user and sets the environment of the git it starts.",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.GitCAFile = v }),
+		},
+		{
 			Name: "runtime", Default: "`tmux`, with no block", RequiredBy: "no",
 			Description: "Where the agents run: the scalar `tmux`, the daemon and every pane on one host, or a one-key mapping, `{kubernetes: {…}}` or `{tmux: {…}}`, whose block the loader reads; a bare `kubernetes` scalar is refused, since the block is the only source of what a pod needs.",
 			Read: func(value *yaml.Node, key string, file *fileConfig) error {

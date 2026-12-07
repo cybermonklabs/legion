@@ -119,6 +119,9 @@ type outbox struct {
 	// is shared, and another project's rows are another daemon's.
 	dispatchProject string
 	stateDir        string
+	// gitOrigin is where the daemon's own clones and fetches reach a repository (config.Config's
+	// GitOrigin, which attach sets): the zero origin, GitHub, for a runner a test builds by hand.
+	gitOrigin workspace.GitOrigin
 	// gatedSteps are the design-gate steps the project gates (gates.design), which a root
 	// architect's catch-up this runner delivers states (readNoticeTree, workflow.TreeCatchUp; a
 	// child's catch-up states none), whose standing gate a root's facts read
@@ -5428,7 +5431,7 @@ func (r *outbox) ensureReviewClone(ctx context.Context, key string, repo ghrepo.
 	defer releaseStore()
 	if err := r.provisionReview(ctx, workspace.ReviewRequest{
 		Clone: located.Clone, Dir: dir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, Head: head,
-		Origin:    workspace.OriginWithToken(workspace.GitHubURL(repo), mint, r.stateDir),
+		Origin:    workspace.OriginWithToken(r.gitOrigin.URL(repo), mint, r.stateDir).Trusting(r.gitOrigin),
 		StoreLock: store, CheckoutSlot: r.provisions.slot,
 		Log: func(line string) { r.log.Warn("review clone: "+line, "issue", key) },
 	}); err != nil {
@@ -5521,6 +5524,7 @@ func (r *outbox) provisionIn(ctx context.Context, key string, repo ghrepo.Reposi
 	if _, err := r.provision(ctx, workspace.Request{
 		StateDir: r.stateDir, Repo: repo, Issue: key, DefaultBranch: defaultBranch, CredentialHelper: workspace.GitHubCredentialHelper,
 		Source:       workspace.FromGitHub(mint, r.stateDir),
+		Origin:       r.gitOrigin,
 		Log:          func(line string) { r.log.Warn("provisioning: "+line, "issue", key) },
 		StoreLock:    store,
 		CheckoutSlot: r.provisions.slot,

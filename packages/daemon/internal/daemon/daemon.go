@@ -2726,6 +2726,7 @@ func launchSpecs(cfg config.Config, p *plan, log *slog.Logger, hostWorkspaces bo
 		ensureReviewClone: p.ensureReviewClone, reviewHead: p.reviewHead,
 		roleFile: p.roleFile, controllerRoleFile: p.controllerRoleFile,
 		variants: variants,
+		gitBase:  cfg.GitOrigin.Base,
 	}
 }
 

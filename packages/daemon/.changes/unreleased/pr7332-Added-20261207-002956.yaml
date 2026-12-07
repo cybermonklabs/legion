@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  Deployments can set `git_base_url` and optional `git_ca_file` for clone, fetch and push transport.
+  The certificate bundle applies only to that HTTPS base.
+  GitHub APIs and unconfigured deployments keep their existing behavior.
+time: 2026-12-07T00:29:56Z
+custom:
+  Issue: pr7332

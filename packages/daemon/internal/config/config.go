@@ -45,6 +45,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shim"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 	"github.com/sjawhar/legion/daemon/internal/yamlerr"
 )
 
@@ -138,6 +139,14 @@ type Config struct {
 	// refusal of the file names the setting the operator has to change; "" when none is named.
 	PrivateNameRulesFile    string
 	PrivateNameRulesNamedBy string
+	// GitOrigin is where every clone and fetch of the deployment's repositories goes, and what
+	// each clone's origin remote names: `git_base_url`, an https base URL (workspace.ParseGitBaseURL),
+	// with `git_ca_file`, resolved against the file's directory and made absolute, the CA bundle
+	// git trusts for that base alone. The zero GitOrigin, which a file that sets neither key gets,
+	// is GitHub with git's own trust. The loader reads neither file nor network: boot reads the
+	// bundle (internal/daemon's launchSecrets), which every launch carries as
+	// workspace.GitOriginCASecret.
+	GitOrigin workspace.GitOrigin
 	// WorkerStreamPort is the worker stream listener's TCP port under a runtime that dials it by
 	// TCP; Port + 1 unless the file names another.
 	WorkerStreamPort int
@@ -511,6 +520,9 @@ type fileConfig struct {
 	NatsURLs             []string
 	EnvoyTokenFile       *string
 	NatsNkeySeedFile     *string
+	// GitBaseURL is `git_base_url` and GitCAFile `git_ca_file`, nil where the file leaves either out.
+	GitBaseURL *string
+	GitCAFile  *string
 	// NatsDaemonNkeySeedFile is `nats_daemon_nkey_seed_file`.
 	NatsDaemonNkeySeedFile *string
 	// NatsDaemonServiceTokenFile is `nats_daemon_service_token_file`.
@@ -1593,6 +1605,9 @@ func resolve(file fileConfig, env func(string) string, configDir string) (Config
 	}
 	if file.PrivateNameRulesFile != nil {
 		cfg.PrivateNameRulesFile, cfg.PrivateNameRulesNamedBy = underConfig(*file.PrivateNameRulesFile, configDir), "private_name_rules_file"
+	}
+	if err := resolveGitOrigin(file, configDir, &cfg); err != nil {
+		return Config{}, err
 	}
 
 	if file.Port != nil {

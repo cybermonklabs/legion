@@ -53,6 +53,11 @@ type specs struct {
 	copies       *instructionsCopies
 	secrets      map[string]string
 	prompts      *prompts.Composer
+	// gitBase is the deployment's git base URL (config.Config.GitOrigin's Base), which every launch
+	// is told as workspace.GitBaseURLVariable beside the CA bundle its secrets carry
+	// (workspace.GitOriginCASecret): a role's leak guard reads the two, and a pod reviewer's
+	// role-init its clone's origin. "" is GitHub, and a launch is then told nothing.
+	gitBase string
 	// roleOf is the role of the deployment named name, and whether `roles` defines one
 	// (config.Config.RoleOf): a launch of such a role runs its prompt's copy
 	// (rolePromptPaths) and its model. Boot always sets it; it is nil only in a test whose specs
@@ -233,6 +238,9 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	// whatever map the launch holds by then (stallLimitVariables).
 	passthrough(spec.Env, stallLimitVariables...)
 	spec.Env[config.RoleProfileVariable] = s.roleProfile.Word()
+	if s.gitBase != "" {
+		spec.Env[workspace.GitBaseURLVariable] = s.gitBase
+	}
 	var part string
 	if spec.Backend, part, err = s.launchBackend(c.Role); err != nil {
 		return runtime.SpawnSpec{}, err

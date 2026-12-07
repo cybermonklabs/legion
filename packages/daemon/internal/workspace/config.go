@@ -125,6 +125,9 @@ type Request struct {
 	CredentialHelper string
 	// Source is how FromGitHub or ForIssuePod reaches the repository.
 	Source Source
+	// Origin is where the clone and each of its fetches reach the repository, and what the clone's
+	// origin remote names (GitOrigin): the zero Origin is GitHub, as before the setting existed.
+	Origin GitOrigin
 	// Log takes the one line provisioning logs: the commits it set aside when it started a merged
 	// issue's workspace at the default branch (createWorkspace).
 	Log func(line string)

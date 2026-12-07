@@ -1474,6 +1474,11 @@ its checkout never finished (it holds no sparse pattern, read with `jj sparse li
 finished and the checkout marker below is still on it, checking out `legion/<ISSUE>` when GitHub
 has it. A launch waits for a provision or removal of the same issue that is under way.
 
+Where `legion.yaml` sets `git_base_url`, the clone, its fetches and the reviewer's clone reach
+`<git_base_url>/<owner>/<repo>` in place of GitHub, and `git_ca_file` names the one bundle git
+trusts for that base alone; `docs/kubernetes.md`, "The deployment's git server", says what each
+key does, where each process reads it and what it guarantees and does not.
+
 Provisions of different issues run side by side. Everything a provision does to the shared clone
 runs under the clone's one store lock: a fetch of the default branch and the issue's branch alone,
 the workspace's registration with no files (`jj workspace add --sparse-patterns empty`), its

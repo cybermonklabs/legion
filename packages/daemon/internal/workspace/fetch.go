@@ -63,6 +63,10 @@ var isolatedGit = func() []string {
 // FetchTimeout, and the repository cache gives its first fill CacheFetchTimeout.
 type FetchRequest struct {
 	Repo ghrepo.Repository
+	// Origin is where the fetch reaches Repo (GitOrigin): the zero Origin is GitHub. The cache
+	// holds no remote of its own, so each fetch names the origin's URL on its command line, and a
+	// cache filled from another origin takes this one's at its next fetch.
+	Origin GitOrigin
 	// Token answers the provisioning token as it stands when called, never a copy kept from an
 	// earlier call: the file a pod mounts it at, which the daemon keeps fresh for the pod's whole
 	// life, whatever its fetch has done.
@@ -394,6 +398,7 @@ func Fetch(ctx context.Context, run Runner, request FetchRequest) error {
 	if err != nil {
 		return OutsideVolume(err)
 	}
+	credential.env = request.Origin.trust(credential.env)
 	defer func() {
 		_ = credential.remove()
 	}()
@@ -459,7 +464,7 @@ func fetchDefaultBranch(ctx context.Context, run Runner, request FetchRequest, g
 	if target == "" {
 		return "", fmt.Errorf("GitHub names no default branch for %s", request.Repo)
 	}
-	transfer := cacheFetchInto(gitDir, request.Repo, target)
+	transfer := cacheFetchInto(gitDir, request.Origin.URL(request.Repo), target)
 	if sweep {
 		transfer.sweep = gitDir
 	}
@@ -469,15 +474,16 @@ func fetchDefaultBranch(ctx context.Context, run Runner, request FetchRequest, g
 	return target, nil
 }
 
-// cacheFetchInto is the fetch of target, the one branch the cache retains, into the bare
-// repository gitDir, with no tag: the cache's first fill into its temporary sibling and each
-// refresh. repocache narrows any other ref after this fetch and before it publishes the cache.
-func cacheFetchInto(gitDir string, repo ghrepo.Repository, target string) gitHubTransfer {
+// cacheFetchInto is the fetch of target, the one branch the cache retains, from url, the
+// repository at its origin, into the bare repository gitDir, with no tag: the cache's first fill
+// into its temporary sibling and each refresh. repocache narrows any other ref after this fetch
+// and before it publishes the cache.
+func cacheFetchInto(gitDir, url, target string) gitHubTransfer {
 	return gitHubTransfer{
 		verb: "fetch",
 		argv: slices.Concat(isolatedGit, []string{
 			"-c", "gc.auto=0", "-c", "maintenance.auto=false",
-			"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", GitHubURL(repo),
+			"--git-dir=" + gitDir, "fetch", "--no-tags", "--prune", "--quiet", url,
 			"+" + target + ":" + target,
 		}),
 		dir: gitDir,
@@ -496,7 +502,7 @@ func remoteHead(ctx context.Context, run Runner, request FetchRequest, gitDir st
 // fetch's credential, retries and deadline; "" when GitHub names no HEAD. A HEAD that names
 // anything but a branch is the fetch's failure.
 func remoteRefs(ctx context.Context, run Runner, request FetchRequest, gitDir string, held *fetchCredential, deadline time.Time, patterns ...string) (string, map[string]string, error) {
-	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "ls-remote", "--symref", GitHubURL(request.Repo), "HEAD"}, patterns)
+	argv := slices.Concat(isolatedGit, []string{"--git-dir=" + gitDir, "ls-remote", "--symref", request.Origin.URL(request.Repo), "HEAD"}, patterns)
 	result, err := transferWithRetries(ctx, run, request, gitHubTransfer{verb: "ls-remote", argv: argv, dir: gitDir}, held, deadline)
 	if err != nil {
 		return "", nil, fmt.Errorf("read GitHub's default branch of %s: %w", request.Repo, err)

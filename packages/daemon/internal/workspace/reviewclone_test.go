@@ -1558,7 +1558,7 @@ func TestAPodReviewerStartsOnTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *tes
 		t.Fatalf("the shared clone holds %s, so this test would fetch nothing from GitHub", head)
 	}
 
-	request, err := ReviewRequestFor(f.request.Dir, "ACME-4", "main", head)
+	request, err := ReviewRequestFor(f.request.Dir, "ACME-4", "main", head, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1596,7 +1596,7 @@ func TestAPodReviewersRequestFetchesFromTheRecordedRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := ReviewRequestFor(review, "ACME-3", "main", strings.Repeat("ab", 20))
+	request, err := ReviewRequestFor(review, "ACME-3", "main", strings.Repeat("ab", 20), "")
 	if err != nil {
 		t.Fatal(err)
 	}
