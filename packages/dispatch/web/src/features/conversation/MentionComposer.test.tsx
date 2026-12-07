@@ -6,6 +6,7 @@ import {
   onlineManager,
   QueryClient,
   QueryClientProvider,
+  QueryObserver,
 } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: a paste and a drop of files, an IME composition key, an edit into the control a send holds read-only, the same-batch pairs inside act, and the hand-made beforeinput an edit's blocks are followed by
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -29,11 +30,13 @@ import {
   searchResponse,
 } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api } from "../../api/client";
+import { ApiError, api, REQUEST_DEADLINE_MS, requestTimeoutMessage } from "../../api/client";
+import { inboxQuery } from "../../api/queries";
 import type {
   Agent,
   AskRead,
   Comment,
+  InboxRow,
   IssueCollaborators,
   IssueReferenceSummary,
   ItemBlock,
@@ -41,6 +44,7 @@ import type {
   Message,
 } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
+import { threadSendKey } from "../inbox/ThreadBody";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import type { AgentText } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
@@ -4000,57 +4004,67 @@ const stoppedText = new SendStoppedError().message;
 // is late the composer offers Stop trying: no attempt follows, the draft comes back with what a
 // Retry does - send it again under the same key, so it is delivered at most once - and Discard
 // drops it.
-test("a send kept failing shows Stop trying once late, which stops it for Retry or Discard", async () => {
-  const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
-    new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
-  );
-  jest.useFakeTimers();
-  const user = userOnFakeClock();
-  const { view } = renderComposer({ owner: { kind: "session", sessionId: "A" } });
+test.each([false, true])(
+  "a send kept failing shows Stop trying once late, which stops it for Retry or Discard (Inbox: %s)",
+  async (inbox) => {
+    const createAgentMessage = spyOn(api, "createAgentMessage").mockRejectedValue(
+      new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" })
+    );
+    jest.useFakeTimers();
+    const user = userOnFakeClock();
+    const { view } = renderComposer({
+      mutationKey: inbox ? threadSendKey("agent-thread") : undefined,
+      owner: { kind: "session", sessionId: "A" },
+    });
 
-  try {
-    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
-    await user.click(field);
-    await user.keyboard("{Control>}a{/Control}");
-    await user.paste("Status please");
-    await user.click(screen.getByRole("button", { name: "Send" }));
-    await failToTheDeadline();
-    expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
-    expect(createAgentMessage).toHaveBeenCalledTimes(5);
+    try {
+      const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+      await user.click(field);
+      await user.keyboard("{Control>}a{/Control}");
+      await user.paste("Status please");
+      await user.click(screen.getByRole("button", { name: "Send" }));
+      await failToTheDeadline();
+      expect(screen.getByText(KEYED_SEND_LATE_TEXT)).toBeTruthy();
+      expect(field.readOnly).toBe(true);
+      expect(composerHeld()).toBe(true);
+      await user.type(field, "Not taken");
+      expect(field.value).toBe("Status please");
+      expect(createAgentMessage).toHaveBeenCalledTimes(5);
 
-    await user.click(screen.getByRole("button", { name: "Stop trying" }));
-    await tick(0);
-    expect(screen.getByText(stoppedText)).toBeTruthy();
-    expect(screen.queryByText(KEYED_SEND_LATE_TEXT)).not.toBeInTheDocument();
-    expect(field.value).toBe("Status please");
-    expect(composerHeld()).toBe(false);
-    expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();
-    await jump(30 * 60_000);
-    expect(createAgentMessage).toHaveBeenCalledTimes(5);
+      await user.click(screen.getByRole("button", { name: "Stop trying" }));
+      await tick(0);
+      expect(screen.getByText(stoppedText)).toBeTruthy();
+      expect(screen.queryByText(KEYED_SEND_LATE_TEXT)).not.toBeInTheDocument();
+      expect(field.value).toBe("Status please");
+      expect(composerHeld()).toBe(false);
+      expect(screen.getByRole("button", { name: "Discard draft" })).toBeTruthy();
+      await jump(30 * 60_000);
+      expect(createAgentMessage).toHaveBeenCalledTimes(5);
 
-    // Retry: the same message, under the same key.
-    await user.click(screen.getByRole("button", { name: "Retry" }));
-    await tick(0);
-    expect(createAgentMessage).toHaveBeenCalledTimes(6);
-    expect(new Set(sentKeys(createAgentMessage)).size).toBe(1);
+      // Retry: the same message, under the same key.
+      await user.click(screen.getByRole("button", { name: "Retry" }));
+      await tick(0);
+      expect(createAgentMessage).toHaveBeenCalledTimes(6);
+      expect(new Set(sentKeys(createAgentMessage)).size).toBe(1);
 
-    // Still down: stopped again, and this time dropped.
-    await failToTheDeadline();
-    await user.click(screen.getByRole("button", { name: "Stop trying" }));
-    await tick(0);
-    const tried = createAgentMessage.mock.calls.length;
-    await user.click(screen.getByRole("button", { name: "Discard draft" }));
-    expect(field.value).toBe("");
-    expect(screen.queryByText(stoppedText)).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
-    await jump(30 * 60_000);
-    expect(createAgentMessage).toHaveBeenCalledTimes(tried);
-  } finally {
-    realClock();
-    view.unmount();
-    createAgentMessage.mockRestore();
+      // Still down: stopped again, and this time dropped.
+      await failToTheDeadline();
+      await user.click(screen.getByRole("button", { name: "Stop trying" }));
+      await tick(0);
+      const tried = createAgentMessage.mock.calls.length;
+      await user.click(screen.getByRole("button", { name: "Discard draft" }));
+      expect(field.value).toBe("");
+      expect(screen.queryByText(stoppedText)).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+      await jump(30 * 60_000);
+      expect(createAgentMessage).toHaveBeenCalledTimes(tried);
+    } finally {
+      realClock();
+      view.unmount();
+      createAgentMessage.mockRestore();
+    }
   }
-});
+);
 
 // A stopped send waits for the reader, and a day later Dispatch has forgotten the key its
 // attempts went out under: the Retry sends nothing under that key. The composer says what
@@ -5056,24 +5070,119 @@ test("a new composer's draft that comes to name a #id does not ask a failed spec
   }
 });
 
-// A held Send (`heldSend`, the Inbox's compose dialog) is aria-disabled while its send is out,
-// so the focus Enter put on it stays there, and nothing is disabled under it. A refusal gives
-// Send back at once, pressable, with its error shown and the draft kept, and the focus is still
-// on Send.
 test("a held Send comes back enabled with its error", async () => {
   const refused = Promise.withResolvers<Comment>();
   const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
   const user = userEvent.setup();
-  const { view } = renderComposer({ heldSend: true });
+  const { view } = renderComposer({
+    mutationKey: threadSendKey("comment-thread"),
+  });
 
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("Keep me");
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+    act(() => send.focus());
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(createComment).toHaveBeenCalledTimes(1));
+    expect(heldNotDisabled(send, "Send")).toBe(true);
+    expect(send).toHaveFocus();
+    expect(field.readOnly).toBe(true);
+    expect(composerHeld()).toBe(true);
+
+    refused.reject(commentRefused);
+    await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
+    expect(heldNotDisabled(send, "Send")).toBe(false);
+    expect(send).toHaveTextContent("Send");
+    expect(send).toHaveFocus();
+    expect(field).toHaveValue("Keep me");
+    expect(field.readOnly).toBe(false);
+    expect(createComment).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("an already-landed Inbox Send releases its read hold at the write deadline", async () => {
+  jest.useFakeTimers();
+  const user = userOnFakeClock();
+  const landing = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValue(landing.promise);
+  const read = Promise.withResolvers<InboxRow[]>();
+  const mutationKey = threadSendKey("comment-thread");
+  const { queryClient, rerender, view } = renderComposer({ mutationKey });
+  const reason = `The Inbox has not refreshed. ${requestTimeoutMessage(REQUEST_DEADLINE_MS)}.`;
+  const asks = new QueryObserver(queryClient, {
+    queryKey: inboxQuery().queryKey,
+    initialData: [],
+    queryFn: () => read.promise,
+    staleTime: Infinity,
+  });
+  const stop = asks.subscribe(() => {});
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("Sent once");
+    const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+    await user.click(send);
+    await tick(20);
+    expect(heldNotDisabled(send, "Send")).toBe(true);
+    await jump(5_000);
+    await act(async () => landing.resolve(createdComment));
+    await tick(20);
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(screen.getByText("Your message is sent.")).toBeInTheDocument();
+    expect(field).toHaveValue("");
+    expect(field.readOnly).toBe(true);
+    expect(heldNotDisabled(send, "Send")).toBe(true);
+    expect(send).toHaveFocus();
+    await user.keyboard("{Enter}");
+    await user.click(send);
+    expect(createComment).toHaveBeenCalledTimes(1);
+
+    await jump(REQUEST_DEADLINE_MS - 1_000);
+    expect(field.readOnly).toBe(true);
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    await jump(1_000);
+    expect(field.readOnly).toBe(false);
+    expect(screen.getByText(reason)).toBeVisible();
+    rerender({ mutationKey: threadSendKey("another-thread") });
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    rerender({ mutationKey });
+    expect(screen.getByText(reason)).toBeVisible();
+    await user.click(field);
+    await user.paste("A second message");
+    expect(heldNotDisabled(send, "Send")).toBe(false);
+    expect(screen.queryByText("Your message is sent.")).not.toBeInTheDocument();
+    await act(async () => read.resolve([]));
+    await tick(20);
+    expect(screen.queryByText(reason)).not.toBeInTheDocument();
+    expect(field).toHaveValue("A second message");
+    expect(heldNotDisabled(send, "Send")).toBe(false);
+    expect(createComment).toHaveBeenCalledTimes(1);
+  } finally {
+    stop();
+    view.unmount();
+    realClock();
+    createComment.mockRestore();
+  }
+});
+
+// Compose holds focus through its write without starting an Inbox read.
+test("a held Compose Send comes back enabled with its error", async () => {
+  const refused = Promise.withResolvers<Comment>();
+  const createComment = spyOn(api, "createComment").mockReturnValueOnce(refused.promise);
+  const user = userEvent.setup();
+  const { view } = renderComposer({ heldSend: true });
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await user.click(field);
     await user.paste("keep me");
     const send = screen.getByRole("button", { name: "Send" });
-    act(() => {
-      send.focus();
-    });
+    act(() => send.focus());
     await user.keyboard("{Enter}");
     await waitFor(() => expect(send.getAttribute("aria-disabled")).toBe("true"));
     expect(send).toHaveFocus();
@@ -5081,7 +5190,7 @@ test("a held Send comes back enabled with its error", async () => {
     expect(composerHeld()).toBe(true);
     expect(field.readOnly).toBe(true);
 
-    refused.reject(commentRefused);
+    await act(async () => refused.reject(commentRefused));
     await screen.findByText(`Couldn't send — ${COMMENT_REFUSED}`);
     await waitFor(() => expect(send.getAttribute("aria-disabled")).toBeNull());
     expect(send).toHaveFocus();

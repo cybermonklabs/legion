@@ -122,10 +122,26 @@ jobs:
         with:
           job: text-checks
           export-go-env: 'true'
+      # legion-carry's TestASignalEndsTheCommandThroughItsDeferredCalls
+      # (//tools/moves/cmd/legion-carry:legion-carry_test) builds the command with the host go and
+      # GOPROXY=off, so every module that build reads must already be in the module cache. This step
+      # fills it: tools is a module of the root go.work, so `go mod download` there downloads every
+      # module the workspace's graph names into the GOMODCACHE that setup-bazel exported, which
+      # .bazelrc passes to the tests (`test:ci --test_env=GOMODCACHE`).
+      - name: Download the Go workspace's modules for legion-carry's offline build
+        run: go mod download
+        working-directory: tools
       # legion-carry's adapter and carry tests (//tools/moves/...) run jj checkouts, and on GitHub
       # Actions fail rather than skip without jj (`tools/moves/internal/testrepo/testrepo.go#RequireJJ`),
-      # so jj is installed first; .bazelrc passes the runner's PATH to every test
-      # (`test --test_env=PATH`).
+      # so jj is installed first. legion-carry's specifier pass reads TypeScript and JavaScript files
+      # with TypeScript's parser, which runs in Bun (tools/moves/internal/tsbridge), and its tests
+      # likewise fail rather than skip without Bun on GitHub Actions
+      # (`tools/moves/internal/testrepo/testrepo.go#RequireBun`), so Bun is set up first too. The
+      # bridge's TypeScript installs from tools/moves/internal/tsbridge/bun.lock into the user's
+      # cache directory, a read of npm's registry; a test's HOME is its own $TEST_TMPDIR (.bazelrc),
+      # so each test target that starts a bridge runs its own `bun install --frozen-lockfile`, the
+      # rename keeping the first to finish among that target's tests. .bazelrc passes the runner's
+      # PATH to every test (`test --test_env=PATH`), jj's and Bun's among it.
       # tools/moves/registry's TestRegistryMoves holds the head to each move map it adds over
       # origin/main and fails when it cannot read origin/main or the merge base. It runs in the
       # checkout (its target is tagged no-sandbox), which is one commit deep and holds no
@@ -138,6 +154,7 @@ jobs:
       # unrelated commit of another entry does not become part of a move; its target inherits
       # GITHUB_EVENT_NAME and GITHUB_REF, which tell it which run this is.
       - uses: ./.github/actions/install-jj
+      - uses: ./.github/actions/setup-bun
       - name: Point origin/main at the commit this run's tree lands onto
         env:
           MIGRATION_BASE: ${{ inputs.migration-base }}

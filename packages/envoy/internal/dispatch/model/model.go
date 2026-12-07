@@ -2839,6 +2839,15 @@ type MyReplySession struct {
 	Name string `json:"name"`
 }
 
+// ApprovalGateLine names a step of an issue's approval gate and the document for it.
+// A primary-document-only gate has no step name. A missing document has null artifact_id
+// and approval.
+type ApprovalGateLine struct {
+	Step       string            `json:"step,omitempty"`
+	ArtifactID *string           `json:"artifact_id"`
+	Approval   *ArtifactApproval `json:"approval"`
+}
+
 // SessionAnswer kinds: an ask's current answer (its ID is the ask's), a comment, a message, or a
 // person's decline of an ask (its ID is the ask's too). A decline is a kind of its own because the
 // person chose nothing: a reader that drew it as an answer would draw an empty list of chosen
