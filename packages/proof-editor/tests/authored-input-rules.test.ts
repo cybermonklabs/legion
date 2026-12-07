@@ -81,9 +81,7 @@ function typeEach(view: EditorView, text: string): void {
 
 /** The position `offset` characters into the text of the document's block `index`. */
 function inBlock(view: EditorView, index: number, offset: number): number {
-  let pos = 1 + offset;
-  for (let i = 0; i < index; i++) pos += view.state.doc.child(i).nodeSize;
-  return pos;
+  return view.state.doc.resolve(0).posAtIndex(index) + 1 + offset;
 }
 
 function select(view: EditorView, from: number, to = from): void {

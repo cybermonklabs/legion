@@ -3,7 +3,6 @@ import { Plugin, type Transaction } from "@milkdown/kit/prose/state";
 import { Mapping } from "@milkdown/kit/prose/transform";
 import { $prose } from "@milkdown/kit/utils";
 import { getCurrentActor } from "proof-sdk-upstream/src/editor/actor";
-import { marksPluginKey } from "proof-sdk-upstream/src/editor/plugins/marks";
 import { isTheDocumentsOwn } from "./progressive-build";
 import { DOCUMENT_LOAD_META } from "./table-editing";
 
@@ -18,14 +17,9 @@ interface TypedText {
 }
 
 /** Whether `tr` is a change nobody typed here: another reader's, which the binding applies, or
- *  the progressive build's (`isTheDocumentsOwn`); a document load, legion's (`DOCUMENT_LOAD_META`)
- *  or the fork's (`'document-load'`); or an agent's (`'ai-authored'`). */
+ *  the progressive build's (`isTheDocumentsOwn`), or a document load (`DOCUMENT_LOAD_META`). */
 function notTypedHere(tr: Transaction): boolean {
-  return (
-    isTheDocumentsOwn(tr) ||
-    tr.getMeta(DOCUMENT_LOAD_META) === true ||
-    Boolean(tr.getMeta("document-load") || tr.getMeta("ai-authored"))
-  );
+  return isTheDocumentsOwn(tr) || tr.getMeta(DOCUMENT_LOAD_META) === true;
 }
 
 function holdsMark(slice: Slice, type: MarkType): boolean {
@@ -47,8 +41,8 @@ function holdsMark(slice: Slice, type: MarkType): boolean {
  * keystroke and never inserts it: typed on an empty line, `## `, three backticks and a space, or
  * `> ` delete the marker and turn the line into a heading, a code block or a quote. The recorded
  * range then lies on the next paragraph, whose first character (`## `) or second (three
- * backticks) took the typist's mark, over another author's mark or none, and the stored markdown
- * kept it.
+ * backticks) took the typist's mark, over another author's mark or none, and the shared document
+ * data kept it.
  *
  * Here a keystroke's range is mapped through the transactions that keystroke made: its start
  * before anything inserted there, its end after. That is exactly the text the keystroke put in
@@ -83,7 +77,7 @@ export const authoredTrackerPlugin = $prose(() => {
       }
       if (newState.doc.textBetween(from, to) !== input.text) return null;
       const tr = newState.tr.addMark(from, to, authored.create({ by: input.by }));
-      return tr.docChanged ? tr.setMeta(marksPluginKey, { type: "INTERNAL" }) : null;
+      return tr.docChanged ? tr : null;
     },
     props: {
       handleTextInput(view, from, to, text) {
@@ -99,7 +93,7 @@ export const authoredTrackerPlugin = $prose(() => {
         const start = tr.mapping.map(from, -1);
         const end = tr.mapping.map(to, 1);
         if (end > start) tr.addMark(start, end, authored.create({ by: "unknown:pasted" }));
-        view.dispatch(tr.setMeta(marksPluginKey, { type: "INTERNAL" }));
+        view.dispatch(tr);
         return true;
       },
     },
