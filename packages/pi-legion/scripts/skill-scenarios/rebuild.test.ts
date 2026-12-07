@@ -1999,16 +1999,16 @@ test("rebuild takes world.roles at planning alone, each a role beyond Legion's o
   expect(() => RebuildCase.parse({ ...planningKase, world: factless })).toThrow(
     "world.fact must name the one fact the case changed where world.roles gives the deployment's roles"
   );
-  const refused = (roles: unknown) =>
+  const accepted = (roles: unknown) =>
     RebuildCase.safeParse({ ...planningKase, world: { ...world, roles } }).success;
   expect([
-    refused([{ ...securityReviewer, name: "reviewer" }]),
-    refused([{ ...securityReviewer, name: "acceptance" }]),
-    refused([{ ...securityReviewer, name: "Security-Reviewer" }]),
-    refused([{ ...securityReviewer, type: "audit" }]),
-    refused([securityReviewer, securityReviewer]),
-    refused([{ ...securityReviewer, model: "anthropic/claude-opus-5-5" }]),
-    refused([]),
+    accepted([{ ...securityReviewer, name: "reviewer" }]),
+    accepted([{ ...securityReviewer, name: "acceptance" }]),
+    accepted([{ ...securityReviewer, name: "Security-Reviewer" }]),
+    accepted([{ ...securityReviewer, type: "audit" }]),
+    accepted([securityReviewer, securityReviewer]),
+    accepted([{ ...securityReviewer, model: "anthropic/claude-opus-5-5" }]),
+    accepted([]),
   ]).toEqual([false, false, false, false, false, false, false]);
   expect(() =>
     RebuildCase.parse({ ...kase, world: { ...kase.world, roles: [securityReviewer] } })

@@ -20,6 +20,7 @@ import { spawnWithin, type Wait } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { scriptFunctions } from "../../../../scripts/e2e/lib/script-functions";
 import { type LaunchRole, OwnerCasesLaunchRequest } from "./deployment-roles";
+import { environmentOf } from "./dispatch-blocks-environment";
 import {
   capturedAnswer,
   dispatchIssue,
@@ -34,6 +35,7 @@ import {
   OWNER_CASES_FIXTURE,
   ROLES_FEATURES_FIXTURE,
   RUN_FEATURES_FIXTURE,
+  SUB_OWNERS_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
 import { OWNER_CASES } from "./run-names";
 import { sha256 } from "./scored-run-fixtures";
@@ -50,10 +52,11 @@ const fn = scriptFunctions(path.join(scenarios, "rig.sh"), path.join(scenarios, 
 const defs = (...names: string[]) => names.map(fn).join("\n");
 const fresh = temporaryDirectories("owner-cases-rig");
 
-/** A file holding the planted label feature record (owner-cases-fixture.ts). */
-function featuresFile(): string {
+/** A file holding `record`, a label feature record, by default the planted one
+ * (owner-cases-fixture.ts). */
+function featuresFile(record: object = LABEL_FEATURES_FIXTURE): string {
   const file = path.join(fresh("features"), "features.json");
-  writeFileSync(file, JSON.stringify(LABEL_FEATURES_FIXTURE));
+  writeFileSync(file, JSON.stringify(record));
   return file;
 }
 /** Runs ARGV within WAIT's bound, with the caller's PATH and HOME, the tests' case list, one
@@ -132,12 +135,19 @@ const QUESTION =
 /** infra6680 of the tests' case list: a child's owner, INFRA-5535, in the tree of INFRA-4896, who
  * planned INFRA-6680. */
 const CHILD = OWNER_CASES.find((entry) => entry.case === "infra6680");
-/** infra6680's entry of the case list as owner-cases-run.ts takes it, with SERVED as the commit
- * production Dispatch served: a run whose bundle names the case's commit there builds its parser
- * in the case's checkout, a repository the test makes. */
-function childEntry(served: string): string {
+/** infra6680's entry of the case list as owner-cases-run.ts takes it, as a case of `set`, its own
+ * unless given (infra6680b3 for B3), with SERVED as the commit production Dispatch served: a run
+ * whose bundle names the case's commit there builds its parser in the case's checkout, a
+ * repository the test makes. */
+function childEntry(served: string, set?: string): string {
   if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
-  return JSON.stringify({ ...CHILD, served: { ...CHILD.served, commit: served } });
+  const inSet = set ?? CHILD.set;
+  return JSON.stringify({
+    ...CHILD,
+    case: inSet === "b3" ? "infra6680b3" : CHILD.case,
+    set: inSet,
+    served: { ...CHILD.served, commit: served },
+  });
 }
 const AT = "2026-11-20T10:00:00Z";
 const TASK = "Phase: planning. Plan INFRA-6680 before its first implementation task.";
@@ -280,14 +290,14 @@ describe("roles-line-tree.sh", () => {
    * `go run`, which the run() helper's environment holds none of. */
   const goEnvironment = (): Record<string, string> => ({
     TMPDIR: fresh("go-tmp"),
-    ...Object.fromEntries(
-      ["XDG_CACHE_HOME", "GOCACHE", "GOPATH", "GOMODCACHE", "GOFLAGS", "GOTOOLCHAIN"].flatMap(
-        (name) => {
-          const value = process.env[name];
-          return value === undefined ? [] : [[name, value]];
-        }
-      )
-    ),
+    ...environmentOf([
+      "XDG_CACHE_HOME",
+      "GOCACHE",
+      "GOPATH",
+      "GOMODCACHE",
+      "GOFLAGS",
+      "GOTOOLCHAIN",
+    ]),
   });
   const SPECS = "packages/daemon/internal/daemon/specs.go";
   /** The call that puts the deployment's roles into the owner's launch, as the daemon writes it. */
@@ -1088,23 +1098,18 @@ describe("owner-cases-run.ts", () => {
     const origin = repository({ "README.md": "the case's commit\n" });
     const program = parserProgramFor(fresh("parser"), origin.commit);
     const label = featuresFile();
-    const unlaunched = path.join(fresh("source"), "features.json");
-    writeFileSync(
-      unlaunched,
-      JSON.stringify({
-        ...LABEL_FEATURES_FIXTURE,
-        features: {
-          ...LABEL_FEATURES_FIXTURE.features,
-          roles: {
-            present: true,
-            launchable: false,
-            evidence: 'planted daemon: DeploymentRolesFragment; launch: unknown field "roles"',
-          },
+    const unlaunched = featuresFile({
+      ...LABEL_FEATURES_FIXTURE,
+      features: {
+        ...LABEL_FEATURES_FIXTURE.features,
+        roles: {
+          present: true,
+          launchable: false,
+          evidence: 'planted daemon: DeploymentRolesFragment; launch: unknown field "roles"',
         },
-      })
-    );
-    const launched = path.join(fresh("source"), "features.json");
-    writeFileSync(launched, JSON.stringify(ROLES_FEATURES_FIXTURE));
+      },
+    });
+    const launched = featuresFile(ROLES_FEATURES_FIXTURE);
     const fact = "The deployment defines one role more than Legion's own, security-reviewer.";
     const roles = [
       { name: "security-reviewer", type: "review", prompt: "You check each refusal." },
@@ -1113,21 +1118,7 @@ describe("owner-cases-run.ts", () => {
       SKILL_SCENARIOS_LABEL_FEATURES: launched,
       SKILL_SCENARIOS_SOURCE_FEATURES: launched,
     };
-    const subOwned = path.join(fresh("source"), "features.json");
-    writeFileSync(
-      subOwned,
-      JSON.stringify({
-        ...LABEL_FEATURES_FIXTURE,
-        features: {
-          ...LABEL_FEATURES_FIXTURE.features,
-          subOwners: {
-            ...LABEL_FEATURES_FIXTURE.features.subOwners,
-            present: true,
-            plan: { present: true, evidence: "planted plan-check: 200 owner" },
-          },
-        },
-      })
-    );
+    const subOwned = featuresFile(SUB_OWNERS_FEATURES_FIXTURE);
     for (const { set, features, refusal, world = {} } of [
       {
         set: "twelve",
@@ -1188,12 +1179,6 @@ describe("owner-cases-run.ts", () => {
         mode: 0o600,
       });
       const went = path.join(fresh("went"), "went");
-      const entry = {
-        ...CHILD,
-        case: set === "b3" ? "infra6680b3" : CHILD.case,
-        set,
-        served: { ...CHILD.served, commit: origin.commit },
-      };
       const result = run(
         { ...SCRIPT_RUN, part: `owner-cases-run.ts run, set ${set}` },
         [
@@ -1202,7 +1187,7 @@ describe("owner-cases-run.ts", () => {
           "run",
           bundle,
           R,
-          JSON.stringify(entry),
+          childEntry(origin.commit, set),
           "h",
           "claude",
           "--",
@@ -1242,8 +1227,7 @@ describe("owner-cases-run.ts", () => {
     if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
     const origin = repository({ "README.md": "the case's commit\n" });
     const program = parserProgramFor(fresh("parser"), origin.commit);
-    const features = path.join(fresh("source"), "features.json");
-    writeFileSync(features, JSON.stringify(ROLES_FEATURES_FIXTURE));
+    const features = featuresFile(ROLES_FEATURES_FIXTURE);
     const observer = path.join(fresh("observer"), "observe.sh");
     writeFileSync(
       observer,
@@ -1267,12 +1251,6 @@ describe("owner-cases-run.ts", () => {
         mode: 0o600,
       });
       const seen = path.join(fresh("seen"), "seen");
-      const entry = {
-        ...CHILD,
-        case: set === "b3" ? "infra6680b3" : CHILD.case,
-        set,
-        served: { ...CHILD.served, commit: origin.commit },
-      };
       const result = run(
         { ...SCRIPT_RUN, part: `owner-cases-run.ts run, ${set} arm ${arm}` },
         [
@@ -1281,7 +1259,7 @@ describe("owner-cases-run.ts", () => {
           "run",
           bundle,
           R,
-          JSON.stringify(entry),
+          childEntry(origin.commit, set),
           arm,
           "claude",
           "--",
@@ -1693,8 +1671,7 @@ esac
   test("scored-job.sh owner-cases makes the ctl-r tree only where the source head's record runs B3, and leaves B3's run cases out where it does not", () => {
     const { label, job } = plantedJob();
     const list = { SKILL_SCENARIOS_OWNER_CASES_LIST: OWNER_CASES_B3_FIXTURE };
-    const launched = path.join(fresh("source"), "features.json");
-    writeFileSync(launched, JSON.stringify(ROLES_FEATURES_FIXTURE));
+    const launched = featuresFile(ROLES_FEATURES_FIXTURE);
     const steps = (calls: string) =>
       calls
         .split("\n")
@@ -1750,22 +1727,7 @@ esac
   // control is the first test of this describe, whose head holds no sub-owners: each run case's
   // batch starts.
   test("scored-job.sh owner-cases leaves out each run case of a source head that holds sub-owners before it starts, and prints their cells before it stops", () => {
-    const source = path.join(fresh("source"), "features.json");
-    const { features } = LABEL_FEATURES_FIXTURE;
-    writeFileSync(
-      source,
-      JSON.stringify({
-        ...LABEL_FEATURES_FIXTURE,
-        features: {
-          ...features,
-          subOwners: {
-            ...features.subOwners,
-            present: true,
-            plan: { present: true, evidence: "planted plan-check: 200 owner" },
-          },
-        },
-      })
-    );
+    const source = featuresFile(SUB_OWNERS_FEATURES_FIXTURE);
     const { repo, label, job } = plantedJob();
     const all = job(["owner-cases", "all", "--case", "infra6161-claude"], {
       PLANTED_SOURCE_FEATURES: source,

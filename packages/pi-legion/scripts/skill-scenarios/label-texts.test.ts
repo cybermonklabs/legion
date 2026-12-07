@@ -1,4 +1,4 @@
-import { beforeAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
@@ -8,17 +8,13 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
-import {
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
-import { failingStep, KEY_STEPS, realGit } from "./tree-key-fixtures";
+import { failingStep, hostToolsBin, KEY_STEPS, realGit } from "./tree-key-fixtures";
 
 // label-texts.sh is the one entry the rig calls in a label's checkout. Each row copies it into a
 // label of its own, a directory laid out as a checkout, so the row decides what that label holds.
@@ -37,11 +33,7 @@ const directory = temporaryDirectories("label-texts");
  * the program runs. */
 const HOST_TOOLS = { bash: hostTool("bash"), git: realGit };
 /** A directory of a link to each of HOST_TOOLS, first on each child's PATH (bareLabel). */
-const hostBin = temporaryDirectory("label-texts-tools");
-beforeAll(() => {
-  for (const [name, tool] of Object.entries(HOST_TOOLS))
-    if (tool !== null) symlinkSync(tool, path.join(hostBin, name));
-});
+const hostBin = hostToolsBin("label-texts-tools", HOST_TOOLS);
 
 type Environment = Record<string, string | undefined>;
 

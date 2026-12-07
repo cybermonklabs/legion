@@ -5,14 +5,14 @@
  * (`OwnerCasesLaunchRequest` `roles`, each a `LaunchRole`), which owner-cases.sh's
  * owner_cases_launch adds to the request scored-runs-contracts.ts's LaunchRequest describes.
  */
-import { isLegionRole, isStepRole } from "@legion/contracts";
+import { isLegionRole, isStepRole } from "@legion/contracts/legion-roles";
 import { z } from "zod";
 import { nonEmpty } from "./record-values";
 import { absolutePath, LaunchRequest } from "./scored-runs-contracts";
 
 /** Legion's five types of a step, one of which each role of a deployment has (packages/daemon's
  * config/roles.go builtinTypes). */
-export const STEP_TYPES = ["design", "planning", "implementation", "testing", "review"] as const;
+const STEP_TYPES = ["design", "planning", "implementation", "testing", "review"] as const;
 /** The names of the step grammar that Legion keeps for roles of its own beside its six
  * (isLegionRole): a task's sub-owner and the step role acceptance. No role of a deployment takes
  * one of them, nor one of the six (config/roles.go legionNames). */

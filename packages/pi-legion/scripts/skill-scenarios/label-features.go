@@ -111,13 +111,7 @@ func calls(root, pkg, wanted string) ([]call, error) {
 	}
 	found := []call{}
 	for _, file := range files {
-		var path []ast.Node
-		ast.Inspect(file.tree, func(node ast.Node) bool {
-			if node == nil {
-				path = path[:len(path)-1]
-				return true
-			}
-			path = append(path, node)
+		ast.PreorderStack(file.tree, nil, func(node ast.Node, stack []ast.Node) bool {
 			expression, ok := node.(*ast.CallExpr)
 			if !ok {
 				return true
@@ -134,8 +128,8 @@ func calls(root, pkg, wanted string) ([]call, error) {
 			}
 			line := positions.Position(expression.Pos()).Line
 			first, last := line, positions.Position(expression.End()).Line
-			for at := len(path) - 2; at >= 0; at-- {
-				if statement, ok := path[at].(ast.Stmt); ok {
+			for at := len(stack) - 1; at >= 0; at-- {
+				if statement, ok := stack[at].(ast.Stmt); ok {
 					first = positions.Position(statement.Pos()).Line
 					last = positions.Position(statement.End()).Line
 					break

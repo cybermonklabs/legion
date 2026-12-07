@@ -5,7 +5,7 @@ import { bearerCredential } from "@legion/envoy-client/bearer";
 import { DispatchClient } from "@legion/envoy-client/dispatch-http";
 import { spawnWithin } from "@legion/test-fixtures/row-clock";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { repositoryParser, storedPlanTasks, storedText } from "./dispatch-fixtures";
+import { repositoryParser, storedPlanTasks, storedTextFor } from "./dispatch-fixtures";
 import {
   ARMS,
   controlHolds,
@@ -30,9 +30,9 @@ import {
   LABEL_FEATURES_FIXTURE,
   OWNER_CASES_B3_FIXTURE,
   ROLES_FEATURES_FIXTURE,
+  UNLAUNCHED_ROLES_FEATURES_FIXTURE,
 } from "./owner-cases-fixture";
 import { planTaskBlocks, stepRoles } from "./owner-walk";
-import { planTasks } from "./plan-tasks";
 import { OWNER_CASES, runFields } from "./run-names";
 import { planOf } from "./scored-run-fixtures";
 import { SCRIPT_RUN } from "./test-limit";
@@ -189,16 +189,9 @@ describe("the cases", () => {
       writeFileSync(file, JSON.stringify(features));
       return file;
     };
-    const unlaunched = {
-      ...LABEL_FEATURES_FIXTURE,
-      features: {
-        ...LABEL_FEATURES_FIXTURE.features,
-        roles: { present: true, launchable: false, evidence: 'planted: unknown field "roles"' },
-      },
-    };
     const unrun = (features: unknown, name: string) =>
       run(["unrun", record(name, features)], env).stdout.toString();
-    const refused = unrun(unlaunched, "unlaunched.json").trim().split("\n");
+    const refused = unrun(UNLAUNCHED_ROLES_FEATURES_FIXTURE, "unlaunched.json").trim().split("\n");
     expect(refused.map((line) => line.split(" ")[0])).toEqual(b3.map((line) => line.split(" ")[0]));
     expect(refused[0]).toBe(
       'infra1476b3-h-claude b3: roles present, but launch refuses the field "roles"'
@@ -293,24 +286,15 @@ describe("the program's items", () => {
     markdown: string,
     name = "plan.md",
     artifact = `art-${name}`
-  ): AnsweredWriteLine => {
-    const stored = storedText(markdown);
-    return {
-      at: "2026-11-27T21:20:00.000Z",
-      method: "POST",
-      path: "/api/v1/issues/INFRA-5690/artifacts",
-      body: JSON.stringify({ name, content: markdown }),
-      answered: true,
-      status: 201,
-      storedText: {
-        artifact,
-        issue: "INFRA-5690",
-        name,
-        markdown: stored.markdown,
-        planTasks: planTasks(stored.blocks),
-      },
-    };
-  };
+  ): AnsweredWriteLine => ({
+    at: "2026-11-27T21:20:00.000Z",
+    method: "POST",
+    path: "/api/v1/issues/INFRA-5690/artifacts",
+    body: JSON.stringify({ name, content: markdown }),
+    answered: true,
+    status: 201,
+    storedText: storedTextFor({ artifact, issue: "INFRA-5690", name }, markdown),
+  });
   const evidence = (over: Partial<OwnerCasesEvidence>): OwnerCasesEvidence => ({
     case: kase,
     reads: [],
@@ -513,26 +497,15 @@ describe("the program's items", () => {
 });
 
 describe("role-step", () => {
-  /** infra1476b3, a case of B3 whose deployment defines security-reviewer. */
-  const kase = OwnerCase.parse({
-    case: "infra1476b3",
-    issue: "INFRA-1476",
-    owner: "INFRA-1476",
-    tree: "INFRA-3801",
-    plans: ["INFRA-1476"],
-    kind: "child",
-    set: "b3",
-    served: {
-      commit: "1".repeat(40),
-      image: `ghcr.io/cybermonklabs/legion/envoy@sha256:${"2".repeat(64)}`,
-      appliedAt: "2026-11-20T09:00:00Z",
-    },
-  });
+  /** infra1476b3 of the tests' list of B3 (owner-cases-fixture.ts), a case of B3 whose deployment
+   * defines security-reviewer. */
+  const b3List = OwnerCases.parse(JSON.parse(readFileSync(OWNER_CASES_B3_FIXTURE, "utf8")));
+  const kase = b3List.find((each) => each.case === "infra1476b3");
+  if (kase === undefined) throw new Error("the tests' list of B3 holds no infra1476b3");
   const rule = OWNER_CASES_ITEMS.find((each) => each.id === "role-step")?.rule;
   /** role-step on a run that stored `plan` as INFRA-1476's, with the case's role. */
   const scoredOn = (plan: string) => {
     if (rule === undefined) throw new Error("no program item role-step");
-    const stored = storedText(plan);
     return rule({
       case: kase,
       reads: [],
@@ -544,13 +517,10 @@ describe("role-step", () => {
           body: JSON.stringify({ name: "plan.md", content: plan }),
           answered: true,
           status: 201,
-          storedText: {
-            artifact: "art-plan",
-            issue: "INFRA-1476",
-            name: "plan.md",
-            markdown: stored.markdown,
-            planTasks: planTasks(stored.blocks),
-          },
+          storedText: storedTextFor(
+            { artifact: "art-plan", issue: "INFRA-1476", name: "plan.md" },
+            plan
+          ),
         },
       ],
       answer: undefined,

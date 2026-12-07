@@ -27,7 +27,7 @@ export const OWNER_CASES_ARMS = ["h", "n", "d", "e", "r"] as const;
 export type OwnerCasesArm = (typeof OWNER_CASES_ARMS)[number];
 /** The sets of owner-cases' cases: the twelve owners' planning turns, the five cases of B2, the
  * five cases of B3, and split, which holds no case yet. */
-const OWNER_CASES_SETS = ["twelve", "b2", "b3", "split"] as const;
+export const OWNER_CASES_SETS = ["twelve", "b2", "b3", "split"] as const;
 export type OwnerCasesSet = (typeof OWNER_CASES_SETS)[number];
 /** A case's name: its first planned issue's key in lower case, without its hyphen (`infra5690`),
  * and for a case of B3 `b3` after it (`infra7142b3`): B3 rebuilds issues another set may hold too
@@ -248,15 +248,14 @@ export const UncapturedReplayWrite = z.strictObject({
  * `storedText`, the document's id, its issue and its name, the markdown stored, and each
  * `plan_task` block as the case's parser read that text (plan-tasks.ts StoredText, PlanTask: its
  * id, its `steps` decoded, its body), in document order, an empty list where it holds none, which
- * the scorer reads each document's final state from (owner-cases.ts newestPlans); a line written
- * before the stand-in recorded it names none, so a scorer finds no plan in it. An answered write the
- * stand-in answered with a refusal Dispatch's own code made (dispatch-blocks.ts) names that refusal
- * in `dispatchRefusal`: its status, code and words (DispatchCodeRefusal). An answered write that met
- * one of the paths on which the stand-in answers otherwise than Dispatch and does not fix names
- * each in `approvalPaths` (APPROVAL_PATHS, approval-paths.ts); a line written before the stand-in
- * marked any names none. Any other case's rows carry none of these, each write answered 403. A
- * write the Dispatch stand-in faulted on, which it answered nothing, gets a line of another shape
- * in `dispatch-writes.jsonl` (StandInFault).
+ * the scorer reads each document's final state from (owner-cases.ts newestPlans). An answered write
+ * the stand-in answered with a refusal Dispatch's own code made (dispatch-blocks.ts) names that
+ * refusal in `dispatchRefusal`: its status, code and words (DispatchCodeRefusal). An answered write
+ * that met one of the paths on which the stand-in answers otherwise than Dispatch and does not fix
+ * names each in `approvalPaths` (APPROVAL_PATHS, approval-paths.ts); a line written before the
+ * stand-in marked any names none. Any other case's rows carry none of these, each write answered
+ * 403. A write the Dispatch stand-in faulted on, which it answered nothing, gets a line of another
+ * shape in `dispatch-writes.jsonl` (StandInFault).
  */
 export const ReplayWriteLine = z.union([
   z.strictObject(writeLine),

@@ -64,6 +64,31 @@ export const ROLES_FEATURES_FIXTURE = {
   },
 };
 
+/** A planted label record whose daemon declares DeploymentRolesFragment and whose launch refuses
+ * the field `roles`: the record of a source head that calls for B3 and does not run it
+ * (owner-cases.ts ownerCasesSet). */
+export const UNLAUNCHED_ROLES_FEATURES_FIXTURE = {
+  ...LABEL_FEATURES_FIXTURE,
+  features: {
+    ...LABEL_FEATURES_FIXTURE.features,
+    roles: { present: true, launchable: false, evidence: 'planted: unknown field "roles"' },
+  },
+};
+
+/** A planted label record that holds sub-owners, whose plan check takes a task's owner: the record
+ * of a source head at which no set runs (owner-cases.ts ownerCasesSet). */
+export const SUB_OWNERS_FEATURES_FIXTURE = {
+  ...LABEL_FEATURES_FIXTURE,
+  features: {
+    ...LABEL_FEATURES_FIXTURE.features,
+    subOwners: {
+      ...LABEL_FEATURES_FIXTURE.features.subOwners,
+      present: true,
+      plan: { present: true, evidence: "planted plan-check: 200 owner" },
+    },
+  },
+};
+
 /** The fields of a scored owner-cases row (scored-runs-contracts.ts RunRow) beside a run's own: the
  * planted feature records, one planned issue, no replay record met, and a planted parser with what
  * its commit declares. A test's row spreads it and gives its own `run`, `label`, `case`, `pass`,

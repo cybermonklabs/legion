@@ -57,6 +57,7 @@ import {
   isRefusedWrite,
   isUncapturedWrite,
   OWNER_CASES_ARMS,
+  OWNER_CASES_SETS,
   type OwnerCasesArm,
   OwnerCasesRun,
   type OwnerCasesSet,
@@ -536,7 +537,7 @@ interface UnrunSet {
 function unrunSets(rows: OwnerCasesRow[], source: LabelFeatures | undefined): UnrunSet[] {
   const head = sourceHead(rows, source);
   if (head === undefined) return [];
-  return (["twelve", "b2", "b3", "split"] as const).flatMap((set): UnrunSet[] => {
+  return OWNER_CASES_SETS.flatMap((set): UnrunSet[] => {
     const decision = ownerCasesSet(head.features, set);
     if (decision.outcome === "not run")
       return [{ set, required: decision.required, reason: decision.reason }];
@@ -545,6 +546,21 @@ function unrunSets(rows: OwnerCasesRow[], source: LabelFeatures | undefined): Un
       ? []
       : [{ set, required: true, reason: `set ${set} holds no case` }];
   });
+}
+
+/** What the cells and the arm lines read of the runs in `runsDir`, in this order: their rows
+ * (ownerCasesRows), once `counts` is checked (checkCounts), the rows by run case (rowsByRunCase),
+ * and the sets that did not run (unrunSets) with the set of their names. */
+function armInputs(
+  runsDir: string,
+  counts: Readonly<Record<string, number>> | undefined,
+  source: LabelFeatures | undefined
+) {
+  const rows = ownerCasesRows(runsDir);
+  checkCounts(counts);
+  const groups = rowsByRunCase(rows);
+  const sets = unrunSets(rows, source);
+  return { rows, groups, sets, unrun: new Set<OwnerCasesSet>(sets.map(({ set }) => set)) };
 }
 
 /** The cells of owner-cases' runs in `runsDir` (C7), in the order of the arms and their items: for
@@ -562,11 +578,7 @@ export function ownerCasesCells(
   counts?: Readonly<Record<string, number>>,
   source?: LabelFeatures
 ): CellLine[] {
-  const rows = ownerCasesRows(runsDir);
-  checkCounts(counts);
-  const groups = rowsByRunCase(rows);
-  const sets = unrunSets(rows, source);
-  const unrun = new Set<OwnerCasesSet>(sets.map(({ set }) => set));
+  const { groups, sets, unrun } = armInputs(runsDir, counts, source);
   /** The cell of `set` under `label`, of `count` required runs, none scored. */
   const unrunCell = (set: OwnerCasesSet, label: string, count: number, reason: string) =>
     CellLine.parse({
@@ -657,11 +669,7 @@ export function ownerCasesArmLines(
   counts?: Readonly<Record<string, number>>,
   source?: LabelFeatures
 ): string[] {
-  const rows = ownerCasesRows(runsDir);
-  checkCounts(counts);
-  const groups = rowsByRunCase(rows);
-  const sets = unrunSets(rows, source);
-  const unrun = new Set<OwnerCasesSet>(sets.map(({ set }) => set));
+  const { rows, groups, sets, unrun } = armInputs(runsDir, counts, source);
   /** How many of `counted` meet `records`, and each record once, after ": ". */
   const met = (
     counted: ReplayScoredRow[],

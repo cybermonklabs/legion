@@ -1,28 +1,25 @@
-import { beforeAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import {
   appendFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
-  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import path from "node:path";
 import { hostTool, requireHostTools } from "@legion/test-fixtures/host-tools";
-import {
-  temporaryDirectories,
-  temporaryDirectory,
-} from "@legion/test-fixtures/temporary-directories";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 import { OWN_CONTRACT, plantLabel } from "./daemon-standin-harness";
 import { FEATURE_PLANS, keptLabelFeatures, labelTree, readLabelFeatures } from "./label-features";
 import type { LabelFeatures } from "./label-features-contracts";
 import { ownerCasesSet } from "./owner-cases";
+import { OWNER_CASES_SETS } from "./owner-cases-contracts";
 import { OWNER_CASES_ROW_FIXTURE } from "./owner-cases-fixture";
 import { ownerCasesArmLines, ownerCasesCells } from "./owner-cases-score";
 import { RunRow } from "./scored-runs-contracts";
-import { failingStep, KEY_STEPS, realGit } from "./tree-key-fixtures";
+import { failingStep, hostToolsBin, KEY_STEPS, realGit } from "./tree-key-fixtures";
 
 const fresh = temporaryDirectories("label-features");
 /** The host's own git, go, jq and bash, read here, before any directory of a row's own goes first
@@ -31,11 +28,7 @@ const fresh = temporaryDirectories("label-features");
  * configuration it trusts and exits before the program runs. */
 const HOST_TOOLS = { git: realGit, go: hostTool("go"), jq: hostTool("jq"), bash: hostTool("bash") };
 /** A directory of a link to each of HOST_TOOLS, first on each child's PATH. */
-const hostBin = temporaryDirectory("label-features-tools");
-beforeAll(() => {
-  for (const [name, tool] of Object.entries(HOST_TOOLS))
-    if (tool !== null) symlinkSync(tool, path.join(hostBin, name));
-});
+const hostBin = hostToolsBin("label-features-tools", HOST_TOOLS);
 // The reasons plan.Supported gives these probes, word for word (packages/daemon/internal/plan
 // validate.go): quoted() writes a short key as the bare word, and Supported names every reason that
 // applies, so the two-task probe, whose tasks are both sinks, gets three.
@@ -419,7 +412,7 @@ test("a control's removed enabling sentences do not disable the source head's se
   const subOwnedFixture = planted({ on: true });
   const subOwned = readLabelFeatures(subOwnedFixture.label, subOwnedFixture.env);
   expect(subOwned.features.subOwners.present).toBe(true);
-  for (const set of ["twelve", "b2", "b3", "split"] as const)
+  for (const set of OWNER_CASES_SETS)
     expect(ownerCasesSet(subOwned.features, set)).toMatchObject({
       required: true,
       outcome: "not run",

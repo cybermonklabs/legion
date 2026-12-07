@@ -54,9 +54,9 @@
 //     requires, a `set:<set>` cell, none of its required runs scored, with the reason it did not
 //     run as `notRun` and verdict UNKNOWN: for B3 and split under `head`, of its 20 or 24 required
 //     H runs; for the twelve and B2 under each label, of the runs of the set's run cases the
-//     counts name. That head's record is the one SKILL_SCENARIOS_SOURCE_FEATURES names
-//     (scored-job.sh sets it), which every scored row's copy must be, else the scored rows' own
-//     (sourceFeaturesNamed).
+//     counts name, or, with no counts, every one. That head's record is the one
+//     SKILL_SCENARIOS_SOURCE_FEATURES names (scored-job.sh sets it), which every scored row's copy
+//     must be, else the scored rows' own (sourceFeaturesNamed).
 //   score.ts cell <runs dir> <scenario> <stage> <label> <case> <count>
 //     The one line of the cell of <case> under <label> (scored-runs.ts ownerWalkCaseCell or
 //     controllerP0CaseCell), which rig.sh's owner_walk_cell and controller_p0_cell print: a case
@@ -79,10 +79,13 @@
 //     writes introduced a block pointer Dispatch would refuse, as the replay stand-in named them
 //     on the writes' lines, by name with those pointers; and how many filings the replay stored
 //     without Dispatch's near-copy check, and how many writes it stored that add or change a check
-//     block without Dispatch's rule of a check block's attributes, over the counted runs. The
-//     line of each arm that takes runs of a set that did not run then ends with `; set <set>: not
-//     run: <reason>` for each such set, as that same source head decides it (`cells`), followed by
-//     `; verdict UNKNOWN` for a set that head requires.
+//     block without Dispatch's rule of a check block's attributes, over the counted runs. An arm
+//     left with no run case once the run cases of each set that did not run are taken out has no
+//     line: `r` where B3 does not run, and every arm where the source head holds sub-owners. The
+//     line of an arm left with run cases that takes runs of a set that did not run, `h` for B3 and
+//     split, then ends with `; set <set>: not run: <reason>` for each such set, as that same source
+//     head decides it (`cells`), followed by `; verdict UNKNOWN` for a set that head requires; a
+//     set the sub-owners leave unrun shows in its `set:<set>` cells alone.
 //   score.ts quota <runs dir> [<label> <case>]
 //     Uncapped counts of eligible controller-p0 runs: one number for the named label and case,
 //     or one tab-separated label, case and count per group with a row.json.

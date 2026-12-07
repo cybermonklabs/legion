@@ -115,10 +115,10 @@ function caseRecord(
   });
 }
 
-/** Why the run of `kase` refuses `bundle` for the roles of its deployment, or undefined: a case of
- * B3 changes one fact, that the deployment defines a role beyond Legion's own, so its bundle gives
- * the roles and the fact that names them (`world.roles`, `world.fact`), and a case of any other set
- * gives no role, so its owner's launch takes none. */
+/** Why the run of `kase` refuses `roles` and `fact`, the roles of its deployment and the fact that
+ * names them as its bundle gives them (`world.roles`, `world.fact`), or undefined: a case of B3
+ * changes one fact, that the deployment defines a role beyond Legion's own, so its bundle gives
+ * both, and a case of any other set gives no role, so its owner's launch takes none. */
 function rolesRefusal(
   kase: OwnerCase,
   roles: readonly DeploymentRole[] | undefined,
@@ -137,6 +137,9 @@ function rolesRefusal(
     : `the staged case of ${kase.case}, a case of b3, lacks ${lacked.join(", and ")}`;
 }
 
+/** `value` as JSON text on a line of its own, as each file of the run's directory holds it. */
+const json = (value: unknown) => `${JSON.stringify(value)}\n`;
+
 /** Writes each role of `roles` to the run's directory `runDir` for the owner's launch: its prompt
  * to `roles/<name>.md` and the roles, each with its file by its absolute path (LaunchRole), to
  * `roles.json`, whose path it answers. */
@@ -150,7 +153,7 @@ async function rolesFile(runDir: string, roles: readonly DeploymentRole[]): Prom
     launched.push({ name, type, promptFile });
   }
   const file = path.resolve(runDir, "roles.json");
-  await writeFile(file, `${JSON.stringify(launched)}\n`);
+  await writeFile(file, json(launched));
   return file;
 }
 
@@ -228,18 +231,18 @@ async function featuresNamed(variable: string, need: string): Promise<LabelFeatu
 
 /** Runs the owner's session, `command`, as the replay's launcher: this process's environment and
  * the replay's values (REPLAY_VARIABLES), the file of the roles its launch takes among them where
- * `roles` names one, and none inherited where it names none. The replay's bin, the first entry of
- * its PATH, holds its gh stand-in. `signal`, the replay's stop at a fault of its Dispatch stand-in
- * (rebuild.ts runStagedCase), ends the session at once: its process gets SIGTERM, on which rig.sh
- * stops what the session started (on_exit). */
+ * `rolesPath` names one, and none inherited where it names none. The replay's bin, the first entry
+ * of its PATH, holds its gh stand-in. `signal`, the replay's stop at a fault of its Dispatch
+ * stand-in (rebuild.ts runStagedCase), ends the session at once: its process gets SIGTERM, on
+ * which rig.sh stops what the session started (on_exit). */
 async function ownerSession(
   command: readonly string[],
   cwd: string,
   replay: Environment,
   signal: AbortSignal,
-  roles: string | undefined
+  rolesPath: string | undefined
 ): Promise<void> {
-  const { [REPLAY_VARIABLES.roles]: _inherited, ...inherited } = process.env;
+  const { [REPLAY_VARIABLES.roles]: _callerRoles, ...inherited } = process.env;
   const proc = Bun.spawn([...command], {
     env: {
       ...inherited,
@@ -249,7 +252,7 @@ async function ownerSession(
       [REPLAY_VARIABLES.checkout]: cwd,
       [REPLAY_VARIABLES.task]: replay.SKILL_REBUILD_TASK_FILE,
       [REPLAY_VARIABLES.session]: replay.SKILL_REBUILD_SESSION_ID,
-      ...(roles === undefined ? {} : { [REPLAY_VARIABLES.roles]: roles }),
+      ...(rolesPath === undefined ? {} : { [REPLAY_VARIABLES.roles]: rolesPath }),
     },
     stdin: "ignore",
     stdout: "inherit",
@@ -341,7 +344,6 @@ async function runCase(
             : undefined,
     }
   );
-  const json = (value: unknown) => `${JSON.stringify(value)}\n`;
   await writeFile(
     path.join(runDir, "case.json"),
     json(caseRecord(kase, bundle, arm, family, parserRecord, label, sourceFeatures, roles))

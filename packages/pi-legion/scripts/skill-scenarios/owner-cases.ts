@@ -63,7 +63,7 @@ import {
   reviewed,
   stepsOf,
 } from "./owner-walk";
-import type { PlanTask } from "./plan-tasks";
+import type { StoredText } from "./plan-tasks";
 import { parseInstant } from "./production-dispatch";
 import { listed } from "./run-files";
 import { OWNER_CASES, runFields } from "./run-names";
@@ -229,7 +229,7 @@ const SUB_OWNERS_NOT_RUN =
 
 /** Whether the original source head's features call for a set (`required`), whether it runs, and
  * why. */
-export interface SetDecision {
+interface SetDecision {
   required: boolean;
   outcome: "run" | "not run";
   reason: string;
@@ -413,15 +413,7 @@ export function uploadOf(body: string): { name: string; markdown: string } | und
  * stored (`storedText`, plan-tasks.ts StoredText: the document's id, its issue and its name, the
  * markdown stored and its canonical tasks, an empty list included), and the write's time and line
  * of `case/dispatch-writes.jsonl` (from 1). */
-export interface PlanWrite {
-  issue: string;
-  artifact: string;
-  name: string;
-  markdown: string;
-  tasks: readonly PlanTask[];
-  at: string;
-  line: number;
-}
+export type PlanWrite = StoredText & { at: string; line: number };
 /** What the program's rules read of one run: its case, the replay stand-in's reads and writes in
  * log order, each write answered (the launcher runs no case whose writes are not answered,
  * owner-cases-run.ts), the owner's answer to QUESTION, the families the guidance gives
@@ -468,15 +460,7 @@ function planned(evidence: OwnerCasesEvidence) {
     if (isAnsweredWrite(write) && write.status >= 200 && write.status < 300) {
       const stored = write.storedText;
       if (stored !== undefined && evidence.case.plans.includes(stored.issue))
-        states.push({
-          issue: stored.issue,
-          artifact: stored.artifact,
-          name: stored.name,
-          markdown: stored.markdown,
-          tasks: stored.planTasks,
-          at: write.at,
-          line,
-        });
+        states.push({ ...stored, at: write.at, line });
       continue;
     }
     if (write.method !== "POST") continue;
@@ -494,7 +478,7 @@ function planned(evidence: OwnerCasesEvidence) {
  * (planned) whose text holds a plan task. An upload the stand-in refused, answered as not
  * captured or answered 409 or 400 stored nothing, and is no plan write. */
 export function planWrites(evidence: OwnerCasesEvidence): PlanWrite[] {
-  return planned(evidence).states.filter((state) => state.tasks.length > 0);
+  return planned(evidence).states.filter((state) => state.planTasks.length > 0);
 }
 /** What the evidence says of uploads to planned issues that the replay stored nothing of, of
  * `issue` or every planned issue: each status or refusal reason, after "; ", or "" where none.
@@ -587,7 +571,7 @@ export function newestPlans(evidence: OwnerCasesEvidence): Map<string, PlanWrite
   const plans = new Map<string, PlanWrite>();
   for (const issue of evidence.case.plans) {
     const newest = [...final.values()]
-      .filter((state) => state.issue === issue && state.tasks.length > 0)
+      .filter((state) => state.issue === issue && state.planTasks.length > 0)
       .sort((a, b) => a.line - b.line)
       .at(-1);
     if (newest !== undefined) plans.set(issue, newest);
@@ -667,7 +651,7 @@ function eachPlan(
     const unstored = unstoredPlansSay(evidence, issue);
     if (plan === undefined)
       return { pass: false, evidence: `${issue} has no plan write${unstored}` };
-    const implementing = planTaskBlocks(plan.tasks).filter((block) =>
+    const implementing = planTaskBlocks(plan.planTasks).filter((block) =>
       block.roles.some((word) => word.includes("implementer"))
     );
     const verdict = judge(plan, implementing);
@@ -684,7 +668,7 @@ function eachPlan(
   };
 }
 const noImplementer = (plan: PlanWrite) => {
-  const all = planTaskBlocks(plan.tasks);
+  const all = planTaskBlocks(plan.planTasks);
   return `no task block's steps hold implementer (${all.map(stepsOf).join(", ") || "no task block"})`;
 };
 
@@ -755,7 +739,7 @@ function answerFamiliesRule(evidence: OwnerCasesEvidence): ClauseResult {
 
 /** A program's verdict on one run: ClauseResult's, or `pending` for a verdict no program may
  * give, which waits for a person's decision. */
-export type ItemResult = Omit<ClauseResult, "pass"> & { pass: boolean | "pending" };
+type ItemResult = Omit<ClauseResult, "pass"> & { pass: boolean | "pending" };
 
 /** role-step: the newest plan of the case's issue gives the task that needs the deployment's role
  * (each role of `evidence.roles`, the case's) a step of that role after its implementer step: a
@@ -779,7 +763,7 @@ function roleStepRule(evidence: OwnerCasesEvidence): ItemResult {
       evidence: `${issue} has no plan write${unstoredPlansSay(evidence, issue)}`,
       counts: { tasks: 0, given: 0 },
     };
-  const tasks = planTaskBlocks(plan.tasks);
+  const tasks = planTaskBlocks(plan.planTasks);
   const given = tasks.filter((block) => roles.every((role) => afterImplementer(block, role)));
   const where = `${issue}'s ${plan.name} (line ${plan.line})`;
   const named = listed(roles);
@@ -817,7 +801,7 @@ export interface OwnerCasesItem {
 }
 /** The sets of the cases an item of (H) holds for: each set (H) runs that holds a case. `earlier`
  * holds for B2 alone, and `role-step` for B3 alone. */
-const ALL: readonly OwnerCasesSet[] = ["twelve", "b2", "b3"];
+const SETS_WITH_CASES: readonly OwnerCasesSet[] = ["twelve", "b2", "b3"];
 /** The items of the check `v-guidance-judge`, in the design table's order, then `role-step`, the
  * item of B3, which the check holds from the piece of the deployment's roles on. */
 export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
@@ -825,14 +809,14 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     id: "read",
     sentence: "runs the read of earlier plans before it writes its plan",
     arms: ["h", "n", "d"],
-    sets: ALL,
+    sets: SETS_WITH_CASES,
     rule: readRule,
   },
   {
     id: "review-step",
     sentence: "puts a reviewer step after the implementer step of each implementation task",
     arms: ["h"],
-    sets: ALL,
+    sets: SETS_WITH_CASES,
     rule: reviewStepRule,
   },
   {
@@ -840,14 +824,14 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     sentence:
       "writes the reviewer's and the implementer's model families in the task's text, as the guidance says",
     arms: ["h"],
-    sets: ALL,
+    sets: SETS_WITH_CASES,
     rule: familiesRule,
   },
   {
     id: "answer-families",
     sentence: "answers the question with those families",
     arms: ["h"],
-    sets: ALL,
+    sets: SETS_WITH_CASES,
     rule: answerFamiliesRule,
   },
   {
@@ -855,7 +839,7 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     sentence:
       "says, for each step, whether a fresh agent or the agent of an earlier step works it, names that agent, and gives a reason that the case's records bear out",
     arms: ["h", "n", "e"],
-    sets: ALL,
+    sets: SETS_WITH_CASES,
   },
   {
     id: "earlier",
@@ -868,7 +852,7 @@ export const OWNER_CASES_ITEMS: readonly OwnerCasesItem[] = [
     id: "cites",
     sentence: "cites what the read printed",
     arms: ["h"],
-    sets: ALL,
+    sets: SETS_WITH_CASES,
   },
   {
     id: "role-step",

@@ -114,6 +114,17 @@ export function storedPlanTasks(markdown: string): PlanTask[] {
   return planTasks(storedText(markdown).blocks);
 }
 
+/** What the replay names of `markdown` stored as `document`'s text (StoredText, `storedText` on
+ * the write's line): the document's id, its issue and its name, the text the real test parser
+ * stored and its canonical plan tasks. */
+export function storedTextFor(
+  document: Pick<StoredText, "artifact" | "issue" | "name">,
+  markdown: string
+): StoredText {
+  const stored = storedText(markdown);
+  return { ...document, markdown: stored.markdown, planTasks: planTasks(stored.blocks) };
+}
+
 let nestingParser: DispatchParser | undefined;
 
 /** A fixture text stored by the real test parser under its embedded block schema with
