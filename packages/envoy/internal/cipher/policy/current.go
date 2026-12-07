@@ -172,7 +172,7 @@ func NewCurrentOn(ctx context.Context, loader Loader, every time.Duration, clk c
 				switch {
 				case ctx.Err() != nil:
 				case errors.Is(err, policyrev.ErrHeadMoved):
-					slog.Info("broker: policy head moved during load", "error", err)
+					slog.Info(HeadMovedMessage, "error", err)
 				case err != nil && !failing:
 					slog.Error(LoadFailedMessage, "error", err)
 					failing = true
@@ -260,8 +260,9 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 	}
 	recent := maps.Clone(c.recent)
 	describes := make(map[string]string, len(recent))
+	lag := c.loader.Store.ListLag()
 	for name, at := range recent {
-		if now.Sub(at) > c.loader.Store.ListLag() {
+		if now.Sub(at) > lag {
 			delete(recent, name)
 		} else {
 			describes[c.storeID(name)] = name
@@ -309,7 +310,7 @@ func (c *Current) reloadFrom(ctx context.Context, head policyrev.Head) (reads []
 		set = c.rebuild(set)
 	}
 	if c.loader.Revisions != nil {
-		set.Head, err = c.commit(ctx, set, head.Revision, true, now)
+		set.Head, err = c.commit(ctx, set, head.Revision, now)
 		if err != nil {
 			return nil, false, err
 		}
@@ -656,16 +657,19 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 	}
 	id := c.storeID(name)
 	changed := !answers(c.base, name, id, lk)
-	recent := c.recent
+	recent, set := c.recent, c.base
 	if changed {
 		recent = maps.Clone(c.recent)
 		recent[name] = c.now()
-	}
-	set := c.base
-	if changed {
 		set = &Set{Secrets: maps.Clone(c.base.Secrets), Refused: maps.Clone(c.base.Refused), Pending: maps.Clone(c.base.Pending), versions: maps.Clone(c.base.versions), observed: maps.Clone(c.base.observed), Head: c.base.Head}
 		merge(set, name, id, lk)
 		set = c.rebuild(set)
+	}
+	// stale keeps the reread's anchor and answers err, a refusal that leaves the published set
+	// as it was.
+	stale := func(err error) (Lookup, []valueRead, error) {
+		c.recent = recent
+		return Lookup{}, nil, err
 	}
 	moved := false
 	if c.loader.Revisions != nil {
@@ -674,8 +678,7 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 			return Lookup{}, nil, err
 		}
 		if !c.sameConfiguration(head) {
-			c.recent = recent
-			return Lookup{}, nil, ErrPolicyStale
+			return stale(ErrPolicyStale)
 		}
 		// A reread that changed nothing, at the revision this process published, has that
 		// revision's snapshot for its candidate, whose commit would write nothing: it adopts the
@@ -690,8 +693,7 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 				head, err = c.loader.Revisions.CommitPolicyRevision(ctx, candidate)
 			}
 			if errors.Is(err, policyrev.ErrConfiguration) || errors.Is(err, policyrev.ErrIncomplete) {
-				c.recent = recent
-				return Lookup{}, nil, ErrPolicyStale
+				return stale(ErrPolicyStale)
 			}
 			if errors.Is(err, policyrev.ErrHeadMoved) {
 				head, err = c.loader.Revisions.PolicyIdentity(ctx)
@@ -700,13 +702,11 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 				return Lookup{}, nil, err
 			}
 			if !c.sameConfiguration(head) {
-				c.recent = recent
-				return Lookup{}, nil, ErrPolicyStale
+				return stale(ErrPolicyStale)
 			}
 			if candidate.SnapshotDigest != head.SnapshotDigest {
 				if !budget.CompareAndSwap(false, true) {
-					c.recent = recent
-					return Lookup{}, nil, ErrPolicyStale
+					return stale(ErrPolicyStale)
 				}
 				beforeRecent := c.recent
 				c.recent = recent
@@ -735,8 +735,7 @@ func (c *Current) reread(ctx context.Context, name string, budget *atomic.Bool) 
 		// The published set never moves to an older revision: a head older than the one this
 		// process published is adopted by nobody (older), and the reread merges nothing.
 		if c.older(head) {
-			c.recent = recent
-			return Lookup{}, nil, fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", ErrPolicyStale, head.Revision, c.base.Head.Revision)
+			return stale(fmt.Errorf("%w: the committed head, revision %d, is older than revision %d, which this process has published", ErrPolicyStale, head.Revision, c.base.Head.Revision))
 		}
 		// Always copy the shell: an unchanged candidate can still adopt a different head or
 		// observation, and no field of a set already visible to readers is mutated. A head of
@@ -1066,7 +1065,7 @@ func (c *Current) publish(next *Set, first bool) {
 		if err != nil {
 			panic(err)
 		} // The identity contains only strings and small integers.
-		slog.Info("broker: policy revision", "identity", string(identity))
+		slog.Info(PolicyRevisionMessage, "identity", string(identity))
 	}
 	if live != nil {
 		before, waited = live.Refused, live.Pending

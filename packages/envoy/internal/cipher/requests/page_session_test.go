@@ -102,6 +102,7 @@ func benchmarkPageDecisions(b *testing.B, decisions, persons int, revoke bool) {
 		iteration++
 		records := make([]string, decisions)
 		sessions := make([]store.BrowserSessionRef, decisions)
+		shown := make([]string, decisions)
 		for k := range decisions {
 			enrollmentID, key := newEnrollment(b, m.Store, "session", fmt.Sprintf("bench-%d-%d", iteration, k), new(fixtureOperator), nil)
 			req, err := m.Create(ctx, enrollmentID, signRequest(b, m, key, "measure the lock", "SHARED_KEY"), "")
@@ -109,6 +110,7 @@ func benchmarkPageDecisions(b *testing.B, decisions, persons int, revoke bool) {
 				b.Fatalf("Create = %+v, %v; want a pending request with a record", req, err)
 			}
 			records[k] = *req.RecordID
+			shown[k] = m.scopeForDecision(ctx, records[k])
 			if sessions[k], err = m.signInToThePage(ctx, login(k)); err != nil {
 				b.Fatalf("sign %s in to the page: %v", login(k), err)
 			}
@@ -119,7 +121,7 @@ func benchmarkPageDecisions(b *testing.B, decisions, persons int, revoke bool) {
 			wg.Go(func() {
 				<-start
 				began := time.Now()
-				decision, err := m.ApplyPageDecision(ctx, records[k], true, sessions[k], m.scopeForDecision(ctx, records[k]))
+				decision, err := m.ApplyPageDecision(ctx, records[k], true, sessions[k], shown[k])
 				took := time.Since(began)
 				if err != nil || decision.State != "granted" {
 					b.Errorf("the decision of %s under %s = %+v, %v; want granted", records[k], login(k), decision, err)

@@ -77,11 +77,7 @@ func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, e
 	if m.GitHubAppFieldOff {
 		return GitHubAppNarrowing{}, ErrGitHubAppFieldRefused
 	}
-	var sent struct {
-		Owner        string   `json:"owner"`
-		Repositories []string `json:"repositories"`
-		ReadOnly     bool     `json:"read_only"`
-	}
+	var sent GitHubAppNarrowing
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&sent); err != nil {

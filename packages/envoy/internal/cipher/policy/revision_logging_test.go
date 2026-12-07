@@ -25,7 +25,7 @@ func TestEachAdoptionLogsOneCanonicalIdentity(t *testing.T) {
 	r.current()
 	var identities []policy.HeadIdentity
 	for _, record := range capture.Records() {
-		if record.Message != "broker: policy revision" {
+		if record.Message != policy.PolicyRevisionMessage {
 			continue
 		}
 		if record.Level != slog.LevelInfo || record.NumAttrs() != 1 {
@@ -72,13 +72,22 @@ func TestAMovedHeadIsNotLoggedAsAStoreFailure(t *testing.T) {
 	published := current.Get()
 	capture := &logtest.Recorder{}
 	logtest.SetDefault(t, capture)
-	view.FirstList = func() { r.retag("OTHER", policy.TagGuidance, "a peer changed the head"); mustRefresh(t, peer) }
+	// FirstList runs on the reload ticker's goroutine, so the peer's refresh sends its error here
+	// for the test's own goroutine to fail on.
+	refreshed := make(chan error, 1)
+	view.FirstList = func() {
+		r.retag("OTHER", policy.TagGuidance, "a peer changed the head")
+		refreshed <- peer.Refresh(t.Context())
+	}
 	r.clock.AwaitArmedAt(t, "the policy's first reload", r.clock.Now().Add(time.Minute))
 	r.clock.Advance(time.Minute)
+	if err := testwait.Receive(t, "the peer's refresh inside the reload's listing", refreshed); err != nil {
+		t.Fatalf("the peer's refresh inside the reload's listing: %v", err)
+	}
 	testwait.Until(t, "the ticker to log its publication outcome", func() (int, bool) {
 		records := capture.Records()
 		for _, record := range records {
-			if record.Message == "broker: policy head moved during load" || record.Message == policy.LoadFailedMessage {
+			if record.Message == policy.HeadMovedMessage || record.Message == policy.LoadFailedMessage {
 				return len(records), true
 			}
 		}
@@ -89,7 +98,7 @@ func TestAMovedHeadIsNotLoggedAsAStoreFailure(t *testing.T) {
 		if record.Message == policy.LoadFailedMessage {
 			t.Fatal("head movement was logged as a store failure")
 		}
-		if record.Message == "broker: policy head moved during load" {
+		if record.Message == policy.HeadMovedMessage {
 			if record.Level != slog.LevelInfo {
 				t.Fatalf("head movement level=%s, want INFO", record.Level)
 			}

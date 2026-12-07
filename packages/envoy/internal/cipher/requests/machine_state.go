@@ -1075,17 +1075,14 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		}
 	}
 	assignee := m.claimAssignee(ctx, enr, set, names, obj.Reason, facts)
-	tx, err := m.Store.Pool.Begin(ctx)
+	// The head first, for share, held until this commits: the request decides, and writes, only
+	// under the committed head it captured its set from (beginFenced, fence). Create is exempt from
+	// the age bound alone.
+	tx, err := m.beginFenced(ctx, set, false, pgx.TxOptions{})
 	if err != nil {
 		return Request{}, err
 	}
 	defer tx.Rollback(ctx)
-	// The head first, for share, held until this commits: the request decides, and writes, only
-	// under the committed head it captured its set from (fence). Create is exempt from the age
-	// bound alone.
-	if err := m.fence(ctx, tx, set, false); err != nil {
-		return Request{}, err
-	}
 	if err := lockPendingNames(ctx, tx, enrollmentID, sorted); err != nil {
 		return Request{}, err
 	}
@@ -1672,8 +1669,8 @@ func (r newRequest) decisionDetail() string {
 // also names pending_expires_at, the deadline its row holds, after which the sweep expires it.
 func (r newRequest) auditDetail() auditDetail {
 	detail := auditDetail{"state": r.state, "secrets": r.names(), "target": r.target().String(), "github_narrowing": r.narrowing}
-	if r.policyRevision != 0 {
-		detail["policy_revision"] = strconv.FormatInt(r.policyRevision, 10)
+	if revision := revisionText(r.policyRevision); revision != "" {
+		detail["policy_revision"] = revision
 	}
 	if r.requester.Operator != "" {
 		detail["person"] = r.requester.Operator
@@ -1700,9 +1697,7 @@ func (r newRequest) auditDetail() auditDetail {
 func (r newRequest) createdRequestLogEvent(enr enrollmentRow, created auditDetail) store.GrantLogEvent {
 	ev := grantLogEvent("request.created", "session:"+r.enrollmentID, enr)
 	ev.RequestID = r.id
-	if r.policyRevision != 0 {
-		ev.PolicyRevision = strconv.FormatInt(r.policyRevision, 10)
-	}
+	ev.PolicyRevision = revisionText(r.policyRevision)
 	ev.Service = r.requester.Service
 	ev.Secrets = make([]store.GrantLogSecret, len(r.decisions))
 	for i, d := range r.decisions {
@@ -1737,7 +1732,7 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, cr
 	detail := r.decisionDetail()
 	if _, err := tx.Exec(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until, policy_revision)
 		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second', $13)`,
-		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds, nullableRevision(r.policyRevision)); err != nil {
+		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds, nullable(r.policyRevision)); err != nil {
 		return err
 	}
 	for _, d := range r.decisions {
@@ -3034,7 +3029,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// event, a grant or an audit row.
 	tag, err := tx.Exec(ctx, `update requests set state=$2, decided_at=now(), decided_by=$3, decision_detail=$4,
 		lifetime_seconds = case when $2 = 'granted' then $5::int else lifetime_seconds end, policy_revision=$6 where id=$1 and state='pending'`,
-		requestID, next, decidedBy, nullable(detail), lifetime, nullableRevision(set.Head.Revision))
+		requestID, next, decidedBy, nullable(detail), lifetime, nullable(set.Head.Revision))
 	if err != nil {
 		return Decision{}, false, err
 	}
@@ -3056,8 +3051,8 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		}
 	}
 	rowDetail := auditDetail{"detail": detail, "record_id": recordID, "scope_digest": digest}
-	if set.Head.Revision != 0 {
-		rowDetail["policy_revision"] = set.Head.RevisionString()
+	if revision := revisionText(set.Head.Revision); revision != "" {
+		rowDetail["policy_revision"] = revision
 	}
 	if err := audit(ctx, tx, "request."+next, enr.ID, requestID, nullable(grantID), by, rowDetail); err != nil {
 		return Decision{}, false, err
@@ -3097,9 +3092,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// the route's read (grantLogEvent).
 	ev := grantLogEvent("request."+next, by, enr)
 	ev.RequestID, ev.GrantID, ev.State = requestID, grantID, next
-	if set.Head.Revision != 0 {
-		ev.PolicyRevision = set.Head.RevisionString()
-	}
+	ev.PolicyRevision = revisionText(set.Head.Revision)
 	ev.Approver, ev.DecidedBy = parsed.Approver, decidedBy
 	// lifetime_seconds is what the update above left on the row: the lifetime the grant was
 	// given, and for every other answer the one the record froze, which is what the request row
@@ -3571,23 +3564,28 @@ func deref(s *string) string {
 	return *s
 }
 
-func nullable(s string) *string {
-	if s == "" {
+// nullable is v, or nil for v's zero value, which the column then holds as null: an empty string,
+// and revision 0, a legacy or unbound record's, rather than inventing revision zero.
+func nullable[T comparable](v T) *T {
+	var zero T
+	if v == zero {
 		return nil
 	}
-	return &s
+	return &v
+}
+
+// revisionText is revision as the exact base-10 string the policy_revision audit field and
+// grant-log field carry, or "" for 0, a request of no committed revision, whose field is left
+// out.
+func revisionText(revision int64) string {
+	if revision == 0 {
+		return ""
+	}
+	return strconv.FormatInt(revision, 10)
 }
 
 func sortedCopy(s []string) []string {
 	sorted := append([]string(nil), s...)
 	sort.Strings(sorted)
 	return sorted
-}
-
-// nullableRevision leaves legacy/unbound records null rather than inventing revision zero.
-func nullableRevision(revision int64) *int64 {
-	if revision == 0 {
-		return nil
-	}
-	return &revision
 }

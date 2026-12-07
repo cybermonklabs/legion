@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/approvalload"
@@ -48,23 +47,8 @@ func runApprovalsCount(args []string, stdout, stderr io.Writer) int {
 	flags.Usage = func() { fmt.Fprintln(stderr, approvalsCountUsage) }
 	fromDay := flags.String("from", "", "the period's first UTC day, YYYY-MM-DD")
 	toDay := flags.String("to", "", "the period's last UTC day, YYYY-MM-DD, which the period holds whole")
-	// The file may come before or after the flags, as profiles check takes them: flag.Parse stops
-	// at the first argument that is not a flag, so each file is taken out and what follows it is
-	// parsed again, and a second file is a usage error rather than an argument quietly ignored.
-	var files []string
-	rest := args
-	for {
-		if err := flags.Parse(rest); err != nil {
-			return 2
-		}
-		if flags.NArg() == 0 {
-			break
-		}
-		files = append(files, flags.Arg(0))
-		rest = flags.Args()[1:]
-	}
-	if len(files) != 1 || strings.TrimSpace(files[0]) == "" {
-		flags.Usage()
+	path, ok := oneFileArg(flags, args)
+	if !ok {
 		return 2
 	}
 	from, until, err := approvalload.Period(*fromDay, *toDay)
@@ -73,7 +57,6 @@ func runApprovalsCount(args []string, stdout, stderr io.Writer) int {
 		flags.Usage()
 		return 2
 	}
-	path := strings.TrimSpace(files[0])
 	file, err := os.Open(path)
 	if err != nil {
 		fmt.Fprintf(stderr, "%s: %v\n", approvalsCountName, err)
@@ -108,8 +91,7 @@ func writeApprovals(w io.Writer, report approvalload.Report) {
 	}
 	var byName approvalload.Tally
 	for _, t := range report.Names {
-		byName.Waits += t.Waits
-		byName.PersonDecisions += t.PersonDecisions
+		byName.Add(t)
 	}
 	fmt.Fprintf(w, "by name (a wait of several names under each of them): %s\n", tally(byName))
 	for _, name := range slices.Sorted(maps.Keys(report.Names)) {

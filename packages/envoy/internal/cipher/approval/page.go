@@ -188,7 +188,7 @@ func profileViewOf(p requests.RecordProfile) profileView {
 // the requests the kind allows there. Such a secret has no profile, so the kind is the whole of
 // where an approval sends its credential.
 type proxiedView struct {
-	Name, Kind, ProxyHosts, Headers, Allow string
+	Name, Kind, ProxyHosts, ProxyHeaders, Allow string
 }
 
 // proxiedViewOf is p, a stored secret behind a kind with no profile (requests.RecordProfile with
@@ -197,7 +197,7 @@ type proxiedView struct {
 // request on its hosts, and one with an empty allow none, and the page says each rather than print
 // no rows, which would read as the other.
 func proxiedViewOf(p requests.RecordProfile) proxiedView {
-	v := proxiedView{Name: p.Name, Kind: p.Kind, ProxyHosts: hostsWords(p), Headers: strings.Join(p.Headers, ", ")}
+	v := proxiedView{Name: p.Name, Kind: p.Kind, ProxyHosts: hostsWords(p), ProxyHeaders: strings.Join(p.Headers, ", ")}
 	switch {
 	case p.Allow == nil:
 		v.Allow = "any method on any path of these hosts"
@@ -770,14 +770,13 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 	}
 	// A restricted member decides no secret request; refuse before any scope is disclosed.
 	restricted := approve && p.restrictedDecider(r.Context(), sess.Login)
-	var decided, ended, stale bool
+	var ended, stale bool
 	var refused, committed []string
 	for _, id := range decide {
 		outcome, code, made := "refused: "+requests.ErrRestrictedDecider.Error(), refusedRestricted, false
 		if !restricted {
 			outcome, code, made, ended = p.decide(r.Context(), id, approve, sess, digests[id])
 		}
-		decided = decided || made
 		if made {
 			committed = append(committed, id)
 		}
@@ -802,7 +801,7 @@ func (p *Page) ServeDecide(w http.ResponseWriter, r *http.Request, sess Session)
 	// none: what GET /signin/status answers is when a person last approved or denied something
 	// on a page (status.go), and the rollout's step 3 opens on that answer. A form resent after
 	// its records were decided, or one a person may not decide, must leave the time where it was.
-	if decided {
+	if len(committed) > 0 {
 		p.recordDecision(r.Context())
 	}
 	if ended {

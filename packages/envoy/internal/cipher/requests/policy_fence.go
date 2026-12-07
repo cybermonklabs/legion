@@ -64,8 +64,7 @@ func (m *Machine) fence(ctx context.Context, tx pgx.Tx, set *policy.Set, aged bo
 	switch {
 	case captured.Revision == 0:
 		return fmt.Errorf("%w: this process decides under no committed policy revision", policy.ErrPolicyStale)
-	case head.ProfileGeneration > captured.ProfileGeneration ||
-		head.ProfileGeneration == captured.ProfileGeneration && (head.ProfileFileDigest != captured.ProfileFileDigest || head.ConfigurationDigest != captured.ConfigurationDigest):
+	case !head.Admits(captured.ProfileGeneration, captured.ProfileFileDigest, captured.ConfigurationDigest):
 		return fmt.Errorf("%w: the committed head is profile generation %d (file %s, configuration %s), which this process, at generation %d (file %s, configuration %s), cannot reach",
 			policy.ErrPolicyStale, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest,
 			captured.ProfileGeneration, captured.ProfileFileDigest, captured.ConfigurationDigest)
@@ -111,10 +110,12 @@ func fenced[T any](ctx context.Context, m *Machine, op func(context.Context) (T,
 
 // fencedTx is a transaction whose first read took the policy head for share and held the
 // operation's captured set to it (beginFenced): the one kind of transaction a policy-driven grant
-// end is written in (endGrant), so no grant end compiles outside a fence. It keeps each end it
-// wrote, whose grant-log line commit writes once the transaction has committed.
+// end is written in (endGrant), so no grant end compiles outside a fence. It keeps the Machine
+// that began it and each end it wrote, whose grant-log line commit writes once the transaction has
+// committed.
 type fencedTx struct {
 	pgx.Tx
+	m     *Machine
 	ended []fencedEnd
 }
 
@@ -136,12 +137,12 @@ func (m *Machine) beginFenced(ctx context.Context, set *policy.Set, aged bool, o
 		_ = tx.Rollback(ctx)
 		return nil, err
 	}
-	return &fencedTx{Tx: tx}, nil
+	return &fencedTx{Tx: tx, m: m}, nil
 }
 
 // commit commits f and then logs the grant-log line of each grant end f wrote, as the grant.revoked
 // row it stands for; an end whose commit failed is not logged.
-func (f *fencedTx) commit(ctx context.Context, m *Machine) error {
+func (f *fencedTx) commit(ctx context.Context) error {
 	if err := f.Tx.Commit(ctx); err != nil {
 		return err
 	}
@@ -149,7 +150,7 @@ func (f *fencedTx) commit(ctx context.Context, m *Machine) error {
 		// The grant's own release path reads no enrollment row here, so the line names the
 		// enrollment and nothing else of the session; the route's read fills the rest in
 		// (grantLogEvent).
-		m.logGrantRow("grant.revoked", GrantEndedActor, enrollmentRow{ID: end.enrollmentID}, end.requestID, end.grantID, rawJSON(end.detail))
+		f.m.logGrantRow("grant.revoked", GrantEndedActor, enrollmentRow{ID: end.enrollmentID}, end.requestID, end.grantID, rawJSON(end.detail))
 	}
 	return nil
 }
@@ -158,11 +159,11 @@ func (f *fencedTx) commit(ctx context.Context, m *Machine) error {
 // ended a grant, so the end and its audit row commit under the fence while the operation answers
 // ErrGrantNotLive, and leaves f to its caller's rollback otherwise. A commit that fails is the
 // answer then, since the end it held did not commit.
-func (f *fencedTx) finish(ctx context.Context, m *Machine, err error) error {
+func (f *fencedTx) finish(ctx context.Context, err error) error {
 	if err != nil && len(f.ended) == 0 {
 		return err
 	}
-	if commitErr := f.commit(ctx, m); commitErr != nil {
+	if commitErr := f.commit(ctx); commitErr != nil {
 		return commitErr
 	}
 	return err
@@ -217,5 +218,5 @@ func (m *Machine) endFenced(ctx context.Context, set *policy.Set, facts projectF
 	if err := m.factsHeld(facts); err != nil {
 		return err
 	}
-	return tx.finish(ctx, m, m.endGrant(ctx, tx, grantID, reason))
+	return tx.finish(ctx, m.endGrant(ctx, tx, grantID, reason))
 }

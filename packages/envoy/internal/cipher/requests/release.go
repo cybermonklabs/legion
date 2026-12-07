@@ -451,8 +451,8 @@ func releasedNames(read []releasedName) []string {
 // (recheckStoredSources), whose end of the grant commits in this transaction.
 func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked grantRelease, use grantUse) error {
 	fields := use.recorded(checked.reason)
-	if checked.set.Head.Revision != 0 {
-		fields = append(fields, recordedField{"policy_revision", checked.set.Head.RevisionString()})
+	if revision := revisionText(checked.set.Head.Revision); revision != "" {
+		fields = append(fields, recordedField{"policy_revision", revision})
 	}
 	detail := make(auditDetail, len(fields))
 	attrs := make([]any, 0, 6+2*len(fields))
@@ -469,7 +469,7 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	}
 	defer tx.Rollback(ctx)
 	if err := m.recheckStoredSources(ctx, tx, grantID, checked.granted); err != nil {
-		return tx.finish(ctx, m, err)
+		return tx.finish(ctx, err)
 	}
 	if _, err := tx.Exec(ctx, `select 1 from grants where id=$1 for share`, grantID); err != nil {
 		return err
@@ -487,7 +487,7 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := audit(ctx, tx.Tx, "grant.used", checked.enrollmentID, checked.requestID, &grantID, "session:"+checked.enrollmentID, detail); err != nil {
 		return err
 	}
-	if err := tx.commit(ctx, m); err != nil {
+	if err := tx.commit(ctx); err != nil {
 		return err
 	}
 	m.logger().Info(ReleasedMessage, attrs...)

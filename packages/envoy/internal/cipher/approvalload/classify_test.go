@@ -233,7 +233,7 @@ func (s *scene) newWait(id, enr string, at time.Time, lifetime int, sc scope, na
 func (s *scene) granted(id, enr string, at time.Time, decidedBy string, lifetime int) {
 	s.t.Helper()
 	actor := decidedBy
-	if PersonDecider(decidedBy) {
+	if personDecider(decidedBy) {
 		actor = "human:" + decidedBy
 	}
 	s.add(s.f.granted, at, map[string]any{"request_id": id, "enrollment_id": enr, "decided_by": decidedBy, "actor": actor, "lifetime_seconds": lifetime})
@@ -243,7 +243,7 @@ func (s *scene) granted(id, enr string, at time.Time, decidedBy string, lifetime
 func (s *scene) deniedBy(id, enr string, at time.Time, decidedBy string) {
 	s.t.Helper()
 	actor := decidedBy
-	if PersonDecider(decidedBy) {
+	if personDecider(decidedBy) {
 		actor = "human:" + decidedBy
 	}
 	s.add(s.f.denied, at, map[string]any{"request_id": id, "enrollment_id": enr, "decided_by": decidedBy, "actor": actor})

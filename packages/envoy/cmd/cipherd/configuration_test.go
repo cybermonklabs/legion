@@ -27,7 +27,7 @@ func configurationBrokerEnv(t *testing.T, database string, values map[string]str
 
 func adoptedIdentity(t *testing.T, broker *brokerProcess) policy.HeadIdentity {
 	t.Helper()
-	lines := recordsWith(broker.Boot, "broker: policy revision", nil)
+	lines := recordsWith(broker.Boot, policy.PolicyRevisionMessage, nil)
 	if len(lines) != 1 {
 		t.Fatalf("adoption lines=%d, want one before listening; boot:\n%s", len(lines), broker.Boot)
 	}

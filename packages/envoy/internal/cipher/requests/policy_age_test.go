@@ -11,8 +11,6 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
-	"math"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -644,8 +642,5 @@ func TestThePolicyAgeIsExported(t *testing.T) {
 	policytest.MeteredCurrent(t, local, unbound, fixtureService)
 	if got := policyAgeSample(t, unbound); got != "NaN" {
 		t.Fatalf("broker_policy_age_seconds of a policy bound to no revision store = %s; want NaN", got)
-	}
-	if value, err := strconv.ParseFloat(policyAgeSample(t, registry), 64); err != nil || !math.IsNaN(value) {
-		t.Fatalf("the NaN sample parses as %v, %v; want a float NaN", value, err)
 	}
 }

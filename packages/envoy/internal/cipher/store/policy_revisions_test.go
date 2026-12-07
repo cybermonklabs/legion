@@ -101,10 +101,7 @@ func TestPolicyRevisionTransactionHoldsItsInvariants(t *testing.T) {
 			case "unchanged":
 				candidate.SnapshotDigest = first.SnapshotDigest
 			case "failed_insert":
-				_, err := st.Pool.Exec(t.Context(), `create function reject_revision() returns trigger language plpgsql as $$ begin raise exception 'fixture insert refused'; end $$; create trigger reject_revision before insert on policy_revisions for each row execute function reject_revision()`)
-				if err != nil {
-					t.Fatal(err)
-				}
+				storetest.RejectRevisions(t, st)
 			}
 			_, err = st.CommitPolicyRevision(t.Context(), candidate)
 			if name == "failed_insert" {

@@ -96,6 +96,17 @@ const LoadFailedMessage = "agent secret policy load failed; previous policy kept
 // describes reads this line.
 const LoadRecoveredMessage = "agent secret policy load succeeded again"
 
+// HeadMovedMessage is the line the reload NewCurrent runs writes, at INFO, with the error, in
+// place of LoadFailedMessage, for a reload whose commit was refused because the policy head moved
+// while the load ran (policyrev.ErrHeadMoved): the previous policy stays in force, and the line
+// neither starts nor ends a run of failed reloads.
+const HeadMovedMessage = "broker: policy head moved during load"
+
+// PolicyRevisionMessage is the line Current writes, at INFO, when it publishes a set of a
+// committed revision other than the one it published before, its first among them: identity, the
+// set's head identity (HeadIdentity) as its RFC 8785 text, the object `broker policy-head` prints.
+const PolicyRevisionMessage = "broker: policy revision"
+
 // ValueReadFailedMessage is the line Current writes, at WARN, when it reads a type secret's stored
 // value to decode it (ReasonValueMalformed) and the read fails while that secret's reads had not
 // been failing: name (the secret's whole name in the store), version (the version of the value it
@@ -355,8 +366,8 @@ func ValidGroupOwner(owner string) bool {
 type Loader struct {
 	// Revisions binds publication to the database head before the first load: the broker's
 	// store (internal/cipher/store). Nil is reserved for parser/policy-only fixtures.
+	Revisions Revisions
 	// Configuration is the boot's shared resolved descriptor.
-	Revisions     Revisions
 	Configuration Configuration
 	// Store lists, describes and reads the secrets: the store the registry opened for
 	// BROKER_SECRETS_STORE (secretstore/backends), the memory store in local runs and tests. Its

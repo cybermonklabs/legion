@@ -806,7 +806,7 @@ func (m *Machine) proxyGrantsOfEnrollment(ctx context.Context, set *policy.Set, 
 				return nil, err
 			}
 		}
-		return nil, tx.finish(ctx, m, restrictedMember())
+		return nil, tx.finish(ctx, restrictedMember())
 	}
 	withheld, err := m.withheldOf(ctx, enrollmentID)
 	if err != nil {

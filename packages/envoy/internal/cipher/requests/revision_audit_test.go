@@ -3,8 +3,10 @@ package requests
 import (
 	"encoding/json"
 	"log/slog"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
@@ -28,7 +30,7 @@ func TestEachDecisionAndReleaseRecordsItsRevision(t *testing.T) {
 			}
 			creation := m.Policy.Get().Head.RevisionString()
 			if row == "approval" || row == "denial" {
-				fixtureStore(m).Put(policytest.Secret("ANOTHER", "ada@example.com", "agent", "v"))
+				fixtureStore(m).Put(policytest.Secret("ANOTHER", "ada@example.com", policy.TierAgent, "v"))
 				if err := m.Policy.Refresh(t.Context()); err != nil {
 					t.Fatal(err)
 				}
@@ -90,8 +92,12 @@ func TestEachDecisionAndReleaseRecordsItsRevision(t *testing.T) {
 			if count != wantRows {
 				t.Fatalf("audit rows=%d want=%d", count, wantRows)
 			}
-			if row == "release" && len(capture.Lines("policy_revision="+want)) == 0 {
-				t.Fatalf("release line lacks revision: %s", capture)
+			// The release's own line, ReleasedMessage, names the revision: the request.created
+			// line names one too, so no other line can stand in for it.
+			if row == "release" {
+				if released := capture.Lines(ReleasedMessage); strings.Count(released, "\n") != 1 || !strings.Contains(released, "policy_revision="+want) {
+					t.Fatalf("the release line %q does not name policy_revision=%s; log:\n%s", released, want, capture)
+				}
 			}
 		})
 	}

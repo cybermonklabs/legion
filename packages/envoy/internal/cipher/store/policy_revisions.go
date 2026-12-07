@@ -110,8 +110,7 @@ func (s *Store) CommitPolicyRevision(ctx context.Context, candidate policyrev.Ca
 			return err
 		}
 		if head.Revision != 0 {
-			if candidate.ProfileGeneration < head.ProfileGeneration || candidate.ProfileGeneration == head.ProfileGeneration &&
-				(candidate.ProfileFileDigest != head.ProfileFileDigest || candidate.ConfigurationDigest != head.ConfigurationDigest) {
+			if !head.Admits(candidate.ProfileGeneration, candidate.ProfileFileDigest, candidate.ConfigurationDigest) {
 				return fmt.Errorf("%w: candidate generation=%d file=%s configuration=%s; head revision=%d generation=%d file=%s configuration=%s",
 					policyrev.ErrConfiguration, candidate.ProfileGeneration, candidate.ProfileFileDigest, candidate.ConfigurationDigest,
 					head.Revision, head.ProfileGeneration, head.ProfileFileDigest, head.ConfigurationDigest)

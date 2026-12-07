@@ -12,7 +12,6 @@
 package requests
 
 import (
-	"context"
 	"crypto/ecdsa"
 	"errors"
 	"strings"
@@ -28,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -191,27 +189,20 @@ type atExpiry struct {
 	short    time.Duration
 }
 
-// askAtExpiry asks compact on s's session while the test holds the policy head for update, so the
-// first transaction of the ask that reads the head, the reuse's fenced one where the grant is a
-// candidate (beginFenced), waits on it at that read. Once that transaction waits
-// (storetest.AwaitLockWaiters, through pg_blocking_pids), the grant's expiry is set to the start
-// pg_stat_activity reads for it, which is the now() every statement of that transaction reads,
-// plus b.lifetime seconds less b.short, and the head is let go: the reuse's lookup then compares
-// the expiry with the very instant it was set from, so no clock of the test's runs between the
-// two. It answers the ask and the expiry it set.
+// askAtExpiry asks compact on s's session while the test holds the policy head for update
+// (heldHead), so the first transaction of the ask that reads the head, the reuse's fenced one
+// where the grant is a candidate (beginFenced), waits on it at that read. Once that transaction
+// waits (storetest.AwaitLockWaiters, through pg_blocking_pids), the grant's expiry is set to the
+// start pg_stat_activity reads for it, which is the now() every statement of that transaction
+// reads, plus b.lifetime seconds less b.short, and the head is let go: the reuse's lookup then
+// compares the expiry with the very instant it was set from, so no clock of the test's runs
+// between the two. It answers the ask and the expiry it set.
 func askAtExpiry(t *testing.T, s *coverScene, compact string, b atExpiry) (Request, time.Time, error) {
 	t.Helper()
 	ctx := t.Context()
-	holder, err := s.m.Store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the head's holder: %v", err)
-	}
-	defer func() { _ = holder.Rollback(context.Background()) }()
-	if _, err := holder.Exec(ctx, `select 1 from policy_head where singleton for update`); err != nil {
-		t.Fatalf("hold the policy head: %v", err)
-	}
+	holder, waiting := heldHead(t, s.m)
 	answered := onItsOwn(func() (Request, error) { return s.m.Create(ctx, s.enr, compact, "") })
-	waiter := storetest.AwaitLockWaiters(t, s.m.Store.Pool, holder, 1)[0]
+	waiter := waiting()
 	var expiry time.Time
 	if err := s.m.Store.Pool.QueryRow(ctx, `update grants g set expires_at = a.xact_start + make_interval(secs => $3) - $4::bigint * interval '1 microsecond'
 		from pg_stat_activity a where a.pid = $2 and g.id = $1 returning g.expires_at`, s.grant, int32(waiter), b.lifetime, b.short.Microseconds()).Scan(&expiry); err != nil {

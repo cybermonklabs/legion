@@ -451,19 +451,17 @@ func (g *graph) collect(file *ast.File, body ast.Node, params *ast.FieldList) (f
 	ast.Inspect(body, func(n ast.Node) bool {
 		switch x := n.(type) {
 		case *ast.ValueSpec:
-			if t, ok := x.Type.(*ast.Ident); ok {
-				for _, name := range x.Names {
-					locals[name.Name] = t.Name
-				}
-			}
 			if t := qualifiedType(x.Type); t != "" {
 				for _, name := range x.Names {
 					info.declared[name.Name] = t
 				}
 			}
-			if t, ok := x.Type.(*ast.Ident); ok && t.Name == "bool" && len(x.Values) == 0 {
+			if t, ok := x.Type.(*ast.Ident); ok {
 				for _, name := range x.Names {
-					info.assigned[name.Name] = append(info.assigned[name.Name], ast.NewIdent("false"))
+					locals[name.Name] = t.Name
+					if t.Name == "bool" && len(x.Values) == 0 {
+						info.assigned[name.Name] = append(info.assigned[name.Name], ast.NewIdent("false"))
+					}
 				}
 			}
 		case *ast.AssignStmt:

@@ -110,32 +110,11 @@ func headOf(t *testing.T, m *Machine) policyrev.Head {
 	return head
 }
 
-// commitThrough runs change, an edit of the store, and ahead's full load, which commits the
-// revision it makes and so moves the head, and answers that head. It fails nothing itself, for a
-// hook that runs off the test's goroutine; moveHead is the test's own.
-func commitThrough(ctx context.Context, m *Machine, ahead *policy.Current, change func()) (policyrev.Head, error) {
-	before, err := store.ReadPolicyIdentity(ctx, m.Store.Pool)
-	if err != nil {
-		return policyrev.Head{}, err
-	}
-	change()
-	if err := ahead.Refresh(ctx); err != nil {
-		return policyrev.Head{}, err
-	}
-	head, err := store.ReadPolicyIdentity(ctx, m.Store.Pool)
-	if err != nil {
-		return policyrev.Head{}, err
-	}
-	if head.Revision <= before.Revision {
-		return policyrev.Head{}, errors.New("the other replica's load committed no new revision")
-	}
-	return head, nil
-}
-
-// moveHead is commitThrough on the test's goroutine, failing t when no revision commits.
+// moveHead is policytest.CommitThrough on the test's goroutine, over m's store, failing t when no
+// revision commits.
 func moveHead(t *testing.T, m *Machine, ahead *policy.Current, change func()) policyrev.Head {
 	t.Helper()
-	head, err := commitThrough(t.Context(), m, ahead, change)
+	head, err := policytest.CommitThrough(t.Context(), m.Store, ahead, change)
 	if err != nil {
 		t.Fatalf("move the head: %v", err)
 	}
@@ -655,7 +634,7 @@ func TestAReplicaThatIsStillBehindAfterOneLoadRefusesPolicyStale(t *testing.T) {
 			published := s.m.Policy.Get()
 			var again error
 			s.view.FirstList = func() {
-				_, again = commitThrough(t.Context(), s.m, s.ahead, func() { unrelated(s.local, "MOVED_AGAIN") })
+				_, again = policytest.CommitThrough(t.Context(), s.m.Store, s.ahead, func() { unrelated(s.local, "MOVED_AGAIN") })
 			}
 			before := committedOf(t, s.m)
 			lists := s.view.ListCount.Load()
@@ -687,7 +666,7 @@ func TestAReplicaThatIsStillBehindAfterOneLoadRefusesPolicyStale(t *testing.T) {
 		var once sync.Once
 		m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
 			once.Do(func() {
-				_, moved = commitThrough(ctx, m, s.ahead, func() { unrelated(s.local, "MOVED_DURING_THE_MINT") })
+				_, moved = policytest.CommitThrough(ctx, m.Store, s.ahead, func() { unrelated(s.local, "MOVED_DURING_THE_MINT") })
 			})
 			return secrets.Minted{Value: "minted-access-token"}, nil
 		}}
@@ -695,7 +674,7 @@ func TestAReplicaThatIsStillBehindAfterOneLoadRefusesPolicyStale(t *testing.T) {
 		m.GiveBacks = map[string]GiveBack{policy.TypeGoogleLogin: func(_ context.Context, _, value, _ string) { gaveBack <- value }}
 		var again error
 		s.view.FirstList = func() {
-			_, again = commitThrough(t.Context(), m, s.ahead, func() { unrelated(s.local, "MOVED_AGAIN") })
+			_, again = policytest.CommitThrough(t.Context(), m.Store, s.ahead, func() { unrelated(s.local, "MOVED_AGAIN") })
 		}
 		before := committedOf(t, m)
 		lists := s.view.ListCount.Load()
@@ -761,7 +740,7 @@ func TestThePolicyMovesBetweenTheChainCheckAndTheFence(t *testing.T) {
 			m.Secrets = countedReads{Reader: m.Secrets, source: memory.Source(policytest.ID("DEEL_API_KEY")), reads: &reads}
 			var moved error
 			arm := armedFetch(m, func(ctx context.Context) {
-				_, moved = commitThrough(ctx, m, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300")) })
+				_, moved = policytest.CommitThrough(ctx, m.Store, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagJudge, "300")) })
 			})
 			compact := signJudgeable(t, m, key, "post the release notes", 600, "DEEL_API_KEY")
 			arm()
@@ -831,7 +810,7 @@ func TestReuseHoldsTheRevisionFenceWithoutChangingTheOriginalDecision(t *testing
 			if row == "paused_race" {
 				var moved error
 				arm := armedFetch(m, func(ctx context.Context) {
-					_, moved = commitThrough(ctx, m, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagRequesters, "bob@example.com")) })
+					_, moved = policytest.CommitThrough(ctx, m.Store, s.ahead, func() { s.local.Put(retagged(t, s.local, "DEEL_API_KEY", policy.TagRequesters, "bob@example.com")) })
 				})
 				arm()
 				got, err := m.Create(t.Context(), enr, compact, "")
@@ -1006,7 +985,7 @@ func TestAMissPathRereadThatFindsThePolicyStaleRefusesCreate(t *testing.T) {
 	}
 	var again error
 	s.view.FirstList = func() {
-		_, again = commitThrough(t.Context(), m, s.ahead, func() { unrelated(s.local, "MOVED_AGAIN") })
+		_, again = policytest.CommitThrough(t.Context(), m.Store, s.ahead, func() { unrelated(s.local, "MOVED_AGAIN") })
 	}
 	compact := signRequest(t, m, key, "use the new key", "NEW_KEY")
 	before, lists := committedOf(t, m), s.view.ListCount.Load()

@@ -431,9 +431,7 @@ func TestAFailedCommitKeepsTheSetAndTheLoadTime(t *testing.T) {
 	c := r.current()
 	before, head := c.Get(), r.head()
 	r.retag("KEY", policy.TagTier, policy.TierHuman)
-	if _, err := r.st.Pool.Exec(t.Context(), `create function reject_revision() returns trigger language plpgsql as $$ begin raise exception 'fixture insert refused'; end $$; create trigger reject_revision before insert on policy_revisions for each row execute function reject_revision()`); err != nil {
-		t.Fatal(err)
-	}
+	storetest.RejectRevisions(t, r.st)
 	r.clock.Advance(time.Minute)
 	if err := c.Refresh(t.Context()); err == nil {
 		t.Fatal("failed commit returned success")
@@ -646,9 +644,7 @@ func TestOnlyAFullyLoadedProfileGenerationCanActivate(t *testing.T) {
 			case "failed_describe":
 				r.secrets.FailNext("describe", errors.New("fixture failed describe"))
 			case "failed_commit":
-				if _, err := r.st.Pool.Exec(t.Context(), `create function reject_revision() returns trigger language plpgsql as $$ begin raise exception 'fixture insert refused'; end $$; create trigger reject_revision before insert on policy_revisions for each row execute function reject_revision()`); err != nil {
-					t.Fatal(err)
-				}
+				storetest.RejectRevisions(t, r.st)
 			}
 			if row == "partial_reread" {
 				candidate := policyrev.Candidate{Base: head.Revision, SnapshotDigest: "new", ProfileGeneration: 1, ConfigurationDigest: head.ConfigurationDigest}

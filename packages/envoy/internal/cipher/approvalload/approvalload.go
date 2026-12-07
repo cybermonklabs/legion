@@ -63,6 +63,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/oidc"
 )
@@ -107,6 +108,12 @@ type Tally struct {
 	Waits, PersonDecisions int
 }
 
+// Add adds other's waits and person decisions to t.
+func (t *Tally) Add(other Tally) {
+	t.Waits += other.Waits
+	t.PersonDecisions += other.PersonDecisions
+}
+
 // ClassTally is one class's row: its waits and their person decisions, and the part of them
 // whose keys are legacy, scope-unverified.
 type ClassTally struct {
@@ -141,22 +148,22 @@ type Report struct {
 	OutsideWaits int
 }
 
-// ErrPeriod is the refusal of a period that is not two days, from no later than to.
-var ErrPeriod = errors.New("the period is two UTC days, YYYY-MM-DD, from no later than to")
+// errPeriod is the refusal of a period that is not two days, from no later than to.
+var errPeriod = errors.New("the period is two UTC days, YYYY-MM-DD, from no later than to")
 
 // Period is the UTC days from and to as the half-open period Count reads: [from 00:00, the day
-// after to 00:00). It refuses a day that is not a date, and a to before from (ErrPeriod).
+// after to 00:00). It refuses a day that is not a date, and a to before from (errPeriod).
 func Period(from, to string) (time.Time, time.Time, error) {
 	start, err := time.Parse(time.DateOnly, from)
 	if err != nil {
-		return time.Time{}, time.Time{}, fmt.Errorf("%w: from %q is no date", ErrPeriod, from)
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: from %q is no date", errPeriod, from)
 	}
 	end, err := time.Parse(time.DateOnly, to)
 	if err != nil {
-		return time.Time{}, time.Time{}, fmt.Errorf("%w: to %q is no date", ErrPeriod, to)
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: to %q is no date", errPeriod, to)
 	}
 	if end.Before(start) {
-		return time.Time{}, time.Time{}, fmt.Errorf("%w: to %s is before from %s", ErrPeriod, to, from)
+		return time.Time{}, time.Time{}, fmt.Errorf("%w: to %s is before from %s", errPeriod, to, from)
 	}
 	return start, end.AddDate(0, 0, 1), nil
 }
@@ -180,13 +187,14 @@ var countedKinds = []string{kindCreated, kindGranted, kindDenied, kindCancelled,
 // sessionActor opens the actor of what a session did itself (session:<enrollment id>).
 const sessionActor = "session:"
 
-// PersonDecider reports whether decidedBy, a request.granted or request.denied line's
+// personDecider reports whether decidedBy, a request.granted or request.denied line's
 // decided_by, is a person's login: the email address the approval page signed the person in with,
 // which is what the broker records as deciding for a person (oidc.WorkspaceLogin, oidc.EmailShape).
-// The judge's actor, the broker's own actors, a session's actor and an empty decider are none.
-// Actor prefixes stay excluded even when their suffix has an email address's shape.
-func PersonDecider(decidedBy string) bool {
-	if strings.HasPrefix(decidedBy, "broker:") || strings.HasPrefix(decidedBy, "judge:") || strings.HasPrefix(decidedBy, sessionActor) {
+// The judge's actor (record.JudgeLogin), the broker's own actors, a session's actor and an empty
+// decider are none. Actor prefixes stay excluded even when their suffix has an email address's
+// shape.
+func personDecider(decidedBy string) bool {
+	if _, judged := record.JudgeLogin(decidedBy); judged || strings.HasPrefix(decidedBy, "broker:") || strings.HasPrefix(decidedBy, sessionActor) {
 		return false
 	}
 	return oidc.EmailShape.MatchString(decidedBy)
@@ -275,7 +283,7 @@ func Count(input io.Reader, from, until time.Time) (Report, error) {
 			if r != nil && ev.Kind == kindDenied {
 				r.denied = true
 			}
-			if !PersonDecider(ev.DecidedBy) {
+			if !personDecider(ev.DecidedBy) {
 				continue
 			}
 			if r == nil || !r.wait {
@@ -303,19 +311,15 @@ func Count(input io.Reader, from, until time.Time) (Report, error) {
 
 // count adds tally to the wait r's rows: the totals, its class's, and each of its names'.
 func (report *Report) count(r *request, tally Tally) {
-	add := func(into *Tally) {
-		into.Waits += tally.Waits
-		into.PersonDecisions += tally.PersonDecisions
-	}
-	add(&report.Total)
-	add(&report.Classes[r.class].All)
+	report.Total.Add(tally)
+	report.Classes[r.class].All.Add(tally)
 	if r.legacy {
-		add(&report.Classes[r.class].ScopeUnverified)
+		report.Classes[r.class].ScopeUnverified.Add(tally)
 		report.WithoutScope += tally.Waits
 	}
 	for _, name := range r.names {
 		t := report.Names[name]
-		add(&t)
+		t.Add(tally)
 		report.Names[name] = t
 	}
 }

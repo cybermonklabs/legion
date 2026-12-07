@@ -42,17 +42,7 @@ func NewStoreReads(r *metrics.Registry) *metrics.Counter {
 // registered once NewCurrent has, after NewStoreReads, whose counter the first load already
 // counts through. The labels are store metadata the owners write, never a caller's text, and
 // never a value.
-//
-// Beside it go the two policy gauges: broker_policy_revision, the revision c has adopted, and
-// broker_policy_age_seconds, the age of the shared full-validation observation of that revision
-// (policyAge).
 func NewUnservableSecrets(r *metrics.Registry, c *Current) {
-	r.NewGaugeFunc("broker_policy_revision", "The complete policy revision this process has adopted; zero means none.", func() int64 {
-		return c.Get().Head.Revision
-	})
-	r.NewFloatGaugeFunc("broker_policy_age_seconds",
-		"Seconds since the listing start of the shared full-validation observation of the policy revision this process has adopted; NaN when no observation of that revision exists or the head could not be read.",
-		c.policyAge)
 	r.NewGaugeSetFunc("broker_unservable_secrets",
 		"Secrets under the namespace the policy refuses to serve, one series of value 1 each, by the secret's store id, the reason and its owner tag (empty when that tag is missing or malformed).",
 		func() []metrics.GaugeSample {
@@ -66,6 +56,19 @@ func NewUnservableSecrets(r *metrics.Registry, c *Current) {
 			}
 			return samples
 		})
+}
+
+// NewPolicyGauges registers the two policy gauges on r, read from c at each scrape:
+// broker_policy_revision, the revision c has adopted, and broker_policy_age_seconds, the age of
+// the shared full-validation observation of that revision (policyAge). It is registered beside
+// NewUnservableSecrets, on the Current NewCurrent answered.
+func NewPolicyGauges(r *metrics.Registry, c *Current) {
+	r.NewGaugeFunc("broker_policy_revision", "The complete policy revision this process has adopted; zero means none.", func() int64 {
+		return c.Get().Head.Revision
+	})
+	r.NewFloatGaugeFunc("broker_policy_age_seconds",
+		"Seconds since the listing start of the shared full-validation observation of the policy revision this process has adopted; NaN when no observation of that revision exists or the head could not be read.",
+		c.policyAge)
 }
 
 // policyAgeRead bounds the scrape's read of the head (policyAge), so a database that does not

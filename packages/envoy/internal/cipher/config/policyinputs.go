@@ -77,15 +77,13 @@ type PolicyInputs struct {
 	Defaulted []string
 }
 
-// registeredServices is the policy's service-name set, sorted and each once: the services
-// BROKER_SERVICES binds accounts to and those the identity providers register. It is the
-// descriptor's registered_services and the Loader's service registry alike (cmd/cipherd's
-// serviceNames reads it from Config.PolicyConfiguration). Which account proves which service is
-// identity, and stays out of it.
+// registeredServices is the policy's service names: the services BROKER_SERVICES binds accounts to
+// and those the identity providers register, which LoadPolicyInputs' Resolved sorts and keeps each
+// once. It is the descriptor's registered_services and the Loader's service registry alike
+// (cmd/cipherd's serviceNames reads it from Config.PolicyConfiguration). Which account proves which
+// service is identity, and stays out of it.
 func registeredServices(servicesByAccount map[string]string, providerServices []string) []string {
-	services := slices.AppendSeq(slices.Clone(providerServices), maps.Values(servicesByAccount))
-	slices.Sort(services)
-	return slices.Compact(services)
+	return slices.AppendSeq(slices.Clone(providerServices), maps.Values(servicesByAccount))
 }
 
 // LoadPolicyInputs reads every setting the policy descriptor needs (PolicySettings) with the

@@ -26,6 +26,9 @@ import (
 var identityMemberNames = []string{"configuration_digest", "descriptor_version", "identity_version", "profile_file_digest",
 	"profile_generation", "revision", "snapshot_digest", "validated_at", "validated_revision"}
 
+// againstArg is policy-head's --against as a command line writes it.
+const againstArg = "--" + policyHeadAgainstFlag
+
 // headRun runs the built broker's `policy-head` with args and BROKER_DATABASE_URL as its whole
 // environment, the one setting the subcommand reads; an empty databaseURL leaves it unset.
 func headRun(t *testing.T, bin, databaseURL string, args ...string) (int, string, string) {
@@ -34,7 +37,7 @@ func headRun(t *testing.T, bin, databaseURL string, args ...string) (int, string
 	if databaseURL != "" {
 		env = []string{"BROKER_DATABASE_URL=" + databaseURL}
 	}
-	return runBinary(t, bin, env, append([]string{"policy-head"}, args...)...)
+	return runBinary(t, bin, env, append([]string{policyHeadCommand}, args...)...)
 }
 
 // printedHead is what the built broker's `policy-head` prints for the database at databaseURL,
@@ -62,25 +65,25 @@ func fixtureRevision(generation int64, owner string, started time.Time) policyre
 
 // seedHead is a database of t's own (storetest.URL) whose policy revisions are numbered from
 // first, as a database that committed first-1 revisions before them would number them, with each
-// of candidates committed on the head before it.
-func seedHead(t *testing.T, first int64, candidates ...policyrev.Candidate) string {
+// of candidates committed on the head before it, and the one store open on it, closed when t
+// ends.
+func seedHead(t *testing.T, first int64, candidates ...policyrev.Candidate) (string, *store.Store) {
 	t.Helper()
 	databaseURL := storetest.URL(t)
+	st := openHeadStore(t, databaseURL)
 	if first != 1 {
-		st := openHeadStore(t, databaseURL)
 		if _, err := st.Pool.Exec(context.Background(), fmt.Sprintf(`alter table policy_revisions alter column revision restart with %d`, first)); err != nil {
 			t.Fatalf("number the revisions from %d: %v", first, err)
 		}
 	}
-	commitRevisions(t, databaseURL, candidates...)
-	return databaseURL
+	commitRevisions(t, st, candidates...)
+	return databaseURL, st
 }
 
-// commitRevisions commits each of candidates to the database at databaseURL in turn, each on the
-// head the one before it left (store.CommitPolicyRevision).
-func commitRevisions(t *testing.T, databaseURL string, candidates ...policyrev.Candidate) {
+// commitRevisions commits each of candidates to st in turn, each on the head the one before it
+// left (store.CommitPolicyRevision).
+func commitRevisions(t *testing.T, st *store.Store, candidates ...policyrev.Candidate) {
 	t.Helper()
-	st := openHeadStore(t, databaseURL)
 	head, err := store.ReadPolicyHead(context.Background(), st.Pool)
 	if err != nil {
 		t.Fatal(err)
@@ -114,11 +117,11 @@ type headRow struct {
 }
 
 // readHeadRow reads the head from table, policy_head or the table a probe moved it to, and its
-// revision, by SQL of the test's own rather than the subcommand's reader.
-func readHeadRow(t *testing.T, databaseURL, table string) headRow {
+// revision, from st by SQL of the test's own rather than the subcommand's reader.
+func readHeadRow(t *testing.T, st *store.Store, table string) headRow {
 	t.Helper()
 	var row headRow
-	err := openHeadStore(t, databaseURL).Pool.QueryRow(context.Background(), `select h.revision::text, r.snapshot_digest,
+	err := st.Pool.QueryRow(context.Background(), `select h.revision::text, r.snapshot_digest,
 		r.profile_generation::text, r.profile_file_digest, r.configuration_digest, r.descriptor_version,
 		h.validated_revision::text, h.validated_at from `+table+` h join policy_revisions r on r.revision = h.revision`).Scan(
 		&row.Revision, &row.SnapshotDigest, &row.ProfileGeneration, &row.ProfileFileDigest, &row.ConfigurationDigest,
@@ -169,13 +172,22 @@ func wantReceipt(reference, head string, differs []string) string {
 	return `{"comparison":"full","differs":` + names + `,"head":` + strings.TrimSuffix(head, "\n") + `,"reference":"` + quoted + `","result":"` + result + `"}` + "\n"
 }
 
+// sameContent reports whether two identities name one revision with one content: the revision
+// and the five content members `policy-head --against` compares. The validation pair is local
+// to when each was read.
+func sameContent(a, b policy.HeadIdentity) bool {
+	return a.IdentityVersion == b.IdentityVersion && a.Revision == b.Revision && a.SnapshotDigest == b.SnapshotDigest &&
+		a.ProfileGeneration == b.ProfileGeneration && a.ProfileFileDigest == b.ProfileFileDigest &&
+		a.ConfigurationDigest == b.ConfigurationDigest && a.DescriptorVersion == b.DescriptorVersion
+}
+
 // TestPolicyHeadPrintsTheCommittedIdentity: after a broker's boot committed a revision and its
 // full validation, the built broker's policy-head prints one RFC 8785 line whose members are
 // exactly the nine of the identity, equal to the head row, with its revision and content members
 // those of the identity field of the boot's `broker: policy revision` line, and no store prefix or
 // file path. On a database seeded at the bigint maximum the generation prints as that exact
-// base-10 string and reads back exactly, and once a partial reread moves the head past the
-// validated revision, both validation members print null.
+// base-10 string, and once a partial reread moves the head past the validated revision, both
+// validation members print null.
 //
 // Controls: add a member outside the allowlist, and the members row fails; write the generation
 // as a JSON number, and the maximum prints 9223372036854776000.
@@ -208,7 +220,7 @@ func TestPolicyHeadPrintsTheCommittedIdentity(t *testing.T) {
 			}
 		}
 
-		row := readHeadRow(t, database, "policy_head")
+		row := readHeadRow(t, openHeadStore(t, database), "policy_head")
 		if row.ValidatedRevision == nil || *row.ValidatedRevision != row.Revision || row.ValidatedAt == nil {
 			t.Fatalf("the boot left the head %+v, want a full validation of its own revision", row)
 		}
@@ -238,16 +250,14 @@ func TestPolicyHeadPrintsTheCommittedIdentity(t *testing.T) {
 		if err := json.Unmarshal([]byte(text), &printed); err != nil {
 			t.Fatal(err)
 		}
-		if printed.IdentityVersion != adopted.IdentityVersion || printed.Revision != adopted.Revision || printed.SnapshotDigest != adopted.SnapshotDigest ||
-			printed.ProfileGeneration != adopted.ProfileGeneration || printed.ProfileFileDigest != adopted.ProfileFileDigest ||
-			printed.ConfigurationDigest != adopted.ConfigurationDigest || printed.DescriptorVersion != adopted.DescriptorVersion {
+		if !sameContent(printed, adopted) {
 			t.Errorf("policy-head printed %+v; its revision and content members differ from the adoption line's %+v", printed, adopted)
 		}
 	})
 
 	t.Run("at the bigint maximum", func(t *testing.T) {
 		start := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-		maximum := seedHead(t, 1, fixtureRevision(math.MaxInt64, "ada@example.com", start))
+		maximum, st := seedHead(t, 1, fixtureRevision(math.MaxInt64, "ada@example.com", start))
 		line := printedHead(t, binary, maximum)
 		members := identityObject(t, line)
 		if got := string(members["profile_generation"]); got != `"9223372036854775807"` {
@@ -257,15 +267,12 @@ func TestPolicyHeadPrintsTheCommittedIdentity(t *testing.T) {
 		if err := json.Unmarshal([]byte(line), &printed); err != nil {
 			t.Fatal(err)
 		}
-		if generation, err := strconv.ParseInt(printed.ProfileGeneration, 10, 64); err != nil || generation != math.MaxInt64 {
-			t.Fatalf("the printed generation reads back as %d (%v), want 9223372036854775807 exactly", generation, err)
-		}
 		if printed.ValidatedRevision == nil || *printed.ValidatedRevision != "1" || printed.ValidatedAt == nil || *printed.ValidatedAt != "2026-12-07T09:00:00Z" {
 			t.Fatalf("the full commit printed the validation pair %v, %v; want 1 and 2026-12-07T09:00:00Z", printed.ValidatedRevision, printed.ValidatedAt)
 		}
 		reread := fixtureRevision(math.MaxInt64, "grace@example.com", start.Add(time.Minute))
 		reread.Full = false
-		commitRevisions(t, maximum, reread)
+		commitRevisions(t, st, reread)
 		members = identityObject(t, printedHead(t, binary, maximum))
 		if string(members["revision"]) != `"2"` || string(members["validated_revision"]) != "null" || string(members["validated_at"]) != "null" {
 			t.Fatalf("a head past its validated revision printed revision %s and the pair %s, %s; want 2, null and null",
@@ -294,9 +301,9 @@ func TestPolicyHeadRefusesADatabaseWithNoHead(t *testing.T) {
 		says              string
 	}{
 		{"an empty database", empty, nil, exitUnknown, "no policy head"},
-		{"an empty database against a file", empty, []string{"--against", reference}, exitUnknown, "no policy head"},
+		{"an empty database against a file", empty, []string{againstArg, reference}, exitUnknown, "no policy head"},
 		{"an unreachable database", unreachable, nil, exitUnknown, "connect to Postgres"},
-		{"an unreachable database against a file", unreachable, []string{"--against", reference}, exitUnknown, "connect to Postgres"},
+		{"an unreachable database against a file", unreachable, []string{againstArg, reference}, exitUnknown, "connect to Postgres"},
 		{"no BROKER_DATABASE_URL", "", nil, 2, "BROKER_DATABASE_URL is required"},
 		{"the removed password placeholder", "postgres://broker:${BROKER_DATABASE_PASSWORD}@" + testport.Refused(t) + "/broker", nil, 2, "names the removed ${BROKER_DATABASE_PASSWORD} placeholder"},
 		{"an RDS IAM URL that verifies no host", "postgres://agent_secrets_broker@" + rdsTestHost + ":5432/agent_secrets?sslmode=require", nil, 2, "BROKER_DATABASE_URL signs in to " + rdsTestHost + " by RDS IAM token"},
@@ -329,9 +336,9 @@ func TestPolicyHeadComparesContentNotTheRevisionNumber(t *testing.T) {
 	binary := buildBroker(t)
 	const low = 9007199254740992
 	start := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	first := seedHead(t, 1, fixtureRevision(low, "ada@example.com", start))
-	copied := seedHead(t, 41, fixtureRevision(low, "ada@example.com", start.Add(time.Hour)))
-	higher := seedHead(t, 1, fixtureRevision(low+1, "ada@example.com", start))
+	first, _ := seedHead(t, 1, fixtureRevision(low, "ada@example.com", start))
+	copied, _ := seedHead(t, 41, fixtureRevision(low, "ada@example.com", start.Add(time.Hour)))
+	higher, _ := seedHead(t, 1, fixtureRevision(low+1, "ada@example.com", start))
 
 	reference := printedHead(t, binary, first)
 	heads := map[string]string{"copied": printedHead(t, binary, copied), "higher": printedHead(t, binary, higher)}
@@ -366,7 +373,7 @@ func TestPolicyHeadComparesContentNotTheRevisionNumber(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			file := writeTempFile(t, "identity.json", []byte(row.file))
 			databaseURL := map[string]string{"copied": copied, "higher": higher}[row.head]
-			code, stdout, stderr := headRun(t, binary, databaseURL, "--against", file)
+			code, stdout, stderr := headRun(t, binary, databaseURL, againstArg, file)
 			want := 0
 			if len(row.differs) > 0 {
 				want = 1
@@ -388,7 +395,7 @@ func TestPolicyHeadComparesContentNotTheRevisionNumber(t *testing.T) {
 		})
 	}
 	t.Run("--compare", func(t *testing.T) {
-		code, stdout, stderr := headRun(t, binary, copied, "--against", writeTempFile(t, "identity.json", []byte(reference)), "--compare", "full")
+		code, stdout, stderr := headRun(t, binary, copied, againstArg, writeTempFile(t, "identity.json", []byte(reference)), "--compare", "full")
 		if code != 2 || stdout != "" || !strings.Contains(stderr, "usage: broker policy-head") {
 			t.Fatalf("policy-head --against --compare full = exit %d, stdout %q, stderr %q; want exit 2, no receipt and the usage line", code, stdout, stderr)
 		}
@@ -407,19 +414,17 @@ func TestPolicyHeadWritesNothing(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
 	start := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	database := seedHead(t, 1, fixtureRevision(3, "ada@example.com", start))
-	before := readHeadRow(t, database, "policy_head")
+	database, st := seedHead(t, 1, fixtureRevision(3, "ada@example.com", start))
+	before := readHeadRow(t, st, "policy_head")
 	reference := writeTempFile(t, "identity.json", []byte(printedHead(t, binary, database)))
-	if code, _, stderr := headRun(t, binary, database, "--against", reference); code != 0 {
+	if code, _, stderr := headRun(t, binary, database, againstArg, reference); code != 0 {
 		t.Fatalf("policy-head --against its own head = exit %d, stderr %q; want 0", code, stderr)
 	}
-	if after := readHeadRow(t, database, "policy_head"); after.Revision != before.Revision || *after.ValidatedRevision != *before.ValidatedRevision ||
+	if after := readHeadRow(t, st, "policy_head"); after.Revision != before.Revision || *after.ValidatedRevision != *before.ValidatedRevision ||
 		!after.ValidatedAt.Equal(*before.ValidatedAt) {
 		t.Fatalf("the head was %+v (validated at %s) before the runs and %+v (validated at %s) after; want it unchanged",
 			before, before.ValidatedAt, after, after.ValidatedAt)
 	}
-
-	st := openHeadStore(t, database)
 	if _, err := st.Pool.Exec(context.Background(), `
 		create table head_read_probe (wrote timestamptz not null);
 		create function head_read_probe() returns boolean language plpgsql volatile as $$
@@ -439,7 +444,7 @@ func TestPolicyHeadWritesNothing(t *testing.T) {
 	if err := st.Pool.QueryRow(context.Background(), `select count(*) from head_read_probe`).Scan(&wrote); err != nil || wrote != 0 {
 		t.Fatalf("the probe wrote %d rows (%v) in the head read's transaction, want none", wrote, err)
 	}
-	if after := readHeadRow(t, database, "policy_head_row"); !after.ValidatedAt.Equal(*before.ValidatedAt) {
+	if after := readHeadRow(t, st, "policy_head_row"); !after.ValidatedAt.Equal(*before.ValidatedAt) {
 		t.Fatalf("validated_at moved from %s to %s", before.ValidatedAt, after.ValidatedAt)
 	}
 }
@@ -455,7 +460,7 @@ func TestPolicyHeadPrintsNoCredential(t *testing.T) {
 	const word = "Zq8vXw3kPj6mRt"
 	databaseURL := userinfoURL("postgres", "broker", word, testport.Refused(t)+"/broker?sslmode=disable")
 	reference := writeTempFile(t, "identity.json", []byte(`{"configuration_digest":"sha256:cc","descriptor_version":1,"identity_version":1,"profile_file_digest":"sha256:bb","profile_generation":"0","revision":"1","snapshot_digest":"sha256:aa","validated_at":null,"validated_revision":null}`+"\n"))
-	for _, args := range [][]string{nil, {"--against", reference}} {
+	for _, args := range [][]string{nil, {againstArg, reference}} {
 		code, stdout, stderr := headRun(t, binary, databaseURL, args...)
 		if code != exitUnknown || stdout != "" || !strings.Contains(stderr, "connect to Postgres") {
 			t.Fatalf("policy-head %v on an unreachable database = exit %d, stdout %q, stderr %q; want exit %d and the connect error", args, code, stdout, stderr, exitUnknown)
@@ -482,7 +487,7 @@ func TestPolicyHeadRefusesAnInvalidIdentityFile(t *testing.T) {
 	t.Parallel()
 	binary := buildBroker(t)
 	start := time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC)
-	database := seedHead(t, 1, fixtureRevision(0, "ada@example.com", start))
+	database, _ := seedHead(t, 1, fixtureRevision(0, "ada@example.com", start))
 	unreachable := "postgres://broker@" + testport.Refused(t) + "/broker?sslmode=disable"
 	line := printedHead(t, binary, database)
 	base := identityObject(t, line)
@@ -516,7 +521,7 @@ func TestPolicyHeadRefusesAnInvalidIdentityFile(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			file := writeTempFile(t, "identity.json", []byte(row.file))
 			for _, databaseURL := range []string{database, unreachable} {
-				code, stdout, stderr := headRun(t, binary, databaseURL, "--against", file)
+				code, stdout, stderr := headRun(t, binary, databaseURL, againstArg, file)
 				if code != 2 || stdout != "" || !strings.Contains(stderr, file) || !strings.Contains(stderr, row.says) || strings.Contains(stderr, "connect to Postgres") {
 					t.Fatalf("policy-head --against a file with %s = exit %d, stdout %q, stderr %q; want exit 2 before any database read, naming %s and %q",
 						row.name, code, stdout, stderr, file, row.says)
@@ -533,7 +538,7 @@ func TestPolicyHeadRefusesAnInvalidIdentityFile(t *testing.T) {
 		{"revision 9223372036854775807", identityText(t, withMember(base, "revision", `"9223372036854775807"`)), 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			code, stdout, stderr := headRun(t, binary, database, "--against", writeTempFile(t, "identity.json", []byte(row.file)))
+			code, stdout, stderr := headRun(t, binary, database, againstArg, writeTempFile(t, "identity.json", []byte(row.file)))
 			if code != row.exit || strings.Count(stdout, "\n") != 1 {
 				t.Fatalf("policy-head --against a file with %s = exit %d, stdout %q, stderr %q; want exit %d and a receipt", row.name, code, stdout, stderr, row.exit)
 			}

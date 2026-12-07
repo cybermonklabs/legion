@@ -1760,6 +1760,7 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 	firstReads, cancel := context.WithTimeout(serving, wait)
 	groupReader.WaitReads(firstReads)
 	cancel()
+	policy.NewPolicyGauges(registry, current)
 	policy.NewUnservableSecrets(registry, current)
 	return current, nil
 }

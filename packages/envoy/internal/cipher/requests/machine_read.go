@@ -268,8 +268,8 @@ func (m *Machine) checkRelease(ctx context.Context, tx *fencedTx, set *policy.Se
 	if !live || enrollmentID != read.enrollmentID {
 		return grantRelease{}, ErrGrantNotLive
 	}
-	if read.chain != nil {
-		return grantRelease{}, m.chainVerdict(ctx, tx, set, grantID, read.enrollmentID, read.recordID, at, read.granted, read.chain)
+	if read.chain.err != nil {
+		return grantRelease{}, m.chainVerdict(ctx, tx, set, grantID, read.enrollmentID, at, read.granted, read.chain)
 	}
 	// The grant's names, once the grant is the caller's and its chain verifies, so a refusal of
 	// the release from here on names them (answer.Recorder.NoteSecrets).
@@ -349,10 +349,9 @@ type releaseReads struct {
 	// lifetime, which no later write changes.
 	policyVersion, decidedBy string
 	lifetime                 *int
-	// recordID and chain are what the chain check read (verifyChain): the record the grant rests
-	// on and its refusal, nil when the chain verifies. A refusal asks Dispatch nothing more.
-	recordID string
-	chain    error
+	// chain is what the chain check read (verifyChain): the record the grant rests on and its
+	// refusal, nil when the chain verifies. A refusal asks Dispatch nothing more.
+	chain chainRead
 	// restricted is whether Dispatch calls the session's person a restricted member.
 	restricted bool
 	// recheck is whether the policy re-checks every granted name under the captured set, and
@@ -397,7 +396,7 @@ func (m *Machine) releaseFacts(ctx context.Context, set *policy.Set, grantID, ow
 	if r.granted, err = requestedSecrets(ctx, m.Store.Pool, r.requestID); err != nil {
 		return releaseReads{}, err
 	}
-	if r.recordID, r.chain = m.verifyChain(ctx, grantID); r.chain != nil {
+	if r.chain.recordID, r.chain.err = m.verifyChain(ctx, grantID); r.chain.err != nil {
 		return r, nil
 	}
 	// One policy snapshot serves both the grant re-check and the minters' name, tier and owners.
@@ -449,18 +448,19 @@ func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner
 	}
 	defer tx.Rollback(ctx)
 	checked, err := m.checkRelease(ctx, tx, set, read, grantID, owner, at)
-	return checked, tx.finish(ctx, m, err)
+	return checked, tx.finish(ctx, err)
 }
 
 // chainVerdict is a release's or a reuse's answer, in its fenced transaction tx, to the chain's
-// refusal chainErr of grantID, which enrollmentID holds: the chain check (verifyChain) read it
-// before tx, on the pool, and decided nothing on it. A chain that fails, ErrGrantChainInvalid and
-// only that, writes GrantChainInvalidMessage naming at, the release ("values", "airlock") or
-// "reuse", with the error's text as its reason; any other error, a database failure inside the
-// check among them, writes nothing, since it is no failed chain. A group approval whose decider
-// the group does not admit now writes GrantApproverLapsedMessage (noteLapsedApprover). It answers
-// the chain's refusal, which each caller refuses or passes over. ApplyDecision, which also answers
-// ErrGrantChainInvalid, is a decision and no release, and does not come through here.
+// refusal chain.err of grantID, which enrollmentID holds, of the record chain.recordID: the chain
+// check (verifyChain) read it before tx, on the pool, and decided nothing on it. A chain that
+// fails, ErrGrantChainInvalid and only that, writes GrantChainInvalidMessage naming at, the
+// release ("values", "airlock") or "reuse", with the error's text as its reason; any other error,
+// a database failure inside the check among them, writes nothing, since it is no failed chain. A
+// group approval whose decider the group does not admit now writes GrantApproverLapsedMessage
+// (noteLapsedApprover). It answers the chain's refusal, which each caller refuses or passes over.
+// ApplyDecision, which also answers ErrGrantChainInvalid, is a decision and no release, and does
+// not come through here.
 //
 // A chain that fails because a key the judge decided is one its judge tag no longer admits
 // (record.JudgeTagRefusal: the tag taken off, or lowered below the grant's lifetime) also ends the
@@ -476,17 +476,18 @@ func (m *Machine) preflight(ctx context.Context, set *policy.Set, grantID, owner
 // pauses a judged one too: such a refusal answers noLongerServed, writes no broken-chain line and
 // ends nothing, and the grant releases again once the key is served with a tag that admits it
 // (unservedJudgeKey).
-func (m *Machine) chainVerdict(ctx context.Context, tx *fencedTx, set *policy.Set, grantID, enrollmentID, recordID, at string, granted []requestedSecret, chainErr error) error {
+func (m *Machine) chainVerdict(ctx context.Context, tx *fencedTx, set *policy.Set, grantID, enrollmentID, at string, granted []requestedSecret, chain chainRead) error {
+	chainErr := chain.err
 	if errors.Is(chainErr, ErrGrantChainInvalid) {
 		if name, unserved := unservedJudgeKey(set, chainErr); unserved {
 			return noLongerServed(name)
 		}
-		m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", recordID, "enrollment", enrollmentID, "at", at, "reason", chainErr.Error())
+		m.logger().Warn(GrantChainInvalidMessage, "grant", grantID, "record_id", chain.recordID, "enrollment", enrollmentID, "at", at, "reason", chainErr.Error())
 		if ended := m.endJudgedGrant(ctx, tx, grantID, chainErr); ended != nil {
 			chainErr = ended
 		}
 	}
-	m.noteLapsedApprover(grantID, recordID, at, granted, chainErr)
+	m.noteLapsedApprover(grantID, chain.recordID, at, granted, chainErr)
 	return chainErr
 }
 
@@ -1908,7 +1909,7 @@ func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted 
 	}
 	defer tx.Rollback(ctx)
 	requestID, err := m.reuseUnder(ctx, tx, enr, sorted, lifetime, named, set, target, facts, narrowing, chains)
-	if err := tx.finish(ctx, m, err); err != nil || requestID == "" {
+	if err := tx.finish(ctx, err); err != nil || requestID == "" {
 		return Request{}, false, err
 	}
 	r, err := m.Get(ctx, requestID)
@@ -1919,7 +1920,8 @@ func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted 
 }
 
 // chainRead is what the chain check (verifyChain) read of one grant before the fenced
-// transaction: the record the grant rests on and the chain's refusal, nil where it verifies.
+// transaction of a release or a reuse: the record the grant rests on and the chain's refusal, nil
+// where it verifies.
 type chainRead struct {
 	recordID string
 	err      error
@@ -1964,7 +1966,7 @@ candidates:
 		// lapsed, is passed over for the next candidate, its lines written as a release writes
 		// them.
 		if chain.err != nil {
-			err := m.chainVerdict(ctx, tx, set, match.grantID, enr.ID, chain.recordID, "reuse", granted, chain.err)
+			err := m.chainVerdict(ctx, tx, set, match.grantID, enr.ID, "reuse", granted, chain)
 			if errors.Is(err, ErrGrantChainInvalid) || errors.Is(err, ErrGrantNotLive) {
 				continue candidates
 			}

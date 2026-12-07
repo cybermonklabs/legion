@@ -299,20 +299,21 @@ func (r *Runner) consider(ctx context.Context, p requests.PendingRequest) {
 	}
 	if row.notPending == "" && (mayAsk || failed != nil && failed.Final) {
 		set, digest, err := r.opts.Requests.RecordScope(ctx, p.RecordID)
-		if err != nil {
+		switch {
+		case err != nil:
 			row.notPending = "the request's scope could not be read: " + err.Error()
-		} else {
+		case !mayAsk:
+			row.scopeDigest = digest
+		default:
 			row.scopeDigest = digest
 			data.Keys = make([]KeyData, 0, len(p.Decided))
 			for _, name := range p.Decided {
 				seconds, _ := set.JudgeSeconds(name)
 				data.Keys = append(data.Keys, KeyData{Name: name, JudgeSeconds: seconds, Guidance: set.Secrets[name].Guidance})
 			}
-			if mayAsk {
-				row.asked = true
-				row.calls = r.askEachKey(ctx, data)
-				row.verdict, row.usage, row.raw, row.err = combine(row.calls)
-			}
+			row.asked = true
+			row.calls = r.askEachKey(ctx, data)
+			row.verdict, row.usage, row.raw, row.err = combine(row.calls)
 		}
 	}
 	r.write(ctx, p, row)

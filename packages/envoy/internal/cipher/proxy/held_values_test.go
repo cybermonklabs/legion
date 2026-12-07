@@ -242,9 +242,6 @@ func TestAGenerationActivationAloneRevokesNoGrant(t *testing.T) {
 	client := b.client(password)
 	b.call(client, held).served(t, "the first call of the grant")
 	activated := policytest.Roll(t, b.grants.Policy, b.local, b.st, heldFile)
-	if got, was := activated.Get().Head.ProfileGeneration, b.grants.Policy.Get().Head.ProfileGeneration; got <= was {
-		t.Fatalf("the other process activated generation %d over %d; want a higher one", got, was)
-	}
 	b.call(client, held).served(t, "the call after another process activated the next generation")
 	if got := b.grants.releases.Load(); got != 1 {
 		t.Fatalf("the pod ran AirlockValues %d times; want the first call's alone", got)

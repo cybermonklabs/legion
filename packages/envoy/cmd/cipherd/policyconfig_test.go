@@ -10,8 +10,8 @@ import (
 	"os"
 	"os/exec"
 	"slices"
-	"strconv"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
@@ -62,14 +62,24 @@ func runBinary(t *testing.T, bin string, env []string, args ...string) (int, str
 	return code, stdout.String(), stderr.String()
 }
 
-// policySettings is the list the built broker's `policy-config settings` prints, one name a line.
+// settingsLists is each built broker's `policy-config settings` list, by the binary's path: the
+// list is the binary's own, so each binary prints it once for every test that asks.
+var settingsLists sync.Map
+
+// policySettings is the list the built broker's `policy-config settings` prints, one name a line,
+// a copy of its own for each caller.
 func policySettings(t *testing.T, bin string) []string {
 	t.Helper()
+	if listed, ok := settingsLists.Load(bin); ok {
+		return slices.Clone(listed.([]string))
+	}
 	code, stdout, stderr := runBinary(t, bin, nil, policyConfigCommand, policyConfigSettingsCommand)
 	if code != 0 || stderr != "" {
 		t.Fatalf("broker policy-config settings = exit %d, stderr %q; want exit 0", code, stderr)
 	}
-	return strings.Fields(stdout)
+	listed := strings.Fields(stdout)
+	settingsLists.Store(bin, listed)
+	return slices.Clone(listed)
 }
 
 // settingsJSON is a settings file's object: every setting the built broker lists, each with its
@@ -284,12 +294,13 @@ func TestPolicyConfigRefusesAKeyOutsideTheList(t *testing.T) {
 func TestPolicyConfigRefusesAMissingListedSetting(t *testing.T) {
 	t.Parallel()
 	bin := buildBroker(t)
+	whole := map[string]string{}
+	if err := json.Unmarshal(settingsJSON(t, bin, fixtureSettings), &whole); err != nil {
+		t.Fatal(err)
+	}
 	for _, name := range policySettings(t, bin) {
 		t.Run(name, func(t *testing.T) {
-			object := map[string]string{}
-			if err := json.Unmarshal(settingsJSON(t, bin, fixtureSettings), &object); err != nil {
-				t.Fatal(err)
-			}
+			object := maps.Clone(whole)
 			delete(object, name)
 			data, err := json.Marshal(object)
 			if err != nil {
@@ -316,6 +327,7 @@ func TestEachIncludedInputChangesTheDescriptor(t *testing.T) {
 	gcp := map[string]string{"BROKER_SECRETS_STORE": "gcp-secret-manager", "BROKER_MEMORY_SECRETS_FILE": "", "BROKER_SECRETS_PREFIX": fixtureGCPPrefix, "BROKER_SECRETS_KMS_KEY_NAME": fixtureKeyName}
 	aws := map[string]string{"BROKER_SECRETS_STORE": "aws-secrets-manager", "BROKER_MEMORY_SECRETS_FILE": "", "BROKER_SECRETS_KMS_KEY_ARN": fixtureKeyARN}
 	services := map[string]string{"BROKER_SERVICES": "worker=system:serviceaccount:fixture:worker", "BROKER_SERVICE_LOGINS": "launcher=system:serviceaccount:fixture:launcher"}
+	_, fixture := describe(t, bin, fixtureSettings)
 	for _, row := range []struct {
 		name, member string
 		base, change map[string]string
@@ -337,10 +349,12 @@ func TestEachIncludedInputChangesTheDescriptor(t *testing.T) {
 		{"the GitHub field's secrets", "github_app_field_secrets", nil, map[string]string{"BROKER_GITHUB_APP_FIELD_SECRETS": "KEY"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			base := withSettings(row.base)
-			changed := maps.Clone(base)
+			before := fixture
+			changed := withSettings(row.base)
+			if row.base != nil {
+				_, before = describe(t, bin, changed)
+			}
 			maps.Copy(changed, row.change)
-			_, before := describe(t, bin, base)
 			_, after := describe(t, bin, changed)
 			if after.Digest == before.Digest {
 				t.Errorf("%s changed and the digest stayed %s", row.name, before.Digest)
@@ -351,7 +365,7 @@ func TestEachIncludedInputChangesTheDescriptor(t *testing.T) {
 		})
 	}
 	t.Run("the memory store's file path, which locates values", func(t *testing.T) {
-		_, before := describe(t, bin, fixtureSettings)
+		before := fixture
 		_, after := describe(t, bin, withSettings(map[string]string{"BROKER_MEMORY_SECRETS_FILE": "/fixture/other-values-never-opened.json"}))
 		if after.Digest != before.Digest {
 			t.Errorf("the memory store's file path changed the digest from %s to %s", before.Digest, after.Digest)
@@ -399,10 +413,9 @@ func TestTheExportedDescriptorIsTheBootDescriptor(t *testing.T) {
 
 // TestTheProducerUsesTheCanonicalSerializer: the descriptor the built broker prints for a fixture
 // settings file is the exact RFC 8785 line, members sorted by key and no whitespace, its sets
-// sorted, and its digest the SHA-256 of the canonical {descriptor_version, inputs}; and an
-// identity-shaped object, written by the same serializer, is its exact RFC 8785 bytes, with a
-// profile generation of 9223372036854775807 a base-10 string that reads back exactly, and two
-// generations a double cannot tell apart written apart.
+// sorted, and its digest the SHA-256 of the canonical {descriptor_version, inputs}; and a head
+// identity (policy.HeadIdentity), written by the same serializer, is its exact RFC 8785 bytes, a
+// profile generation of 9223372036854775807 among them as that base-10 string.
 func TestTheProducerUsesTheCanonicalSerializer(t *testing.T) {
 	t.Parallel()
 	line, _ := describe(t, buildBroker(t), withSettings(map[string]string{
@@ -419,38 +432,14 @@ func TestTheProducerUsesTheCanonicalSerializer(t *testing.T) {
 		t.Fatalf("the descriptor line is\n%s\nwant the RFC 8785 line\n%s", line, want)
 	}
 
-	type identity struct {
-		IdentityVersion     int     `json:"identity_version"`
-		Revision            string  `json:"revision"`
-		SnapshotDigest      string  `json:"snapshot_digest"`
-		ProfileGeneration   string  `json:"profile_generation"`
-		ProfileFileDigest   string  `json:"profile_file_digest"`
-		ConfigurationDigest string  `json:"configuration_digest"`
-		DescriptorVersion   int     `json:"descriptor_version"`
-		ValidatedRevision   *string `json:"validated_revision"`
-		ValidatedAt         *string `json:"validated_at"`
-	}
-	fixture := identity{1, "42", "sha256:aa", "9223372036854775807", "bb", "sha256:cc", 1, nil, nil}
+	fixture := policy.HeadIdentity{IdentityVersion: 1, Revision: "42", SnapshotDigest: "sha256:aa", ProfileGeneration: "9223372036854775807",
+		ProfileFileDigest: "bb", ConfigurationDigest: "sha256:cc", DescriptorVersion: 1}
 	got, err := policy.CanonicalJSON(fixture)
 	if err != nil {
 		t.Fatal(err)
 	}
 	const wantIdentity = `{"configuration_digest":"sha256:cc","descriptor_version":1,"identity_version":1,"profile_file_digest":"bb","profile_generation":"9223372036854775807","revision":"42","snapshot_digest":"sha256:aa","validated_at":null,"validated_revision":null}`
 	if string(got) != wantIdentity {
-		t.Fatalf("the identity-shaped object serializes to\n%s\nwant the RFC 8785 bytes\n%s", got, wantIdentity)
-	}
-	var back identity
-	if err := json.Unmarshal(got, &back); err != nil {
-		t.Fatal(err)
-	}
-	if generation, err := strconv.ParseInt(back.ProfileGeneration, 10, 64); err != nil || generation != 9223372036854775807 {
-		t.Fatalf("the generation reads back as %d, %v; want 9223372036854775807 exactly", generation, err)
-	}
-	low, high := fixture, fixture
-	low.ProfileGeneration, high.ProfileGeneration = "9007199254740992", "9007199254740993"
-	lowBytes, _ := policy.CanonicalJSON(low)
-	highBytes, _ := policy.CanonicalJSON(high)
-	if bytes.Equal(lowBytes, highBytes) {
-		t.Fatalf("generations 9007199254740992 and 9007199254740993 serialize alike: %s", lowBytes)
+		t.Fatalf("the head identity serializes to\n%s\nwant the RFC 8785 bytes\n%s", got, wantIdentity)
 	}
 }

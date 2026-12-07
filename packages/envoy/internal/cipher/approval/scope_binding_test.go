@@ -7,7 +7,6 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -26,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
-	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
@@ -51,7 +49,7 @@ func scopeRig(t *testing.T) *rig {
 	google.Tags[policy.TagRequesters] = ben
 	google.Tags[policy.TagScopes] = "cloud-platform.read-only"
 	session := policytest.Secret("SESSION_TOKEN", ada, policy.TierHuman, "value")
-	session.Tags[policy.TagDefaultGrant] = "session"
+	session.Tags[policy.TagDefaultGrant] = policy.DefaultGrantSession
 	return newRig(t, func(s *rigSetup) {
 		s.secrets = []memory.Secret{google, session, policytest.Proxied(policytest.Secret("TOKEN", ada, policy.TierHuman, "value"), "example")}
 		s.profiles = policytest.KindsFileOf(scopeKinds, readTokenProfile)
@@ -398,26 +396,12 @@ func staleRig(t *testing.T) (r *rig, view *policytest.StaleStore, ahead *policy.
 	return r, view, ahead
 }
 
-// moveHead puts changed into the rig's store and runs ahead's load, which commits the revision it
-// makes and so moves the head past the one the page's process publishes, and answers that head. It
-// fails nothing itself, for a hook that runs on the page's own goroutine.
+// moveHead puts changed into the rig's store and runs ahead's load (policytest.CommitThrough),
+// which commits the revision it makes and so moves the head past the one the page's process
+// publishes, and answers that head. It fails nothing itself, for a hook that runs on the page's
+// own goroutine.
 func moveHead(ctx context.Context, r *rig, ahead *policy.Current, changed memory.Secret) (policyrev.Head, error) {
-	before, err := store.ReadPolicyIdentity(ctx, r.st.Pool)
-	if err != nil {
-		return policyrev.Head{}, err
-	}
-	r.machine.Secrets.(*memory.Store).Put(changed)
-	if err := ahead.Refresh(ctx); err != nil {
-		return policyrev.Head{}, err
-	}
-	head, err := store.ReadPolicyIdentity(ctx, r.st.Pool)
-	if err != nil {
-		return policyrev.Head{}, err
-	}
-	if head.Revision <= before.Revision {
-		return policyrev.Head{}, errors.New("the other replica's load committed no new revision")
-	}
-	return head, nil
+	return policytest.CommitThrough(ctx, r.st, ahead, func() { r.machine.Secrets.(*memory.Store).Put(changed) })
 }
 
 // guided is THIRD_SECRET, which no row asks for, with guidance as its guidance tag: a change of the
