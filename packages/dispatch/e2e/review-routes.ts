@@ -674,11 +674,13 @@ export const phoneShotRoutes: readonly ReviewedRoute[] = reviewed.filter((route)
 );
 
 /** The bound of every wait of `waitForRouteSettled`: none of their own. Playwright reads a
- *  `timeout` of 0 as no deadline of the assertion's own, so the row's own timeout ends the wait,
- *  and the failure prints the assertion's message, which names the route, under "Test timeout of
- *  60000ms exceeded". The project's 15 s `expect.timeout` would be a clock of the wait's own: on
- *  a loaded machine a page that settles in 16 s then fails its row before any comparison runs,
- *  which is a reading of the machine's load and not of the page. */
+ *  `timeout` of 0 as no deadline of the assertion's own, so the row's own timeout ends the wait
+ *  and reports the failure, with the assertion's message, which names the route. By default that
+ *  timeout is 60000 ms; a layout row's is `layoutRowTimeoutMs`,
+ *  `Math.max(60_000, readings * 6_000)`, which gives some layout rows 90 to 120 s. The project's
+ *  15 s `expect.timeout` would be a clock of the wait's own: on a loaded machine a page that
+ *  settles in 16 s then fails its row before any comparison runs, which is a reading of the
+ *  machine's load and not of the page. */
 const settleBound = { timeout: 0 } as const;
 
 /** Waits until `route`'s page has settled, which is more than drawn.

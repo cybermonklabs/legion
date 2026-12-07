@@ -13,7 +13,7 @@ import (
 )
 
 // receivingBodies tracks each caller's keyed request bodies while this process reads them.
-// A body leaves at EOF, a read error, Close, or an earlier request exit.
+// A body leaves at EOF, a read error, Close, or the end of its request, if that comes first.
 // A client holds each attempt of a write to a silence bound, and sees its body go out only as its
 // connection takes it, into buffers that hold megabytes ahead of the line; so while it waits it
 // asks GET /api/v2/request-keys/{key}/received, or its /api/v1 path, whether the body still
@@ -108,7 +108,6 @@ var (
 )
 
 // getRequestKeyReceived reports progress for the caller's latest active body under {key}.
-// Bodies end at EOF, a read error, Close, or an earlier request exit.
 // A key with no active body for this login in this process gets 404 KEY_NOT_RECEIVING.
 func (s *server) getRequestKeyReceived(w http.ResponseWriter, r *http.Request) {
 	actor, human, err := s.optionalActor(r)

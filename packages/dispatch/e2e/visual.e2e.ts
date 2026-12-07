@@ -82,10 +82,9 @@
  *    covers them all: `waitForRouteSettled` (e2e/review-routes.ts), which the accessibility
  *    layer calls too, so no baseline is of a skeleton, of a route whose chunk is still coming or
  *    of a page that is still filling itself in. It also outlasts the ring an issue's document
- *    header draws for its first 2 s: `issue-artifact`'s `ready` waits for the header without
- *    `data-highlighted`, the mark it carries while the ring is painted
- *    (e2e/review-routes.ts:380), and no row's page may hold a header that still carries the
- *    ring's class.
+ *    header draws for its first 2 s: on a page a real server answers, it waits until no
+ *    `[data-testid="artifact-header"]` on the page still carries the ring's `ring-2` class
+ *    (e2e/review-routes.ts#waitForRouteSettled).
  *  - The rail's Inbox number after that wait. CI drew a value that a host run of the same seed
  *    never reaches, so the rail's Inbox entry is masked (the mask list below says what was
  *    measured).

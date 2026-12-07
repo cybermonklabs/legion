@@ -17,9 +17,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"under the same key. A client that holds an upload's attempt to a silence bound asks it while it " +
 			"waits, since its connection takes the body into buffers that hold megabytes ahead of the line; a " +
 			"number that grew is the upload still arriving. The count is this process's own and no other's. " +
-			"EOF, a read error, Close, or an earlier request exit removes that body's count, even while a handler " +
-			"still runs. A key with no active body for this caller in this process answers 404 KEY_NOT_RECEIVING. " +
-			"A key that is not valid answers 400 KEY_INVALID.",
+			"EOF, a read error, Close, or the end of its request, if that comes first, removes that body's count, " +
+			"even while a handler still runs. A key with no active body for this caller in this process " +
+			"answers 404 KEY_NOT_RECEIVING. A key that is not valid answers 400 KEY_INVALID.",
 		Handler:  s.getRequestKeyReceived,
 		Resource: "received", Kind: kindReport,
 		Shape:    routeShape{Status: http.StatusOK, Response: requestKeyReceived{}},

@@ -9,6 +9,7 @@ import { RETRY_FIRST_WAIT_MS, TRADE_ATTEMPT_MS } from "@legion/cipher-client/tok
 import { COMMAND_TIMEOUT_MS } from "@legion/envoy-client/envoy-config"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
+import { processEnded } from "@legion/test-fixtures/process-end"
 import { settled } from "@legion/test-fixtures/wait"
 import type { Subprocess } from "bun"
 import { version as codexPackageVersion } from "../codex/package.json" with { type: "json" }
@@ -36,16 +37,17 @@ const DISPATCH_TOKEN = fixtureSecret("dsp")
 // scan's kill deadline is past before the scan starts and the row fails at once.
 beforeEach(rowStarted)
 
-/** The pidfile directories of the fake jjs that never answer (`hangingJjDirectory`), one per jj,
- * each recorded before its row runs the hook. The hook spawns jj in a process group of its own
- * (`userConfigChain`, `detached: true`), so a hook killed at the row's guard leaves that jj
- * running: the afterEach below kills the pid each directory holds, then removes the directory. A
- * jj the hook's own bound killed before it wrote its pid is gone and leaves nothing to kill, and
- * one that starts after the directory is gone cannot record itself, so it does not sleep. */
-const hangingJjPidDirectories: string[] = []
+/** The pidfile directories of the fake jjs a row's hook may leave running (`jjPidDirectory`), one
+ * per jj, each made before its row runs the hook. The hook spawns jj in a process group of its own
+ * (`userConfigChain`, `detached: true`), so a hook killed at the row's guard, or one that failed
+ * its row by leaving its jj, leaves that jj running: the afterEach below kills the process group
+ * of the pid each directory holds, and that pid, then removes the directory. A jj the hook's own
+ * bound killed before it wrote its pid is gone and leaves nothing to kill, and one that starts
+ * after the directory is gone cannot record itself, so it does not sleep. */
+const jjPidDirectories: string[] = []
 
 afterEach(() => {
-  for (const directory of hangingJjPidDirectories.splice(0)) {
+  for (const directory of jjPidDirectories.splice(0)) {
     let pid = 0
     try {
       pid = Number(readFileSync(join(directory, "pid"), "utf8").trim())
@@ -53,10 +55,14 @@ afterEach(() => {
       // The jj was killed before it wrote its pid.
     }
     if (Number.isInteger(pid) && pid > 0) {
-      try {
-        process.kill(pid, "SIGKILL")
-      } catch {
-        // The expected path: the hook's own bound killed the jj's group.
+      // The group first: it holds what the jj started, such as the `sleep` of a jj that answers
+      // late, which a kill of the jj's own pid would leave running.
+      for (const target of [-pid, pid]) {
+        try {
+          process.kill(target, "SIGKILL")
+        } catch {
+          // The expected path: the hook's own bound killed the jj's group.
+        }
       }
     }
     rmSync(directory, { recursive: true, force: true })
@@ -873,6 +879,14 @@ async function jjDirectory(scratch: string, body: string): Promise<string> {
   return bin
 }
 
+/** A directory of its own for the pidfile, `pid`, of a fake jj a row's hook runs, made before the
+ *  hook starts: the afterEach above kills the process group of the pid it holds, then removes it. */
+function jjPidDirectory(): string {
+  const directory = mkdtempSync(join(tmpdir(), "claude-envoy-hook-jj-pid-"))
+  jjPidDirectories.push(directory)
+  return directory
+}
+
 /** A `jjDirectory` whose jj never answers: it writes its pid to a pidfile, in a directory of its
  * own the afterEach above kills it from, and only then sleeps 600 s in that same process. 600 s is
  * past the command's guard, and the sleep starts after its row has started, so a hook that stopped
@@ -882,9 +896,7 @@ async function jjDirectory(scratch: string, body: string): Promise<string> {
  * group, and the afterEach above kills the pid the jj wrote before it slept; a jj that had not
  * written its pid when the afterEach removed its directory cannot write it, so it does not sleep. */
 async function hangingJjDirectory(scratch: string): Promise<string> {
-  const pidDirectory = mkdtempSync(join(tmpdir(), "claude-envoy-hook-jj-pid-"))
-  hangingJjPidDirectories.push(pidDirectory)
-  const pidFile = join(pidDirectory, "pid")
+  const pidFile = join(jjPidDirectory(), "pid")
   return jjDirectory(scratch, `echo $$ > ${JSON.stringify(pidFile)} && exec sleep 600`)
 }
 
@@ -1236,16 +1248,26 @@ test("single-quotes the chain, so a shell sourcing the file reads a state direct
 // env file, and what the files hold decides the row, not how long the hook took. So this row holds
 // only that the hook does not wait for jj to answer: a hook that waits past its bound but gives up
 // before four times it passes here, and fails the census rows after the budget row below, which
-// hold the hook's jj wait to exactly its bound.
+// hold the hook's jj wait to exactly its bound. That bound also ends the jj: the hook kills its
+// process group, so the jj is gone once the hook has returned. The jj writes its pid first, to a
+// pidfile its environment names, never its script text, so no character of TMPDIR can break the
+// line, and it marks that it answered just before it answers. Once the hook has returned, the row
+// waits for that jj's end (`processEnded`, since a killed process can still read as running for a
+// moment after the kill) and holds that it ended unanswered, which only a kill does: a jj the hook
+// left running answers and ends at four times the bound, its mark written. A failed row leaves it
+// to the afterEach above.
 test("gives up on a jj that never answers, keeping the other exports and the summary", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "claude-envoy-hook-jj-hangs-"))
   const stateDir = join(scratch, "state")
   await mkdir(stateDir)
   const late = join(scratch, "jj-user.toml")
   const answersAfter = (4 * JJ_BASE_CHAIN_TIMEOUT_MS) / 1000
+  const jj = jjPidDirectory()
   const bin = await jjDirectory(
     scratch,
-    `sleep ${answersAfter}; printf '%s\\n' ${JSON.stringify(late)}`,
+    `echo $$ > "$FAKE_JJ_DIRECTORY/pid" || exit 1\n` +
+      `sleep ${answersAfter}\n` +
+      `: > "$FAKE_JJ_DIRECTORY/answered"; printf '%s\\n' "$FAKE_JJ_ANSWER"`,
   )
   const envFile = join(scratch, "session-env.sh")
   const server = openAsksServer()
@@ -1259,9 +1281,18 @@ test("gives up on a jj that never answers, keeping the other exports and the sum
       LEGION_ISSUE_TRAILER: "ACME-7",
       DISPATCH_URL: server.url.origin,
       DISPATCH_TOKEN,
+      FAKE_JJ_DIRECTORY: jj,
+      FAKE_JJ_ANSWER: late,
     })
 
     expect(result.exitCode).toBe(0)
+    // The hook may stop jj before it writes its pid. Otherwise that process must end unanswered.
+    const pidFile = join(jj, "pid")
+    if (existsSync(pidFile)) {
+      const pid = Number(readFileSync(pidFile, "utf8"))
+      await settled("the end of the jj the hook asked", processEnded(pid))
+    }
+    expect(existsSync(join(jj, "answered"))).toBe(false)
     expect(result.stdout).toStartWith("Dispatch authored-ask summary:\n")
     expect(await readFile(envFile, "utf8")).toBe(
       [

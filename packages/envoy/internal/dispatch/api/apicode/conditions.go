@@ -152,8 +152,8 @@ var (
 	SessionNotSubscribed = Condition{"session not subscribed"}
 	// TopicNotRemovable is the unsubscription of a session that only a broader topic matches.
 	TopicNotRemovable = Condition{"topic not removable"}
-	// RequestKeyNotReceiving means this process has no active body for the caller and key.
-	// A body ends at EOF, a read error, Close, or an earlier request exit.
+	// RequestKeyNotReceiving is the caller's key under which this process reads no body
+	// (receivingBodies).
 	RequestKeyNotReceiving = Condition{"request key receiving no body"}
 )
 

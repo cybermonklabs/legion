@@ -96,7 +96,10 @@ test("a hangup from the Claude process group deregisters the session before the 
       state,
     )
 
-    expect(exitCode).toBe(0)
+    // A non-zero exit fails naming what the server wrote, read to its end before the row's guard.
+    await beforeTheGuard(stderr.ended, "the end of the channel server's stderr", state)
+
+    expect(exitCode, state()).toBe(0)
     expect(calls).toContain("DELETE /v1/sessions/ses_hangup")
   } finally {
     server.kill("SIGKILL")

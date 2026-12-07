@@ -6569,14 +6569,12 @@ a `401` is the one early answer that stands, since a caller nobody resolves is r
 Both reads wait at most a minute for a body: one that stops arriving is given its answer with `Connection: close`.
 An `Expect: 100-continue` request answered early is never asked for its body: Dispatch sends no `100 Continue`, sends the answer and closes the connection.
 
-While Dispatch reads a keyed request's body, it counts the bytes it has read, and `GET /api/v2/request-keys/{key}/received`, and the same path under `/api/v1`, answers that count to the caller the key belongs to: `{received, length}`, `length` being the request's `Content-Length` (-1 for none), for the newest body under the key.
+While Dispatch reads a keyed request's body, it counts the bytes it has read, and `GET /api/v2/request-keys/{key}/received`, and the same path under `/api/v1`, answers that count to the caller the key belongs to: `{received, length}`, `length` being the request's `Content-Length` (-1 for none), for the newest body still active under the key.
 A client holds each attempt of a write to a silence bound, and an upload's connection takes the body into buffers that hold megabytes ahead of a slow line, so the client's own view of its upload stops long before Dispatch has it: measured at 128 KiB/s, a 12 MiB upload's last read by the client came with 7.81 MiB that the server had not read.
 So the `dispatch` command and the page ask this route while an upload attempt waits for its answer, each time the attempt has had no other progress for a quarter of its bound, and count an increase as progress, dated at the ask before it.
-Only the process reading a body keeps its counter.
-EOF, a read error, or Close removes that body's counter, even while its handler continues.
-An earlier request exit also removes it.
-The route reports the newest body still active under that caller's key.
-It answers `404 KEY_NOT_RECEIVING` if this process has no active body for that login and key.
+Only the process reading a body keeps its count.
+EOF, a read error, Close, or the end of its request, if that comes first, removes that body's count, even while its handler continues.
+The route answers `404 KEY_NOT_RECEIVING` if this process has no active body under the caller's key.
 A client given 404 retains its previous rule and uses only its own upload progress.
 With more than one process behind a proxy that does not send a client's requests to one process, a slow upload can be cut off and sent again while its bytes still arrive.
 An upload through the `dispatch` command must still finish within the command's 60 s call deadline.

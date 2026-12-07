@@ -1,10 +1,10 @@
 // The landing highlight on the artifact page's header: the ring that answers "which of these is
 // the artifact I asked for" (`ArtifactRoutePanel.tsx` arms it on the artifact an address names),
 // two seconds long. `data-highlighted` stands on the header for exactly as long as the ring is
-// painted, and both review layers wait for the `issue-artifact` page's header without it rather
-// than for two seconds of wall clock (that route's `ready`, `e2e/review-routes.ts:380`). This
-// holds the attribute to the ring: a mark that outlived the ring would stall that wait, and one
-// that ended early would let a baseline be taken of a page still ringed.
+// painted. The review layers wait out the ring itself rather than two seconds of wall clock: on a
+// page a real server answers, `e2e/review-routes.ts#waitForRouteSettled` waits until no artifact
+// header carries the ring's `ring-2` class. This holds the mark to the ring, so the two start and
+// end together.
 import { afterEach, expect, test } from "bun:test";
 import { cleanup, render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -54,9 +54,9 @@ test("the header carries data-highlighted for as long as it carries the ring", a
     try {
       const header = screen.getByTestId("artifact-header");
       expect(header.className).toContain(highlightRing);
-      // Presence, not the value: the only reader is a presence selector
-      // (`:not([data-highlighted])`, `e2e/review-routes.ts:380`), so a row that pinned the value
-      // would fail on a change that no reader and no wait can see.
+      // Presence, not the value: the mark is a bare attribute, and the review layers wait for the
+      // ring's class rather than for it (`e2e/review-routes.ts#waitForRouteSettled`), so a row that
+      // pinned the value would fail on a change that no wait can see.
       expect(header.hasAttribute("data-highlighted")).toBe(true);
 
       // Two seconds of it, and no shorter.

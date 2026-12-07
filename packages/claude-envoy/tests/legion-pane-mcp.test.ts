@@ -42,7 +42,8 @@ async function daemonFixture(name: string): Promise<Record<string, unknown>> {
 // inside the row's hang guard, this file's default (`ROW_GUARD_MS`, 120 s; `untilTheGuard`,
 // `./row-deadline.ts`), where a fixed 20 s and
 // 5 s waits stood before: the start that writes that cache into an empty HOME first is what failed
-// the other server rows (`envoy-channel-mcp.test.ts`).
+// the other server rows (`envoy-channel-mcp.test.ts`). A wait for a fact the server's work leaves
+// with the stand-ins ends at once, naming that fact, when the server closes before it (`until`).
 test("a Legion pane's server registers on its transcript, claims its role, serves the legion tool and delivers through the inbox", async () => {
   const root = await mkdtemp(join(tmpdir(), "claude-envoy-legion-pane-"))
   const configDir = join(root, "claude")
@@ -163,6 +164,27 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
   transport.stderr?.on("data", (chunk: Buffer | string) => {
     stderr += String(chunk)
   })
+  // The SDK calls the client's `onclose` once the server's process has closed, and at the
+  // `client.close()` of the `finally` below: from then on no fact `until` waits for can come.
+  let closed = false
+  client.onclose = () => {
+    closed = true
+  }
+  /** Waits for `fact` until the row's named deadline (`waitFor`, `untilTheGuard`), and fails at
+   *  once, naming `what` and what the server wrote, where the server closed without it. */
+  const until = (fact: () => boolean, what: string): Promise<void> =>
+    waitFor(
+      async () => {
+        if (fact()) return true
+        if (closed) {
+          throw new Error(`the channel server closed before ${what}; its stderr: ${stderr}`)
+        }
+        return false
+      },
+      what,
+      () => stderr,
+      untilTheGuard(),
+    )
 
   try {
     await connectedToServer(client, transport, () => stderr)
@@ -195,11 +217,9 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
     const transcript = join(configDir, "projects", "-work", `${SESSION}.jsonl`)
     await mkdir(join(configDir, "projects", "-work"), { recursive: true })
     await writeFile(transcript, "{}\n")
-    await waitFor(
-      async () => daemonCalls.some(({ path }) => path === "/legion/v1/claims/ready"),
+    await until(
+      () => daemonCalls.some(({ path }) => path === "/legion/v1/claims/ready"),
       "the pane to say it is ready",
-      () => stderr,
-      untilTheGuard(),
     )
     expect(daemonCalls).toEqual([
       {
@@ -236,12 +256,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
       { timeout: untilTheGuard() },
     )
     expect(turn.content).toEqual([{ type: "text", text: "{}" }])
-    await waitFor(
-      async () => roles.length > 0,
-      "the pane to claim its role at its first turn",
-      () => stderr,
-      untilTheGuard(),
-    )
+    await until(() => roles.length > 0, "the pane to claim its role at its first turn")
     // The claim names the process that made it — the one id this server minted and registers
     // with — so the listener holds the role for this `claude` alone (dispatch://INFRA-783).
     const instance = instances[0]
@@ -294,12 +309,7 @@ test("a Legion pane's server registers on its transcript, claims its role, serve
         payload_summary: "Start implementing",
       }),
     })
-    await waitFor(
-      async () => inboxLines.length > 0,
-      "the delivery to reach the inbox",
-      () => stderr,
-      untilTheGuard(),
-    )
+    await until(() => inboxLines.length > 0, "the delivery to reach the inbox")
     expect(inboxLines[0]?.id).toBe("evt-legion-1")
     expect(inboxLines[0]?.content).toContain("Start implementing")
   } finally {
