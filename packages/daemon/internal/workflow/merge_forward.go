@@ -1082,9 +1082,12 @@ func lostRole(role claim.Role, deployment plan.Deployment) bool {
 
 // MergeForwardAt reads in tx what a merge-forward message (record.MergeForwardMessage) of issue
 // key to role about its pull request number is judged by: the issue, whether its tree lingers
-// (record.TreeLingers) and the pull request the message is about (mergeForwardPullRequest). It
-// returns the issue and that pull request, with why a message of step to role about the merge
-// forward asked of head is no longer to be delivered (leftMergeForwardAt), "" while it is.
+// (record.TreeLingers) and the pull request the message is about (mergeForwardPullRequest). The
+// issue is the copy of it for the task of that pull request (pullRequestScopeIn) while that task
+// stands in its line, and the issue itself otherwise: a task done or left stands in done while the
+// issue runs on. It returns the issue and that pull request, with why a message of step to role
+// about the merge forward asked of head is no longer to be delivered (leftMergeForwardAt), "" while
+// it is.
 // deployment is the roles of a step the running engine holds (Engine.Deployment), which the
 // daemon's outbox takes from that engine, so a row a daemon wrote before a restart is judged by
 // the deployment of the daemon that runs now. An issue the record does not hold is a nil issue, no
@@ -1120,7 +1123,12 @@ func MergeForwardAt(ctx context.Context, store record.Store, tx pgx.Tx, deployme
 		if err != nil {
 			return nil, nil, "", err
 		}
-		issue = &s.issue
+		// A task that ended its line, done or left (PhaseAt's done), stands nowhere of its own: a task
+		// another task needs is done at its own last step, while the issue runs on, so a message on its
+		// pull request is judged where the issue stands.
+		if s.walk.State != record.TaskDone && s.walk.State != record.TaskLeft {
+			issue = &s.issue
+		}
 	}
 	return issue, pr, leftMergeForwardAt(*issue, lingers, pr, deployment, role, step, head), nil
 }
