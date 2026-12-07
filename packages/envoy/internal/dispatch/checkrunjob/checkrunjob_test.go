@@ -347,9 +347,9 @@ func TestJobOfRefusesANameOfAJobNameOfTwoJobs(t *testing.T) {
 }
 
 // A matrix job named plainly <P>, with no expression in its name: GitHub names each leg
-// `<P> (<matrix values>)`, which maps to <P>, and the matrix job makes no check run of its bare
-// name, nor one with nothing in its parentheses. A name with no " / " is a job of the run's own
-// file, and one with it keeps its calling job.
+// `<P> (<matrix values>)`, which maps to <P>, any text in the parentheses, the empty text among
+// it, and the matrix job makes no check run of its bare name. A name with no " / " is a job of
+// the run's own file, and one with it keeps its calling job.
 func TestJobOfReadsALegOfAMatrixJobNamedPlainly(t *testing.T) {
 	t.Parallel()
 	expectRows(t, `
@@ -370,7 +370,7 @@ jobs:
 		{"ci / lint", "ci / lint"},
 		{"build", ""},
 		{"ci / build", ""},
-		{"build ()", ""},
+		{"build ()", "build"},
 		{"lint (x)", ""},
 		{"test", ""},
 	})
@@ -437,6 +437,31 @@ jobs:
 	_, err := JobOf("deploy (production)", ReadJobs([]byte(yaml)))
 	if want := `"deploy (production)" can be made only by the job with no matrix "deploy (${{ inputs.environment }})", whose name holds an expression, so it has no job name to map to`; err == nil || err.Error() != want || refusalKind(err) != noJob {
 		t.Errorf("JobOf(deploy (production)) refuses with %v; want %q", err, want)
+	}
+}
+
+// A job with no matrix whose name holds expressions and literal text that is a space alone,
+// `${{ a }} ${{ b }}`, is counted, as R5 counts every such name with literal text: it can make
+// `x y`, so beside a job with no matrix named x y that name has two makers, and maps to no job.
+func TestJobOfCountsANameWhoseLiteralTextIsASpace(t *testing.T) {
+	t.Parallel()
+	file := ruleFile{
+		shape: "a job with no matrix named ${{ a }} ${{ b }} beside a job with no matrix named x y",
+		yaml: `
+jobs:
+  spaced:
+    name: ${{ a }} ${{ b }}
+    runs-on: ubuntu-24.04
+  xy:
+    name: x y
+    runs-on: ubuntu-24.04
+`,
+		refused: []refusal{{"x y", twoJobs}},
+	}
+	expectRuleFiles(t, []ruleFile{file})
+	_, err := JobOf("x y", ReadJobs([]byte(file.yaml)))
+	if want := `"x y" can be made by 2 jobs of the workflow file, the job with no matrix "x y" and the job with no matrix "${{ a }} ${{ b }}", so it does not say which job ran`; err == nil || err.Error() != want {
+		t.Errorf("JobOf(x y) refuses with %v; want %q", err, want)
 	}
 }
 

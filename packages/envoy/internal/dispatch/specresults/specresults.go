@@ -3,8 +3,8 @@
 // check run a job's run names (Reads.CheckRun), what the spec files at a commit hold
 // (Reads.FilesAt), whether the workflow file a job ran shows a check run to be a run of a check's
 // job (Reads.JobOfCheckRun), the jobs that file holds (Reads.JobsAt), the job of a caller
-// workflow file that calls ci.yaml (Reads.CallerAt) and a commit's first parent
-// (Reads.FirstParent), each for the life of the process, the default branch of a repository, for
+// workflow file that calls ci.yaml (Reads.CallerAt) and a commit's parents
+// (Reads.Parents), each for the life of the process, the default branch of a repository, for
 // a few minutes (Reads.DefaultBranch), and whether a commit is on a branch, read anew each time
 // (Reads.OnBranch);
 // whether a run's repository is its project's default repository, and which projects default to
@@ -126,13 +126,14 @@ type workflowJobs checkrunjob.Jobs
 // Reads keeps what a recorder reads of GitHub for the life of the process, since none of it
 // changes: a check run's name and commit, by repository and id, what the spec files hold, by
 // repository and commit, what a workflow file says of its jobs, and of its job that calls ci.yaml,
-// by repository, commit and path, and a commit's first parent, by repository and commit. A
+// by repository, commit and path, and a commit's parents, by repository and commit. A
 // repository's default branch can change, since its owner can rename it or name another, so it
 // is kept by repository and the defaultBranchWindow it was read in, and read again in the next
 // (DefaultBranch); whether a commit is on a branch can change each time the branch moves, so it
-// is kept not at all (OnBranch). Each is held as JSON in a byte-bounded cache, so many runs and
-// commits cannot grow it without bound (bytelru). The zero value is ready: its first read makes
-// the caches. The API's server holds one for the results route (package api's server.specReads).
+// is kept not at all (OnBranch). Each read that is kept is held as JSON in a byte-bounded cache,
+// so many runs and commits cannot grow it without bound (bytelru). The zero value is ready: its
+// first read makes the caches. The API's server holds one for the results route (package api's
+// server.specReads).
 type Reads struct {
 	once            sync.Once
 	checkRuns       *bytelru.Cache[string, []byte]
@@ -147,8 +148,8 @@ type Reads struct {
 // notes.MaxFileSize, so the jobs of every file within that bound fit the workflow cache, which
 // holds a caller file's one job name too. A default branch is a name of a few bytes, charged its
 // JSON alone, so its cache holds some thousands of reads, a repository's reads of earlier windows
-// among them until newer ones push them out; a first parent is a commit's name, so the parents'
-// cache holds some ten thousand.
+// among them until newer ones push them out; a commit's parents are a commit's name or two, so
+// the parents' cache holds some ten thousand commits' parents.
 const (
 	specCheckRunCacheBytes      = 1 << 20
 	specChecksCacheBytes        = 16 << 20
@@ -254,24 +255,20 @@ func (c *Reads) DefaultBranch(ctx context.Context, reader *Repository) (string, 
 	})
 }
 
-// FirstParent is the first parent of commit in reader's repository, "" for a commit with none:
-// the process's cached answer, or GitHub's (githubapp.Client.CommitParents, whose 403 or 404 is
-// githubapp.ErrRepositoryUnreadable, which the caller judges). A commit never changes, so its
-// first parent is kept for the life of the process. The results route reads it of the merge
-// commit a pull_request_review run tested, whose first parent is the base that run tested on
-// (package api's spec_results.go).
-func (c *Reads) FirstParent(ctx context.Context, reader *Repository, commit string) (string, error) {
+// Parents is the parents of commit in reader's repository, first parent first, none for a commit
+// with none: the process's cached answer, or GitHub's (githubapp.Client.CommitParents, whose 403
+// or 404 is githubapp.ErrRepositoryUnreadable, which the caller judges). A commit never changes,
+// so its parents are kept for the life of the process. The results route reads them of the merge
+// commit a pull_request_review run tested, whose first parent is the base that run tested on and
+// whose second is the head it tested (package api's spec_results.go).
+func (c *Reads) Parents(ctx context.Context, reader *Repository, commit string) ([]string, error) {
 	c.init()
-	return readCached(c.parents, reader.full+"@"+commit, func() (string, error) {
+	return readCached(c.parents, reader.full+"@"+commit, func() ([]string, error) {
 		token, err := reader.installationToken(ctx)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		parents, err := reader.github.CommitParents(ctx, token, reader.owner, reader.name, commit)
-		if err != nil || len(parents) == 0 {
-			return "", err
-		}
-		return parents[0], nil
+		return reader.github.CommitParents(ctx, token, reader.owner, reader.name, commit)
 	})
 }
 

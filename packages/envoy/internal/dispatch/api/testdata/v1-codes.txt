@@ -367,6 +367,7 @@ STEP_WRITER 403 # #4400, record each phase of an issue as a step
 TESTED_BASE_NOT_DEFAULT 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 TESTED_BASE_NOT_SHOWN 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 TESTED_BASE_UNREADABLE 503 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
+TESTED_HEAD_NOT_THE_CHECK_RUNS 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 VERSION_NOT_FOUND 404 # #4179, refuse an approval request that breaks the form of The Spec
 WORKFLOW_NOT_CI 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else
 WORKFLOW_NOT_LARGE_PR_LANES 403 # INFRA-6586, a CI job's own GitHub Actions token writes its project's results and nothing else

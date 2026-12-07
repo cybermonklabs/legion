@@ -872,6 +872,12 @@ var (
 	// CommitNotTheCheckRuns refuses a result written with a GitHub Actions token for another
 	// commit than the head_sha of the token's check run.
 	CommitNotTheCheckRuns = v1Only("COMMIT_NOT_THE_CHECK_RUNS", http.StatusForbidden)
+	// TestedHeadNotTheCheckRuns refuses a result written with a GitHub Actions token of a
+	// pull_request_review run that names no base_ref whose merge commit, the token's sha, has other
+	// than two parents, or a second parent, the head the run tested, other than the head_sha of the
+	// token's check run: a stale refs/pull/<n>/merge could run an older head while the run's check
+	// runs name the newer one.
+	TestedHeadNotTheCheckRuns = v1Only("TESTED_HEAD_NOT_THE_CHECK_RUNS", http.StatusForbidden)
 	// CheckRunNoJob refuses a result written with a GitHub Actions token whose check run's name
 	// maps to no job of the workflow file the job ran (checkrunjob.JobOf, checkrunjob.JobOfCalled):
 	// no job of the file can make it, the one that can has no job name, or, on a

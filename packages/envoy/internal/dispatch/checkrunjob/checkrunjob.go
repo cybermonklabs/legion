@@ -103,17 +103,18 @@ func ReadJobs(content []byte) Jobs {
 
 // expressionLegs is <P> where name, a job's name that holds an expression, is `<P> (`, a text that
 // holds an expression, and `)`, and <P> holds none: the name up to the last " (" before its first
-// expression. ok is false for a name of any other shape, and where <P> would be empty.
-func expressionLegs(name string) (string, bool) {
+// expression. It is "" for a name of any other shape, and where <P> would be empty, so such a
+// matrix job has no job name (fileJobs).
+func expressionLegs(name string) string {
 	before, _, found := strings.Cut(name, "${{")
 	if !found || !strings.HasSuffix(name, ")") {
-		return "", false
+		return ""
 	}
 	at := strings.LastIndex(before, " (")
 	if at <= 0 {
-		return "", false
+		return ""
 	}
-	return name[:at], true
+	return name[:at]
 }
 
 // matchesExpressions reports whether name matches pattern, a job's name that holds an expression,
@@ -171,11 +172,20 @@ func YAMLValue(node *yaml.Node) *yaml.Node {
 // LegOf reads name, a check run's name, as GitHub names the check run of one leg of a matrix job
 // called job: the job's name, " (", the leg's matrix values, ")". The leg is all that the
 // parentheses hold, a matrix value that holds parentheses of its own included; ok is false for any
-// other name, and for a job of no name. GitHub writes that shape for a job that is no leg too, one
-// whose own name ends in parentheses, so the shape alone makes no check run a leg: JobOf takes it
-// for one only where the workflow file the job ran declares a matrix job that makes it, and
+// other name, for a job of no name, and for an empty leg, `<job> ()`, which
+// specresults.Reads.JobOfCheckRun reads as no leg by its own rules. GitHub writes that shape for a
+// job that is no leg too, one whose own name ends in parentheses, so the shape alone makes no
+// check run a leg: JobOf takes it for one only where the workflow file the job ran declares a
+// matrix job that makes it, an empty leg among them (anyLegOf), and
 // specresults.Reads.JobOfCheckRun only where the file says so by its rules.
 func LegOf(name, job string) (leg string, ok bool) {
+	leg, ok = anyLegOf(name, job)
+	return leg, ok && leg != ""
+}
+
+// anyLegOf is LegOf with the empty leg read as a leg too: R5 reads `<P> (<leg>)`, with <leg> any
+// text, as a leg of a matrix job named <P> (fileJob.makes).
+func anyLegOf(name, job string) (string, bool) {
 	if job == "" {
 		return "", false
 	}
@@ -183,8 +193,7 @@ func LegOf(name, job string) (leg string, ok bool) {
 	if !ok {
 		return "", false
 	}
-	leg, ok = strings.CutSuffix(rest, ")")
-	return leg, ok && leg != ""
+	return strings.CutSuffix(rest, ")")
 }
 
 // fileJob is one job of a workflow file as JobOf reads it: its name, whether it has a matrix, and
@@ -210,8 +219,7 @@ func fileJobs(jobs Jobs) []fileJob {
 		all = append(all, fileJob{name: name, matrix: true, jobName: name})
 	}
 	for _, name := range jobs.MatrixExpressions {
-		legs, _ := expressionLegs(name)
-		all = append(all, fileJob{name: name, matrix: true, jobName: legs})
+		all = append(all, fileJob{name: name, matrix: true, jobName: expressionLegs(name)})
 	}
 	for _, name := range jobs.PlainExpressions {
 		all = append(all, fileJob{name: name})
@@ -220,24 +228,24 @@ func fileJobs(jobs Jobs) []fileJob {
 }
 
 // makes reports whether job can make a check run named name (R5): a job with no matrix named
-// exactly name; a matrix job of job name <P> where name is `<P> (<leg>)`, with <leg> any text but
-// the empty one for a job named <P> (LegOf), and matching the text in its name's parentheses, each
-// expression read as any text, for one named `<P> (…)`; or a job with no matrix whose name holds
-// an expression and literal text, where name matches that name, each expression read as any
-// text. A job whose name holds no literal text, one expression alone, is not counted: it could
-// make any name, and ci.yaml names pr-title, private-names and ci-ok so.
+// exactly name; a matrix job of job name <P> where name is `<P> (<leg>)`, with <leg> any text for
+// a job named <P> (anyLegOf), and matching the text in its name's parentheses, each expression
+// read as any text, for one named `<P> (…)`; or a job with no matrix whose name holds an
+// expression and literal text, spaces among it, where name matches that name, each expression
+// read as any text. A job whose whole name is one expression is not counted: it could make any
+// name, and ci.yaml names pr-title, private-names and ci-ok so.
 func (job fileJob) makes(name string) bool {
 	switch {
 	case !strings.Contains(job.name, "${{"):
 		if job.matrix {
-			_, ok := LegOf(name, job.name)
+			_, ok := anyLegOf(name, job.name)
 			return ok
 		}
 		return name == job.name
 	case job.matrix:
 		return job.jobName != "" && matchesExpressions(job.name, name)
 	default:
-		return strings.TrimSpace(strings.Join(expressionLiterals(job.name), "")) != "" && matchesExpressions(job.name, name)
+		return strings.Join(expressionLiterals(job.name), "") != "" && matchesExpressions(job.name, name)
 	}
 }
 
@@ -398,14 +406,13 @@ func ReadCaller(content []byte) Caller {
 	return Caller{Problem: fmt.Sprintf("%d jobs of it call %s, %q, so the name of a check run does not say which one ran it", len(callers), CICall, callers)}
 }
 
-// JobOfCalled is the job of the check run named checkRun, of a job of a run that entered through a
+// CalledName is the name that checkRun, the check run of a job of a run that entered through a
 // caller workflow file whose job that calls ci.yaml is caller's (ReadCaller), as of
-// large-pr-lanes.yaml's pull_request_review run (R5): the name with `<caller.Job> / ` removed from
-// its start, mapped by JobOf with jobs, the jobs of the file the job ran, as the check run of a
-// run of ci.yaml. So `approval / envoy-go / envoy-go (leg 3)` maps to `envoy-go / envoy-go`. A
-// name that does not start so maps to no job, and so does every name where the caller file names
-// no one job that calls ci.yaml.
-func JobOfCalled(checkRun string, caller Caller, jobs Jobs) (string, error) {
+// large-pr-lanes.yaml's pull_request_review run (R5), has as the check run of a run of ci.yaml:
+// checkRun with `<caller.Job> / ` removed from its start. A name that does not start so, or holds
+// nothing after it, is an error, and so is every name where the caller file names no one job that
+// calls ci.yaml.
+func CalledName(checkRun string, caller Caller) (string, error) {
 	if caller.Problem != "" {
 		return "", fmt.Errorf("the caller workflow file does not say which of its jobs calls %s: %s", CICall, caller.Problem)
 	}
@@ -413,5 +420,18 @@ func JobOfCalled(checkRun string, caller Caller, jobs Jobs) (string, error) {
 	if !ok || rest == "" {
 		return "", fmt.Errorf("%q does not start with %q, the name of the caller workflow file's job that calls %s, and %q", checkRun, caller.Job, CICall, CalledJobSeparator)
 	}
-	return JobOf(rest, jobs)
+	return rest, nil
+}
+
+// JobOfCalled is the job of the check run named checkRun, of a job of a run that entered through a
+// caller workflow file whose job that calls ci.yaml is caller's (R5): the name CalledName gives,
+// mapped by JobOf with jobs, the jobs of the file the job ran, as the check run of a run of
+// ci.yaml. So `approval / envoy-go / envoy-go (leg 3)` maps to `envoy-go / envoy-go`. A name
+// CalledName refuses maps to no job, with CalledName's error.
+func JobOfCalled(checkRun string, caller Caller, jobs Jobs) (string, error) {
+	named, err := CalledName(checkRun, caller)
+	if err != nil {
+		return "", err
+	}
+	return JobOf(named, jobs)
 }

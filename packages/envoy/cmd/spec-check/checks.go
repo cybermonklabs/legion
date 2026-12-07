@@ -51,30 +51,20 @@ func runChecks(args []string, stdout, stderr io.Writer) int {
 	}
 	var workflow string
 	var jobs checkrunjob.Jobs
-	var caller *checkrunjob.Caller
+	var caller checkrunjob.Caller
 	if *checkRun != "" {
-		if workflow, ok = absolute(stderr, *workflowFlag); !ok {
-			return 2
-		}
-		content, err := os.ReadFile(workflow)
-		if err != nil {
-			say(stderr, "%s: cannot be read: %s", workflow, err)
-			return 2
-		}
-		jobs = checkrunjob.ReadJobs(content)
-	}
-	if *callerFlag != "" {
-		path, ok := absolute(stderr, *callerFlag)
+		content, path, ok := readWorkflow(stderr, *workflowFlag)
 		if !ok {
 			return 2
 		}
-		content, err := os.ReadFile(path)
-		if err != nil {
-			say(stderr, "%s: cannot be read: %s", path, err)
+		workflow, jobs = path, checkrunjob.ReadJobs(content)
+	}
+	if *callerFlag != "" {
+		content, _, ok := readWorkflow(stderr, *callerFlag)
+		if !ok {
 			return 2
 		}
-		read := checkrunjob.ReadCaller(content)
-		caller = &read
+		caller = checkrunjob.ReadCaller(content)
 	}
 	j, err := judgeOrEmpty(stderr, dir)
 	if err != nil {
@@ -86,15 +76,15 @@ func runChecks(args []string, stdout, stderr io.Writer) int {
 	}
 	checks := []programCheck{}
 	if *checkRun != "" {
-		mapped, err := checkrunjob.JobOf(*checkRun, jobs)
-		if caller != nil {
-			mapped, err = checkrunjob.JobOfCalled(*checkRun, *caller, jobs)
+		if *callerFlag != "" {
+			*job, err = checkrunjob.JobOfCalled(*checkRun, caller, jobs)
+		} else {
+			*job, err = checkrunjob.JobOf(*checkRun, jobs)
 		}
 		if err != nil {
 			say(stderr, "%s: the check run %q is a run of no job of this file: %s; so no check is its job's", workflow, *checkRun, err)
 			return printJSON(stdout, stderr, dir, checks)
 		}
-		*job = mapped
 	}
 	for _, c := range j.tree.Checks {
 		if c.Procedure == specgraph.ProcedureProgram && c.Test != nil && c.Test.Job == *job {
@@ -102,6 +92,21 @@ func runChecks(args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	return printJSON(stdout, stderr, dir, checks)
+}
+
+// readWorkflow is the content of the workflow file at path, and its absolute path, or false after
+// the line that says it cannot be read (absolute), as ci-report reads one.
+func readWorkflow(stderr io.Writer, path string) ([]byte, string, bool) {
+	abs, ok := absolute(stderr, path)
+	if !ok {
+		return nil, "", false
+	}
+	content, err := os.ReadFile(abs)
+	if err != nil {
+		say(stderr, "%s: cannot be read: %s", abs, err)
+		return nil, "", false
+	}
+	return content, abs, true
 }
 
 // oneJob reports whether the flags of checks name the job one way: --job, or --check-run-name
