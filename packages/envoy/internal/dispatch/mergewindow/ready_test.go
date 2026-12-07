@@ -3,6 +3,7 @@ package mergewindow
 import (
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -74,7 +75,8 @@ func TestReadyPullRequest(t *testing.T) {
 			p := approved
 			p.Approvals = append([]Approval(nil), approved.Approvals...)
 			row.change(&p)
-			got := Ready(p, []string{"ci-ok", "pr-title", "CodeQL", BotCheckRunName})
+			required := []string{"ci-ok", "pr-title", "CodeQL", BotCheckRunName}
+			got := Ready(p, required)
 			if got.Ready != row.ready || got.Unread != row.unread {
 				t.Fatalf("Ready = %+v, want ready=%v unread=%q", got, row.ready, row.unread)
 			}
@@ -92,8 +94,33 @@ func TestReadyPullRequest(t *testing.T) {
 			}
 			// A queue place that was not read is never the "queued" basis: a queued pull request
 			// whose queue fact is unread is ready by its approval or not at all.
-			if p.Queued && queuePlaceUnread(p) && got.Basis == "queued" {
+			if p.Queued && QueuePlaceUnread(p) && got.Basis == "queued" {
 				t.Fatalf("Ready = %+v: ready on the queued basis with its queue place unread", got)
+			}
+			// Each refusal on a fact not read names that fact by the name its words give, and
+			// each refusal on a required check that failed names that check, so a reader that
+			// records a code reads no words.
+			facts := map[string]string{"the state of": UnreadState, "the reviews of": UnreadReviews,
+				"the approval carry of": UnreadCarry, "the checks of": UnreadChecks, "the queue of": UnreadQueue}
+			want := ""
+			for words, fact := range facts {
+				if strings.HasPrefix(got.Unread, words) {
+					want = fact
+				}
+			}
+			if got.Fact != want || got.Unread != "" && want == "" {
+				t.Fatalf("Ready = %+v: names the fact %q, want %q for its words", got, got.Fact, want)
+			}
+			failed := ""
+			if !got.Ready && got.Unread == "" && got.Reason == "" && !p.Draft && p.ChecksHead == p.Head {
+				for _, name := range p.FailedChecks {
+					if failed == "" && name != CheckRunName && name != BotCheckRunName && slices.Contains(required, name) {
+						failed = name
+					}
+				}
+			}
+			if got.Failed != failed {
+				t.Fatalf("Ready = %+v: names the failed check %q, want %q", got, got.Failed, failed)
 			}
 		})
 	}

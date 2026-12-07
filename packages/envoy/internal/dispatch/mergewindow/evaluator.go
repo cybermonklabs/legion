@@ -926,7 +926,7 @@ func (e *Evaluator) published(ctx context.Context, lease *pgxpool.Conn, repo str
 	}
 	var heads []string
 	for _, p := range s.PullRequests {
-		if queuePlaceUnread(p) {
+		if QueuePlaceUnread(p) {
 			heads = append(heads, p.Head)
 		}
 	}
