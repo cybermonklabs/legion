@@ -10,6 +10,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/reearth/ygo/crdt"
 	"github.com/yuin/goldmark/util"
 )
 
@@ -210,9 +211,12 @@ func (w *exchangeWriter) collect(block *Node, depth int) error {
 	if exchangeValueFault(revision) {
 		return fmt.Errorf("%w: the revision of block %q holds U+0000 or is not UTF-8", ErrExchange, id)
 	}
-	// exchangeTreeError held every block to an id of its own, so the JSON form holds it.
-	attrs := block.Attrs.asMap(block.Type, false)
-	delete(attrs, BlockIDAttr)
+	// A block holding no attribute but its id has an empty JSON form, which asMap gives as nil and
+	// the header writes as {}: open refuses null attrs.
+	attrs := block.Attrs.withoutID().asMap(block.Type, false)
+	if attrs == nil {
+		attrs = map[string]any{}
+	}
 	header, err := exchangeJSON(exchangeEnvelopeHeader{Attributes: attrs, ID: id, Kind: kind, Revision: revision, Type: block.Type})
 	if err != nil {
 		return fmt.Errorf("%w: %s %q: %v", ErrSchema, BlockNoun(block.Type), id, err)
@@ -773,7 +777,7 @@ var exchangeBuiltInAttributes = func() map[string]map[string]exchangeAttribute {
 	}
 	span := exchangeAttribute{want: "a whole number of 1 or more", holds: func(value any) bool {
 		number := value.(float64)
-		return number == math.Trunc(number) && 1 <= number && number <= math.MaxFloat64
+		return number >= 1 && !math.IsInf(number, 1) && number == math.Trunc(number)
 	}}
 	cell := map[string]exchangeAttribute{
 		"alignment": {null: true, want: "null or a string"},
@@ -795,7 +799,7 @@ var exchangeBuiltInAttributes = func() map[string]map[string]exchangeAttribute {
 		},
 		"bullet_list": {"spread": flag},
 		"ordered_list": {
-			"order":  {want: "a whole number from 0 to 999999999", holds: decodes(coreListOrder)},
+			"order":  {want: fmt.Sprintf("a whole number from 0 to %d", maxOrderedListNumber), holds: decodes(coreListOrder)},
 			"spread": flag,
 		},
 		"list_item": {
@@ -833,30 +837,32 @@ func fenceLanguageReadsBack(language string) bool {
 }
 
 // exchangeAttributeFault says how attrs, a built-in block's, break exchangeBuiltInAttributes: the
-// first attribute but the id in byte order, the empty name among them, that a block of type
-// typeName holds no attribute of, or holds in another shape, a value its typed field does not hold
-// among them; "" where none does.
+// first attribute but the id in byte order (Attrs.entries), the empty name among them, that a
+// block of type typeName holds no attribute of, or holds in another shape, a value its typed field
+// does not hold among them; "" where none does. The decoder keeps a name in its typed field or in
+// carried, never in both, so each name is one entry. A refusal names the value as JSON writes it,
+// or as fmt does one JSON cannot write, such as a width that is NaN.
 func exchangeAttributeFault(typeName string, attrs Attrs) string {
 	declared := exchangeBuiltInAttributes[typeName]
-	var fault attrEntry
-	found := false
-	for _, entry := range attrs.appendEntries(nil, typeName, false) {
-		if entry.name == BlockIDAttr || found && entry.name >= fault.name {
+	for _, entry := range attrs.entries(typeName, false) {
+		if entry.name == BlockIDAttr {
 			continue
 		}
-		if attribute, ok := declared[entry.name]; !ok || !attribute.admits(entry) {
-			fault, found = entry, true
+		attribute, ok := declared[entry.name]
+		if !ok {
+			return fmt.Sprintf("%s holds no attribute %q", blockName(typeName), entry.name)
 		}
+		if attribute.admits(entry) {
+			continue
+		}
+		value, err := exchangeJSON(entry.value)
+		shown := string(value)
+		if err != nil {
+			shown = fmt.Sprint(entry.value)
+		}
+		return fmt.Sprintf("%s holds %s as its %q, which is %s", blockName(typeName), openingWords(shown), entry.name, attribute.want)
 	}
-	if !found {
-		return ""
-	}
-	attribute, ok := declared[fault.name]
-	if !ok {
-		return fmt.Sprintf("%s holds no attribute %q", blockName(typeName), fault.name)
-	}
-	value, _ := exchangeJSON(fault.value)
-	return fmt.Sprintf("%s holds %s as its %q, which is %s", blockName(typeName), openingWords(string(value)), fault.name, attribute.want)
+	return ""
 }
 
 // exchangeTreeError refuses doc, a valid tree, where a block has no id of its own or shares one
@@ -918,8 +924,9 @@ func exchangeAttributesFault(entries []attrEntry) bool {
 	return false
 }
 
-// exchangeValueFault reports whether value, or a string, key or item inside it, holds U+0000 or a
-// byte that is not UTF-8 (exchangeTextFault).
+// exchangeValueFault reports whether value, or a string, key or item inside it (a list, an object
+// or a Y.Text's attributes, crdt.Attributes), holds U+0000 or a byte that is not UTF-8
+// (exchangeTextFault).
 func exchangeValueFault(value any) bool {
 	switch current := value.(type) {
 	case string:
@@ -943,6 +950,8 @@ func exchangeValueFault(value any) bool {
 				return true
 			}
 		}
+	case crdt.Attributes:
+		return exchangeValueFault(map[string]any(current))
 	}
 	return false
 }
