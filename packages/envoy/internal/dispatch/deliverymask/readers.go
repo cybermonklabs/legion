@@ -25,8 +25,11 @@ import (
 //   - a session's own subject (notifications.agent.<id>, a role forward to its holder among them,
 //     and a frame the api sends to that session) carries what that session sees: a session truly
 //     only where every person tied to the reader (session_owners) sees it by access.SessionClause,
-//     and, for a reader tied to nobody, only where it acted in no private project that the reader's
-//     recorded token list does not name (Readers.ownSight). A session always sees itself.
+//     and where the reader may be shown each private project it acted in by
+//     access.SessionSeesProjectClause, which holds the reader's credential to the listener's list
+//     while that answer has not expired, and else to its recorded token list, whether a person is
+//     tied to the reader or not: the one list that also decides which private keys the copy
+//     carries (Readers.ownSight). A session always sees itself.
 //
 // With no private project and no limited member every reader sees every session. A caller that
 // already read Limits passes them to NewReadersWithLimits; otherwise MayHide reads one statement.
@@ -231,17 +234,27 @@ func viewersArray(viewers [][]byte) []byte {
 }
 
 // ownSight is which of sessions the session reader may not learn of on its own subject: those some
-// person tied to it does not see (access.SessionClause), and, for a reader tied to nobody, those
-// that acted in a private project its recorded token list (session_token_projects) does not name.
+// person tied to it does not see (access.SessionClause), and those that acted in a private project
+// the reader may not be shown (credentialSight), tied to a person or not.
 func (r *Readers) ownSight(ctx context.Context, reader string, sessions []string) (map[string]bool, error) {
-	viewers, err := r.tiedReaders(ctx, reader)
+	hidden, err := r.credentialSight(ctx, reader, sessions)
 	if err != nil {
 		return nil, err
 	}
-	if len(viewers) == 0 {
-		return r.untiedSight(ctx, reader, sessions)
+	viewers, err := r.tiedReaders(ctx, reader)
+	if err != nil || len(viewers) == 0 {
+		return hidden, err
 	}
-	return unseenByAny(ctx, r.q, sessions, viewers)
+	unseen, err := unseenByAny(ctx, r.q, sessions, viewers)
+	if err != nil {
+		return nil, err
+	}
+	for session, isHidden := range unseen {
+		if isHidden {
+			hidden[session] = true
+		}
+	}
+	return hidden, nil
 }
 
 // tiedReaders resolves each person tied to session, or returns none for an untied session.
@@ -253,26 +266,27 @@ func (r *Readers) tiedReaders(ctx context.Context, session string) ([][]byte, er
 	return r.personReaders(ctx, logins, "a person session "+session+" is tied to")
 }
 
-// untiedSightQuery keeps, of $1 the sessions, each that acted in a private project that $2's
-// recorded token list does not name, or in any private project where $2 recorded none. The list is
-// read as an array expression (coalesce), since any() over a bare subquery compares each row, a
-// text[], with the key.
-const untiedSightQuery = `
+// credentialSightQuery keeps, of $1 the sessions, each that acted in a private project that the
+// session $2 may not be shown by access.SessionSeesProjectClause: its person limit, and its
+// credential limit, the listener's list of $2's projects while that answer has not expired and
+// else $2's recorded token list (session_token_projects), the list that also decides which
+// private keys a copy to $2 carries, so one copy is masked by one credential list.
+var credentialSightQuery = `
 	select distinct acted.session_id
 	from session_projects acted
 	join projects hidden on hidden.key = acted.project_key and hidden.visibility = 'private'
 	where acted.session_id = any($1::text[])
-	  and not hidden.key = any(coalesce((select recorded.projects from session_token_projects recorded where recorded.session_id = $2), '{}'::text[]))`
+	  and not ` + access.SessionSeesProjectClause("$2::text", "hidden")
 
-// untiedSight is ownSight for a reader tied to nobody.
-func (r *Readers) untiedSight(ctx context.Context, reader string, sessions []string) (map[string]bool, error) {
-	rows, err := r.q.Query(ctx, untiedSightQuery, sessions, reader)
+// credentialSight is the part of ownSight the reader's credential decides.
+func (r *Readers) credentialSight(ctx context.Context, reader string, sessions []string) (map[string]bool, error) {
+	rows, err := r.q.Query(ctx, credentialSightQuery, sessions, reader)
 	if err != nil {
-		return nil, fmt.Errorf("read which sessions session %s's token does not cover: %w", reader, err)
+		return nil, fmt.Errorf("read which sessions session %s's credential does not cover: %w", reader, err)
 	}
 	unseen, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil {
-		return nil, fmt.Errorf("read which sessions session %s's token does not cover: %w", reader, err)
+		return nil, fmt.Errorf("read which sessions session %s's credential does not cover: %w", reader, err)
 	}
 	hidden := make(map[string]bool, len(unseen))
 	for _, session := range unseen {
