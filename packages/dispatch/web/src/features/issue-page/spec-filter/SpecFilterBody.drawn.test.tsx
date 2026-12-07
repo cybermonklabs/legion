@@ -40,6 +40,7 @@ import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { MarginProvider } from "../../margin/margin-context";
+import { requestCodeHighlighting } from "../../refs/code-highlighting";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import {
   type PublishedReferences,
@@ -3831,11 +3832,25 @@ test("on a statement's kept code block the keys the browser scrolls by are left 
   try {
     const first = rowOf(view, "spec#b-r1");
     act(() => first.focus());
-    const block = await waitFor(() => {
+    const keptBlock = (): HTMLElement => {
       const found = first.querySelector<HTMLElement>("[data-kept-scroller]");
       if (found === null) throw new Error("the focused statement keeps no block");
       return found;
-    });
+    };
+    // Highlighting replaces the block with a coloured clone when its tokens come. The queue
+    // answers every place that waits on a source in the order they asked, and answers at once
+    // where no worker runs, so once this wait is answered the page's own wait was answered first,
+    // and the block it draws then is the one the keys go to.
+    const drawn = await waitFor(keptBlock);
+    const code = drawn.querySelector<HTMLElement>("code") ?? drawn;
+    const highlighted = Promise.withResolvers<void>();
+    requestCodeHighlighting(
+      code.textContent ?? "",
+      code.dataset.language ?? drawn.dataset.language ?? "",
+      () => highlighted.resolve()
+    );
+    await act(() => highlighted.promise);
+    const block = await waitFor(keptBlock);
     act(() => block.focus());
     for (const key of ["ArrowRight", "ArrowLeft", "ArrowDown", "ArrowUp", "Home", "End"]) {
       expect(press(key).defaultPrevented, `the page took ${key} from the block`).toBe(false);
