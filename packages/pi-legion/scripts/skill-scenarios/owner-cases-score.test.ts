@@ -2828,6 +2828,7 @@ describe("split", () => {
   const rowOf = (run: { dir: string; name: string }) => {
     const row = RunRow.parse(JSON.parse(readFileSync(path.join(run.dir, "row.json"), "utf8")));
     if (row.outcome !== "scored") throw new Error(`${run.name} holds no scored row: ${row.error}`);
+    if (!("refused" in row)) throw new Error(`${run.name} holds no replay row`);
     return row;
   };
 
@@ -2963,7 +2964,7 @@ describe("split", () => {
       );
       return runs;
     };
-    const cell = (passes: number, verdict: string) => [
+    const cell = (passes: number, verdict: "pass" | "fail") => [
       {
         scenario: "owner-cases",
         label: "ctl-a",

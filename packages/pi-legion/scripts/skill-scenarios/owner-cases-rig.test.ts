@@ -226,7 +226,7 @@ function bundleOf(commit: string, world: Record<string, unknown> = {}): string {
       writes: "answered",
       owner: "INFRA-5535",
       plans: ["INFRA-6680"],
-      served: CHILD?.served.commit,
+      served: CHILD?.served?.commit,
       ...world,
     },
   });
@@ -769,6 +769,7 @@ describe("run_owner_cases", () => {
   // that names its entry's served commit and starts after the apply (`launch` below).
   test("an owner-cases run refuses a bundle whose issue, owner, plans, served commit or reads differ from its entry of cases.json, or whose turn started before its served image's apply ended, naming each", () => {
     if (CHILD === undefined) throw new Error("the tests' case list holds no infra6680");
+    if (CHILD.served === undefined) throw new Error("infra6680 names no served commit");
     const { commit: served, appliedAt } = CHILD.served;
     const unread = (world: Record<string, unknown>) => {
       const bundle = JSON.parse(bundleOf("c".repeat(40), world));
