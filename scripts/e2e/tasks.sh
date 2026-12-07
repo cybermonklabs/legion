@@ -141,7 +141,9 @@
 #                              second run: joined-fix-ancestry fails on a's fix, which that head
 #                              lacks;
 #   joined-tester-new-session  (source edit) a tester's later start in a plan of several tasks asks
-#                              for a fresh session: joined-tester-session fails on the session;
+#                              for a fresh session, naming its step as another agent's, which a
+#                              live claim leaves its session behind for: joined-tester-session
+#                              fails on the session;
 #   joined-review-early        (source edit) once the input a failed test returned passes again,
 #                              the task that attests it moves on as a pass would, with no test
 #                              again: joined-review-sequence fails on c's reviewer, started before
@@ -238,11 +240,16 @@ control_edit() {
       edit_new=$'\tif len(failed) > 0 {\n\t\tfailed = s.plan.AttestedInputs(task.Task, task.Place.Position)\n\t} else {'
       ;;
     joined-tester-new-session)
-      # workflow's startRequest, the one builder of a phase worker's start: a tester's later entry
-      # on a plan of several tasks asks for a session of its own.
-      edit_file=packages/daemon/internal/workflow/effects.go edit_function=startRequest
-      edit_old=$'\t\tFreshSession: marks.freshSession, Agent: stepAgent(s.walk, issue), Readmission: marks.readmission}'
-      edit_new=$'\t\tFreshSession: marks.freshSession || role == claim.RoleTester && entry > 1 && record.ClaimsByTask(s.plan), Agent: stepAgent(s.walk, issue), Readmission: marks.readmission}'
+      # workflow's started, which writes every start of a phase worker (startRequest builds it): a
+      # tester's later start in a plan of several tasks asks for a fresh session. The start's own
+      # FreshSession is taken only by a claim that failed or retired (the outbox's startRetry), and
+      # c's tester is live in its session at its second start, so the start names its step as
+      # another agent's instead: the outbox suspends the live claim for that agent's step
+      # (prepareClaimForStep), and the resume leaves its session behind for a new one (supervise's
+      # revive).
+      edit_file=packages/daemon/internal/workflow/effects.go edit_function=started
+      edit_old=$'\tstart := startRequest(s, role, worker, task, entry, marks)'
+      edit_new=$'\tstart := startRequest(s, role, worker, task, entry, marks)\n\tif role == claim.RoleTester && entry > 1 && record.ClaimsByTask(s.plan) {\n\t\tstart.Agent += "#fresh-session"\n\t}'
       ;;
     joined-review-early)
       # workflow's settleAttestations, which rejoins a task that attests its inputs once the inputs

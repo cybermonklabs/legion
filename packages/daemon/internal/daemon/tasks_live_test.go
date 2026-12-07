@@ -105,8 +105,9 @@ var tasksControls = map[string]string{
 	// c's tester's working copy stands at the first joined head for its second run, which lacks
 	// a's fix.
 	"joined-old-rejoin": "joined-fix-ancestry",
-	// tasks.sh: a tester's later start in a plan of several tasks asks for a fresh session
-	// (workflow's startRequest).
+	// tasks.sh: a tester's later start in a plan of several tasks asks for a fresh session, naming
+	// its step as another agent's (workflow's started), which a live claim leaves its session
+	// behind for (the outbox's prepareClaimForStep, supervise's revive).
 	"joined-tester-new-session": "joined-tester-session",
 	// tasks.sh: once the inputs a failed test returned pass again, a task that attests them moves
 	// on to its next step as a pass would, with no test again (workflow's settleAttestations), so
