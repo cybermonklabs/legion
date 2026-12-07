@@ -10,8 +10,8 @@ Run each from this directory.
 
 - `bun test`; one file: `bun test src/dispatch-tools.test.ts`.
 - `bun run typecheck` and `bun run lint`.
-- `bun run gen:go` rewrites the files `scripts/gen-go.ts` generates; `bun run check:go` names a
-  stale one and writes nothing.
+- `bun run gen:go` creates missing output directories and rewrites the files `scripts/gen-go.ts` generates.
+  `bun run check:go` names a stale one and writes nothing.
 - `bun run gen:api` renders `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts`
   again; every `bun install` at the repository root already does (the root `package.json`'s
   postinstall).

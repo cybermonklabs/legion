@@ -1818,6 +1818,11 @@ const outputs = [
 
 // Removed tools and the old aggregate must not survive a regeneration.
 const toolDirectory = resolve(import.meta.dir, "../../envoy/internal/contracts");
+// The web image starts without Go output directories.
+// Check mode must remain read-only.
+if (!process.argv.includes("--check")) {
+  mkdirSync(toolDirectory, { recursive: true });
+}
 const expectedTools = new Set(
   Object.keys(renderDispatchTools()).map((name) => resolve(toolDirectory, name))
 );
