@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+    The intake's consumer-lag and Dispatch-position tests no longer fail on a loaded machine.
+    The bounds of a consumer's lag read (two seconds) and of its oldest message's read (one second),
+    and the one-second bound of the Dispatch consumer's check of the stream's store, now run on a
+    clock the daemon reads through its consumer spec (`ConsumerSpec.Clock`, the wall clock unless a
+    test gives its own), and those tests move that clock past a bound only once the read has armed
+    it. The daemon's own bounds, and what the state route and the hold release report when a read
+    runs out of its bound, are unchanged. The intake's tests also give each of their NATS requests
+    the test's deadline in place of the client's default five seconds.
+time: 2026-12-07T19:32:01Z
+custom:
+    Issue: intake-lag-clock

@@ -111,12 +111,13 @@ type warnings = testlog.Buffer
 func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	// requests bounds the row's own NATS requests (publishes, consumer info), and is the row's own
-	// wait: a request that never answers holds the poll it is made in until this context ends, so
-	// it takes a share of what is left of the test binary's deadline less 30 s (testwait.Remaining),
-	// not the whole, which would hold the row to the margin against a server that never answers.
-	// It replaces the five seconds the client gives a request whose context has no deadline
-	// (nats.go's defaultAPITimeout), so a NATS server the machine holds is waited out.
+	// requests bounds the row's own NATS requests (publishes, consumer info) and OpenConsumers',
+	// and is the row's own wait: a request that never answers holds the poll it is made in until
+	// this context ends, so it takes a share of what is left of the test binary's deadline less
+	// 30 s (testwait.Remaining), not the whole, which would hold the row to the margin against a
+	// server that never answers. It replaces the five seconds the client gives a request whose
+	// context has no deadline (nats.go's defaultAPITimeout), so a NATS server the machine holds is
+	// waited out.
 	requests, cancelRequests := context.WithTimeout(ctx, testwait.Remaining(t))
 	defer cancelRequests()
 	dsn := testpg.Clone(t, "legion_intake_drain_test")
@@ -146,7 +147,7 @@ func TestABacklogOfOtherPullRequestsDrainsAndAppliesEveryLegionEvent(t *testing.
 	// GitHub answers that the approver can write to the repository; the count is every review the
 	// consumer asked GitHub about.
 	var asked atomic.Int64
-	consumers, err := intake.OpenConsumers(ctx, js, pool, intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(requests, js, pool, intake.ConsumerSpec{
 		Project: drainProject, Repositories: []ghrepo.Repository{repository},
 		AckWait: testwait.WholeRemaining(t), NakDelay: time.Second, Logger: log,
 		ReviewPermission: func(context.Context, intake.PullRequestReview) (bool, error) {

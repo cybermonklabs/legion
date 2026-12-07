@@ -266,7 +266,7 @@ func (r consumerRun) undecodable(ctx context.Context, message jetstream.Msg, met
 // termination follows the transaction's end. A record given up already writes nothing, so its
 // message is terminated however its transaction ends.
 func (r consumerRun) recordUndecodable(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, decodeErr error, attributes []any) (bool, error) {
-	now := r.spec.Now()
+	now := r.spec.Clock.Now()
 	givenUp := false
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		given, recorded, err := record.NewStore().RecordUndecodable(ctx, tx, r.intakeMessage(message, metadata, "", ""), int(metadata.NumDelivered), decodeErr.Error(), now)
@@ -297,7 +297,7 @@ func (r consumerRun) noteRedelivery(ctx context.Context, message jetstream.Msg, 
 	spec := r.spec
 	delivered := metadata.NumDelivered
 	ctx = store.ForConcurrentWorker(ctx)
-	now := spec.Now()
+	now := spec.Clock.Now()
 	var givenUp, givingUp bool
 	err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		failure, err := record.NewStore().NoteRedelivery(ctx, tx, r.intakeMessage(message, metadata, decoded.Source, decoded.EventID), int(delivered), now)
@@ -345,7 +345,7 @@ func (r consumerRun) failed(ctx context.Context, message jetstream.Msg, metadata
 		nakResolve(spec, message, delivered, decoded.EventID, outcome)
 		return false
 	}
-	now := spec.Now()
+	now := spec.Clock.Now()
 	wait, _ := retryDelay(delivered, spec, outcome.err)
 	retention := retentionEnds(metadata.Timestamp, now.Add(wait), r.maxAge, spec.RetentionMargin)
 	stopping := ctx.Err() != nil
@@ -559,7 +559,7 @@ func (s *failureSweep) pass(ctx context.Context) {
 func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPass, bool) {
 	c := s.consumers
 	spec := c.spec
-	at := spec.Now()
+	at := spec.Clock.Now()
 	read, cancel := context.WithTimeout(ctx, consumerLagBound)
 	consumer, err := c.stream.Consumer(read, name)
 	cancel()
@@ -613,7 +613,7 @@ func (s *failureSweep) sweepConsumer(ctx context.Context, name string) (sweptPas
 func (s *failureSweep) giveUpPassed(ctx context.Context, passed []int64, listedAt time.Time, floor uint64) error {
 	c := s.consumers
 	spec := c.spec
-	now := spec.Now()
+	now := spec.Clock.Now()
 	return store.Transact(ctx, c.pool, func(ctx context.Context, tx pgx.Tx) error {
 		given, err := record.NewStore().SweepPassedFailures(ctx, tx, spec.Project, passed, listedAt, now)
 		if err != nil {

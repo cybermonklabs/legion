@@ -1,7 +1,6 @@
 package intake
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -21,7 +20,7 @@ import (
 func TestOpenConsumersRefusesAServerThatSkipsAFilter(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	ctx := context.Background()
+	ctx := requestContext(t)
 
 	url := testnats.StartImage(t, testnats.SkippingImage)
 	conn, err := nats.Connect(url, nats.Name(t.Name()))

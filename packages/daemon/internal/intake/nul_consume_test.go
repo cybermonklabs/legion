@@ -146,7 +146,7 @@ func runNULConsumers(t *testing.T, pool *pgxpool.Pool) (jetstream.JetStream, jet
 	// the test binary's deadline less 30 s (testwait.WholeRemaining, the whole rather than the
 	// share the rows' own waits take, so that the window outlasts them), so a read however slow
 	// is waited out.
-	consumers, err := intake.OpenConsumers(t.Context(), js, store.NewPool(pool), intake.ConsumerSpec{
+	consumers, err := intake.OpenConsumers(requestContext(t), js, store.NewPool(pool), intake.ConsumerSpec{
 		Project: nulProject, Repositories: []ghrepo.Repository{ghrepo.MustParse(nulRepo)},
 		AckWait: testwait.WholeRemaining(t), NakDelay: time.Second, Logger: log,
 		ReviewPermission: func(context.Context, intake.PullRequestReview) (bool, error) { return true, nil },

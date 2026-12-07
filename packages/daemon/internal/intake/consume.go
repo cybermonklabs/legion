@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/clock"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -188,9 +189,12 @@ type ConsumerSpec struct {
 	//     server/consumer.go).
 	HandlerLimit time.Duration
 	Logger       *slog.Logger
-	// Now is the clock Consumers reads when it records a consumer opened or a message handled,
-	// and when Lag measures a stall and the oldest waiting message's age; nil is time.Now.
-	Now func() time.Time
+	// Clock is the clock Consumers reads when it records a consumer opened or a message handled,
+	// when a message reaches its consumer (lagWatch), when Lag measures a stall and the oldest
+	// waiting message's age, and when a give-up or a replay records its time; Lag's reads
+	// (consumerLagBound, consumerOldestBound) and the Dispatch position's read of the stream's
+	// store (dispatchPosition, consumerOldestBound) are bounded on it. Nil is clock.Real.
+	Clock Clock
 	// ReviewPermission answers whether review's author has write access or higher to its
 	// repository, which is what lets a review decide a review round
 	// (PullRequestReview.AuthorCanWrite). The workflow decides inside a transaction and performs no
@@ -359,7 +363,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}
 	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, dispatch: dispatch, github: github, wake: wake,
 		maxAge: stream.CachedInfo().Config.MaxAge, remade: remade, sweepEvery: failureSweepEvery, repos: slices.Clone(spec.Repositories)}
-	opened := spec.Now()
+	opened := spec.Clock.Now()
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
 	consumers.progress.wake = &consumerProgress{name: wakeConsumerName(spec.Project), opened: opened}
@@ -648,7 +652,7 @@ func (c *Consumers) dispatchPosition(ctx context.Context) (position DispatchCons
 	if !position.Idle {
 		return position, nil, nil
 	}
-	read, cancel := context.WithTimeout(ctx, consumerOldestBound)
+	read, cancel := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancel()
 	waiting, err := c.firstStoredAfter(read, info, info.Delivered.Stream)
 	if err != nil {
@@ -659,6 +663,14 @@ func (c *Consumers) dispatchPosition(ctx context.Context) (position DispatchCons
 	}
 	position.Idle = waiting == nil
 	return position, nil, nil
+}
+
+// Clock is the time Consumers reads, and the clock Lag's reads and the Dispatch position's store
+// read are bounded on (ConsumerSpec.Clock): a narrowing of clock.Clock, clock.Real unless a test
+// names a clocktest.Fake.
+type Clock interface {
+	Now() time.Time
+	WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc)
 }
 
 const (
@@ -753,7 +765,7 @@ func (c *Consumers) Lag(ctx context.Context) []ConsumerLag {
 // lagOf reads one consumer's lag (Lag) within consumerLagBound, its oldest waiting message within
 // consumerOldestBound of the info's answer.
 func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) ConsumerLag {
-	ctx, cancel := context.WithTimeout(ctx, consumerLagBound)
+	ctx, cancel := c.spec.Clock.WithTimeout(ctx, consumerLagBound)
 	defer cancel()
 	handled := progress.lastHandled()
 	lag := ConsumerLag{Name: progress.name, LastHandledAt: handled}
@@ -767,13 +779,13 @@ func (c *Consumers) lagOf(ctx context.Context, progress *consumerProgress) Consu
 	if lag.Waiting == 0 {
 		return lag
 	}
-	now := c.spec.Now()
+	now := c.spec.Clock.Now()
 	since := handled
 	if since.IsZero() {
 		since = progress.opened
 	}
 	lag.Stalled = now.Sub(since) >= consumerStallAfter
-	read, cancelRead := context.WithTimeout(ctx, consumerOldestBound)
+	read, cancelRead := c.spec.Clock.WithTimeout(ctx, consumerOldestBound)
 	defer cancelRead()
 	oldest, err := c.oldestWaiting(read, info)
 	if err != nil {
@@ -858,11 +870,11 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 // consumeConsumer works through one durable consumer's messages, asking JetStream for
 // consumerFetchBatch of them at a time (jetstream.PullMaxMessages), which is what leaves each
 // message's acknowledgement window to that message's own work; the constant says why. Each
-// message handled is recorded in progress at spec.Now. A message's metadata is parsed once here,
-// for the lag watch and the handling both: the parse tokenizes the acknowledgement subject and
-// allocates.
+// message handled is recorded in progress at spec.Clock's time, and the lag watch reads that
+// clock too. A message's metadata is parsed once here, for the lag watch and the handling both:
+// the parse tokenizes the acknowledgement subject and allocates.
 func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) error {
-	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
+	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: c.spec.Clock.Now}
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
 	consuming, err := consumer.Consume(func(message jetstream.Msg) {
@@ -873,7 +885,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 		lag.observe(message, metadata)
 		run := consumerRun{spec: c.spec, repositories: c.repositories(), pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade, dropped: dropped}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
-			progress.handle(c.spec.Now())
+			progress.handle(c.spec.Clock.Now())
 		}
 	}, jetstream.PullMaxMessages(consumerFetchBatch))
 	if err != nil {
@@ -1128,7 +1140,7 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 			"event_id", decoded.EventID, "branch", foreign.branch, "head_repo", foreign.headRepo)
 	}
 	if decoded.LegacyName {
-		if count, due := run.names.legacyRead(spec.Now()); due {
+		if count, due := run.names.legacyRead(spec.Clock.Now()); due {
 			logMessage(spec.Logger, slog.LevelInfo, "an issue event named in the old form", message, "legacy_count", count)
 		}
 	}
@@ -1583,8 +1595,8 @@ func normalizedSpec(spec ConsumerSpec) (ConsumerSpec, error) {
 	if spec.Logger == nil {
 		spec.Logger = slog.Default()
 	}
-	if spec.Now == nil {
-		spec.Now = time.Now
+	if spec.Clock == nil {
+		spec.Clock = clock.Real()
 	}
 	return spec, nil
 }
