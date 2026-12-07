@@ -118,7 +118,7 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 	if len(agents) != 0 {
 		t.Fatalf("the state event read %v before the tester completed, want no agents", agents)
 	}
-	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, HandoffRecord: "test-1", HandoffCommit: headOne})
+	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, HandoffRecord: "test-1", HandoffCommit: headOne, StatesSerial: new(int64(0))})
 	engine.ReadFact(t.Context(), pool, firstFact)
 	if want := []claim.Token{"legion-legion-legion-208-architect"}; !slices.Equal(agents, want) {
 		t.Fatalf("the state event read %v after the tester completed, want %v", agents, want)

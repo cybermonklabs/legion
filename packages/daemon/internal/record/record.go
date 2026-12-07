@@ -1596,9 +1596,13 @@ type PhaseRow struct {
 	// StatesSerial is, on the tester's row, the check states serial of the record its completion
 	// of testing named (intake.HandoffComplete.StatesSerial): the testing move decides once the
 	// daemon holds every state event of the issue through it (Store.StatesFenceReached), and 0, a
-	// record that carries none, passes that fence at once. Every other row holds 0. The next phase's
-	// start clears it with the rest of the handoff (workflow's clearHandoff).
-	StatesSerial int64
+	// record written while the issue had no state event, passes that fence at once. Nil, a null
+	// column, where the row holds no serial: every other row, and a tester's row whose completion
+	// named none, on which the move decides nothing (workflow's decideTesting); the route refuses
+	// such a completion, so only a row written outside it can hold one. The next phase's start
+	// clears it with the rest of the handoff (workflow's clearHandoff), and so does a new
+	// generation (ClearGeneration).
+	StatesSerial *int64
 	// Verdict is a deployment role's pass or fail; a tester's row reads no verdict.
 	Verdict string
 	// ReturnTo is, on the tester's row, the step of the issue's running task its completion of
@@ -3633,10 +3637,11 @@ type Store interface {
 	// whether or not it held a set or state from that event. It refuses a serial below 1.
 	PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error
 	// StatesFenceReached says whether a tester's handoff at serial may be judged on the states the
-	// store holds: true where serial is 0, a handoff that carries none, or where the daemon holds
-	// every serial of the issue from the lowest it holds through serial. A serial below the lowest
-	// held is reached, since its event came before the first the daemon applied; with none held,
-	// no serial above 0 is. An otherwise readable event with an unknown state word does not count.
+	// store holds: true where serial is 0, a handoff written while the issue had no state event, or
+	// where the daemon holds every serial of the issue from the lowest it holds through serial. A
+	// serial below the lowest held is reached, since its event came before the first the daemon
+	// applied; with none held, no serial above 0 is. An otherwise readable event with an unknown
+	// state word does not count.
 	StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error)
 	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
 	// ""), the row a new generation cleared or the release before wrote, so the step's entry raises

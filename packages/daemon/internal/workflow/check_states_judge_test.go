@@ -434,7 +434,7 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			name: "reviewing | a state of k1, no for fail | held, nothing moves", at: phase.Reviewing,
 			given: func(r *statesRig) {
 				seedPhase(r.t, r.pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", HandoffCommit: headOne,
-					HandoffRecord: "test-1", HandoffVersion: 1, LastHandoff: "test-1", Summary: "Every check passes."})
+					HandoffRecord: "test-1", HandoffVersion: 1, LastHandoff: "test-1", StatesSerial: new(int64(0)), Summary: "Every check passes."})
 			},
 			event: func(r *statesRig) { r.states(headOne, 1, stateOf("k1", "no", "fail")) },
 			then: func(r *statesRig) {

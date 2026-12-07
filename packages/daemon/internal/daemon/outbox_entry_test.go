@@ -749,7 +749,7 @@ func TestAClaimWorkingAnEarlierEntryIsSentItsRowsEntryOnceThatTaskIsRetired(t *t
 	// Entry 2's task is work of its own, so the turn that works it writes a handoff record of its
 	// own, which is what the refusal told the worker to do.
 	own := dispatch.Handoff{ID: "handoff-" + rig.issue.Key + "-test-v2", IssueKey: rig.issue.Key, Phase: "test",
-		Version: 2, Author: dispatch.HandoffAuthor{Kind: "session", ID: machine.Claim().Session}}
+		Version: 2, Author: dispatch.HandoffAuthor{Kind: "session", ID: machine.Claim().Session}, CheckStatesSerial: new(int64(0))}
 	handoffs.mu.Lock()
 	handoffs.handoffs[own.ID] = own
 	handoffs.mu.Unlock()

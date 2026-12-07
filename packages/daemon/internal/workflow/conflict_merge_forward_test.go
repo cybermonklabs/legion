@@ -987,7 +987,7 @@ func TestAConflictIsActedOnOnlyWhenNeeded(t *testing.T) {
 		confirmsConflict(t, pool, every)
 		testedAs(t, pool, readsAfter(2*time.Minute), "LEGION-208", conflictHead, true)
 		applyRefusingNothing(t, pool, readsAfter(2*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
-			Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Commit: conflictHead, HandoffRecord: "test-1", HandoffVersion: 1})
+			Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Commit: conflictHead, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 		if got := issuePhase(t, pool); got != phase.Reviewing {
 			t.Fatalf("after the tester's pass the issue is in %s, want reviewing", got)
 		}
@@ -1187,7 +1187,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtTheReplacedHead(t *testing.T)
 	}{
 		{phase.Testing, "testing", claim.RoleTester, func(commit, handoff string) intake.HandoffComplete {
 			return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim",
-				Summary: "tested", Commit: commit, HandoffRecord: handoff, HandoffVersion: 1}
+				Summary: "tested", Commit: commit, HandoffRecord: handoff, HandoffVersion: 1, StatesSerial: new(int64(0))}
 		}, func(t *testing.T, pool *pgxpool.Pool) {
 			if got := issuePhase(t, pool); got != phase.Reviewing {
 				t.Fatalf("after the tester's pass at the new head the issue is in %s, want reviewing", got)
@@ -1571,7 +1571,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAHeadAnEarlierMergeReplaced(t
 		row := entryRow(t, pool, claim.RoleTester)
 		result := applyFacts(t, pool, readsAfter(7*time.Minute))("at the head the first merge replaced", intake.HandoffComplete{Generation: 1,
 			Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested",
-			Commit: conflictHead, HandoffRecord: "handoff-1", HandoffVersion: 1})
+			Commit: conflictHead, HandoffRecord: "handoff-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 		if got := issuePhase(t, pool); got != phase.Testing {
 			t.Fatalf("the tester's pass at %s, the head the first merge forward replaced, moved the issue to %s (answered %q), want it refused and the issue still in testing",
 				conflictHead, got, refusalCode(result))
@@ -1629,7 +1629,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionNamingNoHeadWhileASecondMergeFo
 	row, rows := entryRow(t, pool, claim.RoleTester), len(queuedRows(t, pool))
 	result := applyFacts(t, pool, readsAfter(6*time.Minute))("naming no head", intake.HandoffComplete{Generation: 1,
 		Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested",
-		HandoffRecord: "handoff-1", HandoffVersion: 1})
+		HandoffRecord: "handoff-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 		t.Fatalf("the tester's completion naming no head was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD", code, result.Refusal)
 	}
@@ -1670,7 +1670,7 @@ func TestAConflictKeepsPhaseAndTakesACompletionNamingNoHeadWhileNoMergeForwardLa
 
 	result := applyFacts(t, pool, readsAfter(4*time.Minute))("naming no head", intake.HandoffComplete{Generation: 1,
 		Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested",
-		HandoffRecord: "handoff-1", HandoffVersion: 1})
+		HandoffRecord: "handoff-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	if result.Refusal != nil {
 		t.Fatalf("the tester's completion naming no head was refused %+v, want it recorded", result.Refusal)
 	}
@@ -1717,7 +1717,7 @@ func TestAConflictKeepsPhaseAndRefusesACompletionAtAReplacedHeadWhileASecondMerg
 	row, rows := entryRow(t, pool, claim.RoleTester), len(queuedRows(t, pool))
 	result := applyFacts(t, pool, readsAfter(6*time.Minute))("at the head the first merge replaced", intake.HandoffComplete{Generation: 1,
 		Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested",
-		Commit: conflictHead, HandoffRecord: "handoff-1", HandoffVersion: 1})
+		Commit: conflictHead, HandoffRecord: "handoff-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 		t.Fatalf("the tester's completion at %s was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD", conflictHead, code, result.Refusal)
 	}
@@ -1849,7 +1849,7 @@ func TestAConflictKeepsPhaseSendsACompletionToTheCurrentHeadWhenTheAskOfImplemen
 	row, rows := entryRow(t, pool, claim.RoleTester), len(queuedRows(t, pool))
 	result := applyFacts(t, pool, readsAfter(8*time.Minute))("naming no head", intake.HandoffComplete{Generation: 1,
 		Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested",
-		HandoffRecord: "handoff-1", HandoffVersion: 1})
+		HandoffRecord: "handoff-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	if code := refusalCode(result); code != "HANDOFF_HEAD_MERGED_FORWARD" {
 		t.Fatalf("the tester's completion naming no head was answered %q (%+v), want HANDOFF_HEAD_MERGED_FORWARD", code, result.Refusal)
 	}

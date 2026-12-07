@@ -9,12 +9,15 @@
 --
 -- phases.states_serial is new: on the tester's row, the check states serial of the test record its
 -- completion named (record.PhaseRow.StatesSerial), through which the move waits until the daemon
--- holds every state event of the issue (record.Store.StatesFenceReached). Every row takes 0, which
--- passes that fence at once, as a record that carries no serial does, and so does each row the
--- release before inserts, since it names the column in no statement. The column is nullable, with
--- 0 for its default and its check kept: a migration that a rolling release runs adds only tables,
--- nullable columns and non-unique indexes. No statement of this release writes a null, and its
--- read of a phase row takes one as 0 (record.Postgres.Phases).
+-- holds every state event of the issue (record.Store.StatesFenceReached). Every row the table holds
+-- takes 0, and so does each row the release before inserts, since it names the column in no
+-- statement; 0 passes that fence at once, as a test record written while its issue had no state
+-- event does. The column is nullable, with 0 for its default and its check kept: a migration that
+-- a rolling release runs adds only tables, nullable columns and non-unique indexes. This release
+-- writes a null on each row that holds no serial, and its read of a phase row takes a null as no
+-- serial (record.Postgres.Phases), on which the testing move decides nothing (workflow's
+-- decideTesting); the completion route refuses a tester's completion whose test record carries
+-- none (api's handoffRecord, CHECK_STATES_SERIAL_REQUIRED).
 --
 -- The migration removes the old verdict key from every queued notice. The strict notice
 -- decoder also drops that key from notices written during a roll or replayed after a failure.

@@ -34,7 +34,7 @@ func TestARestartOfTheTesterLeavesNoCompletionTheStatesDecideOn(t *testing.T) {
 	// The restarted tester writes its own record, as a phase's completion always names a new one.
 	completed, err := intake.ApplyFact(context.Background(), r.pool, "api", "test-restarted", intake.HandoffComplete{
 		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
-		Commit: headOne, HandoffRecord: "test-2", HandoffVersion: 2, StatesSerial: 2,
+		Commit: headOne, HandoffRecord: "test-2", HandoffVersion: 2, StatesSerial: new(int64(2)),
 	}, r.engine, admissionStub{})
 	if err != nil || completed.Refusal != nil {
 		t.Fatalf("apply the restarted tester's completion: %+v, %v", completed.Refusal, err)
@@ -70,9 +70,9 @@ func TestATestersClaimFailingAfterItsCompletionHoldsNothing(t *testing.T) {
 		if got := storedIssue(t, r.pool, "LEGION-208"); got.Phase != phase.Testing || got.Hold != nil {
 			t.Fatalf("after the tester's failed claim the issue stands in %s with hold %+v, want testing and no hold", got.Phase, got.Hold)
 		}
-		if row := phaseRowOf(t, r.pool, claim.RoleTester); row.HandoffCommit != headOne || row.HandoffRecord != "test-1" || row.StatesSerial != 1 {
-			t.Fatalf("the tester's row after its failed claim = commit %q, record %q, serial %d; want its completion at %s, test-1, serial 1",
-				row.HandoffCommit, row.HandoffRecord, row.StatesSerial, headOne)
+		if row := phaseRowOf(t, r.pool, claim.RoleTester); row.HandoffCommit != headOne || row.HandoffRecord != "test-1" || row.StatesSerial == nil || *row.StatesSerial != 1 {
+			t.Fatalf("the tester's row after its failed claim = commit %q, record %q, serial %s; want its completion at %s, test-1, serial 1",
+				row.HandoffCommit, row.HandoffRecord, serialText(row.StatesSerial), headOne)
 		}
 		if held := noticesOfKind(t, r.pool, "LEGION-208", "held"); len(held) != 0 {
 			t.Fatalf("held notices = %+v, want none", held)

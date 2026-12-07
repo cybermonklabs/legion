@@ -422,7 +422,7 @@ func TestABranchBackAtTheHeadALandedMergeReplacedIsTheMergersToMergeForward(t *t
 	testedAs(t, pool, readsAfter(5*time.Minute), "LEGION-208", conflictHead, true)
 	applyRefusingNothing(t, pool, readsAfter(5*time.Minute), intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Commit: conflictHead,
-		HandoffRecord: "test-1", HandoffVersion: 1})
+		HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester's completion at %s the issue is in %s, want reviewing", conflictHead, got)
 	}

@@ -150,7 +150,7 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 // head it tested, with no verdict: the check state seedTestedMember holds there fails its step,
 // which starts the implementer.
 var laterEntryTesterFails = intake.HandoffComplete{Generation: 1, Issue: laterEntryMember, Role: claim.RoleTester, Claim: "test-claim", Commit: headOne,
-	HandoffRecord: "test-0", HandoffVersion: 1}
+	HandoffRecord: "test-0", HandoffVersion: 1, StatesSerial: new(int64(0))}
 
 // owedNewsOf is what record.OwedNews owes tree as the record holds it now, over the facts every
 // reader of a tree's news reads (record.TreeNewsFacts).

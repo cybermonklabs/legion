@@ -47,7 +47,7 @@ func completes(t *testing.T, pool *pgxpool.Pool, engine *Engine, role claim.Role
 	fact := intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: role, Claim: claim.Token(string(role) + "-claim"),
 		Summary: "done", Commit: "head", HandoffRecord: word + "-" + string(rune('0'+n)), HandoffVersion: n}
 	if role == claim.RoleTester {
-		fact.Commit = recordedPR(t, pool, fact.Issue).HeadSHA
+		fact.Commit, fact.StatesSerial = recordedPR(t, pool, fact.Issue).HeadSHA, new(int64(0))
 		testedAs(t, pool, engine, fact.Issue, fact.Commit, true)
 	}
 	if result := applyFacts(t, pool, engine)(string(role)+"-"+word+"-"+string(rune('0'+n)), fact); result.Refusal != nil {

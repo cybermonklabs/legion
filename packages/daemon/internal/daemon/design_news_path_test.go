@@ -279,6 +279,7 @@ func (r *newsPathRig) complete(key string) {
 	fact := intake.HandoffComplete{Generation: issue.Generation, Issue: key, Role: role, Claim: mustClaimToken(r.t, key, role), Summary: "done",
 		Commit: pathHead(key), HandoffRecord: fmt.Sprintf("%s-%d", word, issue.Generation), HandoffVersion: 1}
 	if role == claim.RoleTester {
+		fact.StatesSerial = new(int64(0))
 		testedAs(r.t, r.pool, key, pathHead(key), true, r.engine, r.admission)
 	}
 	applyFact(r.t, r.pool, "api", fmt.Sprintf("complete-%s-%s-%d", key, issue.Phase, issue.Generation), fact, r.engine, r.admission)

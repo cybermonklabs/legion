@@ -68,7 +68,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	// the first start of this test and the first entry of that role's record.
 	testedAs(t, pool, engine, entryIssue, headOne, false)
 	apply("test-0", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleTester, Claim: "test-claim", Commit: headOne,
-		HandoffRecord: "test-0", HandoffVersion: 1})
+		HandoffRecord: "test-0", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	assertPhase(t, pool, phase.Implementing)
 	if got := entryOfStart(t, pool, claim.RoleImplementer, engine.now()); got != 1 {
 		t.Fatalf("the implementer's first start is of entry %d, want 1: the role had been handed no work on this issue", got)
@@ -95,7 +95,7 @@ func TestEveryPhaseStartRaisesTheRolesEntryAndWritesItsTask(t *testing.T) {
 	// the one before it. The completion names the tester's second record, so the two tasks differ
 	// in the handoff they name as well as in the entry they are of.
 	apply("test-1", intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleTester, Claim: "test-claim", Commit: headOne,
-		HandoffRecord: "test-1", HandoffVersion: 2})
+		HandoffRecord: "test-1", HandoffVersion: 2, StatesSerial: new(int64(0))})
 	assertPhase(t, pool, phase.Implementing)
 	if got := entryOfStart(t, pool, claim.RoleImplementer, engine.now()); got != 2 {
 		t.Fatalf("the implementer's second start is of entry %d, want 2: nothing else tells the two implementing phases apart", got)
@@ -286,7 +286,7 @@ func TestTheEntryCarriesWhetherTheMoveThatRaisedItMovedBack(t *testing.T) {
 	// back, and the implementer's first entry is raised by it.
 	testedAs(t, pool, engine, entryIssue, headOne, false)
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: entryIssue, Role: claim.RoleTester,
-		Claim: "test-claim", Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1})
+		Claim: "test-claim", Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 
 	assertPhase(t, pool, phase.Implementing)
 	if row := entryRow(t, pool, claim.RoleImplementer); row.Entry != 1 || !row.EntryMovedBack {

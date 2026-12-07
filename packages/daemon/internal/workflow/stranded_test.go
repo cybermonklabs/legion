@@ -505,13 +505,13 @@ func TestStrandedLeavesOutATesterWhoseCompletionTheStatesDecide(t *testing.T) {
 	}
 	// completedAt is issue's tester row once its completion named headOne, the head it tested.
 	completedAt := func(issue string) []record.PhaseRow {
-		return []record.PhaseRow{{Issue: issue, Role: claim.RoleTester, HandoffCommit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: 4}}
+		return []record.PhaseRow{{Issue: issue, Role: claim.RoleTester, HandoffCommit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(4))}}
 	}
 	s := &strandedStore{issues: issues, claims: stored,
 		slots: slotsOf("LEGION-1", "LEGION-2", "LEGION-3", "LEGION-4", "LEGION-5", "LEGION-6", "LEGION-7"),
 		phases: map[string][]record.PhaseRow{
 			"LEGION-1": completedAt("LEGION-1"),
-			"LEGION-3": {{Issue: "LEGION-3", Role: claim.RoleTester, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: 4}},
+			"LEGION-3": {{Issue: "LEGION-3", Role: claim.RoleTester, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(4))}},
 			"LEGION-4": completedAt("LEGION-4"),
 			"LEGION-5": completedAt("LEGION-5"),
 			"LEGION-6": completedAt("LEGION-6"),

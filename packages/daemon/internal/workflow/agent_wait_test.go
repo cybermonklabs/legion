@@ -543,7 +543,7 @@ func TestAMoveBackWhoseAgentIsBusyKeepsItsMarkThroughTheWait(t *testing.T) {
 		{
 			name: "a tester's fail",
 			back: moveBack{second: "tester", at: phase.Testing,
-				report: &record.PhaseRow{Role: claim.RoleTester, HandoffRecord: "test-w", HandoffVersion: 1, HandoffCommit: "head-w", StepTask: "w", StepPlace: 2},
+				report: &record.PhaseRow{Role: claim.RoleTester, HandoffRecord: "test-w", HandoffVersion: 1, HandoffCommit: "head-w", StatesSerial: new(int64(0)), StepTask: "w", StepPlace: 2},
 				move: func(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) {
 					taskMoves(t, pool, engine, key, "w", TriggerTesterFailed, "")
 				}},

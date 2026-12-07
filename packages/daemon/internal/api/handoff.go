@@ -43,7 +43,8 @@ import (
 // HANDOFF_NO_PULL_REQUEST). A check report carries no commit and no record (nothing was pushed or
 // written) and a verdict of pass, pending or fail. A phase completion carries no verdict.
 // Dispatch's check states at the tested head decide the testing phase. The test record names
-// the serial the move waits for (handoffRecord).
+// the serial the move waits for, and a test record that names none is refused (handoffRecord,
+// CHECK_STATES_SERIAL_REQUIRED).
 // WakeAt is the check report's alone: on a pending it is when the checking agent asks to be woken
 // for its next look, which no other verdict and no phase completion carries (checkReport). It is a
 // pointer so that a report naming no time is told from one naming a time at all: with the field
@@ -61,7 +62,8 @@ import (
 // the contract's LegionHandoffCompleteRequest, which the plugins' daemon client
 // (packages/pi-shared/src/daemon-client.ts) parses each completion with, refuses null, so no
 // plugin sends one. ReturnTo is an earlier step's position in the issue's running task, starting
-// at 1. Only the tester may name one. The workflow uses it only when the check states fail.
+// at 1. Only the tester may name one, whatever verdict a plugin below the testing completion
+// contract sent beside it. The workflow uses it only when the check states fail.
 // Which step it may name is the workflow's to judge against the task's steps (RETURN_REFUSED).
 type HandoffCompleteRequest struct {
 	GrantID        string     `json:"grantId"`
@@ -159,13 +161,16 @@ func (a *completionAnswer) answered() int {
 // retro's own turn that was running at the close: servedRetroRun), since no field of the request
 // names that retro, and a phase completion otherwise. On the phase path, the claim supplies the
 // run and entry, never the meaning of the call. The phase completion is held to its commit,
-// handoff record and entry (intake.EntryFence). While the issue stands in testing, a tester's
-// completion must name the head it tested (TESTED_HEAD_REQUIRED). A phase completion carries no
-// verdict (VERDICT_NOT_TAKEN). The route ignores one sent by a tester from a plugin below the
-// testing completion contract. The engine takes a late report only where this run's role
-// actually started its step (workflow's ranUnreported). A completion of a done issue, which runs
-// no phase, that names no check and comes from a session working no retro after the close is
-// none of the three: CHECK_LOOK_NOT_SERVED, naming whose report the issue takes (doneNotServed).
+// handoff record and entry (intake.EntryFence). A tester's completion of testing names a test
+// record that carries a check states serial (CHECK_STATES_SERIAL_REQUIRED, handoffRecord), and
+// while the issue stands in testing it must name the head it tested (TESTED_HEAD_REQUIRED), which
+// the route decides once it has read that record. A phase completion carries no verdict
+// (VERDICT_NOT_TAKEN). The route ignores one sent by a tester from a plugin below the testing
+// completion contract, and decides nothing by its value. The engine takes a late report only
+// where this run's role actually started its step (workflow's ranUnreported). A completion of a
+// done issue, which runs no phase, that names no check and comes from a session working no retro
+// after the close is none of the three: CHECK_LOOK_NOT_SERVED, naming whose report the issue
+// takes (doneNotServed).
 func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest) {
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"summary", req.Summary}) {
 		return
@@ -265,16 +270,18 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if (grant.Role == claim.RoleImplementer || grant.Role == claim.RoleMerger) && !s.requireFailureFields(w, r, field{"commit", req.Commit}) {
 		return
 	}
-	legacyTester := grant.Role == claim.RoleTester && c.PluginContract < entryNumber(testingCompletionContract)
-	if req.Verdict != "" && !legacyTester {
+	// A tester's plugin below the testing completion contract still sends its verdict, which the
+	// route takes and ignores: the check states decide the testing move, so nothing below reads the
+	// verdict's value, the key's verdict segment stays empty and the tester's row holds none.
+	verdictIgnored := grant.Role == claim.RoleTester && c.PluginContract < entryNumber(testingCompletionContract)
+	if req.Verdict != "" && !verdictIgnored {
 		s.writeFailure(w, r, http.StatusBadRequest, "VERDICT_NOT_TAKEN",
 			"A phase completion carries no verdict. Dispatch's check states decide the testing move. Send the completion again without verdict.")
 		return
 	}
-	// Older testers used verdict to specify a return. On the current contract, the
-	// testing move uses the named step only when the check states decide a failure.
-	canNameReturn := grant.Role == claim.RoleTester && (!legacyTester || req.Verdict == "fail")
-	if refusal := returnToRefusal(req, canNameReturn, fmt.Sprintf("this completion of phase %s of %s", issue.Phase, grant.Issue)); refusal != nil {
+	// A tester may name the step to return to on any contract, whatever verdict it sent: the
+	// testing move uses the step only when the check states fail it.
+	if refusal := returnToRefusal(req, grant.Role == claim.RoleTester, fmt.Sprintf("this completion of phase %s of %s", issue.Phase, grant.Issue)); refusal != nil {
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
@@ -317,14 +324,6 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
-	// Only a completion that would decide the testing move needs the tested head: the move reads
-	// Dispatch's check states at that head. The tool sends a left phase's record as it stands,
-	// with no commit if the record names no head. After the record checks, the engine either takes
-	// it as the ended step's report, moving nothing, or answers HANDOFF_NOT_CURRENT_PHASE.
-	if grant.Role == claim.RoleTester && issue.Phase == phase.Testing && req.Commit == "" {
-		s.writeFailure(w, r, http.StatusBadRequest, "TESTED_HEAD_REQUIRED", testedHeadRequired(grant.Issue))
-		return
-	}
 	// The phase this completion is of is phase.Of's, and the issue's for the architect, which
 	// leaves none. The record a phase with a handoff ends with is read back and held to the
 	// completion before anything is recorded: always when the role works the issue's phase, and
@@ -351,7 +350,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	word, writer, handoffPhase := phase.Handoff(of)
 	namesRecord := req.HandoffID != "" || req.HandoffVersion != 0
 	recordBacked := handoffPhase && writer == grant.Role && (of == issue.Phase || namesRecord)
-	var statesSerial int64
+	var statesSerial *int64
 	switch {
 	case recordBacked:
 		read, ok := s.handoffRecord(w, r, c.Session, issue, of, word, req)
@@ -362,6 +361,17 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	case !handoffPhase && namesRecord:
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_RECORD_MISMATCH", fmt.Sprintf(
 			"phase %s of %s ends with no handoff record, and this completion names one: complete without handoffId and handoffVersion; this completion changed nothing", of, issue.Key))
+		return
+	}
+	// Only a completion that would decide the testing move needs the tested head: the move reads
+	// Dispatch's check states at that head. It is decided after the test record is read, so a
+	// record that carries no serial is refused for that first (handoffRecord), and the remedy of
+	// either refusal is the same new test record. The tool sends a left phase's record as it
+	// stands, with no commit if the record names no head. After the record checks, the engine
+	// either takes it as the ended step's report, moving nothing, or answers
+	// HANDOFF_NOT_CURRENT_PHASE.
+	if grant.Role == claim.RoleTester && issue.Phase == phase.Testing && req.Commit == "" {
+		s.writeFailure(w, r, http.StatusBadRequest, "TESTED_HEAD_REQUIRED", testedHeadRequired(grant.Issue))
 		return
 	}
 	treeGeneration, pass := position.treeGeneration, position.pass
@@ -504,6 +514,13 @@ func returnToRefusal(req HandoffCompleteRequest, canNameReturn bool, what string
 //     from before handoffs moved to the Dispatch issue is under the daemon's own session, the
 //     session of its own Dispatch project (dispatch.DaemonSession), so it is refused this way too,
 //     and the refusal says to read it and write it again from the worker's session.
+//   - CHECK_STATES_SERIAL_REQUIRED (409): the tester's own test record of testing carries no
+//     check_states_serial, as one written before Dispatch stored the serial does, while the
+//     testing move decides only through a serial (workflow's decideTesting). A serial of 0, a
+//     record written while the issue had no state event, is taken. Every tester completion of
+//     testing is refused so, on any plugin contract and whether or not the issue still stands in
+//     testing, and the refusal tells the tester to write its test handoff again, which Dispatch
+//     stores the serial on, then complete.
 //
 // The claim holds session as the store keeps it (supervise's register), so the record Dispatch
 // answers is compared as the store would keep it (storetext.Strings).
@@ -542,6 +559,12 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 		return dispatch.Handoff{}, false
 	}
 	if handoff.Author.IsSession(session) {
+		if of == phase.Testing && handoff.CheckStatesSerial == nil {
+			s.writeFailure(w, r, http.StatusConflict, "CHECK_STATES_SERIAL_REQUIRED", fmt.Sprintf(
+				"test handoff record %s (version %d) of %s carries no check states serial, as a record written before Dispatch stored one does, and the testing move waits for Dispatch's check states through that serial: write the test handoff again with %s, which Dispatch stores the serial on, then complete again naming the new record; nothing was recorded",
+				req.HandoffID, handoff.Version, issue.Key, write))
+			return dispatch.Handoff{}, false
+		}
 		return handoff, true
 	}
 	if handoff.Author.IsSession(dispatch.DaemonSession(s.dispatchProject)) {

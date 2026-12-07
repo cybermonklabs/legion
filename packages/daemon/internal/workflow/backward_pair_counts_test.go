@@ -70,7 +70,7 @@ func testerFails(t *testing.T, pool *pgxpool.Pool, engine *Engine, round string)
 	testedAs(t, pool, engine, "LEGION-208", head, false)
 	applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208",
 		Role: claim.RoleTester, Claim: "test-claim", Summary: "the fix is not in", Commit: head,
-		HandoffRecord: "test-" + round, HandoffVersion: 1})
+		HandoffRecord: "test-" + round, HandoffVersion: 1, StatesSerial: new(int64(0))})
 }
 
 // reviewerRequestsChanges is the review App's request for changes at head on a review round the

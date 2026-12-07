@@ -100,7 +100,7 @@ func TestAFiringReachesEachRoleItNames(t *testing.T) {
 		standsIn(t, pool, phase.Testing, "testing")
 		seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim"})
 		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester,
-			Claim: "test-claim", Summary: "the fix is not in", Verdict: "fail", Commit: headOne, HandoffRecord: "test-0", HandoffVersion: 1})
+			Claim: "test-claim", Summary: "the fix is not in", Verdict: "fail", Commit: headOne, HandoffRecord: "test-0", HandoffVersion: 1, StatesSerial: new(int64(0))})
 		if got, prompts := storedIssue(t, pool, "LEGION-208").Phase, hookPrompts(t, pool); got != phase.Testing || len(prompts) != 0 {
 			t.Fatalf("after a tester's fail with no state at %s the issue stands in %s with %d hook messages, want testing and none", headOne, got, len(prompts))
 		}

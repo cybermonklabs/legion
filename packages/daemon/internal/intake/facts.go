@@ -1614,9 +1614,13 @@ type HandoffComplete struct {
 	// StatesSerial is the check states serial of the record a tester's completion names, as Dispatch
 	// answered the read of it (`check_states_serial`): every check.state_changed event the tester's
 	// results caused has a serial at or below it, so the testing move waits until the daemon holds
-	// each serial through it (record.Store.StatesFenceReached). 0 for every other completion and for
-	// a record that carries none, whose fence passes at once.
-	StatesSerial int64
+	// each serial through it (record.Store.StatesFenceReached), and a serial of 0, a record written
+	// while the issue had no state event, passes that fence at once. Nil for every other
+	// completion, whose record is no test record or which names none. The route refuses a tester's
+	// completion whose test record carries no serial (api's handoffRecord,
+	// CHECK_STATES_SERIAL_REQUIRED), and the testing move never decides on a row that holds none
+	// (workflow's decideTesting).
+	StatesSerial *int64
 	// PlanRating is the rating of the plan the issue ran, as the completion named it: the route held
 	// it to the scale and to a reason (api's planRatingOf, its one producer), and nil is a
 	// completion that named none. Only the completion that ends the retro carries one, and which
@@ -1630,8 +1634,8 @@ type HandoffComplete struct {
 	// a plugin before that contract sends no rating, and its retro ends with none.
 	MustRate bool
 	// ReturnTo is the earlier step of the running task that the tester's completion names:
-	// 1 is the first step. The route takes it only on a tester's completion, and from a tester
-	// below the no-verdict contract only beside verdict fail. The route holds it to 1 or above;
+	// 1 is the first step. The route takes it on a tester's completion alone, whatever verdict a
+	// tester below the no-verdict contract sent beside it. The route holds it to 1 or above;
 	// the workflow refuses a step the task cannot return to (RETURN_REFUSED), keeps it on the
 	// tester's row with the completion (record.PhaseRow.ReturnTo), and uses it if the check states
 	// fail the step. With 0 the workflow reads the return step from the steps' types.

@@ -146,11 +146,19 @@ func (r *statesRig) complete(head string, serial int64) {
 	r.t.Helper()
 	result, err := intake.ApplyFact(context.Background(), r.pool, "api", fmt.Sprintf("test-%s-%d", head, serial), intake.HandoffComplete{
 		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
-		Commit: head, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: serial,
+		Commit: head, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(serial),
 	}, r.engine, admissionStub{})
 	if err != nil || result.Refusal != nil {
 		r.t.Fatalf("apply the tester's completion: %+v, %v", result.Refusal, err)
 	}
+}
+
+// serialText is serial as a failure names it: its value, or none.
+func serialText(serial *int64) string {
+	if serial == nil {
+		return "none"
+	}
+	return fmt.Sprint(*serial)
 }
 
 // held is what the store holds of LEGION-208's checks at head.

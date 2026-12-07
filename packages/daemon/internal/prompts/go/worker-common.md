@@ -120,6 +120,8 @@ The tool refuses it in these cases:
 - The record's `head` is not that pushed commit.
   Record the handoff again with `head` set to it, then complete again.
 
+The daemon refuses a tester's completion whose `test` record carries no check states serial (`CHECK_STATES_SERIAL_REQUIRED`), such as a record written before Dispatch stored one.
+Write the `test` handoff again, then complete.
 While the issue stands in testing, the tester's completion must name the tested head (`TESTED_HEAD_REQUIRED`).
 A phase completion takes no verdict (`VERDICT_NOT_TAKEN`).
 Dispatch's check states at the tested head decide the testing move.

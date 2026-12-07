@@ -136,7 +136,7 @@ func openAt(ctx context.Context, tx pgx.Tx, records *record.Postgres, key string
 func testerCompletes(t *testing.T, w *workflowRuntime, key, head string, serial int64) {
 	t.Helper()
 	applyFact(t, w.pool, "api", "test-complete:"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester,
-		Claim: "test-claim", Summary: "tested", Commit: head, HandoffRecord: "test-" + key, HandoffVersion: 1, StatesSerial: serial},
+		Claim: "test-claim", Summary: "tested", Commit: head, HandoffRecord: "test-" + key, HandoffVersion: 1, StatesSerial: new(serial)},
 		w.handlers...)
 }
 
@@ -434,6 +434,51 @@ func TestTheCheckStatesCatchUpResumesPageByPage(t *testing.T) {
 		}
 		if got, want := client.readsOf("ACME-1")[4:], []string{"ACME-1>9", "ACME-1>11", "ACME-1>13"}; !slices.Equal(got, want) {
 			t.Fatalf("the next boot's reads of ACME-1's log = %v, want %v: it reads the failed event again", got, want)
+		}
+	})
+
+	// A state word this release does not know on the first page, and a missed deadline on the second.
+	// ACME-1's state event at 11, the second of the first page, names k2 at serial 2 in a state word
+	// this release does not know (intake.ErrUnknownCheckStateWord); the read of the second page,
+	// after 11, waits once until its deadline passes. The failed attempt holds k1's state and leaves
+	// the cursor at 10, just below the unknown word, though the first page was read through 11. The
+	// retry reads on after 11, from how far the boot read the log, not from the cursor, and applies
+	// every later event, k3 to k5; the cursor stays at 10 and serial 2 is held nowhere, so the next
+	// boot reads the log again from just below the unknown word. Controls: with the unknown word
+	// passed over for good, the failed attempt leaves the cursor at 11; with its hold kept for its
+	// own page alone, the retry's pages raise the cursor to 14; with how far the boot read each issue
+	// not kept across the retry, the retry reads the log after 10, the cursor.
+	t.Run("unknown-word", func(t *testing.T) {
+		t.Parallel()
+		ctx := context.Background()
+		client, pool, w := stalledPagesRig(t)
+		unknown := stateEventAt(t, "ACME-1", 11, statesHeadOne, intake.DispatchCheckState{Check: "k2", State: "pending",
+			Checks: []string{"k1", "k2", "k3", "k4", "k5"}, Serial: 2})
+		if _, _, err := intake.DecodeDispatchEvent("ACME", "ACME-1", unknown); !errors.Is(err, intake.ErrUnknownCheckStateWord) {
+			t.Fatalf("the event of an unknown state word decoded with %v, want intake.ErrUnknownCheckStateWord: the case's own premise", err)
+		}
+		client.logs["ACME-1"][1] = unknown
+
+		if err := w.catchUpCheckStates(ctx); !dispatch.Unreachable(err) {
+			t.Fatalf("the catch-up with a page past its deadline = %v, want a transient error the boot's readiness retry runs again", err)
+		}
+		if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, "ACME-1") != 10 {
+			t.Fatalf("after the failed attempt ACME-1 holds %v at cursor %d, want %v at 10, just below the unknown state word", got, statesCursor(t, pool, "ACME-1"), want)
+		}
+		if err := w.catchUpCheckStates(ctx); err != nil {
+			t.Fatalf("the retry = %v, want it to finish", err)
+		}
+		if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k3=yes", "k4=yes", "k5=yes"}; !slices.Equal(got, want) {
+			t.Fatalf("the states after the retry = %v, want %v: every event after the unknown state word applied", got, want)
+		}
+		if got := statesCursor(t, pool, "ACME-1"); got != 10 {
+			t.Fatalf("the cursor after the retry = %d, want 10, just below the unknown state word at 11", got)
+		}
+		if got, want := heldSerials(t, pool, "ACME-1"), []string{"1", "3", "4", "5"}; !slices.Equal(got, want) {
+			t.Fatalf("the serials after the retry = %v, want %v: the unknown state word's serial held nowhere", got, want)
+		}
+		if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0", "ACME-1>11", "ACME-1>11", "ACME-1>13"}; !slices.Equal(got, want) {
+			t.Fatalf("the reads of ACME-1's log = %v, want %v: the retry reads on after the first page, not from the cursor below the unknown state word", got, want)
 		}
 	})
 }
@@ -777,51 +822,5 @@ func TestTheCheckStatesCatchUpReadsAStateWordItDoesNotKnowAgainAtEachBoot(t *tes
 	}
 	if got := statesCursor(t, pool, "ACME-1"); got != 13 {
 		t.Fatalf("the cursor after the third boot = %d, want 13", got)
-	}
-}
-
-// A state word this release does not know on the first page, and a missed deadline on the second.
-// ACME-1's log is served two events a page (stalledPagesRig), and its state event at 11, the
-// second of the first page, names k2 at serial 2 in a state word this release does not know
-// (intake.ErrUnknownCheckStateWord); the read of the second page, after 11, waits once until its
-// deadline passes. The failed attempt holds k1's state and leaves the cursor at 10, just below the
-// unknown word, though the first page was read through 11. The retry reads on after 11, from how
-// far the boot read the log, not from the cursor, and applies every later event, k3 to k5; the
-// cursor stays at 10 and serial 2 is held nowhere, so the next boot reads the log again from just
-// below the unknown word. Controls: with the unknown word passed over for good, the failed attempt
-// leaves the cursor at 11; with its hold kept for its own page alone, the retry's pages raise the
-// cursor to 14; with how far the boot read each issue not kept across the retry, the retry reads
-// the log after 10, the cursor.
-func TestTheCheckStatesCatchUpReadsOnPastAStateWordItDoesNotKnowWhenALaterPageMissesItsDeadline(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	client, pool, w := stalledPagesRig(t)
-	unknown := stateEventAt(t, "ACME-1", 11, statesHeadOne, intake.DispatchCheckState{Check: "k2", State: "pending",
-		Checks: []string{"k1", "k2", "k3", "k4", "k5"}, Serial: 2})
-	if _, _, err := intake.DecodeDispatchEvent("ACME", "ACME-1", unknown); !errors.Is(err, intake.ErrUnknownCheckStateWord) {
-		t.Fatalf("the event of an unknown state word decoded with %v, want intake.ErrUnknownCheckStateWord: the case's own premise", err)
-	}
-	client.logs["ACME-1"][1] = unknown
-
-	if err := w.catchUpCheckStates(ctx); !dispatch.Unreachable(err) {
-		t.Fatalf("the catch-up with a page past its deadline = %v, want a transient error the boot's readiness retry runs again", err)
-	}
-	if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes"}; !slices.Equal(got, want) || statesCursor(t, pool, "ACME-1") != 10 {
-		t.Fatalf("after the failed attempt ACME-1 holds %v at cursor %d, want %v at 10, just below the unknown state word", got, statesCursor(t, pool, "ACME-1"), want)
-	}
-	if err := w.catchUpCheckStates(ctx); err != nil {
-		t.Fatalf("the retry = %v, want it to finish", err)
-	}
-	if got, want := heldStates(t, pool, "ACME-1", statesHeadOne), []string{"k1=yes", "k3=yes", "k4=yes", "k5=yes"}; !slices.Equal(got, want) {
-		t.Fatalf("the states after the retry = %v, want %v: every event after the unknown state word applied", got, want)
-	}
-	if got := statesCursor(t, pool, "ACME-1"); got != 10 {
-		t.Fatalf("the cursor after the retry = %d, want 10, just below the unknown state word at 11", got)
-	}
-	if got, want := heldSerials(t, pool, "ACME-1"), []string{"1", "3", "4", "5"}; !slices.Equal(got, want) {
-		t.Fatalf("the serials after the retry = %v, want %v: the unknown state word's serial held nowhere", got, want)
-	}
-	if got, want := client.readsOf("ACME-1"), []string{"ACME-1>0", "ACME-1>11", "ACME-1>11", "ACME-1>13"}; !slices.Equal(got, want) {
-		t.Fatalf("the reads of ACME-1's log = %v, want %v: the retry reads on after the first page, not from the cursor below the unknown state word", got, want)
 	}
 }

@@ -65,7 +65,7 @@ func backToReviewing(t *testing.T, pool *pgxpool.Pool, apply func(string, intake
 	state, id := testedFact(t, pool, "LEGION-208", head, true)
 	apply(id, state)
 	apply("tester-"+n, intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
-		Summary: "tested", Commit: head, HandoffRecord: "test-" + n, HandoffVersion: round})
+		Summary: "tested", Commit: head, HandoffRecord: "test-" + n, HandoffVersion: round, StatesSerial: new(int64(0))})
 }
 
 // The reviewer's own deciding review of the entry that stands writes the commit it read on the
@@ -367,7 +367,7 @@ func entersRoundOne(t *testing.T, pool *pgxpool.Pool) (*Engine, func(string, int
 	state, id := testedFact(t, pool, "LEGION-208", head, true)
 	apply(id, state)
 	apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
-		Summary: "tested", Commit: head, HandoffRecord: "test-1", HandoffVersion: 1})
+		Summary: "tested", Commit: head, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed round 1 the issue is in %s, want reviewing", got)
 	}
@@ -683,7 +683,7 @@ func testsIntoReviewing(t *testing.T, pool *pgxpool.Pool, apply func(string, int
 	state, id := testedFact(t, pool, "LEGION-208", head, true)
 	apply(id, state)
 	apply("generation-2-tester", intake.HandoffComplete{Generation: 2, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
-		Summary: "tested", Commit: head, HandoffRecord: "test-9", HandoffVersion: 9})
+		Summary: "tested", Commit: head, HandoffRecord: "test-9", HandoffVersion: 9, StatesSerial: new(int64(0))})
 	if got := issuePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the tester passed generation 2 the issue is in %s, want reviewing", got)
 	}

@@ -3,23 +3,28 @@
 # check v-each-test-fails-at-main). A test whose own text is unchanged is not named, even where a
 # helper it calls changed. Each line reads RED or BUILD-FAILED at main, the commit of main the
 # change merges into:
-#   GOFLAGS=-mod=mod GOSUMDB=off bash scripts/red-at-base.sh --base "$(git merge-base HEAD origin/main)" --list scripts/e2e/check-states-move.red.txt
+#   GOFLAGS=-mod=mod GOSUMDB=off LEGION_E2E_NATS_BIN="$(command -v nats-server)" bash scripts/red-at-base.sh --base "$(git merge-base HEAD origin/main)" --list scripts/e2e/check-states-move.red.txt
 # GOFLAGS=-mod=mod lets a base whose daemon go.sum lacks a sum its replaced envoy module needs under
 # GOWORK=off build from the module cache; each line that imports internal/checkstatetest, a package
 # the change adds, copies it too, so no line asks for a module the tool cannot fetch.
+# LEGION_E2E_NATS_BIN names the nats-server each e2e line's script starts
+# (scripts/e2e/lib/live-daemon-proof.sh's require_nats_server). The tool runs every line with
+# GOPROXY=off, so a script left to `go install` one installs none where the module cache lacks it,
+# and its line reads NO-TEST; the tool hands each run the caller's environment, so the name reaches
+# the script.
 # The first ten lines are the tests that the document's other checks name. Each line after them
-# copies the test's own file, checkstatetest.go where that file imports it, and a data file of the
-# change only where the test reads it. A test in a file built only with the tag e2e runs as the
+# copies the test's own file, checkstatetest.go and the event fixture it reads where that file
+# imports it, and another data file of the change only where the test reads it. A test in a file built only with the tag e2e runs as the
 # case of the e2e script that runs it, on an e2e line, since a go line builds no tag.
-go packages/daemon/internal/api ^TestTheTesterMoveReadsNothingOfDispatchButTheHandoff$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestAPhaseCompletionCarriesNoVerdict$ packages/daemon/internal/api/handoff_verdict_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestOnlyTheStateEventMovesTheTester$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestTheMoveReadsTheStatesAtTheTestedHead$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestJudgeStates$ packages/daemon/internal/workflow/check_states_judge_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestTheTestingMoveStateTable$ packages/daemon/internal/workflow/check_states_judge_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestATestingStepPassesWhenItsChecksPass$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestAFailStateBeforeTheTesterCompletesStartsNothing$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/daemon ^TestTheDaemonWiresTheTestingMoveToReadEveryCheck$ packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/daemon/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestTheTesterMoveReadsNothingOfDispatchButTheHandoff$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/api ^TestAPhaseCompletionCarriesNoVerdict$ packages/daemon/internal/api/handoff_verdict_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestOnlyTheStateEventMovesTheTester$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestTheMoveReadsTheStatesAtTheTestedHead$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestJudgeStates$ packages/daemon/internal/workflow/check_states_judge_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestTheTestingMoveStateTable$ packages/daemon/internal/workflow/check_states_judge_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestATestingStepPassesWhenItsChecksPass$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestAFailStateBeforeTheTesterCompletesStartsNothing$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/workflow/check_states_test.go packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/daemon ^TestTheDaemonWiresTheTestingMoveToReadEveryCheck$ packages/daemon/internal/daemon/check_states_wiring_test.go packages/daemon/internal/daemon/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/record ^TestPhaseVerdictGoneMigrationStripsTheVerdictFromStoredNotices$ packages/daemon/internal/record/store_test.go
 # Every other test this change adds or changes the text of, by package directory, in source order.
 bun . ^the\scontrol's\sseam\sfiles\sare\swritten\swhere\sthe\sbase\sdefines\sno\sseam$ scripts/e2e/lib/approved-version-news-verdicts.test.ts scripts/e2e/lib/approved-version-news-control-pass.go.txt
@@ -31,16 +36,17 @@ bun packages/claude-envoy ^a\stester's\scompletion\ssends\sreturn_to\sas\sreturn
 bun packages/contracts ^a\stest\scompletion\scan\sname\sa\sreturn\sstep\sbut\sa\sproduction\scheck\sreport\scannot$ packages/contracts/src/legion-api.test.ts
 go packages/daemon/internal/admit ^TestReadmissionStartsTheNewGenerationWithoutTheOldGenerationsFacts$ packages/daemon/internal/admit/admit_test.go
 go packages/daemon/internal/admit ^TestReadmissionClearsTheGenerationOfEveryIssueOfTheTree$ packages/daemon/internal/admit/admit_test.go
-go packages/daemon/internal/admit ^TestParentWaitsHoldsEveryPhaseStart$ packages/daemon/internal/admit/parent_waits_every_start_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/admit ^TestParentWaitsHoldsEveryPhaseStart$ packages/daemon/internal/admit/parent_waits_every_start_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/admit ^TestParentWaitsHoldsNoSlotAndComesBack$ packages/daemon/internal/admit/parent_waits_no_slot_test.go
 go packages/daemon/internal/admit ^TestParentWaitsHoldsTheWorkOfAnEntryRaisedAfterARetryOfTheOneBefore$ packages/daemon/internal/admit/parent_waits_retry_entry_test.go
 go packages/daemon/internal/admit ^TestEveryWayOutOfAStepEndsItsRun$ packages/daemon/internal/admit/run_end_test.go
 go packages/daemon/internal/admit ^TestTheBindingEndsWhereTheApprovalOfTheCurrentHeadNoLongerHolds$ packages/daemon/internal/admit/slot_kept_binding_ends_test.go
 go packages/daemon/internal/admit ^TestARealApprovalKeepsApprovedWorkMovingUnderTheCap$ packages/daemon/internal/admit/slot_kept_real_approval_test.go
-go packages/daemon/internal/api ^TestATestersCompletionCarriesItsRecordsCheckStatesSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestATestersCompletionNamingNoHeadIsRefused$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestATestersCompletionOfALeftPhaseWithoutACommitIsNotRefusedTestedHeadRequired$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/api ^TestATestersMoveFollowsTheStatesOfItsCompletion$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/api ^TestATestersCompletionCarriesItsRecordsCheckStatesSerial$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/api ^TestATestersCompletionNamingNoHeadIsRefused$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/api ^TestATestersCompletionWhoseRecordCarriesNoSerialIsRefused$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/api ^TestATestersCompletionOfALeftPhaseWithoutACommitIsNotRefusedTestedHeadRequired$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/api ^TestATestersMoveFollowsTheStatesOfItsCompletion$ packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/api ^TestClaimOwedFollowsThePhaseAsTheWorkflowMovesTheIssue$ packages/daemon/internal/api/claims_owed_test.go
 go packages/daemon/internal/api ^TestClaimOwedIsOwedOnlyWhereTheCompletionRouteTakesACompletion$ packages/daemon/internal/api/claims_owed_test.go
 go packages/daemon/internal/api ^TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun$ packages/daemon/internal/api/fact_apply_test.go
@@ -63,6 +69,7 @@ go packages/daemon/internal/api ^TestACompletionCarriesTheEntryItsClaimServes$ p
 go packages/daemon/internal/api ^TestARatingOutsideTheRetroIsRefused$ packages/daemon/internal/api/handoff_rating_test.go
 go packages/daemon/internal/api ^TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed$ packages/daemon/internal/api/handoff_return_late_test.go
 go packages/daemon/internal/api ^TestATesterNamesTheStepItReturnsToIfChecksFail$ packages/daemon/internal/api/handoff_return_test.go
+go packages/daemon/internal/api ^TestATesterOnTheContractBeforeNamesAReturnStepWhateverItsVerdict$ packages/daemon/internal/api/handoff_return_test.go
 go packages/daemon/internal/api ^TestTheCompletionKeyNamesTheTaskOfAnIssueWithPlanRows$ packages/daemon/internal/api/handoff_task_key_test.go
 go packages/daemon/internal/api ^TestACompletionsKeyNamesItsTasksPhase$ packages/daemon/internal/api/handoff_tasks_test.go
 go packages/daemon/internal/api ^TestTheCompletionHookIsToldTheCompletingTask$ packages/daemon/internal/api/handoff_tasks_test.go
@@ -91,15 +98,14 @@ go packages/daemon/internal/api ^TestHandoffCompleteCarriesTheRunOfTheTaskBeingW
 go packages/daemon/internal/api ^TestHandoffCompleteFactBelowTheAPIStoresASummaryWithNULAsReplacementCharacter$ packages/daemon/internal/api/nul_test.go
 go packages/daemon/internal/api ^TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld$ packages/daemon/internal/api/stale_plugin_test.go
 go packages/daemon/internal/api ^TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls$ packages/daemon/internal/api/waiting_step_test.go
-go packages/daemon/internal/daemon ^TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpReadsOnPastAFailedEventWhenALaterPageMissesItsDeadline$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForward$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/daemon ^TestTheFirstBootAfterTheUpgradeHoldsTheSerialsAnEarlierBootRead$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/daemon ^TestTheBootHoldsAStateOfACICaseThisReleaseDoesNotKnow$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpReadsAStateWordItDoesNotKnowAgainAtEachBoot$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpReadsOnPastAStateWordItDoesNotKnowWhenALaterPageMissesItsDeadline$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/daemon ^TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpReadsAnEventThatFailedAgainAtTheNextBoot$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpResumesPageByPage$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpSkipsAnIssueDispatchKeepsRefusing$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpHoldsTheStatesAgainAfterTheWayBackAndTheRollForward$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/daemon ^TestTheFirstBootAfterTheUpgradeHoldsTheSerialsAnEarlierBootRead$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/daemon ^TestTheBootHoldsAStateOfACICaseThisReleaseDoesNotKnow$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/daemon ^TestTheCheckStatesCatchUpReadsAStateWordItDoesNotKnowAgainAtEachBoot$ packages/daemon/internal/daemon/check_states_catchup_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/daemon ^TestUndeliveredConflictNoticeFollowsThePhase$ packages/daemon/internal/daemon/conflict_notice_delivery_test.go
 go packages/daemon/internal/daemon ^TestATesterThatCompletesInTheTurnItsNewsWaitsBehindLeavesThatNewsToTheReviewersStart$ packages/daemon/internal/daemon/design_news_path_test.go
 e2e scripts/e2e/look-names-its-check.sh proof packages/daemon/internal/daemon/look_names_its_check_live_test.go
@@ -122,7 +128,7 @@ go packages/daemon/internal/record ^TestNewOutboxRowRefusesInvalidPayloads$ pack
 go packages/daemon/internal/record ^TestAPublishedNoticeIsStillAValidOutboxPayload$ packages/daemon/internal/record/outbox_test.go
 go packages/daemon/internal/record ^TestDecodeNoticeDropsTheVerdictAndRefusesAnUnknownKey$ packages/daemon/internal/record/outbox_test.go
 go packages/daemon/internal/record ^TestOnlyADeploymentStepsNoticeCarriesAStepVerdict$ packages/daemon/internal/record/outbox_test.go
-go packages/daemon/internal/record ^TestTheCountersAddedToSharedTablesAreNullableAndReadNoValueAsZero$ packages/daemon/internal/record/shared_counters_test.go
+go packages/daemon/internal/record ^TestTheCountersAddedToSharedTablesAreNullableAndReadNoSerialAsNone$ packages/daemon/internal/record/shared_counters_test.go
 go packages/daemon/internal/record ^TestStoreRoundTripsEveryRecord$ packages/daemon/internal/record/store_test.go
 go packages/daemon/internal/record ^TestRecordMigrationCreatesTheRequiredColumns$ packages/daemon/internal/record/store_test.go
 go packages/daemon/internal/record ^TestTheReleaseBeforeReadsAndWritesThePhaseRowsOfThisRelease$ packages/daemon/internal/record/store_test.go
@@ -141,16 +147,17 @@ go packages/daemon/internal/workflow ^TestASecondMoveOfAWaitingParentSendsNothin
 go packages/daemon/internal/workflow ^TestAHeldMoveCountsAsTodayAndFiresNoHook$ packages/daemon/internal/workflow/awaiting_children_test.go
 go packages/daemon/internal/workflow ^TestACompletionOfAPhaseTheWaitStoppedIsRefused$ packages/daemon/internal/workflow/awaiting_children_test.go
 go packages/daemon/internal/workflow ^TestAParentWhosePullRequestMergedIntoAnotherIssuesBranchWaitsInAwaitingChildren$ packages/daemon/internal/workflow/awaiting_children_test.go
-go packages/daemon/internal/workflow ^TestAnUnreadableStateEventStrandsNoTestingMove$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestATesterRowNamingNoHeadMovesNothing$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestTheTestersNoticeOfEitherMoveCarriesItsSummary$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestATestingMoveAnOpenChildHoldsIsLogged$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestAnIssueWithNoCheckGoesToReview$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestTheFirstEventsOfAHeadGiveItsSet$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/workflow ^TestAnUnreadableStateEventStrandsNoTestingMove$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestATesterRowNamingNoHeadMovesNothing$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestATesterRowNamingNoSerialMovesNothing$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestTheTestersNoticeOfEitherMoveCarriesItsSummary$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestATestingMoveAnOpenChildHoldsIsLogged$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestAnIssueWithNoCheckGoesToReview$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestTheFirstEventsOfAHeadGiveItsSet$ packages/daemon/internal/workflow/check_states_move_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/workflow ^TestARestartOfTheTesterLeavesNoCompletionTheStatesDecideOn$ packages/daemon/internal/workflow/check_states_restart_test.go
 go packages/daemon/internal/workflow ^TestATestersClaimFailingAfterItsCompletionHoldsNothing$ packages/daemon/internal/workflow/check_states_restart_test.go
-go packages/daemon/internal/workflow ^TestAStateEventReachesTheRecordThroughTheEngine$ packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
-go packages/daemon/internal/workflow ^TestAStateEventIsStoredInTheFactsOwnTransaction$ packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go
+go packages/daemon/internal/workflow ^TestAStateEventReachesTheRecordThroughTheEngine$ packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/workflow ^TestAStateEventIsStoredInTheFactsOwnTransaction$ packages/daemon/internal/workflow/check_states_store_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/workflow ^TestTheTestingMoveDecidesEachTaskOnItsOwnHead$ packages/daemon/internal/workflow/check_states_tasks_test.go
 go packages/daemon/internal/workflow ^TestClearGenerationKeepsThePassAndResetsTheRounds$ packages/daemon/internal/workflow/clear_generation_test.go
 go packages/daemon/internal/workflow ^TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed$ packages/daemon/internal/workflow/clear_generation_test.go
@@ -224,6 +231,7 @@ bun packages/pi-legion ^a\stester\swith\sno\srecord\son\sa\sheld\sissue\sposts\s
 bun packages/pi-shared ^a\sproduction\scheck\sreport\snaming\sreturnTo\sis\srefused\sbefore\sit\sgoes$ packages/pi-shared/src/daemon-client.test.ts
 bun packages/pi-shared ^an\sunreadable\shead\sleaves\sthe\splanner,\sreviewer\sand\stester\sof\sa\sleft\sphase\swithout\sa\scommit$ packages/pi-shared/src/handoff-record.test.ts
 bun packages/pi-shared ^a\stester\swhose\srecord\snames\sno\sreadable\shead\sis\srefused\snaming\swhat\sto\swrite$ packages/pi-shared/src/handoff-record.test.ts
+bun packages/pi-shared ^a\stester\swhose\srecord\scarries\sno\scheck\sstates\sserial\sis\srefused\snaming\swhat\sto\swrite$ packages/pi-shared/src/handoff-record.test.ts
 bun packages/pi-shared ^a\scall\swithout\scheck_opened_at\sis\sa\sstep's\scompletion\son\severy\sphase$ packages/pi-shared/src/legion-phase-ops.test.ts
 bun packages/pi-shared ^a\stester's\sstep\scompletion\sbeside\san\sopen\scheck\sof\sits\srole\ssends\sits\sreport\sand\sreturn_to$ packages/pi-shared/src/legion-phase-ops.test.ts
 bun packages/pi-shared ^each\sop\srefuses\sits\sarguments\swhole\sbefore\sany\sdaemon\srequest,\snaming\severy\sproblem$ packages/pi-shared/src/legion-phase-ops.test.ts

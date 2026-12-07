@@ -698,7 +698,7 @@ func TestStoreRoundTripsEveryRecord(t *testing.T) {
 		},
 	}
 	phase := PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-208-implementer", HandoffCommit: "aabbcc",
-		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 3, Pass: 3, Rounds: 2, StatesSerial: 7, ReturnTo: 2,
+		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 3, Pass: 3, Rounds: 2, StatesSerial: new(int64(7)), ReturnTo: 2,
 		// The counts of two kinds of move and the cap the row told for read back as they were
 		// written: the map keeps a count for each pair it holds, and nothing of either is lost to
 		// the column the other rides in.
@@ -3466,7 +3466,7 @@ func TestTheReleaseBeforeReadsAndWritesThePhaseRowsOfThisRelease(t *testing.T) {
 	issue := issueFixture("LEGION-208")
 	completed := time.Date(2026, 11, 21, 7, 46, 14, 0, time.UTC)
 	tester := PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "legion-208-tester", HandoffCommit: "aabbcc",
-		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 2, Rounds: 1, StatesSerial: 7, ReturnTo: 2,
+		HandoffRecord: "6f1d2c3b-4a5e-4f60-8a7b-9c0d1e2f3a4b", HandoffVersion: 2, Rounds: 1, StatesSerial: new(int64(7)), ReturnTo: 2,
 		Summary: "Every check passes.", CompletedAt: completed, Entry: 3, EntryTask: "Test the change."}
 	inTx(t, st, func(tx pgx.Tx) {
 		must(t, records.PutIssue(ctx, tx, issue))
@@ -3505,7 +3505,7 @@ func TestTheReleaseBeforeReadsAndWritesThePhaseRowsOfThisRelease(t *testing.T) {
 			t.Fatalf("this release's read of the phase rows the release before wrote: %v", err)
 		}
 		if len(rows) != 2 || rows[0].Role != claim.RoleImplementer || rows[0].HandoffCommit != "ddeeff" || rows[0].Summary != "Implemented." ||
-			rows[0].StatesSerial != 0 || rows[0].ReturnTo != 0 || rows[1].Verdict != "" {
+			rows[0].StatesSerial == nil || *rows[0].StatesSerial != 0 || rows[0].ReturnTo != 0 || rows[1].Verdict != "" {
 			t.Fatalf("this release read %+v, want the implementer's row the release before wrote, at serial 0 and step 0, beside the tester's", rows)
 		}
 	})

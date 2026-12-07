@@ -34,9 +34,12 @@ import { staleGitLockNote } from "./git-lock";
  * testing; the daemon refuses it `HANDOFF_STALE_ENTRY` when it is of an earlier phase entry, and
  * `HANDOFF_HEAD_MERGED_FORWARD` when it is of planning, testing or reviewing once a merge forward
  * of the issue's pull request has landed, since a completion naming no commit says nothing about
- * a head. While the issue stands in testing, the tester's record must name the head it tested:
- * the tool refuses a record naming no readable head and says what to write, since Dispatch's
- * states at that head alone decide the testing move.
+ * a head. While the issue stands in testing, the tester's record must carry the check states
+ * serial Dispatch stores on a `test` record and name the head it tested: the tool refuses a record
+ * that carries no serial, as one written before Dispatch stored one does, and then a record naming
+ * no readable head, and says what to write, since Dispatch's states at that head through that
+ * serial alone decide the testing move. The daemon refuses each the same way
+ * (`CHECK_STATES_SERIAL_REQUIRED`, `TESTED_HEAD_REQUIRED`), in that order.
  *
  * While the issue stands in implementing, the phase the implementer works, its round is the
  * commit its workspace stands on, `@-`, so its record and its branch are held to that commit:
@@ -96,11 +99,15 @@ export type JjRunner = (args: readonly string[], cwd: string) => Promise<string>
 
 /** The newest handoff record of a phase as `LatestHandoff` answers it (envoy-client's `Handoff`
  * carries these fields among others). `body` is the record's exact text, the JSON object the
- * phase's role wrote, which names the head its work was done against. */
+ * phase's role wrote, which names the head its work was done against. `check_states_serial` is
+ * the issue's check states serial Dispatch stored on a `test` record, 0 for an issue with no state
+ * event yet; Dispatch answers none on every other phase's record and on a `test` record written
+ * before it stored one. */
 export interface LatestHandoffRecord {
   readonly id: string;
   readonly version: number;
   readonly body: string;
+  readonly check_states_serial?: number;
 }
 
 /** The newest handoff record of `issue`'s phase `word` (envoy-client's
@@ -378,10 +385,17 @@ export async function findHandoffReport(input: HandoffReportInput): Promise<Hand
   }
   const report = { handoffId: record.id, handoffVersion: record.version };
   const head = recordHead(record.body);
-  if (role === "tester" && works && head === undefined) {
-    throw new Error(
-      `TESTED_HEAD_REQUIRED: the newest test handoff of ${issue} (version ${record.version}) names no head: write the test handoff again with \`head\` set to the 40-character lower-case commit you tested (\`dispatch handoff-write --issue ${issue} --phase test --body-file <file>\`), then complete again`
-    );
+  if (role === "tester" && works) {
+    if (typeof record.check_states_serial !== "number") {
+      throw new Error(
+        `CHECK_STATES_SERIAL_REQUIRED: the newest test handoff of ${issue} (version ${record.version}) carries no check states serial, as a record written before Dispatch stored one does: write the test handoff again (\`dispatch handoff-write --issue ${issue} --phase test --body-file <file>\`), then complete again`
+      );
+    }
+    if (head === undefined) {
+      throw new Error(
+        `TESTED_HEAD_REQUIRED: the newest test handoff of ${issue} (version ${record.version}) names no head: write the test handoff again with \`head\` set to the 40-character lower-case commit you tested (\`dispatch handoff-write --issue ${issue} --phase test --body-file <file>\`), then complete again`
+      );
+    }
   }
   // A left phase's record goes as it stands, and an implementer's left record that names no
   // readable head goes as `@-` alone (the module doc's left-phase rule). Only the implementer's

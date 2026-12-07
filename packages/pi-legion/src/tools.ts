@@ -911,7 +911,8 @@ export function createLegionTool(deps: {
    * works has no record or Dispatch does not answer. In implementing it throws if the
    * implementer's record names no head or its workspace's commit is not pushed (save at that
    * merged head) or does not match the record. In testing it throws if the tester's `test` record
-   * names no head (TESTED_HEAD_REQUIRED). */
+   * carries no check states serial (CHECK_STATES_SERIAL_REQUIRED) or names no head
+   * (TESTED_HEAD_REQUIRED). */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
    * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */

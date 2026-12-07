@@ -7,7 +7,8 @@ While the issue stands in `testing`, the tester's completion must name the teste
 The route refuses a verdict on a phase completion (`VERDICT_NOT_TAKEN`), except that it accepts and ignores a tester's verdict from a plugin below contract entry `20261201005038`.
 The workflow still records pass or fail on a deployment-defined step.
 The daemon keeps the `check_states_serial` of the `test` record the tester's completion names, and the move waits until it holds the issue's state events through that serial.
-A record that carries no serial passes that wait at once.
+A test record written while its issue had no state event carries serial 0, which passes that wait at once.
+A tester's completion whose `test` record carries no serial, such as one written before Dispatch stored it, is refused (`CHECK_STATES_SERIAL_REQUIRED`) and records nothing: the tester writes the test handoff again, Dispatch stores the serial on it, and the completion that follows moves the issue.
 At the tested head a check with no state holds the move, whatever the other checks read.
 With `TestingLeavesCI` off, as this daemon wires it, a CI check whose job is not known to have ended waits while it has no result at the current head.
 At a former head that check does not pass, since Dispatch reconciles CI only at the current head; the task names the check and both heads.

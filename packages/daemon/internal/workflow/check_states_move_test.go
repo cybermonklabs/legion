@@ -239,7 +239,7 @@ func TestATesterRowNamingNoHeadMovesNothing(t *testing.T) {
 
 	completion := intake.HandoffComplete{
 		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
-		Commit: "", HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: 2,
+		Commit: "", HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(2)),
 	}
 	apply(completion)
 	staysInTesting("the completion naming no head")
@@ -247,7 +247,53 @@ func TestATesterRowNamingNoHeadMovesNothing(t *testing.T) {
 	r.states(headOne, 3, ofSet(passOf("k1", "tester"), "k1", "k2"))
 	staysInTesting("the later state event")
 
-	completion.Commit, completion.HandoffRecord, completion.HandoffVersion, completion.StatesSerial = headOne, "test-2", 2, 3
+	completion.Commit, completion.HandoffRecord, completion.HandoffVersion, completion.StatesSerial = headOne, "test-2", 2, new(int64(3))
+	apply(completion)
+	assertPhase(t, r.pool, phase.Reviewing)
+}
+
+// A tester's row naming no check states serial, which the route never writes (it refuses a
+// completion whose test record carries none, CHECK_STATES_SERIAL_REQUIRED), neither moves the
+// issue nor sends a wait notice, even when every check passes at the tested head and later state
+// events arrive: the move never reads an absent serial as 0. The tester's completion naming a
+// record that carries a serial moves it.
+func TestATesterRowNamingNoSerialMovesNothing(t *testing.T) {
+	t.Parallel()
+	r := newStatesRig(t, phase.Testing)
+	r.states(headOne, 1, passOf("k1", "tester"), passOf("k2", "tester"))
+
+	apply := func(completion intake.HandoffComplete) {
+		t.Helper()
+		if result, err := intake.ApplyFact(t.Context(), r.pool, "api", completion.HandoffRecord, completion, r.engine, admissionStub{}); err != nil || result.Refusal != nil {
+			t.Fatalf("apply the tester's completion naming serial %s: %+v, %v", serialText(completion.StatesSerial), result.Refusal, err)
+		}
+	}
+	staysInTesting := func(after string) {
+		t.Helper()
+		assertPhase(t, r.pool, phase.Testing)
+		if finishedNotices := noticesOf(t, r.pool, "LEGION-208", "phase-finished"); len(finishedNotices) != 0 {
+			t.Fatalf("after %s, phase-finished notices = %+v, want none", after, finishedNotices)
+		}
+		if starts := len(superviseRowsOf(t, r.pool, "LEGION-208", "start")); starts != 0 {
+			t.Fatalf("after %s, %d workers started, want none", after, starts)
+		}
+		lines := r.lines("workflow: the testing move has no check states serial; the completion route refuses such a completion")
+		if len(lines) != 1 || lines[0]["level"] != "WARN" {
+			t.Fatalf("after %s, log lines for the missing serial = %+v, want one warning", after, lines)
+		}
+	}
+
+	completion := intake.HandoffComplete{
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "Every check passes.",
+		Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1,
+	}
+	apply(completion)
+	staysInTesting("the completion naming no serial")
+
+	r.states(headOne, 3, ofSet(passOf("k1", "tester"), "k1", "k2"))
+	staysInTesting("the later state event")
+
+	completion.HandoffRecord, completion.HandoffVersion, completion.StatesSerial = "test-2", 2, new(int64(3))
 	apply(completion)
 	assertPhase(t, r.pool, phase.Reviewing)
 }
@@ -384,7 +430,7 @@ func TestATestingStepPassesWhenItsChecksPass(t *testing.T) {
 					applyStates(t, pool, engine, "LEGION-208", statesRepo, headOne, 1, tc.states...)
 					if result, err := intake.ApplyFact(context.Background(), pool, "api", "tested", intake.HandoffComplete{
 						Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "tested",
-						Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: int64(len(tc.states)),
+						Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(len(tc.states))),
 					}, engine, admissionStub{}); err != nil || result.Refusal != nil {
 						t.Fatalf("apply the tester's completion: %+v, %v", result.Refusal, err)
 					}

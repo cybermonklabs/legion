@@ -182,14 +182,21 @@ func newHandoffHarness(t *testing.T, github *handoffGitHub, grants *credential.G
 }
 
 // writeHandoffAs records version of issue's handoff of phase word in the harness's Dispatch, its
-// author the session named, as `dispatch handoff-write` run there would, and returns its id.
+// author the session named, as `dispatch handoff-write` run there would, and returns its id. A
+// test record carries the check states serial Dispatch stores on every test record it takes, 0
+// here, as for an issue with no state event yet; writeTestHandoff names another, and
+// writeUnserialedTestHandoff writes one as Dispatch did before it stored the serial.
 func (h *harness) writeHandoffAs(issue, word string, version int, session string) string {
 	h.t.Helper()
 	if h.handoffs.handoffs == nil {
 		h.handoffs.handoffs = map[string]dispatch.Handoff{}
 	}
 	id := fmt.Sprintf("handoff-%s-%s-v%d-%s", issue, word, version, session)
-	h.handoffs.handoffs[id] = dispatch.Handoff{ID: id, IssueKey: issue, Phase: word, Version: version, Author: dispatch.HandoffAuthor{Kind: "session", ID: session}}
+	handoff := dispatch.Handoff{ID: id, IssueKey: issue, Phase: word, Version: version, Author: dispatch.HandoffAuthor{Kind: "session", ID: session}}
+	if word == "test" {
+		handoff.CheckStatesSerial = new(int64(0))
+	}
+	h.handoffs.handoffs[id] = handoff
 	return id
 }
 

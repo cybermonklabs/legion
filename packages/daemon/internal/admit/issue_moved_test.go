@@ -106,7 +106,7 @@ func TestTheRecordKeepsWhenAnIssueLastMoved(t *testing.T) {
 	// change below so that this one write is the only thing that could have marked the movement.
 	now = at(3)
 	applyMovement(t, pool, admission, engine, "api", "tester-handoff", intake.HandoffComplete{Issue: movedIssue,
-		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test"})
+		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test", StatesSerial: new(int64(0))})
 	if got := issue(t, pool, movedIssue).Phase; got != phase.Testing {
 		t.Fatalf("%s stands in %s after the tester's handoff, want testing still: the fact must record a handoff and move nothing else", movedIssue, got)
 	}

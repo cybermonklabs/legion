@@ -91,7 +91,7 @@ func pwStatesFirst(t *testing.T, pool *pgxpool.Pool, admission *Admission, fact 
 	}
 	state, id := checkstatetest.Tested(t, pool, completion.Issue, "acme/widgets", completion.Commit, tested == "pass")
 	pwApplied(t, pool, admission, "dispatch", id, state)
-	completion.StatesSerial = state.Serial
+	completion.StatesSerial = new(state.Serial)
 	return completion
 }
 
@@ -183,10 +183,15 @@ func pwDeliver(t *testing.T, pool *pgxpool.Pool, key string, token claim.Token, 
 
 // pwLate is the completion role reports of the phase it was in, under its claim token, naming the
 // handoff record rec: for a phase the wait stopped, the late completion R10 refuses. A tester's
-// names no verdict, as no phase completion does: its commit is the head it tested.
+// names no verdict, as no phase completion does: its commit is the head it tested, and its record
+// carries the check states serial 0.
 func pwLate(key string, role claim.Role, token claim.Token, rec string) intake.HandoffComplete {
-	return intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: "the stopped phase's work",
+	late := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: token, Summary: "the stopped phase's work",
 		Commit: pwHead, HandoffRecord: rec, HandoffVersion: 1}
+	if role == claim.RoleTester {
+		late.StatesSerial = new(int64(0))
+	}
+	return late
 }
 
 // pwReviewed records the reviewer's completion of its round on the parent's head, whose decision
@@ -578,8 +583,12 @@ func pwCauseWant(cause string) string {
 func pwMoves(t *testing.T) []pwMove {
 	t.Helper()
 	complete := func(role claim.Role, summary, rec string) intake.HandoffComplete {
-		return intake.HandoffComplete{Generation: 1, Issue: spParent, Role: role, Claim: claim.Token(string(role)), Summary: summary,
+		completion := intake.HandoffComplete{Generation: 1, Issue: spParent, Role: role, Claim: claim.Token(string(role)), Summary: summary,
 			Commit: pwHead, HandoffRecord: rec, HandoffVersion: 1}
+		if role == claim.RoleTester {
+			completion.StatesSerial = new(int64(0))
+		}
+		return completion
 	}
 	// The architect's own move names the claim that asked for it, which the request's refusals
 	// read (intake's BackwardMove.Request): a worker's move is judged by its role alone.

@@ -440,7 +440,7 @@ export function legionToolDescription(host: {
     "or a role's first completion of the phase it left, which it records and which moves nothing, " +
     "and the checking role's report that gives `check_opened_at` and `look_id`, or the report of the retro Legion runs after the close or beside the merge, which only the retro's agent makes) reports this phase complete: `summary` (two sentences for the " +
     "architect). Use `verdict` only on a production check report: pass, pending, or fail. A step completion carries no verdict. " +
-    "Dispatch's check states at the tested commit decide the testing move, so the tester's `test` handoff must name the tested head (TESTED_HEAD_REQUIRED). " +
+    "Dispatch's check states at the tested commit decide the testing move, so the tester's `test` handoff must carry the check states serial Dispatch stores on it (CHECK_STATES_SERIAL_REQUIRED) and name the tested head (TESTED_HEAD_REQUIRED). " +
     "A tester may name `return_to`, the position of an earlier step of the task, starting at 1. " +
     "The daemon uses it only if the checks fail. Without it, the task returns to the first implementation step before testing. " +
     "The daemon refuses a position below 1 (INVALID_RETURN_TO) or a step the task cannot return to (RETURN_REFUSED). " +
@@ -456,7 +456,7 @@ export function legionToolDescription(host: {
     "This call refuses, posting nothing, a phase you work with no record or a Dispatch that does not answer. " +
     "In implementing it refuses an implement record naming no head, an implementer's `@-` not yet on `legion/<issue>@origin`, or an implement record whose head is not that pushed `@-`. " +
     "Once the daemon records the issue's pull request merged and GitHub deleted `legion/<issue>`, a completion whose `@-` is the merged head and whose record names it is not refused for that, and one whose `@-` is another commit is refused naming that head. " +
-    "While the issue stands in testing it refuses a `test` record naming no head (TESTED_HEAD_REQUIRED). Each refusal names the remedy. " +
+    "While the issue stands in testing it refuses a `test` record that carries no check states serial, as one written before Dispatch stored one does (CHECK_STATES_SERIAL_REQUIRED), or that names no head (TESTED_HEAD_REQUIRED). Each refusal names the remedy. " +
     "A production check report gives `check_opened_at` and `look_id`. " +
     "Copy both from the task of its look, the `Production check of <KEY>` task. " +
     "`check_opened_at` is the RFC 3339 opening time in that task. Keep its stored microseconds unchanged. " +
@@ -550,8 +550,8 @@ export interface PhaseOpRuntime {
    * remedy when the phase the role works has no handoff record or Dispatch does not answer.
    * In implementing it throws if the implementer's record names no head or its workspace's
    * commit is not pushed (save at the merged head of a branch GitHub deleted, `HandoffReporter`)
-   * or does not match the record. In testing it throws if the tester's `test` record names no
-   * head (TESTED_HEAD_REQUIRED). */
+   * or does not match the record. In testing it throws if the tester's `test` record carries no
+   * check states serial (CHECK_STATES_SERIAL_REQUIRED) or names no head (TESTED_HEAD_REQUIRED). */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` the `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. A

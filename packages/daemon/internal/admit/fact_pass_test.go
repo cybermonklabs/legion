@@ -164,7 +164,7 @@ func TestACompletionThatWritesItsPhaseRowAloneRunsThePass(t *testing.T) {
 	tick(t, pool, quiet(t, 0), "rank")
 
 	applyAsTheDaemon(t, pool, admission, "api", "tester-handoff", intake.HandoffComplete{Issue: "LEGION-208",
-		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test"}, admission.engine)
+		Role: claim.RoleTester, Generation: 1, HandoffRecord: "handoff-test", StatesSerial: new(int64(0))}, admission.engine)
 
 	if got := issue(t, pool, "LEGION-208"); got.Phase != phase.Testing {
 		t.Fatalf("LEGION-208 stands in %s after the tester's handoff, want testing: the completion records its row and moves nothing", got.Phase)

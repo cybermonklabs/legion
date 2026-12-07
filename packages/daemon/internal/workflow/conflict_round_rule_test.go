@@ -46,7 +46,7 @@ func TestTheImplementersAskIsWithdrawnIntoTheRound(t *testing.T) {
 	testedAs(t, pool, engine, "LEGION-208", conflictHead, true)
 	result := applyFacts(t, pool, engine)("tested", intake.HandoffComplete{
 		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "tester-claim", Summary: "tested", Commit: conflictHead,
-		HandoffRecord: "handoff-1", HandoffVersion: 1})
+		HandoffRecord: "handoff-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 	if result.Refusal != nil {
 		t.Fatalf("the tester's completion at %s was refused %+v, want it recorded", conflictHead, result.Refusal)
 	}

@@ -112,10 +112,11 @@ func testedHead(issue record.Issue, row record.PhaseRow, pr *record.PullRequest)
 // completedTestAt is the head at which a testing move waits on Dispatch's check states alone for
 // role, and "" where it does not: role is the tester, its step runs as testing (at, the phase the
 // copy of issue read for the step's task stands in), and the tester completed that step at the
-// head it tested (testedHead). Each later state event decides the move (checkState) and nothing
-// more of the tester is owed. Every completion the route takes in testing names its head, so an
-// empty head here means no completion stands and the tester still works the phase. This is the
-// rule for both readers of a tester's claim that ended: the failure that holds nothing
+// head it tested (testedHead) naming its test record's check states serial. Each later state
+// event decides the move (checkState) and nothing more of the tester is owed. Every completion the
+// route takes in testing names its head and its record's serial, so an empty head or no serial
+// here means no completion the states decide stands, and the tester still works the phase. This
+// is the rule for both readers of a tester's claim that ended: the failure that holds nothing
 // (claimFailed's holdsNothingFor) and the report of the claims nothing will wake (Stranded). The
 // row read is the tester's row of the step at place of task (record.StepRowOf), and the tester's
 // row now (record.PhaseRowOf) for a run with no plan rows, which names task "". It reads the
@@ -132,6 +133,9 @@ func completedTestAt(ctx context.Context, tx pgx.Tx, store record.Store, issue r
 	row := record.PhaseRowOf(rows, claim.RoleTester)
 	if task != "" {
 		row, _ = record.StepRowOf(rows, claim.RoleTester, task, place)
+	}
+	if row.StatesSerial == nil {
+		return "", nil
 	}
 	_, head := testedHead(issue, row, nil)
 	return head, nil
@@ -156,13 +160,15 @@ func rowStepOf(w Walk) (string, int) {
 // states arrive as check.state_changed events (checkState), and the serial of the tester's test
 // record came with its completion (api's handoffRecord).
 //
-// The route refuses a completion of testing that names no head. If such a row reaches the move,
-// it reads no state, moves nothing and sends no notice; the completion's committed fact warns
-// once. With a tested head the move waits until the daemon holds every state event of the issue
-// from the lowest serial it holds through the record's (record.Store.StatesFenceReached), since
-// each event the tester's results caused has a serial at or below it: below that fence the states
-// held may be the ones from before those results. At the fence it decides only once every check
-// it reads holds a conclusive state there (judgeStates with Config.TestingLeavesCI: every check,
+// The route refuses a completion of testing that names no head, and one whose test record carries
+// no check states serial (api's handoffRecord, CHECK_STATES_SERIAL_REQUIRED). If such a row
+// reaches the move, it reads no state, moves nothing and sends no notice; the completion's
+// committed fact warns once. With a tested head and a serial the move waits until the daemon
+// holds every state event of the issue from the lowest serial it holds through the record's
+// (record.Store.StatesFenceReached), since each event the tester's results caused has a serial at
+// or below it: below that fence the states held may be the ones from before those results. At
+// the fence it decides only once every check it reads holds a conclusive state there
+// (judgeStates with Config.TestingLeavesCI: every check,
 // those a CI job runs among them, as the daemon wires it; only the checks that no CI job runs
 // where it is on): a head with no set held, or a check the judgement waits for, a check with no
 // state among them, moves nothing, whatever the other checks read, since a later state of the
@@ -189,12 +195,19 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 		}
 		return nil
 	}
-	reached, err := e.store.StatesFenceReached(ctx, tx, issue.Key, row.StatesSerial)
+	if row.StatesSerial == nil {
+		if atCompletion {
+			e.warnOnCommit(ctx, "workflow: the testing move has no check states serial; the completion route refuses such a completion", "issue", issue.Key)
+		}
+		return nil
+	}
+	serial := *row.StatesSerial
+	reached, err := e.store.StatesFenceReached(ctx, tx, issue.Key, serial)
 	if err != nil {
 		return err
 	}
 	if !reached {
-		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForFence, Serial: row.StatesSerial})
+		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForFence, Serial: serial})
 	}
 	held, err := e.store.HeadStates(ctx, tx, issue.Key, repo, head)
 	if err != nil {

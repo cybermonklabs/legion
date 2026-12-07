@@ -23,6 +23,9 @@ func stepReports(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 	t.Helper()
 	fact := intake.HandoffComplete{Generation: 1, Issue: key, Role: role, Claim: claim.Token(string(role) + "-claim"), Summary: summary, Commit: stepHead,
 		HandoffRecord: handoffRecord, HandoffVersion: 1}
+	if role == claim.RoleTester && handoffRecord != "" {
+		fact.StatesSerial = new(int64(0))
+	}
 	if result := applyFacts(t, pool, engine)(string(role)+"-"+handoffRecord+"-"+summary, fact); result.Refusal != nil {
 		t.Fatalf("the %s's completion of %s was refused: %+v", role, key, result.Refusal)
 	}
@@ -76,7 +79,7 @@ func TestACompletionOfALeftPhaseOfAnEntryRaisedSinceIsRefused(t *testing.T) {
 
 			entry := tc.entry(first, second.Entry)
 			result := applyFacts(t, pool, engine)("tester-late", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
-				Claim: tester, Summary: "tested", Commit: stepHead, Entry: entry, HandoffRecord: "test-late", HandoffVersion: 1})
+				Claim: tester, Summary: "tested", Commit: stepHead, Entry: entry, HandoffRecord: "test-late", HandoffVersion: 1, StatesSerial: new(int64(0))})
 			after := roleRowOf(t, pool, engine, root.Key, claim.RoleTester)
 			assertPhase(t, pool, phase.Implementing)
 			if tc.recorded {
@@ -171,7 +174,7 @@ func TestACompletionOfAnEntryRaisedAfterTheRoutesReadMovesNothing(t *testing.T) 
 			testedAs(t, pool, engine, root.Key, tc.commit, true)
 			result := applyFacts(t, pool, engine)("tester-pass", intake.HandoffComplete{Generation: root.Generation, Issue: root.Key, Role: claim.RoleTester,
 				Claim: claim.Token(string(claim.RoleTester) + "-claim"), Summary: "checked", Commit: tc.commit, Entry: entry,
-				HandoffRecord: "test-2", HandoffVersion: 1})
+				HandoffRecord: "test-2", HandoffVersion: 1, StatesSerial: new(int64(0))})
 			got := issueOf(t, pool, engine, root.Key)
 			if refusalCode(result) != tc.refused || got.Phase != tc.then {
 				t.Fatalf("the tester's pass of entry %d at %s, with entry %d standing at step 2: refusal %+v, %s now stands in %s; want refusal %q and %s",

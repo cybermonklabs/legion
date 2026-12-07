@@ -418,7 +418,7 @@ func TestAReturnWithNoImplementationStepStopsTheTask(t *testing.T) {
 // a test that wants it failed applies the failed state first (testedAs).
 func testerCompletion(key string, returnTo int, handoff string) intake.HandoffComplete {
 	return intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: "test-claim", Summary: "the widget does not render",
-		Commit: headOne, HandoffRecord: handoff, HandoffVersion: 1, ReturnTo: returnTo}
+		Commit: headOne, HandoffRecord: handoff, HandoffVersion: 1, ReturnTo: returnTo, StatesSerial: new(int64(0))}
 }
 
 // recordAt is what a refused completion must leave as it found: the issue, its task where it has
@@ -729,7 +729,7 @@ func TestAPassThatMovesNothingSaysNothingOfTheStepNamed(t *testing.T) {
 	root := stepRoot(t, pool, phase.Testing)
 	seedStepsPlan(t, pool, root.Key, root.Generation, "implementer", "reviewer")
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: "test-claim", HandoffCommit: headOne,
-		HandoffRecord: "test-1", HandoffVersion: 1, ReturnTo: 1})
+		HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0)), ReturnTo: 1})
 
 	for range 2 {
 		testedAs(t, pool, engine, root.Key, headOne, true)
@@ -861,7 +861,7 @@ func TestATestingStepStartedAgainNamesNoStepAnEarlierCompletionNamed(t *testing.
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
 	seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: claim.RoleTester, Claim: "test-claim", HandoffCommit: headOne,
-		HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: 3, ReturnTo: 1, Summary: "the widget does not render"})
+		HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(3)), ReturnTo: 1, Summary: "the widget does not render"})
 
 	move(t, pool, engine, root.Key, TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 

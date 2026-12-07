@@ -89,6 +89,37 @@ func TestATesterNamesTheStepItReturnsToIfChecksFail(t *testing.T) {
 	}
 }
 
+// A tester whose plugin is below the testing completion contract still sends a verdict, which the
+// route takes and ignores, and it may name a step to return to whatever that verdict is: pass,
+// fail or none. Each completion is recorded with its step and no verdict, under a key whose verdict
+// segment stays empty.
+func TestATesterOnTheContractBeforeNamesAReturnStepWhateverItsVerdict(t *testing.T) {
+	for _, verdict := range []string{"pass", "fail", ""} {
+		name := verdict
+		if name == "" {
+			name = "none"
+		}
+		t.Run("verdict "+name, func(t *testing.T) {
+			h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
+			seedIssueAt(t, h, "LEGION-208", phase.Testing)
+			tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
+			written := tester.writeHandoff("test", 1)
+			grant := tester.grant(t)
+			h.makeStale(t, tester.token, tester.session, tester.secret, entryNumber(testingCompletionContract)-1)
+
+			completion(t, h.complete(HandoffCompleteRequest{GrantID: grant, Summary: "tests finished", Verdict: verdict,
+				Commit: headSHA, HandoffID: written, HandoffVersion: 1, ReturnTo: new(1)}))
+			if fact := lastCompletion(t, facts); fact.ReturnTo != 1 || fact.Verdict != "" {
+				t.Fatalf("the completion = %+v, want it naming step 1 and no verdict", fact)
+			}
+			want := []string{"handoff:LEGION-208:1:1:1:tester:testing:0:" + written + "::1"}
+			if got := completionKeys(t, h, "LEGION-208"); !reflect.DeepEqual(got, want) {
+				t.Fatalf("the completion keys = %q, want %q", got, want)
+			}
+		})
+	}
+}
+
 // A production check's report is no step, so it names no step to return to: a report naming
 // returnTo is refused, whatever its verdict, and nothing is recorded. Control: the same report
 // without it is taken.

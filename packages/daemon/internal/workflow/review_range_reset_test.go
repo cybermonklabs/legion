@@ -349,7 +349,7 @@ func TestOnlyAReviewOfTheEntryThatStandsMovesTheCommit(t *testing.T) {
 			state, id := testedFact(t, pool, "LEGION-208", headOne, true)
 			apply(id, state)
 			apply("round-one-tester", intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim",
-				Summary: "tested", Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1})
+				Summary: "tested", Commit: headOne, HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))})
 			first := reviewerRow(t, pool).Entry
 			apply("request-changes-1", reviewAt(t, pool, 1, "changes_requested", headOne, reviewTestedAt))
 			mergesForward(t, pool, engine, headOne, headTwo, reviewTestedAt.Add(time.Hour))

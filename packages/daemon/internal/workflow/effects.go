@@ -463,7 +463,7 @@ type phaseHandoff struct {
 	commit         string
 	dispatchRecord string
 	version        int
-	statesSerial   int64
+	statesSerial   *int64
 	returnTo       int
 	summary        string
 	verdict        string

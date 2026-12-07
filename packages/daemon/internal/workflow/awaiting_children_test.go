@@ -744,7 +744,7 @@ func TestACompletionOfAPhaseTheWaitStoppedIsRefused(t *testing.T) {
 	t.Parallel()
 	waited := cwAt.Add(-time.Hour)
 	completion := intake.HandoffComplete{Generation: 1, Issue: cwParent, Role: claim.RoleTester, Claim: "test-claim", Commit: "head",
-		Summary: "tested", HandoffRecord: "test-1", HandoffVersion: 1}
+		Summary: "tested", HandoffRecord: "test-1", HandoffVersion: 1, StatesSerial: new(int64(0))}
 	for _, tc := range []struct {
 		name    string
 		at      phase.Phase

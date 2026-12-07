@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    While the issue stands in testing, `handoff_complete` refuses a `test` handoff that carries no check states serial, such as one written before Dispatch stored it (`CHECK_STATES_SERIAL_REQUIRED`): write the test handoff again, then complete.
+time: 2026-12-07T08:16:11Z
+custom:
+    Issue: check-states-serial-required

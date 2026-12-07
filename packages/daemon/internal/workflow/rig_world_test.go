@@ -474,9 +474,13 @@ func (w rigWalk) pass(position int, step rigWorldStep) {
 			w.t.Fatalf("record the reviewer's session: %v", err)
 		}
 	}
-	w.apply(fmt.Sprintf("rig-step-%d", position), intake.HandoffComplete{Issue: subject.Key, Role: role, Claim: w.token(subject.Key, role),
+	completion := intake.HandoffComplete{Issue: subject.Key, Role: role, Claim: w.token(subject.Key, role),
 		Generation: subject.Generation, Summary: fmt.Sprintf("Step %d (%s) is done: see its handoff record.", position, role),
-		Commit: step.Commit, HandoffRecord: step.HandoffRecord, HandoffVersion: step.HandoffVersion})
+		Commit: step.Commit, HandoffRecord: step.HandoffRecord, HandoffVersion: step.HandoffVersion}
+	if role == claim.RoleTester {
+		completion.StatesSerial = new(int64(0))
+	}
+	w.apply(fmt.Sprintf("rig-step-%d", position), completion)
 	if reviewed {
 		pr := w.req.PullRequest
 		w.apply(fmt.Sprintf("rig-review-%d", position), intake.PullRequestReview{Repo: w.req.Repository, Number: pr.Number, ID: int64(position),

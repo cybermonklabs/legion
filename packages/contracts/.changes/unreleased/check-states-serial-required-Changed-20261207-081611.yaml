@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+    `LegionHandoffCompleteRequest` documents the daemon's refusal of a tester's completion whose `test` record carries no check states serial (`409 CHECK_STATES_SERIAL_REQUIRED`): write the test handoff again, then complete.
+time: 2026-12-07T08:16:11Z
+custom:
+    Issue: check-states-serial-required

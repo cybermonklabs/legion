@@ -86,7 +86,7 @@ func TestTheTestingMoveDecidesEachTaskOnItsOwnHead(t *testing.T) {
 			agent = "tester-2"
 		}
 		fact := completedBy(t, key, claim.RoleTester, agent, task, "")
-		fact.Commit, fact.StatesSerial, fact.Summary = head, serial, "Tested "+task+"."
+		fact.Commit, fact.StatesSerial, fact.Summary = head, new(serial), "Tested "+task+"."
 		mustTake(t, "the completion of task "+task+"'s tester", apply(task+"-tested", fact))
 	}
 	// standAt fails unless a and b stand running at the steps aAt and bAt.

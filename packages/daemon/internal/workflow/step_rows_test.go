@@ -340,7 +340,7 @@ func TestEveryEntryRaisesTheRowItsRoleIsReadAt(t *testing.T) {
 		// request is not at, moves nothing: the testing move reads no verdict and waits for
 		// Dispatch's states at the head the completion names.
 		applyRefusingNothing(t, pool, engine, intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleTester,
-			Claim: claim.Token("tester-claim"), Summary: "done", Verdict: "pass", Commit: headOne, HandoffRecord: "test-0", HandoffVersion: 1})
+			Claim: claim.Token("tester-claim"), Summary: "done", Verdict: "pass", Commit: headOne, HandoffRecord: "test-0", HandoffVersion: 1, StatesSerial: new(int64(0))})
 		if got := storedIssue(t, pool, root.Key).Phase; got != phase.Testing {
 			t.Fatalf("after a tester's pass with no state at %s, the head it names, %s stands in %s, want testing", headOne, root.Key, got)
 		}

@@ -127,7 +127,7 @@ func TestEveryPhaseTaskOfAViewNamesTheAncestorsRequirements(t *testing.T) {
 				t.Fatalf("the tested state was refused: %+v", *result.Refusal)
 			}
 			complete("test", intake.HandoffComplete{Generation: 1, Issue: gatedRoot, Role: claim.RoleTester, Claim: "test-claim",
-				Commit: headOne, StatesSerial: tested.Serial, HandoffRecord: "test-1", HandoffVersion: 1})
+				Commit: headOne, StatesSerial: new(tested.Serial), HandoffRecord: "test-1", HandoffVersion: 1})
 			reviewer := phaseStartTask(t, pool, claim.RoleReviewer, phase.Reviewing)
 			assertViewSentence(t, "the reviewer's task", reviewer, tc.view)
 			if !strings.Contains(reviewer, "Pull request: #42.") {

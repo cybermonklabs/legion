@@ -366,7 +366,7 @@ func TestAReviewerIsToldTheTestersRecordAndNoVerdict(t *testing.T) {
 	engine := testEngine(config.DesignGateRootIssues, nil)
 	testedAs(t, pool, engine, "LEGION-208", headOne, true)
 	if _, err := intake.ApplyFact(context.Background(), pool, "api", "tester-passed", intake.HandoffComplete{
-		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "passed", Commit: headOne, HandoffRecord: "test-handoff", HandoffVersion: 3,
+		Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Summary: "passed", Commit: headOne, HandoffRecord: "test-handoff", HandoffVersion: 3, StatesSerial: new(int64(0)),
 	}, engine, admissionStub{}); err != nil {
 		t.Fatalf("ApplyFact tester completion: %v", err)
 	}
@@ -404,7 +404,7 @@ func TestAPhaseFinishedNoticeCarriesTheWorkersSummaryAndFailingChecks(t *testing
 			testedAs(t, pool, engine, "LEGION-208", headOne, tc.passes)
 			if _, err := intake.ApplyFact(ctx, pool, "api", "tester-completed", intake.HandoffComplete{
 				Issue: "LEGION-208", Role: claim.RoleTester, Claim: "test-claim", Generation: 1, Summary: "twelve scenarios pass against the head", Commit: headOne,
-				HandoffRecord: "test-handoff", HandoffVersion: 1,
+				HandoffRecord: "test-handoff", HandoffVersion: 1, StatesSerial: new(int64(0)),
 			}, engine, admissionStub{}); err != nil {
 				t.Fatalf("ApplyFact tester completion: %v", err)
 			}
@@ -599,7 +599,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 				testedAs(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208", headOne, true)
 			},
 			fact: func() intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Commit: headOne, HandoffRecord: "test", HandoffVersion: 1}
+				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Commit: headOne, HandoffRecord: "test", HandoffVersion: 1, StatesSerial: new(int64(0))}
 			},
 			wantPhase: phase.Reviewing, wantStatus: "needs_review", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
 		},
@@ -609,7 +609,7 @@ func TestRemainingForwardRowsApplyThroughIntake(t *testing.T) {
 				testedAs(t, pool, testEngine(config.DesignGateRootIssues, nil), "LEGION-208", headOne, false)
 			},
 			fact: func() intake.Fact {
-				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Commit: headOne, HandoffRecord: "test", HandoffVersion: 1}
+				return intake.HandoffComplete{Generation: 1, Issue: "LEGION-208", Role: claim.RoleTester, Claim: "claim", Commit: headOne, HandoffRecord: "test", HandoffVersion: 1, StatesSerial: new(int64(0))}
 			},
 			wantPhase: phase.Implementing, wantStatus: "in_progress", wantOutbox: []string{"dispatch_status", "supervise", "notice"},
 		},

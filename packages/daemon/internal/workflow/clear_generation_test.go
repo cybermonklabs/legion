@@ -96,10 +96,10 @@ func TestClearGenerationKeepsThePassAndResetsTheRounds(t *testing.T) {
 	issue := clearedIssue("LEGION-286")
 	seedIssue(t, pool, issue)
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-286-implementer",
-		HandoffCommit: "handoff-4", Pass: 4, Rounds: 2, StatesSerial: 4})
+		HandoffCommit: "handoff-4", Pass: 4, Rounds: 2, StatesSerial: new(int64(4))})
 	clearIssueGeneration(t, pool, issue)
 	phases := issuePhases(t, pool, issue.Key)
-	if len(phases) != 1 || phases[0].Pass != 4 || phases[0].Rounds != 0 || phases[0].HandoffCommit != "" || phases[0].StatesSerial != 0 {
+	if len(phases) != 1 || phases[0].Pass != 4 || phases[0].Rounds != 0 || phases[0].HandoffCommit != "" || phases[0].StatesSerial != nil {
 		t.Fatalf("phases after ClearGeneration = %#v, want one row with pass 4, no rounds, no handoff and no check states serial", phases)
 	}
 }
@@ -115,7 +115,7 @@ func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T)
 	pool := migratedPool(t)
 	issue := clearedIssue("LEGION-286")
 	seedIssue(t, pool, issue)
-	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "tester", HandoffRecord: "test-record", HandoffVersion: 2, LastHandoff: "test-record", StatesSerial: 5, ReturnTo: 2})
+	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "tester", HandoffRecord: "test-record", HandoffVersion: 2, LastHandoff: "test-record", StatesSerial: new(int64(5)), ReturnTo: 2})
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer", HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 1, LastHandoff: "implement-record", Rounds: 1,
 		BackwardMoves: map[string]int{"testing-implementing": 1}, CapTold: 3})
 	clearIssueGeneration(t, pool, issue)
@@ -125,7 +125,7 @@ func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T)
 		t.Fatalf("phases after ClearGeneration = %#v, want both rows kept", rows)
 	}
 	for _, row := range rows {
-		if row.Completed() || row.HandoffVersion != 0 || row.StatesSerial != 0 || row.ReturnTo != 0 || row.LastHandoff != want[row.Role] {
+		if row.Completed() || row.HandoffVersion != 0 || row.StatesSerial != nil || row.ReturnTo != 0 || row.LastHandoff != want[row.Role] {
 			t.Fatalf("the %s row after ClearGeneration = %#v, want no commit, record, version, check states serial or step to return to, and %q kept as the record it last named", row.Role, row, want[row.Role])
 		}
 		if len(row.BackwardMoves) != 0 || row.CapTold != 0 {
