@@ -3702,11 +3702,12 @@ to one area's code can run that area's legs:
 - envoy-go's other steps, which ran one after another before the unit step and after it, each on a
   runner of its own beside the legs: envoy-go-alone, the rows that a load on the runner can fail;
   envoy-go-race-impossible, the rest of the plain run the race build cannot make (the bus's
-  allocation count, the priorities read's four tests over its corpus of production's counts, the
-  API's two counts of the work of the walks of the list of terms and its 1 MB bound on the read
-  route's judgment, and the documents package's memory bounds, render storms, upload past the
-  decode cap and settlement past ygo's default queue), the four (`PG_STAT_STATEMENTS_TESTS`) on a
-  second Postgres that preloads pg_stat_statements, started by the job on port 5433 for them;
+  allocation count, the priorities read's tests over its corpus of production's counts and over
+  its stored membership, the API's two counts of the work of the walks of the list of terms and
+  its 1 MB bound on the read route's judgment, and the documents package's memory bounds, render
+  storms, upload past the decode cap and settlement past ygo's default queue), the seven of
+  `PG_STAT_STATEMENTS_TESTS` on a second Postgres that preloads pg_stat_statements, started by the
+  job on port 5433 for them;
   envoy-go-skips, the skip counter's own test, the store-form count and the two vets; and
   envoy-go-natslive, the container-backed matrix, the integration suite and the callout check.
 - envoy-go-race's step in six legs: the listener's tests in two, a group each
@@ -3845,9 +3846,10 @@ The step "Test what the race build cannot run at all or at full size" of envoy-g
 (.github/workflows/ci-job-envoy-go.yaml) runs the tests the race detector makes impossible that
 hold no bound on the wall clock, which the race job of each of these packages therefore cannot
 make, so envoy-go keeps a plain run of exactly them: internal/bus counts HoldsSeed's allocations,
-which the race runtime's own allocations would be counted into; the API's priorities read's four
-tests run over a corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy
-work, and the bound's test prints read times, which the detector stretches; the API's read route
+which the race runtime's own allocations would be counted into; the API's priorities read's tests
+run over a corpus of production's counts (15,771 issues, 699,947 events), whose seed is heavy
+work, and over its stored membership and its fills, and the bound's test prints read times, which
+the detector stretches; the API's read route
 judges a document of 1 MB in bounded work
 (TestTheReadRouteJudgesADocumentOfOneMebibyteInBoundedWork, spec_form_bound_plain_test.go), a ratio
 of the judging thread's CPU time and of the process's heap allocation between a broken document and
@@ -3864,17 +3866,30 @@ tests of their code stay in the race build. Those are out of the race build alto
 list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
 walk found, and the API's first line in the step counts each walk's statements in a build of the
 package's tests with coverage counters (spec_form_terms_counted_test.go), on the service's
-Postgres, and runs the 1 MB bound. The API's second line runs the four on the
+Postgres, and runs the 1 MB bound, beside the priorities read's tests that need no
+pg_stat_statements: the gates of its fills, its read of priority_members through the table's
+partial indexes, and c-both-forms' seed builder and its check of the first answers
+(TestBuildThePrioritiesReadCorpusInto, TestThePrioritiesReadCorpusAnswerFileHoldsItsCounts), which
+skip there, since only scripts/e2e/dispatch-priorities-both-forms.sh names the database and the
+file they read (DISPATCH_PRIORITIES_CORPUS_URL, DISPATCH_PRIORITIES_ANSWER_FILE). The API's second
+line runs the seven of PG_STAT_STATEMENTS_TESTS on the
 Postgres the job's step "Start a Postgres that preloads pg_stat_statements" starts
 (DISPATCH_TEST_DATABASE_URL): the bound's test reads each statement's database time from
 pg_stat_statements, which a server loads only at its start, and the service starts on the one
-command line every Postgres service is held to, which preloads nothing. The four assert no time: the
-bound's test holds the answers of the reads it times, their shape under each plan (the statements,
-the round trips and the event probes) and each form's buffers on the generic plan against the plan
-for its values, and prints their times, which c-both-forms' step, outside CI, holds to the bound,
-and the other three hold answers, walks and buffer ratios on clones of the corpus the first of them
-builds once per test binary (storetest.OpenFrom), so they run in its go test, on the same server. On
-a four-CPU build pod (c4d-highmem-8, INFRA-5791), the bound's test
+command line every Postgres service is held to, which preloads nothing. The seven assert no time:
+the bound's test holds the answers of the reads it times, their shape under each plan (the
+statements, the round trips and the event probes) and each form's buffers on the generic plan
+against the plan for its values, and prints their times, which c-both-forms' step, outside CI,
+holds to the bound, and the others hold answers, against the merge base's read and against the
+walk before and after each kind of write, walks and buffer ratios, most on clones of the corpus
+the first of them builds once per test binary (storetest.OpenFrom), so they run in its go test, on
+the same server. The three whose fixtures are a build Job's work skip those fixtures there unless
+DISPATCH_PRIORITIES_HEAVY=1, which their build Jobs set:
+TestThePrioritiesReadCostDoesNotGrowWithTheIssues, over the corpus grown to ten times its issues,
+and TestThePrioritiesReadAtTenTimesTheMembers, over the corpus at ten times its members, skip
+whole, and TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite runs its small fixture,
+which the routes write, and skips its clone of the corpus and, with DISPATCH_PRIORITIES_FIXTURE_URL
+unset, its copy. On a four-CPU build pod (c4d-highmem-8, INFRA-5791), the bound's test
 (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan) took 93.7 s for the corpus's build and its
 840 reads, TestThePrioritiesReadKeepsItsPlansWithAProjectNamed 3.2 s,
 TestThePrioritiesReadWalksIssuesOnceOnTheCorpus 42.2 s and
@@ -3907,17 +3922,19 @@ that failed and fails the step if any did.
 
 ## Why envoy-go-race-impossible starts a second Postgres
 
-The priorities read's four tests over its corpus of production's counts run on a Postgres that
+The priorities read's seven tests over its corpus of production's counts run on a Postgres that
 preloads pg_stat_statements (PG_STAT_STATEMENTS_TESTS in .github/scripts/ci_job_reads.py): the
-bound's test reads each statement's database time from it, and INFRA-5791's checks run the four
-on such a server. A server loads that module only at its start, and the job's Postgres service
+bound's test reads each statement's database time from it, INFRA-5791's checks run the first four
+on such a server, and the others clone the corpus the first of them builds once per test binary,
+so they run in its go test, on the same server. A server loads that module only at its start, and
+the job's Postgres service
 starts on the one command line .github/scripts/postgres-service-settings.sh --command prints,
 which check-workflow-files.sh's rule 7 holds every Postgres service to and which preloads
 nothing. So envoy-go-race-impossible's step "Start a Postgres that preloads pg_stat_statements"
 (.github/workflows/ci-job-envoy-go.yaml) starts one more Postgres, from the service's own image,
 which the runner already holds, on port 5433, with the settings those checks name, and holds it
 to preloading the module before the step "Test what the race build cannot run at all or at full
-size" runs the four on it. Its 3 minutes bound the seconds a server takes to start.
+size" runs the seven on it. Its 3 minutes bound the seconds a server takes to start.
 
 ## The round trips of each envoy-go job's Postgres
 
@@ -4246,6 +4263,12 @@ The first-rollout row runs the first-rollout build instead, the newest release b
 that registers its schema numbers: the job pins it by its commit (FIRST_ROLLOUT_COMMIT), the
 resolve step fails when its tag, legion-envoy-v30.20.2, names another commit, and the job builds
 it the same way.
+TestTwoBuildsAnswerThePrioritiesReadAlike (twobuild_priorities_answers_test.go), the check
+c-same-answers of dispatch://INFRA-7285, skips here: it compares this tree with the pull request's
+merge base, not with the newest release this job builds, on two databases made from one fixture
+that DISPATCH_TWOBUILD_PRIORITIES_FIXTURE names (small, corpus or existing, the last made from the
+scratch copy DISPATCH_PRIORITIES_FIXTURE_URL names), and the job sets neither variable, so a build
+Job runs it with the merge base's build as its previous build.
 Each build is cached by its commit and the hash of the script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those
 parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists

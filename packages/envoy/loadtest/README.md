@@ -5291,7 +5291,7 @@ from a manifest the role that needs the run posts on the issue, until
 [INFRA-939](dispatch://INFRA-939) moves INFRA's pods to the worker login. In the issue pod,
 `loadgen job-files-fetch` reassembles each file from the Job's log (refusing a missing chunk, a
 wrong byte count or a wrong sha256), `loadgen judge -job` reads the scratch copy's CPU and the run's
-four series and writes `report.json` and `REPORT.md`, `loadgen effects` judges the run's six write
+five series and writes `report.json` and `REPORT.md`, `loadgen effects` judges the run's six write
 effects, and `loadgen prod-latency` reads a route family's p95 from production beside the same
 hour's request lines.
 
