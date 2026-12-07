@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -160,19 +161,37 @@ func readMemberRow(t *testing.T, database *store.Store, priorityID, issueKey str
 	return true, own, inherited
 }
 
+// requireMemberChain stops the test unless the row (priorityID, issueKey) of priority_members
+// stores want as its chain of projects.
+func requireMemberChain(t *testing.T, database *store.Store, priorityID, issueKey string, want ...string) {
+	t.Helper()
+	var chain []string
+	if err := database.Pool.QueryRow(context.Background(), `
+		select chain_projects from priority_members where priority_id = $1 and issue_key = $2
+	`, priorityID, issueKey).Scan(&chain); err != nil {
+		t.Fatalf("read the chain of priority_members(%s, %s): %v", priorityID, issueKey, err)
+	}
+	if !slices.Equal(chain, want) {
+		t.Fatalf("priority_members(%s, %s) stores the chain %v, want %v", priorityID, issueKey, chain, want)
+	}
+}
+
 // TestPriorityMembersEqualsTheWalkAfterEveryWriteKind proves that priority_members equals the
-// recursive walk (count, md5 digest, own and inherited flags, zero differences in either direction)
-// after every kind of source write — assert, retract, reassert, reparent down and up, a reparent
-// that makes a cycle, a new child issue, a subtree deeper than refs.IssueDepthCap (32), a priority
-// made gone, a seed under a seed, a tuple naming a missing issue — and that an update of issues
-// naming no value the table follows does not fire a trigger, while a write to a source under
-// REPEATABLE READ is refused naming READ COMMITTED. It also runs the census over a corpus at
-// production's counts (17,646 issues, 14 priorities, 899 relations), whose largest priority holds
-// 3,617 issues.
+// recursive walk (count, md5 digest, own and inherited flags, the chain of projects, zero
+// differences in either direction) after every kind of source write — assert, retract, reassert,
+// reparent down and up, a reparent that makes a cycle, a new child issue, a move to another
+// project in SQL and back, a subtree deeper than refs.IssueDepthCap (32), a priority made gone, a
+// seed under a seed, a tuple naming a missing issue — and that an update of issues naming no value
+// the table follows does not fire a trigger, while a write to a source under REPEATABLE READ is
+// refused naming READ COMMITTED. The chain fill's record reads done from the start, as a filled
+// deployment's does, so every census compares each row's chain. It also runs the census over a
+// corpus at production's counts (17,646 issues, 14 priorities, 899 relations), whose largest
+// priority holds 3,617 issues.
 func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
+	setChainFillDone(t, database, true)
 	seedPriorityProject(t, database, "MEM")
 
 	createPriorityNode(t, database, "prio-alpha")
@@ -252,6 +271,19 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 	if ok, own, inh := readMemberRow(t, database, "prio-alpha", newChild); !ok || own || !inh {
 		t.Fatalf("newChild = (%t, own=%t, inh=%t), want (true, false, true)", ok, own, inh)
 	}
+
+	// 6b. A move of the issue that states the priority to another project, in SQL as no route
+	// makes it: its row and its subtree's take the chain through its new project, and the move
+	// back gives them the old one.
+	seedPriorityProject(t, database, "MEMX")
+	execIssues(t, database, "move root to MEMX", `update public.issues set project_key = 'MEMX' where key = $1`, root)
+	requirePriorityMembersEqual(t, database, "after moving root to another project")
+	requireMemberChain(t, database, "prio-alpha", root, "MEMX")
+	requireMemberChain(t, database, "prio-alpha", newChild, "MEM", "MEMX")
+	execIssues(t, database, "move root back to MEM", `update public.issues set project_key = 'MEM' where key = $1`, root)
+	requirePriorityMembersEqual(t, database, "after moving root back to its project")
+	requireMemberChain(t, database, "prio-alpha", root, "MEM")
+	requireMemberChain(t, database, "prio-alpha", newChild, "MEM")
 
 	// 7. Subtree deeper than refs.IssueDepthCap (32): depth 0..32 are members, 33..35 are not.
 	chain := make([]string, refs.IssueDepthCap+4)
@@ -363,6 +395,9 @@ func TestPriorityMembersEqualsTheWalkAfterEveryWriteKind(t *testing.T) {
 		if _, err := corpusDB.FillPriorityMembers(ctx); err != nil {
 			t.Fatalf("fill production counts corpus: %v", err)
 		}
+		// The membership's fill wrote every row with the recompute, which writes each row's chain,
+		// so the chain fill's record reads done and the census compares the chains.
+		setChainFillDone(t, corpusDB, true)
 		report := requirePriorityMembersEqual(t, corpusDB, "production counts corpus after fill")
 		t.Logf("production corpus census: table=%d walk=%d md5=%s", report.TableCount, report.WalkCount, report.TableDigest)
 		if report.TableCount < 10000 {

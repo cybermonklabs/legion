@@ -83,12 +83,16 @@ func (c catalogTrigger) writes() string {
 // trigger, so no write marks a transaction that queues no exclusive trigger. A trigger added later
 // whose function reaches the lock exclusive, through priority_members_recompute or another
 // function, fails here until its twin is created. It holds the analysis to what it must find: the
-// three deferred triggers of 20261203101732 and 20261203101733 and the four of issue_resolved
-// (20261205103100, 20261205103101), whose issue_resolved_recompute takes the lock exclusive, and
-// the three of 20261206010101 and events_session_title not.
+// three deferred triggers of 20261203101732 and 20261203101733, the project trigger of
+// 20261207080701 (issues_priority_members_project), whose twin is
+// issues_priority_members_project_exclusive, and the four of issue_resolved (20261205103100,
+// 20261205103101), whose issue_resolved_recompute takes the lock exclusive, and the three of
+// 20261206010101 and events_session_title not.
 //
-// Negative control: 20261206010000 without priority_tuples_priority_members_exclusive, and the test
-// fails naming priority_tuples_priority_members as a trigger with no twin.
+// Negative controls: 20261206010000 without priority_tuples_priority_members_exclusive, and the
+// test fails naming priority_tuples_priority_members as a trigger with no twin; 20261207080701
+// without issues_priority_members_project_exclusive, and it fails naming
+// issues_priority_members_project.
 func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -161,7 +165,7 @@ func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *tes
 		return named
 	}
 	for _, want := range []string{
-		"issues_priority_members_insert", "issues_priority_members_parent", "priority_tuples_priority_members",
+		"issues_priority_members_insert", "issues_priority_members_parent", "issues_priority_members_project", "priority_tuples_priority_members",
 		"issues_issue_resolved_insert", "issues_issue_resolved_update", "issue_components_issue_resolved", "issue_components_issue_resolved_moved",
 	} {
 		if !slices.Contains(names(exclusiveTriggers), want) {
@@ -179,6 +183,13 @@ func TestEveryTriggerThatTakesThePriorityMembersLockExclusiveHasAFlagTwin(t *tes
 			t.Errorf("%s on %s runs %s, which takes priority_members_lock exclusive, and no immediate trigger running %s fires on its writes (%s); the twins are: %s",
 				trigger.name, trigger.table, trigger.function, priorityMembersMarkFunction, trigger.writes(), describeTriggers(twins))
 		}
+	}
+	project := slices.IndexFunc(exclusiveTriggers, func(trigger catalogTrigger) bool { return trigger.name == "issues_priority_members_project" })
+	if project >= 0 && !slices.ContainsFunc(twins, func(twin catalogTrigger) bool {
+		return twin.name == "issues_priority_members_project_exclusive" && twin.writes() == exclusiveTriggers[project].writes()
+	}) {
+		t.Errorf("issues_priority_members_project has no twin named issues_priority_members_project_exclusive on its writes (%s); the twins are: %s",
+			exclusiveTriggers[project].writes(), describeTriggers(twins))
 	}
 	for _, twin := range twins {
 		if twin.deferred {

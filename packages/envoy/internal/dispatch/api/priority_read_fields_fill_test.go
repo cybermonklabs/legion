@@ -109,6 +109,71 @@ func TestThePrioritiesReadKeepsItsAnswerWhileTheFieldsFillRuns(t *testing.T) {
 	}
 }
 
+// TestThePrioritiesReadWalksUntilTheChainFillIsDone holds the priorities read to its walk texts
+// (priorityReadWalkQuery, prioritySummaryWalkQuery) while the fill of the chains priority_members
+// stores (store.PriorityMembersChainFill, whose record migration 20261207080702 creates) reads not
+// done, and to one answer across it. A row the fill has not reached holds its chain null, and a
+// policy that reads the chain would hide that row from a reader of some projects, where the walk
+// gives each reader what the base tables give it. Through the routes it writes two priorities
+// over projects GATE and MASK, with chains that cross the two, an issue closed under one, a parked
+// issue that states the other and an issue in flight under none, and runs the fills of the
+// membership (fillPriorityMembers). A server then reads each form with no project and with the
+// largest project named over the stored fields (priorityReadQuery, prioritySummaryQuery). The
+// chain fill's record is set back to its start: a new server reads it not done, sends the walk
+// texts, and answers the same bytes. Once the record reads done, within fillRecordReread the same
+// server sends the stored texts again, which answer the same bytes.
+//
+// Negative control: readPriorities without the gate of the chain fill sends the stored texts while
+// the record reads not done, and the first read after the record is set back fails with `read
+// /api/v1/priorities sent a statement other than the one it must send`.
+func TestThePrioritiesReadWalksUntilTheChainFillIsDone(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	handler, database := newTestHandlerWithStore(t)
+	createTestProject(t, handler, "GATE", "MASK")
+	for _, id := range []string{"gate-alpha", "gate-beta"} {
+		createTestPriority(t, handler, map[string]any{"id": id, "title": "Priority " + id}, "alice")
+	}
+	alpha := seedPriorityIssue(t, handler, "GATE", "States alpha", "todo", "", []string{"gate-alpha"})
+	middle := seedPriorityIssue(t, handler, "MASK", "Under alpha in the other project", "in_progress", alpha, nil)
+	seedPriorityIssue(t, handler, "GATE", "Under the issue of the other project", "needs_review", middle, nil)
+	seedPriorityIssue(t, handler, "GATE", "Closed under alpha", "done", alpha, nil)
+	beta := seedPriorityIssue(t, handler, "MASK", "States beta, parked", "backlog", "", []string{"gate-beta"})
+	seedPriorityIssue(t, handler, "GATE", "Under beta in the other project", "testing", beta, nil)
+	seedPriorityIssue(t, handler, "GATE", "In flight under no priority", "in_progress", "", nil)
+	fillPriorityMembers(t, database)
+	reads := fieldsFillReads(t, database)
+
+	filled := newFieldsFillReader(t, database)
+	want := map[string][]byte{}
+	for _, r := range reads {
+		want[r.target] = filled.read(t, r.target, fieldsFillText(r.summary, true))
+	}
+
+	resetChainFill(t, database)
+	walking := newFieldsFillReader(t, database)
+	for _, r := range reads {
+		if got := walking.read(t, r.target, chainFillWalkText(r.summary)); !bytes.Equal(got, want[r.target]) {
+			t.Errorf("GET %s over the walk, while the chain fill reads not done, answers %d bytes, want the stored fields' %d byte for byte: %s",
+				r.target, len(got), len(want[r.target]), firstJSONDifference(got, want[r.target]))
+		}
+	}
+
+	if _, err := database.Pool.Exec(ctx, `update priority_members_chain_fill set done = true, completed_at = now()`); err != nil {
+		t.Fatalf("record the chain fill done: %v", err)
+	}
+	testwait.Until(t, "the server to read the chain fill done and send the reads over the stored fields", func() (struct{}, bool) {
+		_, sent := walking.sent(t, reads[0].target)
+		return struct{}{}, sent == fieldsFillText(reads[0].summary, true)
+	})
+	for _, r := range reads {
+		if got := walking.read(t, r.target, fieldsFillText(r.summary, true)); !bytes.Equal(got, want[r.target]) {
+			t.Errorf("GET %s over the stored fields once the chain fill reads done answers %d bytes, want %d byte for byte: %s",
+				r.target, len(got), len(want[r.target]), firstJSONDifference(got, want[r.target]))
+		}
+	}
+}
+
 // TestThePrioritiesReadAnswersAsTheWalkOverARowOfAnIssueGoneBeforeTheFieldsFill holds the read over
 // the stored fields to the walk's answer once the fill of the fields has run over a row of an issue
 // that is gone, as a deployment holds the rows of an issue deleted before 20261206010101 created
@@ -210,6 +275,16 @@ func resetFieldsFill(t *testing.T, database *store.Store) {
 	}
 }
 
+// resetChainFill sets the record of the fill of the chains (priority_members_chain_fill) back to
+// its start, as resetFieldsFill sets the fields' record back.
+func resetChainFill(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		update priority_members_chain_fill set cursor = '', done = false, completed_at = null, migration_xid = '0'::xid8`); err != nil {
+		t.Fatalf("set the fill of the chains back to its start: %v", err)
+	}
+}
+
 // fieldsFillReader is a server over a store, with the trace that sees what a counted request sends.
 type fieldsFillReader struct {
 	handler http.Handler
@@ -245,7 +320,7 @@ func (r fieldsFillReader) read(t *testing.T, target, text string) []byte {
 	t.Helper()
 	body, sent := r.sent(t, target)
 	if text != "" && sent != text {
-		t.Fatalf("read %s sent a statement other than the one it must send while the fill of the fields reads as it does:\n%.400s", target, sent)
+		t.Fatalf("read %s sent a statement other than the one it must send while the fills' records read as they do:\n%.400s", target, sent)
 	}
 	return body
 }
@@ -263,6 +338,15 @@ func fieldsFillText(summary, stored bool) string {
 	default:
 		return priorityReadIssuesQuery
 	}
+}
+
+// chainFillWalkText is the walk text readPriorities sends for a form while a fill it gates on reads
+// not done.
+func chainFillWalkText(summary bool) string {
+	if summary {
+		return prioritySummaryWalkQuery
+	}
+	return priorityReadWalkQuery
 }
 
 // priorityMembersFieldsDifferingCount counts the rows of priority_members whose seven stored values

@@ -42,6 +42,21 @@ func TestRunPriorityMembersFieldsFillStopsWhenItsProgressTableIsGone(t *testing.
 	fillStopsWhenProgressGone(t, "drop table priority_members_fields_fill", "RunPriorityMembersFieldsFill", &store.PriorityMembersFieldsFill)
 }
 
+// TestRunPriorityMembersChainFillStopsWhenItsProgressRowIsGone verifies that
+// RunPriorityMembersChainFill logs one error and exits when priority_members_chain_fill has no
+// row, rather than retrying forever.
+func TestRunPriorityMembersChainFillStopsWhenItsProgressRowIsGone(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunPriorityMembersChainFill writes its error lines to.
+	fillStopsWhenProgressGone(t, "delete from priority_members_chain_fill", "RunPriorityMembersChainFill", &store.PriorityMembersChainFill)
+}
+
+// TestRunPriorityMembersChainFillStopsWhenItsProgressTableIsGone verifies the same stop when the
+// priority_members_chain_fill table itself is absent (SQLSTATE 42P01).
+func TestRunPriorityMembersChainFillStopsWhenItsProgressTableIsGone(t *testing.T) {
+	// Not parallel: it swaps the default logger (logtest.SetDefault), which RunPriorityMembersChainFill writes its error lines to.
+	fillStopsWhenProgressGone(t, "drop table priority_members_chain_fill", "RunPriorityMembersChainFill", &store.PriorityMembersChainFill)
+}
+
 // fillStopsWhenProgressGone removes a fill's progress with gone, runs the boot loop of pass, named
 // name (runUnleasedFill), on a fake clock, and fails the test unless the loop returns rather than
 // arming a retry, having logged exactly one error.

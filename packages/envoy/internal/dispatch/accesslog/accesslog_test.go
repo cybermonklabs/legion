@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -99,8 +100,8 @@ func TestACompletedRequestIsNotMarkedAborted(t *testing.T) {
 }
 
 // A request that waits on nothing writes its four timings as 0: they are on every line, right
-// after bytes and before the fields a line may leave out, so status, elapsed_ms and bytes stay
-// next to each other.
+// after bytes and before the commit and the fields a line may leave out, so status, elapsed_ms and
+// bytes stay next to each other. A request no Committed handler served writes the commit as "".
 func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	logged := capture(t)
 	Handler("/r", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -112,7 +113,90 @@ func TestARequestThatWaitsOnNothingWritesItsTimingsAsZero(t *testing.T) {
 	if read := accesslogtest.Timings(t, got); read != [4]int64{} {
 		t.Fatalf("a request that waited on nothing wrote db_ms, db_calls, db_wait_ms and roster_wait_ms %v, want all 0", read)
 	}
-	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 credential=shared-token`)
+	carries(t, got, ` bytes=5 db_ms=0 db_calls=0 db_wait_ms=0 roster_wait_ms=0 commit="" credential=shared-token`)
+}
+
+// TestEveryRequestLineNamesTheCommitItsProcessServes serves requests through Committed, which
+// cmd/dispatch wraps around every route with the commit its process registers under, as it wraps
+// them in Observed: a route that answers, one that answers 500, one whose handler panics with
+// http.ErrAbortHandler, and a request refused before any route read it (Refused). Given a commit,
+// each request's line writes commit=<commit> once, as a field of its own right after
+// roster_wait_ms, so a reader that filters the lines of one release finds every line of it; given
+// "", as a build that carries none writes it, each writes commit="". The commit is the request
+// line's alone: a line the process writes through the default logger while it serves the request,
+// as its announcement that every process serves one build writes its own commit, carries that one
+// commit and no other.
+//
+// Negative control: a request line that writes no commit fails every row with `access-log line
+// ... does not carry commit=0123456789abcdef0123456789abcdef01234567 once, right after
+// roster_wait_ms`.
+func TestEveryRequestLineNamesTheCommitItsProcessServes(t *testing.T) {
+	const announcement = "dispatch: every live server process serves one build; announced it"
+	const announced = "fedcba9876543210fedcba9876543210fedcba98"
+	for _, row := range []struct{ name, commit, field string }{
+		{"a build stamped with its commit", "0123456789abcdef0123456789abcdef01234567", "commit=0123456789abcdef0123456789abcdef01234567"},
+		{"a build that carries none", "", `commit=""`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			logged := capture(t)
+			mux := http.NewServeMux()
+			mux.Handle("GET /answers", Handler("/answers", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				Note(r.Context(), KindSharedToken, "")
+				Note(r.Context(), KindSession, "session-0123456789abcdef")
+				slog.Info(announcement, "commit", announced, "seq", 1, "processes", 2)
+			})))
+			mux.Handle("GET /fails", Handler("/fails", http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusInternalServerError)
+			})))
+			mux.Handle("GET /aborts", Handler("/aborts", http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				panic(http.ErrAbortHandler)
+			})))
+			mux.HandleFunc("POST /refused", func(w http.ResponseWriter, r *http.Request) {
+				Refused(w, r, func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusBadRequest) })
+			})
+			served := Committed(row.commit, mux)
+			for _, request := range []*http.Request{
+				httptest.NewRequest(http.MethodGet, "/answers", nil),
+				httptest.NewRequest(http.MethodGet, "/fails", nil),
+				httptest.NewRequest(http.MethodGet, "/aborts", nil),
+				httptest.NewRequest(http.MethodPost, "/refused", nil),
+			} {
+				func() {
+					defer func() {
+						if recovered := recover(); recovered != nil && recovered != http.ErrAbortHandler {
+							panic(recovered)
+						}
+					}()
+					served.ServeHTTP(httptest.NewRecorder(), request)
+				}()
+			}
+
+			lines := accesslogtest.Lines(logged.String())
+			if len(lines) != 4 {
+				t.Fatalf("want four access-log lines, got %d:\n%s", len(lines), strings.Join(lines, "\n"))
+			}
+			field := regexp.MustCompile(` roster_wait_ms=\d+ ` + regexp.QuoteMeta(row.field) + `(?: |$)`)
+			for _, line := range lines {
+				if !field.MatchString(line) || strings.Count(line, " commit=") != 1 {
+					t.Errorf("access-log line %q does not carry %s once, right after roster_wait_ms", line, row.field)
+				}
+			}
+			carries(t, lines[0], `status=200`, `credential=shared-token`)
+			carries(t, lines[1], `status=500`)
+			carries(t, lines[2], `status=500`, `aborted=true`)
+			carries(t, lines[3], `route=`+RefusedRoute+` `, `status=400`)
+
+			var announcements []string
+			for _, written := range strings.Split(logged.String(), "\n") {
+				if strings.Contains(written, `msg="`+announcement+`"`) {
+					announcements = append(announcements, written)
+				}
+			}
+			if len(announcements) != 1 || strings.Count(announcements[0], " commit=") != 1 || !strings.Contains(announcements[0], " commit="+announced+" ") {
+				t.Fatalf("the announcement written while a request was served reads %q, want one line with its own commit=%s alone", announcements, announced)
+			}
+		})
+	}
 }
 
 // The line writes what its request's Timing was given, from any goroutine of the request: each sum
@@ -505,10 +589,10 @@ func TestClipIsWhatTheRequestLineLogs(t *testing.T) {
 
 // A page names its build on every request (contracts.DispatchWebBuildHeader) and on its live
 // socket's upgrade (contracts.LiveSocketWebBuildParam, since a browser sets no header on a
-// websocket), and the line writes it as web_build, after the timings. The header wins over the
-// parameter; the parameter is read only on the live socket's route, so another route's query is
-// never parsed for it; a request that names neither carries no field and no other query parameter;
-// and the value, the caller's own text, is clipped to fieldBytes.
+// websocket), and the line writes it as web_build, after the timings and the commit. The header
+// wins over the parameter; the parameter is read only on the live socket's route, so another
+// route's query is never parsed for it; a request that names neither carries no field and no other
+// query parameter; and the value, the caller's own text, is clipped to fieldBytes.
 func TestTheLineNamesThePagesBuild(t *testing.T) {
 	long := strings.Repeat("b", 4*fieldBytes)
 	for _, row := range []struct {
@@ -517,9 +601,9 @@ func TestTheLineNamesThePagesBuild(t *testing.T) {
 		absent                      []string
 	}{
 		{name: "a request's header", route: "/r", target: "/r", header: "/assets/index-a.js",
-			want: []string{` roster_wait_ms=0 web_build=/assets/index-a.js`}},
+			want: []string{` roster_wait_ms=0 commit="" web_build=/assets/index-a.js`}},
 		{name: "a socket's parameter", route: LiveSocketRoute, target: "/ws/live?web_build=%2Fassets%2Findex-b.js",
-			want: []string{` roster_wait_ms=0 web_build=/assets/index-b.js`}},
+			want: []string{` roster_wait_ms=0 commit="" web_build=/assets/index-b.js`}},
 		{name: "the parameter on another route", route: "/r", target: "/r?web_build=%2Fassets%2Findex-b.js",
 			absent: []string{"web_build=", "index-b"}},
 		{name: "the header over the parameter", route: LiveSocketRoute, target: "/ws/live?web_build=other", header: "/assets/index-a.js",
