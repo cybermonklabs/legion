@@ -118,13 +118,14 @@ message from Dispatch's Agents page as that person's own turn.
   unavailable. A refusal or a lost relay subject after that notice is told once more, as Envoy
   inbound unavailable, and the accepted registration after it says that Envoy inbound is
   restored. A registration the listener puts off with nothing changed (an edge listener's
-  `429 agent_token_rate_limited` or `503 agent_tokens_at_bound`, or a shared listener's
-  `503 first_registration_in_flight`) is told at once, once, on stderr and as a notice, as a
-  registration put off with the wait its `Retry-After` names, never as Envoy inbound unavailable:
-  a consumer the session already has keeps delivering, and a session that has none gets one with
-  its first accepted registration. A refusal or a lost relay subject after it is told once more,
-  and the accepted registration after a registration put off says that the session has a consumer
-  of every topic it follows. A
+  `429 agent_token_rate_limited` or `503 agent_tokens_at_bound`, a shared listener's
+  `503 first_registration_in_flight`, or the `503 agent_token_unanswered` either answers while
+  Dispatch gives no answer about the session's agent token) is told at once, once, on stderr and
+  as a notice, as a registration put off with the wait its `Retry-After` names, never as Envoy
+  inbound unavailable: a consumer the session already has keeps delivering, and a session that has
+  none gets one with its first accepted registration. A refusal or a lost relay subject after it
+  is told once more, and the accepted registration after a registration put off says that the
+  session has a consumer of every topic it follows. A
   session whose shutdown has begun registers nothing,
   and is told neither that Envoy inbound is unavailable nor that it is restored.
 - No receipt is published. A role message reaches this session as a forward the listener stored on

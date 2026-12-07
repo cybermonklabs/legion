@@ -1847,9 +1847,10 @@ export async function startChannelSession(options: ChannelSessionOptions): Promi
       // lists but the three that put it off, leaves the session with no consumer at all: the
       // session is told once, at once, and the heartbeat asks again. A registration the listener
       // put off (`deferred`: the edge's 429 `agent_token_rate_limited` or 503
-      // `agent_tokens_at_bound`, or a shared listener's 503 `first_registration_in_flight`)
-      // changed nothing, so a consumer the session already has goes on delivering: it is told
-      // once, at once, as a registration put off, and the heartbeat asks again. A registration the
+      // `agent_tokens_at_bound`, a shared listener's 503 `first_registration_in_flight`, or the
+      // 503 `agent_token_unanswered` of either, a code) changed nothing, so a consumer the
+      // session already has goes on delivering: it is told once, at once, as a registration put
+      // off, and the heartbeat asks again. A registration the
       // bus-outage 503 answered (`isBusUnanswered`) is not recorded for certain, but its consumer
       // may still deliver. That failure is held for the bound first
       // (`INBOUND_FIRST_OPEN_BOUND_MS`): the session is told once only when such a failure comes

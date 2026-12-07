@@ -1,6 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { BUS_UNANSWERED_PREFIX } from "@legion/contracts";
-import { DEFERRED_REGISTRATIONS, EDGE_SESSIONS_AT_BOUND_ERROR } from "../../test/subscribe-answer";
+import {
+  DEFERRED_REGISTRATIONS,
+  type DeferredRegistration,
+  deferralBody,
+  deferralMessage,
+  deferralName,
+  EDGE_SESSIONS_AT_BOUND_ERROR,
+} from "../../test/subscribe-answer";
 import { envoyNoticeText } from "../delivery-ledger";
 import {
   type InboundOutage,
@@ -647,7 +654,11 @@ describe("one registration", () => {
 
   /** The listener's refusal of a registration, with this status and body, and the Retry-After
    *  header it answered with, where it gave one. */
-  const listenerRefusal = (status: number, body: Record<string, string>, retryAfter?: string) =>
+  const listenerRefusal = (
+    status: number,
+    body: Readonly<Record<string, string>>,
+    retryAfter?: string
+  ) =>
     new EnvoyApiError({
       method: "POST",
       url: "http://listener/v1/interests/subscribe",
@@ -660,20 +671,16 @@ describe("one registration", () => {
    * The refusal of `deferral`, as the listener answers it, and the why a session is told of it:
    * the listener's message, and the wait its Retry-After names.
    */
-  const deferredBy = (deferral: (typeof DEFERRED_REGISTRATIONS)[number]) => ({
+  const deferredBy = (deferral: DeferredRegistration) => ({
     refusal: () =>
-      listenerRefusal(
-        deferral.status,
-        { error: deferral.error, reason: deferral.reason },
-        String(deferral.retryAfter)
-      ),
-    why: `${deferral.error} (reason: ${deferral.reason}) (the listener names a wait of ${deferral.retryAfter} s)`,
+      listenerRefusal(deferral.status, deferralBody(deferral), String(deferral.retryAfter)),
+    why: `${deferralMessage(deferral)} (the listener names a wait of ${deferral.retryAfter} s)`,
   });
 
   // The kind of a refusal is read from its typed error once: the bus-outage 503 is a 503 whose
   // error begins with the prefix (`isBusUnanswered`), a refusal that puts the registration off is
-  // one whose status and reason are those of one of the three deferrals, and every other failure
-  // is a refusal. A registration with no relay subject is a kind of its own.
+  // one whose status and reason, or code, are those of one of the deferrals, and every other
+  // failure is a refusal. A registration with no relay subject is a kind of its own.
   test("each refusal is sorted into its kind by its error, and a registration with no relay subject into its own", () => {
     const rows: [unknown, InboundOutageKind][] = [
       [unrecorded(), "unrecorded"],
@@ -691,10 +698,20 @@ describe("one registration", () => {
         listenerRefusal(429, { error: "the person holds 16", reason: "edge_sessions_at_bound" }),
         "refused",
       ],
-      // A deferral's reason under a status it never comes with is no deferral: the status is read
-      // with the reason.
+      // A deferral's reason or code under a status it never comes with is no deferral: the status
+      // is read with the reason or the code.
       [
         listenerRefusal(503, { error: "too many requests", reason: "agent_token_rate_limited" }),
+        "refused",
+      ],
+      [
+        listenerRefusal(429, { error: "no answer", code: "agent_token_unanswered" }),
+        "refused",
+      ],
+      // A deferral's code is read as a code: a body that names the word as its reason is no
+      // deferral.
+      [
+        listenerRefusal(503, { error: "no answer", reason: "agent_token_unanswered" }),
         "refused",
       ],
       [listenerRefusal(503, { error: `listener: ${BUS_UNANSWERED_PREFIX}` }), "refused"],
@@ -746,13 +763,14 @@ describe("one registration", () => {
 
   // The listener puts a registration off, and changes nothing of the session, when the edge's
   // gate refuses its request for the rate of the session's agent token or for the edge's bound of
-  // token buckets, or when the session's first registration with the same token is still in
-  // flight. A session that already has a consumer keeps it and goes on receiving, so a heartbeat
-  // put off is told once, at once, as a registration put off, and never as a session that has no
-  // consumer; the accepted registration after it says that the session has a consumer of every
-  // topic it follows, and never that it receives again.
+  // token buckets, when the session's first registration with the same token is still in flight,
+  // or when Dispatch gives no answer about the session's agent token. A session that already has a
+  // consumer keeps it and goes on receiving, so a heartbeat put off is told once, at once, as a
+  // registration put off, and never as a session that has no consumer; the accepted registration
+  // after it says that the session has a consumer of every topic it follows, and never that it
+  // receives again.
   for (const deferral of DEFERRED_REGISTRATIONS) {
-    test(`a registered session whose heartbeat is refused ${deferral.status} ${deferral.reason} is told once that its registration was put off, and never that it has no consumer`, async () => {
+    test(`a registered session whose heartbeat is refused ${deferral.status} ${deferralName(deferral)} is told once that its registration was put off, and never that it has no consumer`, async () => {
       const report = reportWording();
       const { refusal, why } = deferredBy(deferral);
 
@@ -777,7 +795,7 @@ describe("one registration", () => {
       }
     });
 
-    test(`a first registration refused ${deferral.status} ${deferral.reason} is told at once that it was put off, and the accepted one after it that the session has a consumer`, async () => {
+    test(`a first registration refused ${deferral.status} ${deferralName(deferral)} is told at once that it was put off, and the accepted one after it that the session has a consumer`, async () => {
       const report = reportWording();
       const { refusal, why } = deferredBy(deferral);
 
@@ -797,23 +815,24 @@ describe("one registration", () => {
   // can answer, is told in the listener's message alone: no wait is named that the listener did
   // not give.
   test("a registration put off with no Retry-After is told without a wait", async () => {
-    const report = reportWording();
-    const [deferral] = DEFERRED_REGISTRATIONS;
-    const refusal = listenerRefusal(deferral.status, {
-      error: deferral.error,
-      reason: deferral.reason,
-    });
+    for (const deferral of DEFERRED_REGISTRATIONS) {
+      const report = reportWording();
+      const refusal = listenerRefusal(deferral.status, deferralBody(deferral));
 
-    await report.register(() => Promise.reject(refusal));
+      await report.register(() => Promise.reject(refusal));
 
-    expect(report.kinds).toEqual(["deferred"]);
-    expect(report.notices).toEqual([
-      envoyNoticeText({
-        notice: "Envoy registration deferred",
-        error: `${deferral.error} (reason: ${deferral.reason})`,
-        detail: DEFERRED,
-      }),
-    ]);
+      expect({ deferral: deferralName(deferral), kinds: report.kinds }).toEqual({
+        deferral: deferralName(deferral),
+        kinds: ["deferred"],
+      });
+      expect(report.notices).toEqual([
+        envoyNoticeText({
+          notice: "Envoy registration deferred",
+          error: deferralMessage(deferral),
+          detail: DEFERRED,
+        }),
+      ]);
+    }
   });
 
   // The control of the rows above: the refusals that leave a session at the edge no consumer, 403

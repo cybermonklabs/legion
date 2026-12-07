@@ -32,8 +32,10 @@ body: |-
 
   A registration the listener puts off with nothing changed (an edge listener's 429
   `agent_token_rate_limited` or 503 `agent_tokens_at_bound`, or a shared listener's 503
-  `first_registration_in_flight`, read from `EnvoyApiError`'s status and reason) is the new outage
-  kind `deferred` (`InboundOutageKind`), which `inboundUnavailable` tells at once in the notice
+  `first_registration_in_flight`, read from `EnvoyApiError`'s status and reason, or the 503
+  `agent_token_unanswered` either answers while Dispatch gives no answer about the session's agent
+  token, read from its status and `EnvoyApiError.code`) is the new outage kind `deferred`
+  (`InboundOutageKind`), which `inboundUnavailable` tells at once in the notice
   "Envoy registration deferred", saying that a consumer the session already has keeps delivering
   and naming the wait the listener's `Retry-After` gives, where it told the session that it had no
   durable consumer, and whose end `inboundRestoredNoticeText` words as "Envoy registration

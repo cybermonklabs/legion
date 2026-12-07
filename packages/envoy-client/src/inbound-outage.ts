@@ -20,12 +20,13 @@ import { EnvoyApiError, isBusUnanswered } from "./transport";
  *   record, so that is true, except on a listener whose known-session store is not open, which
  *   records nothing and answers 200 all the same (the listener's `knownRecordWriteTimeout`).
  * - `deferred`: the listener put the registration off and changed nothing of the session
- *   (`DEFERRALS`, read from the typed error's status and reason): an edge listener's 429
- *   `agent_token_rate_limited` (the session's agent token spent its bucket of requests) or 503
- *   `agent_tokens_at_bound` (the edge counts the requests of as many tokens as it holds), or a
- *   shared listener's 503 `first_registration_in_flight` (the session's first registration with
- *   the same token is not answered yet), each with `Retry-After`. A session that already has a
- *   consumer keeps it, and it goes on delivering what the last accepted registration follows; a
+ *   (`DEFERRALS`, read from the typed error's status and its reason or code): an edge listener's
+ *   429 `agent_token_rate_limited` (the session's agent token spent its bucket of requests) or 503
+ *   `agent_tokens_at_bound` (the edge counts the requests of as many tokens as it holds), a shared
+ *   listener's 503 `first_registration_in_flight` (the session's first registration with the same
+ *   token is not answered yet), or the 503 `agent_token_unanswered` of either (Dispatch gave no
+ *   answer about the session's agent token), each with `Retry-After`. A session that already has
+ *   a consumer keeps it, and it goes on delivering what the last accepted registration follows; a
  *   session that has none yet gets one with its first accepted registration. So the session is
  *   told that its registration was put off, and never that it has no consumer. It is told at once,
  *   as a refusal is, with the wait the listener's `Retry-After` names (`InboundOutage.why`), and
@@ -57,7 +58,7 @@ export type InboundOutageKind = "unrecorded" | "deferred" | "refused" | "no_rela
  * error's message (`messageFor`). For a refusal, `why` is the listener's own message, which
  * carries its machine-readable reason. For a registration put off (`deferred`), it names the wait
  * the listener gave too, where it gave one (`EnvoyApiError.retryAfterSeconds`): the listener's
- * message points at its `Retry-After` and does not say it.
+ * message does not say it.
  */
 export interface InboundOutage {
   readonly kind: InboundOutageKind;
@@ -66,18 +67,25 @@ export interface InboundOutage {
 
 /**
  * The refusals by which a listener puts a registration off and changes nothing of the session
- * (`deferred`), each by its status and its reason (`EnvoyApiError`, `ErrorWireSchema.reason`):
- * an edge listener's 429 `agent_token_rate_limited` and 503 `agent_tokens_at_bound`
- * (`listenerwire.EdgeReasonAgentTokenRateLimited` and `EdgeReasonAgentTokensAtBound`), which its
- * gate answers before it asks Dispatch about the token or forwards the request, and a shared
- * listener's 503 `first_registration_in_flight`
+ * (`deferred`), each by its status and the word its body names it by (`EnvoyApiError`). By its
+ * reason (`ErrorWireSchema.reason`): an edge listener's 429 `agent_token_rate_limited` and 503
+ * `agent_tokens_at_bound` (`listenerwire.EdgeReasonAgentTokenRateLimited` and
+ * `EdgeReasonAgentTokensAtBound`), which its gate answers before it asks Dispatch about the token
+ * or forwards the request, and a shared listener's 503 `first_registration_in_flight`
  * (`listenerwire.EdgeReasonFirstRegistrationInFlight`), which it answers before it changes
- * anything of the session.
+ * anything of the session. By its code (`EnvoyApiError.code`): the 503 `agent_token_unanswered`
+ * (`listenerwire.CodeAgentTokenUnanswered`), which an edge listener's gate and a shared listener
+ * each answer when Dispatch gives no answer about the request's agent token, before the one
+ * forwards the request or the other admits it.
  */
-const DEFERRALS: readonly { readonly status: number; readonly reason: string }[] = [
+const DEFERRALS: readonly ({ readonly status: number } & (
+  | { readonly reason: string }
+  | { readonly code: string }
+))[] = [
   { status: 429, reason: "agent_token_rate_limited" },
   { status: 503, reason: "agent_tokens_at_bound" },
   { status: 503, reason: "first_registration_in_flight" },
+  { status: 503, code: "agent_token_unanswered" },
 ];
 
 /** The kind of a registration the listener refused or that failed (`InboundOutageKind`). */
@@ -86,7 +94,9 @@ function refusalKind(error: unknown): InboundOutageKind {
   if (
     error instanceof EnvoyApiError &&
     DEFERRALS.some(
-      ({ status, reason }) => error.details.status === status && error.reason === reason
+      (deferral) =>
+        error.details.status === deferral.status &&
+        ("reason" in deferral ? error.reason === deferral.reason : error.code === deferral.code)
     )
   ) {
     return "deferred";

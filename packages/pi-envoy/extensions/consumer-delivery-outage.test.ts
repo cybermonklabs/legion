@@ -9,6 +9,8 @@ import { BUS_UNANSWERED_PREFIX } from "@legion/contracts";
 import { INBOUND_FIRST_OPEN_BOUND_MS } from "@legion/envoy-client/inbound-outage";
 import {
   DEFERRED_REGISTRATIONS,
+  deferralMessage,
+  deferralName,
   EDGE_SESSIONS_AT_BOUND_ERROR,
 } from "@legion/envoy-client/test/subscribe-answer";
 import { settled, until } from "@legion/test-fixtures/wait";
@@ -435,18 +437,21 @@ describe("consumer delivery", () => {
 
   // A registration the listener puts off changes nothing of the session: the edge's rate limit of
   // the session's agent token (429 `agent_token_rate_limited`), its bound of token buckets (503
-  // `agent_tokens_at_bound`), or a first registration with the same token still in flight (503
-  // `first_registration_in_flight`), each with the wait its Retry-After header names. A registered
-  // session keeps its consumer, so a heartbeat put off is told once, in the card, the pane and the
-  // log, as a registration put off with that wait, and never as a session that receives nothing; a
-  // frame the consumer relays meanwhile still arrives, and the accepted registration after it is
-  // told as one accepted after a registration put off.
+  // `agent_tokens_at_bound`), a first registration with the same token still in flight (503
+  // `first_registration_in_flight`), or Dispatch's silence about the session's agent token (503
+  // `agent_token_unanswered`, a code), each with the wait its Retry-After header names. A
+  // registered session keeps its consumer, so a heartbeat put off is told once, in the card, the
+  // pane and the log, as a registration put off with that wait, and never as a session that
+  // receives nothing; a frame the consumer relays meanwhile still arrives, and the accepted
+  // registration after it is told as one accepted after a registration put off.
   //
   // Each is answered by the stand-in listener (`refuse`) with its wait as the Retry-After header's
   // text, and a registration it refuses makes the attempts envoy-client's transport makes: a 429
-  // is not sent again, and a 503 that names its reason is sent once more.
+  // is not sent again, and a 503, whether it names a reason or a code, is sent once more.
   const DEFERRALS = DEFERRED_REGISTRATIONS.map((deferral) => ({
     ...deferral,
+    name: deferralName(deferral),
+    why: `${deferralMessage(deferral)} (the listener names a wait of ${deferral.retryAfter} s)`,
     retryAfter: String(deferral.retryAfter),
     attempts: deferral.status === 429 ? 1 : 2,
   }));
@@ -458,14 +463,13 @@ describe("consumer delivery", () => {
 
   for (const deferral of DEFERRALS) {
     test(
-      `a registered session whose heartbeat is refused ${deferral.status} ${deferral.reason} is told once that its registration was put off, never that it receives nothing, and still receives`,
+      `a registered session whose heartbeat is refused ${deferral.status} ${deferral.name} is told once that its registration was put off, never that it receives nothing, and still receives`,
       inRow(async () => {
         const logged: string[] = [];
         const stopSink = rowLogSink((entry) => {
           if (entry.message.startsWith("envoy: ")) logged.push(`${entry.level} ${entry.message}`);
         });
-        const session = await bootConsumer(`consumer-deferred-${deferral.reason}`);
-        const why = `${deferral.error} (reason: ${deferral.reason}) (the listener names a wait of ${deferral.retryAfter} s)`;
+        const session = await bootConsumer(`consumer-deferred-${deferral.name}`);
         try {
           session.refuse(deferral);
           await refusedTick(session, deferral.attempts);
@@ -473,21 +477,21 @@ describe("consumer delivery", () => {
           await refusedTick(session, deferral.attempts);
           const told = session.cards("Envoy registration deferred");
           expect(told).toHaveLength(1);
-          expect(told[0]?.content).toContain(why);
+          expect(told[0]?.content).toContain(deferral.why);
           expect(session.notifications).toContain(
-            `envoy: the listener put this session's registration off (${why}) and changed nothing: a consumer the session already has keeps delivering, and the session registers again at every heartbeat`
+            `envoy: the listener put this session's registration off (${deferral.why}) and changed nothing: a consumer the session already has keeps delivering, and the session registers again at every heartbeat`
           );
           expect(logged).toContain(
-            `warn envoy: the listener put this session's registration off and changed nothing: ${why}`
+            `warn envoy: the listener put this session's registration off and changed nothing: ${deferral.why}`
           );
 
           // The consumer the session already has goes on delivering.
-          const inbox = session.relay(2, peer(`deferred-${deferral.reason}`));
+          const inbox = session.relay(2, peer(`deferred-${deferral.name}`));
           await until(
             "the frame's done",
             rowProbe(() => session.replies(inbox).includes("done"))
           );
-          expect(session.cards(`evt-deferred-${deferral.reason}`)).toHaveLength(1);
+          expect(session.cards(`evt-deferred-${deferral.name}`)).toHaveLength(1);
 
           session.accept();
           await session.tick();
@@ -521,9 +525,7 @@ describe("consumer delivery", () => {
         await settle();
         const told = session.cards("Envoy registration deferred");
         expect(told).toHaveLength(1);
-        expect(told[0]?.content).toContain(
-          `(reason: ${deferral.reason}) (the listener names a wait of ${deferral.retryAfter} s)`
-        );
+        expect(told[0]?.content).toContain(deferral.why);
 
         session.accept();
         await session.tick();

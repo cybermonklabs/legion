@@ -15,7 +15,13 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import envelopeWithoutRole from "../../../contracts/fixtures/envelope-without-role.json";
 import noInterestsFixture from "../../../contracts/fixtures/envoy-session-no-interests.json";
 import { delivered } from "../../test/delivered";
-import { consumerDelivery, DEFERRED_REGISTRATIONS } from "../../test/subscribe-answer";
+import {
+  consumerDelivery,
+  DEFERRED_REGISTRATIONS,
+  deferralBody,
+  deferralMessage,
+  deferralName,
+} from "../../test/subscribe-answer";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { createConsumerDelivery, type RelayReply } from "../consumer-delivery";
 import { DedupeIdentitySchema, renderInbound } from "../delivery";
@@ -1973,25 +1979,25 @@ describe("EnvoyClient", () => {
 
   // A registration the listener puts off and changes nothing of the session, through the client
   // every host registers with: the edge's 429 `agent_token_rate_limited` is not sent again, and a
-  // 503 that names its reason (`agent_tokens_at_bound`, `first_registration_in_flight`) is sent
-  // once more and stands. No attempt waits the answer's Retry-After. The call fails with the
-  // listener's own refusal, its status and reason kept and its message as the listener wrote it,
-  // and the wait its Retry-After header names kept as `retryAfterSeconds`, which no body of these
-  // three names. The outage report tells it as a registration put off, in the listener's own
-  // words and with that wait.
+  // 503 that names its reason (`agent_tokens_at_bound`, `first_registration_in_flight`) or its
+  // code (`agent_token_unanswered`) is sent once more, as every 5xx is, and stands. No attempt
+  // waits the answer's Retry-After. The call fails with the listener's own refusal, its status and
+  // its reason or code kept and its message as the listener wrote it, and the wait its Retry-After
+  // header names kept as `retryAfterSeconds`, which no body of these names. The outage report
+  // tells it as a registration put off, in the listener's own words and with that wait.
   describe("a registration the listener puts off", () => {
     for (const deferral of DEFERRED_REGISTRATIONS) {
       const attempts = deferral.status === 429 ? 1 : 2;
-      test(`a registration refused ${deferral.status} ${deferral.reason} fails with that refusal after ${attempts} attempt(s), told as put off`, async () => {
+      test(`a registration refused ${deferral.status} ${deferralName(deferral)} fails with that refusal after ${attempts} attempt(s), told as put off`, async () => {
         let calls = 0;
         const client = createEnvoyClient({
           baseUrl: "http://listener",
           fetch: async () => {
             calls += 1;
-            return Response.json(
-              { error: deferral.error, reason: deferral.reason },
-              { status: deferral.status, headers: { "Retry-After": String(deferral.retryAfter) } }
-            );
+            return Response.json(deferralBody(deferral), {
+              status: deferral.status,
+              headers: { "Retry-After": String(deferral.retryAfter) },
+            });
           },
         });
         const told: string[] = [];
@@ -2003,12 +2009,13 @@ describe("EnvoyClient", () => {
 
         const failure = await registerSender(client, outage).catch((thrown: unknown) => thrown);
 
-        const message = `${deferral.error} (reason: ${deferral.reason})`;
+        const message = deferralMessage(deferral);
         expect(calls).toBe(attempts);
         expect(failure).toBeInstanceOf(EnvoyApiError);
         expect(failure).toMatchObject({
           message,
           reason: deferral.reason,
+          code: deferral.code,
           retryAfterSeconds: deferral.retryAfter,
           details: { status: deferral.status },
         });

@@ -239,12 +239,13 @@ listener recorded one. A retry the listener refuses with a reason, such as `cons
 told at once as Envoy inbound unavailable. A refusal or a lost relay subject after that
 notice is told once more, as Envoy inbound unavailable, and the accepted registration after it
 says that Envoy inbound is restored. A registration the listener puts off with nothing changed
-(an edge listener's `429 agent_token_rate_limited` or `503 agent_tokens_at_bound`, or a shared
-listener's `503 first_registration_in_flight`) is told at once, once, as a registration put off,
-with the wait its `Retry-After` names, never as Envoy inbound unavailable: a consumer the session
-already has keeps delivering, and a session that has none gets one with its first accepted
-registration. A refusal or a lost relay subject after it is told once more, and the accepted
-registration after a registration put off
+(an edge listener's `429 agent_token_rate_limited` or `503 agent_tokens_at_bound`, a shared
+listener's `503 first_registration_in_flight`, or the `503 agent_token_unanswered` either answers
+while Dispatch gives no answer about the session's agent token) is told at once, once, as a
+registration put off, with the wait its `Retry-After` names, never as Envoy inbound unavailable:
+a consumer the session already has keeps delivering, and a session that has none gets one with
+its first accepted registration. A refusal or a lost relay subject after it is told once more,
+and the accepted registration after a registration put off
 says that the session has a consumer of every topic it follows. At the session's start the first
 NATS dial can fail: the start warns in the pane that the session is not registered and keeps
 trying in the background, but the session is told that Envoy inbound is unavailable only when no

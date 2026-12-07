@@ -8,6 +8,9 @@ import type { RelayTaskValue } from "@legion/envoy-client/relay-frame"
 import {
   consumerDelivery,
   DEFERRED_REGISTRATIONS,
+  deferralBody,
+  deferralMessage,
+  deferralName,
 } from "@legion/envoy-client/test/subscribe-answer"
 import {
   type DeliveryRequest,
@@ -417,15 +420,17 @@ test("(e) past the bound a bus-outage 503 is written to stderr as a registration
 
 // A registration the listener puts off changes nothing of the session: the edge's rate limit of
 // the session's agent token (429 `agent_token_rate_limited`), its bound of token buckets (503
-// `agent_tokens_at_bound`), or a first registration with the same token still in flight (503
-// `first_registration_in_flight`), each with the wait its Retry-After header names. A registered
+// `agent_tokens_at_bound`), a first registration with the same token still in flight (503
+// `first_registration_in_flight`), or Dispatch's silence about the session's agent token (503
+// `agent_token_unanswered`, a code), each with the wait its Retry-After header names. A registered
 // session keeps its relay and its consumer, so a heartbeat put off is told once, on stderr and as a
 // notice, as a registration put off with that wait, and never as a session that receives nothing;
 // a frame relayed meanwhile still reaches the session, and the accepted registration after it is
 // told as one accepted after a registration put off.
 for (const deferral of DEFERRED_REGISTRATIONS) {
-  test(`a registered session whose heartbeat is refused ${deferral.status} ${deferral.reason} is told once that its registration was put off, never that it receives nothing, and still receives`, async () => {
-    const why = `${deferral.error} (reason: ${deferral.reason}) (the listener names a wait of ${deferral.retryAfter} s)`
+  const name = deferralName(deferral)
+  test(`a registered session whose heartbeat is refused ${deferral.status} ${name} is told once that its registration was put off, never that it receives nothing, and still receives`, async () => {
+    const why = `${deferralMessage(deferral)} (the listener names a wait of ${deferral.retryAfter} s)`
     const directory = scratchState()
     const nats = new FakeNats()
     const notifier = heldNotifier()
@@ -436,7 +441,7 @@ for (const deferral of DEFERRED_REGISTRATIONS) {
         method: "POST",
         url: "http://127.0.0.1:4000/v1/interests/subscribe",
         status: deferral.status,
-        responseBody: JSON.stringify({ error: deferral.error, reason: deferral.reason }),
+        responseBody: JSON.stringify(deferralBody(deferral)),
         retryAfter: String(deferral.retryAfter),
       })
     })
@@ -468,12 +473,12 @@ for (const deferral of DEFERRED_REGISTRATIONS) {
 
       // The relay stays open, and a frame the consumer relays meanwhile reaches the session.
       expect([...nats.subscriptions.keys()]).toEqual([CONSUMER.subject])
-      const message = peerMessage(`deferred-${deferral.reason}`)
+      const message = peerMessage(`deferred-${name}`)
       nats.emitRelay(SESSION, {
         subject: DIRECT,
         seq: 12,
         raw: message.raw,
-        reply: `_INBOX.deferred-${deferral.reason}`,
+        reply: `_INBOX.deferred-${name}`,
       })
       await waitFor(async () => {
         for (const write of notifier.pending) write.resolve()

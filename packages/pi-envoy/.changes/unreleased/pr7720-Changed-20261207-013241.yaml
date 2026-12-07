@@ -14,8 +14,9 @@ body: |-
   note and its log line are gone, and so is the card "Envoy GitHub topics followed again". A 403
   `repository_not_in_project` no longer drops a topic. A registration the listener puts off with
   nothing changed (an edge listener's 429 `agent_token_rate_limited` or 503
-  `agent_tokens_at_bound`, or a shared listener's 503 `first_registration_in_flight`) is now told
-  once in the card "Envoy registration deferred", its pane note and its warning
+  `agent_tokens_at_bound`, a shared listener's 503 `first_registration_in_flight`, or the 503
+  `agent_token_unanswered` either answers while Dispatch gives no answer about the session's agent
+  token) is now told once in the card "Envoy registration deferred", its pane note and its warning
   `envoy: the listener put this session's registration off and changed nothing: <why>`, which say
   that a consumer the session already has keeps delivering and name the wait the listener's
   `Retry-After` gives, where they said that the session received nothing, and the accepted

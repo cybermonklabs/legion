@@ -182,6 +182,11 @@ const RoleHeldWireSchema = z.object({
  */
 const ErrorWireSchema = z.object({
   error: z.string(),
+  // The listener's machine-readable code, where its body carries one. One code puts a request off
+  // and changes nothing of the session, as three reasons below do: the 503
+  // `agent_token_unanswered` (`listenerwire.CodeAgentTokenUnanswered`), with `Retry-After`, which
+  // the edge's gate and a shared listener each answer when Dispatch gives no answer about the
+  // request's agent token, before anything is forwarded or admitted.
   code: z.string().optional(),
   // Why the listener refused. This list is the one every other comment in these packages points
   // at, and it is the listener's own (`cmd/listener/session_delivery.go`'s delivery reason
@@ -202,12 +207,13 @@ const ErrorWireSchema = z.object({
   // and registers the rest). A request an edge listener forwards with its caller's agent token:
   // 403 `session_not_bound` (a session another token or another credential registered) and 429
   // `edge_sessions_at_bound` (a first registration past the most sessions one person holds at the
-  // edge). Three refusals put a request off and change nothing of the session, each with
-  // `Retry-After` (`inboundUnavailable` tells a registration refused by one as `deferred`): the
-  // edge's 429 `agent_token_rate_limited` (the request's agent token spent its bucket of
-  // requests) and 503 `agent_tokens_at_bound` (the edge counts the requests of as many tokens as
-  // it holds), and a shared listener's 503 `first_registration_in_flight` (the session's first
-  // registration with the same token is not answered yet). A send or a publish: 429
+  // edge). Three reasons put a request off and change nothing of the session, each with
+  // `Retry-After`, as the code `agent_token_unanswered` does (above; `inboundUnavailable` tells a
+  // registration refused by any of the four as `deferred`): the edge's 429
+  // `agent_token_rate_limited` (the request's agent token spent its bucket of requests) and 503
+  // `agent_tokens_at_bound` (the edge counts the requests of as many tokens as it holds), and a
+  // shared listener's 503 `first_registration_in_flight` (the session's first registration with
+  // the same token is not answered yet). A send or a publish: 429
   // `sender_rate_limited` (its agent session sent faster than the listener lets one session send,
   // so this message was not stored; `retry_after_seconds` says when it can be sent again).
   reason: z.string().optional(),
@@ -906,11 +912,11 @@ export class EnvoyApiError extends Error {
    * The whole seconds until the call may be sent again, when the answer names them: the body's
    * `retry_after_seconds` (a `sender_rate_limited` refusal's), else the answer's `Retry-After`
    * header where it is a whole number of seconds above zero (`details.retryAfter`), as the edge's
-   * `agent_token_rate_limited` and `agent_tokens_at_bound` and a shared listener's
-   * `first_registration_in_flight` and `edge_sessions_at_bound` carry it. A `Retry-After` that is
-   * an HTTP date, zero or anything else names no wait here. The client never sends a refused
-   * message again by itself (`request` sends no 429 again), so a caller that wants the message
-   * sent waits this long and sends it again.
+   * `agent_token_rate_limited` and `agent_tokens_at_bound`, a shared listener's
+   * `first_registration_in_flight` and `edge_sessions_at_bound`, and the `agent_token_unanswered`
+   * of either carry it. A `Retry-After` that is an HTTP date, zero or anything else names no wait
+   * here. The client never sends a refused message again by itself (`request` sends no 429
+   * again), so a caller that wants the message sent waits this long and sends it again.
    */
   readonly retryAfterSeconds: number | undefined;
   /** The topics a registration's topic refusal names (`topic_not_in_project`,
