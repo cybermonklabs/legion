@@ -349,13 +349,14 @@ const STATE_WORDS: Record<RecipientState, string> = {
 /**
  * The Inbox's compose dialog: a message to one or more agents, opened by the control row's **New
  * message** and by `n`, through the same composers and requests as the Agents page. The
- * recipients come from the live registry (`useAgentRows`) in the shared list with a text box. One
- * recipient is `AgentMessageComposer`, its Issue picker above its message box: no issue picked is
- * one `POST /api/v1/agents/{session_id}/messages`, an issue picked is the comment that mentions the
- * session. Two or more are `BroadcastComposer`: when an issue is picked, one comment mentioning
+ * recipients are picked in the shared list with a text box (`AgentRecipientList`, over
+ * `useAgentStateRows`), and each one's row and state come from the live registry (`useAgentRows`).
+ * One recipient is `AgentMessageComposer`, its Issue picker above its message box: no issue picked
+ * is one `POST /api/v1/agents/{session_id}/messages`, an issue picked is the comment that mentions
+ * the session. Two or more are `BroadcastComposer`: when an issue is picked, one comment mentioning
  * every recipient, refused past `MAX_COMMENT_MENTIONS`; otherwise one `POST /api/v1/broadcasts`,
- * refused past `MAX_BROADCAST_RECIPIENTS`. The dialog keeps the issue and the message, so they
- * stay when a recipient is added or taken off, across one and two and back. Escape, Cancel or the
+ * refused past `MAX_BROADCAST_RECIPIENTS`. The dialog keeps the issue and the message, so they stay
+ * when a recipient is added or taken off, across one and two and back. Escape, Cancel or the
  * backdrop ask before they discard the message.
  * While any send is out, Cancel, Escape and the backdrop do not close the dialog.
  *

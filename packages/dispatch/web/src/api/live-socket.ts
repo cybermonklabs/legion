@@ -391,10 +391,10 @@ interface ListSubscription {
   resumeBody: DeliveryLiveBody | undefined;
 }
 
-/** What a slot's list subscription held when its last observer let it go with none taking it
- *  over: the seq of its last frame, its revisions and the body they describe, which the slot's next
- *  subscription resumes from, and the hash of the read that body is projected into, whose removal
- *  from the cache (a sign-out, a clear) drops it. */
+/** What a slot's list subscription held when it was let go, or taken over by the slot's next
+ *  subscription (`subscribeList`): the seq of its last frame, its revisions and the body they
+ *  describe, which the slot's next subscription resumes from, and the hash of the read that body
+ *  is projected into, whose removal from the cache (a sign-out, a clear) drops it. */
 interface ParkedList {
   readonly seq: string;
   readonly revs: DeliveryLiveRevs;

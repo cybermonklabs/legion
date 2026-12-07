@@ -76,12 +76,13 @@ import { roleHolders } from "./role-holders";
  * A view whose access rule withheld a session of its scope says so (`complete` false), and a
  * session it does not list then reads `unknown`, never not running. So does a session the view of
  * every session does not list once that view is cut at its bound (its `total` past its rows): the
- * session may be past the cut. That word belongs to the answer (`AgentsRead`), and one rule reads
- * it (`absentFrom`). A view whose listener did not answer keeps its rows and says why
- * (`listener`), and its read fails as the route fails then: 503 `ENVOY_REFILLING`, or the listener
- * unavailable. A process of an older build refuses the views, and each then reads its route once
- * for each run of refusals - the states read for a chunk and for a session's page, the full list
- * for every session (`api/live-list-projection.ts`).
+ * session may be past the cut. That word belongs to the answer (`AgentsRead`), and one rule judges
+ * from it whether a session or role it does not list is absent (`absentFrom`). A view whose
+ * listener did not answer keeps its rows and says why (`listener`), and its read fails as the route
+ * fails then: 503 `ENVOY_REFILLING`, or the listener unavailable. A process of an older build
+ * refuses the views, and each then reads its route once for each run of refusals - the states read
+ * for a chunk and for a session's page, the full list for every session
+ * (`api/live-list-projection.ts`).
  */
 
 /** A session's running state, from the registry only. `running`: listed by the latest answer

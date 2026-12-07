@@ -230,8 +230,9 @@ type LiveEnded struct {
 const liveEndedBehind = "behind"
 
 // liveEndedDropped is an ended frame's reason for an agent view the relay dropped, as a lost
-// connection does, or whose relay call failed, and for a list view whose reader's viewer an access
-// change's pass could not read again (moveViewers).
+// connection does, or whose relay call failed, and for a list view whose reader's viewer a pass of
+// the list hub could not read again (moveViewers), on an access change or on a take of the mark
+// feed.
 const liveEndedDropped = "dropped"
 
 // liveEnded is the frame ending sub, for reason.

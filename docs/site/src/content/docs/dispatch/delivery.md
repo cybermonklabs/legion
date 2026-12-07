@@ -212,6 +212,7 @@ An `inbox` body is `asks`, at most 500 rows keyed by `id`, and `total`.
 A delta carries the rows that changed, whole, under the list's name, the keys of the rows that left, and each map entry that moved, null for one that left.
 A list view's `seq` counts its subscription's frames: 1 at the snapshot, then one more at each delta, so each delta follows the frame before it.
 A client that reconnects resumes it with `"resume": {"seq", "revs"}` on any server and is sent exactly one delta, at its `seq` plus one, even when nothing changed; a resume Dispatch cannot read is answered with a new snapshot of that view alone.
+A list view whose reader's access Dispatch cannot read again receives `ended` with `dropped`; subscribe it again at once with its resume.
 A page that moves an `agents` view to another set of sessions subscribes a new `sub` with the resume of what it holds, and is sent one delta: the rows that came or changed and the keys of the rows that left.
 A join, a leave, a state's move or a new role holder reaches an `agents` view within 10 seconds, and an ask, an issue's close or reopen, or a session's event moves a `seen` view's `open_asks` or `last_activity` entry within 5; a request's arrival, its expiry or a decision on the broker's own page reaches a `credential_requests` view within 20 seconds, and a decision or a dismissal through Dispatch within 3; a write that moves an Inbox row reaches an `inbox` view within 5 seconds.
 
