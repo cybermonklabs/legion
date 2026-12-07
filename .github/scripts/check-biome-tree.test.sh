@@ -696,6 +696,37 @@ check_marked packages/wrapped-resolvers/wrapped-resolvers.test.ts
 check "the controls hold 26 reporting shapes and 12 silent ones" "$(is "$forms $silent" "26 12")"
 check "reports 26 lines, no more" "$(is "$lines_reported" 26)"
 
+# A callback follows the executor's body rule: its expression body, its one expression statement
+# or its one `return` statement is the resolver's call, under any parentheses, `void` and
+# TypeScript wrappers. Another statement, a resolver passed through a variable first, a call that
+# only takes the resolver's call as an argument, or a Promise.withResolvers() resolver called with
+# a value does not.
+echo "case: the matcher reports a callback whose one return statement or wrapped expression body calls the resolver, and keeps other work outside"
+root=$(marker_fixture callback-bodies)
+cat > "$root/packages/callback-bodies/callback-bodies.test.ts" <<'TS'
+const other = () => {};
+const tick = () => {};
+await new Promise<void>((r) => setTimeout(function () { return r(); }, 10)); // reports
+await new Promise<void>((r) => setTimeout(() => { return r(); }, 10)); // reports
+await new Promise<void>((r) => setTimeout(() => { return void r(); }, 10)); // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(function () { return resolve(); }, 10); await promise; } // reports
+await new Promise<void>((r) => setTimeout(() => (r() as unknown), 10)); // reports
+await new Promise<void>((r) => setTimeout(() => { return (r() satisfies unknown)!; }, 10)); // reports
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(() => { return <unknown>(void resolve()); }, 10); await promise; } // reports
+{ const pending = Promise.withResolvers<void>(); setTimeout(function () { return (pending.resolve as () => void)(); }, 10); await pending.promise; } // reports
+{ const { promise, resolve } = Promise.withResolvers<string>(); setTimeout(() => { return resolve("x"); }, 10); await promise; } // silent
+await new Promise<void>((r) => setTimeout(() => { tick(); return r(); }, 10)); // silent
+await new Promise<void>((r) => setTimeout(function () { const done = r; return done(); }, 10)); // silent
+await new Promise<void>((r) => setTimeout(() => { return other(r()); }, 10)); // silent
+{ const { promise, resolve } = Promise.withResolvers<void>(); setTimeout(() => { tick(); return resolve(); }, 10); await promise; } // silent
+TS
+git -C "$root" add .
+run_check "$root"
+check "fails" "$(is "$status" 1)"
+check_marked packages/callback-bodies/callback-bodies.test.ts
+check "the controls hold 8 reporting shapes and 5 silent ones" "$(is "$forms $silent" "8 5")"
+check "reports 8 lines, no more" "$(is "$lines_reported" 8)"
+
 # Calls through a require or an `await import` of node:timers/promises as a member, optional and
 # bracket members of Bun.sleepSync, and a let given Bun.sleep after its declaration.
 echo "case: the matcher reports node:timers/promises' setTimeout as a member of its load, Bun.sleepSync in each member form, and a let given Bun.sleep"
@@ -900,10 +931,9 @@ check "reports 22 lines, no more" "$(is "$lines_reported" 22)"
 check "says each of the 22 calls of realTime is one, once" \
   "$(is "$(grep -c 'no-test-sleep: a call of the realTime of @legion/test-fixtures/fake-clock in a test file' <<< "$out" || true)" 22)"
 
-# The import and the call that the verification of the rule plants in a test file of
-# packages/contracts, which is on no list: realTime imported by the package's name in single
-# quotes, under the root's configuration. Beside it, the form of packages/test-fixtures' own
-# tests, realTime imported from ./fake-clock, under that package's configuration.
+# realTime imported by the package's name in single quotes, in a test file of packages/contracts
+# under the root's configuration, and from ./fake-clock, in a test file of packages/test-fixtures
+# under that package's configuration.
 echo "case: a call of realTime imported from the fake-clock module is reported with its file and line, by the package's name under the root's configuration and from ./fake-clock under packages/test-fixtures'"
 root=$(fixture real-time-imported)
 fixtures_config "$root"

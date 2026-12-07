@@ -7,10 +7,9 @@ predicate sleep($wait, $why) {
 
 // A sleep a file reaches is of one of three kinds, named by a string: "bun", Bun.sleep or Bun.sleepSync, members of the
 // Bun object; "timers", the setTimeout of node:timers/promises, a member of that module; and "fake-clock", the realTime
-// of @legion/test-fixtures/fake-clock, a member of that module, which waits on the real clock while Bun's fake clock
-// stands still and takes no reason for its wait. The kind is a string, never a pattern passed on through a parameter:
-// on Biome 2.5.15 such a parameter keeps the first node it matched and then matches only that node's text, so a
-// binding's second call, or a destructuring's second name, would go unreported.
+// of @legion/test-fixtures/fake-clock, a member of that module. The kind is a string, never a pattern passed on through
+// a parameter: on Biome 2.5.15 such a parameter keeps the first node it matched and then matches only that node's text,
+// so a binding's second call, or a destructuring's second name, would go unreported.
 predicate reports($wait, $kind) {
   or {
     and { $kind <: "bun", sleep($wait, `a call that sleeps on the real clock`) },
@@ -24,7 +23,7 @@ predicate reports($wait, $kind) {
 
 // The key, as a regular expression over the key's own text, under which `$what` is reached: "sleep" is the sleep, a
 // member of its object, and "object" the object, a member of its parent (Bun of `globalThis`, the `promises` of
-// node:timers). The object of realTime is its module, which no parent holds. A key is the name bare, as an identifier
+// node:timers; the object of realTime is its module, which no parent holds). A key is the name bare, as an identifier
 // or a member's name is written, or a string literal of it in either quote.
 pattern key_of($kind, $what) {
   or {
@@ -64,8 +63,7 @@ pattern timers_module() {
 
 // The module of realTime: @legion/test-fixtures/fake-clock, or `./fake-clock`, the name a test file beside it in
 // packages/test-fixtures/src gives it. Each is a regular expression over the string's own text, in either quote, as
-// key_of reads a key. The matcher takes a relative `./fake-clock` in each file it reads, a choice to match the import
-// by syntax alone.
+// key_of reads a key.
 pattern fake_clock_module() {
   or {
     r"[\"']@legion/test-fixtures/fake-clock[\"']",
@@ -81,9 +79,9 @@ pattern loads($module) {
   } where { $source <: $module }
 }
 
-// The object of the sleeps of `$kind` as a file names it. Bun: `Bun`, Bun as a member of `globalThis`, or a load of
-// the bun module. node:timers/promises: a load of it, with node: or without, or the `promises` of a load of node:timers.
-// realTime: a load of its module.
+// The object of the sleeps of `$kind` as a file names it: for Bun, `Bun`, Bun as a member of `globalThis` or a load of
+// the bun module; for node:timers/promises, a load of it, with node: or without, or the `promises` of a load of
+// node:timers; for realTime, a load of its module.
 pattern object_of($kind) {
   or {
     `Bun` where { $kind <: "bun" },
@@ -241,6 +239,14 @@ pattern type_wrapper() {
   }
 }
 
+// Parentheses, `void` or a TypeScript wrapper.
+pattern call_wrapper() {
+  or {
+    type_wrapper(),
+    `void $_`
+  }
+}
+
 // `$r` under any parentheses and TypeScript wrappers. Constrain the needle before binding it, so an unbound
 // Promise.withResolvers() resolver names the identifier or member inside the wrappers, never a wrapper itself.
 pattern wrapped_resolver($r) {
@@ -252,68 +258,59 @@ pattern wrapped_resolver($r) {
   }
 }
 
-// A call of `$r`, with any arguments for an executor, but none for Promise.withResolvers(): a callback that resolves
-// with a value is a stand-in's delayed answer or a timeout guard, which does not only wait.
+// A call of `$r`, with any arguments where `$values` is "any", and with none where it is "none".
 pattern resolver_call($r, $values) {
   JsCallExpression(callee=wrapped_resolver($r), arguments=$arguments) where {
     or { $values <: "any", and { $values <: "none", $arguments <: JsCallArguments(args=[]) } }
   }
 }
 
-// The one call a resolver callback makes, under any parentheses and `void`, nested in any order.
+// A call of `$r`, as resolver_call takes it, under any parentheses, `void` and TypeScript wrappers, nested in any order.
 pattern resolver_callback_call($r, $values) {
-  $expression where {
-    $expression <: contains resolver_call($r, $values) until not or {
-      JsParenthesizedExpression(),
-      `void $_`
-    }
+  $expression where { $expression <: contains resolver_call($r, $values) until not call_wrapper() }
+}
+
+// `$inner` as a function's whole body: its expression body, its one expression statement or its one `return`
+// statement.
+pattern only($inner) {
+  or {
+    $inner,
+    JsFunctionBody(statements=[JsExpressionStatement(expression=$inner)]),
+    JsFunctionBody(statements=[JsReturnStatement(argument=$inner)])
   }
 }
 
-// A callback whose only job is to call `$r`, or `$r` itself under parentheses and TypeScript wrappers.
+// `$r` under any parentheses and TypeScript wrappers, or an arrow or function expression whose body is only a call of
+// `$r`.
 pattern gives_resolver($r, $values) {
   or {
-    JsArrowFunctionExpression(body=resolver_callback_call($r, $values)),
-    JsArrowFunctionExpression(body=JsFunctionBody(statements=[
-      JsExpressionStatement(expression=resolver_callback_call($r, $values))
-    ])),
-    JsFunctionExpression(body=JsFunctionBody(statements=[
-      JsExpressionStatement(expression=resolver_callback_call($r, $values))
-    ])),
+    JsArrowFunctionExpression(body=only(resolver_callback_call($r, $values))),
+    JsFunctionExpression(body=only(resolver_callback_call($r, $values))),
     wrapped_resolver($r)
   }
 }
 
-// The setTimeout call under any parentheses, `void` and TypeScript wrappers, nested in any order.
+// A setTimeout call whose first argument gives it `$r`, under any parentheses, `void` and TypeScript wrappers, nested
+// in any order.
 pattern sleep_timeout_call($r) {
   $expression where {
     $expression <: contains JsCallExpression(callee=set_timeout_callee(), arguments=JsCallArguments(args=[
       gives_resolver($r, "any"), ...
-    ])) until not or {
-      type_wrapper(),
-      `void $_`
-    }
+    ])) until not call_wrapper()
   }
 }
 
-// An executor with only the setTimeout call: an expression body, one expression statement or one return statement.
-pattern sleep_promise_body($r) {
-  or {
-    sleep_timeout_call($r),
-    JsFunctionBody(statements=[JsExpressionStatement(expression=sleep_timeout_call($r))]),
-    JsFunctionBody(statements=[JsReturnStatement(argument=sleep_timeout_call($r))])
-  }
-}
-
+// An arrow or function expression whose first parameter is an identifier and whose body is only a setTimeout call
+// that gives it that parameter.
 pattern sleep_promise_executor() {
   or {
     JsArrowFunctionExpression(parameters=JsParameters(items=[
       JsFormalParameter(binding=JsIdentifierBinding() as $r), ...
-    ]), body=sleep_promise_body($r)),
-    JsArrowFunctionExpression(parameters=JsIdentifierBinding() as $r, body=sleep_promise_body($r)),
+    ]), body=only(sleep_timeout_call($r))),
+    JsArrowFunctionExpression(parameters=JsIdentifierBinding() as $r, body=only(sleep_timeout_call($r))),
     JsFunctionExpression(parameters=JsParameters(items=[
       JsFormalParameter(binding=JsIdentifierBinding() as $r), ...
-    ]), body=sleep_promise_body($r))
+    ]), body=only(sleep_timeout_call($r)))
   }
 }
 
