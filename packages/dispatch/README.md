@@ -275,6 +275,21 @@ property that seems to serve no reader in place until that page's owner decides 
 decision is recorded. A list row, a card, a table cell, a settings row and a status bar keep the
 marks they show, because a reader chooses an item by them.
 
+Forced colours remove every `box-shadow`, so the focus ring (`focus-visible:ring-2`) draws
+nothing there. `web/src/theme/shell-classes.ts` (`focusVisibleRing`) says which outline stands for
+it. `e2e/forced-colours-focus.e2e.ts` holds the rule on real controls under Playwright's
+`forcedColors: 'active'`: each shared control of `web/src/components/control-names.ts`, every
+control a key reaches in its bars, menus, panels, lists and tables, both shapes of `TableShell`, a
+`badge-select` list over its badge, the issue's status select over its pill, a field marked by its
+border colour and a row marked by its background. For each one it requires no focus fallback at
+rest, an outline with the keyboard's focus, and a padded shot that changes when the focus arrives.
+The one exception at rest is a declared pressed mark: the issue page's pressed pill draws its
+outline at rest, and its shot with the focus must differ from that mark. It prints how many
+controls it focused and fails on none. Controls that no seeded
+page draws come from `e2e/forced-colours-fixture-page.tsx`, real components that
+`e2e/forced-colours-fixture.ts` builds with Vite and serves on the app's own origin. Run it with
+`bun run e2e -- e2e/forced-colours-focus.e2e.ts --project=chromium --workers=1 --retries=0`.
+
 ## Phone check
 
 Browser emulation covers responsive layout. A phone acceptance check runs against

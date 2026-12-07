@@ -78,7 +78,7 @@ export function NameVersionDialog({
           <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
             What changed?
             <input
-              className={`mt-1 block w-full rounded-lg border px-2 py-1.5 text-sm font-normal outline-none ${inputClasses(false)}`}
+              className={`mt-1 block w-full rounded-lg border px-2 py-1.5 text-sm font-normal focus:outline-hidden ${inputClasses(false)}`}
               disabled={saving}
               onChange={(event) => setSummary(event.target.value)}
               onKeyDown={handleInputKeyDown}

@@ -300,7 +300,7 @@ export function NodeRow({
       aria-current={current === "here" ? CURRENT_POINT : undefined}
       aria-expanded={expanded}
       aria-level={level}
-      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] outline-none max-[761px]:pl-[calc(var(--row-depth)*17px)]"
+      className="relative min-w-0 pl-[calc(var(--row-depth)*23px)] focus-visible:outline-hidden max-[761px]:pl-[calc(var(--row-depth)*17px)]"
       data-current-point={current}
       data-editable={editable ? "" : undefined}
       data-folded-count={folded}

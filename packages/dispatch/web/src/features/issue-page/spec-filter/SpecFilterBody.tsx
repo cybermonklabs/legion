@@ -1529,7 +1529,7 @@ function Statement({
       aria-level={1}
       className={`grid min-w-0 ${
         toChecks === undefined ? STATEMENT_COLUMNS.plain : STATEMENT_COLUMNS.counted
-      } items-start gap-x-2 rounded-md py-[3px] pr-1.5 outline-none max-[761px]:gap-x-1.5 ${
+      } items-start gap-x-2 rounded-md py-[3px] pr-1.5 focus-visible:outline-hidden max-[761px]:gap-x-1.5 ${
         focused ? pageFocusedRow : ""
       }`}
       data-editable={editable ? "" : undefined}
@@ -1661,7 +1661,7 @@ function OtherRow({
   return (
     <div
       aria-level={1}
-      className={`mt-[18px] ml-[300px] min-w-0 rounded-md py-[3px] pr-1.5 pl-[26px] outline-none max-[901px]:ml-0 max-[901px]:pl-0 ${
+      className={`mt-[18px] ml-[300px] min-w-0 rounded-md py-[3px] pr-1.5 pl-[26px] focus-visible:outline-hidden max-[901px]:ml-0 max-[901px]:pl-0 ${
         focused ? pageFocusedRow : ""
       }`}
       data-editable={editable ? "" : undefined}

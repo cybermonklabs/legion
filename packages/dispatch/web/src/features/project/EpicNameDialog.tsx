@@ -74,7 +74,7 @@ export function EpicNameDialog({
           <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>
             Name
             <input
-              className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal outline-none ${inputClasses(true)}`}
+              className={`mt-1 block min-h-11 w-full rounded-lg border px-3 py-2 text-sm font-normal focus:outline-hidden ${inputClasses(true)}`}
               maxLength={ISSUE_TITLE_MAX}
               onChange={(event) => setName(event.target.value)}
               ref={nameRef}

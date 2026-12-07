@@ -395,7 +395,7 @@ export function MentionField({
           aria-label={label}
           className={
             look === undefined
-              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal outline-none ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
+              ? `mt-1 block w-full rounded-lg border px-3 py-2 font-normal focus:outline-hidden ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
               : `${look} ${className ?? ""}`
           }
           // The pickers this field opens, a hook the review layer's opener rows read

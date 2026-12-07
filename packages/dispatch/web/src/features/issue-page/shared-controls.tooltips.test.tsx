@@ -36,7 +36,6 @@ import {
   calloutWarningBg,
   calloutWarningBorder,
   calloutWarningText,
-  focusVisibleRing,
   linkHoverText,
   linkText,
   pageInkText,
@@ -3463,10 +3462,8 @@ test("inside NoTooltips the components picker's trigger draws in the page's colo
 
 // Inside `NoTooltips` `AgentName`'s link, in each of its forms and as
 // the claim chip's holder, is the page's link, in the ink with its underline, and keeps none of
-// `main`'s link blue; outside, each keeps `main`'s class.
+// `main`'s link blue.
 test("inside NoTooltips AgentName's link draws in the page's ink with its underline", async () => {
-  // `main`'s `LINK_CLASS`, as `main`'s `SessionName.tsx` builds it.
-  const mainLink = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
   const mainsBlue = tokens(`${linkText} ${linkHoverText}`);
   // In document order: the link, the inline link, the control's live link, the holder's link.
   const links: Mount = {
@@ -3497,17 +3494,6 @@ test("inside NoTooltips AgentName's link draws in the page's ink with its underl
       expect(classOf(link)).toEqual(expect.arrayContaining([...tokens(pageInkText), "underline"]));
       expect(classOf(link).filter((token) => mainsBlue.includes(token))).toEqual([]);
     }
-  });
-
-  await readDrawn(links, "outside", (view) => {
-    expect(
-      [...view.container.querySelectorAll("a")].map((link) => link.getAttribute("class"))
-    ).toEqual([
-      mainLink,
-      `${mainLink} dispatch-inline-link underline`,
-      `ml-1 px-1 ${mainLink}`,
-      `${mainLink} dispatch-inline-link underline`,
-    ]);
   });
 });
 

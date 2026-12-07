@@ -655,7 +655,7 @@ function PRRow({
   return (
     <tr
       aria-selected={selected}
-      className={`cursor-pointer outline-none ${selected ? surfaceMutedBg : `${surfaceBg} ${surfaceMutedHoverBg}`}`}
+      className={`cursor-pointer focus-visible:outline-hidden ${selected ? surfaceMutedBg : `${surfaceBg} ${surfaceMutedHoverBg}`}`}
       data-index={index}
       data-pr-row={row.original.pr.id}
       onClick={() => onSelect(row.original.pr.id)}

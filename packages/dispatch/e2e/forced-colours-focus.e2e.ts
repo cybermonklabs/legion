@@ -1,0 +1,499 @@
+/** @stack real the row opens the Inbox, a project's List and an issue's page over what it seeds,
+ *  narrows, selects and opens there, and serves a fixture of the components no page draws on the
+ *  app's own origin */
+import { CONTROL, type ControlName } from "../web/src/components/control-names";
+import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
+import {
+  control,
+  filterPicker,
+  listOf,
+  openDisplayMenu,
+  openFilterPanel,
+  shutDisplayMenu,
+  shutMore,
+} from "./filters";
+import { openControlFixture } from "./forced-colours-fixture";
+import { gotoIssue, issuePage } from "./issue-page";
+import { settledValue } from "./settled";
+import { steadyShotOf } from "./steady-shot";
+import {
+  closeControlPanel,
+  HEADER_LINE,
+  MORE_CHIPS,
+  openSurface,
+  seedSurfaces,
+} from "./table-controls";
+import { expect, type Locator, type Page, test } from "./test";
+
+/** CSS pixels of the page a shot of an indicator's element takes in on every side: room for the
+ *  widest focus outline drawn outside an element, the pressed pill's 4 px at an offset of 2 px. */
+const SHOT_PADDING = 8;
+
+/** What draws a part's focus: a shared control of `components/control-names.ts`, or one control
+ *  of each other kind whose focus forced colours would hide. */
+const SHARED = "a shared control";
+const BADGE_SELECT = "a wrapper ring: badge-select's list trigger over its badge";
+const NATIVE_OVERLAY = "a wrapper ring: a native select laid over its pill";
+const BORDER_FIELD = "a field marked by its border colour";
+const ROW = "a row marked by its background";
+type Kind =
+  | typeof SHARED
+  | typeof BADGE_SELECT
+  | typeof NATIVE_OVERLAY
+  | typeof BORDER_FIELD
+  | typeof ROW;
+const OTHER_KINDS: readonly Kind[] = [BADGE_SELECT, NATIVE_OVERLAY, BORDER_FIELD, ROW];
+
+/** What a part list holds of the elements a key reaches: every element a press or a key can
+ *  focus, each kept only where it is drawn, enabled and in the order of Tab or arrow keys
+ *  (`tabIndex` 0 or more). A panel's own edges are outside the panel, and so outside every
+ *  scope this reads. */
+const FOCUSABLE = "a[href], button, input, select, textarea, [tabindex]";
+
+/** One element the keyboard's focus reaches, and the element that paints its indicator. */
+interface Part {
+  /** The shared control it is, or a part of; null for a control of another kind. */
+  readonly control: ControlName | null;
+  readonly kind: Kind;
+  /** The part and where it stands, as a failure names it. */
+  readonly what: string;
+  /** What takes the focus. */
+  readonly target: Locator;
+  /** What paints its indicator, where the row names it: the target itself, or the wrapper that
+   *  draws its ring. Unnamed, it is the target or its parent, whichever draws the outline. */
+  readonly carrier?: Locator;
+  /** Whether it is pressed and draws a mark of that at rest, which its focus must then differ
+   *  from: the issue page's pill (`forcedColorsPressedOutline`). */
+  readonly pressedMark?: boolean;
+  /** How the keyboard reaches it, where a key press then a focus by the page is not how. */
+  readonly reach?: () => Promise<void>;
+}
+
+/** A shared control's part whose own element paints its focus. */
+function own(control: ControlName, what: string, target: Locator): Part {
+  return { carrier: target, control, kind: SHARED, target, what };
+}
+
+/** A part whose focus its parent element paints, as the search box's frame in a bar does. */
+function wrapped(control: ControlName | null, kind: Kind, what: string, target: Locator): Part {
+  return { carrier: target.locator("xpath=.."), control, kind, target, what };
+}
+
+/** Every element of `scope` a key reaches (`FOCUSABLE`), each a part of the shared control its
+ *  own `data-control` names, else of `control`, named for a failure by `where`, its place among
+ *  them, its tag and its name. Fails unless `scope` holds one at least. */
+async function partsIn(scope: Locator, control: ControlName, where: string): Promise<Part[]> {
+  const all = scope.locator(FOCUSABLE);
+  const names = Object.values(CONTROL) as string[];
+  // Read until two reads a poll apart agree, so the parts are those the scope has come to rest
+  // on, rather than one instant's while it still draws.
+  const found = await settledValue(`${where}: the elements a key reaches`, () =>
+    all.evaluateAll((nodes) =>
+      nodes.map((node) => {
+        const element = node as HTMLElement;
+        const style = getComputedStyle(element);
+        const reached =
+          element.tabIndex >= 0 &&
+          !element.matches(":disabled") &&
+          element.getClientRects().length > 0 &&
+          style.visibility !== "hidden";
+        const name = (element.getAttribute("aria-label") ?? element.textContent ?? "")
+          .replace(/\s+/g, " ")
+          .trim()
+          .slice(0, 40);
+        return {
+          control: element.getAttribute("data-control"),
+          reached,
+          what: `${element.tagName.toLowerCase()} "${name}"`,
+        };
+      })
+    )
+  );
+  const kept = found.flatMap((one, index) => (one.reached ? [{ ...one, index }] : []));
+  expect(kept, `${where} holds nothing a key reaches`).not.toEqual([]);
+  return kept.map((one, place) => ({
+    control:
+      one.control !== null && names.includes(one.control) ? (one.control as ControlName) : control,
+    kind: SHARED,
+    target: all.nth(one.index),
+    what: `${where}, ${place + 1} of ${kept.length}: ${one.what}`,
+  }));
+}
+
+/** An element's computed outline. */
+interface Outline {
+  readonly style: string;
+  readonly width: number;
+}
+
+function outlineOf(box: Locator): Promise<Outline> {
+  return box.evaluate((node) => {
+    const style = getComputedStyle(node);
+    return { style: style.outlineStyle, width: Number.parseFloat(style.outlineWidth) };
+  });
+}
+
+function drawn(outline: Outline): boolean {
+  return outline.style !== "none" && outline.width > 0;
+}
+
+/** Fails unless `page` reads forced colours where it now stands (`where`). */
+async function expectForcedColours(page: Page, where: string): Promise<void> {
+  expect(
+    await page.evaluate(() => matchMedia("(forced-colors: active)").matches),
+    `${where} does not read forced colours`
+  ).toBe(true);
+}
+
+/**
+ * Reads one part under forced colours, each fault named by `part.what`: at rest, with nothing
+ * focused and the pointer parked off it, the element that would paint its indicator draws no
+ * focus fallback - an outline - unless the part declares a pressed mark (`pressedMark`), which it
+ * must then draw; with the keyboard's focus on it, that element draws an outline, a wrapper's
+ * control none of its own; and a padded shot with the focus differs from the shot at rest, so the
+ * focus changes what the screen paints. Answers whether the part took the keyboard's focus.
+ */
+async function readPart(page: Page, part: Part): Promise<boolean> {
+  const { target, what } = part;
+  const parent = target.locator("xpath=..");
+  // The elements that may paint the indicator, the one the row names first.
+  const painters = part.carrier === undefined ? [target, parent] : [part.carrier];
+  // The shot holds the target and its wrapper alike.
+  const shot = part.carrier ?? parent;
+  await expect(target, `${what} is not drawn`).toBeVisible();
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  await page.mouse.move(0, 0);
+  // Read until two reads a poll apart agree, so the checks below hold and name the pressed
+  // state the part has come to rest in, rather than one instant's answer.
+  const pressed = await settledValue(
+    `${what}: whether it is pressed at rest`,
+    async () => (await target.getAttribute("aria-pressed")) === "true"
+  );
+  for (const painter of painters) {
+    const rest = await outlineOf(painter);
+    if (part.pressedMark === true) {
+      expect.soft(pressed, `${what} is not pressed`).toBe(true);
+      expect.soft(drawn(rest), `${what} draws no pressed mark at rest`).toBe(true);
+    } else {
+      expect
+        .soft(
+          drawn(rest),
+          `${what} draws an outline at rest (${rest.style} ${rest.width}px), so a move of the focus onto it changes nothing a reader sees`
+        )
+        .toBe(false);
+    }
+  }
+  const before = await steadyShotOf(shot, SHOT_PADDING, what);
+  if (part.reach === undefined) {
+    // A key pressed with nothing focused, which no control answers, makes the focus that
+    // follows the keyboard's (`:focus-visible`), as a reader's Tab or arrow does.
+    await page.keyboard.press("Pause");
+    await target.focus();
+  } else {
+    await part.reach();
+  }
+  // Read until two reads a poll apart agree, so a page that moves the focus on in a later commit
+  // is read where the focus came to rest, not at the instant the key or the call left it.
+  const took = await settledValue(`${what}: whether it took the keyboard's focus`, () =>
+    target.evaluate((node) => node === document.activeElement && node.matches(":focus-visible"))
+  );
+  expect.soft(took, `${what} did not take the keyboard's focus`).toBe(true);
+  if (!took) return false;
+  const focused = await Promise.all(painters.map((painter) => outlineOf(painter)));
+  expect
+    .soft(
+      focused.some(drawn),
+      `${what} draws no outline while it has the keyboard's focus (${focused.map((one) => `${one.style} ${one.width}px`).join(", then its parent ")})`
+    )
+    .toBe(true);
+  if (part.carrier !== undefined && part.carrier !== target) {
+    const inner = await outlineOf(target);
+    expect
+      .soft(
+        drawn(inner),
+        `${what}: the control draws an outline of its own (${inner.style} ${inner.width}px), where its wrapper paints its focus`
+      )
+      .toBe(false);
+  }
+  const after = await steadyShotOf(shot, SHOT_PADDING, what);
+  expect.soft(after.clip, `${what} moved as it took the focus`).toEqual(before.clip);
+  expect
+    .soft(
+      after.shot.equals(before.shot),
+      pressed
+        ? `${what}, pressed, is painted the same with the keyboard's focus as with its pressed mark at rest`
+        : `${what} is painted the same with the keyboard's focus as at rest`
+    )
+    .toBe(false);
+  return true;
+}
+
+// SLOW(>=2s): three seeded pages and a built fixture, and every control a key reaches in their
+// bars, menus, panels, lists and tables, each shot at rest and with the keyboard's focus.
+test("c-forced-colours-focus: under forced colours each shared control, each part of one the keyboard reaches, and one control of each other kind draws an outline while it has the keyboard's focus and none at rest, and a pressed chip's focus is painted apart from its pressed mark", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(420_000);
+  const scene = await seedSurfaces();
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await page.emulateMedia({ forcedColors: "active" });
+
+  const covered = new Set<ControlName>();
+  const kinds = new Set<Kind>();
+  let focused = 0;
+  const walk = async (parts: readonly Part[]) => {
+    for (const part of parts) {
+      await test.step(part.what, async () => {
+        if (!(await readPart(page, part))) return;
+        focused += 1;
+        if (part.control !== null) covered.add(part.control);
+        kinds.add(part.kind);
+      });
+    }
+  };
+
+  // The Inbox: its bar's own controls at rest, and every control of its Filter panel, its View
+  // menu and More; then a narrowing's chip and Clear filters, and the selection bar a marked row
+  // draws, its own box and every control in it.
+  const inbox = await openSurface(page, "Inbox", scene);
+  await expectForcedColours(page, "the Inbox");
+  const bar = inbox.row;
+  const more = control(bar, CONTROL.moreMenu);
+  await walk([
+    wrapped(
+      CONTROL.searchBox,
+      SHARED,
+      "search-box: the Inbox's, in its header line",
+      control(inbox.root.locator(HEADER_LINE), CONTROL.searchBox)
+    ),
+    ...(await partsIn(
+      control(bar, CONTROL.segmentedControl),
+      CONTROL.segmentedControl,
+      "segmented-control: the Inbox's switch"
+    )),
+    own(
+      CONTROL.panelTrigger,
+      "panel-trigger: the Inbox's Filter",
+      control(bar, CONTROL.panelTrigger)
+    ),
+    own(CONTROL.displayMenu, "display-menu: the Inbox's View", control(bar, CONTROL.displayMenu)),
+    own(CONTROL.moreMenu, "more-menu: the Inbox's More", more),
+    own(
+      CONTROL.barAction,
+      "bar-action: the Inbox's main action",
+      control(bar, CONTROL.barAction).first()
+    ),
+  ]);
+  const filter = await openFilterPanel(page, inbox.root);
+  await walk(
+    await partsIn(filter, CONTROL.panelTrigger, "panel-trigger: the Inbox's Filter panel")
+  );
+  await closeControlPanel(inbox.root);
+  const view = await openDisplayMenu(page, "View", inbox.root);
+  await walk(await partsIn(view, CONTROL.displayMenu, "display-menu: the Inbox's View menu"));
+  await shutDisplayMenu(page, inbox.root);
+  await more.click();
+  const moreItems = page.getByRole("menu", { name: "More" });
+  await expect(moreItems, "the Inbox's More opened no menu").toBeVisible();
+  await walk(await partsIn(moreItems, CONTROL.moreMenu, "more-menu: the Inbox's More menu"));
+  await shutMore(inbox.root);
+  await inbox.narrow();
+  await walk([
+    ...(await partsIn(
+      bar.locator("[data-chip-strip]"),
+      CONTROL.chip,
+      "chip: the Inbox's narrowings, pressed"
+    )),
+    own(
+      CONTROL.controlRow,
+      "control-row: the Inbox's Clear filters",
+      bar.getByRole("button", { exact: true, name: "Clear filters" })
+    ),
+  ]);
+  if (inbox.select === undefined) throw new Error("the Inbox offers no selection");
+  await inbox.select();
+  const selection = control(inbox.root, CONTROL.selectionBar);
+  await walk([
+    own(CONTROL.selectionBar, "selection-bar: the Inbox's, its own box", selection),
+    ...(await partsIn(selection, CONTROL.selectionBar, "selection-bar: the Inbox's")),
+  ]);
+
+  // badge-select: the Snooze of the Inbox's open question, a list's trigger laid over its badge,
+  // whose wrapper paints the ring.
+  const opened = await openSurface(page, "Inbox", scene);
+  await opened.firstRow.locator("time").first().click();
+  const pane = page.getByTestId("inbox-pane");
+  await expect(pane, "opening the Inbox's first row opened no reading pane").toBeVisible();
+  await walk([
+    wrapped(
+      null,
+      BADGE_SELECT,
+      "badge-select: the Snooze of the Inbox's open question",
+      pane
+        .locator("button")
+        .filter({ hasText: /^Snooze$/ })
+        .first()
+    ),
+  ]);
+
+  // The project List: its bar's Columns and every tick box it opens, every control of the
+  // table's header, every control of the pager, and the Status filter's list, whose text box is
+  // a field marked by its border colour.
+  const list = await openSurface(page, "project List", scene);
+  await expectForcedColours(page, "the project List");
+  const columns = control(list.row, CONTROL.columnsMenu);
+  const table = control(list.root, CONTROL.dataTable);
+  await walk([
+    own(CONTROL.columnsMenu, "columns-menu: the project List's Columns", columns),
+    ...(await partsIn(
+      table.locator("thead"),
+      CONTROL.dataTable,
+      "data-table: the project List's header"
+    )),
+    ...(await partsIn(
+      control(list.root, CONTROL.pager),
+      CONTROL.pager,
+      "pager: the project List's"
+    )),
+  ]);
+  await columns.click();
+  const columnsPanel = page.getByRole("dialog", { name: "Columns" });
+  await expect(columnsPanel, "Columns opened no panel").toBeVisible();
+  await walk(
+    await partsIn(
+      columnsPanel,
+      CONTROL.columnsMenu,
+      "columns-menu: the project List's Columns panel"
+    )
+  );
+  await page.keyboard.press("Escape");
+  await expect(columns, "Escape left Columns open").toHaveAttribute("aria-expanded", "false");
+  const statusFilter = control(list.root, CONTROL.columnFilter).and(filterPicker(page, "Status"));
+  await statusFilter.click();
+  const statusList = listOf(statusFilter);
+  await expect(statusList, "the Status filter opened no list").toBeVisible();
+  const statusSearch = page.getByRole("combobox", { exact: true, name: "Search Status" });
+  await walk([
+    {
+      ...own(CONTROL.columnFilter, "column-filter: the Status list's text box", statusSearch),
+      kind: BORDER_FIELD,
+    },
+    // The list's every other control; its text box is read above, as a field.
+    ...(await partsIn(statusList, CONTROL.columnFilter, "column-filter: the Status list")).filter(
+      (part) => !part.what.includes('input "Search Status"')
+    ),
+  ]);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("listbox"), "Escape left the Status list open").toHaveCount(0);
+
+  // An issue's page: its status, a native select its pill draws the ring of, and a row of its
+  // outline, which marks its focus with its background.
+  await gotoIssue(page, `/issues/${scene.issue}`);
+  await expectForcedColours(page, "the issue's page");
+  const status = issuePage(page).getByRole("combobox", {
+    exact: true,
+    name: PROPERTY_LABELS.status,
+  });
+  const treeRow = issuePage(page).locator('[data-node-row][role="treeitem"]').first();
+  await walk([
+    wrapped(null, NATIVE_OVERLAY, "the issue's status, a native select laid over its pill", status),
+    {
+      carrier: treeRow,
+      control: null,
+      kind: ROW,
+      target: treeRow,
+      what: "a row of the issue's outline",
+    },
+  ]);
+
+  // The fixture: the shared controls and shapes no page of this seed draws.
+  await openControlFixture(page);
+  await expectForcedColours(page, "the fixture page");
+  const fixtureBar = page.getByRole("region", { name: "A bar with a hint and an action's panel" });
+  const narrowBar = page.getByRole("region", { name: "A narrow bar" });
+  const moreChips = control(narrowBar, CONTROL.chip).and(
+    page.getByRole("button", { name: MORE_CHIPS })
+  );
+  const holding = control(page.getByRole("region", { name: "A table" }), CONTROL.tableShell);
+  const revoke = holding.getByRole("button", { exact: true, name: "Revoke" });
+  const scrolling = control(
+    page.getByRole("region", { name: "A table that scrolls" }),
+    CONTROL.tableShell
+  );
+  const pills = page.getByRole("region", { name: "The issue page's pills" });
+  await walk([
+    own(
+      CONTROL.viewPanel,
+      "view-panel: a bar's (i) hint",
+      control(fixtureBar, CONTROL.viewPanel).and(
+        page.getByRole("button", { name: "About this list" })
+      )
+    ),
+    own(
+      CONTROL.viewPanel,
+      "view-panel: a bar's action that opens a panel",
+      control(fixtureBar, CONTROL.viewPanel).and(page.getByRole("button", { name: "Save view" }))
+    ),
+    ...(await partsIn(
+      control(fixtureBar, CONTROL.controlRow).locator("[data-chip-strip]"),
+      CONTROL.chip,
+      "chip: a bar's narrowing and its link"
+    )),
+    own(CONTROL.chip, "chip: a narrow bar's +N more", moreChips),
+    own(
+      CONTROL.searchBox,
+      "search-box: one drawn outside any bar",
+      page
+        .getByRole("region", { name: "A search box on its own" })
+        .getByRole("searchbox", { name: "Search on its own" })
+    ),
+    own(CONTROL.tableShell, "table-shell: a table whose rows hold a control, its own box", holding),
+    own(CONTROL.tableShell, "table-shell: the control a row of that table holds", revoke),
+    {
+      ...own(
+        CONTROL.tableShell,
+        "table-shell: a table whose rows hold no control, its box that scrolls",
+        scrolling
+      ),
+      // The browser's own Tab stop, which no script gives it: Tab on from the control before it.
+      reach: async () => {
+        await revoke.focus();
+        await page.keyboard.press("Tab");
+      },
+    },
+    {
+      ...own(
+        CONTROL.chip,
+        "chip: the issue page's pill, pressed",
+        pills.getByRole("button", { name: "Pressed", pressed: true })
+      ),
+      pressedMark: true,
+    },
+    own(
+      CONTROL.chip,
+      "chip: the issue page's pill, at rest",
+      pills.getByRole("button", { name: "At rest", pressed: false })
+    ),
+  ]);
+  // The chips `+N more` opens, the panel's every one.
+  await moreChips.click();
+  const morePanel = page.getByRole("dialog", { name: MORE_CHIPS });
+  await expect(morePanel, "+N more opened no panel").toBeVisible();
+  await walk(await partsIn(morePanel, CONTROL.chip, "chip: the panel of a narrow bar's +N more"));
+
+  console.log(`c-forced-colours-focus: focused ${focused} controls`);
+  testInfo.annotations.push({ description: String(focused), type: "focused controls" });
+  if (focused === 0) throw new Error("UNKNOWN: the row focused no control");
+  expect(
+    Object.values(CONTROL)
+      .filter((name) => !covered.has(name))
+      .sort(),
+    "shared controls of which no part took the keyboard's focus"
+  ).toEqual([]);
+  expect(
+    OTHER_KINDS.filter((kind) => !kinds.has(kind)),
+    "kinds of which no control took the keyboard's focus"
+  ).toEqual([]);
+});

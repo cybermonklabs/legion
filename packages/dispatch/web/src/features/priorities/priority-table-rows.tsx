@@ -31,7 +31,7 @@ export function TableBodyRow<Row_>({
   return (
     <tr
       aria-label={label}
-      className={`group align-top outline-none focus-visible:ring-2 ${focusVisibleRing} ${dragged ? selectedCardBg : ""}`}
+      className={`group align-top focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing} ${dragged ? selectedCardBg : ""}`}
       data-index={index}
       data-priority-group={row.getParentRow()?.id ?? "ungrouped"}
       data-priority-row={row.id}

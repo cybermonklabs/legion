@@ -126,7 +126,7 @@ function Choice({
     >
       <input
         checked={chosen}
-        className={`size-4 shrink-0 outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+        className={`size-4 shrink-0 focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing}`}
         name={group}
         onChange={choose}
         onClick={chosen ? pressChosen : undefined}

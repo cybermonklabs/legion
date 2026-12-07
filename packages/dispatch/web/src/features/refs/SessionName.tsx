@@ -136,15 +136,15 @@ export type AgentVariant =
       replace?: never;
     };
 
-const LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
+const LINK_CLASS = `rounded focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`;
 
 /** Navigation rails stay dark in both color schemes, unlike the page's main surfaces. */
-const RAIL_LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${railAccentText} ${railAccentHoverText}`;
+const RAIL_LINK_CLASS = `rounded focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing} ${railAccentText} ${railAccentHoverText}`;
 
 /** `LINK_CLASS` inside `NoTooltips`: the new issue page's link, in the ink with its underline,
  *  since ink beside ink says link by the underline alone; the focus ring stays `main`'s, the
  *  application's one focus indicator. */
-const PAGE_LINK_CLASS = `rounded outline-none focus-visible:ring-2 ${focusVisibleRing} ${pageInkText} underline`;
+const PAGE_LINK_CLASS = `rounded focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing} ${pageInkText} underline`;
 
 const MARK_CLASS = "mr-1 inline-block h-2 w-2 shrink-0 rounded-full align-middle";
 

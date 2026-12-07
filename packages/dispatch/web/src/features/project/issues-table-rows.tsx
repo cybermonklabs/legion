@@ -55,7 +55,7 @@ export function IssueRow({
   return (
     <tr
       aria-label={`${issue.key} ${issue.title}`}
-      className={`group align-top outline-none focus-visible:ring-2 ${focusVisibleRing} ${changed ? selectedCardBg : ""}`}
+      className={`group align-top focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing} ${changed ? selectedCardBg : ""}`}
       data-index={index}
       data-issue-group={row.getParentRow()?.id ?? "ungrouped"}
       data-issue-row={issue.key}

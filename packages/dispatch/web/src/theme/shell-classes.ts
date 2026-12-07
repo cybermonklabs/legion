@@ -39,6 +39,16 @@ export const textMutedHoverToSecondary = "text-ink-muted hover:text-ink-secondar
 export const kbdHint = `${surfaceMutedBg} ${textMutedOnSurfaceMuted}`;
 export const borderDefault = "border-line";
 export const borderStrong = "border-line-strong";
+/** The colour of the keyboard's focus ring. The ring is a `box-shadow`, and forced colours remove
+ *  every `box-shadow`, so a control that draws the ring (`focus-visible:ring-2`) in place of the
+ *  browser's outline takes `focus-visible:outline-hidden`: no outline in ordinary colours, and
+ *  under forced colours an outline while the control has keyboard focus and no focus fallback at
+ *  rest. A wrapper that draws the ring of a control inside it takes
+ *  `has-focus-visible:outline-hidden` (`hasFocusVisibleRing`). A focus mark that forced colours
+ *  flatten in another way - a field's border colour (`focus:border-*`), a row's background - takes
+ *  `outline-hidden` under the same condition as that mark. A control that names this colour with
+ *  no ring width keeps the browser's own outline. `e2e/forced-colours-focus.e2e.ts` reads these
+ *  under forced colours. */
 export const focusVisibleRing = "focus-visible:ring-focus";
 /** Decorative highlight for an agent pane that can receive a dragged row: the focus accent's
  *  rule and ring, and a wash of `rail-badge`'s `sky-500`, which is fixed in both schemes, as

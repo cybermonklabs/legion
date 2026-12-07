@@ -240,7 +240,7 @@ export const focusWithinBorder = "focus-within:border-focus";
 export const focusRing = "focus:ring-focus";
 /** `focusVisibleRing` for a wrapper whose focusable control is invisible inside it (e.g. a
  * native `<select>` laid over a badge): the ring shows on the wrapper when the control has
- * keyboard focus. */
+ * keyboard focus, beside `has-focus-visible:outline-hidden` for forced colours. */
 export const hasFocusVisibleRing = "has-focus-visible:ring-focus";
 export const cardHoverBorder = "hover:border-accent-soft";
 /** The `cardHoverBorder` accent while the button can be pressed: `not-refused:` (`styles.css`)
@@ -249,9 +249,11 @@ export const cardHoverBorder = "hover:border-accent-soft";
 export const enabledCardHoverBorder = "not-refused:hover:border-accent-soft";
 export const controlHoverBorder = "hover:border-accent";
 /** The pressed chip's mark under forced colours, where the system draws every chip's fill and
- * border alike. The system's text colour gives the selected chip a visible outline. */
+ * border alike. The system's text colour gives the selected chip a visible outline, 2 px wide.
+ * That outline takes the place of the browser's focus outline, so while the pressed chip has
+ * keyboard focus the outline is 4 px wide, and its focus differs from its pressed mark. */
 export const forcedColorsPressedOutline =
-  "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText]";
+  "forced-colors:aria-pressed:outline-2 forced-colors:aria-pressed:outline-offset-2 forced-colors:aria-pressed:outline-[CanvasText] forced-colors:aria-pressed:focus-visible:outline-4";
 
 registerText("focus ring on canvas", FOCUS_ACCENT, CANVAS, 3);
 registerText("focus ring on surface", FOCUS_ACCENT, SURFACE, 3);
@@ -999,7 +1001,7 @@ export const pageStateText = {
 export const pageComposer = {
   answering:
     "border-page-waiting shadow-[0_0_0_1px_var(--color-page-waiting),0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-waiting",
-  box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink",
+  box: "group flex min-w-0 flex-col gap-[3px] rounded-[10px] border border-page-hair bg-page-paper py-[5px] pr-1.5 pl-3 shadow-[0_2px_12px_var(--color-composer-shadow)] focus-within:border-page-ink focus-within:outline-hidden",
   // The kinds' chips, which `components/Chip.tsx` draws as its composer kind shape
   // (`ChipPageShape`): the shape here, and the kind's colours at rest and while pressed.
   chip: "inline-flex items-center gap-1 rounded-full border px-2 text-xs leading-5 font-semibold max-[761px]:hidden max-[761px]:group-focus-within:inline-flex",

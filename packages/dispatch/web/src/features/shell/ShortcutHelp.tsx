@@ -175,7 +175,7 @@ export function ShortcutHelp({
           </div>
           <section
             aria-label="Keyboard shortcuts"
-            className={`overflow-y-auto p-3 outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`}
+            className={`overflow-y-auto p-3 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`}
             // biome-ignore lint/a11y/noNoninteractiveTabindex: the scrollable shortcuts need a Tab stop so keyboard readers can scroll them (WCAG 2.1.1).
             tabIndex={0}
           >

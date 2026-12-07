@@ -175,7 +175,7 @@ export function PaneFrame({
           substring: each of the two names matches only itself. */}
       <section
         aria-label="Question body"
-        className={`min-h-0 flex-1 overflow-y-auto outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+        className={`min-h-0 flex-1 overflow-y-auto focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing}`}
         data-inbox-pane-scroller=""
         data-testid="inbox-pane-scroller"
         ref={scroller}

@@ -159,7 +159,7 @@ export function ReadingView({
       <div className="flex items-center">
         <button
           aria-label="Back to the Inbox list"
-          className={`inline-flex min-h-11 items-center gap-1 rounded text-sm font-medium outline-none focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`}
+          className={`inline-flex min-h-11 items-center gap-1 rounded text-sm font-medium focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing} ${linkText} ${linkHoverText}`}
           data-inbox-back=""
           onClick={onBack}
           type="button"

@@ -1,6 +1,7 @@
 /** @stack real asserts inside the live document editor */
 import { answerAsk, createComment, createIssue, createProject } from "./api";
 import { documentEditor, indexedBlockAsk } from "./editor";
+import { steadyShotOf } from "./steady-shot";
 import { expect, type Locator, type Page, test } from "./test";
 import { centerOf } from "./touch";
 import { withAlice } from "./users";
@@ -80,51 +81,11 @@ const BACKGROUND_RING = 2;
 /** How far a pixel's largest colour channel must stand from the background to count as ink. */
 const INK_CONTRAST = 96;
 
-/** How many shots of a box are taken, at most, waiting for two in a row to match. */
-const STEADY_SHOT_ATTEMPTS = 10;
-
-type Rect = { height: number; width: number; x: number; y: number };
-
-/** A shot of `box` padded by `BOX_SHOT_PADDING` on every side, with the box's rect and the clip
- *  shot, both in CSS pixels of the viewport. The clip is widened to whole CSS pixels, so its shot
- *  maps back to it exactly at any whole device pixel ratio. The shot is taken once two in a row
- *  match with the box in the same place: the page can shift for a frame between reading the box's
- *  rect and the shot, which would then show whatever passed under the box. */
-async function steadyShotOf(box: Locator): Promise<{ clip: Rect; rect: Rect; shot: Buffer }> {
-  let previous: { rect: Rect; shot: Buffer } | undefined;
-  for (let attempt = 0; attempt < STEADY_SHOT_ATTEMPTS; attempt++) {
-    await box.scrollIntoViewIfNeeded();
-    // The scroll above waited for the box to be visible and still, so its rect is there.
-    const rect = await box.boundingBox();
-    if (rect === null) throw new Error("the checkbox is not on the page");
-    const x = Math.floor(rect.x - BOX_SHOT_PADDING);
-    const y = Math.floor(rect.y - BOX_SHOT_PADDING);
-    const clip = {
-      height: Math.ceil(rect.y + rect.height + BOX_SHOT_PADDING) - y,
-      width: Math.ceil(rect.x + rect.width + BOX_SHOT_PADDING) - x,
-      x,
-      y,
-    };
-    const shot = await box.page().screenshot({ animations: "disabled", clip });
-    if (
-      previous?.shot.equals(shot) &&
-      previous.rect.x === rect.x &&
-      previous.rect.y === rect.y &&
-      previous.rect.width === rect.width &&
-      previous.rect.height === rect.height
-    ) {
-      return { clip, rect, shot };
-    }
-    previous = { rect, shot };
-  }
-  throw new Error(`the checkbox never held still for two shots in ${STEADY_SHOT_ATTEMPTS}`);
-}
-
 /** The share of the middle of `box` (its rect inset by a quarter on every side) that is ink: pixels
  *  whose largest channel differs from the background by `INK_CONTRAST` or more. The background is
  *  the per-channel median of the outermost `BACKGROUND_RING` device pixels of the box's shot. */
 async function inkedShareOfMiddle(box: Locator): Promise<number> {
-  const { clip, rect, shot } = await steadyShotOf(box);
+  const { clip, rect, shot } = await steadyShotOf(box, BOX_SHOT_PADDING, "the checkbox");
   // The page decodes the PNG.
   return box.page().evaluate(
     async ({ base64, clip, contrast, rect, ring }) => {

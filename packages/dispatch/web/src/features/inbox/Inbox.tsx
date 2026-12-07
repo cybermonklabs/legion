@@ -400,7 +400,7 @@ function InboxRowShell({
        biome-ignore lint/a11y/useKeyWithClickEvents: explained just above. */
     <li
       aria-current={selected ? "true" : undefined}
-      className={`group rounded-xl outline-none focus-visible:ring-2 ${focusVisibleRing} ${
+      className={`group rounded-xl focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing} ${
         selected ? surfaceMutedBg : ""
       }`}
       data-dd-action-name={onSelect === undefined ? undefined : "Inbox open"}

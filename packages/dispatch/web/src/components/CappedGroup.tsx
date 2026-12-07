@@ -108,7 +108,7 @@ export function CappedGroup({
         aria-label={
           open ? `Show fewer ${label}` : `+${hidden}, show all ${entries.length} ${label}`
         }
-        className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full outline-none focus-visible:ring-2 ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
+        className={`inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full focus-visible:outline-hidden focus-visible:ring-2 ${textSecondaryHoverToPrimary} ${focusVisibleRing}`}
         data-layout-more={list === undefined ? "" : undefined}
         onClick={() => setOpen(!open)}
         type="button"

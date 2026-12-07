@@ -65,7 +65,7 @@ export function IssueRouteControl({
   const routeControl = (name: ReactNode) => (
     <button
       aria-label={routeLabel}
-      className={`inline-flex min-h-11 max-w-full min-w-0 items-center rounded-[7px] text-left text-sm [overflow-wrap:anywhere] outline-none focus-visible:ring-2 disabled:cursor-not-allowed md:min-h-0 ${ROW_LINK} ${pageInkText} ${focusVisibleRing}`}
+      className={`inline-flex min-h-11 max-w-full min-w-0 items-center rounded-[7px] text-left text-sm [overflow-wrap:anywhere] focus-visible:outline-hidden focus-visible:ring-2 disabled:cursor-not-allowed md:min-h-0 ${ROW_LINK} ${pageInkText} ${focusVisibleRing}`}
       disabled={isClosed}
       onClick={onEdit}
       ref={controlRef}

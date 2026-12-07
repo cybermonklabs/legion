@@ -37,7 +37,7 @@ export function CollapsedColumn({
   return (
     <section
       aria-label={`${label} (collapsed)`}
-      className={`w-10 shrink-0 snap-start outline-none focus-visible:ring-2 ${focusVisibleRing}`}
+      className={`w-10 shrink-0 snap-start focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing}`}
       data-board-column={column.status}
       data-board-lane={lane === undefined ? undefined : laneKey(lane)}
       ref={setNodeRef}

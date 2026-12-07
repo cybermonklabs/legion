@@ -26,7 +26,9 @@ export function EmptyState({
   tabIndex?: -1;
 }): ReactNode {
   const focusRing =
-    tabIndex === undefined ? "" : ` outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+    tabIndex === undefined
+      ? ""
+      : ` focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing}`;
   return (
     <section
       {...marks}

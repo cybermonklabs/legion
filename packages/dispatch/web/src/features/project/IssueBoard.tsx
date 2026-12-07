@@ -99,7 +99,7 @@ const ISSUE_LINK = "[data-issue-link]";
 const COLUMN_SELECTOR = "[data-board-column]";
 
 /** The focus ring every board focus target draws: cards, columns and rails alike. */
-const boardFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+const boardFocusRing = `focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing}`;
 
 function cardAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, CARD_SELECTOR);

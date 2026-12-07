@@ -55,7 +55,7 @@ export function WorkspaceSeparator({
       aria-valuemin={min}
       aria-valuenow={value}
       aria-valuetext={valueText}
-      className={`m-0 touch-none cursor-col-resize border-0 border-l focus-visible:outline-none focus-visible:ring-2 ${borderDefault} ${focusVisibleRing} ${className}`}
+      className={`m-0 touch-none cursor-col-resize border-0 border-l focus-visible:outline-hidden focus-visible:ring-2 ${borderDefault} ${focusVisibleRing} ${className}`}
       data-testid={id}
       onDoubleClick={onReset}
       onLostPointerCapture={() => {

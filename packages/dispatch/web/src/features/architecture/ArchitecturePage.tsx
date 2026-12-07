@@ -70,7 +70,7 @@ import {
 } from "./logic/architecture-model";
 
 const ROW_SELECTOR = "[data-component-row]";
-const rowFocusRing = `outline-none focus-visible:ring-2 ${focusVisibleRing}`;
+const rowFocusRing = `focus-visible:outline-hidden focus-visible:ring-2 ${focusVisibleRing}`;
 
 function rowAround(node: Element | null): HTMLElement | null {
   return closestMatching(node, ROW_SELECTOR);

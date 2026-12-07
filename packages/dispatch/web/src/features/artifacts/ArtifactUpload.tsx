@@ -779,7 +779,7 @@ export function ArtifactUploadStaging({
       </span>
       <input
         aria-label="Summary (optional)"
-        className={`min-h-11 min-w-40 flex-1 rounded-lg border px-3 py-2 text-sm outline-none ${inputClasses(true)}`}
+        className={`min-h-11 min-w-40 flex-1 rounded-lg border px-3 py-2 text-sm focus:outline-hidden ${inputClasses(true)}`}
         disabled={upload.summaryHeld}
         onChange={(event) => upload.setSummary(event.target.value)}
         placeholder="Summary (optional)"

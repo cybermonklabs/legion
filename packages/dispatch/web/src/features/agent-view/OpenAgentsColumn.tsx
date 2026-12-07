@@ -56,7 +56,7 @@ import {
 } from "./workspace-width";
 
 const OPEN_AGENTS_ID = "open-agents-list";
-const BUTTON = `flex size-8 shrink-0 items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2 ${railHoverBg} ${focusVisibleRing}`;
+const BUTTON = `flex size-8 shrink-0 items-center justify-center rounded focus-visible:outline-hidden focus-visible:ring-2 ${railHoverBg} ${focusVisibleRing}`;
 
 const sortableRowId = (sessionId: string) => `agent-row:${sessionId}`;
 
@@ -72,7 +72,7 @@ export function WorkspaceEmptyLine({
     <p
       className={
         inColumn
-          ? `rounded px-1 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`
+          ? `rounded px-1 text-xs focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing}`
           : "text-sm"
       }
       ref={ref}
@@ -147,7 +147,7 @@ function OpenAgentRow({
   return (
     <li
       aria-current={active ? "true" : undefined}
-      className={`flex min-w-0 flex-col rounded px-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${active ? railActiveBg : ""} ${isDragging ? "opacity-50" : ""}`}
+      className={`flex min-w-0 flex-col rounded px-1.5 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-inset ${focusVisibleRing} ${active ? railActiveBg : ""} ${isDragging ? "opacity-50" : ""}`}
       {...{ [OPEN_AGENT_ATTRIBUTE]: sessionId }}
       data-pane-assignment={pane}
       data-testid="open-agent-row"

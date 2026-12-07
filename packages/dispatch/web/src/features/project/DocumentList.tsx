@@ -128,7 +128,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         >
           Summary (optional)
           <input
-            className={`mt-1 block w-full rounded-lg px-3 py-2 font-normal outline-none ${inputClasses(true)}`}
+            className={`mt-1 block w-full rounded-lg border px-3 py-2 font-normal focus:outline-hidden ${inputClasses(true)}`}
             id="artifact-summary"
             onChange={(event) => upload.setSummary(event.target.value)}
             value={upload.summary}
