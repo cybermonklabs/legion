@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/docnumbers"
 )
 
-// Every count the two documents of the connection-count check state of this package's pools,
+// Every count the documents of the connection-count check state of this package's pools,
 // held to the constant that decides it, from the shared pool to the listeners, with the sum's own
 // terms, the per-process total and the two-process ceiling beside them. Three rounds of
 // dispatch://INFRA-558 went to one class: a constant is raised, every test of both sides stays
@@ -42,7 +42,7 @@ import (
 // listenerConnections is caught by the first term and by the sentences that state the total, so
 // the ordinal left alone costs that raise nothing.
 //
-// Keep it to the counts these two documents state of this package. A number another package
+// Keep it to the counts these documents state of this package. A number another package
 // owns belongs to that package's own registration (the heartbeat and the live window are
 // internal/dispatch/processes'), and a number of something else - a migration version, a review
 // round - belongs to no entry anywhere here.

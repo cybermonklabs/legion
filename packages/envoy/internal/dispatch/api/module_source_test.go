@@ -60,8 +60,7 @@ var sharedModuleSources = sync.OnceValues(func() ([]moduleSource, error) { retur
 // moduleSources reads and parses every non-test Go file of the envoy module, not just the
 // Dispatch server: the broker's owner locks live in internal/events, and a future caller could
 // lock one of these rows from anywhere. Test sources hold these strings deliberately - the
-// upload regressions and the sabotage copies a red proof makes - so they are skipped, and so is
-// every testdata directory, whose fixture repositories the go tool never builds.
+// upload regressions and the sabotage copies a red proof makes - so they are skipped.
 func moduleSources(t *testing.T) []moduleSource {
 	t.Helper()
 	sources, err := sharedModuleSources()
@@ -79,8 +78,9 @@ func scanModuleSources(root string) ([]moduleSource, error) {
 			return err
 		}
 		if entry.IsDir() {
-			// The go tool never builds a testdata directory: the fixture repositories there, such
-			// as sqlcheck's, hold SQL that no process of the module runs.
+			// A package pattern with `...` leaves out every testdata directory, so no build of the
+			// module's programs includes one; what a test builds from one is a test program, as the
+			// skipped _test.go files are.
 			if entry.Name() == "testdata" {
 				return filepath.SkipDir
 			}
