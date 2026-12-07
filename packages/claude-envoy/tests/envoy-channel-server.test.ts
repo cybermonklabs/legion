@@ -362,8 +362,8 @@ async function paneSendHarness(
   const modCalls: ModCallName[] = []
   const firstWrite = Promise.withResolvers<void>()
   const secondWrite = Promise.withResolvers<void>()
-  const notifier: ChannelNotifier = {
-    async notification(notification) {
+  const notifier = {
+    async notification(notification: ChannelNotification): Promise<"taken"> {
       switch (writes.push(notification)) {
         case 1:
           await firstWrite.promise
@@ -372,6 +372,7 @@ async function paneSendHarness(
           await secondWrite.promise
           break
       }
+      return "taken"
     },
   }
   const server = Bun.serve({
@@ -450,11 +451,12 @@ async function paneSendHarness(
                 sideTurns.push(question)
                 return question
               },
-              deliver: ({ content, dispatchMessageId }) =>
-                notifier.notification({
+              deliver: async ({ content, dispatchMessageId }) => {
+                await notifier.notification({
                   content,
                   ...(dispatchMessageId === undefined ? {} : { eventId: dispatchMessageId }),
-                }),
+                })
+              },
               expect: () => undefined,
             })
           }

@@ -305,8 +305,8 @@ jobs:
         working-directory: packages/dispatch
       - name: Build the Dispatch server
         # Dispatch A's; run-server.sh builds it too, inside the harness's wait for each server's
-        # report (e2e/harness-start.ts's `serving`, which sets no bound of its own); built here, A
-        # finds it current and starts in seconds.
+        # report (`packages/dispatch/e2e/harness-start.ts#serving`, which sets no bound of its
+        # own); built here, A finds it current and starts in seconds.
         run: go build -o ./dispatch-e2e ./cmd/dispatch
         working-directory: packages/envoy
       - name: Install Playwright Chromium
