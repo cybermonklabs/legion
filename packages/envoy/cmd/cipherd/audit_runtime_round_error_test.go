@@ -29,6 +29,29 @@ var auditSQLState = regexp.MustCompile(`\(SQLSTATE ([0-9A-Z]{5})\)`)
 // own refusal: a word of its source, never of the row.
 var auditProjectionCode = regexp.MustCompile(`audit projection: ([a-z0-9_]+) at output byte [0-9]+`)
 
+// auditBatchPosition is the batch's refusal of a row that does not follow its last position
+// (auditexport.Batch.Add): the row's position and the batch's, each a phase letter and its
+// fixed-width transaction and audit ids.
+var auditBatchPosition = regexp.MustCompile(`audit archive row ([a-z])-([0-9]{20}-[0-9]{19}): not after the batch's last position ([a-z])-([0-9]{20}-[0-9]{19})`)
+
+// auditBatchPositionClass is every class auditBatchPositionRelation names.
+var auditBatchPositionClass = regexp.MustCompile(`^batch-position-(same|behind|ahead)-[a-z]{2}$`)
+
+// auditBatchPositionRelation is the class of a batch-position refusal: how the refused row's
+// position stands to the batch's last one, the same, behind it, or after it in the order the text
+// gives, which leaves a row of another generation as the refusal's one cause, then the two
+// phases' letters. It keeps neither position.
+func auditBatchPositionRelation(m []string) string {
+	relation := "same"
+	switch strings.Compare(m[1]+m[2], m[3]+m[4]) {
+	case -1:
+		relation = "behind"
+	case 1:
+		relation = "ahead"
+	}
+	return "batch-position-" + relation + "-" + m[1] + m[3]
+}
+
 // auditRoundErrorClasses are the classes auditRoundErrorClass names after a SQLSTATE, each with
 // the text it is matched by, first match winning. Where this module or the standard library names
 // the error, the text is that error's own, which a wrapping error carries as errors.Is matches it:
@@ -104,15 +127,19 @@ func auditFormatWords(err string) string {
 }
 
 // auditRoundErrorClass classifies a failed round's logged error and keeps none of its values:
-// "sqlstate-" and the code of the first `(SQLSTATE XXXXX)` it carries, otherwise the first class
-// of auditRoundErrorClasses whose text it holds, otherwise "projection-" and the pure
-// projection's code, otherwise "other:" and its format words; "" for no error.
+// "sqlstate-" and the code of the first `(SQLSTATE XXXXX)` it carries, otherwise the batch's
+// position refusal by its relation (auditBatchPositionRelation), otherwise the first class of
+// auditRoundErrorClasses whose text it holds, otherwise "projection-" and the pure projection's
+// code, otherwise "other:" and its format words; "" for no error.
 func auditRoundErrorClass(err string) string {
 	if err == "" {
 		return ""
 	}
 	if code := auditSQLState.FindStringSubmatch(err); code != nil {
 		return "sqlstate-" + code[1]
+	}
+	if m := auditBatchPosition.FindStringSubmatch(err); m != nil {
+		return auditBatchPositionRelation(m)
 	}
 	for _, c := range auditRoundErrorClasses {
 		if strings.Contains(err, c.text) {
@@ -185,6 +212,10 @@ func TestAuditRoundErrorClassKeepsNoValueOfTheText(t *testing.T) {
 		{"audit generation 0b1c: something no class names", "other:audit generation something no class names"},
 		{fmt.Sprintf("audit generation 0b1c: audit archive row 1/7: fixture %q at https://stand.internal.example/b/k?x=1 user=audit: %s token_%s failed",
 			"caller text", exportAWSShape, strings.Repeat("Z", 12)), "other:audit generation audit archive row fixture at https failed"},
+		{"audit generation 0b1c: audit archive row " + exportPosition('x', 4681, 8) + ": not after the batch's last position " + exportPosition('x', 4681, 8), "batch-position-same-xx"},
+		{"audit generation 0b1c: audit archive row " + exportPosition('x', 4681, 7) + ": not after the batch's last position " + exportPosition('x', 4681, 8), "batch-position-behind-xx"},
+		{"audit generation 0b1c: audit archive row " + exportPosition('x', 4682, 1) + ": not after the batch's last position " + exportPosition('x', 4681, 8), "batch-position-ahead-xx"},
+		{"audit generation 0b1c: audit archive row " + exportPosition('l', 0, 9) + ": not after the batch's last position " + exportPosition('x', 4681, 8), "batch-position-behind-lx"},
 	} {
 		got := auditRoundErrorClass(c.err)
 		if got != c.want {
@@ -194,9 +225,16 @@ func TestAuditRoundErrorClassKeepsNoValueOfTheText(t *testing.T) {
 		known := got == "" || strings.HasPrefix(got, auditRoundErrorOther+":") && words == auditFormatWords(words) && !strings.ContainsAny(words, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\"'/_.=?-") ||
 			strings.HasPrefix(got, "sqlstate-") && auditSQLState.MatchString("(SQLSTATE "+strings.TrimPrefix(got, "sqlstate-")+")") ||
 			strings.HasPrefix(got, "projection-") && auditProjectionCode.MatchString("audit projection: "+strings.TrimPrefix(got, "projection-")+" at output byte 0") ||
+			auditBatchPositionClass.MatchString(got) ||
 			slices.ContainsFunc(auditRoundErrorClasses, func(k struct{ class, text string }) bool { return k.class == got })
 		if !known {
 			t.Errorf("auditRoundErrorClass(%q) = %q, which is no fixed class", c.err, got)
 		}
 	}
+}
+
+// exportPosition is a cursor position as audit.Cursor.Position writes it: the phase letter, then
+// the transaction id and the audit id, zero-padded to their fixed widths.
+func exportPosition(phase byte, xact, id uint64) string {
+	return fmt.Sprintf("%c-%020d-%019d", phase, xact, id)
 }
