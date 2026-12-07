@@ -349,7 +349,7 @@ function completionPhaseOf(input: HandoffReportInput): LegionPhase {
   if (input.completionPhase !== undefined) return input.completionPhase;
   const { role, phase } = input;
   const worker = phase === "step" ? input.stepRole : PHASE_WORKER[phase];
-  if (worker !== undefined && worker === role) return phase;
+  if (worker === role) return phase;
   throw new Error(
     `handoff_complete cannot tell which phase the ${role}'s completion is of: the daemon's record names no completionPhase for this claim, and the issue stands in ${phase}, which the ${role} does not work. A daemon before contract entry 20261207105549_completion-phase names none: upgrade the Legion daemon, then complete again. A daemon from that entry names none only for a claim that runs no run at the issue's generation, which has no phase of it to complete`
   );

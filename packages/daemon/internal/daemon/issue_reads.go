@@ -280,23 +280,13 @@ func judgedTask(stored *record.StoredPlan, implementer, named string) (record.Pl
 }
 
 // implementerTask is the task of the run of issue the implementer works now or worked last, among
-// runs, the latest run of each place of the issue (record.Store.Runs): its open run (record.Run.Role,
-// record.RunOpen), else its run at the issue's generation whose start came last; "" where it ran none.
+// runs, the latest run of each place of the issue (record.Store.Runs, record.RoleLastRun); "" where
+// it ran none at the issue's generation.
 func implementerTask(issue record.Issue, runs []record.Run) string {
-	var task string
-	var last time.Time
-	for _, run := range runs {
-		if run.Role != claim.RoleImplementer || run.Ref.Generation() != issue.Generation {
-			continue
-		}
-		if run.Mark == record.RunOpen {
-			return run.Ref.Task().String()
-		}
-		if task == "" || run.StartedAt.After(last) {
-			task, last = run.Ref.Task().String(), run.StartedAt
-		}
+	if run, ok := record.RoleLastRun(runs, issue.Generation, claim.RoleImplementer); ok {
+		return run.Ref.Task().String()
 	}
-	return task
+	return ""
 }
 
 // implementerDecides says whether the implementer's run can change what judgedTask answers for

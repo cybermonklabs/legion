@@ -73,7 +73,7 @@ func (s TaskScope) placedAt() phase.Phase {
 // heldFor says whether s's task stands held for reason.
 func (s TaskScope) heldFor(reason record.HoldReason) bool {
 	at, hold := s.standing()
-	return at == phase.Held && hold != nil && hold.Reason == reason
+	return record.HeldForOf(at, hold, reason)
 }
 
 // workPhase is the phase the worker of s's task works where the task stands (Walk.workPhase): the

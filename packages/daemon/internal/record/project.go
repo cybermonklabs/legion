@@ -226,7 +226,7 @@ func StandsAt(issue Issue) phase.Phase {
 // StandsAtOf is StandsAt over a standing, at with hold, read for no issue: the workflow's
 // standing of one task (workflow's TaskScope.standsAt), which no copy of the issue carries.
 func StandsAtOf(at phase.Phase, hold *Hold) phase.Phase {
-	if at == phase.Held && hold != nil && hold.Reason == HoldForChildren {
+	if HeldForOf(at, hold, HoldForChildren) {
 		return phase.Retro
 	}
 	return PlacedAtOf(at, hold)
@@ -363,7 +363,13 @@ func BasisAcceptance(ctx context.Context, store Store, tx pgx.Tx, ancestor strin
 
 // HeldFor says whether issue stands in held for reason.
 func HeldFor(issue Issue, reason HoldReason) bool {
-	return issue.Phase == phase.Held && issue.Hold != nil && issue.Hold.Reason == reason
+	return HeldForOf(issue.Phase, issue.Hold, reason)
+}
+
+// HeldForOf is HeldFor over a standing, at with hold, read for no issue (StandsAtOf, RunningOf,
+// workflow's TaskScope.heldFor).
+func HeldForOf(at phase.Phase, hold *Hold, reason HoldReason) bool {
+	return at == phase.Held && hold != nil && hold.Reason == reason
 }
 
 // HeldForChildren says whether issue is a parent held before its retro for the issues beneath it

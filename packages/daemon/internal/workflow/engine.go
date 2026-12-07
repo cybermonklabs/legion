@@ -4702,12 +4702,20 @@ func roleRowIn(rows []record.PhaseRow, w Walk, role claim.Role) (record.PhaseRow
 // worker is the role's own claim (claim.NewToken), the claim the role's start runs under. Of roles,
 // claim.NewToken refuses only a name claim.IsRole refuses.
 func StepWorker(project, issue string, step record.RunningStep, runs []record.Run) (claim.Token, error) {
-	if run, open := record.RunOfStep(runs, issue, step); open {
+	run, open := record.RunOfStep(runs, issue, step)
+	return runWorker(project, issue, step.Role, run, open)
+}
+
+// runWorker is the claim of run, where found and run names a claim of project
+// (record.Run.ClaimOf), else role's own claim (claim.NewToken): the one fallback of StepWorker,
+// roleWorker and issueRoleLastWorker.
+func runWorker(project, issue string, role claim.Role, run record.Run, found bool) (claim.Token, error) {
+	if found {
 		if token, ours := run.ClaimOf(project); ours {
 			return token, nil
 		}
 	}
-	return claim.NewToken(project, issue, step.Role)
+	return claim.NewToken(project, issue, role)
 }
 
 // roleWorker is the claim of the agent that works role's step of issue, read from runs, the open
@@ -4719,12 +4727,8 @@ func StepWorker(project, issue string, step record.RunningStep, runs []record.Ru
 // or the run names another project's claim, no run is the role's, and its worker is its own claim
 // (claim.NewToken), the claim a start of the role runs under.
 func roleWorker(project, issue string, role claim.Role, runs []record.Run) (claim.Token, error) {
-	if run, open := record.RunOfRole(runs, issue, role); open {
-		if token, ours := run.ClaimOf(project); ours {
-			return token, nil
-		}
-	}
-	return claim.NewToken(project, issue, role)
+	run, open := record.RunOfRole(runs, issue, role)
+	return runWorker(project, issue, role, run, open)
 }
 
 // issueRoleWorker is roleWorker of role on issue, over the issue's open runs as tx reads them now,
@@ -4742,14 +4746,13 @@ func issueRoleWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue r
 }
 
 // issueRoleLastWorker is the claim of the agent that works role's step of issue now or worked it
-// last: the claim of the run of issue at its generation that role works (record.Run.Role), among
-// the latest run of each place (record.Store.Runs), the open one where one is, else the one whose
-// start came last, where it is a claim of the issue's project (record.Run.ClaimOf); else the role's
-// own claim (claim.NewToken). A retro of no phase is run by the agent that worked its role's step,
-// a step that is over by then, after the close or at the move into merging (retroAgent), so the
-// role's open run alone would miss a keyed agent's claim there; and the readers that compare a
-// role's worker with that retro's agent read the same rule (retroHoldsRole, stopIssueAfterRetro),
-// which answers the retro's own open run, of the same role, while it runs.
+// last: the claim of the run of issue at its generation that role works (record.RoleLastRun, among
+// the latest run of each place, record.Store.Runs), where it is a claim of the issue's project
+// (runWorker); else the role's own claim. A retro of no phase is run by the agent that worked its
+// role's step, a step that is over by then, after the close or at the move into merging
+// (retroAgent), so the role's open run alone would miss a keyed agent's claim there; and the
+// readers that compare a role's worker with that retro's agent read the same rule (retroHoldsRole,
+// stopIssueAfterRetro), which answers the retro's own open run, of the same role, while it runs.
 func issueRoleLastWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
@@ -4759,26 +4762,8 @@ func issueRoleLastWorker(ctx context.Context, store record.Store, tx pgx.Tx, iss
 	if err != nil {
 		return "", err
 	}
-	var last record.Run
-	found := false
-	for _, run := range runs {
-		if run.Role != role || run.Ref.Generation() != issue.Generation {
-			continue
-		}
-		if run.Mark == record.RunOpen {
-			last, found = run, true
-			break
-		}
-		if !found || run.StartedAt.After(last.StartedAt) {
-			last, found = run, true
-		}
-	}
-	if found {
-		if token, ours := last.ClaimOf(project); ours {
-			return token, nil
-		}
-	}
-	return claim.NewToken(project, issue.Key, role)
+	last, found := record.RoleLastRun(runs, issue.Generation, role)
+	return runWorker(project, issue.Key, role, last, found)
 }
 
 // issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch

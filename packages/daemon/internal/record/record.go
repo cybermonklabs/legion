@@ -1287,7 +1287,7 @@ func RunningOf(stands PhaseCopy, planned bool, rows []pods.RunningRow) []Running
 		}
 		return []RunningStep{{Task: plan.DefaultTask, Place: place, Role: role, Phase: at, Agent: PlaceAgent(PlanStep{}, false, role)}}
 	}
-	beforeRetro := stands.Phase == phase.Held && stands.Hold != nil && stands.Hold.Reason == HoldForChildren
+	beforeRetro := HeldForOf(stands.Phase, stands.Hold, HoldForChildren)
 	var steps []RunningStep
 	for _, row := range rows {
 		if beforeRetro && row.Kind == PlaceMerge {

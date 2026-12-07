@@ -2942,17 +2942,19 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 }
 
 // EntryFence is the one rule a phase completion's entry is held to, and the refusal it answers,
-// nil when the completion goes on. Two judges ask it, each on its own read of the role's phases
-// row: the completion route on its read, before the fact (api's answerCompletion), which is the
-// early refusal, and the workflow's handoff on the row the fact's own transaction reads (workflow's
-// Engine.handoff), which refuses a completion of an entry raised between the two reads. entry is
-// the entry the claim's worker is on (HandoffComplete.Entry), current the entry the role's phases
-// row names (record.PhaseRow.Entry), and movedBack whether the move that raised it was a move back
-// (record.PhaseRow.EntryMovedBack); issue is the record as the same read holds it, its running
-// steps among it, at the phase the completion's task stands at as that judge reads it (the
-// workflow's scope of the task, TaskScope.at; the route's position of it), never the copy of the
-// issue's phase the record keeps, pr the pull request it holds, and pending the claim's queued
-// task, which only the route reads.
+// nil when the completion goes on. Two judges ask it, each on its own read of the run whose start
+// raised the entry the role stands on: the completion route on its read, before the fact (api's
+// answerCompletion, through completionPosition.roleEntry), which is the early refusal, and the
+// workflow's handoff on the run the fact's own transaction reads (workflow's Engine.handoff,
+// through entryRunOn), which refuses a completion of an entry raised between the two reads. entry
+// is the entry the claim's worker is on (HandoffComplete.Entry), current the entry that run's
+// start raised (record.RunEntry.Entry; for the architect, which runs no step, its own phases row's
+// entry, record.ArchitectRow), and movedBack whether the move that raised it was a move back
+// (record.RunEntry.MovedBack); issue is the record as the same read holds it, its running steps
+// among it, at the phase the completion's task stands at as that judge reads it (the workflow's
+// scope of the task, TaskScope.at; the route's position of it), never the copy of the issue's
+// phase the record keeps, pr the pull request it holds, and pending the claim's queued task, which
+// only the route reads.
 //
 // Like a completion of a run that is over (HANDOFF_STALE_GENERATION), a completion of a phase
 // entry the issue's phase has moved past is refused, and for the reason the run alone cannot
@@ -2973,8 +2975,9 @@ func NoStepOfPlan(role claim.Role, issue string) *Refusal {
 //
 // Where the two differ, the rule first asks whether the role works at, the phase the task stands
 // at, a running step of the role standing there (record.Issue.RunsAt), because the entry it
-// compares is the role's own row's, which stays where the role's last phase
-// left it. A claim can still serve an earlier entry after the issue has left the role's phase: a
+// compares is the role's entry now where the task gives the role no place there
+// (record.EntryRunAt, RoleEntryRun), which stays where the role's last phase left it. A claim can
+// still serve an earlier entry after the issue has left the role's phase: a
 // taken completion always moves the phase on, so a behind completion taken here leaves its claim
 // serving the entry it was behind on, and an issue can leave the phase again before a turn that
 // outlived an earlier entry reports. A completion from such a claim — the taken one sent again

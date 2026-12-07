@@ -195,6 +195,26 @@ func RunOfRole(runs []Run, issue string, role claim.Role) (Run, bool) {
 	return Run{}, false
 }
 
+// RoleLastRun is the run that role works (Run.Role) now or worked last at generation, among runs,
+// the latest run of each place of one issue (Store.Runs): its open run, else its run whose start
+// came last; and true. It is the zero Run and false where role ran none at generation.
+func RoleLastRun(runs []Run, generation uint64, role claim.Role) (Run, bool) {
+	var last Run
+	found := false
+	for _, run := range runs {
+		if run.Role != role || run.Ref.Generation() != generation {
+			continue
+		}
+		if run.Mark == RunOpen {
+			return run, true
+		}
+		if !found || run.StartedAt.After(last.StartedAt) {
+			last, found = run, true
+		}
+	}
+	return last, found
+}
+
 // RunOfStep is the first of runs that is of issue at the place of step, a running step of issue
 // (Issue.Running): of step's task, at the kind and the position of its place (TaskPlace.StepPlace);
 // and true. It is the zero Run and false where runs hold none there: a step whose run is not among
@@ -472,10 +492,7 @@ func (s *Postgres) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, r
 // claim of its own name, so the plan's name is what ties that claim to the run. Of two runs at the
 // same mark, the one whose step names token's agent comes first, then the latest start.
 func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error) {
-	var agent string
-	if _, named, ok := token.Cut(); ok {
-		agent = string(named)
-	}
+	agent := runAgentArg(token)
 	run, err := scanRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
 		where issue = $1 and (claim = $2 or `+runOfAgent+`) and (run = 'open' or generation = $3)
 		order by run = 'open' desc, `+runOfAgent+` desc, started_at desc nulls last, starts desc, task, kind, place limit 1`,
@@ -492,10 +509,7 @@ func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, gene
 // RunOfEntry resolves the run a claim's entry reports, even after that claim starts another run.
 // Keyed agents match their plan step as in RunOfClaim; entry numbers remain per issue and role.
 func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token, entry int64) (Run, bool, error) {
-	var agent string
-	if _, named, ok := token.Cut(); ok {
-		agent = string(named)
-	}
+	agent := runAgentArg(token)
 	run, err := scanRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
 		where issue = $1 and generation = $3 and (claim = $2 or `+runOfAgent+`) and entry = $5
 		order by `+runOfAgent+` desc, started_at desc nulls last, starts desc, task, kind, place limit 1`,
@@ -511,10 +525,19 @@ func (s *Postgres) RunOfEntry(ctx context.Context, tx pgx.Tx, issue string, gene
 
 // runOfAgent is whether the row of step_starts is a run of a step whose plan step at the run's
 // place and generation names the agent $4 (plan_steps.agent, which the key owner's step holds none
-// of: PlanStep.AgentName), for RunOfClaim; false for an empty $4.
+// of: PlanStep.AgentName), for RunOfClaim and RunOfEntry; false for an empty $4 (runAgentArg).
 const runOfAgent = `(step_starts.kind = 'step' and $4 <> '' and exists (select 1 from plan_steps agent_step
 	where agent_step.issue = step_starts.issue and agent_step.generation = step_starts.generation and agent_step.task = step_starts.task
 		and agent_step.position = step_starts.place and agent_step.agent_key <> 'owner' and agent_step.agent = $4))`
+
+// runAgentArg is the $4 of runOfAgent for token: the agent a keyed claim names (claim.Token.Cut),
+// "" for a claim that names none.
+func runAgentArg(token claim.Token) string {
+	if _, named, ok := token.Cut(); ok {
+		return string(named)
+	}
+	return ""
+}
 
 // RunPhase is the phase of the run of issue that token runs, or last ran, at generation
 // (RunOfClaim), and true: the phase of that run's place on its task's line, read from the role the
