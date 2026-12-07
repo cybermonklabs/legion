@@ -1,0 +1,49 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "events",
+    srcs = [
+        "broker.go",
+        "horizon.go",
+        "horizon_sharing.go",
+        "identity.go",
+        "owner_rows.go",
+        "reset.go",
+        "stream.go",
+        "thread_logins.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/events",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/asof",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "events_test",
+    srcs = [
+        "broker_test.go",
+        "comment_delivery_test.go",
+        "derived_test.go",
+        "horizon_test.go",
+        "horizon_wait_test.go",
+        "issue_newest_event_test.go",
+        "parallel_rule_test.go",
+        "reset_test.go",
+        "stream_test.go",
+    ],
+    embed = [":events"],
+    deps = [
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

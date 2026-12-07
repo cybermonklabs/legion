@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "wakepace",
+    srcs = [
+        "pacer.go",
+        "wakepace.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/wakepace",
+    visibility = ["//packages/daemon:__subpackages__"],
+)
+
+go_test(
+    name = "wakepace_test",
+    srcs = [
+        "estimate_test.go",
+        "pacer_test.go",
+        "wakepace_test.go",
+    ],
+    embed = [":wakepace"],
+)

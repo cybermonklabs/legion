@@ -3,8 +3,10 @@
  *  repository root and runs `cd` into its package before calling `bun run <name>`, as
  *  `e2e/tools/forced-bounded-diagnostic.sh` does for `test:harness`, and it must return on a
  *  command whose words hold a form feed, a vertical tab, a no-break space or a byte-order mark.
- *  Run by the census runner over this repository, it must give each file of the runner's
- *  `groups/` the runner as a place, which the runner's loader line gives.
+ *  It must take a test target of a package's BUILD.bazel as a CI step, a `manual` one as none,
+ *  and refuse a target whose command it cannot read. Run by the census runner over this
+ *  repository, it must give each file of the runner's `groups/` the runner as a place, which the
+ *  runner's loader line gives.
  */
 
 import { expect, test } from "bun:test";
@@ -147,6 +149,83 @@ test(
     const { counts } = await groupRun(repo, env);
     // The one file under a `scripts` directory, and the three package scripts.
     expect(counts.items).toBe(1 + Object.keys(scripts).length);
+  },
+  rowLimit("short", "short", "short")
+);
+
+// The Bazel form's CI steps: each test target of the two packages' BUILD.bazel files runs its
+// command from its directory, the default `bun run <name>` of `bun_script_test` among them, and
+// the group follows a shell script a target runs as it follows one a workflow step runs. A target
+// tagged `manual` runs in no job, so it places nothing.
+test(
+  "a test target of a package's BUILD.bazel places what its command runs, and a manual one places nothing",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "docs/testing.md": "",
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({
+          scripts: { typecheck: "bunx tsc -b", "check:sizes": "bun scripts/sizes.ts" },
+        }),
+        "packages/dispatch/scripts/build.sh": "#!/usr/bin/env bash\nbun run check:sizes\n",
+        "packages/dispatch/scripts/sizes.ts": "export const ok = true;\n",
+        "packages/dispatch/scripts/manual.sh": "#!/usr/bin/env bash\nexit 0\n",
+        "packages/dispatch/BUILD.bazel": [
+          'load("//bazel/bun:defs.bzl", "bun_script_test")',
+          "",
+          'bun_script_test(\n    name = "typecheck",\n    data = glob(["**"]),\n)',
+          'bun_script_test(\n    name = "build",\n    command = ["bash", "scripts/build.sh"],\n)',
+          'bun_script_test(\n    name = "manual",\n    command = ["bash", "scripts/manual.sh"],\n    tags = ["manual"],\n)',
+          "",
+        ].join("\n"),
+      },
+      env
+    );
+
+    const result = await groupRun(repo, env);
+    expect(result.hits).toEqual([
+      {
+        path: "packages/dispatch/scripts/manual.sh",
+        detail:
+          "has no place: no CI step or test target runs it, no item with a place runs it, no test names it, and no guide of its package names its command",
+      },
+    ]);
+    expect(result.counts).toEqual({ items: 5, placed: 4, unplaced: 1 });
+  },
+  rowLimit("short", "short", "short")
+);
+
+// The group reads a target's command from literals alone, so a target whose command is written
+// any other way fails the census as UNKNOWN rather than leaving a step out.
+test(
+  "a target whose command the group cannot read makes the census UNKNOWN",
+  async () => {
+    const env = rowEnvironment();
+    const repo = await fixtureRepository(
+      {
+        "docs/testing.md": "",
+        "packages/proof-editor/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/package.json": JSON.stringify({ scripts: {} }),
+        "packages/dispatch/BUILD.bazel":
+          'bun_script_test(\n    name = "build",\n    command = _BUILD + ["--manifest"],\n)\n',
+      },
+      env
+    );
+    const { code, stdout } = await runBounded({
+      argv: [bun, runnerFile, "--group", "scripts"],
+      bound: "short",
+      cwd: repo,
+      env,
+      from: import.meta.url,
+    });
+    expect({ code, lines: stdout.trimEnd().split("\n") }).toEqual({
+      code: 1,
+      lines: [
+        "group scripts",
+        'UNKNOWN: group scripts: the Bazel targets cannot be read: packages/dispatch/BUILD.bazel: bun_script_test\'s command is no literal: _BUILD + ["--manifest"]',
+      ],
+    });
   },
   rowLimit("short", "short", "short")
 );

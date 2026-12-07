@@ -5,19 +5,15 @@
 # them: what actions/setup-go does with `go-download-base-url: https://go.dev/dl`, `token: ''` and
 # `cache: false`, from the same source.
 #
-# Why not setup-go: ci.yaml's changes job and ci-caches-changes.yaml's fill of its cache entries
-# read the toolchain only in that job, and setup-go spent 4.1 s of its 7 s copying the unpacked
-# tree into the runner's tool cache, which nothing reads after the job (job 139712493810: the
-# unpack ended 2.4 s into the step, "Successfully cached go" came at 6.5 s). This script took 2.1 s
-# on the same runner, the listing, the download, the digest and the unpack together (job
-# 139866053159, 11:07:40.38Z to its `go version` line at 11:07:42.46Z).
-# .github/ci-notes/ci.md#the-changes-job-computes-its-filters-when-it-runs says what the job needs
-# it for.
+# Its caller is the Kubernetes Job that tools/models/internal/buildjob writes (job.go's script): a
+# plain container with no actions/setup-go, which points GITHUB_ENV and GITHUB_PATH at files of its
+# scratch directory and RUNNER_TEMP at that directory, and reads the two files back before it
+# builds the models command with this Go.
 #
 # GOTOOLCHAIN=local is written first, before anything can fail, as setup-go writes it: a failed
 # install then leaves the job either no go at all or the image's own go, which refuses the version
-# go.mod names rather than fetching it, and in both the generation's go commands fail and the
-# filters fall open (ci-filters-generate.sh). The PATH entry is written only once the toolchain
+# go.mod names rather than fetching it, and in both the go commands after it fail. The PATH entry
+# is written only once the toolchain
 # runs.
 #
 # The archive is downloaded to a file and checked against the sha256 go.dev lists for that file
@@ -25,7 +21,8 @@
 # it is unpacked. That catches a cut or corrupted download, which tar would otherwise unpack in part.
 # Each fetch is bounded: curl starts the file again on a retry, gives a try at most --max-time, and
 # starts no retry once --retry-max-time has passed, so the listing takes at most about 45 s and the
-# archive 105 s, which together fit the 3-minute limit of each step that runs this.
+# archive 105 s, a small part of the 1,800 s the Job's activeDeadlineSeconds allows beyond the
+# model's own budget (the Manifest function of tools/models/internal/buildjob/job.go).
 set -euo pipefail
 
 echo "GOTOOLCHAIN=local" >>"${GITHUB_ENV:?GITHUB_ENV must name the env file of the runner}"

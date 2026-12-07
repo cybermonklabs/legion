@@ -1,0 +1,13 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "dpopprooftest",
+    srcs = ["dpopprooftest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dpopproof/dpopprooftest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "@com_authelia_provider_oauth2//:oauth2",
+        "@com_authelia_provider_oauth2//handler/rfc9449",
+        "@com_authelia_provider_oauth2//token/jose",
+    ],
+)

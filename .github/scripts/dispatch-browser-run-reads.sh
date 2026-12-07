@@ -9,12 +9,12 @@
 #   .github/scripts/dispatch-browser-run-reads.sh blobs-refused
 #
 # `jobs` reads this run's own attempt's jobs and writes <out-file>: the array of
-# {id, name, conclusion, leg} that the merge job's two readings consume - reading one for the
+# {id, name, conclusion, leg} that the merge jobs' readings consume - reading one for the
 # legs that owed a blob report, reading three for the legs that did not succeed. <job> is the id
-# of the job that calls dispatch-browser.yaml, the merge job's `${{ inputs.job }}`: GitHub names
+# of the job that calls dispatch-browser.yaml, the merge jobs' `${{ inputs.job }}`: GitHub names
 # each job of a called workflow `<caller> / <job>`, and `<outer> / <caller> / <job>` where ci.yaml
-# is itself called, as `.github/workflows/large-pr-lanes.yaml#approval` calls it; one run of a pull
-# request can run several of ci.yaml's three callers of this workflow, so only the jobs named under
+# is itself called, as `.github/workflows/large-pr-lanes.yaml#approval` calls it; one run holds
+# the jobs of ci.yaml's other callers and of the outer workflow too, so only the jobs named under
 # this caller are this lane's.
 #
 # `blobs-refused` writes no file and makes no request. It prints the one `::error::` line for a
@@ -80,7 +80,7 @@
 #
 # Everything it reads comes from the process environment - GH_TOKEN, GITHUB_REPOSITORY,
 # GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, as Actions sets them and as the step "Reading one, the
-# rows" sets GH_TOKEN in its `env:`, a key ci_filter_coverage.py's ENV_ALLOWED holds - and never
+# rows" sets GH_TOKEN in its `env:` - and never
 # from an argument, which every process of the runner can read on the command line.
 #
 # Run from anywhere: .github/scripts/dispatch-browser-run-reads.sh jobs <out-file> <job>, or
@@ -291,16 +291,16 @@ case "$mode" in
     # job's name, and it must equal <job> whole. A name holding the caller deeper than that is not
     # this lane's.
     #
-    # The jobs API lists every job of the run, including other callers of this workflow, such as
-    # dispatch-references beside dispatch-browser-pr when a pull request changes the reference
-    # rows' inputs. Their legs have the same names after their own caller segment
-    # (`dispatch-references / shard (1)` and `dispatch-browser-pr / shard (1)`, under an outer
-    # job's name or not). Without that segment, a read could attribute another caller's red legs
-    # to this lane or count rows no blob of this lane holds. A segment that merely starts with
-    # the caller's id is another caller's,
+    # The jobs API lists every job of the run, ci.yaml's own and an outer workflow's among them.
+    # The two callers' legs would carry the same names after their caller segment
+    # (`dispatch-browser / shard (1)` and `dispatch-browser-pr / shard (1)`, under an outer job's
+    # name or not), though ci.yaml runs one caller in a run, so the caller is read as a whole
+    # segment. A segment that merely starts with the caller's id is another caller's,
     # `dispatch-browser-pr` being no `dispatch-browser`. After the caller's segment, the rest of the
     # name must be one of this workflow's nine jobs, with a matrix leg in brackets after it, and
-    # the leg is read from that rest, so it is the same in both forms.
+    # the leg is read from that rest, so it is the same in both forms. `merge-references`, the
+    # job that reads the pull-request lane's reference rows, is none of the nine: its legs are
+    # the shard legs, which the `shard` name already holds, and no reading of this script is about it.
     #
     # `shard (3)` becomes `shard-3` and `alone (webkit-alone)` becomes `alone-webkit-alone`.
     # `binaries`, `dashboard`, `merge`, `multiprocess`, `embedder`, `ask-card` and `visual` are

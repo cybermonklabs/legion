@@ -1,0 +1,14 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "legiontasks",
+    srcs = ["legiontasks.go"],
+    importpath = "github.com/sjawhar/envoy/legiontasks",
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "legiontasks_test",
+    srcs = ["legiontasks_test.go"],
+    embed = [":legiontasks"],
+)

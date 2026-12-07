@@ -1,0 +1,27 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "phase",
+    srcs = ["phase.go"],
+    importpath = "github.com/sjawhar/legion/daemon/internal/phase",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/claim"],
+)
+
+go_test(
+    name = "phase_test",
+    srcs = ["phase_test.go"],
+    embed = [":phase"],
+    deps = ["//packages/daemon/internal/claim"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "phase.go",
+    ],
+    visibility = [
+        "//packages/daemon/internal/workflow:__pkg__",
+    ],
+)
