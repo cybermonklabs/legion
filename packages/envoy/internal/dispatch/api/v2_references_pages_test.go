@@ -29,7 +29,7 @@ import (
 // list and not its rows would keep both. With no relation the read is of members.
 //
 // The server runs on a clock that stands still (clocktest.New), as the closure bound's own tests'
-// server does: boundedClosure reads the read's start and what is left of its 2 s bound
+// server does: inClosureRead reads the read's start and what is left of its 2 s bound
 // (referencesClosureBound) on that clock, so the bound is each statement's statement_timeout, and
 // no wall time a loaded machine spends between the statements uses it up. The bound's own tests
 // hold it (TestIssueReferencesRefuseAtTheClosureBound,
