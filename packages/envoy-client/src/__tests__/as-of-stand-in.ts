@@ -184,6 +184,10 @@ function presentOnly<T extends Record<string, unknown>>(
   return kept as T;
 }
 
+/** The place of the issue's plan in an issue read's `artifacts`: the read leaves out its kind at a
+ *  cut, as where an upload may have made it of a file since, and names it by that place. */
+const PLAN_AT = issueBody(ISSUE).artifacts.findIndex((artifact) => artifact.slug === "plan-md");
+
 /** The fields an issue read leaves out at a cut (the plan's list "Absent fields, by route"). */
 const ISSUE_ABSENT = [
   "/route_status",
@@ -196,7 +200,7 @@ const ISSUE_ABSENT = [
   "/referenced_by_count",
   "/components/ids",
   "/components/unknown",
-  "/artifacts/1/kind",
+  `/artifacts/${PLAN_AT}/kind`,
   "/open_asks/*/question",
   "/open_asks/*/options",
   "/open_asks/*/multiple",
@@ -239,8 +243,8 @@ function issueRead(when: When): Answered {
       when,
       ["ids", "unknown"]
     ),
-    artifacts: issueBody(ISSUE).artifacts.map((artifact) =>
-      artifact.slug === "plan-md" ? presentOnly(artifact, when, ["kind"]) : artifact
+    artifacts: issueBody(ISSUE).artifacts.map((artifact, index) =>
+      index === PLAN_AT ? presentOnly(artifact, when, ["kind"]) : artifact
     ),
     open_asks: [openAsk],
   };

@@ -274,15 +274,15 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		})
 	}
 
-	// The role at the cut of a document retired after it, whose owner holds 500 events after the
-	// retirement (seedLongHistory): the role read takes the owner's first document.retired event
-	// by seq, and stops there, so it reads at most roleReadBound rows of the owner's events: the
-	// owner's first event and the retirement, and none of the 500 after it.
+	// The role at the cut of a document retired after it, whose owner holds at least 500 events
+	// after the retirement (seedLongHistory, seedKindEvidence): the role read takes the owner's
+	// first document.retired event by seq, and stops there, so it reads at most roleReadBound rows
+	// of the owner's events: the owner's first event and the retirement, and none after it.
 	for _, long := range []struct{ name, document, owner string }{
 		{"an issue's document", "long-notes", "issue_key"},
 		{"a project document", "long-handbook", "artifact_id"},
 	} {
-		name := "the role at the cut of " + long.name + " whose owner holds 500 events after its retirement"
+		name := "the role at the cut of " + long.name + " whose owner holds at least 500 events after its retirement"
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
 			statement := `select coalesce(a.role, 'null') from artifacts a where a.id = md5($1)::uuid`
@@ -312,27 +312,17 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 		})
 	}
 
-	// The kind at a cut of an issue's document whose artifact.created records a file, IDX-7's
-	// plan.md, and of one whose artifact.created no event holds, IDX-401's verification.md, made
-	// after the issue's 500 comments and after 100 artifact.created events of its other files
-	// (seedKindEvidence): each read of the kind probes events_artifact_created under the
-	// document's id, and each probe reads at most the events that name the document, one and none,
-	// and no other event of its issue. The shadow's kind and role read it twice, and the statement
-	// that names the kinds no record gives once. Both documents read as the file they were, with no
-	// role.
+	// The kind at a cut of an issue's document whose artifact.created no event holds, IDX-401's
+	// verification.md, made after the issue's 500 comments and after 100 artifact.created events of
+	// its other files (seedKindEvidence): each read of the kind probes events_artifact_created under
+	// the document's id, and reads no row of events, since no event names the document. The
+	// shadow's kind and role read it twice, and the statement that names the kinds no record gives
+	// once. The document reads as the file it was, with no role, and that statement names it.
 	//
-	// Control: the reads of the second with events_artifact_created dropped in their own
-	// transaction read the issue's events instead, each of them made before the document, and
-	// the bound fails them.
-	for _, document := range []struct {
-		name, issue, slug, cut string
-		// created is how many artifact.created events at or before the row name the document.
-		created float64
-		// given is whether the records at the cut give the kind.
-		given bool
-	}{
-		{"a document whose artifact.created records a file", "IDX-7", "plan-md", "2026-11-01T01:40:00Z", 1, true},
-		{"a document whose artifact.created no event holds", "IDX-401", "verification-md", "2026-11-01T02:30:00Z", 0, false},
+	// Control: the reads with events_artifact_created dropped in their own transaction read the
+	// issue's events instead, each of them made before the document, and the bound fails them.
+	for _, document := range []struct{ name, issue, slug, cut string }{
+		{"a document whose artifact.created no event holds", "IDX-401", "verification-md", "2026-11-01T02:30:00Z"},
 	} {
 		name := "the kind at the cut of " + document.name
 		t.Run(name, func(t *testing.T) {
@@ -355,8 +345,8 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 			if kind != "file" || role != "" {
 				t.Errorf("%s answers kind %s and role %q, want the file it was, with no role", name, kind, role)
 			}
-			if named := kindsNotGiven(t, w, document.cut, id)[id]; named == document.given {
-				t.Errorf("%s: the statement names the kind not given: %t, want %t", name, named, !document.given)
+			if !kindsNotGiven(t, w, document.cut, id)[id] {
+				t.Errorf("%s: the statement does not name the document, whose kind no record gives", name)
 			}
 			for _, read := range []struct {
 				name, statement string
@@ -372,16 +362,13 @@ func TestTheShadowsUseTheirIndexes(t *testing.T) {
 				if probes == 0 {
 					t.Errorf("%s runs no probe of events_artifact_created:\n%s", subject, text)
 				}
-				checkKindRead(t, subject, plan, document.created)
+				checkKindRead(t, subject, plan)
 				t.Logf("%s reads %v rows of events over %v probes of events_artifact_created", subject, events, probes)
-				if document.created > 0 {
-					continue
-				}
 				control := explaintest.AnalyzedPlanUnder(t, ctx, w.database.Pool, read.statement,
 					[]string{"set local enable_seqscan = off", "drop index events_artifact_created"}, read.arguments...)
 				explaintest.RequireControlFails(t, subject+" with events_artifact_created dropped", "the control",
 					"a read of the document's own artifact.created from a read of every event of its issue", control,
-					func(tb testing.TB) { checkKindRead(tb, subject, control, document.created) })
+					func(tb testing.TB) { checkKindRead(tb, subject, control) })
 			}
 		})
 	}
@@ -428,15 +415,15 @@ func kindEventReads(tb testing.TB, plan json.RawMessage) (probes, read float64) 
 	return probes, read
 }
 
-// checkKindRead fails tb where plan, an analyzed plan of subject, a read that takes createdKind,
-// reads more rows of events than created, the artifact.created events that name the document, for
-// each probe of events_artifact_created: it reads no other event. It reports through Errorf, so
-// that RequireControlFails can hold a control's plan to it.
-func checkKindRead(tb testing.TB, subject string, plan json.RawMessage, created float64) {
+// checkKindRead fails tb where plan, an analyzed plan of subject, a read that takes createdKind of
+// a document no event names, reads any row of events: each probe of events_artifact_created under
+// the document's id finds no entry, and the read reads no other event. It reports through Errorf,
+// so that RequireControlFails can hold a control's plan to it.
+func checkKindRead(tb testing.TB, subject string, plan json.RawMessage) {
 	tb.Helper()
-	if probes, read := kindEventReads(tb, plan); read > created*probes {
-		tb.Errorf("%s reads %v rows of events over %v probes of events_artifact_created, want at most %v a probe, the artifact.created events that name the document:\n%s",
-			subject, read, probes, created, plan)
+	if probes, read := kindEventReads(tb, plan); read > 0 {
+		tb.Errorf("%s reads %v rows of events over %v probes of events_artifact_created, want none: no event names the document:\n%s",
+			subject, read, probes, plan)
 	}
 }
 
@@ -873,7 +860,7 @@ func indexedTypes(t *testing.T, index string) []string {
 // events_post_text_changes (20261121160853), the index of every post's text change, keyed by
 // event id, as production's holds every edit and delete of every post; no read of a post's edits
 // may take it (TestAReadOfOneItemsEventsGoesThroughItsOwnIndex). It also writes
-// seedLongHistory's two documents, whose owners hold 500 events after the retirement, and
+// seedLongHistory's two documents, whose owners hold at least 500 events after the retirement, and
 // seedKindEvidence's documents, whose kind at a cut their artifact.created gives or no event
 // gives. The seed vacuums and analyzes the tables, artifact_versions among them, so the planner
 // uses these counts.

@@ -1257,7 +1257,6 @@ func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
 	// (`GET /api/v1/references?to=`, and `GET /api/v1/artifacts/{id}/references` for agents),
 	// so this read does not pay for them.
 	reader := s.readDisplayTrees(r.Context(), wantsDisplayTrees(r))
-	// One read in a list of its own, which documentsAtTheCut takes as every list's reads.
 	reads := []artifactRead{{Artifact: artifact}}
 	reads[0].shape(reader)
 	reader.resolve()
@@ -2353,10 +2352,8 @@ func queueArtifactDetails(ctx context.Context, b *pgx.Batch, artifacts []*model.
 }
 
 // loadArtifactDetails sends queueArtifactDetails's statements as a batch of their own on q, for a
-// read that queues nothing else: every list of artifacts (listedArtifacts, which writeArtifactList
-// calls for an issue's, a project's and an agent conversation's), one artifact read by id
-// (loadArtifact) and one read by ref_key or as an issue's spec (loadArtifactRow). The batch holds
-// q's connection until its results close, so nothing else reads the database in between.
+// read that queues nothing else. The batch holds q's connection until its results close, so
+// nothing else reads the database in between.
 func loadArtifactDetails(ctx context.Context, q queryer, artifacts []*model.Artifact) error {
 	batch := &pgx.Batch{}
 	apply := queueArtifactDetails(ctx, batch, artifacts)

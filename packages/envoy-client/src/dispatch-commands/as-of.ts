@@ -83,12 +83,10 @@ export function resultsAtACutProblem(cut: string): string {
 /**
  * The words for a field an answer named in `Dispatch-As-Of-Absent`, by the end of its JSON
  * Pointer: a key starting with `/` is the whole pointer, any other the pointer's last segments
- * (`/open_asks/*\/referenced_by_count` ends in `referenced_by_count`), in which `*` stands for
- * any element of an array: an answer names an element by its index (`/open_asks/0/options/1/id`
- * ends in `options/*\/id`). The longest match wins, and a pointer that matches none is named as
- * the pointer itself. The fields are each pointer that `AbsentFields` in
- * `packages/envoy/internal/dispatch/asof/absent.go` names, which is the only table a route names
- * absent fields from.
+ * (`/open_asks/*\/referenced_by_count` ends in `referenced_by_count`). The longest match wins, and
+ * a pointer that matches none is named as the pointer itself. The fields are each pointer that
+ * `AbsentFields` in `packages/envoy/internal/dispatch/asof/absent.go` names, which is the only
+ * table a route names absent fields from.
  */
 export const ABSENT_FIELD_WORDS: Readonly<Record<string, string>> = {
   route_status: "the route's state now",

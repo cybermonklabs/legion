@@ -58,7 +58,7 @@ import {
 } from "./stored-text";
 import { liveTextAsks, settledAskLines } from "./text-asks";
 import { artifactNameExistsProblem, artifactUnderName, uploadKindOf } from "./upload-checks";
-import { readUploadedFile } from "./uploaded-file";
+import { newestVersion, readUploadedFile } from "./uploaded-file";
 
 /** How many characters of a block's text `dispatch doc-read --blocks` shows: enough to tell blocks
  *  apart without printing the document twice. */
@@ -375,13 +375,12 @@ export async function docReadCommand(
   // text route refuses it, so a read that names no version reads that newest version as a file too.
   const kind: Artifact["kind"] | undefined = resolved.artifact.kind;
   const versions = resolved.artifact.versions ?? [];
-  let probed =
-    version === undefined ? undefined : versions.find((entry) => entry.number === version);
-  if (version === undefined && kind === undefined) {
-    for (const entry of versions) {
-      if (probed === undefined || entry.number > probed.number) probed = entry;
-    }
-  }
+  const probed =
+    version !== undefined
+      ? versions.find((entry) => entry.number === version)
+      : kind === undefined
+        ? newestVersion(versions)
+        : undefined;
   const storedAsBytes = probed?.sha256 !== undefined;
   if (kind === "file" || kind === "image" || storedAsBytes) {
     const { artifact } = resolved;
