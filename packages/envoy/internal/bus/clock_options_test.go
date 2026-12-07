@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -341,14 +342,16 @@ func TestAStartsHangGuardRunsOnItsClientsClock(t *testing.T) {
 			return runCall(func() (struct{}, error) { return struct{}{}, client.ensureStream(t.Context(), js, true, atStart) })
 		}},
 		{name: "EnsureKeyValue", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger))
+			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
+			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := EnsureKeyValue(t.Context(), client.Connection(), js, &nats.KeyValueConfig{Bucket: "clocked"})
 				return struct{}{}, err
 			})
 		}},
 		{name: "SetKeyValueMaxAge", guard: startHangGuard, step: func(t *testing.T, fake *clocktest.Fake, js *stuckJetStream) *running[struct{}] {
-			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger))
+			// The row asserts the bus's own guard (startHangGuard), so it sets that over answered's.
+			client := sharedServerClient(t, WithClock(fake), WithLogger(captureLogs().logger), WithStartHangGuard(startHangGuard))
 			return runCall(func() (struct{}, error) {
 				_, err := SetKeyValueMaxAge(t.Context(), client.Connection(), js, "clocked", time.Hour)
 				return struct{}{}, err
@@ -766,25 +769,91 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	return client
 }
 
-// answered is options with a request wait (WithRequestWait) of the time left to the test's give-up
-// (testwait.GiveUpAt) put first, for a client whose JetStream requests the row needs answered. The
-// bus's own wait, RequestTimeout's ten seconds, which a client that sets none takes
-// (jetStreamWait), is a margin a loaded runner can pass: a request answered after it would end as
-// one nobody answered and fail the row on a timeout of no one's making. The time left to the
-// give-up is past every guard of the row, so a request left unanswered ends at the shared give-up,
-// where the row's own wait fails naming what it waited for. The span is read once, here, and
-// nats.go gives it to every request of the client, so a request made later can run past the
-// give-up by that much, where the test binary's -timeout still ends it. Under -timeout 0, whose
-// waits have no end, it puts no wait first and the client keeps the bus's. An option the row names
-// in options wins over it, a WithRequestWait of its own among them, such as the short wait of a
-// client whose requests the row expects to go unanswered: parseConnectOptions applies the options
-// in order, each over what the ones before it set.
+// answered is options with a request wait (WithRequestWait) and a start's hang guard
+// (WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), put
+// first, for a client whose JetStream requests and start the row needs answered. The bus's own
+// wait, RequestTimeout's ten seconds, which a client that sets none takes (jetStreamWait), is a
+// margin a loaded runner can pass: a request answered after it would end as one nobody answered
+// and fail the row on a timeout of no one's making. The bus's own guard, startHangGuard's 36 s,
+// which a client that sets none takes (ownStartGuard), is such a margin too: a step of a start
+// that waits on the cluster and is answered after it would fail the row the same way. The time left
+// to the give-up is past every guard of the row, so a request left unanswered ends at the shared
+// give-up, where the row's own wait fails naming what it waited for, and a start whose server never
+// answers ends there too, with the guard's error naming what it waited for, on the real clock or on
+// a fake that movedAtTheGiveUp wraps: on a fake or held client clock (WithClock) the guard fires
+// only when that clock moves, so such a client also takes movedAtTheGiveUp, and other rows of the
+// package that pass a raw fake still run such a start to the binary's -timeout. The span is read
+// once, here: nats.go gives it to every request of the client, and each step a start makes on the
+// client's connection, or its keeper's passes make, arms it on the client's clock (WithClock) as
+// the step begins, so a request or a step made later can run past the give-up by that much, where
+// the test binary's -timeout still ends it. Under -timeout 0, whose waits have no end, it puts
+// neither first and the client keeps the bus's wait and guard. An option the row names in options
+// wins over it, a WithRequestWait of its own among them, such as the short wait of a client whose
+// requests the row expects to go unanswered, or the WithStartHangGuard(startHangGuard) of a row
+// that asserts the bus's own guard: parseConnectOptions applies the options in order, each over
+// what the ones before it set.
 func answered(t *testing.T, options ...ConnectOption) []ConnectOption {
 	end, bounded := testwait.GiveUpAt(t)
 	if !bounded {
 		return options
 	}
-	return append([]ConnectOption{WithRequestWait(time.Until(end))}, options...)
+	left := time.Until(end)
+	return append([]ConnectOption{WithStartHangGuard(left), WithRequestWait(left)}, options...)
+}
+
+// movedAtTheGiveUp is fake, for a client whose own clock (WithClock) a row holds or moves itself,
+// moved once the test's give-up (testwait.GiveUpAt) has come. A function on the real clock runs
+// then: it reads what is armed on fake, a reading that moves nothing, first fails the test, naming
+// the move and those deadlines, and only then moves fake, on a goroutine of its own (StartMove),
+// to the last of those deadlines, so every bound armed on it fires; with nothing armed it fails
+// the test all the same, saying so, and moves nothing. A fake fires no timer by itself, so without
+// the move a start's hang guard armed on it, the time left to the give-up that answered gives it,
+// would never fire. The clock stays exactly as the row holds it until the give-up, so the verdict
+// of a row that ends before then does not change, and a row still running then fails. The failure
+// comes before the move so that nothing the move makes happen can turn into a pass: a row's own
+// waits (testwait) give up at the same moment and read their condition once more, and a bound that
+// the move fires must not be read as the answer the row waited for. The move only ends a call that
+// would otherwise hold the test until the binary's -timeout, such as a start whose server never
+// answers, which then ends with the guard's error naming what it waited for. The moment is read
+// once, here, and a cleanup stops the function, so a row that ends before it is neither failed nor
+// moved by it: the function runs under a lock it shares with the cleanup and does nothing once the
+// cleanup has run, so it never calls t after the row has ended, and it fails the test with Errorf,
+// since it runs off the test goroutine. Nobody joins the move: a timer's function that never
+// returns holds only the move's own goroutine. Under -timeout 0, whose waits have no end, it arms
+// nothing.
+func movedAtTheGiveUp(t testing.TB, fake *clocktest.Fake) *clocktest.Fake {
+	end, bounded := testwait.GiveUpAt(t)
+	if !bounded {
+		return fake
+	}
+	// mu orders the function against the cleanup, and done is whether the cleanup has run.
+	var mu sync.Mutex
+	done := false
+	move := time.AfterFunc(time.Until(end), func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if done {
+			return
+		}
+		armed := fake.Armed()
+		past := "none is armed on it now, so it moves nothing"
+		if len(armed) > 0 {
+			past = fmt.Sprintf("the deadlines armed on it now: %v", armed)
+		}
+		t.Errorf("the test's give-up passed with the client's clock still held: movedAtTheGiveUp moves that clock past every bound armed on it, so a call that waits on one, such as a start's hang guard, ends with that bound's error and not at the test binary's -timeout, and nothing the move makes happen is an answer this test waited for; %s", past)
+		if len(armed) == 0 {
+			return
+		}
+		target := armed[len(armed)-1]
+		fake.StartMove("the move of the client's clock at the test's give-up", target)
+	})
+	t.Cleanup(func() {
+		move.Stop()
+		mu.Lock()
+		defer mu.Unlock()
+		done = true
+	})
+	return fake
 }
 
 // cutUntilDisconnected stops server and waits until client's disconnect hook has run, so the

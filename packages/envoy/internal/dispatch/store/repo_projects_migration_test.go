@@ -4,11 +4,11 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgerrcode"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
 
@@ -136,11 +136,11 @@ func TestMigrationAppliesOverAChain32LinksDeep(t *testing.T) {
 }
 
 // awaitMigrationLockWait waits until a backend of store's database other than the pool's own
-// poll waits on a lock: the migration, queued behind a writer's open transaction.
+// poll waits on a lock: the migration, queued behind a writer's open transaction. Its one bound is
+// the test binary's deadline less testwait's margin (testwait.Until).
 func awaitMigrationLockWait(t *testing.T, store *Store) {
 	t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
-	for {
+	testwait.Until(t, "the migration to wait on the writer's lock (a backend of this database waiting on a Lock)", func() (int, bool) {
 		var waiting int
 		if err := store.Pool.QueryRow(context.Background(), `
 			select count(*) from pg_stat_activity
@@ -148,14 +148,8 @@ func awaitMigrationLockWait(t *testing.T, store *Store) {
 		`).Scan(&waiting); err != nil {
 			t.Fatalf("read pg_stat_activity and pg_locks: %v", err)
 		}
-		if waiting > 0 {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("the migration never waited on the writer's lock")
-		}
-		time.Sleep(5 * time.Millisecond)
-	}
+		return waiting, waiting > 0
+	})
 }
 
 // A legacy release's create that commits while 0113 waits for its tables is counted: the
@@ -186,13 +180,9 @@ func TestMigrationCountsAnOverDeepIssueCommittedWhileItWaits(t *testing.T) {
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatalf("commit the writer: %v", err)
 	}
-	select {
-	case err := <-applied:
-		if !ReadSQLState(err).Is(pgerrcode.CheckViolation) || !strings.Contains(err.Error(), "EDGE-34") {
-			t.Fatalf("migrate after a writer committed EDGE-34 33 links down: %v, want 0113 refusing it (%s)", err, pgerrcode.CheckViolation)
-		}
-	case <-time.After(30 * time.Second):
-		t.Fatal("the migration never finished after the writer committed")
+	err = testwait.Receive(t, "the migration to end once the writer committed", applied)
+	if !ReadSQLState(err).Is(pgerrcode.CheckViolation) || !strings.Contains(err.Error(), "EDGE-34") {
+		t.Fatalf("migrate after a writer committed EDGE-34 33 links down: %v, want 0113 refusing it (%s)", err, pgerrcode.CheckViolation)
 	}
 	if got := schemaVersion(t, store); got != repoProjectsDefaultVersion-1 {
 		t.Fatalf("schema version = %d, want %d", got, repoProjectsDefaultVersion-1)
