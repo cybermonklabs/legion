@@ -1,0 +1,220 @@
+package mergebot_test
+
+import (
+	"encoding/json"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+)
+
+// failedTargets writes a failed-target file (mergebot.FailedTargetsFile) whose targets each read
+// the inputs given; complete says every target the leg asked for ran to a result.
+func failedTargets(t *testing.T, complete bool, targets map[string][]string) []byte {
+	t.Helper()
+	file := mergebot.FailedTargetsFile{
+		Version:        mergebot.FailedTargetsVersion,
+		Complete:       complete,
+		GlobalNames:    []string{"MODULE.bazel", "go.mod", ".bazelrc"},
+		GlobalSuffixes: []string{".bzl"},
+		Packages:       []string{"", "a", "a/sub", "b"},
+	}
+	if !complete {
+		file.Reason = "Bazel ended BUILD_FAILURE"
+	}
+	for label, inputs := range targets {
+		file.Targets = append(file.Targets, mergebot.FailedTarget{Label: label, Status: "FAILED", Inputs: inputs})
+	}
+	slices.SortFunc(file.Targets, func(x, y mergebot.FailedTarget) int { return strings.Compare(x.Label, y.Label) })
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+// aTest is a failed test of package a that reads its BUILD file and one source.
+var aTest = map[string][]string{"//a:a_test": {"a/BUILD.bazel", "a/a.go"}}
+
+func change(number int, files ...string) mergebot.MemberChange {
+	return mergebot.MemberChange{Number: number, Files: files}
+}
+
+func wantVerdict(t *testing.T, c mergebot.Cause, want mergebot.CauseVerdict, wantLeave []int) {
+	t.Helper()
+	got, leave := c.Verdict()
+	if got != want || !slices.Equal(leave, wantLeave) {
+		t.Fatalf("verdict %q leaving %v, want %q leaving %v (cause %+v)", got, leave, want, wantLeave, c)
+	}
+}
+
+// reachers is the members the cause finds reaching label, failing the test where it names no
+// such failed target.
+func reachers(t *testing.T, c mergebot.Cause, label string) []int {
+	t.Helper()
+	for _, target := range c.Targets {
+		if target.Label == label {
+			return target.Members
+		}
+	}
+	t.Fatalf("cause %+v names no failed target %s", c, label)
+	return nil
+}
+
+// A failed test that no pull request of the group reaches is not the group's: the group lands.
+// A bot that holds the group here fails.
+func TestMergeBotRedGroupLandsWhenNoMemberReachesTheFailedTest(t *testing.T) {
+	t.Parallel()
+	c := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/README.md")})
+	if c.Unknown != "" || len(c.Targets) != 1 || len(c.Targets[0].Members) != 0 {
+		t.Fatalf("cause %+v, want //a:a_test reached by no member", c)
+	}
+	wantVerdict(t, c, mergebot.CauseLands, nil)
+}
+
+// A failed test that exactly one pull request reaches names it: it leaves and the group does not
+// split. A bot that always splits fails here.
+func TestMergeBotRedGroupOneMemberReachingTheFailedTestLeaves(t *testing.T) {
+	t.Parallel()
+	c := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/a.go")})
+	if c.Unknown != "" || len(c.Targets) != 1 || !slices.Equal(c.Targets[0].Members, []int{2}) || c.Targets[0].Label != "//a:a_test" {
+		t.Fatalf("cause %+v, want //a:a_test reached by #2 alone", c)
+	}
+	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
+}
+
+// A failed test that several pull requests reach names none alone: the group splits in halves. A
+// bot that never splits fails here.
+func TestMergeBotRedGroupTwoMembersReachingTheFailedTestSplit(t *testing.T) {
+	t.Parallel()
+	c := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, []mergebot.MemberChange{change(1, "a/BUILD.bazel"), change(2, "a/a.go"), change(3, "b/b.go")})
+	if c.Unknown != "" || !slices.Equal(reachers(t, c, "//a:a_test"), []int{1, 2}) {
+		t.Fatalf("cause %+v, want //a:a_test reached by #1 and #2", c)
+	}
+	wantVerdict(t, c, mergebot.CauseSplits, nil)
+}
+
+// With no artifact there is no build graph to name a cause: the cause is unknown, and the group
+// splits. So does an artifact the reader cannot read, and a failed job that wrote none.
+func TestMergeBotRedGroupSplitsWhenTheCauseIsUnknown(t *testing.T) {
+	t.Parallel()
+	members := []mergebot.MemberChange{change(1, "a/a.go"), change(2, "b/b.go")}
+	wrongVersion := strings.Replace(string(failedTargets(t, true, aTest)), `"version":1`, `"version":2`, 1)
+	if wrongVersion == string(failedTargets(t, true, aTest)) {
+		t.Fatal("the fixture holds no version 1 to replace")
+	}
+	for name, artifacts := range map[string][][]byte{
+		"no artifact":                         nil,
+		"a failed job that wrote none":        {failedTargets(t, true, aTest), nil},
+		"bytes that are no JSON":              {[]byte("not json")},
+		"a version this reader does not know": {[]byte(wrongVersion)},
+		"no failed target in any file":        {failedTargets(t, true, nil)},
+	} {
+		c := mergebot.FindCause(artifacts, members)
+		if c.Unknown == "" {
+			t.Errorf("%s: cause %+v, want unknown", name, c)
+			continue
+		}
+		if got, leave := c.Verdict(); got != mergebot.CauseSplits || leave != nil {
+			t.Errorf("%s: verdict %q leaving %v, want %q", name, got, leave, mergebot.CauseSplits)
+		}
+	}
+}
+
+// A leg whose Bazel command stopped before every target it asked for ran (a build failure stops
+// it) cannot show that the group's change breaks nothing: a failed test no member reaches does
+// not land the group, which splits. A member that a failed target names alone still leaves.
+func TestMergeBotRedGroupAnIncompleteLegDoesNotLand(t *testing.T) {
+	t.Parallel()
+	c := mergebot.FindCause([][]byte{failedTargets(t, false, aTest)}, []mergebot.MemberChange{change(1, "b/b.go")})
+	if c.Complete {
+		t.Fatalf("cause %+v reads an incomplete leg as complete", c)
+	}
+	wantVerdict(t, c, mergebot.CauseSplits, nil)
+	c = mergebot.FindCause([][]byte{failedTargets(t, false, aTest)}, []mergebot.MemberChange{change(1, "b/b.go"), change(2, "a/a.go")})
+	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
+}
+
+// A file of Bazel's own configuration that no graph edge reaches (the artifact's global names
+// and suffixes, from tools/bazelci/cmd/bazel-replay's globalFile) reaches every failed target.
+func TestMergeBotRedGroupAGlobalFileReachesEveryFailedTest(t *testing.T) {
+	t.Parallel()
+	for _, global := range []string{"MODULE.bazel", "packages/x/go.mod", "bazel/go/defs.bzl"} {
+		c := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, []mergebot.MemberChange{change(1, "b/b.go"), change(2, global)})
+		if got := reachers(t, c, "//a:a_test"); !slices.Equal(got, []int{2}) {
+			t.Errorf("a change to %s: cause %+v, want //a:a_test reached by #2", global, c)
+		}
+	}
+	// A removed global file reaches every failed target too.
+	c := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, []mergebot.MemberChange{{Number: 3, Removed: []string{"bazel/old.bzl"}}})
+	if got := reachers(t, c, "//a:a_test"); !slices.Equal(got, []int{3}) {
+		t.Errorf("a removed .bzl: cause %+v, want //a:a_test reached by #3", c)
+	}
+}
+
+// A removed file is in no target's inputs at the group's commit, but a glob of its package could
+// have read it: it reaches each failed target that reads the BUILD file of the nearest package
+// that holds it, and no target that reads only an outer package's BUILD file.
+func TestMergeBotRedGroupARemovedFileReachesTheTargetsOfItsPackage(t *testing.T) {
+	t.Parallel()
+	targets := map[string][]string{
+		"//a:a_test": {"a/BUILD.bazel", "a/a.go"},
+		"//b:b_test": {"b/BUILD.bazel", "b/b.go"},
+	}
+	members := []mergebot.MemberChange{
+		{Number: 1, Removed: []string{"a/testdata/case7.json"}},
+		{Number: 2, Removed: []string{"a/sub/data.txt"}},
+		{Number: 3, Files: []string{"c/new.go"}, Removed: []string{"c/old.go"}},
+	}
+	c := mergebot.FindCause([][]byte{failedTargets(t, true, targets)}, members)
+	if len(c.Targets) != 2 {
+		t.Fatalf("cause %+v, want two failed targets", c)
+	}
+	if got := c.Targets[0]; got.Label != "//a:a_test" || !slices.Equal(got.Members, []int{1}) {
+		t.Errorf("//a:a_test reached by %v, want #1 alone: a/sub is its own package, and c holds no package but the root's, which no target reads", got.Members)
+	}
+	if got := c.Targets[1]; got.Label != "//b:b_test" || len(got.Members) != 0 {
+		t.Errorf("//b:b_test reached by %v, want none", got.Members)
+	}
+	wantVerdict(t, c, mergebot.CauseLeaves, []int{1})
+}
+
+// A change whose file list GitHub cut short may touch any file: it reaches every failed target.
+func TestMergeBotRedGroupATruncatedFileListReachesEveryFailedTest(t *testing.T) {
+	t.Parallel()
+	c := mergebot.FindCause([][]byte{failedTargets(t, true, aTest)}, []mergebot.MemberChange{change(1, "b/b.go"), {Number: 2, Files: []string{"b/c.go"}, Truncated: true}})
+	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
+}
+
+// Each failed target of every failed leg counts: the members each names alone leave, and the
+// rest is built again with no split, since a target several members reach may be the work of one
+// that leaves. A target several members reach and none names alone splits the group.
+func TestMergeBotRedGroupTheFailedTargetsOfEveryLegCount(t *testing.T) {
+	t.Parallel()
+	legA := failedTargets(t, true, map[string][]string{"//a:a_test": {"a/BUILD.bazel", "a/a.go"}})
+	legB := failedTargets(t, true, map[string][]string{"//b:b_test": {"b/BUILD.bazel", "b/b.go", "b/c.go"}})
+	c := mergebot.FindCause([][]byte{legA, legB}, []mergebot.MemberChange{change(4, "a/a.go"), change(2, "b/b.go"), change(3, "b/c.go")})
+	wantVerdict(t, c, mergebot.CauseLeaves, []int{4})
+	c = mergebot.FindCause([][]byte{legA, legB}, []mergebot.MemberChange{change(4, "a/a.go"), change(2, "b/b.go")})
+	wantVerdict(t, c, mergebot.CauseLeaves, []int{2, 4})
+	c = mergebot.FindCause([][]byte{legA, legB}, []mergebot.MemberChange{change(2, "b/b.go"), change(3, "b/c.go")})
+	wantVerdict(t, c, mergebot.CauseSplits, nil)
+}
+
+// The file the bazel-test action's step writes for tools/bazelci/testdata/bazel/failure/bep.json
+// (one failed target, //:fail_test), as tools/bazelci/cmd/bazel-replay's failed-inputs wrote it,
+// reads as the format says: a change to fail_test.sh is the cause, and one to pass_test.sh is not.
+func TestMergeBotRedGroupReadsTheFileTheActionWrites(t *testing.T) {
+	t.Parallel()
+	written, err := os.ReadFile("testdata/cause-failed-targets.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := mergebot.FindCause([][]byte{written}, []mergebot.MemberChange{change(1, "pass_test.sh"), change(2, "fail_test.sh")})
+	if c.Unknown != "" || !c.Complete || len(c.Targets) != 1 || c.Targets[0].Label != "//:fail_test" || c.Targets[0].Status != "FAILED" {
+		t.Fatalf("cause %+v, want the one failed target //:fail_test of a complete leg", c)
+	}
+	wantVerdict(t, c, mergebot.CauseLeaves, []int{2})
+}
