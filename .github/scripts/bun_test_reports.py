@@ -39,13 +39,14 @@ bun ran in is the `directory` of the target's bun_test call in its package's BUI
 --root (this checkout by default), else the package, as defs.bzl passes it to the runner: read a
 run from a checkout whose BUILD files hold the run's bun_test calls. `report` names the artifact
 and the target (`bazel-bep-contracts-contracts-1 //packages/contracts:bun_test`, then its run,
-shard and attempt where Bazel ran the target more than once). The artifact names no check run: its
-job is the job of the run whose name begins with the job the artifact names (a called workflow's
-job is named `<caller> / <job>`) and whose start and end hold the start of the leg's Bazel
-command. Where more than one job does (a called workflow's jobs or a matrix's legs that ran at
-once), the job list cannot say which ran the leg, which the artifact's name already names, so its
-tests are printed with a null job_id, `job` the caller those jobs share (null if they share none)
-and `attempt` the one they share (else null), and the record is not unknown for it. A later
+shard and attempt where Bazel ran the target more than once). The artifact names no check run: the
+job it names is the longest caller (a called workflow's job is named `<caller> / <job>`) of a job
+of the run that its name begins with (bazel-bep-test-fixtures-test-fixtures-1 names test-fixtures,
+not test), and its job is the job of that caller whose start and end hold the start of the leg's
+Bazel command. Where more than one job does (a called workflow's jobs or a matrix's legs that ran
+at once), the job list cannot say which ran the leg, which the artifact's name already names, so
+its tests are printed with a null job_id, `job` the caller those jobs share and `attempt` the one
+they share (else null), and the record is not unknown for it. A later
 attempt that re-runs a leg replaces its artifact (the action uploads with overwrite), so a leg's
 tests are read from the last attempt that ran it.
 
@@ -101,6 +102,7 @@ in bun_test_reports.test.sh.
 """
 import argparse
 import ast
+import functools
 import io
 import json
 import math
@@ -323,6 +325,7 @@ def literal(node):
         else UNREAD
 
 
+@functools.cache
 def bun_calls(root: Path, package: str):
     """(name, directory) of each bun_test call of the package's BUILD file under `root`, each a
     literal string, None for a directory the call does not give, or UNREAD; or the reason the file
@@ -344,15 +347,13 @@ def bun_calls(root: Path, package: str):
     return calls, None
 
 
-def bun_directory(root: Path, package: str, name: str, builds: dict):
+def bun_directory(root: Path, package: str, name: str):
     """The directory, from the repository's root ("" for the root), bun ran the bun_test target
     //package:name in: the `directory` its call gives, else the package, as bazel/bun/defs.bzl
     passes it to bazel/bun/runner.sh. A call whose name is no literal (a list comprehension's) is
     the target's only when no such call of the file gives a directory. The reason it cannot be read
     instead."""
-    if package not in builds:
-        builds[package] = bun_calls(root, package)
-    calls, why = builds[package]
+    calls, why = bun_calls(root, package)
     if why:
         return None, f"the directory bun ran it in is unknown: {why}"
     given = [directory for called, directory in calls if called == name]
@@ -377,24 +378,34 @@ def caller(job: dict) -> str:
     return job["name"].split(" / ", 1)[0].split(" (", 1)[0]
 
 
+def job_head(job: dict) -> dict:
+    """The job_id, job and attempt that open each line of the job of the run."""
+    return {"job_id": job["id"], "job": job["name"], "attempt": job["attempt"]}
+
+
 def leg_jobs(name: str, start, jobs: list) -> list:
     """The jobs of the run that can have run the leg the artifact `name` names: each whose caller
-    (caller()) is the job the artifact names (`bazel-bep-<job>-<unit>-<leg>`), and whose start and
-    end, which GitHub gives in whole seconds, hold the start of the leg's Bazel command."""
+    (caller()) is the job the artifact names (`bazel-bep-<job>-<unit>-<leg>`), the longest caller
+    that fits where more than one does (test and test-fixtures both fit
+    bazel-bep-test-fixtures-test-fixtures-1, which names test-fixtures), and whose start and end,
+    which GitHub gives in whole seconds, hold the start of the leg's Bazel command."""
     if start is None:
         return []
+    leg = name.removeprefix(BAZEL_PREFIX)
+    fits = [job for job in jobs if job["conclusion"] != "skipped" and job.get("started_at") is not None
+            and re.fullmatch(re.escape(caller(job)) + r"-.+-[0-9]+", leg)]
+    # Of two callers that fit, one begins the other, and the artifact names the longer.
+    longest = max((len(caller(job)) for job in fits), default=0)
     found = []
-    for job in jobs:
-        begun, ended = job.get("started_at"), job.get("completed_at")
-        if (job["conclusion"] == "skipped" or begun is None
-                or not re.fullmatch(re.escape(caller(job)) + r"-.+-[0-9]+", name[len(BAZEL_PREFIX):])):
-            continue
-        if stamp(begun) - 1 <= start <= (math.inf if ended is None else stamp(ended) + 1):
+    for job in fits:
+        begun, ended = job["started_at"], job.get("completed_at")
+        if len(caller(job)) == longest \
+                and stamp(begun) - 1 <= start <= (math.inf if ended is None else stamp(ended) + 1):
             found.append(job)
     return found
 
 
-def leg_lines(run, name: str, where: Path, jobs: list, root: Path, builds: dict):
+def leg_lines(run, name: str, where: Path, jobs: list, root: Path):
     """Each line of the bazel-bep artifact `name`, unpacked at `where`: a row for each test of its
     bun_test targets, and each unknown line."""
     def leg_unknown(why: str) -> dict:
@@ -424,14 +435,14 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path, builds: dict)
         return
     matched = leg_jobs(name, leg["start"], jobs)
     if len(matched) == 1:
-        head = {"job_id": matched[0]["id"], "job": matched[0]["name"], "attempt": matched[0]["attempt"]}
+        head = job_head(matched[0])
     elif matched:
-        # More than one job ran then (a called workflow's jobs, a matrix's legs): the job list does
-        # not say which ran the leg, which the artifact's name already names, and the record is
-        # whole, so its tests are printed with no check run and the caller they share, if one.
-        callers, attempts = {caller(job) for job in matched}, {job["attempt"] for job in matched}
-        head = {"job_id": None, "job": callers.pop() if len(callers) == 1 else None,
-                "attempt": attempts.pop() if len(attempts) == 1 else None}
+        # More than one job of the caller the artifact names ran then (a called workflow's jobs, a
+        # matrix's legs): the job list does not say which ran the leg, which the artifact's name
+        # already names, and the record is whole, so its tests are printed with no check run and
+        # the caller they share.
+        attempts = {job["attempt"] for job in matched}
+        head = {"job_id": None, "job": caller(matched[0]), "attempt": attempts.pop() if len(attempts) == 1 else None}
     else:
         head = {"job_id": None, "job": None, "attempt": None}
         when = ("its bep.json gives no start" if leg["start"] is None else
@@ -445,7 +456,7 @@ def leg_lines(run, name: str, where: Path, jobs: list, root: Path, builds: dict)
                                       f" (run {ran}, shard {shard}, attempt {attempt})")
         of = {**head, "report": report}
         package, target = bun_target(label)
-        directory, why = bun_directory(root, package, target, builds)
+        directory, why = bun_directory(root, package, target)
         if why:
             yield {**of, "unknown": why}
             continue
@@ -485,7 +496,7 @@ def main() -> int:
     parser.add_argument("--repo", default=os.environ.get("GH_REPO", "cybermonklabs/legion"))
     parser.add_argument("--store")
     parser.add_argument("--offline", action="store_true")
-    parser.add_argument("--root", default=str(ROOT),
+    parser.add_argument("--root", type=Path, default=ROOT,
                         help="the checkout whose BUILD files hold the run's bun_test calls (default: this one)")
     parser.add_argument("--require-file", action="append", default=[], metavar="PATH",
                         help="a test file, from the repository's root, whose entries the run's records must hold")
@@ -522,6 +533,13 @@ def main() -> int:
         (store / "jobs.json").write_text(json.dumps(jobs))
 
     unknown = 0
+
+    def run_unknown_line(why: str) -> None:
+        # An unknown line of the run's own, beside the job_unknown lines of its jobs.
+        nonlocal unknown
+        print(json.dumps({"run": args.run, "unknown": why}))
+        unknown += 1
+
     # The file of each test printed, for --require-file.
     entries = set()
     read = set()
@@ -529,7 +547,7 @@ def main() -> int:
         upload = [s for s in job["steps"] if s["name"] == UPLOAD_STEP]
         if not upload:
             continue
-        head = {"job_id": job["id"], "job": job["name"], "attempt": job["attempt"]}
+        head = job_head(job)
 
         def job_unknown(why: str, report=None) -> None:
             nonlocal unknown
@@ -567,28 +585,25 @@ def main() -> int:
                 entries.add(posixpath.normpath(row["file"]))
             for reason in reasons:
                 job_unknown(reason, report)
-    kept_dirs = [p.name for p in store.iterdir() if p.is_dir() and not p.name.endswith(PARTIAL)]
+    # The artifacts the run lists, and those the store keeps.
+    available = set(artifacts or ()) | {p.name for p in store.iterdir()
+                                        if p.is_dir() and not p.name.endswith(PARTIAL)}
     # A job's artifact is found by the job's upload step, so an artifact of a job whose step has
     # another name, or of no job the run lists, would be passed over; it is named instead.
-    named = {n for n in artifacts or () if n.startswith(PREFIX)} | {n for n in kept_dirs if n.startswith(PREFIX)}
+    named = {n for n in available if n.startswith(PREFIX)}
     for name in sorted(named - read):
-        print(json.dumps({"run": args.run, "unknown": f"the artifact {name} is named for no job of the run with a "
-                                                      f"step named {UPLOAD_STEP!r}, so its reports are not read"}))
-        unknown += 1
-    builds = {}
-    legs = {n for n in artifacts or () if n.startswith(BAZEL_PREFIX)} | {n for n in kept_dirs
-                                                                        if n.startswith(BAZEL_PREFIX)}
+        run_unknown_line(f"the artifact {name} is named for no job of the run with a step named {UPLOAD_STEP!r}, "
+                         "so its reports are not read")
+    legs = {n for n in available if n.startswith(BAZEL_PREFIX)}
     for name in sorted(legs):
         where = store / name
         if not where.is_dir():
             artifact = artifacts[name]
             why = "is expired" if artifact["expired"] else download(args.repo, artifact, where)
             if why:
-                print(json.dumps({"run": args.run, "unknown": f"the artifact {name} {why}, so the bun_test targets "
-                                                              "its leg ran are unknown"}))
-                unknown += 1
+                run_unknown_line(f"the artifact {name} {why}, so the bun_test targets its leg ran are unknown")
                 continue
-        for line in leg_lines(args.run, name, where, jobs, Path(args.root), builds):
+        for line in leg_lines(args.run, name, where, jobs, args.root):
             print(json.dumps(line))
             if "unknown" in line:
                 unknown += 1
@@ -596,9 +611,8 @@ def main() -> int:
                 entries.add(posixpath.normpath(line["file"]))
     for path in dict.fromkeys(args.require_file):
         if posixpath.normpath(path) not in entries:
-            print(json.dumps({"run": args.run, "unknown": f"no record of the run holds an entry of the required file "
-                                                          f"{path}, so whether its tests ran is unknown"}))
-            unknown += 1
+            run_unknown_line(f"no record of the run holds an entry of the required file {path}, so whether its tests "
+                             "ran is unknown")
     if unknown:
         print(f"bun_test_reports: {unknown} record(s) UNKNOWN", file=sys.stderr)
         return 1

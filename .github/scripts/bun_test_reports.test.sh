@@ -85,9 +85,11 @@ jobs.write_text(json.dumps([first, {**first, "id": 102, "name": "ok / ok"}]))
 EOF
 }
 
-read_store() {
+read_store() { # read_store <store> [reader argument]...: the reader on the store, offline
+  local dir=$1
+  shift
   set +e
-  out=$("$python" "$reader" --store "$1" --offline 2>&1)
+  out=$("$python" "$reader" --store "$dir" --offline "$@" 2>&1)
   status=$?
   set -e
 }
@@ -1162,10 +1164,7 @@ EOF
 read_bazel() { # read_bazel <store> [reader argument]...: the reader on the store, --root the scratch workspace
   local dir=$1
   shift
-  set +e
-  out=$("$python" "$reader" --store "$dir" --offline --root "$ws" "$@" 2>&1)
-  status=$?
-  set -e
+  read_store "$dir" --root "$ws" "$@"
 }
 bz_xml="bazel-bep-bz-bz-1/testlogs/packages/bz/bun_test/test.xml"
 
@@ -1312,6 +1311,22 @@ check "two jobs of bz ran when the leg started: exits 0 with no unknown line, it
 check "and the required files it holds read, the one it lacks UNKNOWN" \
   "$(read_bazel "$work/s-bazel-two" --require-file packages/bz/src/a.test.ts --require-file scripts/bz/c.test.ts; is "$status:$(unknowns):$(contains "$out" 'required file scripts/bz/c.test.ts')" 1:1:true)"
 
+echo "case: a bazel-bep artifact's leg is matched to the longest caller its name begins with, not to a caller that begins that one"
+bazel_store "$work/s-bazel-prefix" //packages/bz:bun_test=FAILED
+mv "$work/s-bazel-prefix/bazel-bep-bz-bz-1" "$work/s-bazel-prefix/bazel-bep-t-x-t-x-1"
+"$python" - "$work/s-bazel-prefix/jobs.json" <<'EOF'
+import json, sys
+first, _ = json.load(open(sys.argv[1]))
+json.dump([{**first, "id": 401, "name": "t / t"}, {**first, "id": 402, "name": "t-x / t-x"}], open(sys.argv[1], "w"))
+EOF
+read_bazel "$work/s-bazel-prefix"
+check "t and t-x ran when the leg of bazel-bep-t-x-t-x-1 started: exits 0 with no unknown line, its rows job 402's, t-x / t-x" \
+  "$(is "$status:$(unknowns):$(grep -c '^{"job_id": 402, "job": "t-x / t-x", "attempt": 1, "report": "bazel-bep-t-x-t-x-1 //packages/bz:bun_test", "file"' <<<"$out")" 0:0:5)"
+mv "$work/s-bazel-prefix/bazel-bep-t-x-t-x-1" "$work/s-bazel-prefix/bazel-bep-t-x-1"
+read_bazel "$work/s-bazel-prefix"
+check "and the leg of bazel-bep-t-x-1, which only t fits (job t, unit x), is job 401's, t / t" \
+  "$(is "$status:$(unknowns):$(grep -c '^{"job_id": 401, "job": "t / t", "attempt": 1, "report": "bazel-bep-t-x-1 //packages/bz:bun_test", "file"' <<<"$out")" 0:0:5)"
+
 echo "case: a bun_test target whose BUILD call does not say which directory bun ran it in is UNKNOWN"
 bazel_store "$work/s-bazel-lane" //packages/bz:bun_test_lane=PASSED
 read_bazel "$work/s-bazel-lane"
@@ -1352,12 +1367,15 @@ answer "actions/runs/7/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg 
 # a new id with its first run's start and end, whose artifact is 101's.
 answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
 answer "actions/runs/7/artifacts?per_page=100" '{"artifacts": [{"id": 9, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
-read_run() {
+read_run_of() { # read_run_of <run> [reader argument]...: the reader on the run, gh the stand-in
+  local run=$1
+  shift
   set +e
-  out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" "$reader" 7 --repo acme/repo ${1:+--store "$1"} 2>&1)
+  out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" "$reader" "$run" --repo acme/repo "$@" 2>&1)
   status=$?
   set -e
 }
+read_run() { read_run_of 7 ${1:+--store "$1"}; }
 
 echo "case: a later attempt's copy of a job it did not re-run is read as that job, not as a job whose record is missing"
 store "$work/s8" "$work/t-ok"
@@ -1457,20 +1475,13 @@ answer "actions/runs/8" '{"id": 8, "run_attempt": 1}'
 answer "actions/runs/8/attempts/1/jobs?per_page=30" '{"jobs": [{"id": 301, "name": "bz / bz", "conclusion": "failure", "started_at": "2026-11-27T10:00:00Z", "completed_at": "2026-11-27T10:10:00Z", "steps": [{"name": "Run the reached bz targets with Bazel", "conclusion": "failure"}]}]}'
 zipped "$work/s-bazel/bazel-bep-bz-bz-1" "$(answer_file actions/artifacts/12/zip)"
 answer "actions/runs/8/artifacts?per_page=100" "{\"artifacts\": [{\"id\": 12, \"name\": \"bazel-bep-bz-bz-1\", \"expired\": false, \"size_in_bytes\": $(stat -c '%s' "$(answer_file actions/artifacts/12/zip)")}, {\"id\": 13, \"name\": \"go-test-events-301\", \"expired\": false, \"size_in_bytes\": 4096}]}"
-set +e
-out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" "$reader" 8 --repo acme/repo --store "$work/s-bazel-live" \
-  --root "$ws" --require-file scripts/bz/c.test.ts 2>&1)
-status=$?
-set -e
+read_run_of 8 --store "$work/s-bazel-live" --root "$ws" --require-file scripts/bz/c.test.ts
 check "exits 0, printing the six rows as job 301's, and no unknown line" \
   "$(is "$status:$(grep -c '^{"job_id": 301, "job": "bz / bz", "attempt": 1, ' <<<"$out"):$(unknowns)" 0:6:0)"
 check "keeps the artifact, unpacked, and each job's start and end in the store's job list" \
   "$(is "$([ -f "$work/s-bazel-live/bazel-bep-bz-bz-1/bep.json" ] && echo kept):$(contains "$(cat "$work/s-bazel-live/jobs.json")" '"started_at": "2026-11-27T10:00:00Z", "completed_at": "2026-11-27T10:10:00Z"')" kept:true)"
 answer "actions/runs/8/artifacts?per_page=100" '{"artifacts": [{"id": 12, "name": "bazel-bep-bz-bz-1", "expired": true, "size_in_bytes": 4096}]}'
-set +e
-out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" "$reader" 8 --repo acme/repo --root "$ws" 2>&1)
-status=$?
-set -e
+read_run_of 8 --root "$ws"
 check "an expired bazel-bep artifact: exits 1, naming it" \
   "$(is "$status:$(contains "$out" '^{"run": "8", "unknown": "the artifact bazel-bep-bz-bz-1 is expired, so the bun_test targets its leg ran are unknown"}$')" 1:true)"
 

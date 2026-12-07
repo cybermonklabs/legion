@@ -63,8 +63,9 @@
   The reader reads that call from the checkout it runs in, or from the one `--root DIR` names, so read a run from a checkout whose `BUILD.bazel` files hold the run's `bun_test` calls.
   The line's `report` names the artifact and the target, such as `bazel-bep-contracts-contracts-1 //packages/contracts:bun_test`.
   The line's job is the job of the run whose name begins with the job the artifact names and whose start and end hold the start of the leg's Bazel command.
+  Where the artifact's name begins with the callers of two jobs (a called workflow's job is named `<caller> / <job>`), it names the longer caller: `bazel-bep-test-fixtures-test-fixtures-1` names `test-fixtures`, not `test`.
   Where more than one job matches (two jobs of one called workflow, or two legs of a matrix, that ran at once), the job list cannot say which ran the leg, and the artifact's name already names it.
-  The reader then prints the tests with a null `job_id`, `job` set to the caller the jobs share (null if they share none), and no `unknown` line, since the record is whole.
+  The reader then prints the tests with a null `job_id`, `job` set to the caller the jobs share, and no `unknown` line, since the record is whole.
   Where no job matches, it prints the tests with a null job and adds an `unknown` line, as for a wrapper's artifact named for no job.
 
 - A Bazel leg's record is unknown when a `bun_test` result names no `test.xml` or one the artifact does not hold, or when its `test.xml` is not bun's report (Bazel writes a `test.xml` of its own for a target whose bun wrote none).
