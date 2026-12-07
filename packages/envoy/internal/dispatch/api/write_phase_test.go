@@ -2,7 +2,6 @@ package api
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -179,55 +178,14 @@ func TestAThreadReadWaitsForAWritersReadPhase(t *testing.T) {
 	}
 }
 
-// transactionIDHolders is how many backends of this test's database hold a transaction id, and
-// what each of them is running, so a holder this test does not drive is named rather than
-// counted alone.
-func transactionIDHolders(t *testing.T, database *store.Store) (int, string) {
-	t.Helper()
-	var holders int
-	var running string
-	if err := database.Pool.QueryRow(context.Background(), `
-		select count(*), coalesce(string_agg(query, ' | '), '') from pg_stat_activity
-		where datname = current_database() and backend_xid is not null and pid <> pg_backend_pid()
-	`).Scan(&holders, &running); err != nil {
-		t.Fatalf("read pg_stat_activity: %v", err)
-	}
-	return holders, running
-}
-
-// awaitNoTransactionIDHolder waits until the TEST project's search term statistics are committed
-// and then until no backend holds a transaction id. An issue create leaves one write running past
-// its answer: the refresh of the project's search term statistics its related-item check starts
-// for a project that has none (ensureSearchTermStats), a background write with an id of its own.
-// That refresh can begin after the create answers, and its rebuild takes its id only once it
-// inserts, so a moment with no holder does not show it has ended; its row of search_term_totals,
-// written in the same transaction, does. A test that counts every backend waits it out first, as
-// the refusal tests wait it out, so what it counts afterwards is the writers it drives. Each of its
-// two waits has one bound, the test binary's deadline (testwait.UntilPolling).
-func awaitNoTransactionIDHolder(t *testing.T, database *store.Store) {
-	t.Helper()
-	testwait.UntilPolling(t, 5*time.Millisecond, "the TEST project's search term statistics to be refreshed (its search_term_totals row)", func() (bool, bool) {
-		var refreshed bool
-		if err := database.Pool.QueryRow(context.Background(), `
-			select exists (select 1 from search_term_totals where project_key = 'TEST')
-		`).Scan(&refreshed); err != nil {
-			t.Fatalf("read search_term_totals: %v", err)
-		}
-		return refreshed, refreshed
-	})
-	testwait.UntilPolling(t, 5*time.Millisecond, "no backend to hold a transaction id (the holders and what they run)", func() (string, bool) {
-		holders, running := transactionIDHolders(t, database)
-		return fmt.Sprintf("%d: %s", holders, running), holders == 0
-	})
-}
-
 // Two anchored comments on one spec still run one at a time, and the second waits for the first
 // holding no transaction id, so a transaction waiting its turn holds back no live update capped by
 // the event horizon. Both land, their events in the order they arrived and the issue's sequence
-// without a gap. Each comment runs on a connection of its own, so the wait watches the second's
-// backend queue behind the first's (storetest.WaitForQueuedBehindBackend) and the transaction id
-// read is the second's own (storetest.HoldsTransactionID): no other backend queued on the owner
-// lock is taken for it.
+// without a gap. Each comment runs on a connection of its own, so each read names that comment's
+// backend: whether the first holds a transaction id in its read phase, and whether the second,
+// queued behind the first (storetest.WaitForQueuedBehindBackend), holds one while it waits
+// (storetest.HoldsTransactionID). No other backend, a background write of the server's own among
+// them, is taken for either.
 func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 	t.Parallel()
 	gate := &gatedMarkQuote{entered: make(chan struct{}), release: make(chan struct{})}
@@ -240,7 +198,6 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 	release := func() { released.Do(func() { close(gate.release) }) }
 	defer release()
 	issue := createInteractionIssue(t, handler, "TEST", "Serialized writers", "alpha bravo charlie delta")
-	awaitNoTransactionIDHolder(t, database)
 
 	comment := func(quote, body string) (uint32, chan *httptest.ResponseRecorder) {
 		commentHandler, pid := oneConnectionHandler(t, deps)
@@ -264,9 +221,10 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 		}
 		return false, false
 	})
-	holders, running := transactionIDHolders(t, database)
-	if holders != 0 {
-		t.Fatalf("%d backends hold a transaction id while the first comment is in its read phase, want none: %s", holders, running)
+	if holdingXid, err := storetest.HoldsTransactionID(context.Background(), database, firstPID); err != nil {
+		t.Fatal(err)
+	} else if holdingXid {
+		t.Fatal("the first comment holds a transaction id in its read phase, want none")
 	}
 
 	secondPID, seconds := comment("bravo", "second")
@@ -333,13 +291,12 @@ func TestTwoWritersOfOneOwnerSerializeWithoutATransactionID(t *testing.T) {
 // what the one before it committed: both labels land, and the issue's sequence has no gap. Each
 // PATCH runs on a connection of its own, so the wait watches each one's backend
 // (storetest.WaitForQueuedBehind) and the transaction id read is that backend's
-// (storetest.HoldsTransactionID): no other backend queued on the issue's owner lock is taken for a
-// PATCH.
+// (storetest.HoldsTransactionID): no other backend queued on the issue's owner lock or holding a
+// transaction id, a background write of the server's own among them, is taken for a PATCH.
 func TestTwoPatchesOfOneIssueSerializeOnItsOwnerLockAndLoseNoUpdate(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	issue := createInteractionIssue(t, handler, "TEST", "Two patches", "A spec")
-	awaitNoTransactionIDHolder(t, database)
 
 	holder, err := database.Pool.Begin(context.Background())
 	if err != nil {

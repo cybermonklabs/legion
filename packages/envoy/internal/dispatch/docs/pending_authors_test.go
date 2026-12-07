@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // pendingAuthorRows is the document's durable pending authors (doc_pending_authors): every author
@@ -176,18 +177,22 @@ func waitForLandedAppends(t *testing.T, service *Service, artifactID string) {
 // awaitAppendLandedOrQueued returns once the room's latest update has either landed or is waiting
 // for the document's advisory lock, whichever the code under test makes it do: the room's own
 // append, on a connection of the service's room-appends pool, which nothing but a room's batch of
-// browser updates uses (roomLockWaitedOn).
+// browser updates uses (roomLockWaitedOn). Its one bound is the test binary's deadline less
+// testwait's margin (testwait.Until), so an append a loaded machine starts late still ends it.
 func awaitAppendLandedOrQueued(t *testing.T, service *Service, artifactID string) {
 	t.Helper()
-	deadline := time.Now().Add(roomWait(t))
-	for time.Now().Before(deadline) {
-		if !service.hasPendingUpdates(artifactID) &&
-			(!service.hasDurableAppend(artifactID) || roomLockWaitedOn(t, service.store, artifactID, service.store.Pool.RoomAppends)) {
-			return
+	testwait.Until(t, "the room's update to land or its append to wait for the document's lock (what the room held)", func() (string, bool) {
+		if service.hasPendingUpdates(artifactID) {
+			return "an update its persistence has not taken", false
 		}
-		time.Sleep(2 * time.Millisecond)
-	}
-	t.Fatal("the room's update neither landed nor waited for the document lock")
+		if !service.hasDurableAppend(artifactID) {
+			return "landed", true
+		}
+		if roomLockWaitedOn(t, service.store, artifactID, service.store.Pool.RoomAppends) {
+			return "its append waiting for the document's lock", true
+		}
+		return "an append not landed, with no room-appends connection waiting on the document's lock", false
+	})
 }
 
 // countVersionAuthor is how many non-fixture versions list actor. The test artifact's initial

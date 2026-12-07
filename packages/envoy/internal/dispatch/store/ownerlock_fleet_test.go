@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // The owner lock beside an earlier build (OwnerLockProtocol). A build before this one serialises
@@ -897,40 +896,13 @@ func holdRowAsAnEarlierBuild(t *testing.T, s *Store, owner Owner) pgx.Tx {
 	return holder
 }
 
-// awaitRowLockWaiter waits for a backend to wait on a row lock in a statement of lockOwnerRows
-// (an owner row's lock taken beside the advisory lock), or for answered. The wait has no bound of
-// its own (testwait.Until). A try that finds neither reads each backend whose statement is one
-// of lockOwnerRows': its pid, state and wait event. The pattern is spelled in two halves so the
-// read's own text, which pg_stat_activity shows too, does not match it.
-func awaitRowLockWaiter(t *testing.T, s *Store, answered <-chan error) (error, bool) {
-	t.Helper()
-	var answer error
-	var early bool
-	testwait.Until(t, "an owner lock to wait on the owner's row, or to answer", func() (string, bool) {
-		select {
-		case err := <-answered:
-			answer, early = err, true
-			return fmt.Sprintf("answered: %v", err), true
-		default:
-		}
-		var waiting int
-		var backends string
-		if err := s.Pool.QueryRow(context.Background(), `
-			select count(*) filter (where `+lockwaittest.Waiting+`),
-				coalesce(string_agg(format('%s %s (wait %s/%s)', pid, state, wait_event_type, wait_event), '; ' order by pid), 'none')
-			from pg_stat_activity
-			where datname = current_database() and query like '%= any($1' || '::%order by%for %'`).Scan(&waiting, &backends); err != nil {
-			t.Fatal(err)
-		}
-		return "not answered; the backends in a statement of lockOwnerRows: " + backends, waiting > 0
-	})
-	return answer, early
-}
-
 // The read a lock guards sees what a writer of an earlier build committed while it held the row:
 // LockOwnerAndRead, sent with its read in one batch, waits on the row that writer holds and reads
 // again behind it, so the read answers the title the writer wrote rather than the one before it.
-// With no process of that build registered it does not wait, and reads the title as it stood.
+// With no process of that build registered it does not wait, and reads the title as it stood. The
+// read runs on a connection of its own, and the wait reads that backend alone (awaitBlockedBy):
+// another session waiting on the row would otherwise let the writer commit before the read waited
+// on it.
 func TestTheReadTheOwnerLockGuardsSeesTheCommitOfAWriterOfAnEarlierBuild(t *testing.T) {
 	t.Parallel()
 	for _, state := range []fleetState{fleetStateNamed(t, "no process registered"), fleetStateNamed(t, "a live process of an earlier build")} {
@@ -942,10 +914,11 @@ func TestTheReadTheOwnerLockGuardsSeesTheCommitOfAWriterOfAnEarlierBuild(t *test
 			if _, err := holder.Exec(ctx, `update issues set title = 'Closed by the earlier build' where key = $1`, owners.issueA.Key); err != nil {
 				t.Fatal(err)
 			}
+			reading, readerPID := singleConnection(t, s)
 			read := make(chan string, 1)
 			answered := make(chan error, 1)
 			go func() {
-				tx, err := s.Pool.Begin(ctx)
+				tx, err := reading.Pool.Begin(ctx)
 				if err != nil {
 					read <- ""
 					answered <- err
@@ -958,7 +931,7 @@ func TestTheReadTheOwnerLockGuardsSeesTheCommitOfAWriterOfAnEarlierBuild(t *test
 				answered <- err
 			}()
 			if state.legacy {
-				if err, early := awaitRowLockWaiter(t, s, answered); early {
+				if err, early := awaitBlockedBy(t, s, holder.Conn().PgConn().PID(), readerPID, answered); early {
 					t.Fatalf("LockOwnerAndRead answered (%v, %q) while a writer of an earlier build held the row; want it to wait for that row", err, testwait.Receive(t, "the guarded read's title, sent before its answer", read))
 				}
 			} else if err := testwait.Receive(t, "LockOwnerAndRead to answer beside a writer that holds no row", answered); err != nil {

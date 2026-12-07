@@ -532,11 +532,12 @@ func TestTheFirstColdSubscriptionIsSentAnEventCommittedWhileAWriteFromBeforeBoot
 // out and dial again for each one the count ended.
 //
 // It ends no transaction. An issue create leaves one running past its answer: the refresh of its
-// project's search term statistics (ensureSearchTermStats; awaitNoTransactionIDHolder says how
-// its end shows). So the count first waits until project's refresh has committed, and then spares
-// only the transactions that hold a transaction id as it begins (the test's own open writer), each
-// while it holds that same id. A backend in a transaction begun since, which may have done the read
-// the count is for, is waited for until that transaction ends, and then ended too.
+// project's search term statistics (ensureSearchTermStats), whose end shows in its project's row
+// of search_term_totals, written in the refresh's own transaction. So the count first waits until
+// project's refresh has committed, and then spares only the transactions that hold a transaction
+// id as it begins (the test's own open writer), each while it holds that same id. A backend in a
+// transaction begun since, which may have done the read the count is for, is waited for until that
+// transaction ends, and then ended too.
 func countEventsRead(t *testing.T, database *store.Store, project string) func() int64 {
 	t.Helper()
 	conn, err := pgx.ConnectConfig(t.Context(), database.Pool.Config().ConnConfig.Copy())
