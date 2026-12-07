@@ -205,16 +205,30 @@ func (e *Engine) retroAtClose(ctx context.Context, tx pgx.Tx, issue record.Issue
 
 // openRetroAfterClose opens the retro plan names on issue's run, in the close's transaction and
 // after the close wrote the issue out of the workflow (openRetroOn). The walk of the run is read
-// for a retro handed its task alone, whose step row and task stand on it.
+// for a retro handed its task alone, whose step row and task stand on it. A run that never started
+// a step of its own, a parent whose child started the run, holds no plan rows at its generation,
+// and a run's start takes a stored task (record.TaskID): its retro walks the project's default
+// steps, as an issue with no plan rows walks today's line, so the default plan of one task is
+// written at that generation first (takeFirstPlan, which tells nothing where nothing was passed
+// over) and the walk read again on it.
 func (e *Engine) openRetroAfterClose(ctx context.Context, tx pgx.Tx, issue record.Issue, plan retroClosePlan, pr *record.PullRequest) error {
 	if plan.kind == retroCloseNone {
 		return nil
 	}
 	var rs TaskScope
 	if plan.handsTask() {
+		stood := retroStood(issue, plan.run)
 		var err error
-		if rs, err = e.retroScope(ctx, tx, retroStood(issue, plan.run)); err != nil {
+		if rs, err = e.retroScope(ctx, tx, stood); err != nil {
 			return err
+		}
+		if plan.kind == retroCloseOwed && !rs.walk.Stored {
+			if err := e.takeFirstPlan(ctx, tx, stood, nil, nil); err != nil {
+				return err
+			}
+			if rs, err = e.retroScope(ctx, tx, stood); err != nil {
+				return err
+			}
 		}
 	}
 	return e.openRetroOn(ctx, tx, issue, plan, rs, pr)

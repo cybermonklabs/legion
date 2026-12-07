@@ -639,9 +639,11 @@ func closedInItsRetro(t *testing.T, newsQueued bool) {
 	}
 	assertSpared(t, r.pool, "LEGION-209", mark, claim.RoleImplementer)
 	assertRunRetroOpen(t, r.pool, "LEGION-209", 3, treeRoleToken(t, "LEGION-209", claim.RoleImplementer), started.Add(RetroAfterCloseBound), mark)
+	// The implementer's entry of its retro is its retro run's (record.RunEntry): the start of the
+	// retro raised it on that run, and no write of this release changes the phases row's entry.
 	var entry int64
-	if err := r.pool.QueryRow(t.Context(), `select entry from phases where issue = 'LEGION-209' and role = 'implementer'`).Scan(&entry); err != nil {
-		t.Fatalf("read the implementer's phases row of the child: %v", err)
+	if err := r.pool.QueryRow(t.Context(), `select entry from step_starts where issue = 'LEGION-209' and kind = 'retro' and run = 'open'`).Scan(&entry); err != nil {
+		t.Fatalf("read the open retro run of the child: %v", err)
 	}
 	if row, _ := runRetroOf(t, r.pool, "LEGION-209", 3); entry == 0 || row.entry != entry {
 		t.Fatalf("the run_retros row of the child names entry %d, want the implementer's retro entry %d: the running retro's completion is taken on it",
