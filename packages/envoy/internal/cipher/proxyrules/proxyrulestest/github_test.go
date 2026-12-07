@@ -1373,22 +1373,14 @@ func (r *countingRig) closeWindows(t *testing.T, body string) []string {
 	return windowsOf(t, status, answered)
 }
 
+// windowRoute sends method with body to the window route and answers its status and body.
 func (r *countingRig) windowRoute(t *testing.T, method, body string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), method, r.windows, strings.NewReader(body))
 	if err != nil {
 		t.Fatal(err)
 	}
-	answer, err := (&http.Client{Timeout: 10 * time.Second}).Do(request)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, r.windows, err)
-	}
-	defer answer.Body.Close()
-	read, err := io.ReadAll(answer.Body)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return answer.StatusCode, string(read)
+	return answerOf(t, &http.Client{Timeout: 10 * time.Second}, request)
 }
 
 // window is routeWindow's String of one window.

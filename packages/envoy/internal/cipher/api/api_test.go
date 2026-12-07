@@ -9,13 +9,11 @@
 package api_test
 
 import (
-	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -296,34 +294,7 @@ var newSigningKey = ciphertest.NewSigningKey
 // test does that itself so a mismatch names the actual body.
 func (ts *testServer) req(t *testing.T, method, path string, headers map[string]string, body any) (int, []byte) {
 	t.Helper()
-	var reader io.Reader
-	if body != nil {
-		b, err := json.Marshal(body)
-		if err != nil {
-			t.Fatalf("marshal request body: %v", err)
-		}
-		reader = bytes.NewReader(b)
-	}
-	request, err := http.NewRequest(method, ts.URL+path, reader)
-	if err != nil {
-		t.Fatalf("build request: %v", err)
-	}
-	if body != nil {
-		request.Header.Set("Content-Type", "application/json")
-	}
-	for k, v := range headers {
-		request.Header.Set(k, v)
-	}
-	resp, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatalf("%s %s: %v", method, path, err)
-	}
-	defer resp.Body.Close()
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		t.Fatalf("read response body: %v", err)
-	}
-	return resp.StatusCode, respBody
+	return ts.sendWithEpoch(t, method, path, headers, nil, body)
 }
 
 // ui is req as the listed caller of the routes Dispatch's server calls, presenting that

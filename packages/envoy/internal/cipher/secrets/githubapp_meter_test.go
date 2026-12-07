@@ -1,15 +1,12 @@
 package secrets_test
 
 import (
-	"bufio"
-	"bytes"
 	"encoding/json"
 	"log/slog"
 	"maps"
 	"net"
 	"net/http"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -19,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // meterStand is the GitHub stand-in on a plain service of its own, with the App installed on
@@ -48,16 +46,7 @@ func ownTransport(t *testing.T) *http.Transport {
 }
 
 // meterLog is the log a row's meter writes its lines to, one JSON record a line.
-type meterLog struct {
-	mu  sync.Mutex
-	out bytes.Buffer
-}
-
-func (l *meterLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.out.Write(p)
-}
+type meterLog struct{ logtest.Buffer }
 
 // meterLine is what a row reads of one github_rate_reading line.
 type meterLine struct {
@@ -72,13 +61,10 @@ type meterLine struct {
 // lines is every github_rate_reading line the meter logged, in order.
 func (l *meterLog) lines(t *testing.T) []meterLine {
 	t.Helper()
-	l.mu.Lock()
-	defer l.mu.Unlock()
 	var lines []meterLine
-	scanner := bufio.NewScanner(bytes.NewReader(l.out.Bytes()))
-	for scanner.Scan() {
+	for written := range strings.Lines(l.String()) {
 		var line meterLine
-		if err := json.Unmarshal(scanner.Bytes(), &line); err != nil {
+		if err := json.Unmarshal([]byte(written), &line); err != nil {
 			t.Fatalf("the meter logged a line that is no JSON: %v", err)
 		}
 		if line.Msg == githubrate.Msg {
@@ -223,13 +209,7 @@ func TestTheGiveBackIsCountedUnderCipherd(t *testing.T) {
 	if !maps.Equal(line.CoreOwn, want) || !maps.Equal(line.CoreOwnWrites, want) {
 		t.Errorf("the stop line counts core calls %v and writes %v; want the give-back, %v and %v", line.CoreOwn, line.CoreOwnWrites, want, want)
 	}
-	var window *proxyrulestest.GitHubWindow
-	for _, counted := range stand.Windows() {
-		if counted.Installation == "7" && counted.Open {
-			window = &counted
-		}
-	}
-	if window == nil || window.Calls != 1 || window.Writes != 1 || window.CipherdCalls != 1 || window.CipherdWrites != 1 {
-		t.Errorf("the stand's window of installation 7 is %+v; want 1 call and 1 write, each cipherd's", window)
+	if window, open := stand.OpenWindow("7"); !open || window.Calls != 1 || window.Writes != 1 || window.CipherdCalls != 1 || window.CipherdWrites != 1 {
+		t.Errorf("the stand's open window of installation 7 is %+v (open %t); want 1 call and 1 write, each cipherd's", window, open)
 	}
 }

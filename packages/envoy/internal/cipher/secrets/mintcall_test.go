@@ -156,6 +156,7 @@ var sharedGitHubAnswers = []string{
 // Retry-After date it does. The abuse answer names no rate limit and has requests remaining, so a
 // rule that reads only a 429, X-RateLimit-Remaining and the words "rate limit" refuses it.
 func TestTheMintPathReadsEachSharedGitHubAnswerThroughClassifyLimit(t *testing.T) {
+	const answersToDrive = 7
 	_, pemText := githubtest.Key(t)
 	value, err := json.Marshal(map[string]string{"app_id": "1", "private_key": pemText})
 	if err != nil {
@@ -255,8 +256,11 @@ func TestTheMintPathReadsEachSharedGitHubAnswerThroughClassifyLimit(t *testing.T
 			})
 		}
 	}
-	if driven < len(sharedGitHubAnswers) || retried == 0 {
-		t.Fatalf("the table drove %d rows, %d of them a wait that fits; want at least %d, and at least one that fits", driven, retried, len(sharedGitHubAnswers))
+	if len(sharedGitHubAnswers) != answersToDrive {
+		t.Errorf("the table names %d shared GitHub answers; want all %d", len(sharedGitHubAnswers), answersToDrive)
+	}
+	if driven < answersToDrive || retried == 0 {
+		t.Fatalf("the table drove %d rows, %d of them a wait that fits; want at least %d, and at least one that fits", driven, retried, answersToDrive)
 	}
 }
 

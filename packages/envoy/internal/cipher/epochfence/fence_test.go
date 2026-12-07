@@ -10,17 +10,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/epochfence"
-	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/google"
-	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // TestParseRefusesAMalformedEpoch: Parse reads exactly <project>/<digits>, the project a whole
@@ -115,31 +111,12 @@ func newFenceRig(t *testing.T) *fenceRig {
 	r := newRaiseRig(t)
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
-	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
-	}
-	pods, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
-	if err != nil {
-		t.Fatalf("kubernetes.New: %v", err)
-	}
-	accounts, err := kubernetes.New(kubernetes.Config{})
-	if err != nil {
-		t.Fatalf("kubernetes.New: %v", err)
-	}
-	fleets, err := google.New(google.Config{})
-	if err != nil {
-		t.Fatalf("google.New: %v", err)
-	}
-	subjects, err := identity.NewRegistry([]identity.Provider{accounts, fleets}, nil)
-	if err != nil {
-		t.Fatalf("identity.NewRegistry: %v", err)
-	}
+	subjects := ciphertest.Identities(t)
 	r.session(t, daemonSubject)
 	service, host, subject := daemonService, "test-host", daemonSubject
 	return &fenceRig{
 		raiseRig: r,
-		enroll: &enroll.Service{Store: r.st, Lease: time.Hour, Pod: pods.PodVerifier([]string{podAudience}),
+		enroll: &enroll.Service{Store: r.st, Lease: time.Hour, Pod: ciphertest.ClusterPods(t, issuer.URL(), podAudience),
 			Subjects: subjects, Policy: subjects.Policy(), ServicesByAccount: map[string]string{workerSubject: daemonService}},
 		sessions: oauthstore.New(r.st.Pool),
 		issuer:   issuer, key: key,
@@ -232,17 +209,6 @@ var fencedStoreWrites = []struct {
 	}},
 }
 
-// waitingBackends is how many backends of r's database wait on a lock. Each test has a database
-// of its own (storetest.Open), so one that waits while a write is held is the raise.
-func (r *fenceRig) waitingBackends(t *testing.T) int {
-	t.Helper()
-	var waiting int
-	if err := r.st.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting); err != nil {
-		t.Fatalf("read the backends waiting on a lock: %v", err)
-	}
-	return waiting
-}
-
 // TestNoLowerEpochWriteCommitsAfterARaiseCommits forces the order of each fenced write's store
 // call and a raise. The write runs at epoch 4 with a hold (epochfence.WithHold) that stops it
 // right after its fence read, inside its transaction; the raise to 5 then starts, and the test
@@ -317,10 +283,6 @@ func TestNoLowerEpochWriteCommitsAfterARaiseCommits(t *testing.T) {
 					}
 				})
 
-				type raiseAnswer struct {
-					raised epochfence.Raised
-					err    error
-				}
 				raising := make(chan raiseAnswer, 1)
 				var raiseReturned atomic.Bool
 				go func() {

@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
-	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/githubname/githubnametest"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/github"
@@ -184,9 +183,10 @@ func TestNewSetTakesAManagedUsersRepository(t *testing.T) {
 // TestNewRefusesARepositoryThatGithubnameRefuses: New reads an entry's repository as githubname
 // reads one, split at its first "/" (githubname.SplitEntry), the owner a login
 // (githubname.ValidLogin) and the name a repository's own name (githubname.ValidRepositoryName).
-// So it refuses acme/.. and acme/., which name no repository in a path, and gives githubname's
-// verdict on each row of githubname's tables (githubnametest): each login with the name proofs,
-// and the login acme with each name. Each row is one workflow entry and one result entry, each
+// It gives each row of githubname's tables (githubnametest) its recorded verdict: each login
+// with the name proofs, and the login acme with each name. The names table refuses "." and "..",
+// so those rows refuse acme/. and acme/.., which name no repository in a path.
+// Each row is one workflow entry and one result entry, each
 // valid but for its repository, so the repository is the only thing New can refuse, and the
 // refusal names the entry and what a repository is. A login that holds a "/" (ada/proofs) is cut
 // at its first "/", which leaves a name holding one, so it is refused, githubname's verdict on
@@ -196,12 +196,12 @@ func TestNewRefusesARepositoryThatGithubnameRefuses(t *testing.T) {
 		owner, name string
 		valid       bool
 	}
-	rows := []row{{"acme", "..", false}, {"acme", ".", false}}
-	for login := range githubnametest.Logins {
-		rows = append(rows, row{login, "proofs", githubname.ValidLogin(login) && githubname.ValidRepositoryName("proofs")})
+	var rows []row
+	for login, valid := range githubnametest.Logins {
+		rows = append(rows, row{login, "proofs", valid})
 	}
-	for name := range githubnametest.RepositoryNames {
-		rows = append(rows, row{"acme", name, githubname.ValidLogin("acme") && githubname.ValidRepositoryName(name)})
+	for name, valid := range githubnametest.RepositoryNames {
+		rows = append(rows, row{"acme", name, valid})
 	}
 	for _, r := range rows {
 		repo := r.owner + "/" + r.name

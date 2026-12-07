@@ -203,8 +203,8 @@ const GitHubCommitSHA = "5fd1c0a5a4e3b2c1d0e9f8a7b6c5d4e3f2a1b0c9"
 // PATCH, PUT and DELETE, and a POST /graphql whose operation is a mutation: the meter's rule,
 // githubrate.ContentWrite), and its access_tokens requests, which carry the App's JWT and are no
 // call of the installation's, as its mints; and of the calls and writes, those that reached the
-// stand through AnswerCipherd rather than Answer. Windows and CloseWindows read them back, and
-// WindowsHandler serves both.
+// stand through AnswerCipherd rather than Answer. Windows, OpenWindow and CloseWindows read them
+// back, and WindowsHandler serves Windows and CloseWindows.
 //
 // It remembers what each token it minted reaches and holds, since the installation's routes
 // decide on that scope. The stand serves several callers at once, so it holds the record, the
@@ -430,7 +430,7 @@ func (g *GitHubStand) forget(token string) bool {
 // Answer is GitHub's answer to each of the eleven routes, and a 404 naming anything else: a
 // caller that called a route this stand-in does not serve reads which one rather than an empty
 // answer. It is the stand as a command behind the airlock reaches it (cmd/dev-proxy-stands'
-// github-tls stand), so no call it answers counts as cipherd's own.
+// github-tls stand), so no call it answers counts in cipherd_calls or cipherd_writes.
 func (g *GitHubStand) Answer(w http.ResponseWriter, _ *http.Request, seen Request) bool {
 	g.serve(w, seen, false)
 	return true
@@ -439,8 +439,9 @@ func (g *GitHubStand) Answer(w http.ResponseWriter, _ *http.Request, seen Reques
 // AnswerCipherd is Answer as the broker's minter reaches the stand (cmd/dev-proxy-stands' plain
 // github stand, BROKER_AIRLOCK_TEST_GITHUB_API_BASE): it answers each route as Answer does, and
 // counts each call and write it answers in its window's cipherd_calls and cipherd_writes too,
-// whatever the route, since every call that reaches the minter's base is one cipherd makes for
-// itself, such as the give-back DELETE /installation/token.
+// whatever the route and whoever sent it. So those count every call that reached the minter's
+// base: cipherd's own, such as the give-back DELETE /installation/token, and any other caller's
+// sent there, such as a check that spends a released token straight at the plain stand.
 func (g *GitHubStand) AnswerCipherd(w http.ResponseWriter, _ *http.Request, seen Request) bool {
 	g.serve(w, seen, true)
 	return true
@@ -1109,6 +1110,22 @@ func (g *GitHubStand) Windows() []GitHubWindow {
 		}
 	}
 	return windows
+}
+
+// OpenWindow is installation's open window, as Windows marks it open, and false where the
+// installation has none: the stand counted nothing of it, or nothing since its last window ended.
+func (g *GitHubStand) OpenWindow(installation string) (GitHubWindow, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	counts, counted := g.counted[installation]
+	if !counted {
+		return GitHubWindow{}, false
+	}
+	counts.roll(g.now())
+	if counts.open == nil {
+		return GitHubWindow{}, false
+	}
+	return counts.open.of(installation, true), true
 }
 
 // CloseWindows ends the open window of each installation named, or of every installation with an

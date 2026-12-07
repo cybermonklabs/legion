@@ -50,7 +50,7 @@ func (ts *testServer) raiseLegionEpoch(t *testing.T, bearer, epoch string) (int,
 	t.Helper()
 	headers := map[string]string{"Authorization": "Bearer " + bearer}
 	if epoch != "" {
-		headers["Legion-Epoch"] = epoch
+		headers[epochfence.Header] = epoch
 	}
 	return ts.req(t, http.MethodPost, "/v1/legion-epoch/raise", headers, nil)
 }
@@ -134,9 +134,8 @@ func TestTheRaiseRouteRefusesAPersonAndAMalformedEpoch(t *testing.T) {
 	if raised.Project != "INFRA" || raised.Epoch != 5 || !slices.Equal(raised.GrantsRevoked, []string{older}) || raised.RequestsEnded == nil || len(raised.RequestsEnded) != 0 {
 		t.Errorf("the raise's answer = %+v; want project INFRA, epoch 5, the epoch-4 grant %s revoked and no request ended", raised, older)
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(body, &fields); err != nil || string(fields["waited_for"]) != "[]" {
-		t.Errorf("the raise's answer names waited_for %s (%v); want [], the drain's list of the writes it waited for", fields["waited_for"], err)
+	if raised.WaitedFor == nil || len(raised.WaitedFor) != 0 {
+		t.Errorf("the raise's answer names waited_for %v; want [], the drain's list of the writes it waited for", raised.WaitedFor)
 	}
 	for grant, want := range map[string]bool{older: true, another: false} {
 		var revoked bool
@@ -226,8 +225,8 @@ func TestARaiseWhoseCallerEndedIsCountedCancelled(t *testing.T) {
 	}
 }
 
-// sendWithEpoch is req with each of epoch as one Legion-Epoch field line of its own: none for no
-// epoch, an empty value, or two lines, which req's one value for each header cannot send.
+// sendWithEpoch sends req's request with each of epoch as one Legion-Epoch field line of its own:
+// none for no epoch, an empty value, or two lines, which req's one value for each header cannot send.
 func (ts *testServer) sendWithEpoch(t *testing.T, method, path string, headers map[string]string, epoch []string, body any) (int, []byte) {
 	t.Helper()
 	var reader io.Reader

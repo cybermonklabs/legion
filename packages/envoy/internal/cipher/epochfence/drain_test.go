@@ -90,8 +90,8 @@ func (r *raiseRig) raiseAndDrain(t *testing.T, fake *clocktest.Fake, epoch int64
 }
 
 // until moves the fake on one poll at a time, each move once the drain has armed its next poll,
-// until the drain answers or the fake stands at at. It answers whether the drain has answered.
-func (d *drainRun) until(t *testing.T, at time.Time) bool {
+// until the drain answers or the fake stands at stop. It answers whether the drain has answered.
+func (d *drainRun) until(t *testing.T, stop time.Time) bool {
 	t.Helper()
 	for {
 		next := d.fake.Now().Add(drainPoll)
@@ -108,18 +108,18 @@ func (d *drainRun) until(t *testing.T, at time.Time) bool {
 			default:
 			}
 			armed := d.fake.Armed()
-			at := 0
+			armedAtNext := 0
 			for _, deadline := range armed {
 				if deadline.Equal(next) {
-					at++
+					armedAtNext++
 				}
 			}
-			return fmt.Sprint(armed), d.answer != nil || at >= armedThen
+			return fmt.Sprint(armed), d.answer != nil || armedAtNext >= armedThen
 		})
 		if d.answer != nil {
 			return true
 		}
-		if !d.fake.Now().Before(at) {
+		if !d.fake.Now().Before(stop) {
 			return false
 		}
 		d.fake.Advance(drainPoll)

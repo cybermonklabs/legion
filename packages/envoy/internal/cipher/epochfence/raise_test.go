@@ -99,6 +99,23 @@ func newRaiseRig(t *testing.T) *raiseRig {
 	return &raiseRig{st: st, machine: machine, log: capture, page: page, logins: map[string]uuid.UUID{}}
 }
 
+// raiseAnswer is what one background raise answered.
+type raiseAnswer struct {
+	raised epochfence.Raised
+	err    error
+}
+
+// waitingBackends is how many backends of r's database wait on a lock. Each test has a database
+// of its own (storetest.Open), so one that waits while a write or decision is held is the raise.
+func (r *raiseRig) waitingBackends(t *testing.T) int {
+	t.Helper()
+	var waiting int
+	if err := r.st.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting); err != nil {
+		t.Fatalf("read the backends waiting on a lock: %v", err)
+	}
+	return waiting
+}
+
 // asked is one request a daemon's session made, the session it hangs off, its record, and the
 // grant a decision made of it ("" while it has none).
 type asked struct {
@@ -531,10 +548,6 @@ func TestARaiseRevokesEachOlderGrantAndPendingRequestInItsTransaction(t *testing
 		r := newRaiseRig(t)
 		pending := r.ask(t, daemonSubject, at(4))
 		held := r.holdDecision(t, pending, requests.DecisionRequestLocked)
-		type raiseAnswer struct {
-			raised epochfence.Raised
-			err    error
-		}
 		raising := make(chan raiseAnswer, 1)
 		var returned atomic.Bool
 		go func() {
@@ -546,10 +559,7 @@ func TestARaiseRevokesEachOlderGrantAndPendingRequestInItsTransaction(t *testing
 		// assertions below then refuse. Each test has a database of its own, so a backend of it that
 		// waits on a lock is the raise.
 		testwait.Until(t, "the raise to wait on the request row the held decision locked", func() (int, bool) {
-			var waiting int
-			if err := r.st.Pool.QueryRow(context.Background(), `select count(*) from pg_stat_activity where datname = current_database() and `+lockwaittest.Waiting).Scan(&waiting); err != nil {
-				t.Fatalf("read the backends waiting on a lock: %v", err)
-			}
+			waiting := r.waitingBackends(t)
 			return waiting, waiting > 0 || returned.Load()
 		})
 		held.release()

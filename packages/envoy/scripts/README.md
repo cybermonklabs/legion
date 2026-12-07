@@ -463,17 +463,33 @@ cut-off one.
 DEV_BROKER_POSTGRES_URL="$LEGION_TEST_PG_DSN" packages/envoy/scripts/github-profile-check.sh
 ```
 
-It starts `dev-broker.sh`, whose profiles file declares the kind `github` and the namespace
-`demo`, names three of its uppercase `github-app` secrets, the two proxied profiles
-(`DEMO_GITHUB_READ` and `DEMO_GITHUB_ADMIN_READ`) whose source is `DEMO_GITHUB_APP_PROXIED`, a copy
-of `DEMO_GITHUB_APP` tagged `proxy=github`, and `github.demo.app`, the profile of the App's own
-token of `github.demo`, a dotted App that serves its five access words with no profile of theirs.
-It sets `DEV_BROKER_GITHUB_PERMISSIONS`, so the App's installations hold less than the profiles
+It starts `dev-broker.sh`, whose profiles file declares the kinds `github` and `githubwrite` and the namespace `demo`.
+The file names three uppercase `github-app` secrets as profiles of their own names.
+The copy `DEMO_GITHUB_APP_PROXIED`, tagged `proxy=github`, supplies `DEMO_GITHUB_READ` and `DEMO_GITHUB_ADMIN_READ`.
+The `github` kind permits only `GET` and `HEAD` on `api.github.test`.
+The other copy, `DEMO_GITHUB_APP_WRITE`, is tagged `proxy=githubwrite` and supplies `DEMO_GITHUB_WRITE`.
+That profile asks for `statuses` at write and `metadata` at read, releasing one installation token behind `githubwrite`.
+The `githubwrite` kind permits only `GET`, `HEAD` and `POST` under `/repos/` on the same host.
+Its write profile needs `DEV_BROKER_GITHUB_PERMISSIONS` to give `acme-org` `statuses:write`, which the stand's default map does not hold.
+The file also names `github.demo.app`, the App token profile of `github.demo`, a dotted App that serves its five access words without profiles.
+`github-profile-check.sh` sets `DEV_BROKER_GITHUB_PERMISSIONS`, so the App's installations hold less than the profiles
 and the words ask for, and `DEV_BROKER_PROXIED_GITHUB_IP`, so the stand-in GitHub is served over
 TLS on port 443 of a loopback address (`GITHUB_PROFILE_CHECK_GITHUB_IP`, 127.0.0.9 unless set),
 where the broker's proxy reaches it as `api.github.test`. It is the one driver that hands the
 stand-in an installation map (`dev-airlock-stands --installation-permissions`). It enrols one pod
 session of the service that owns the secrets, as the Legion daemon enrols a worker pod.
+
+The stack exports the stand's `/windows/github` route as `DEV_BROKER_GITHUB_WINDOWS_URL`.
+`GET` lists each installation's rate-limit windows, with their resets, calls, writes and mints.
+The fields `cipherd_calls` and `cipherd_writes` count the calls and writes that reached the plain stand where the broker mints.
+`POST {"installations":["<id>"]}` closes the named installations' windows and answers them.
+An empty list closes every open window.
+For a run that reads those windows after stopping the broker, start `dev-broker.sh` with `DEV_BROKER_HOLD_STANDS=1`.
+The banner then names `cipherd`'s PID and the release command, `: >$DEV_BROKER_DIR/release`.
+Signal that PID alone, read or close the windows, then run the release command to stop the stands and drop the database.
+The script exits with `cipherd`'s status.
+A signal to the script or its process group still stops the whole stack.
+The broker guide's `docs/site/src/content/docs/broker/operate.md`, "GitHub rate readings", describes a complete collection.
 
 - `p1` reads the broker's `broker: profiles applied` line, runs `broker profiles check` on the
   stack's file with the store's tags (`--secrets-json`), which reports each profile and the

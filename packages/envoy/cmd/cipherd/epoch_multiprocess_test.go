@@ -27,6 +27,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -91,7 +92,7 @@ func TestARaiseOnOneProcessWaitsForAnOlderWriteOnTheOther(t *testing.T) {
 	a, b := fleet.Clients[0], fleet.Clients[1]
 	serviceToken := func() string { return issuer.Mint(t, podKey, issuer.Claims(meterLoginAccount, meterAudience)) }
 	raise := func(client *ciphertest.Client, epoch string) (int, []byte) {
-		return client.Req(t, http.MethodPost, "/v1/legion-epoch/raise", map[string]string{"Authorization": "Bearer " + serviceToken(), "Legion-Epoch": epoch}, nil)
+		return client.Req(t, http.MethodPost, "/v1/legion-epoch/raise", map[string]string{"Authorization": "Bearer " + serviceToken(), epochfence.Header: epoch}, nil)
 	}
 
 	// The service logs in through A, enrols its pod there, raises its fence to 4 and asks for the
@@ -139,7 +140,7 @@ func TestARaiseOnOneProcessWaitsForAnOlderWriteOnTheOther(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, body = a.Req(t, http.MethodPost, "/v1/requests", map[string]string{"Proof": signed, "Legion-Epoch": "INFRA/4"}, map[string]any{"request": asked, "session_id": nil})
+	status, body = a.Req(t, http.MethodPost, "/v1/requests", map[string]string{"Proof": signed, epochfence.Header: "INFRA/4"}, map[string]any{"request": asked, "session_id": nil})
 	var granted struct {
 		GrantID *string `json:"grant_id"`
 	}

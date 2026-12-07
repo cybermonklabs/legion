@@ -1561,13 +1561,14 @@ func TestAnEndedWindowIsKeptUntilALineCarriesIt(t *testing.T) {
 		rig.at(first.Add(time.Second), second)
 		rig.get(t, airlock)
 		rig.at(second.Add(time.Second), third)
+		// The daemon and Dispatch never take ended windows with Ended or Fill.
+		if len(rig.counter.ended) != 0 {
+			t.Errorf("the Counter holds the ended windows %v, want none", rig.counter.ended)
+		}
 		if core, graphQL := rig.counter.Ended("101"); core != nil || graphQL != nil {
 			t.Errorf("Ended answers %v and %v, want none", core, graphQL)
 		}
 		_, line := rig.line(t, reading(1, ""))
 		checkLine(t, line, map[string]any{"core_ended": nil, "graphql_ended": nil})
-		if len(rig.counter.ended) != 0 {
-			t.Errorf("the Counter holds the ended windows %v, want none", rig.counter.ended)
-		}
 	})
 }

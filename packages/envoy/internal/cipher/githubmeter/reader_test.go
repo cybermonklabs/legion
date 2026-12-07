@@ -3,7 +3,6 @@ package githubmeter_test
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"crypto/rsa"
 	"encoding/hex"
 	"encoding/json"
@@ -25,22 +24,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/githubmeter"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
+	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// appKey is the one key every App of these rows signs its JWT with: the stand tells its Apps
-// apart by the JWT's issuer, and a 2048-bit key costs more to make than any row. It is made
-// outside the bubbles, on the first row that asks for it.
-var appKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })
-
-func testKey(t *testing.T) *rsa.PrivateKey {
-	t.Helper()
-	key, err := appKey()
-	if err != nil {
-		t.Fatal(err)
-	}
-	return key
-}
 
 // api is the GitHub API root every call of these rows names. Each transport below hands the
 // request to the stand in this process whatever its host, so the root is GitHub's own.
@@ -453,7 +439,7 @@ func orNone(counts map[string]int) map[string]int {
 // the stored account, and own counts the calls sent with that token. A meter whose
 // Transport left out the counter fails the airlock rows.
 func TestEachInstallationOfTwoAppsGetsItsOwnLine(t *testing.T) {
-	key := testKey(t)
+	key, _ := githubtest.Key(t)
 	testwait.Bubble(t, func(t testing.TB) {
 		r := newRig(t, key, proxyrulestest.GitHubOptions{
 			AppInstallations: map[string]map[string]int64{"1001": {"acme-org": 11}, "1002": {"zed-org": 22}, "1003": {"ada": 33}},
@@ -588,7 +574,7 @@ func minutes(m, s int) time.Duration {
 // that a call teaches while Run sleeps leaves the next pass an interval after the last, which a
 // Run that works githubrate.Next out from the wake's moment puts an interval after the call.
 func TestTheReadingRunsEveryIntervalAndBeforeEachReset(t *testing.T) {
-	key := testKey(t)
+	key, _ := githubtest.Key(t)
 	for _, tc := range []struct {
 		name string
 		// act is what the row does once Run has started, at start, on the bubble's clock.
@@ -676,7 +662,7 @@ func TestTheReadingRunsEveryIntervalAndBeforeEachReset(t *testing.T) {
 // the row rather than holding that clock still. Its control: without unread's skip of an
 // installation neither listed nor served (meter.go), the passes run back to back at 59:15.
 func TestAnUnlistedUnservedInstallationSchedulesNoExtraPass(t *testing.T) {
-	key := testKey(t)
+	key, _ := githubtest.Key(t)
 	testwait.Bubble(t, func(t testing.TB) {
 		r := newRig(t, key, proxyrulestest.GitHubOptions{
 			AppInstallations: map[string]map[string]int64{"1001": {"acme-org": 11}, "1002": {"other-org": 22}},
@@ -763,7 +749,7 @@ func TestAnUnlistedUnservedInstallationSchedulesNoExtraPass(t *testing.T) {
 // seq runs from 1 to the stop line without a gap. A meter that leaves the ended windows off its
 // line fails it.
 func TestNoCallIsLostAtAReset(t *testing.T) {
-	key := testKey(t)
+	key, _ := githubtest.Key(t)
 	testwait.Bubble(t, func(t testing.TB) {
 		r := newRig(t, key, proxyrulestest.GitHubOptions{AppInstallations: map[string]map[string]int64{"1001": {"acme-org": 11}}, DistinctTokens: true})
 		r.setSources(githubmeter.Sources{Apps: []githubmeter.App{{ID: "1001", Key: key}}})
@@ -846,8 +832,7 @@ func TestNoCallIsLostAtAReset(t *testing.T) {
 				open.CipherdCalls, open.CipherdWrites, last.CoreOwn[githubmeter.Cipherd], last.CoreOwnWrites[githubmeter.Cipherd])
 		}
 
-		// The whole collection, read as "Reading a complete collection" says: each window by its
-		// reset, and the mints over every line.
+		// The whole collection: each window by its reset, and the mints over every line.
 		for i, logged := range lines {
 			if logged.Seq != i+1 || logged.Final != (i == len(lines)-1) || logged.Incarnation != lines[0].Incarnation {
 				t.Fatalf("row at the end: line %d has seq %d, final %t, incarnation %q; want seq %d, the stop line alone final, one incarnation", i, logged.Seq, logged.Final, logged.Incarnation, i+1)
@@ -898,7 +883,7 @@ func TestNoCallIsLostAtAReset(t *testing.T) {
 // two incarnations of 32 hex digits, each with seq from 1. An error line with no seq fails its row,
 // and so does an incarnation made from the host name.
 func TestEachLineTakesTheNextSeqOfItsIncarnation(t *testing.T) {
-	key := testKey(t)
+	key, _ := githubtest.Key(t)
 	testwait.Bubble(t, func(t testing.TB) {
 		r := newRig(t, key, proxyrulestest.GitHubOptions{AppInstallations: map[string]map[string]int64{"1001": {"acme-org": 11}}, DistinctTokens: true})
 		r.setSources(githubmeter.Sources{Apps: []githubmeter.App{{ID: "1001", Key: key}}})

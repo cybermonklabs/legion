@@ -163,13 +163,11 @@ func (s *meterStand) quotaReadsSince(since time.Time) []time.Time {
 // openWindow is the stand's open window of installation, failing t unless it has one.
 func (s *meterStand) openWindow(t *testing.T, installation string) proxyrulestest.GitHubWindow {
 	t.Helper()
-	for _, window := range s.stand.Windows() {
-		if window.Installation == installation && window.Open {
-			return window
-		}
+	window, open := s.stand.OpenWindow(installation)
+	if !open {
+		t.Fatalf("the stand-in holds no open window of installation %s: %+v", installation, s.stand.Windows())
 	}
-	t.Fatalf("the stand-in holds no open window of installation %s: %+v", installation, s.stand.Windows())
-	return proxyrulestest.GitHubWindow{}
+	return window
 }
 
 // meterBroker is one broker a row started on a meterStand, its proxy port, the roots a command
@@ -321,7 +319,8 @@ func (b *meterBroker) shuttingDownAt(t *testing.T) time.Time {
 
 // awaitStopped waits for the broker to exit after the SIGTERM sent at signalled, for at most the
 // stop budget it logs (broker stop budget): its drain and the shutdown's allowance. A broker still
-// running then fails the row, and is killed so the row ends there.
+// running then fails the row, and is killed so the row ends there; a broker that exited other than
+// with 0 fails it too.
 func (b *meterBroker) awaitStopped(t *testing.T, signalled time.Time) {
 	t.Helper()
 	if _, exited := testwait.Within(b.Exited, time.Until(signalled.Add(b.drain+shutdownTimeout))); !exited {
@@ -329,19 +328,20 @@ func (b *meterBroker) awaitStopped(t *testing.T, signalled time.Time) {
 		<-b.Exited
 		t.Fatalf("the broker had not exited %s after its SIGTERM, its drain and the shutdown's allowance:\n%s", b.drain+shutdownTimeout, b.Log())
 	}
+	if !b.Cmd.ProcessState.Success() {
+		t.Fatalf("the broker exited with %s after its SIGTERM; want 0:\n%s", b.Cmd.ProcessState, b.Log())
+	}
 }
 
 // rateLine is one github_rate_reading line a broker logged, with the keys it holds (keys).
 type rateLine struct {
 	Time           time.Time      `json:"time"`
-	Message        string         `json:"message"`
 	Process        string         `json:"process"`
 	Incarnation    string         `json:"incarnation"`
 	Seq            int            `json:"seq"`
 	Final          bool           `json:"final"`
 	InstallationID string         `json:"installation_id"`
 	CoreOwn        map[string]int `json:"core_own"`
-	CoreOwnWrites  map[string]int `json:"core_own_writes"`
 	Mints          *int           `json:"mints"`
 	CoreEnded      []struct {
 		Reset time.Time      `json:"reset"`

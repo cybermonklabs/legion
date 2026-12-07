@@ -9,7 +9,6 @@
 package proxy
 
 import (
-	"bytes"
 	"crypto/ecdsa"
 	"encoding/json"
 	"log/slog"
@@ -17,7 +16,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/google/uuid"
@@ -33,6 +31,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // The pod these rows' grants are released to: a person's pod, which BROKER_POD_OPERATORS maps
@@ -78,25 +77,6 @@ func meterWorld() profileWorld {
 	}
 }
 
-// meterLog is what the rig's meter writes its lines to: each a JSON record, as cipherd's handler
-// writes them, kept whole.
-type meterLog struct {
-	mu      sync.Mutex
-	written bytes.Buffer
-}
-
-func (l *meterLog) Write(p []byte) (int, error) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.written.Write(p)
-}
-
-func (l *meterLog) String() string {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.written.String()
-}
-
 // meterLine is the part of one github_rate_reading line these rows read: whose it is, whether it
 // is the stop line, and the calls and content writes the meter counted in the installation's core
 // window, by consumer.
@@ -110,10 +90,12 @@ type meterLine struct {
 
 // meterRig is the profile rig with a meter: the proxy built on it, the broker's minters
 // registering on it, and the session asking for the profiles a person's pod of meterPodAccount.
+// log is what the meter writes its lines to: each a JSON record, as cipherd's handler writes them,
+// kept whole.
 type meterRig struct {
 	*profileRig
 	meter *githubmeter.Meter
-	log   *meterLog
+	log   *logtest.Buffer
 }
 
 // newMeterRig is newProfileRig over meterWorld and meterFile with a meter of its own, whose lines
@@ -124,7 +106,7 @@ type meterRig struct {
 // stored is put in the broker's store before it loads its policy.
 func newMeterRig(t *testing.T, stored ...func(pr *profileRig) memory.Secret) *meterRig {
 	t.Helper()
-	log := &meterLog{}
+	log := &logtest.Buffer{}
 	// No source: the meter reads nothing of GitHub, and its stop line names the installations
 	// whose tokens the minters registered.
 	meter := githubmeter.New(githubmeter.Options{Log: slog.New(slog.NewJSONHandler(log, nil))})
@@ -192,13 +174,11 @@ func (r *meterRig) stopLine(t *testing.T, installation string) meterLine {
 // window is the stand-in's open window of installation, failing t unless it has one.
 func (r *meterRig) window(t *testing.T, installation string) proxyrulestest.GitHubWindow {
 	t.Helper()
-	for _, window := range r.stand.Windows() {
-		if window.Installation == installation && window.Open {
-			return window
-		}
+	window, open := r.stand.OpenWindow(installation)
+	if !open {
+		t.Fatalf("the stand-in holds no open window of installation %s: %+v", installation, r.stand.Windows())
 	}
-	t.Fatalf("the stand-in holds no open window of installation %s: %+v", installation, r.stand.Windows())
-	return proxyrulestest.GitHubWindow{}
+	return window
 }
 
 // requireCounted fails t unless the line counts calls calls and writes writes under consumer and

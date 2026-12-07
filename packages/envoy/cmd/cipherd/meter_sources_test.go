@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -21,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // failingRead is a store whose read of one source, failing, fails as a store that does not
@@ -41,11 +41,7 @@ func (r failingRead) Read(ctx context.Context, source string, opts secretstore.R
 func recordsOf(t *testing.T, written, message string) []map[string]any {
 	t.Helper()
 	var records []map[string]any
-	for line := range strings.Lines(written) {
-		var record map[string]any
-		if err := json.Unmarshal([]byte(line), &record); err != nil {
-			t.Fatalf("a logged line is no JSON object: %q", line)
-		}
+	for _, record := range logtest.JSONLines(t, written) {
 		if record["msg"] == message {
 			records = append(records, record)
 		}

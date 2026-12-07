@@ -172,8 +172,7 @@ func (er *epochRig) awaitRenewalStopped(t *testing.T, start time.Time) {
 	})
 }
 
-// send makes one request through the proxy on client, as callInBackground does, with body read as
-// it comes and nil for none.
+// send is callInBackground for an upload whose body streams from a reader.
 func (er *epochRig) send(client *http.Client, method, target string, body io.Reader, headers ...string) <-chan called {
 	ctx := testwait.Context(er.t)
 	done := make(chan called, 1)
@@ -401,7 +400,7 @@ func TestARegisteredWriteIsCutAtTenSeconds(t *testing.T) {
 		er := newEpochRig(t)
 		grant := er.grantOf(t, epochAt(4))
 		start := er.fake.Now()
-		done := er.send(er.client(grant.password), http.MethodPost, standURL("never"), strings.NewReader("held"), "Authorization", "Bearer "+grant.placeholder)
+		done := er.callInBackground(er.client(grant.password), http.MethodPost, standURL("never"), "held", "Authorization", "Bearer "+grant.placeholder)
 		er.stand.awaitBody(t, "held", true)
 		er.awaitRenewalStopped(t, start)
 		er.fake.Advance(epochfence.CutAfter)
@@ -413,7 +412,7 @@ func TestARegisteredWriteIsCutAtTenSeconds(t *testing.T) {
 		er := newEpochRig(t)
 		grant := er.grantOf(t, epochAt(4))
 		er.pausedFor.Store(int64(epochfence.CutAfter + time.Second))
-		er.requireCut(t, testwait.Receive(t, "the paused write's answer", er.send(er.client(grant.password), http.MethodPost, standURL("answer"), nil, "Authorization", "Bearer "+grant.placeholder)))
+		er.requireCut(t, testwait.Receive(t, "the paused write's answer", er.callInBackground(er.client(grant.password), http.MethodPost, standURL("answer"), "", "Authorization", "Bearer "+grant.placeholder)))
 		if calls := er.stand.calls(); len(calls) != 0 {
 			t.Errorf("the service was sent %d requests by a process paused past its deadline; want none", len(calls))
 		}
@@ -434,7 +433,7 @@ func TestARegisteredWriteIsCutAtTenSeconds(t *testing.T) {
 		er := newEpochRig(t)
 		grant := er.grantOf(t, epochAt(4))
 		start := er.fake.Now()
-		done := er.send(er.client(grant.password), http.MethodPost, standURL("streamed"), strings.NewReader("streamed"), "Authorization", "Bearer "+grant.placeholder)
+		done := er.callInBackground(er.client(grant.password), http.MethodPost, standURL("streamed"), "streamed", "Authorization", "Bearer "+grant.placeholder)
 		er.stand.awaitBody(t, "streamed", true)
 		er.awaitRenewalStopped(t, start)
 		er.fake.Advance(2 * time.Second)
