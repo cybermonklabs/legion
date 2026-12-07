@@ -179,6 +179,12 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 			send(http.MethodGet, "/api/v1", true, false, http.StatusOK)
 			send(http.MethodGet, "/api/v1", false, false, http.StatusOK)
 		})
+		requireAuthSeriesMoved(t, registry, "POST "+rumForwardPath+" with a sign-in cookie", map[string]int64{"cookie": 1}, func() {
+			send(http.MethodPost, rumForwardPath, true, true, http.StatusServiceUnavailable)
+		})
+		requireAuthSeriesMoved(t, registry, "POST "+rumForwardPath+" with no cookie", map[string]int64{"none": 1}, func() {
+			send(http.MethodPost, rumForwardPath, false, true, http.StatusUnauthorized)
+		})
 		requireAuthSeriesMoved(t, registry, "POST /auth/logout with a sign-in cookie", map[string]int64{"cookie": 1}, func() {
 			send(http.MethodPost, "/auth/logout", true, true, http.StatusOK)
 		})
@@ -228,6 +234,9 @@ func TestAuthRoutesAndGitHubProxyAreTimedOnceUnderTheirCredential(t *testing.T) 
 		})
 		requireAuthSeriesMoved(t, registry, "GET "+githubapi.Prefix+" with header identity", map[string]int64{"header": 1}, func() {
 			send(http.MethodGet, githubapi.Prefix+"repos/acme/web/pulls/1", "alice@d.example", http.StatusOK)
+		})
+		requireAuthSeriesMoved(t, registry, "POST "+rumForwardPath+" with header identity", map[string]int64{"header": 1}, func() {
+			send(http.MethodPost, rumForwardPath, "alice@d.example", http.StatusServiceUnavailable)
 		})
 		requireAuthSeriesMoved(t, registry, "GET /api/v1 with header identity", map[string]int64{}, func() {
 			send(http.MethodGet, "/api/v1", "alice@d.example", http.StatusOK)
