@@ -1488,6 +1488,23 @@ type ConflictConfirmDone struct {
 
 func (f ConflictConfirmDone) namedIssue() (string, bool) { return f.Issue, true }
 
+// ForwardMergeComputed is the outbox's read in Git of a head pushed to a pull request of an issue
+// in merging (record.ForwardMergeRead) finishing: never decoded from an event. Head is the head of
+// pull request Number of Issue that the read read, OldHead the head before it, and Clean whether
+// Git showed Head a clean forward merge of OldHead and a commit of the default branch
+// (workspace.CleanForwardMerge); a read that failed is not clean. The workflow writes the result
+// on the record's read while that read is still of these two heads, and does nothing else
+// (workflow's forwardMergeComputed).
+type ForwardMergeComputed struct {
+	Issue   string
+	Number  int
+	OldHead string
+	Head    string
+	Clean   bool
+}
+
+func (f ForwardMergeComputed) namedIssue() (string, bool) { return f.Issue, true }
+
 // PullRequestMissing is the daemon's per-issue read of GitHub finding no open pull request on
 // Branch, the branch of Issue, whose implementer recorded its handoff at HandoffCommit while Issue
 // is in implementing with no open or merged pull request recorded: never decoded from an event.

@@ -1,0 +1,20 @@
+kind: Added
+body: |-
+  Each new head of the open pull request of an issue in merging now gets a recorded Git read: a
+  row of the new outbox kind `forward_merge_read`, which fetches the default branch and the head
+  into a fresh bare repository on the daemon's disk, through the implement App's one-shot read
+  lease, and reads whether the head is a clean forward merge. A head is clean only when it is a
+  commit with exactly two parents, the head before it and a commit the default branch holds, and
+  `git merge-tree --write-tree` of those two parents exits 0 and writes the commit's own tree; a
+  merge with an edit inside it, a commit with one parent and a read that fails are not clean. The
+  fetch takes the default branch first, so the history the two share is sent once. The result is
+  stored on the pull request as the member `read` of `pull_requests.merge_forward`, naming both
+  heads, `clean` or `review`, and a read of an older head is dropped. It changes nothing an issue
+  in merging does: it sends no message, starts no role, moves no phase and changes no task text,
+  and a head pushed with no merge forward asked is told to nobody, as before. Migration
+  `20261207035212_forward_merge_read` inserts the kind into `outbox_kinds`; its way back, which a
+  rollback runs once for each project, deletes that project's queued reads and takes `read` off its
+  pull requests (`docs/rollbacks/20261207035212_forward_merge_read.md`).
+time: 2026-12-07T03:52:12Z
+custom:
+    Issue: INFRA-6539

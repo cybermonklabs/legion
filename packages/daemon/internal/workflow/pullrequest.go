@@ -169,8 +169,9 @@ func pullRequestNews(before, after record.PullRequest) bool {
 // another head than the recorded one - commits pushed while the pull request was closed, which no
 // synchronize reports - is judged as a synchronize to that head would be
 // (classify.AdvancePullRequestHead). A reopen keeps the record's merge forward too, and at a head
-// its open ask was not made of records the merge landing, as that synchronize would
-// (mergeForwardLanded). Where the merge of the head is still owed, it queues the ask for a launch
+// its open ask was not made of records the merge landing, and in merging the read in Git of that
+// head, as that synchronize would (mergeForwardLanded, readForwardMerge). Where the merge of the
+// head is still owed, it queues the ask for a launch
 // it did not reach and the hold for the worker the merge keeps waiting (askAtReopen). A new generation
 // deletes a pull request that is not open, and all of them with it. An issue that waits to close on
 // its recorded merge (waitsToCloseOnMerge: one that awaits its merge, and a parent held for its
@@ -325,6 +326,9 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 		if err := e.mergeForwardLanded(ctx, tx, s, &pr); err != nil {
 			return intake.Result{}, err
 		}
+		if err := e.readForwardMerge(ctx, tx, s, &pr, recorded.HeadSHA); err != nil {
+			return intake.Result{}, err
+		}
 		if err := e.askAtReopen(ctx, tx, s.issue, pr); err != nil {
 			return intake.Result{}, err
 		}
@@ -362,8 +366,10 @@ func (e *Engine) pullRequestOpened(ctx context.Context, tx pgx.Tx, fact intake.P
 //
 // A head that moves off the one a merge forward was asked of is that merge landing, in whatever
 // phase the issue stands (mergeForwardLanded, dispatch://INFRA-4374 R1): the record keeps the new
-// head as the merge's, and the phase's worker is told. It is recorded before the phase's own
-// handling below, which goes on as it would for any move.
+// head as the merge's, and the phase's worker is told. In merging, every head that moves is then
+// read in Git, ask or none, and the read records what it shows and tells nobody
+// (readForwardMerge). Both are recorded before the phase's own handling below, which goes on as it
+// would for any move.
 func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact intake.PullRequestSynchronized) (intake.Result, error) {
 	pr, err := e.pullRequestByBranch(ctx, tx, fact.Repo, fact.Branch)
 	if err != nil || pr == nil || pr.State == record.PullRequestMerged {
@@ -405,6 +411,9 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 	issue := &s.issue
 	if moved {
 		if err := e.mergeForwardLanded(ctx, tx, s, pr); err != nil {
+			return intake.Result{}, err
+		}
+		if err := e.readForwardMerge(ctx, tx, s, pr, prior.HeadSHA); err != nil {
 			return intake.Result{}, err
 		}
 	}

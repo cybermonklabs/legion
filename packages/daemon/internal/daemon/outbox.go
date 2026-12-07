@@ -216,6 +216,13 @@ type outbox struct {
 	// provisionReview makes a reviewer's own clone on the daemon's host, handed the shared clone's
 	// store lock and the checkout places (workspace.ProvisionReviewClone): ensureReviewClone.
 	provisionReview func(context.Context, workspace.ReviewRequest) error
+	// forwardGit runs the read in Git of a head pushed in merging (forwardMergeRead) with the
+	// tools the daemon resolved at boot.
+	forwardGit workspace.Runner
+	// forwardOrigin, where set, is the origin that read fetches from in place of GitHub: a test's
+	// local repository. Nil, in production, fetches from GitHub with the implement App's read
+	// lease (workspace.OriginWithToken). Set by attach from overrides.forwardOrigin.
+	forwardOrigin func(context.Context, ghrepo.Repository) workspace.ReviewOrigin
 	// provisions orders the workspace provisions and removals (provisionLocks): up to
 	// provisionConcurrency checkouts at once, one at a time per issue, and one command at a time
 	// on each repository's shared clone but for the checkouts — the clone's `jj git fetch`, its
@@ -386,6 +393,7 @@ func newOutbox(pool *store.Pool, records record.Store, client dispatch.Client, p
 		provisionReview: func(ctx context.Context, request workspace.ReviewRequest) error {
 			return workspace.ProvisionReviewClone(ctx, workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools), request)
 		},
+		forwardGit: workspace.NewRunner(procgroup.NoReaper, workspace.CommandTimeout, tools),
 	}
 }
 
@@ -1267,6 +1275,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.designChanges(ctx, row)
 	case record.ConflictConfirm:
 		return r.conflictConfirm(ctx, row, value)
+	case record.ForwardMergeRead:
+		return r.forwardMergeRead(ctx, row, value)
 	case record.MergeForwardMessage:
 		return r.mergeForwardMessage(ctx, row, value)
 	case record.CloseRead:

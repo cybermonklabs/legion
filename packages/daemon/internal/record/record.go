@@ -2213,7 +2213,10 @@ type PullRequest struct {
 	// start: it names the head and the base branch of the conflict, the role asked, the phase the
 	// issue stood in and stays in, why the act was needed, when it was asked, and, once a new head
 	// arrives, that head (MergeForward.Landed). It also keeps every merge forward that landed
-	// before it in the same stretch of work (MergeForward.Earlier).
+	// before it in the same stretch of work (MergeForward.Earlier), and the read in Git of the
+	// newest head pushed in merging (MergeForward.Read), which workflow's readForwardMerge and
+	// forwardMergeComputed write: alone, in a record that asks nothing (MergeForward.Asks), where
+	// that head was pushed with no ask standing.
 	//
 	// Who writes it: Engine.mergeForward, in the transaction that queues the merge_forward rows,
 	// and pullRequestSynchronized, which sets Landed on the first head that moves off
@@ -2312,9 +2315,15 @@ type ConflictRead struct {
 // while the issue stood outside merging reached no launch. It is
 // stored as the jsonb of pull_requests.merge_forward (migration
 // 20261119003157), null for nil;
-// the jsonb takes Earlier, Role, Withdrawn, SentLaunch and Checks with no migration of their own,
-// and leaves each out while it is empty. scanPullRequest reads the jsonb with json.Unmarshal,
+// the jsonb takes Earlier, Role, Withdrawn, SentLaunch, Checks and Read with no migration of their
+// own, and leaves each out while it is empty. scanPullRequest reads the jsonb with json.Unmarshal,
 // which refuses no key it does not know, so a release before them reads the jsonb without them.
+//
+// Read is the read in Git of the newest head pushed while the issue stood in merging (ForwardRead,
+// workflow's readForwardMerge), nil where no such head was read. A head pushed with no ask gets a
+// record that holds Read alone and names no Head, which asks nothing (Asks); a read beside an ask
+// changes nothing of the ask. The way back of 20261207035212_forward_merge_read takes Read off,
+// and empties a record that held nothing else.
 type MergeForward struct {
 	Head       string               `json:"head"`
 	Base       string               `json:"base"`
@@ -2327,7 +2336,13 @@ type MergeForward struct {
 	Earlier    []LandedMergeForward `json:"earlier,omitempty"`
 	Withdrawn  bool                 `json:"withdrawn,omitempty"`
 	SentLaunch uint64               `json:"sentLaunch,omitempty"`
+	Read       *ForwardRead         `json:"read,omitempty"`
 }
+
+// Asks is whether the record holds an ask of a merge forward: every ask names the head it was
+// made of, and a record that holds only the read of a head pushed with no ask (Read) names none.
+// A reader that tells an ask from no ask by the record alone reads it here.
+func (m MergeForward) Asks() bool { return m.Head != "" }
 
 // Asked is the role the ask names: Role, or the implementer for an ask that names none, which a
 // daemon before cybermonklabs/legion#4979 wrote, since it asked the implementer in every phase. So an

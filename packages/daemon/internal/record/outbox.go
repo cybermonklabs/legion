@@ -121,6 +121,9 @@ const (
 	// whose record shows no merge (MergeHistoryPartial, MergeHistoryNone) merged, for the request
 	// for new work that waits on it (MergeRead).
 	OutboxKindMergeRead OutboxKind = "merge_read"
+	// OutboxKindForwardMergeRead reads in Git, outside the fact transaction, whether a head pushed
+	// to the pull request of an issue in merging is a clean forward merge (ForwardMergeRead).
+	OutboxKindForwardMergeRead OutboxKind = "forward_merge_read"
 	// OutboxKindRetroBound is the bound of a retro Legion runs after an issue's close, due
 	// RetroAfterCloseBound after the retro's start (RetroBound): it ends a retro nobody reported.
 	OutboxKindRetroBound OutboxKind = "retro_bound"
@@ -170,9 +173,11 @@ const (
 // root behind it, and on the board lane it would wait behind a notice that waits as long as its
 // architect holds no role, while the news it sends is owed to every holder of the tree. It also
 // runs the read of an issue's checks for the judge of its close (close_read), a read of Dispatch
-// that writes nothing there and must not wait behind such a notice either, and the read of whether
+// that writes nothing there and must not wait behind such a notice either, the read of whether
 // a closed issue's work merged (merge_read), which reads Dispatch and GitHub and applies what it
-// read as a fact, as the close read does. The document that says
+// read as a fact, as the close read does, and the read in Git of whether a head pushed in merging
+// is a clean forward merge (forward_merge_read), which fetches from GitHub into a repository of
+// the daemon's own and applies what it read as a fact too. The document that says
 // what the close waits for (close_wait_publish) is a write of the issue's Dispatch row, so it runs
 // on the board lane among the issue's other writes, ahead of the status write of its close.
 // The record lane runs the writes of the records of the issue's work — each step's record and the
@@ -212,7 +217,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneBoard:       {OutboxKindDispatchStatus, OutboxKindDispatchMessage, OutboxKindNotice, OutboxKindControllerNotice, OutboxKindRoleMessage, OutboxKindGatedStepsPublish, OutboxKindProjectControllerPublish, OutboxKindDesignGatesPublish, OutboxKindRoleHoldersPublish, OutboxKindCloseWaitPublish},
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
-	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead},
+	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead, OutboxKindForwardMergeRead},
 	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
 	LaneState:       {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 }
@@ -279,8 +284,9 @@ type pauseHold struct {
 // stopped phase's task (`retire_task`) or an ended look's task (`retire_look`), the reads and
 // writes of Dispatch (the gate, pending-basis and re-parent seeds among them), the reconcile of a
 // tree's news of its approved design (design_changes), which reads Dispatch and writes the news
-// record and tells a role only by a news-only start, which is a start this list holds, the
-// controller's notices (controller_notice), since the pause never holds the controller (spec
+// record and tells a role only by a news-only start, which is a start this list holds, the read in
+// Git of a head pushed in merging (forward_merge_read), which records its result and tells no role,
+// the controller's notices (controller_notice), since the pause never holds the controller (spec
 // Design item 8), and the state events (LaneState), since a pause's own claim moves are changes
 // Dispatch observes. A state row carries the bare project key, which the pause's project scope
 // matches, so it runs through the pause only because its kind is none of these.
@@ -3700,6 +3706,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindForwardMergeRead:
+		value := ForwardMergeRead{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindMergeForward:
 		value := MergeForwardMessage{}
 		if err := decoder.Decode(&value); err != nil {
@@ -4231,6 +4243,11 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		}
 		if value.FirstReadAt.IsZero() {
 			return fmt.Errorf("a conflict confirm names when the first read it reads again was made; its read of #%d at %q names no time", value.Number, value.Head)
+		}
+	case ForwardMergeRead:
+		if value.Number < 1 || value.OldHead == "" || value.Head == "" || value.OldHead == value.Head {
+			return fmt.Errorf("a forward-merge read names the pull request it reads and two heads, the head pushed and the head before it; it names #%d at %q over %q",
+				value.Number, value.Head, value.OldHead)
 		}
 	case MergeForwardMessage:
 		if _, known := mergeForwardRoles[value.Step]; !known {

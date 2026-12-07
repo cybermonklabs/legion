@@ -278,6 +278,7 @@ func TestAReopenAtAHeadPushedWhileClosedLandsTheMergeForward(t *testing.T) {
 
 	wantAsk := asked
 	wantAsk.Landed = forwardHead
+	wantAsk.Read = &record.ForwardRead{OldHead: conflictHead, Head: forwardHead}
 	if got := recordedPR(t, pool, "LEGION-208").MergeForward; got == nil || !reflect.DeepEqual(*got, wantAsk) {
 		t.Fatalf("after the reopen at %s the record's merge forward is %+v, want %+v", forwardHead, got, wantAsk)
 	}

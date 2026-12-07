@@ -1798,7 +1798,18 @@ func lackingCommits(ctx context.Context, run Runner, dir string, commits []strin
 // is all the fetch's connectivity check needed. commit, which can be a parent read from a commit's
 // object (walkGitHubFrontier), follows --end-of-options, as fetchCommit's commit does.
 func fetchFromOrigin(ctx context.Context, run Runner, request ReviewRequest, dir, commit string) string {
-	url := request.Origin.URL
+	return fetchFromOriginInto(ctx, run, request.Origin, filepath.Join(dir, ".git"), dir, []string{"--filter=blob:limit=1g", "--depth=1"}, commit)
+}
+
+// fetchFromOriginInto is fetchFromOrigin's fetch of what, a commit or a refspec, from origin into
+// the repository gitDir, run in dir, with shape, the options that bound what it takes, before
+// origin's URL: none takes the whole history. It reads no configuration but its command line's,
+// takes origin's own transport alone and its one-shot credential, and writes no tag, no
+// FETCH_HEAD and no gc. Its other caller is CleanForwardMerge, whose repository is a fresh bare
+// one on the daemon's disk: a caller never names a repository whose configuration a role can
+// write.
+func fetchFromOriginInto(ctx context.Context, run Runner, origin ReviewOrigin, gitDir, dir string, shape []string, what string) string {
+	url := origin.URL
 	protocols := ""
 	switch {
 	case strings.HasPrefix(url, "https://"):
@@ -1808,13 +1819,13 @@ func fetchFromOrigin(ctx context.Context, run Runner, request ReviewRequest, dir
 	default:
 		return fmt.Sprintf("origin %q is neither GitHub over https nor a local repository, so nothing was fetched from it", url)
 	}
-	credential, err := request.Origin.credential()
+	credential, err := origin.credential()
 	if err != nil {
 		return fmt.Sprintf("no credential to fetch it from origin %s: %v", url, err)
 	}
 	defer func() { _ = credential.remove() }()
-	argv := slices.Concat(isolatedGit, []string{"-c", "core.fsmonitor=false", "--git-dir=" + filepath.Join(dir, ".git"), "fetch", "--quiet", "--no-tags",
-		"--no-write-fetch-head", "--no-auto-gc", "--recurse-submodules=no", "--filter=blob:limit=1g", "--depth=1", url, "--end-of-options", commit})
+	argv := slices.Concat(isolatedGit, []string{"-c", "core.fsmonitor=false", "--git-dir=" + gitDir, "fetch", "--quiet", "--no-tags",
+		"--no-write-fetch-head", "--no-auto-gc", "--recurse-submodules=no"}, shape, []string{url, "--end-of-options", what})
 	env := slices.Concat(isolatedGitConfig, []string{"GIT_ALLOW_PROTOCOL=" + protocols}, credential.env)
 	result, err := runCommandTimeout(ctx, run, argv, env, dir, CloneTimeout)
 	result.Stderr = credential.scrub(result.Stderr)
