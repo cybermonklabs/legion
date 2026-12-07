@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -433,16 +435,20 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 			return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 		},
 	}
-	h.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{ci-ok}', now())`, Repo, origin.SHA("main"))
+	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{ci-ok}', now())`, Repo, origin.SHA("main"))
 	h.work = origin.Clone(t)
 	return h
 }
 
-func (h *Harness) exec(statement string, args ...any) {
+// Exec runs statement on the harness's database, failing the test on an error, and answers its
+// command tag.
+func (h *Harness) Exec(statement string, args ...any) pgconn.CommandTag {
 	h.t.Helper()
-	if _, err := h.Store.Pool.Exec(h.t.Context(), statement, args...); err != nil {
+	tag, err := h.Store.Pool.Exec(h.t.Context(), statement, args...)
+	if err != nil {
 		h.t.Fatalf("%s: %v", strings.TrimSpace(statement), err)
 	}
+	return tag
 }
 
 // Issue writes issue key of project at priority and board rank, as a new issue or over the one there.
@@ -452,8 +458,8 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 	if err != nil {
 		h.t.Fatalf("issue key %q has no number", key)
 	}
-	h.exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
-	h.exec(`
+	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
+	h.Exec(`
 		insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5)
 		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, priority, rank)

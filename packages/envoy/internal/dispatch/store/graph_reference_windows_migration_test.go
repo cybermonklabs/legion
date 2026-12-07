@@ -122,8 +122,13 @@ func requireReferenceWindowsRows(t *testing.T, database *Store, stage, where str
 	}
 }
 
-// referenceWindowsAsk is the ask whose shaped pointer the fixture holds.
-const referenceWindowsAsk = "00000000-0000-4000-8000-0000000000f1"
+// referenceWindowsAsk is the ask whose shaped pointer the fixture holds, referenceWindowsLens the
+// lens and referenceWindowsConstraint the constraint whose relations the store's own class states.
+const (
+	referenceWindowsAsk        = "00000000-0000-4000-8000-0000000000f1"
+	referenceWindowsLens       = "00000000-0000-4000-8000-0000000000e1"
+	referenceWindowsConstraint = "00000000-0000-4000-8000-0000000000c1"
+)
 
 // referenceWindowsSeed is one document's blocks, each a node of the store with the block_refs row
 // of each link it holds naming that node, and the tuples the store holds of them:
@@ -145,6 +150,11 @@ const referenceWindowsAsk = "00000000-0000-4000-8000-0000000000f1"
 //     by the row and stamped 5.
 //   - The ask's shaped pointer at r1 is carried by a block_refs row of the ask's node stamped 30 and
 //     answers its tuple's legacy stamp, 12.
+//   - b8, a requirement, is constrained_by a constraint, a relation of the tuple arm's class
+//     `store` that no block_refs row projects, so only the tuple arm answers it. A lens stands on
+//     WIN-1 by its part_of and holds a has_kind of the pre-mortem kind, both of that class too, and
+//     a finding of the lens stands on it by its part_of, which the arm after the tuple arm answers
+//     as lens_block. None of them carries a stamp.
 const referenceWindowsSeed = `
 	insert into projects (key, name, default_assignee) values ('WIN', 'Reference windows', 'alice');
 	insert into issues (key, project_key, number, title, rank, created_by) values
@@ -161,7 +171,11 @@ const referenceWindowsSeed = `
 		('block', 'WIN-1/spec#b5', 'block', 'public', 'live', now(), '{}', 1),
 		('block', 'WIN-1/spec#b6', 'block', 'public', 'live', now(), '{}', 1),
 		('block', 'WIN-1/spec#b7', 'block', 'public', 'live', now(), '{}', 1),
-		('ask', '` + referenceWindowsAsk + `', 'ask', 'public', 'live', now(), '{}', 1);
+		('ask', '` + referenceWindowsAsk + `', 'ask', 'public', 'live', now(), '{}', 1),
+		('block', 'WIN-1/spec#b8', 'block', 'project', 'live', now(), '{}', 1),
+		('constraint', '` + referenceWindowsConstraint + `', 'constraint', 'project', 'live', now(), '{}', 0),
+		('lens', '` + referenceWindowsLens + `', 'lens', 'project', 'live', now(), '{}', 0),
+		('block', 'lens/` + referenceWindowsLens + `#f1', 'block', 'project', 'live', now(), '{}', 0);
 	insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event) values
 		('attribute', 'win_task/serves', 'attribute', 'project', 'live', '{"name": "serves", "targets": ["win_requirement"]}', now(), '{}', 0);
 	insert into document_blocks (artifact_id, block_id, node_id, node_kind, node_address, type, text_sha256, excerpt, changed_version, changed_at) values
@@ -198,17 +212,22 @@ const referenceWindowsSeed = `
 		('block', 'WIN-1/spec#b6', 'delivered_to', 'issue', 'WIN-4', '2026-12-01 11:00:00+00', '{}', 5, 5, false),
 		('block', 'WIN-1/spec#b7', 'mentions', 'issue', 'WIN-2', '2026-12-01 10:07:00+00', '{}', 5, 5, true),
 		('ask', '` + referenceWindowsAsk + `', 'shaped', 'block', 'WIN-3/plan#r1', '2026-12-01 10:09:00+00', '{}', 12, 12, true),
-		('attribute', 'win_task/serves', 'attribute_of', 'supertag', 'win_task', '2026-12-01 09:00:00+00', '{}', 0, null, true);
+		('attribute', 'win_task/serves', 'attribute_of', 'supertag', 'win_task', '2026-12-01 09:00:00+00', '{}', 0, null, true),
+		('block', 'WIN-1/spec#b8', 'constrained_by', 'constraint', '` + referenceWindowsConstraint + `', '2026-12-01 10:10:00+00', '{}', 1, null, true),
+		('lens', '` + referenceWindowsLens + `', 'part_of', 'issue', 'WIN-1', '2026-12-01 10:11:00+00', '{}', 0, null, true),
+		('lens', '` + referenceWindowsLens + `', 'has_kind', 'lens_kind', 'pre-mortem', '2026-12-01 10:11:00+00', '{}', 0, null, true),
+		('block', 'lens/` + referenceWindowsLens + `#f1', 'part_of', 'lens', '` + referenceWindowsLens + `', '2026-12-01 10:12:00+00', '{}', 0, null, true);
 `
 
 // A document block's link answers its block_refs row's current stamp and its newest tuple's time,
 // and stands only while that tuple asserts, its block is live and, for a pointer, its target's
 // type is one the attribute allows; an ask's shaped pointer keeps its tuple's stamp and needs its
-// block_refs row; a row that names no node answers from its old arm; and no value is an edge. At
-// each step every row of the view, the whole view and keyed on each end the readers key it on,
-// unwindowed and under windows of each shape a feed sends (one with no row while the horizon is
-// above every stamp, strict partial ones, the full one, and since equal to through), is the
-// view before the migration's, over all seven columns both ways.
+// block_refs row; a row that names no node answers from its old arm; the tuple arm's class
+// `store` and the lens_block arm answer their relations with no projection row; and no value is
+// an edge. At each step every row of the view, the whole view and keyed on each end the readers
+// key it on, unwindowed and under windows of each shape a feed sends (one with no row while the
+// horizon is above every stamp, strict partial ones, the full one, and since equal to through), is
+// the view before the migration's, over all seven columns both ways.
 func TestGraphEdgesKeepLatestProjectionStampAndTupleMembership(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -226,8 +245,11 @@ func TestGraphEdgesKeepLatestProjectionStampAndTupleMembership(t *testing.T) {
 		fromB1    = `from_kind = 'block' and from_id = 'WIN-1/spec#b1'`
 		fromB6    = `from_kind = 'block' and from_id = 'WIN-1/spec#b6'`
 		fromAsk   = `from_kind = 'ask' and from_id = '` + referenceWindowsAsk + `'`
+		fromB8    = `from_kind = 'block' and from_id = 'WIN-1/spec#b8'`
+		fromLens  = `from_kind = 'lens' and from_id = '` + referenceWindowsLens + `'`
+		toLens    = `to_kind = 'lens' and to_id = '` + referenceWindowsLens + `'`
 	)
-	reads := []string{`true`, toTarget, toRetract, toPointed, fromB1, fromB6, fromAsk}
+	reads := []string{`true`, toTarget, toRetract, toPointed, fromB1, fromB6, fromAsk, fromB8, fromLens, toLens}
 	windows := []referenceWindow{{0, 100}, {3, 4}, {4, 6}, {5, 6}, {8, 9}, {9, 11}, {11, 12}, {9, 9}, {12, 12}}
 	agree := func(stage string) {
 		t.Helper()
@@ -259,6 +281,10 @@ func TestGraphEdgesKeepLatestProjectionStampAndTupleMembership(t *testing.T) {
 		b6     = "block WIN-1/spec#b6 delivered_to issue WIN-2 12-01 10:06 8"
 		b7     = "block WIN-1/spec#b7 mentions issue WIN-2 11-30 09:07 5"
 		shaped = "ask " + referenceWindowsAsk + " shaped block WIN-3/plan#r1 12-01 10:09 12"
+		b8     = "block WIN-1/spec#b8 constrained_by constraint " + referenceWindowsConstraint + " 12-01 10:10 null"
+		lensOn = "lens " + referenceWindowsLens + " part_of issue WIN-1 12-01 10:11 null"
+		lensIs = "lens " + referenceWindowsLens + " has_kind lens_kind pre-mortem 12-01 10:11 null"
+		found  = "lens_block lens/" + referenceWindowsLens + "#f1 part_of lens " + referenceWindowsLens + " 12-01 10:12 null"
 	)
 
 	stage := "after the migration"
@@ -280,6 +306,12 @@ func TestGraphEdgesKeepLatestProjectionStampAndTupleMembership(t *testing.T) {
 	rows(stage, fromB6, nil, b6)
 	rows(stage, fromAsk, nil, shaped)
 	rows(stage, `to_kind = 'value'`, nil)
+	// The class `store` and the finding's relations: no block_refs row projects them, so they are
+	// answered with no stamp, and a window on source_seq lists none of them.
+	rows(stage, fromB8, nil, b8)
+	rows(stage, fromLens, nil, lensOn, lensIs)
+	rows(stage, toLens, nil, found)
+	rows(stage, fromB8, &referenceWindow{0, 100})
 
 	var cause, legacy, stamp int64
 	if err := database.Pool.QueryRow(ctx, `

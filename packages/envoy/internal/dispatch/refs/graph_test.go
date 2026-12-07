@@ -319,7 +319,9 @@ const mainLoadBlockNodes = `
 //
 // Main's statement reads graph_edges at the node and at each of its current blocks, so the rows
 // hold Edges' keyed arms to every arm of the view that can end at a block; the fixture writes a
-// link of each such arm into each read node's blocks. The plan of each of the six statements, read
+// link of each such arm into each read node's blocks. The arms case holds graph_edges' arms that
+// can end at a block to edgesBlockArms, so an arm a later migration adds fails it until it is
+// listed, even where the fixture writes no row of it. The plan of each of the six statements, read
 // under explain (analyze) with sequential scans off and under the default settings, reads every
 // link table that it ran a scan of by target, with an Index Cond on to_id; reads no blocks table
 // whole, and none into a hash join but by an index probe; and reads comments and messages by
@@ -347,6 +349,19 @@ func TestEdgesIntoANodesBlocksAnswerWhatMainsStatementDid(t *testing.T) {
 	}
 	reads, probe, kinds := every[:len(fixture.reads)], every[len(fixture.reads)], every[len(fixture.reads)+1:]
 	keys := explaintest.NewIndexKeys(pool)
+
+	t.Run("arms", func(t *testing.T) {
+		got, want := graphViewBlockArms(t, pool), make([]string, 0, len(edgesBlockArms))
+		for _, arm := range edgesBlockArms {
+			want = append(want, arm.String())
+		}
+		slices.Sort(want)
+		if !slices.Equal(got, want) {
+			t.Errorf("graph_edges' arms that can end at a block are not edgesBlockArms.\nthe view:\n  %s\nthe list:\n  %s\n"+
+				"List each new arm in edgesBlockArms, read it by the node's block ids in refs.Edges' in read, and write a link of it into each read node's blocks in the fixture.",
+				strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+		}
+	})
 
 	t.Run("outside graph", func(t *testing.T) {
 		for _, subject := range fixture.subjects {
@@ -490,10 +505,14 @@ const edgesWholeDocumentRead = "whole document"
 // resolves, whose first arm carries the probe for every kind, and the whole-document read, which
 // carries none. The kinds case compares it with nodeKinds first, so a kind a later build resolves
 // fails it until it is listed here, and the fixture writes a node of each. The store's own kinds
-// (graphstore.KindPerson and its three siblings) are read as an issue is, by the node's address.
+// (graphstore.KindPerson and its three siblings) are read as an issue is, by the node's address,
+// and so are the kinds of the store cybermonklabs/legion#4193 registers: an interaction, a lens, a
+// finding of a lens (lens_block), a kind of the lens catalogue, a risk and a constraint.
 var edgesProbeCarryingReads = []string{
-	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component", "issue",
-	"message", "message_block", "page", "person", "role", "session", edgesWholeDocumentRead,
+	"artifact", "ask", "ask_block", "block", "comment", "comment_block", "component",
+	graphstore.KindConstraint, graphstore.KindInteraction, "issue", graphstore.KindLens, graphstore.KindLensBlock,
+	graphstore.KindLensKind, "message", "message_block", "page", "person", graphstore.KindRisk, "role", "session",
+	edgesWholeDocumentRead,
 }
 
 // edgesPlanSettings are the two settings each plan is read under: sequential scans off, which
@@ -534,6 +553,129 @@ var edgesSourceColumns = map[string]*regexp.Regexp{
 // (migration 0142). Each is partial on replies_to_block is not null, so a scan through one tests
 // replies_to_block though it may print no condition: the index's predicate holds it.
 var edgesReplyIndexes = []string{"comments_replies_to_block", "messages_replies_to_block"}
+
+// edgesBlockArm is one arm of graph_edges that can end at a block: the arm as parseGraphViewArms
+// reads it, and its FROM clause as pg_get_viewdef prints it, every run of white space one space,
+// which holds the rule the arm keeps for a current block at its source end.
+type edgesBlockArm struct {
+	arm  graphViewArm
+	from string
+}
+
+func (a edgesBlockArm) String() string {
+	return a.arm.String() + ": " + a.from
+}
+
+// edgesBlockArms is the list "The arms that can end at a block" of the plan of this change: the
+// arms of graph_edges whose to_kind is a column or one of blockNodeKinds. They are refs;
+// block_refs, whose typed pointer is listed only where block_ref_listed allows its target, over
+// the rows that name no node; comment_block_refs, message_block_refs and ask_block_refs, each
+// joined to its source block, which must hold a position; a comment's reply to a comment's block
+// and to an ask's part, told apart by the ask/ that starts an ask part's node id; a message's
+// reply to a message's block; the store's own arm over graph_tuples (migration 20261206174111,
+// stated from 20261126050007's), which answers an answered ask's shaped (keyedTupleArm) and, as
+// its class store, the relations the store holds with no projection row behind them, a lens's
+// part_of on a block and a risk's prevented_by at a check among them (keyedStoreArm); the arm
+// beside it that answers those relations out of a finding of a lens as lens_block
+// (keyedStoreArm); and the arm of a document block's links, which answers the block_refs rows
+// that name their block's node (keyedTupleArm). refs.Edges' in read reads each of them by the
+// node's block ids, and the fixture writes a link of each into each read node's blocks. The arms
+// case holds the view to this list, so an arm a later migration adds fails it until it is listed
+// here, read by block ids and written in the fixture.
+var edgesBlockArms = []edgesBlockArm{
+	{arm: graphViewArm{table: "refs"}, from: "FROM refs"},
+	{
+		arm:  graphViewArm{table: "block_refs", fromKind: "block"},
+		from: "FROM block_refs WHERE (block_refs.to_types IS NULL OR block_ref_listed(block_refs.to_types, block_refs.to_id)) AND block_refs.node_kind IS NULL",
+	},
+	{
+		arm: graphViewArm{table: "graph_tuples"},
+		from: `FROM ( SELECT DISTINCT ON (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id) tuple.from_kind, tuple.from_id, ` +
+			`CASE WHEN tuple.kind = 'in_document'::text THEN 'part_of'::text ELSE tuple.kind END AS kind, tuple.to_kind, tuple.to_id, ` +
+			`tuple.at AS created_at, tuple.legacy_source_seq AS source_seq, tuple.kind AS stated, tuple.asserted, ` +
+			`CASE WHEN NOT (tuple.from_kind = 'block'::text AND tuple.from_id ~~ 'lens/%'::text) AND ((tuple.kind = ANY (ARRAY['changed_by_run'::text, ` +
+			`'has_kind'::text, 'triggered_by'::text, 'constrained_by'::text, 'prevented_by'::text])) OR (tuple.kind = ANY (ARRAY['part_of'::text, ` +
+			`'authored_by'::text])) AND (tuple.from_kind = ANY (ARRAY['interaction'::text, 'lens'::text, 'risk'::text, 'constraint'::text]))) ` +
+			`THEN 'store'::text ` +
+			`WHEN tuple.from_kind = 'block'::text AND tuple.kind = 'in_document'::text THEN 'block'::text ` +
+			`WHEN tuple.from_kind = 'comment'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) THEN 'comment'::text ` +
+			`WHEN tuple.from_kind = 'ask'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) THEN 'ask'::text ` +
+			`WHEN tuple.from_kind = 'ask'::text AND tuple.kind = 'followed_by'::text THEN 'ask_follower'::text ` +
+			`WHEN tuple.from_kind = 'ask'::text AND tuple.kind = 'shaped'::text THEN 'block_ref'::text ELSE NULL::text END AS projects ` +
+			`FROM graph_tuples tuple WHERE tuple.to_kind <> 'value'::text AND (tuple.kind = ANY (ARRAY['changed_by_run'::text, 'has_kind'::text, ` +
+			`'triggered_by'::text, 'constrained_by'::text, 'prevented_by'::text, 'part_of'::text, 'authored_by'::text, 'in_document'::text, ` +
+			`'anchored_to'::text, 'owned_by'::text, 'followed_by'::text, 'shaped'::text])) AND (NOT (tuple.from_kind = 'block'::text AND tuple.from_id ~~ 'lens/%'::text) ` +
+			`AND ((tuple.kind = ANY (ARRAY['changed_by_run'::text, 'has_kind'::text, 'triggered_by'::text, 'constrained_by'::text, 'prevented_by'::text])) ` +
+			`OR (tuple.kind = ANY (ARRAY['part_of'::text, 'authored_by'::text])) AND (tuple.from_kind = ANY (ARRAY['interaction'::text, 'lens'::text, ` +
+			`'risk'::text, 'constraint'::text]))) OR tuple.from_kind = 'block'::text AND tuple.kind = 'in_document'::text ` +
+			`OR tuple.from_kind = 'comment'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) ` +
+			`OR tuple.from_kind = 'ask'::text AND (tuple.kind = ANY (ARRAY['anchored_to'::text, 'owned_by'::text])) ` +
+			`OR tuple.from_kind = 'ask'::text AND tuple.kind = 'followed_by'::text OR tuple.from_kind = 'ask'::text AND tuple.kind = 'shaped'::text) ` +
+			`ORDER BY tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq DESC) edge ` +
+			`JOIN graph_nodes node ON node.kind = edge.from_kind AND node.id = edge.from_id ` +
+			`WHERE edge.asserted AND node.state <> 'gone'::text AND (edge.projects <> 'block_ref'::text ` +
+			`OR block_ref_listed(block_pointer_targets(edge.from_id, edge.stated), edge.to_id)) AND CASE edge.projects WHEN 'store'::text THEN true ` +
+			`WHEN 'block'::text THEN (EXISTS ( SELECT 1 FROM document_blocks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
+			`WHEN 'block_ref'::text THEN (EXISTS ( SELECT 1 FROM block_refs projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id ` +
+			`AND projected.kind = edge.stated AND projected.to_kind = edge.to_kind AND projected.to_id = edge.to_id OFFSET 0)) ` +
+			`WHEN 'comment'::text THEN (EXISTS ( SELECT 1 FROM comments projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
+			`WHEN 'ask'::text THEN (EXISTS ( SELECT 1 FROM asks projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id OFFSET 0)) ` +
+			`WHEN 'ask_follower'::text THEN (EXISTS ( SELECT 1 FROM ask_followers projected WHERE projected.node_kind = edge.from_kind AND projected.node_address = edge.from_id ` +
+			`AND projected.session_id = edge.to_id OFFSET 0)) ELSE NULL::boolean END`,
+	},
+	{
+		arm: graphViewArm{table: "graph_tuples", fromKind: graphstore.KindLensBlock},
+		from: `FROM ( SELECT DISTINCT ON (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id) tuple.from_kind, tuple.from_id, ` +
+			`tuple.kind, tuple.to_kind, tuple.to_id, tuple.at AS created_at, tuple.legacy_source_seq AS source_seq, tuple.asserted ` +
+			`FROM graph_tuples tuple WHERE tuple.from_kind = 'block'::text AND tuple.from_id ~~ 'lens/%'::text AND (tuple.kind = ANY (ARRAY['part_of'::text, ` +
+			`'authored_by'::text, 'changed_by_run'::text, 'has_kind'::text, 'triggered_by'::text, 'constrained_by'::text, 'prevented_by'::text])) ` +
+			`AND tuple.to_kind <> 'value'::text ` +
+			`ORDER BY tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id, tuple.seq DESC) finding ` +
+			`JOIN graph_nodes node ON node.kind = finding.from_kind AND node.id = finding.from_id WHERE finding.asserted AND node.state <> 'gone'::text`,
+	},
+	{
+		arm: graphViewArm{table: "block_refs", fromKind: "block"},
+		from: `FROM ( SELECT DISTINCT ON (projected.node_address, projected.kind, projected.to_kind, projected.to_id) projected.node_address, ` +
+			`projected.kind, projected.to_kind, projected.to_id, projected.source_seq FROM block_refs projected ` +
+			`WHERE projected.node_kind = 'block'::text AND projected.to_kind <> 'value'::text ` +
+			`AND (projected.kind <> ALL (ARRAY['part_of'::text, 'in_document'::text])) ` +
+			`ORDER BY projected.node_address, projected.kind, projected.to_kind, projected.to_id, projected.source_seq DESC NULLS LAST, projected.artifact_id) link ` +
+			`LEFT JOIN LATERAL ( SELECT tuple.at, tuple.asserted FROM graph_tuples tuple WHERE link.kind <> 'delivered_to'::text ` +
+			`AND tuple.from_kind = 'block'::text AND tuple.from_id = link.node_address AND tuple.kind = link.kind ` +
+			`AND tuple.to_kind = link.to_kind AND tuple.to_id = link.to_id AND tuple.to_kind <> 'value'::text AND tuple.kind <> 'delivered_to'::text ` +
+			`ORDER BY tuple.seq DESC LIMIT 1) current_tuple ON true ` +
+			`LEFT JOIN LATERAL ( SELECT tuple.at, tuple.asserted FROM graph_tuples tuple WHERE link.kind = 'delivered_to'::text ` +
+			`AND tuple.from_kind = 'block'::text AND tuple.from_id = link.node_address AND tuple.kind = 'delivered_to'::text ` +
+			`AND tuple.to_kind = link.to_kind AND tuple.to_id = link.to_id ORDER BY tuple.seq DESC LIMIT 1) delivered_tuple ON true ` +
+			`WHERE COALESCE(current_tuple.asserted, delivered_tuple.asserted) ` +
+			`AND (EXISTS ( SELECT 1 FROM graph_nodes node WHERE node.kind = 'block'::text AND node.id = link.node_address AND node.state <> 'gone'::text OFFSET 0)) ` +
+			`AND (link.kind = 'mentions'::text OR ( SELECT block_ref_listed(block_pointer_targets(link.node_address, link.kind), link.to_id) AS block_ref_listed OFFSET 0))`,
+	},
+	{
+		arm:  graphViewArm{table: "comment_block_refs", fromKind: "comment_block"},
+		from: `FROM comment_block_refs r JOIN comment_blocks b ON b.comment_id = r.comment_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL`,
+	},
+	{
+		arm:  graphViewArm{table: "message_block_refs", fromKind: "message_block"},
+		from: `FROM message_block_refs r JOIN message_blocks b ON b.message_id = r.message_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL`,
+	},
+	{
+		arm:  graphViewArm{table: "ask_block_refs", fromKind: "ask_block"},
+		from: `FROM ask_block_refs r JOIN ask_blocks b ON b.ask_id = r.ask_id AND b.block_id = r.block_id WHERE b."position" IS NOT NULL`,
+	},
+	{
+		arm:  graphViewArm{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "comment_block"},
+		from: `FROM comments c WHERE c.replies_to_block IS NOT NULL AND c.replies_to_block !~~ 'ask/%'::text`,
+	},
+	{
+		arm:  graphViewArm{table: "comments", fromKind: "comment", kind: "replies_to", toKind: "ask_block"},
+		from: `FROM comments c WHERE c.replies_to_block IS NOT NULL AND c.replies_to_block ~~ 'ask/%'::text`,
+	},
+	{
+		arm:  graphViewArm{table: "messages", fromKind: "message", kind: "replies_to", toKind: "message_block"},
+		from: "FROM messages m WHERE m.replies_to_block IS NOT NULL",
+	},
+}
 
 // An Index Cond keys a column when one of its comparisons has that column on the left, which is
 // where the plan writes an index's column, alone or under the scan's alias, each comparison in
@@ -992,6 +1134,42 @@ func edgesTargetCounts(t *testing.T, q Queryer, query Query) map[string]int {
 		counts[table] = count
 	}
 	return counts
+}
+
+// graphViewBlockArms is each arm of graph_edges that can end at a block, as edgesBlockArm prints
+// it: the arms parseGraphViewArms reads whose to_kind is a column or one of blockNodeKinds, each
+// with its FROM clause as pg_get_viewdef prints it, every run of white space one space, sorted.
+func graphViewBlockArms(t *testing.T, q Queryer) []string {
+	t.Helper()
+	var definition string
+	if err := q.QueryRow(context.Background(), `select pg_get_viewdef('graph_edges'::regclass, true)`).Scan(&definition); err != nil {
+		t.Fatalf("read the graph_edges definition: %v", err)
+	}
+	arms := parseGraphViewArms(t, definition)
+	texts := strings.Split(strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";"), "\nUNION ALL\n")
+	if len(texts) != len(arms) {
+		t.Fatalf("graph_edges splits into %d arms' texts and %d arms", len(texts), len(arms))
+	}
+	var blockKinds []string
+	for _, match := range regexp.MustCompile(`'([a-z_]+)'`).FindAllStringSubmatch(blockNodeKinds, -1) {
+		blockKinds = append(blockKinds, match[1])
+	}
+	if len(blockKinds) == 0 {
+		t.Fatalf("blockNodeKinds names no kind: %s", blockNodeKinds)
+	}
+	var found []string
+	for index, arm := range arms {
+		if arm.toKind != "" && !slices.Contains(blockKinds, arm.toKind) {
+			continue
+		}
+		_, from, ok := strings.Cut(texts[index], "\n   FROM ")
+		if !ok {
+			t.Fatalf("arm %d of graph_edges has no FROM line:\n%s", index+1, texts[index])
+		}
+		found = append(found, edgesBlockArm{arm: arm, from: "FROM " + strings.Join(strings.Fields(from), " ")}.String())
+	}
+	slices.Sort(found)
+	return found
 }
 
 // requireProbeRule holds plan to c-graph-edges' probe rule: every scan of block_refs that ran and
@@ -1651,6 +1829,34 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 	node, at = w.tupleLink(stored, "b3", subject.block(1), graphstore.StateLive, true)
 	subject.hidden = append(subject.hidden, edgeAt("mentions", "block", node, subject.blocks[1], at))
 	whole.hidden = append(whole.hidden, edgeAt("mentions", "block", node, subject.blocks[1], at))
+
+	// The store's own relations into the subject's blocks, which graph_edges answers from the
+	// tuples alone (keyedStoreArm): a lens invoked on the first current block, by its part_of; a
+	// risk whose check the second current block is, by its prevented_by; and a finding of a lens
+	// by the same relation, which the view answers as lens_block. None of these is listed: a gone
+	// risk's prevented_by at the second block, a risk's prevented_by a later tuple retracts, and a
+	// lens invoked on the gone block. A whole-document read lists none, since it reads mentions
+	// alone.
+	stand := func(kind, id, state, relation string, to Target, retracted bool) edgeKey {
+		stored := StoredKindOf(kind)
+		w.storeNode(stored, id, stored, state)
+		at := w.at()
+		w.storeTuple(stored, id, relation, to, at, true)
+		if retracted {
+			w.storeTuple(stored, id, relation, to, w.at(), false)
+		}
+		key := edgeAt(relation, kind, id, to.ID, at)
+		whole.hidden = append(whole.hidden, key)
+		return key
+	}
+	subject.listed = append(subject.listed,
+		stand(graphstore.KindLens, w.uuid(), graphstore.StateLive, graphstore.TuplePartOf, subject.block(0), false),
+		stand(graphstore.KindRisk, w.uuid(), graphstore.StateLive, graphstore.TuplePreventedBy, subject.block(1), false),
+		stand(graphstore.KindLensBlock, graphstore.KindLens+"/"+w.uuid()+"#b-finding", graphstore.StateLive, graphstore.TuplePreventedBy, subject.block(1), false))
+	subject.hidden = append(subject.hidden,
+		stand(graphstore.KindRisk, w.uuid(), graphstore.StateGone, graphstore.TuplePreventedBy, subject.block(1), false),
+		stand(graphstore.KindRisk, w.uuid(), graphstore.StateLive, graphstore.TuplePreventedBy, subject.block(1), true),
+		stand(graphstore.KindLens, w.uuid(), graphstore.StateLive, graphstore.TuplePartOf, gone, false))
 }
 
 // subjectDocument writes the document of the two document reads, of CORE-1, with two current
@@ -1802,8 +2008,8 @@ func (w *edgesFixtureWriter) kindsComponent() Target {
 // block of n in the same two ways. Each read is the Query GET /api/v1/references?to=<n> sends with
 // no ?kind= (api.parseReferencesQuery), a session's, which no reference names, with no filter, and
 // the whole-document read as refs.ReferencedBy sends it. Each is held to main's statement for that
-// Query: mainEdgesInIssue with n's kind bound as $1 for the seven kinds with no arm over blocks,
-// and the held text of its read for a document, an ask, a comment, a message and the whole
+// Query: mainEdgesInIssue with n's kind bound as $1 for the thirteen kinds with no arm over
+// blocks, and the held text of its read for a document, an ask, a comment, a message and the whole
 // document. Main lists E's mentions and those of D's block, and hides D's own behind its block's,
 // which a probe of D's block links found; the whole-document read lists D and E by their own
 // mentions and no block.
@@ -1827,12 +2033,16 @@ func (w *edgesFixtureWriter) kindsMembers(t *testing.T) []edgesRead {
 			node, blocks = Target{Kind: string(kind), ID: id}, []Target{{Kind: kind.BlockKind(), ID: block}}
 		case "component":
 			node = w.kindsComponent()
-		case graphstore.KindSession, graphstore.KindPerson, graphstore.KindRole, graphstore.KindPage:
+		case graphstore.KindSession, graphstore.KindPerson, graphstore.KindRole, graphstore.KindPage,
+			graphstore.KindConstraint, graphstore.KindInteraction, graphstore.KindLens, graphstore.KindLensKind, graphstore.KindRisk:
 			node = Target{Kind: name, ID: name + "-kinds"}
+		case graphstore.KindLensBlock:
+			// A finding is addressed by its lens and its block id (graphstore.ParseFindingID).
+			node = Target{Kind: name, ID: graphstore.KindLens + "/" + w.uuid() + "#b-kinds"}
 		default:
 			t.Fatalf("the kinds case writes no node for the read %q", name)
 		}
-		if strings.HasSuffix(name, "block") {
+		if strings.HasSuffix(name, "block") && name != graphstore.KindLensBlock {
 			// The member is the block itself, which has no blocks of its own.
 			node, blocks = blocks[0], nil
 		}

@@ -274,6 +274,78 @@ func TestCreatedSpecSettlementEventSeparatesBlockersAndSpecReferences(t *testing
 	}
 }
 
+// TestACreatedSpecsSettlementClearsEveryFormsQueueAndIndexesItsStoreForms: a created spec that
+// mentions a lens by its store address, dispatch://lens/<uuid>, owes no forms queue while its
+// index is deferred (migration 20261203230957), and its settlement indexes that address and
+// settles every queue. A row of refs_forms_owed for the spec, which a block-index delete or an
+// older build's write owes, is seeded before the settlement: the settlement's delete of it is
+// relayed into refs_store_forms_owed and refs_decisions_forms_owed (migrations 20261206140100 and
+// 20261126040100) at the end of its statement, and the statement after it clears both, so no row
+// of the grammar queue or of any forms queue is left for the spec. Its edges at the lens are then
+// those of a document holding the same text that an upload indexed in its own write, as a create
+// indexed its spec before its index was deferred: the document's mention and its block's.
+func TestACreatedSpecsSettlementClearsEveryFormsQueueAndIndexesItsStoreForms(t *testing.T) {
+	t.Parallel()
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	createReferenceAPIProject(t, handler, "DEBT")
+	target := createReferenceAPIIssue(t, handler, "DEBT")
+	invoked := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+target.Key+"/lenses",
+		map[string]any{"on": "dispatch://" + target.Key + "/spec", "kind": "trade-off"}, "alice")
+	if invoked.Code != http.StatusCreated {
+		t.Fatalf("invoke a lens on the spec of %s: status=%d body=%s", target.Key, invoked.Code, invoked.Body.String())
+	}
+	lens := decodeBody[lensInvoked](t, invoked)
+	text := "The trade-off is read in " + lens.Address + ".\n"
+	issue := createSpecForIndex(t, handler, "Cites a lens", text)
+
+	requireNothingOwed := func(stage string) {
+		t.Helper()
+		for _, queue := range []string{
+			"refs_grammar_owed", "refs_forms_owed", "refs_store_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
+		} {
+			if n := countRows(t, database, `select count(*) from `+queue+` where id = $1::text::uuid`, issue.PrimaryArtifactID); n != 0 {
+				t.Errorf("%s: %s holds %d rows of the spec %s, want none", stage, queue, n, issue.PrimaryArtifactID)
+			}
+		}
+	}
+	requireNothingOwed("after the create")
+	if _, err := database.Pool.Exec(t.Context(), `insert into refs_forms_owed (kind, id) values ('artifact', $1::text::uuid)`, issue.PrimaryArtifactID); err != nil {
+		t.Fatalf("owe the forms queue the spec: %v", err)
+	}
+	settleCreatedSpecIndex(t, database, deps.Docs.(*docs.Service), issue.PrimaryArtifactID)
+	requireNothingOwed("after the settlement")
+
+	uploaded := uploadDocument(t, handler, "/api/v1/issues/"+target.Key, "cites.md", text)
+	indexed := graphEdgesAtLens(t, database, uploaded.Artifact.ID, lens.ID)
+	if want := []string{"artifact mentions", refs.BlockNodeKind + " mentions"}; !reflect.DeepEqual(indexed, want) {
+		t.Fatalf("the uploaded document's edges at the lens %s are %v, want %v", lens.Address, indexed, want)
+	}
+	if settled := graphEdgesAtLens(t, database, issue.PrimaryArtifactID, lens.ID); !reflect.DeepEqual(settled, indexed) {
+		t.Fatalf("the settled spec's edges at the lens %s are %v, want the uploaded document's %v", lens.Address, settled, indexed)
+	}
+}
+
+// graphEdgesAtLens is each edge graph_edges answers at the lens lensID from the document
+// artifactID or from one of its blocks, as its from_kind and kind, sorted.
+func graphEdgesAtLens(t *testing.T, database *store.Store, artifactID, lensID string) []string {
+	t.Helper()
+	rows, err := database.Pool.Query(t.Context(), `
+		select e.from_kind || ' ' || e.kind from graph_edges e join artifacts a on a.id = $1::text::uuid
+		where e.to_kind = $2 and e.to_id = $3
+		  and (e.from_kind = 'artifact' and e.from_id = $1::text
+		       or e.from_kind = $4 and starts_with(e.from_id, a.ref_key || '#'))
+		order by 1
+	`, artifactID, graphstore.KindLens, lensID, refs.BlockNodeKind)
+	if err != nil {
+		t.Fatalf("read the edges of %s at the lens %s: %v", artifactID, lensID, err)
+	}
+	edges, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("scan the edges of %s at the lens %s: %v", artifactID, lensID, err)
+	}
+	return edges
+}
+
 func TestCreatedSpecSupersededBeforeItsFirstIndex(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})

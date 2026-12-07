@@ -24,12 +24,17 @@ LOCK_ORDER_TESTS=(
   internal/dispatch/access/project_lock_test.go
   internal/dispatch/api/access_reads_under_locks_test.go
   internal/dispatch/api/agent_interrupts_test.go
+  internal/dispatch/api/far_end_gone_race_test.go
   internal/dispatch/api/inbox_read_test.go
   internal/dispatch/api/issue_cross_project_dependencies_test.go
   internal/dispatch/api/issue_dependencies_test.go
   internal/dispatch/api/item_row_owner_lock_test.go
+  internal/dispatch/api/lens_artifact_id_test.go
+  internal/dispatch/api/lens_gone_race_test.go
+  internal/dispatch/api/prevention_gone_race_test.go
   internal/dispatch/api/rank_test.go
   internal/dispatch/api/results_owner_lock_test.go
+  internal/dispatch/api/retire_prevention_race_test.go
   internal/dispatch/api/route_owner_lock_test.go
   internal/dispatch/events/broker_test.go
   internal/dispatch/prioritystore/prioritystore_test.go

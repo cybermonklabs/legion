@@ -380,4 +380,13 @@ execute fixture_deploy_program(:'repo', 'delivery') \g /dev/null
 \echo '# captured at 87ea56b8 (internal/dispatch/delivery/deploys.go:79)'
 select 'deploy-program', 'exclusive', 'transaction', 'repo=' || :'repo' || ';program=delivery', * from fixture_advisory_locks;
 rollback;
+
+-- 5e25760c internal/dispatch/graphstore/lens_catalogue.go:84, the lock of one lens kind's id that
+-- graphstore.AddLensKind takes before it reads whether the catalogue holds the id.
+prepare fixture_lens_kind as select pg_advisory_xact_lock(hashtext('lens-kind:' || $1));
+begin;
+execute fixture_lens_kind('pre-mortem') \g /dev/null
+\echo '# captured at 5e25760c (internal/dispatch/graphstore/lens_catalogue.go:84)'
+select 'lens-kind', 'exclusive', 'transaction', 'kind=pre-mortem', * from fixture_advisory_locks;
+rollback;
 \endif

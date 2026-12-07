@@ -144,6 +144,10 @@ func LockIssueRank(project string) Take {
 
 func LockSpecTerms(root string) Take { return take(&SpecTerms, Exclusive, Transaction, root, root) }
 
+// LockLensKind orders the adds of the lens kind id to the catalogue (graphstore.AddLensKind), so a
+// second add of one id reads the first's lens_kind node.
+func LockLensKind(id string) Take { return take(&LensKind, Exclusive, Transaction, id, id) }
+
 func LockPersonMarks(login string, mode Mode) Take {
 	return take(&PersonMarks, mode, Transaction, login, PersonMarksNamespace, login)
 }

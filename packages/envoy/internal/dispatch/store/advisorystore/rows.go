@@ -144,6 +144,7 @@ const (
 	`
 	issueRankSQL             = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
+	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
 	personMarksExclusive     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	testHookSQL              = `select pg_try_advisory_lock($1, $2)`
@@ -269,6 +270,14 @@ var (
 		Name: "spec-terms", Key: single(hashInput("spec-terms:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "The term list of a spec root against concurrent updates.", ChanceMeeting: chance32,
 		Statements: []Statement{{Exclusive, Transaction, specTermsSQL}},
+	}
+	LensKind = Row{
+		Name: "lens-kind", Key: single(hashInput("lens-kind:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The add of one kind to the lens catalogue (graphstore.AddLensKind): its read of whether the catalogue holds the kind's id and its write of the lens_kind node, its source's constraint and the constrained_by between them.",
+		Why:           "The catalogue holds each id once, with one source; two adds of one id at once would each read it absent, so the second must read after the first commits and be refused for the id the first wrote.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "5e25760c",
+		Statements:    []Statement{{Exclusive, Transaction, lensKindSQL}},
 	}
 	PersonMarks = Row{
 		Name: "person-marks", Key: pair(literal(int64(PersonMarksNamespace)), hashInput("")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
@@ -430,7 +439,7 @@ var (
 var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies,
-	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &DashboardAssets,
+	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &LensKind, &PersonMarks, &TestHook, &DashboardAssets,
 	&DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
 	&DecisionRestore, &ProjectArtifacts, &DocumentRoom, &DutyLease, &SearchCoverageCounts, &FilesBackfill,
 	&PriorityRank, &ProcessRegistry, &BuildAnnounce, &RepoRename, &Migration, &DeliveryChangeLog,

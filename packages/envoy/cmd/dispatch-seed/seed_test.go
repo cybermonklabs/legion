@@ -1533,6 +1533,21 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 	}
 }
 
+// graphArmCount guards that the census reads every arm. It is the arm list of
+// 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
+// answers arm among them, and the one arm over the store's current tuples that migration adds.
+// 20261126050007_graph_edges_store_class_last keeps that list, with 20261125163553's tests on the
+// asks and ask_followers arms, 20261120122700's filter of the tuple arm and 20261126050002's class
+// `store` in it, and adds 20261126050002's arm over the relations out of a finding of a lens: 29
+// arms. 20261206174111_graph_edges_reference_windows, the last migration to restate graph_edges,
+// states it from that definition and adds one arm after the finding's: a document block's links,
+// answered from the block_refs rows that name their block's node, which the tuple arm no longer
+// answers: 30 arms. Each of the seven arms over a kind the store now writes - a comment's and an
+// ask's anchored_to and owned_by, an ask follower's followed_by, a block's reference and a
+// document block's part_of - answers only the rows of its table that name no node, and the seed
+// names the node of every row it writes, so those seven answer nothing here (armGatedPerRow).
+const graphArmCount = 30
+
 var (
 	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
 	armToKindLiteral = regexp.MustCompile(`'([a-z_]+)'::text AS to_kind`)
@@ -1541,6 +1556,11 @@ var (
 // armGatedPerRow matches an arm over a kind the node and tuple store writes: the
 // test that keeps it to the rows of its own table that name no node.
 var armGatedPerRow = regexp.MustCompile(`node_kind IS NULL`)
+
+// armOfAFinding matches the arm that answers the relations out of a finding of a lens, which it
+// names by the literal from_kind lens_block. The seed writes no lens and so no finding, the work
+// of a person or an agent reasoning about an issue, so that arm holds no row here.
+var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 
 // assertEveryGraphArmHoldsRows runs each arm of graph_edges as its own query and holds it to at
 // least one row, and holds each (kind, to_kind) pair the view's literals define to a non-zero
@@ -1553,6 +1573,10 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	t.Helper()
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
+	if len(arms) != graphArmCount {
+		t.Fatalf("graph_edges has %d arms, not the %d 20261206174111, the last migration to restate it, states; read the view and update the test",
+			len(arms), graphArmCount)
+	}
 	pairs := map[[2]string]bool{}
 	for index, arm := range arms {
 		rows := armRows(t, database, index, arm)
@@ -1560,6 +1584,9 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 		case rows > 0:
 		case armGatedPerRow.MatchString(arm):
 			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes names one, so the store's own arm answers them:\n%s",
+				index+1, arm)
+		case armOfAFinding.MatchString(arm):
+			t.Logf("arm %d of graph_edges answers no row: it answers the relations out of a finding of a lens, and the seed writes no lens:\n%s",
 				index+1, arm)
 		default:
 			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)

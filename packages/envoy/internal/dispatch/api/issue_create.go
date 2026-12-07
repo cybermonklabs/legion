@@ -605,12 +605,13 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 
 	// The issue and spec nodes precede their projection rows. The ledger writes the spec's
-	// version before issue.created and gives the two nodes that event's cause.
+	// version before issue.created and gives the two nodes that event's cause. Both nodes are
+	// ones this write creates (graphstore.Created).
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{
-		graphstore.IssueNode(key, input.Project, actor, createdAt),
-		graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt),
+		graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt)),
+		graphstore.Created(graphstore.ArtifactNode(specRef, input.Project, "", actor, createdAt)),
 	}, nil)
-	var batch store.WriteBatch
+	batch := store.NewWriteBatch(r.Context())
 	graphstore.QueueNodes(&batch, issueNodes)
 	batch.Queue("", `
 			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
