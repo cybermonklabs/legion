@@ -652,6 +652,23 @@ sh_binary(
     env = _REPORT_TOOLS.env,
 )
 
+# Each shard entry that sees every full-lane target's uploaded row lists compares their row ids.
+# Unlike the report merger this tool imports no package, so it needs the pinned Bun but no install.
+_LEG_ROWS_TOOLS = tool_attributes(["bun"])
+
+sh_binary(
+    name = "e2e_leg_rows",
+    srcs = ["//.github/scripts:dispatch-browser-leg-rows.sh"],
+    data = [
+        "e2e/leg-rows.ts",
+        "e2e/tools/leg-rows.ts",
+        "//:bazel_pins",
+        "//bazel/tools:with_tools",
+    ] + _LEG_ROWS_TOOLS.data,
+    env = _LEG_ROWS_TOOLS.env,
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
 # The e2e harness and the API modules it imports, which the typechecks of the docs site and of
 # pi-legion compile (their tsconfig includes reach packages/dispatch/e2e by relative path), with
 # the read fields of this package's manifest and of e2e/'s.

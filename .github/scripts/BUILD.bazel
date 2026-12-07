@@ -781,6 +781,22 @@ harness_test(
     ],
 )
 
+# The rows comparison and database skip gate of each shard entry, with stand-in GitHub, Bazel and
+# cache collector. The row comparison runs the real Bun CLI; the normal harness copy needs no
+# workspace install. arm64's test/test pattern holds this target through :all.
+harness_test(
+    name = "shard_owed_test",
+    src = "shard-owed.test.sh",
+    data = glob(["testdata/shard-owed/**"]) + [
+        "gh-read.sh",
+        "shard-owed.sh",
+        "test-lib.sh",
+        "//.github/actions/setup-bazel:all_files",
+        "//packages/dispatch:e2e_leg_rows",
+    ],
+    tools = ["bun"],
+)
+
 # Job test: the browser lane's memory and CPU sampler.
 harness_test(
     name = "dispatch_browser_samples_test",
@@ -1739,6 +1755,7 @@ exports_files(
         "disk_watch.py",
         "dispatch-browser-alone-record.sh",
         "dispatch-browser-alone-suite.sh",
+        "dispatch-browser-leg-rows.sh",
         "dispatch-browser-multiprocess-suite.sh",
         "dispatch-browser-own-check.sh",
         "dispatch-browser-reading-flake-rate.sh",
@@ -1770,6 +1787,7 @@ exports_files(
         "release-push.sh",
         "repo-paths.sh",
         "runner-shutdown.sh",
+        "shard-owed.sh",
         "testcontainers_links.py",
         "tool-fallback-final-state.sh",
         "tool-fallback-installed-versions.sh",

@@ -1,0 +1,561 @@
+#!/usr/bin/env bash
+# The row-id and database-skip gate that each shard entry runs, with case-owned plans, BEPs and
+# uploaded items. The rows fixture has the reporter's JSON row-id format: P2 replaces shard 2's B
+# with shard 1's A without changing the count; the 2026-11-22 reporter plant drops the last file.
+# Each case changes those lists or one placement, upload or job state. Jobs and artifacts use the
+# REST API's response fields, and filler records put owed items beyond their first pages.
+#
+# All GitHub calls pass through the real `.github/scripts/gh-read.sh#gh_read` to a stand-in gh
+# on PATH. Like gh-read-stand-in.py it reads responses from case-owned state and records calls;
+# it applies pagination and the actual --jq query, and downloads are real zips by artifact id.
+# The stand-in bazel records arguments and, for the row comparison, runs the real leg-rows CLI
+# with Bun, so `packages/dispatch/e2e/leg-rows.ts#legRowFaults` decides every comparison. For the
+# skip report it records the results tree and prints the case's report lines and exit status.
+# A stand-in bazel-cache records the collect-invocation command and its CACHE_JOB and
+# CACHE_INVOCATION. No case starts Bazel, a browser, or a network request.
+#
+# Run from the repository root: bash .github/scripts/shard-owed.test.sh
+set -euo pipefail
+shopt -s inherit_errexit
+
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+repo=$(cd "$script_dir/../.." && pwd)
+data="$script_dir/testdata/shard-owed"
+source "$script_dir/test-lib.sh"
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+mkdir "$work/bin"
+ln -s "$data/gh.py" "$work/bin/gh"
+export REAL_BUN
+REAL_BUN=$(type -P bun)
+export ROWS_TOOL="$repo/packages/dispatch/e2e/tools/leg-rows.ts"
+cat > "$work/bin/bazel" <<'BAZEL'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "$CASE/bazel.calls"
+while [ "$1" != -- ]; do shift; done
+shift
+if [ "$1" != report-skips ]; then
+  mkdir -p "$CASE/compared"
+  cp -R "$1/." "$CASE/compared/"
+  exec "$REAL_BUN" "$ROWS_TOOL" "$@"
+fi
+while [ "$1" != --results ]; do shift; done
+shift
+find "$1" -mindepth 1 -printf '%P\n' | LC_ALL=C sort > "$CASE/results-layout"
+mkdir -p "$CASE/reported"
+cp -R "$1/." "$CASE/reported/"
+cat "$CASE/report-lines"
+exit "$(cat "$CASE/report-status")"
+BAZEL
+cat > "$work/bin/git" <<'GIT'
+#!/usr/bin/env bash
+set -euo pipefail
+[ "$*" = 'rev-parse HEAD' ] || { echo "unexpected git $*" >&2; exit 2; }
+printf '%040d\n' 1
+GIT
+cat > "$work/bazel-cache" <<'CACHE'
+#!/usr/bin/env bash
+set -euo pipefail
+printf '%s %s %s\n' "$CACHE_JOB" "$CACHE_INVOCATION" "$*" >> "$CASE/collect.calls"
+exit "$(cat "$CASE/collect-status")"
+CACHE
+chmod +x "$work/bin/bazel" "$work/bin/git" "$work/bazel-cache"
+
+serial=0
+new_case() {
+  serial=$((serial + 1))
+  export CASE="$work/case-$serial"
+  mkdir -p "$CASE/temp/shard-plan" "$CASE/temp/bazel-ci-bin" "$CASE/uploads" "$CASE/rows"
+  ln -s "$work/bazel-cache" "$CASE/temp/bazel-ci-bin/bazel-cache"
+  : > "$CASE/groups.jsonl"
+  # More than one page in each route. The stand-in actually returns only the first page when
+  # --paginate is absent, so deleting that flag fails the cases, not just a text assertion.
+  jq -nc 'range(0; 31) | {name: ("unrelated-" + tostring), status: "completed",
+    conclusion: "success", started_at: "2026-12-01T10:00:00Z"}' > "$CASE/jobs.jsonl"
+  jq -nc 'range(0; 101) | {id: ., name: ("unrelated-" + tostring),
+    expired: false, created_at: "2026-12-01T10:10:00Z"}' > "$CASE/artifacts.jsonl"
+  echo 0 > "$CASE/collect-status"
+  echo 0 > "$CASE/report-status"
+  echo database_skips=0 > "$CASE/report-lines"
+  attempt=1
+  audit=''
+  outcome=success
+  next_id=200
+  declare -gA row_numbers=()
+  for n in {1..6}; do
+    jq -r '.selection[]' "$data/rows.json" > "$CASE/rows/shard-$n.selection.jsonl"
+    jq -r --arg n "$n" '.ran[$n][]' "$data/rows.json" > "$CASE/rows/shard-$n.ran.jsonl"
+  done
+}
+
+# group <entry> <architecture> <configuration> <label>...: a group in the shape writePlan writes.
+group() {
+  local entry=$1 architecture=$2 configuration=$3 labels file
+  shift 3
+  labels="shard-plan-labels/$entry/$configuration.txt"
+  file="$CASE/temp/shard-plan/$labels"
+  mkdir -p "$(dirname "$file")"
+  printf '%s\n' "$@" > "$file"
+  jq -nc --arg entry "$entry" --arg architecture "$architecture" --arg c "$configuration" \
+    --arg labels "$labels" --argjson count "$#" \
+    '{entry: $entry, architecture: $architecture, group: {configuration: $c, command: "test",
+      startup_flags: [], flags: [], labels_file: $labels, count: $count}}' >> "$CASE/groups.jsonl"
+}
+write_plan() {
+  jq -s '{head: "0000000000000000000000000000000000000001", ci_base_sha: "base",
+    registry_mode: "head", query_seconds: 1,
+    shard: (group_by(.entry) | map({entry: .[0].entry, architecture: .[0].architecture,
+      runs_on: "ubuntu-24.04", groups: map(.group)})), browser: [], lint: []}' \
+    "$CASE/groups.jsonl" > "$CASE/temp/shard-plan/shard-plan.json"
+}
+rows_plan() {
+  local layout=${1:-split} entry n configuration=x86-64-browser-full
+  if [ "$layout" = single ]; then
+    row_numbers[x86-64-1]='1 2 3 4 5 6'
+  else
+    row_numbers[x86-64-1]='1 2'
+    row_numbers[x86-64-2]='3 4'
+    row_numbers[x86-64-3]='5 6'
+  fi
+  for entry in "${!row_numbers[@]}"; do
+    local -a labels=()
+    for n in ${row_numbers[$entry]}; do labels+=("//packages/dispatch:e2e_full_shard_$n"); done
+    group "$entry" x86-64 "$configuration" "${labels[@]}"
+  done
+  group x86-64-4 x86-64 x86-64 '//packages/dispatch:another_test'
+  write_plan
+  mkdir -p "$CASE/temp/bazel-results/$configuration-0000"
+  for n in {1..6}; do
+    jq -nc --arg label "//packages/dispatch:e2e_full_shard_$n" \
+      '{id: {testSummary: {label: $label}},
+        testSummary: {overallStatus: "PASSED", totalNumCached: 1}}'
+  done > "$CASE/temp/bazel-results/$configuration-0000/bep.json"
+  # Local lists stay whole even when a plant changes or removes an uploaded list.
+  mkdir -p "$CASE/temp/bazel-results/$configuration-0000/testlogs/d000001/test.outputs/rows"
+  cp -R "$CASE/rows/." "$CASE/temp/bazel-results/$configuration-0000/testlogs/d000001/test.outputs/rows/"
+}
+skips_plan() {
+  group arm64-1 arm64 arm64-envoy '//packages/envoy/internal/cipher:cipher_test'
+  group arm64-2 arm64 arm64-envoy '//packages/envoy/cmd/cipherd:cipherd_test'
+  group arm64-2 arm64 arm64-race-4200 '//packages/envoy/internal/dispatch/api:api_test'
+  group arm64-2 arm64 arm64-other '//packages/envoy:other_test'
+  group arm64-3 arm64 arm64-other '//packages/envoy:other_test'
+  write_plan
+}
+job() {
+  jq -nc --arg entry "$1" --arg status "${2:-in_progress}" --arg conclusion "${3:-}" \
+    --arg started "${4:-2026-12-01T10:00:00Z}" \
+    '{name: ("shard (" + $entry + ")"), status: $status,
+      conclusion: (if $conclusion == "" then null else $conclusion end), started_at: $started}' \
+    >> "$CASE/jobs.jsonl"
+}
+artifact() {
+  next_id=$((next_id + 1))
+  upload_id=$next_id
+  jq -nc --argjson id "$upload_id" --arg name "$1" \
+    --arg created "${2:-2026-12-01T10:10:00Z}" \
+    '{id: $id, name: $name, expired: false, created_at: $created}' >> "$CASE/artifacts.jsonl"
+  mkdir "$CASE/uploads/$upload_id"
+}
+upload_rows() {
+  local entry=$1 a=${2:-$attempt} n
+  artifact "browser-rows-$entry-$a" "${3:-2026-12-01T10:10:00Z}"
+  for n in ${row_numbers[$entry]}; do
+    # Two target outputs in one entry's upload have nested paths; a single target may be flat.
+    mkdir -p "$CASE/uploads/$upload_id/d00000$n/test.outputs/rows"
+    cp -R "$CASE/rows/shard-$n."* "$CASE/uploads/$upload_id/d00000$n/test.outputs/rows/"
+  done
+}
+all_rows() {
+  local entry
+  for entry in x86-64-{1..3}; do
+    job "$entry"
+    upload_rows "$entry"
+  done
+}
+invocation() {
+  local dir=$1 configuration=$2 a=$3
+  mkdir -p "$dir/$configuration-0000/testlogs/d000001/test.outputs"
+  jq -nc --argjson a "$a" '{origin: {attempt: $a}}' > "$dir/$configuration-0000/manifest.json"
+  echo '{"testResult":{"status":"PASSED","executionInfo":{"cachedRemotely":true}}}' \
+    > "$dir/$configuration-0000/bep.json"
+  echo stored-output > "$dir/$configuration-0000/testlogs/d000001/test.outputs/stored"
+}
+skip_local() {
+  mkdir -p "$CASE/temp/skip-count"
+  invocation "$CASE/temp/skip-count" arm64-envoy "$attempt"
+  if [ "$1" = arm64-2 ]; then invocation "$CASE/temp/skip-count" arm64-race-4200 "$attempt"; fi
+}
+upload_skips() {
+  local entry=$1 a=${2:-$attempt}
+  artifact "skip-count-$entry-$a" "${3:-2026-12-01T10:10:00Z}"
+  invocation "$CASE/uploads/$upload_id" arm64-envoy "$a"
+  if [ "$entry" = arm64-2 ]; then invocation "$CASE/uploads/$upload_id" arm64-race-4200 "$a"; fi
+}
+run_step() {
+  # This step is running, so its own job exists in the attempt endpoint too.
+  if ! jq -es --arg name "shard ($2)" 'any(.[]; .name == $name)' "$CASE/jobs.jsonl" >/dev/null; then
+    job "$2"
+  fi
+  status=0
+  out=$(PATH="$work/bin:$PATH" RUNNER_TEMP="$CASE/temp" TMPDIR="$CASE/temp" \
+    ENTRY="$2" RUN_OUTCOME="$outcome" AUDIT="$audit" GH_TOKEN=fake \
+    GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 GITHUB_RUN_ATTEMPT="$attempt" \
+    GITHUB_STEP_SUMMARY="$CASE/summary" GH_RETRY_SECONDS=0 JOB_TIMEOUT_MINUTES=60 RUNNER_ARCH=X64 \
+    bash "$script_dir/shard-owed.sh" "$1" 2>&1) || status=$?
+}
+no_act() {
+  check "no Bazel invocation" "$(is "$(test -e "$CASE/bazel.calls" && echo yes || echo no)" no)"
+  check "no collect" "$(is "$(test -e "$CASE/collect.calls" && echo yes || echo no)" no)"
+}
+acted() {
+  check "one Bazel invocation" "$(is "$(wc -l < "$CASE/bazel.calls")" 1)"
+  check "one collect of $1 for shard-$2" "$(contains "$(cat "$CASE/collect.calls")" "^shard-$2 $1 bundle ")"
+}
+
+ echo "case: an entry uploads first and another last; only the last acts"
+new_case; rows_plan
+job x86-64-1; job x86-64-2; job x86-64-3 queued
+upload_rows x86-64-1
+run_step rows x86-64-1
+check "first exits 0" "$(is "$status" 0)"
+check "names shard 3 and its running job" "$(contains "$out" 'e2e_full_shard_3.*shard (x86-64-2), in_progress')"
+check "names shard 5 and its queued job" "$(contains "$out" 'e2e_full_shard_5.*shard (x86-64-3), queued')"
+check "does not wait" "$(contains "$out" 'does not wait')"; no_act
+upload_rows x86-64-2; upload_rows x86-64-3
+run_step rows x86-64-3
+check "last exits 0" "$(is "$status" 0)"
+check "all six compare" "$(contains "$out" 'the 6 shard legs read one selection of 6 rows')"
+acted rows-0000 x86-64-3
+check "jobs and artifact reads plus downloads" "$(is "$(wc -l < "$CASE/gh.calls")" 8)"
+mapfile -t calls < "$CASE/gh.calls"
+check "jobs read first" "$(contains "${calls[0]}" 'attempts/1/jobs?per_page=30 --jq')"
+check "artifacts read second" "$(contains "${calls[1]}" '/runs/41/artifacts?per_page=100 --jq')"
+
+ echo "case: every list is uploaded while sibling jobs still run; compare without waiting"
+new_case; rows_plan; all_rows; audit=true
+run_step rows x86-64-1
+check "passes while jobs run" "$(is "$status" 0)"; acted rows-0000 x86-64-1
+check "audit config is forwarded" "$(contains "$(<"$CASE/bazel.calls")" '^run --config=ci --config=audit //packages/dispatch:e2e_leg_rows -- .* shard-1 shard-2 shard-3 shard-4 shard-5 shard-6$')"
+check "own lists came from upload, not local results" "$(contains "$out" 'its two row lists are in this job.s upload')"
+
+ echo "case: P2's plant keeps the total but runs A twice and B on none"
+new_case; rows_plan
+jq -r '.ran["1"][]' "$data/rows.json" > "$CASE/rows/shard-2.ran.jsonl"
+all_rows; run_step rows x86-64-1
+check "plant fails" "$(is "$status" 1)"
+check "A names both targets" "$(contains "$out" 'more than one leg: .*first.spec.ts.*row A (on shard-1, shard-2)')"
+check "B is named as run on none" "$(contains "$out" 'ran on no leg: .*second.spec.ts.*row B')"
+acted rows-0000 x86-64-1
+
+ echo "case: the 2026-11-22 reporter leaves the selection's last file on no leg"
+new_case; rows_plan; : > "$CASE/rows/shard-6.ran.jsonl"
+all_rows; run_step rows x86-64-1
+check "plant fails naming last file" "$(is "$status" 1)"
+check "last file is not run" "$(contains "$out" 'ran on no leg: .*last.spec.ts.*row F')"
+
+ echo "case: a row one target ran twice is not collapsed into a set"
+new_case; rows_plan
+cat "$CASE/rows/shard-2.ran.jsonl" >> "$CASE/rows/shard-1.ran.jsonl"
+: > "$CASE/rows/shard-2.ran.jsonl"
+cat "$CASE/rows/shard-1.ran.jsonl" > "$CASE/twice"
+cat "$CASE/twice" >> "$CASE/rows/shard-1.ran.jsonl"
+all_rows; run_step rows x86-64-1
+check "one-target repeats fail" "$(is "$status" 1)"
+check "repeat names its target and rows" "$(contains "$out" 'more than once on one leg: .*first.spec.ts.*on shard-1')"
+
+ echo "case: an absent own list fails a cached passing target even though local lists are whole"
+new_case; rows_plan; job x86-64-2; job x86-64-3
+run_step rows x86-64-1
+check "fails own absent upload" "$(is "$status" 1)"
+check "names passed target and attempt's upload" "$(contains "$out" '::error:://packages/dispatch:e2e_full_shard_1 passed (PASSED.*browser-rows-x86-64-1-1')"
+no_act
+
+ echo "case: an absent own list whose target failed leaves the result to that target"
+new_case; rows_plan
+jq -c '.testSummary.overallStatus = "FAILED"' \
+  "$CASE/temp/bazel-results/x86-64-browser-full-0000/bep.json" > "$CASE/bep.failed"
+mv "$CASE/bep.failed" "$CASE/temp/bazel-results/x86-64-browser-full-0000/bep.json"
+job x86-64-2; job x86-64-3
+run_step rows x86-64-1
+check "exits 0" "$(is "$status" 0)"
+check "names missing target and own result" "$(contains "$out" '::notice::.*e2e_full_shard_1.*cannot be read.*browser-rows-x86-64-1-1')"
+check "target decides" "$(contains "$out" 'its own result decides the run')"; no_act
+
+ echo "case: a carried job completed success without its lists (S16)"
+new_case; rows_plan
+job x86-64-2 completed success; job x86-64-3 queued; upload_rows x86-64-1
+run_step rows x86-64-1
+check "fails success without lists" "$(is "$status" 1)"
+check "names successful job and missing target" "$(contains "$out" '::error::shard (x86-64-2) completed.*success without.*e2e_full_shard_3')"
+check "also names still queued target" "$(contains "$out" 'e2e_full_shard_5.*queued')"; no_act
+
+ echo "case: a sibling ended otherwise without lists; its own result decides"
+new_case; rows_plan
+job x86-64-2 completed failure; job x86-64-3 completed cancelled; upload_rows x86-64-1
+run_step rows x86-64-1
+check "exits 0" "$(is "$status" 0)"
+check "names failure" "$(contains "$out" '::notice::shard (x86-64-2).*failure.*own result decides')"; no_act
+
+ echo "case: two entries see the final upload together and compare identical uploaded lists"
+new_case; rows_plan
+jq -r '.ran["1"][]' "$data/rows.json" > "$CASE/rows/shard-2.ran.jsonl"
+all_rows; run_step rows x86-64-1
+first_status=$status
+cp -R "$CASE/compared" "$CASE/first-compared"
+rm "$CASE/bazel.calls" "$CASE/collect.calls"
+run_step rows x86-64-3
+check "both fail the same plant" "$(is "$first_status:$status" 1:1)"
+check "both compare the same bytes" "$(diff -qr "$CASE/first-compared" "$CASE/compared" > /dev/null && echo true || echo false)"
+acted rows-0000 x86-64-3
+
+ echo "case: one entry holds all six; downloads only its own upload and compares"
+new_case; rows_plan single; upload_rows x86-64-1
+artifact browser-rows-x86-64-99-1
+run_step rows x86-64-1
+check "passes" "$(is "$status" 0)"; acted rows-0000 x86-64-1
+check "only its own artifact downloaded" "$(is "$(grep -c '/actions/artifacts/.*/zip' "$CASE/gh.calls")" 1)"
+check "own artifact by id" "$(contains "$(<"$CASE/gh.calls")" '/actions/artifacts/201/zip')"
+
+ echo "case: the single entry's upload omits shard 5 despite whole local results"
+new_case; rows_plan single; upload_rows x86-64-1
+rm "$CASE/uploads/$upload_id/d000005/test.outputs/rows/shard-5."*
+run_step rows x86-64-1
+check "fails upload omission" "$(is "$status" 1)"
+check "names shard 5's own missing lists" "$(contains "$out" '::error:://packages/dispatch:e2e_full_shard_5 passed.*shard-5.selection.jsonl.*shard-5.ran.jsonl.*browser-rows-x86-64-1-1')"; no_act
+
+ echo "case: a listed entry artifact lacks a passing target's lists; not seen by others"
+new_case; rows_plan; all_rows
+rm "$CASE/uploads/$upload_id/d000005/test.outputs/rows/shard-5."*
+run_step rows x86-64-1
+check "other entry leaves target unseen" "$(is "$status" 0)"
+check "names omitted target and its running job" "$(contains "$out" 'e2e_full_shard_5.*no shard-5.selection.jsonl.*shard (x86-64-3), in_progress')"; no_act
+run_step rows x86-64-3
+check "own entry fails omission" "$(is "$status" 1)"
+check "own entry names target" "$(contains "$out" '::error:://packages/dispatch:e2e_full_shard_5 passed')"
+
+ echo "case: a re-run job's old artifact is not seen; a carried job's old artifact is seen"
+new_case; rows_plan; attempt=2
+job x86-64-2 in_progress '' 2026-12-02T10:00:00Z
+job x86-64-3 completed success 2026-12-01T10:00:00Z
+upload_rows x86-64-1 2 2026-12-02T10:10:00Z
+upload_rows x86-64-2 1
+upload_rows x86-64-3 1
+run_step rows x86-64-1
+check "rerun waits on no job" "$(is "$status" 0)"
+check "new run's old lists unseen" "$(contains "$out" 'Not seen: .*e2e_full_shard_3')"
+check "carried targets not reported missing" "$(is "$(contains "$out" 'Not seen: .*e2e_full_shard_5')" false)"
+# The positive and negative checks below distinguish carried from re-run, not just no invocation.
+check "carried artifact downloaded" "$(contains "$(<"$CASE/gh.calls")" '/actions/artifacts/203/zip')"
+check "rerun artifact not downloaded" "$(is "$(grep -c '/actions/artifacts/202/zip' "$CASE/gh.calls" || true)" 0)"; no_act
+upload_rows x86-64-2 2 2026-12-02T10:10:00Z
+run_step rows x86-64-1
+check "new upload permits action with carried lists" "$(is "$status" 0)"
+check "uses carried attempt" "$(contains "$out" 'browser-rows-x86-64-3-1 (id 203, attempt 1)')"; acted rows-0000 x86-64-1
+
+ echo "case: highest attempt wins before highest id; highest id breaks same-attempt ties"
+new_case; rows_plan; attempt=2
+job x86-64-2 completed success; job x86-64-3 completed success
+upload_rows x86-64-1 2; upload_rows x86-64-2 2; upload_rows x86-64-3 2
+upload_rows x86-64-2 1
+jq -r '.ran["1"][]' "$data/rows.json" > "$CASE/uploads/$upload_id/d000003/test.outputs/rows/shard-3.ran.jsonl"
+upload_rows x86-64-2 2
+run_step rows x86-64-1
+check "takes newest correct copy" "$(is "$status" 0)"
+check "same-attempt highest id chosen" "$(contains "$out" 'browser-rows-x86-64-2-2 (id 205, attempt 2)')"
+
+ echo "case: an owed job absent from the jobs list is a failed read"
+new_case; rows_plan; upload_rows x86-64-1; job x86-64-2
+run_step rows x86-64-1
+check "missing job fails" "$(is "$status" 1)"
+check "names absent job" "$(contains "$out" '::error::shard (x86-64-3).*holds no job of that name')"; no_act
+
+ echo "case: a directory in a list's place reaches the real CLI and is named"
+new_case; rows_plan; all_rows
+path="$CASE/uploads/$upload_id/d000005/test.outputs/rows/shard-5.ran.jsonl"
+rm "$path"; mkdir "$path"
+run_step rows x86-64-1
+check "unreadable list fails" "$(is "$status" 1)"
+check "CLI names directory list" "$(contains "$out" 'shard-5 could not read row list .*shard-5.ran.jsonl')"
+
+ echo "case: an entry with no full-lane target and an empty owed set make no read"
+new_case; rows_plan; run_step rows x86-64-4
+check "entry owes none" "$(is "$status" 0)"
+check "entry is named" "$(contains "$out" 'shard (x86-64-4) holds no full-lane shard target')"; no_act
+check "no GitHub call" "$(is "$(test -e "$CASE/gh.calls" && echo yes || echo no)" no)"
+new_case; group x86-64-1 x86-64 x86-64 '//packages/dispatch:another_test'; write_plan
+run_step rows x86-64-1
+check "empty owed set exits 0" "$(is "$status" 0)"
+check "empty owed set says why" "$(contains "$out" 'no row lists are owed')"; no_act
+
+ echo "case: skip-item copies only each counted invocation this entry holds"
+new_case; skips_plan
+for c in arm64-envoy arm64-race-4200 arm64-other rows driver; do
+  invocation "$CASE/temp/bazel-results" "$c" 1
+done
+run_step skip-item arm64-2
+check "skip-item passes" "$(is "$status" 0)"
+check "only counted directories copied" "$(is "$(find "$CASE/temp/skip-count" -mindepth 1 -maxdepth 1 -printf '%f\n' | sort | paste -sd ' ')" 'arm64-envoy-0000 arm64-race-4200-0000')"
+check "copies whole stored outputs" "$(is "$(cat "$CASE/temp/skip-count/arm64-envoy-0000/testlogs/d000001/test.outputs/stored")" stored-output)"; no_act
+
+ echo "case: arm64 entry with no counted group owes, copies, and counts nothing"
+new_case; skips_plan; invocation "$CASE/temp/bazel-results" arm64-envoy 1
+run_step skip-item arm64-3
+check "skip-item exits 0" "$(is "$status" 0)"
+check "no copied item" "$(is "$(find "$CASE/temp/skip-count" -mindepth 1 | wc -l)" 0)"
+run_step skips arm64-3
+check "skips exits 0" "$(is "$status" 0)"
+check "names no counted group" "$(contains "$out" 'shard (arm64-3) holds no group of a counted configuration')"
+check "makes no GitHub call" "$(is "$(test -e "$CASE/gh.calls" && echo yes || echo no)" no)"; no_act
+
+ echo "case: skip count sees fewer than every arm64 item and never invokes Bazel"
+new_case; skips_plan; skip_local arm64-1; upload_skips arm64-1; job arm64-2 queued
+run_step skips arm64-1
+check "exits 0" "$(is "$status" 0)"
+check "names missing item and state" "$(contains "$out" 'skip-count-arm64-2-<attempt>.*shard (arm64-2), queued')"; no_act
+
+for stored in counted stored; do
+  echo "case: $stored skip propagates report-skips' lines and failure with every newest item"
+  new_case; skips_plan; attempt=2; audit=true
+  skip_local arm64-1; upload_skips arm64-1 2
+  job arm64-2 completed success; upload_skips arm64-2 1
+  printf 'SKIP packages/envoy/internal/cipher Test_%s_skip\ndatabase_skips=1\n::error::bazel-shards report-skips: envoy-go (arm64-envoy): database-skips.sh refused the count (exit 1)\n' "$stored" > "$CASE/report-lines"
+  echo 1 > "$CASE/report-status"
+  run_step skips arm64-1
+  check "propagates failure" "$(is "$status" 1)"
+  check "prints named skip" "$(contains "$out" "SKIP packages/envoy/internal/cipher Test_${stored}_skip")"
+  check "prints count" "$(contains "$out" 'database_skips=1')"; acted skips-0000 arm64-1
+  check "new own and carried item layouts" "$(contains "$(<"$CASE/results-layout")" '^bazel-results-shard-arm64-1-2/arm64-envoy-0000$')"
+  check "carried item's own origin attempt" "$(contains "$(<"$CASE/results-layout")" '^bazel-results-shard-arm64-2-1/arm64-race-4200-0000$')"
+  check "unchanged report arguments and audit" "$(contains "$(<"$CASE/bazel.calls")" '^run --config=ci --config=audit //tools/bazelci/cmd/bazel-shards -- report-skips --plan .*shard-plan.json --configurations .github/ci/configurations.json --results ' )"
+  check "stored outputs handed to report" "$(is "$(cat "$CASE/reported/bazel-results-shard-arm64-2-1/arm64-envoy-0000/testlogs/d000001/test.outputs/stored")" stored-output)"
+done
+
+ echo "case: successful own entry without its skip-count upload fails by name"
+new_case; skips_plan; job arm64-2
+run_step skips arm64-1
+check "absent own item fails" "$(is "$status" 1)"
+check "names own item" "$(contains "$out" '::error::shard (arm64-1).*success.*no skip-count-arm64-1-1')"; no_act
+outcome=failure
+run_step skips arm64-1
+check "failed entry only notices own absence" "$(is "$status" 0)"
+check "names own result" "$(contains "$out" '::notice::.*skip-count-arm64-1-1.*own result decides')"; no_act
+
+for whose in own other; do
+  echo "case: $whose uploaded skip item lacks an owed invocation; fails before report-skips"
+  new_case; skips_plan
+  job arm64-1; upload_skips arm64-1
+  job arm64-2; upload_skips arm64-2
+  missing_entry=arm64-2; missing_invocation=arm64-race-4200-0000
+  if [ "$whose" = own ]; then
+    acting_entry=arm64-2
+    skip_local "$acting_entry"
+    rm -rf "$CASE/temp/skip-count/$missing_invocation"
+  else
+    acting_entry=arm64-1
+    skip_local "$acting_entry"
+    rm -rf "$CASE/uploads/$upload_id/$missing_invocation"
+  fi
+  run_step skips "$acting_entry"
+  check "fails incomplete item" "$(is "$status" 1)"
+  check "names entry, item and invocation" "$(contains "$out" "::error::shard ($missing_entry).s item skip-count-$missing_entry-1.*lacks the invocation $missing_invocation")"; no_act
+done
+
+ echo "case: skip count re-run does not accept old results of a job that ran again"
+new_case; skips_plan; attempt=2
+skip_local arm64-1; upload_skips arm64-1 2
+job arm64-2 in_progress '' 2026-12-02T10:00:00Z
+upload_skips arm64-2 1
+run_step skips arm64-1
+check "does not act on stale skip item" "$(is "$status" 0)"
+check "names unseen re-run item" "$(contains "$out" 'skip-count-arm64-2-<attempt>.*in_progress')"; no_act
+upload_skips arm64-2 2 2026-12-02T10:10:00Z
+run_step skips arm64-1
+check "new attempt lets it act" "$(is "$status" 0)"; acted skips-0000 arm64-1
+check "new attempt placed" "$(contains "$(<"$CASE/results-layout")" '^bazel-results-shard-arm64-2-2/arm64-envoy-0000$')"
+
+ echo "case: a successful carried skip job without its item fails S16"
+new_case; skips_plan; skip_local arm64-1; upload_skips arm64-1
+job arm64-2 completed success
+run_step skips arm64-1
+check "S16 applies to skips too" "$(is "$status" 1)"
+check "names successful job and item" "$(contains "$out" '::error::shard (arm64-2).*success without.*skip-count-arm64-2-<attempt>')"; no_act
+
+for fault in outside selection; do
+  echo "case: the gate names a row fault from $fault instead of counting rows"
+  new_case; rows_plan
+  if [ "$fault" = outside ]; then
+    echo '["chromium","outside.spec.ts","outside"]' >> "$CASE/rows/shard-2.ran.jsonl"
+    expected_fault='selection does not hold: .*outside.spec.ts'
+  else
+    echo '["chromium","other.spec.ts","other"]' >> "$CASE/rows/shard-2.selection.jsonl"
+    expected_fault='shard-2 read a selection of 7 rows.*different selections.*other.spec.ts'
+  fi
+  all_rows; run_step rows x86-64-1
+  check "row fault fails by name" "$(is "$status" 1)"
+  check "real CLI names fault" "$(contains "$out" "$expected_fault")"
+  acted rows-0000 x86-64-1
+done
+
+echo "case: a FLAKY target still owes its own lists"
+new_case; rows_plan
+jq -c '.testSummary.overallStatus = "FLAKY"' \
+  "$CASE/temp/bazel-results/x86-64-browser-full-0000/bep.json" > "$CASE/bep.flaky"
+mv "$CASE/bep.flaky" "$CASE/temp/bazel-results/x86-64-browser-full-0000/bep.json"
+run_step rows x86-64-1
+check "flaky pass fails absent upload" "$(is "$status" 1)"
+check "names FLAKY target" "$(contains "$out" '::error:://packages/dispatch:e2e_full_shard_1 passed (FLAKY')"
+no_act
+
+echo "case: empty skip owed set exits without reading or counting"
+new_case; group arm64-1 arm64 arm64-other '//packages/envoy:other_test'; write_plan
+run_step skips arm64-1
+check "empty skips exit 0" "$(is "$status" 0)"
+check "no skip count owed" "$(contains "$out" 'no skip count is owed')"
+check "no GitHub call" "$(is "$(test -e "$CASE/gh.calls" && echo yes || echo no)" no)"
+no_act
+
+echo "case: two arm64 entries that see the full set both report the same results"
+new_case; skips_plan; skip_local arm64-1
+job arm64-1; job arm64-2
+upload_skips arm64-1; upload_skips arm64-2
+run_step skips arm64-1
+check "first count passes" "$(is "$status" 0)"
+cp -R "$CASE/reported" "$CASE/first-reported"
+rm "$CASE/bazel.calls" "$CASE/collect.calls"
+skip_local arm64-2
+run_step skips arm64-2
+check "second count passes" "$(is "$status" 0)"
+check "both read the same results" "$(diff -qr "$CASE/first-reported" "$CASE/reported" >/dev/null && echo true || echo false)"
+acted skips-0000 arm64-2
+
+echo "case: skip result directory names come from item origins, not upload attempts"
+new_case; skips_plan; skip_local arm64-1; upload_skips arm64-1
+job arm64-2; upload_skips arm64-2
+invocation "$CASE/uploads/$upload_id" arm64-envoy 3
+invocation "$CASE/uploads/$upload_id" arm64-race-4200 3
+run_step skips arm64-1
+check "item placed using origin" "$(is "$status" 0)"
+check "origin attempt determines directory" "$(contains "$(<"$CASE/results-layout")" '^bazel-results-shard-arm64-2-3/arm64-envoy-0000$')"
+
+ echo "case: failed collect fails a passing comparison and bazel failure keeps its own status"
+new_case; rows_plan single; upload_rows x86-64-1; echo 9 > "$CASE/collect-status"
+run_step rows x86-64-1
+check "collect fails step" "$(is "$status" 9)"
+check "names failed collect" "$(contains "$out" '::error::the collect.*rows-0000.*exit 9')"
+new_case; skips_plan; skip_local arm64-1; upload_skips arm64-1
+job arm64-2; upload_skips arm64-2
+echo 9 > "$CASE/collect-status"; echo 7 > "$CASE/report-status"
+run_step skips arm64-1
+check "Bazel status wins when collect also fails" "$(is "$status" 7)"
+acted skips-0000 arm64-1
+
+ echo "case: a refused jobs read fails and never reads artifacts or invokes Bazel"
+new_case; rows_plan; touch "$CASE/refuse-jobs"
+run_step rows x86-64-1
+check "refused read fails" "$(is "$status" 1)"
+check "names refused jobs read" "$(contains "$out" '::error::GitHub refused this attempt.s jobs')"
+check "no artifacts read" "$(is "$(grep -c '/runs/41/artifacts' "$CASE/gh.calls" || true)" 0)"; no_act
+
+summary "the shard entries' owed row lists and database skip items"
