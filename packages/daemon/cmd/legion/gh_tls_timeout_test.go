@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -45,7 +46,7 @@ func tlsCurlStandIn(t *testing.T, answer string) (program, probe string) {
 	t.Helper()
 	dir := t.TempDir()
 	program, probe = filepath.Join(dir, "curl"), filepath.Join(dir, "probe")
-	script := "#!/bin/sh\ncase \" $* \" in\n*\" -w \"*)\n  printf '%s\\n' \"$@\" > '" + probe + "'\n  env > '" + probe + ".env'\n" +
+	script := "#!/bin/sh\ncase \" $* \" in\n*\" -w \"*)\n  printf '%s\\n' \"$@\" > " + shellprefix.Literal(probe) + "\n  env > " + shellprefix.Literal(probe+".env") + "\n" +
 		"  printf '0.001 0.002 0.000 1.000'\n  exit 28;;\nesac\ncat >/dev/null\n" + answer
 	if err := execfile.Write(program, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
