@@ -1,0 +1,19 @@
+kind: Added
+body: |-
+  `dispatch issue-update` takes `--expected-sequence <n>`, the issue's `last_seq` from the
+  caller's own read of it (`dispatch api --path /api/v1/issues/<KEY>` answers it). The command
+  sends it as `expected_sequence` on the issue's PATCH, and on the status change route with
+  `--include-children`, `--unlink-children` or `--include-parent`. Dispatch then makes the write
+  only when the issue has had no event since that read, and otherwise refuses it with
+  `409 ISSUE_CHANGED` and changes nothing: the command exits 1 and prints
+  `ISSUE_CHANGED: <Dispatch's message>`. So a `--blocked-by` list, which replaces the whole list,
+  never drops a link that another session added after the read. The command refuses the flag
+  beside `--reason` before it sends anything (exit 2), because the closing reason is posted as a
+  message before the close and that message moves the sequence. It refuses a value that is not a
+  whole number from 1 the same way. Without the flag, the command sends what it sent before.
+  When Dispatch refuses a fenced call with `409 PARENT_STATUS_CONFLICT` and the advice splits it
+  into two calls, the advice says that the second call takes `--expected-sequence` with the
+  issue's `last_seq` read again, since the first call moves it.
+time: 2026-12-07T06:08:11Z
+custom:
+    Issue: INFRA-8340
