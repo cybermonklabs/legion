@@ -120,7 +120,8 @@ type filler struct {
 	// the pass with it.
 	pause func(ctx context.Context) error
 	// rest waits after each batch that read events for as long as the batch ran, so the fill
-	// takes at most half of one backend's time: clock.Sleep, which a test replaces.
+	// takes at most half of one backend's time: clock.Sleep, which FillToHorizonUnpaced and tests
+	// replace with no wait.
 	rest func(ctx context.Context, d time.Duration) error
 	// maxEvents and maxBytes are the bounds of one batch (batchEvents, batchBytes).
 	maxEvents int

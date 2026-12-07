@@ -58,7 +58,7 @@ func assertTheFirstDecisionsStepTickLeavesEverySeededAskAsTheSeedWroteIt(t *test
 	}
 	for _, shape := range []string{"answered", "resolved/resolved", "resolved/withdrawn"} {
 		if shapes[shape] == 0 {
-			t.Fatalf("the seed wrote no %s ask at scale %v, so this test proves nothing of it; it wrote %v", shape, pairScale, shapes)
+			t.Fatalf("the seed wrote no %s ask at scale %v, so this check proves nothing of it; it wrote %v", shape, pairScale, shapes)
 		}
 	}
 	footprint := readSeededAskFootprint(t, database)
