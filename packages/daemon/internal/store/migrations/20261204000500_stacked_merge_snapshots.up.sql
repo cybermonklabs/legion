@@ -20,7 +20,7 @@
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, after the ways
--- back of the releases that reached main later, 20261203182606_release_suspends_claims,
+-- back of the releases that reached main later, 20261207090000_request_asker, 20261203182606_release_suspends_claims,
 -- 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent and the newer
 -- releases above it, and before the way back of 20261204000400_tree_run and the older ones below
 -- it, since a rollback runs the ways back newest release first, whatever their stamps. Which ways

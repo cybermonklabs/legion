@@ -144,7 +144,8 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 // are judged (checksJudged), the withdrawal also asks for a read of them now (askCloseRead), whose
 // landing judges the close or the change again (closeChecksRead), and the withdrawal of the last
 // reason waits for no other event. On an issue at done the withdrawal asks for no read and judges
-// no change (worksOpenChange), and the issue's stored wait still names it (waitNamesDefects).
+// no change (worksOpenChange); where the issue holds a stored wait, that wait names the withdrawal
+// among its withdrawals (waitNamesDefects).
 func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.DefectWithdrawal) (intake.Result, error) {
 	issue, refusal, err := e.defectIssue(ctx, tx, fact.Issue, "this withdrawal changed nothing")
 	if err != nil || refusal != nil {
@@ -254,7 +255,8 @@ func (e *Engine) ownsBySignOff(ctx context.Context, tx pgx.Tx, architect claim.T
 // replaces the stored wait's defects alone, keeping whatever an earlier entry into verifying left:
 // nothing else of the close is read before the merge. Elsewhere it writes nothing, unless the
 // issue holds a stored wait already, an issue at done with its change still open included
-// (worksOpenChange): that wait then stops naming a withdrawn defect.
+// (worksOpenChange): that wait then names a withdrawn defect among its withdrawals, no longer among
+// the defects it waits for.
 func (e *Engine) waitNamesDefects(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	if issue.Phase == phase.Verifying {
 		return e.judgeCloseNoting(ctx, tx, issue, withdrawn)
