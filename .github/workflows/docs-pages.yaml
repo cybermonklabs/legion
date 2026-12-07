@@ -341,6 +341,7 @@ on:
       - 'packages/proof-editor/package.json'
       - 'packages/test-fixtures/package.json'
       - 'scripts/contracts.ts'
+      - 'scripts/contracts/**'
       - 'scripts/third-party-notices.ts'
       - 'scripts/e2e/lib/held-port.py'
       - '!**/*_test.go'

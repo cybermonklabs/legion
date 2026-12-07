@@ -1,6 +1,7 @@
 // The contracts register: one YAML file per generated contract under contracts/register/. The
-// command (scripts/contracts.ts) and the stamp (contracts-stamp.ts) read it through this module
-// alone. It uses only node: modules, `yaml` and zod, so it runs under Node (Vite) as well as Bun.
+// command (scripts/contracts.ts and its modules under scripts/contracts/) reads it through this
+// module, and so does the stamp's freshness check (contracts-stamp.ts#assertContractsFresh). It
+// uses only node: modules, `yaml` and zod, so it runs under Node (Vite) as well as Bun.
 //
 // The schema here holds a file's shape: an unknown or misspelled key, a value of the wrong type
 // (an empty value is YAML's null) or a `compatibility` that is no known method fails the load,
@@ -30,11 +31,10 @@ const OutputSchema = z.strictObject({
 });
 
 const GeneratorSchema = z.strictObject({
-  kind: z.enum(["npm", "go-tool", "go-library", "script", "toolchain"]),
+  kind: z.enum(["npm", "go-tool", "go-library", "script"]),
   package: z.string().optional(),
   module: z.string().optional(),
   script: z.string().optional(),
-  name: z.string().optional(),
   pin: z.string().optional(),
 });
 
@@ -68,7 +68,7 @@ const PlaceSchema = z.strictObject({
 });
 
 /** The ways a contract's compatibility is judged, beside `{none: <reason>}`. */
-export const COMPATIBILITY = ["oasdiff", "corpus", "cases", "replay"] as const;
+const COMPATIBILITY = ["oasdiff", "corpus", "cases", "replay"] as const;
 
 const EntrySchema = z.strictObject({
   id: z.string().optional(),
@@ -86,42 +86,36 @@ const EntrySchema = z.strictObject({
   notes: z.string().optional(),
 });
 
-export type Output = z.infer<typeof OutputSchema>;
-export type Generator = z.infer<typeof GeneratorSchema>;
 export type Step = z.infer<typeof StepSchema>;
 export type Place = z.infer<typeof PlaceSchema>;
 /** One register file, with `file` its repository-relative path. */
 export type Entry = z.infer<typeof EntrySchema> & { file: string };
 
-/** Every register file under each of `dirs`, in name order, parsed. A file that is not YAML, or
- * whose shape is wrong, throws, naming it. Every other entry of the directory throws too, naming
- * it, except a Markdown guide: a register file is named `<id>.yaml`. */
-export function loadRegister(root: string, dirs: string[] = [REGISTER_DIR]): Entry[] {
+/** Every register file of the tree at `root`, in name order, parsed. A file that is not YAML, or
+ * whose shape is wrong, throws, naming it, and so does every other entry of the directory: a
+ * register file is named `<id>.yaml`. */
+export function loadRegister(root: string): Entry[] {
+  const absolute = join(root, REGISTER_DIR);
+  if (!existsSync(absolute)) throw new Error(`no register directory ${REGISTER_DIR}`);
   const entries: Entry[] = [];
-  for (const dir of dirs) {
-    const absolute = join(root, dir);
-    if (!existsSync(absolute)) throw new Error(`no register directory ${dir}`);
-    for (const name of readdirSync(absolute).sort()) {
-      const file = `${dir}/${name}`;
-      const isFile = statSync(join(root, file)).isFile();
-      if (isFile && name.endsWith(".md")) continue;
-      if (!isFile || !name.endsWith(".yaml")) {
-        throw new Error(`${file} is not a register file: name each entry's file <id>.yaml`);
-      }
-      let document: unknown;
-      try {
-        document = parse(readFileSync(join(root, file), "utf8"));
-      } catch (error) {
-        throw new Error(
-          `${file} is not YAML: ${error instanceof Error ? error.message : String(error)}`
-        );
-      }
-      const parsed = EntrySchema.safeParse(document);
-      if (!parsed.success) {
-        throw new Error(`${file} is not a register entry: ${z.prettifyError(parsed.error)}`);
-      }
-      entries.push({ ...parsed.data, file });
+  for (const name of readdirSync(absolute).sort()) {
+    const file = `${REGISTER_DIR}/${name}`;
+    if (!name.endsWith(".yaml") || !statSync(join(root, file)).isFile()) {
+      throw new Error(`${file} is not a register file: name each entry's file <id>.yaml`);
     }
+    let document: unknown;
+    try {
+      document = parse(readFileSync(join(root, file), "utf8"));
+    } catch (error) {
+      throw new Error(
+        `${file} is not YAML: ${error instanceof Error ? error.message : String(error)}`
+      );
+    }
+    const parsed = EntrySchema.safeParse(document);
+    if (!parsed.success) {
+      throw new Error(`${file} is not a register entry: ${z.prettifyError(parsed.error)}`);
+    }
+    entries.push({ ...parsed.data, file });
   }
   return entries;
 }
@@ -131,7 +125,7 @@ export function fileId(entry: Entry): string {
   return basename(entry.file, ".yaml");
 }
 
-const GLOB = /[*?[]/;
+const GLOB = /[*?]/;
 
 function globPattern(pattern: string): RegExp {
   let source = "";

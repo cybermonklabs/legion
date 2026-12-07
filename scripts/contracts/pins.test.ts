@@ -1,0 +1,266 @@
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { edit, fixtureSuite, write } from "./fixture";
+import { goModPins, goPinProblem } from "./pins";
+
+// Each generator's pin (docs/contracts.md, "Generators and their versions"). The Go pins are read
+// from what `go mod edit -json` prints for a go.mod, whose captures beside this file are the
+// parser's fixtures: testdata/pins-*.mod, and the JSON go 1.27.3 printed for each
+// (`GOWORK=off go mod edit -json pins-<name>.mod`). The first rows hold the captures to what the
+// go on this host prints, the next read them, and the rows through the command plant each .mod as
+// the pin of a fixture tree's step (scripts/contracts/fixture.ts).
+
+const testdata = join(import.meta.dir, "testdata");
+const capture = (name: string) => readFileSync(join(testdata, `${name}.json`), "utf8");
+const goMod = (name: string) => readFileSync(join(testdata, `${name}.mod`), "utf8");
+
+const suite = fixtureSuite("contracts-pins");
+
+const OAPI_MODULE = "github.com/oapi-codegen/oapi-codegen/v2";
+const OAPI_TOOL = `${OAPI_MODULE}/cmd/oapi-codegen`;
+
+describe("the go mod edit -json captures", () => {
+  for (const name of ["pins-single", "pins-block", "pins-not-required"]) {
+    test(`${name}.json is what go mod edit -json prints for ${name}.mod`, () => {
+      const done = Bun.spawnSync({
+        cmd: ["go", "mod", "edit", "-json", `${name}.mod`],
+        cwd: testdata,
+        env: { ...suite.environment, GOWORK: "off" },
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(done.stderr.toString()).toBe("");
+      expect(done.stdout.toString()).toBe(capture(name));
+    });
+  }
+});
+
+// T15: a Go tool is pinned by its `tool` directive and a `require` of its module, a Go library by
+// a `require` alone, each by its exact path, in the single-line and the block form alike; a
+// `replace` or an `exclude` pins nothing.
+describe("the Go pins each capture holds", () => {
+  const rows: [string, string, "go-library" | "go-tool", string, string | undefined][] = [
+    ["a single-line tool and require", "pins-single", "go-tool", OAPI_TOOL, undefined],
+    ["a block tool and require", "pins-block", "go-tool", OAPI_TOOL, undefined],
+    [
+      "a second tool of a block",
+      "pins-block",
+      "go-tool",
+      "example.invalid/other/cmd/tool",
+      undefined,
+    ],
+    ["a single-line require of a library", "pins-single", "go-library", OAPI_MODULE, undefined],
+    [
+      "a block require of a library",
+      "pins-block",
+      "go-library",
+      "example.invalid/other",
+      undefined,
+    ],
+    [
+      "a library only a replace names",
+      "pins-not-required",
+      "go-library",
+      OAPI_MODULE,
+      `${OAPI_MODULE} is not required in the pin`,
+    ],
+    [
+      "a library only an exclude names",
+      "pins-not-required",
+      "go-library",
+      "github.com/swaggest/openapi-go",
+      "github.com/swaggest/openapi-go is not required in the pin",
+    ],
+    [
+      "a tool only a replace names",
+      "pins-not-required",
+      "go-tool",
+      OAPI_TOOL,
+      `${OAPI_TOOL} has no tool directive in the pin`,
+    ],
+    [
+      "a library that only starts a required path",
+      "pins-single",
+      "go-library",
+      "github.com/oapi-codegen/oapi-codegen",
+      "github.com/oapi-codegen/oapi-codegen is not required in the pin",
+    ],
+    [
+      "a tool that only starts a tool's path",
+      "pins-block",
+      "go-tool",
+      `${OAPI_MODULE}/cmd/oapi`,
+      `${OAPI_MODULE}/cmd/oapi has no tool directive in the pin`,
+    ],
+    [
+      "a tool whose path a tool directive only starts",
+      "pins-block",
+      "go-tool",
+      `${OAPI_TOOL}/v3`,
+      `${OAPI_TOOL}/v3 has no tool directive in the pin`,
+    ],
+  ];
+  for (const [name, file, kind, module, problem] of rows) {
+    test(`${problem === undefined ? "accepts" : "refuses"} ${name} (${file})`, () => {
+      expect(goPinProblem(goModPins(capture(file)), kind, module, "the pin")).toBe(problem);
+    });
+  }
+
+  test("refuses a tool whose module no require names", () => {
+    const pins = goModPins(
+      JSON.stringify({ Module: { Path: "example.invalid/x" }, Tool: [{ Path: OAPI_TOOL }] })
+    );
+    expect(goPinProblem(pins, "go-tool", OAPI_TOOL, "the pin")).toBe(
+      `${OAPI_TOOL} has a tool directive in the pin, and no require of its module`
+    );
+  });
+});
+
+describe("bun run contracts:check", () => {
+  // A pin names a module by its path, never by a pattern of it. The derive step writes no Go, so
+  // the Go-from-TypeScript rule says nothing here, and go reads no gomod/pin.mod.
+  const npmGenerator =
+    "generator: {kind: npm, package: openapi-typescript, pin: packages/contracts/package.json}";
+  const goLibrary = (module: string) =>
+    `generator: {kind: go-library, module: "${module}", pin: gomod/pin.mod}`;
+  const goTool = (module: string) => `generator: {kind: go-tool, module: "${module}"}`;
+
+  test("fails on an npm generator pinned with a range", () => {
+    const root = suite.copy();
+    edit(root, "packages/contracts/package.json", '"7.13.0"', '"^7.13.0"');
+    const done = suite.run(root, ["--check"]);
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain("openapi-typescript");
+    expect(done.stderr).toContain("^7.13.0");
+  }, 120_000);
+
+  test("fails on a step that writes Go from TypeScript without gen-go.ts", () => {
+    const root = suite.copy();
+    edit(
+      root,
+      "contracts/register/fixture-consts.yaml",
+      "generator: {kind: script, script: packages/contracts/scripts/gen-go.ts}",
+      "generator: {kind: npm, package: openapi-typescript, pin: packages/contracts/package.json}"
+    );
+    const done = suite.run(root, ["--check"]);
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain("gomod/consts/generated.go");
+    expect(done.stderr).toContain("writes Go from TypeScript");
+  }, 120_000);
+
+  test("fails on a gen-go.ts Go output that names no child that ends it", () => {
+    const root = suite.copy();
+    edit(root, "contracts/register/fixture-consts.yaml", ", exception: {child: events}", "");
+    const done = suite.run(root, ["--check"]);
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain("gomod/consts/generated.go");
+    expect(done.stderr).toContain("writes Go from TypeScript");
+  }, 120_000);
+
+  test("fails on a Go library whose module is required only as a pattern of it would read", () => {
+    const root = suite.copy();
+    edit(
+      root,
+      "contracts/register/fixture-doc.yaml",
+      npmGenerator,
+      goLibrary("github.com/a+b/lib")
+    );
+    write(root, "gomod/pin.mod", "module fixturepin\n\nrequire github.com/aab/lib v1.0.0\n");
+    const done = suite.run(root, ["--check"]);
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain("github.com/a+b/lib is not required in gomod/pin.mod");
+  }, 120_000);
+
+  test("passes on a Go library its pin requires by its exact path", () => {
+    const root = suite.copy();
+    edit(
+      root,
+      "contracts/register/fixture-doc.yaml",
+      npmGenerator,
+      goLibrary("github.com/a+b/lib")
+    );
+    write(root, "gomod/pin.mod", "module fixturepin\n\nrequire github.com/a+b/lib v1.0.0\n");
+    const done = suite.run(root, ["--check"]);
+    expect(done.stderr).toBe("");
+    expect(done.exitCode).toBe(0);
+  }, 120_000);
+
+  // A Go tool is pinned by a tool directive of its whole path: the start of a longer tool's path
+  // is another tool.
+  test("fails on a Go tool whose path only starts the tool tools/go.mod names", () => {
+    const root = suite.copy();
+    edit(root, "contracts/register/fixture-doc.yaml", npmGenerator, goTool("github.com/x/gen"));
+    write(
+      root,
+      "tools/go.mod",
+      "module fixturetools\n\ngo 1.22\n\ntool github.com/x/gen/v2/cmd/gen\n\nrequire github.com/x/gen/v2 v2.0.0\n"
+    );
+    const done = suite.run(root, ["--check"]);
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain("github.com/x/gen has no tool directive in tools/go.mod");
+  }, 120_000);
+
+  // T15 through the command: each capture's go.mod is the pin a step names, as tools/go.mod for
+  // a tool and as gomod/pin.mod for a library.
+  const pinned: [string, string, string, string | undefined][] = [
+    ["a tool of a block tool directive", "pins-block", goTool(OAPI_TOOL), undefined],
+    ["a tool of a single-line tool directive", "pins-single", goTool(OAPI_TOOL), undefined],
+    [
+      "a library of a block require, by its exact path",
+      "pins-block",
+      goLibrary(OAPI_MODULE),
+      undefined,
+    ],
+    [
+      "a library only a replace names",
+      "pins-not-required",
+      goLibrary(OAPI_MODULE),
+      `${OAPI_MODULE} is not required in gomod/pin.mod`,
+    ],
+    [
+      "a library only an exclude names",
+      "pins-not-required",
+      goLibrary("github.com/swaggest/openapi-go"),
+      "github.com/swaggest/openapi-go is not required in gomod/pin.mod",
+    ],
+    [
+      "a tool whose path only starts the tool directive's",
+      "pins-block",
+      goTool(`${OAPI_MODULE}/cmd/oapi`),
+      `${OAPI_MODULE}/cmd/oapi has no tool directive in tools/go.mod`,
+    ],
+    [
+      "a library whose path only starts the required one",
+      "pins-single",
+      goLibrary("github.com/oapi-codegen/oapi-codegen"),
+      "github.com/oapi-codegen/oapi-codegen is not required in gomod/pin.mod",
+    ],
+  ];
+  for (const [name, file, generator, problem] of pinned) {
+    test(`${problem === undefined ? "passes on" : "fails on"} ${name} (${file}.mod)`, () => {
+      const root = suite.copy();
+      edit(root, "contracts/register/fixture-doc.yaml", npmGenerator, generator);
+      write(root, generator.includes("go-tool") ? "tools/go.mod" : "gomod/pin.mod", goMod(file));
+      const done = suite.run(root, ["--check"]);
+      if (problem === undefined) {
+        expect(done.stderr).toBe("");
+        expect(done.exitCode).toBe(0);
+      } else {
+        expect(done.exitCode).not.toBe(0);
+        expect(done.stderr).toContain(problem);
+      }
+    }, 120_000);
+  }
+
+  test("fails on a Go tool tools/go.mod names in a tool directive and requires no module of", () => {
+    const root = suite.copy();
+    edit(root, "contracts/register/fixture-doc.yaml", npmGenerator, goTool(OAPI_TOOL));
+    write(root, "tools/go.mod", `module fixturetools\n\ngo 1.22\n\ntool ${OAPI_TOOL}\n`);
+    const done = suite.run(root, ["--check"]);
+    expect(done.exitCode).not.toBe(0);
+    expect(done.stderr).toContain(
+      `${OAPI_TOOL} has a tool directive in tools/go.mod, and no require of its module`
+    );
+  }, 120_000);
+});

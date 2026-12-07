@@ -113,7 +113,7 @@ jobs:
       - name: Write the generated contract files
         run: bun run contracts
       - name: Test the contracts command
-        run: .github/scripts/bun_test_run.py contracts-command bun test scripts/contracts.test.ts scripts/contracts-step-problems.test.ts
+        run: .github/scripts/bun_test_run.py contracts-command bun test ./scripts/contracts/
 
       - name: Keep the bun test reports
         if: always()

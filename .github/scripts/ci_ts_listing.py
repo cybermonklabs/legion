@@ -161,7 +161,7 @@ def record_resolution(kind: str, path: str, files: list) -> None:
 # import lines the command and its generator scripts write into them (each index.ts imports its own
 # types.ts, which imports nothing). The Go, the schemas and the other modules the generators read
 # change only what a module holds, never what it imports, so they are no input of a listing.
-CONTRACT_EDGES = ("contracts/register/", "scripts/contracts.ts", "packages/contracts/scripts/")
+CONTRACT_EDGES = ("contracts/register/", "scripts/contracts.ts", "scripts/contracts/", "packages/contracts/scripts/")
 
 
 def record_contract_inputs() -> None:

@@ -472,11 +472,9 @@ def contracts_package_reads():
     return reads(
         ("packages/contracts/**", f"{typecheck}, test (src/, scripts/) and build in packages/contracts"),
         ("scripts/contracts.ts", f"{typecheck} checks it: packages/contracts/tsconfig.json includes it"),
-        ("scripts/contracts.test.ts", f"{typecheck} checks it: packages/contracts/tsconfig.json includes it"),
-        ("scripts/contracts-step-problems.test.ts", f"{typecheck} checks it: packages/contracts/tsconfig.json includes it"),
-        ("scripts/contracts-fixture.ts", f"{typecheck} compiles it: the command's tests and "
-                                         "packages/contracts/scripts/stamp-preload.test.ts import it, and the package's "
-                                         "tests run it"),
+        ("scripts/contracts/**", f"{typecheck} checks its modules and tests: packages/contracts/tsconfig.json "
+                                 "includes the directory; packages/contracts/scripts/stamp-preload.test.ts imports "
+                                 "its fixture.ts, and the package's tests run it"),
         ("skills/dispatch-writing-specs/SKILL.md", "`packages/contracts/src/dispatch-tools.test.ts#points dispatch_issue's spec and dispatch_doc_edit at the skill that writes specs` checks existsSync(skills/dispatch-writing-specs/SKILL.md)"),
         (f"{ENVOY}/internal/dispatch/text/testdata/dispatch-href-references.json", "`packages/contracts/src/dispatch-href.test.ts#the Go reader's table is the same table`"),
         (f"{ENVOY}/internal/dispatch/text/testdata/dispatch-text-references.json", "`packages/contracts/src/dispatch-text-references.test.ts#the Go reader's text table is the same table`"),
@@ -504,8 +502,8 @@ def contracts_package_reads():
 def contracts_register_reads():
     """One read per path of this repository a register entry names - its source paths, the file
     of its source symbol, each writer and reader with no repository, and each step input - since
-    `bun run contracts:check` fails when one matches nothing (`scripts/contracts.ts#checkRegister`
-    and `scripts/contracts.ts#stepProblems`): a change that moves or deletes one must start the
+    `bun run contracts:check` fails when one matches nothing (`scripts/contracts/register-check.ts#checkRegister`
+    and `scripts/contracts/steps.ts#stepProblems`): a change that moves or deletes one must start the
     check job. A directory is read whole. Read from the register files themselves, so an entry or
     a path added later needs no edit here."""
     named = {}
@@ -576,6 +574,7 @@ def contract_outputs(step, src=True):
     found = reads(
         (f"{CONTRACTS_REGISTER}/**", f"{step}: `bun run contracts` reads every register file"),
         ("scripts/contracts.ts", f"{step}: `bun run contracts` runs it"),
+        ("scripts/contracts/**", f"{step}: `bun run contracts` runs its modules"),
         ("packages/contracts/scripts/**", f"{step}: the generator scripts the register's steps start, and the register "
                                           "reader, stamp and preload modules the command and the tests import"),
         ("packages/contracts/schemas/**", f"{step}: the schemas and documents the register's steps read and write"),

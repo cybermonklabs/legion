@@ -5,15 +5,12 @@
     "moduleResolution": "Bundler",
     "strict": true,
     "noEmit": true,
-    "types": ["bun"],
-    "skipLibCheck": true
+    "types": ["bun"]
   },
   "include": [
     "src/**/*.ts",
     "scripts/**/*.ts",
     "../../scripts/contracts.ts",
-    "../../scripts/contracts.test.ts",
-    "../../scripts/contracts-fixture.ts",
-    "../../scripts/contracts-step-problems.test.ts"
+    "../../scripts/contracts/**/*.ts"
   ]
 }

@@ -483,6 +483,7 @@ COPY packages/envoy/go.mod packages/envoy/go.sum packages/envoy/go.work packages
 RUN cd packages/envoy && go mod download
 COPY contracts contracts
 COPY scripts/contracts.ts scripts/contracts.ts
+COPY scripts/contracts scripts/contracts
 COPY packages/envoy packages/envoy
 COPY packages/contracts packages/contracts
 COPY packages/cipher-client packages/cipher-client

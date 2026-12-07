@@ -1,16 +1,19 @@
 import { afterAll, describe, expect, test } from "bun:test";
 import {
+  chmodSync,
   existsSync,
   mkdtempSync,
   readdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   watch,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { skipWithout } from "@legion/test-fixtures/host-tools";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 
 const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generated.go");
 const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
@@ -87,6 +90,52 @@ function filesUnder(root: string, dir = ""): string[] {
     return entry.isDirectory() ? filesUnder(root, path) : [path];
   });
 }
+
+// Listing the outputs formats nothing, so it runs no `go`: neither the PATH's nor a toolchain's.
+// Each row runs the generator with a PATH of a directory of its own that holds a link to this Bun,
+// and in the second row a `go` that records each call and fails it.
+describe("gen-go --list-outputs", () => {
+  const bins = temporaryDirectories("gen-go-path-");
+
+  function listWithPath(bin: string) {
+    symlinkSync(process.execPath, join(bin, "bun"));
+    const done = Bun.spawnSync({
+      cmd: [join(bin, "bun"), generator, "--list-outputs"],
+      cwd: repoRoot,
+      env: { ...process.env, PATH: bin },
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    return {
+      exitCode: done.exitCode,
+      stdout: done.stdout.toString(),
+      stderr: done.stderr.toString(),
+    };
+  }
+
+  test("lists every output with no go on PATH", () => {
+    const listed = listWithPath(bins());
+    expect(listed.stderr).toBe("");
+    expect(listed.exitCode).toBe(0);
+    expect(listed.stdout.split("\n").filter(Boolean).sort()).toEqual(
+      generated.map((file) => relative(repoRoot, file)).sort()
+    );
+  });
+
+  test("starts no go, so a go that fails every call leaves the listing whole", () => {
+    const bin = bins();
+    const calls = join(bin, "go-calls");
+    writeFileSync(join(bin, "go"), `#!/bin/sh\necho "$*" >> ${JSON.stringify(calls)}\nexit 1\n`);
+    chmodSync(join(bin, "go"), 0o755);
+    const listed = listWithPath(bin);
+    expect(listed.stderr).toBe("");
+    expect(listed.exitCode).toBe(0);
+    expect(listed.stdout.split("\n").filter(Boolean).sort()).toEqual(
+      generated.map((file) => relative(repoRoot, file)).sort()
+    );
+    expect(existsSync(calls)).toBe(false);
+  });
+});
 
 describe.skipIf(skip)("gen-go", () => {
   // The generator shells out to gofmt, so Bun's 5 s default cannot cover a cold CI runner. The

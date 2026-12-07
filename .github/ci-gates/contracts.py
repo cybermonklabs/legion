@@ -4,11 +4,10 @@ COMMAND_TESTS = "Test the contracts command"
 GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP), reads=contracts_package_reads() + reads(
     ("packages/contracts/**", f"{CHECK_STEP}: the generator scripts, the sources they import, the register reader and "
                               "stamp modules the command imports, and the committed documents and fixtures it compares"),
-    (f"{CONTRACTS_REGISTER}/**", f"{CHECK_STEP}: scripts/contracts.ts reads every register file"),
+    (f"{CONTRACTS_REGISTER}/**", f"{CHECK_STEP}: `bun run contracts:check` reads every register file"),
     ("scripts/contracts.ts", f"{CHECK_STEP} runs it"),
-    ("scripts/contracts.test.ts", at("check", COMMAND_TESTS, CONTRACTS_FILE)),
-    ("scripts/contracts-step-problems.test.ts", at("check", COMMAND_TESTS, CONTRACTS_FILE)),
-    (".github/workflows/*.yaml", f"{CHECK_STEP}: `scripts/contracts.ts#releasePrefixes` reads every workflow for the release-push.sh calls that tag a register entry's release prefix"),
+    ("scripts/contracts/**", f"{CHECK_STEP} runs its modules, and {at('check', COMMAND_TESTS, CONTRACTS_FILE)} runs its tests"),
+    (".github/workflows/*.yaml", f"{CHECK_STEP}: `scripts/contracts/register-check.ts#releasePrefixes` reads every workflow for the release-push.sh calls that tag a register entry's release prefix"),
     (f"{ENVOY}/internal/contracts/generated.go", f"{CHECK_STEP} compares it with what the register's envelope step writes"),
     (f"{ENVOY}/internal/contracts/dispatch_tools_generated.go", f"{CHECK_STEP} compares it with what the register's dispatch-tools step writes"),
     (f"{ENVOY}/listenerwire/envelope_generated.go", f"{CHECK_STEP} compares it with what the register's envelope step writes"),

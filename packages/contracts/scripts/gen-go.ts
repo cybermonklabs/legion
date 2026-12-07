@@ -1865,11 +1865,6 @@ function moduleGofmt(): string | null {
   return gofmt;
 }
 
-// The formatter is the toolchain's, so the Go written here carries the formatting of the version
-// docs/contracts.md names rather than whichever gofmt a PATH happens to hold. The gofmt on PATH
-// formats in the two cases above alone: a tree without `packages/envoy/go.mod` and a host with no
-// `go`. Both images' stages that run `bun run contracts` copy that module and its workspace.
-const fmt = moduleGofmt() ?? Bun.which("gofmt");
 const { values: flags } = parseArgs({
   args: process.argv.slice(2),
   options: {
@@ -1891,7 +1886,18 @@ const only = flags.only?.split(",");
 const known = new Set(outputs.map(({ path }) => relative(repoRoot, path)));
 const unknown = (only ?? []).filter((path) => !known.has(path));
 if (unknown.length > 0) throw new Error(`gen-go writes no ${unknown.join(", ")}`);
-if (fmt === null && (outRoot !== undefined || only !== undefined)) {
+const selected = outputs.filter(
+  ({ path }) => only === undefined || only.includes(relative(repoRoot, path))
+);
+// The formatter is the toolchain's, so the Go written here carries the formatting of the version
+// docs/contracts.md names rather than whichever gofmt a PATH happens to hold. The gofmt on PATH
+// formats in the two cases above alone: a tree without `packages/envoy/go.mod` and a host with no
+// `go`. Both images' stages that run `bun run contracts` copy that module and its workspace. It is
+// looked for only when a selected output is Go, so a listing, and a write of no Go file, start no
+// `go`.
+const writesGo = selected.some(({ language }) => language === "go");
+const fmt = writesGo ? (moduleGofmt() ?? Bun.which("gofmt")) : null;
+if (writesGo && fmt === null && (outRoot !== undefined || only !== undefined)) {
   throw new Error("gen-go --out-root and --only need gofmt: the Go they write is gofmt-formatted");
 }
 // A file that already holds its render is left alone, as gen-api.ts leaves one, so a run that
@@ -1902,9 +1908,8 @@ if (fmt === null && (outRoot !== undefined || only !== undefined)) {
 const root = outRoot ?? repoRoot;
 let staging: string | undefined;
 try {
-  for (const { path: output, rendered, language } of outputs) {
+  for (const { path: output, rendered, language } of selected) {
     const path = relative(repoRoot, output);
-    if (only !== undefined && !only.includes(path)) continue;
     let text = rendered;
     if (language === "go" && fmt !== null) {
       const gofmt = Bun.spawnSync({

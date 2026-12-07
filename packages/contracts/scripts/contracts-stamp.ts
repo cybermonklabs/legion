@@ -88,7 +88,8 @@ export function listingDigest(root: string, dir: string, recursive: boolean): st
     .digest("hex");
 }
 
-/** The stamp of `files` and `listings` as they are now, unwritten. */
+/** The stamp of `files` and `listings` as they are now, unwritten. A directory listed twice is
+ * recorded once, every level down where either listing reads it so. */
 export function readStampOf(root: string, files: string[], listings: Listing[]): Stamp {
   const stamp: Stamp = {
     version: 1,
@@ -97,8 +98,14 @@ export function readStampOf(root: string, files: string[], listings: Listing[]):
     listings: {},
   };
   for (const path of [...new Set(files)].sort()) stamp.files[path] = fileRecord(root, path);
-  for (const { dir, recursive } of [...listings].sort((a, b) => (a.dir < b.dir ? -1 : 1))) {
-    stamp.listings[dir] = { recursive, sha256: listingDigest(root, dir, recursive) };
+  const recursive = new Map<string, boolean>();
+  for (const listing of listings) {
+    recursive.set(listing.dir, (recursive.get(listing.dir) ?? false) || listing.recursive);
+  }
+  const dirs = [...recursive.keys()].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  for (const dir of dirs) {
+    const every = recursive.get(dir) ?? false;
+    stamp.listings[dir] = { recursive: every, sha256: listingDigest(root, dir, every) };
   }
   return stamp;
 }

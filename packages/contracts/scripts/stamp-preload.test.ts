@@ -1,21 +1,18 @@
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import {
   copyFileSync,
-  cpSync,
   mkdirSync,
-  mkdtempSync,
   readFileSync,
   rmSync,
   statSync,
   symlinkSync,
   utimesSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { DERIVED, edit, generatedTree, run, write } from "../../../scripts/contracts-fixture";
+import { DERIVED, edit, fixtureSuite, write } from "../../../scripts/contracts/fixture";
 
 // Each row runs a real `bun test` in a scratch copy of the generated fixture tree
-// (scripts/contracts-fixture.ts) whose bunfig.toml names this directory's stamp-preload.ts, copied
+// (scripts/contracts/fixture.ts) whose bunfig.toml names this directory's stamp-preload.ts, copied
 // in at its own path beside the stamp and register modules it reads, as the repository's
 // bunfig.toml files name it. Each plants one change after `bun run contracts` wrote the tree and
 // reads what the run says. The rows under Node run a Vite build by `node` with the plugin the
@@ -47,30 +44,18 @@ export default {
   "main.js": "document.title = 'fixture';\n",
 };
 
-let base = "";
-const scratch: string[] = [];
+const suite = fixtureSuite("contracts-preload", EMBEDDED_DIRECTORY);
 
 beforeAll(() => {
-  base = generatedTree(EMBEDDED_DIRECTORY);
-  scratch.push(base);
   for (const file of ["stamp-preload.ts", "contracts-stamp.ts", "contracts-register.ts"]) {
-    copyFileSync(join(scripts, file), join(base, "packages/contracts/scripts", file));
+    copyFileSync(join(scripts, file), join(suite.base, "packages/contracts/scripts", file));
   }
-  symlinkSync(resolve(scripts, "../node_modules"), join(base, "packages/contracts/node_modules"));
-  for (const [path, text] of Object.entries(CHECKED)) write(base, path, text);
+  symlinkSync(
+    resolve(scripts, "../node_modules"),
+    join(suite.base, "packages/contracts/node_modules")
+  );
+  for (const [path, text] of Object.entries(CHECKED)) write(suite.base, path, text);
 }, 120_000);
-
-afterAll(() => {
-  for (const root of scratch) rmSync(root, { force: true, recursive: true });
-});
-
-/** A copy of the checked tree, with file times kept. */
-function copy(): string {
-  const root = mkdtempSync(join(tmpdir(), "contracts-preload-"));
-  scratch.push(root);
-  cpSync(base, root, { recursive: true, preserveTimestamps: true });
-  return root;
-}
 
 function bunTest(root: string) {
   const done = Bun.spawnSync({
@@ -104,13 +89,13 @@ function failsNaming(done: { exitCode: number; output: string }, ...named: strin
 
 describe("the stamp preload, under bun test", () => {
   test("a fresh stamp passes", () => {
-    const done = bunTest(copy());
+    const done = bunTest(suite.copy());
     expect(done.output).toContain("1 pass");
     expect(done.exitCode).toBe(0);
   }, 120_000);
 
   test("a missing stamp fails, naming the stamp and each missing registered output", () => {
-    const root = copy();
+    const root = suite.copy();
     rmSync(join(root, "packages/contracts/generated/stamp.json"));
     rmSync(join(root, DERIVED));
     failsNaming(
@@ -121,37 +106,37 @@ describe("the stamp preload, under bun test", () => {
   }, 120_000);
 
   test("a registered output deleted while the stamp is kept fails, naming it", () => {
-    const root = copy();
+    const root = suite.copy();
     rmSync(join(root, DERIVED));
     failsNaming(bunTest(root), `missing ${DERIVED}`);
   }, 120_000);
 
   test("a register source edited after the run fails, naming it", () => {
-    const root = copy();
+    const root = suite.copy();
     edit(root, "packages/contracts/src/consts.ts", '"A"', '"B"');
     failsNaming(bunTest(root), "changed packages/contracts/src/consts.ts");
   }, 120_000);
 
   test("a Go file of the emitter's compile edited after the run fails, naming it", () => {
-    const root = copy();
+    const root = suite.copy();
     edit(root, "gomod/cmd/emit/main.go", "func main() {", "func main() { // edited");
     failsNaming(bunTest(root), "changed gomod/cmd/emit/main.go");
   }, 120_000);
 
   test("a file the compile embeds edited after the run fails, naming it", () => {
-    const root = copy();
+    const root = suite.copy();
     edit(root, "gomod/pages/pages.json", '"/a"', '"/b"');
     failsNaming(bunTest(root), "changed gomod/pages/pages.json");
   }, 120_000);
 
   test("a Go file added to a package of the compile fails, naming its directory", () => {
-    const root = copy();
+    const root = suite.copy();
     write(root, "gomod/pages/zz_added.go", "package pages\n\nconst Added = 1\n");
     failsNaming(bunTest(root), "changed listing of gomod/pages");
   }, 120_000);
 
   test("a file added under an embedded directory fails, naming the directory", () => {
-    const root = copy();
+    const root = suite.copy();
     write(root, "gomod/pages/static/b.txt", "b\n");
     failsNaming(bunTest(root), "changed listing of gomod/pages/static");
   }, 120_000);
@@ -159,7 +144,7 @@ describe("the stamp preload, under bun test", () => {
   // The edit keeps the size, and the file's times are set back to the run's: only the inode's
   // change time, which no call sets back, shows the file was written.
   test("a same-size edit with its modification time restored fails, naming it", () => {
-    const root = copy();
+    const root = suite.copy();
     const path = join(root, "packages/contracts/src/consts.ts");
     const before = statSync(path);
     edit(root, "packages/contracts/src/consts.ts", '"A"', '"Z"');
@@ -172,7 +157,7 @@ describe("the stamp preload, under bun test", () => {
   // A step that starts a TypeScript script it declares only as an input path, with no
   // ts_closure: an edit of a module that script imports is an edit of an input.
   test("a module imported by a script a step declares only as an input fails, naming it", () => {
-    const root = copy();
+    const root = suite.copy();
     write(
       root,
       "packages/contracts/scripts/derive-sign.ts",
@@ -196,7 +181,7 @@ describe("the stamp preload, under bun test", () => {
       "inputs: {ts_closure: packages/contracts/scripts/gen-api.ts, paths: [doc/emitted.json]}",
       "inputs: {paths: [doc/emitted.json, packages/contracts/scripts/gen-api.ts]}"
     );
-    const written = run(root, []);
+    const written = suite.run(root, []);
     expect(written.stderr).toBe("");
     expect(written.exitCode).toBe(0);
     expect(bunTest(root).exitCode).toBe(0);
@@ -215,7 +200,7 @@ describe("the stamp preload, under bun test", () => {
   // of the workspace package's source is an edit of an input; an edit of the installed package is
   // not, since bun.lock and the pins in package.json stand for it.
   test("a workspace package a generator imports by name is an input; an installed package is not", () => {
-    const root = copy();
+    const root = suite.copy();
     write(
       root,
       "packages/shared/package.json",
@@ -247,7 +232,7 @@ describe("the stamp preload, under bun test", () => {
       "sign: document.sign",
       "sign: same(pick(document))"
     );
-    const written = run(root, []);
+    const written = suite.run(root, []);
     expect(written.stderr).toBe("");
     expect(written.exitCode).toBe(0);
     const recorded = Object.keys(
@@ -268,14 +253,14 @@ describe("the stamp preload, under bun test", () => {
     expect(installedEdited.exitCode).toBe(0);
     edit(root, "packages/shared/src/pick.ts", "document.sign", "document.sign.trim()");
     failsNaming(bunTest(root), "changed packages/shared/src/pick.ts");
-    expect(run(root, []).exitCode).toBe(0);
+    expect(suite.run(root, []).exitCode).toBe(0);
     expect(bunTest(root).exitCode).toBe(0);
   }, 120_000);
 });
 
 describe("the same check, under Node through a Vite build", () => {
   test("a fresh stamp builds", () => {
-    const root = copy();
+    const root = suite.copy();
     const done = nodeViteBuild(root);
     expect(done.output).not.toContain("bun run contracts");
     expect(done.exitCode).toBe(0);
@@ -283,13 +268,13 @@ describe("the same check, under Node through a Vite build", () => {
   }, 120_000);
 
   test("a Go file added to a package of the compile fails, naming its directory", () => {
-    const root = copy();
+    const root = suite.copy();
     write(root, "gomod/pages/zz_added.go", "package pages\n\nconst Added = 1\n");
     failsNaming(nodeViteBuild(root), "changed listing of gomod/pages");
   }, 120_000);
 
   test("a file added under an embedded directory fails, naming the directory", () => {
-    const root = copy();
+    const root = suite.copy();
     write(root, "gomod/pages/static/b.txt", "b\n");
     failsNaming(nodeViteBuild(root), "changed listing of gomod/pages/static");
   }, 120_000);

@@ -51,6 +51,7 @@ package daemon
 //ci:builds packages/envoy ./cmd/dispatch installProofPlugins packs packages/pi-legion, whose prepack's `bun run build` runs `bun run contracts` first, whose emitter steps run go run ./cmd/dispatch in packages/envoy
 //ci:reads contracts/register/** installProofPlugins packs packages/pi-legion, whose prepack's `bun run build` runs `bun run contracts` first, which reads every register file
 //ci:reads scripts/contracts.ts installProofPlugins packs packages/pi-legion, whose prepack's `bun run build` runs `bun run contracts` first
+//ci:reads scripts/contracts/** installProofPlugins packs packages/pi-legion, whose prepack's `bun run build` runs `bun run contracts` first, which runs these modules
 
 import (
 	"context"

@@ -95,6 +95,7 @@ RUN cd packages/envoy && go mod download
 # manifest the server embeds (web/src/features/doc/schema.ts), which the module holds too.
 COPY contracts contracts
 COPY scripts/contracts.ts scripts/contracts.ts
+COPY scripts/contracts scripts/contracts
 COPY packages/envoy packages/envoy
 COPY packages/contracts packages/contracts
 COPY packages/dispatch packages/dispatch
