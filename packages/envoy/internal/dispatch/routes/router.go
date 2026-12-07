@@ -55,7 +55,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // AppContext holds shared dependencies for the HTTP handlers. All fields are
@@ -73,7 +73,7 @@ type AppContext struct {
 	// members of a Cognito pool's group, or the people of a Google Workspace domain. A nil SignIn
 	// is a test/local header-identity or dev sign-in server, whose /auth/start and /auth/callback
 	// answer 503.
-	SignIn     *oidc.CodeFlow
+	SignIn     *idtoken.CodeFlow
 	SignInRule identity.SignInRule
 	// InsecureCookie drops the Secure attribute from every cookie the router sets, for browsers
 	// reaching Dispatch over plain http (cmd/dispatch: DISPATCH_INSECURE_COOKIE).
@@ -129,7 +129,7 @@ type AppContextOptions struct {
 	Sessions    auth.SessionStore
 	People      auth.PeopleStore
 	Identity    identity.Identity
-	SignIn      *oidc.CodeFlow
+	SignIn      *idtoken.CodeFlow
 	SignInRule  identity.SignInRule
 	Store       *store.Store
 	AgentTokens *auth.SharedAgentTokens
@@ -529,7 +529,7 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 	}
 	authURL, err := r.ctx.SignIn.AuthURL(req.Context(), r.ctx.hosts.callbackURL(req), state, nonce)
 	if err != nil {
-		// AuthURL fails only while the issuer is not discovered (oidc.ErrIssuerUnavailable).
+		// AuthURL fails only while the issuer is not discovered (idtoken.ErrIssuerUnavailable).
 		slog.Warn("dispatch: sign-in not started: the sign-in issuer is not discovered", "error", err)
 		identity.WriteError(w, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return
@@ -564,7 +564,7 @@ func (r *router) authStart(w http.ResponseWriter, req *http.Request) {
 // carrying the nonce the cookie bound the sign-in to. An exchange that meets an issuer this
 // process has not discovered (another process started the sign-in), a token endpoint that
 // cannot answer it (a 5xx, a 408 or a 429, an answer whose body was cut off, or no answer), or a
-// key set of the issuer that cannot be read to check the ID token (each oidc.ErrIssuerUnavailable)
+// key set of the issuer that cannot be read to check the ID token (each idtoken.ErrIssuerUnavailable)
 // is answered 503 SIGNIN_UNAVAILABLE. Every other answer of the token endpoint - a 4xx with or
 // without an OAuth error, a 2xx that names an error or holds no token, a 3xx - and every other
 // failure of the sign-in is answered 502.
@@ -590,7 +590,7 @@ func (r *router) authCallback(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	session, err := r.ctx.SignIn.Exchange(req.Context(), r.ctx.hosts.callbackURL(req), code, pending.Nonce)
-	if errors.Is(err, oidc.ErrIssuerUnavailable) {
+	if errors.Is(err, idtoken.ErrIssuerUnavailable) {
 		slog.Warn("dispatch: sign-in code exchange failed: the sign-in issuer is undiscovered, could not answer, or its key set could not be read", "error", err)
 		identity.WriteError(w, fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, err))
 		return

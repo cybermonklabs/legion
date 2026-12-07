@@ -32,7 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 var (
@@ -43,7 +43,7 @@ var (
 	// ErrPodTokenExpired is a pod token whose expiry has passed, wrapped with the expiry the token
 	// names: the launcher or renewer presents the pod's current token with the same key, where
 	// ErrPodIdentity is a token for another pod, or no token of this cluster at all. An expired
-	// token is reported as expired whatever else is wrong with it (oidc.Verifier reads a failed
+	// token is reported as expired whatever else is wrong with it (idtoken.Verifier reads a failed
 	// token's claims before blaming its signature), so its pod UID, which nothing verified, is
 	// never compared.
 	ErrPodTokenExpired = errors.New("the projected token has expired")
@@ -787,7 +787,7 @@ func (s *Service) CredentialForKey(ctx context.Context, id, thumbprint string) (
 // a pod's runtime id is always the pod UID its projected token proves, whichever slot it enrolls.
 // A pod token past its expiry is ErrPodTokenExpired, naming that expiry; one whose check reached
 // no verdict because the issuer's key set could not be read is no refusal, and its error matches
-// oidc.ErrIssuerUnavailable (verifyPodToken); any other token that does not prove this pod is
+// idtoken.ErrIssuerUnavailable (verifyPodToken); any other token that does not prove this pod is
 // ErrPodIdentity. Under a token login, whose whole authorization is the
 // deployment's settings, the pod must be one of two (podUnderTokenLogin): the login's own pod,
 // when the token proves the login's own account (ErrPodSelfEnrollOnly for any other pod of it),
@@ -2036,8 +2036,8 @@ type Renewal struct {
 // opens, so the issuer's key-set fetch on an unknown key id never holds a row lock or a pooled
 // connection. A token past its expiry is ErrPodTokenExpired, naming that expiry. A check that
 // reached no verdict because the issuer's key set could not be read is no refusal of the token:
-// its error is the verifier's, matching oidc.ErrIssuerUnavailable and carrying the key set's wait
-// (oidc.RetryAfter), never ErrPodIdentity. Every other failure, and a broker with no
+// its error is the verifier's, matching idtoken.ErrIssuerUnavailable and carrying the key set's wait
+// (idtoken.RetryAfter), never ErrPodIdentity. Every other failure, and a broker with no
 // BROKER_K8S_OIDC_ISSUER, is ErrPodIdentity.
 func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodClaims, error) {
 	if s.Pod == nil {
@@ -2045,9 +2045,9 @@ func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodC
 	}
 	claims, err := s.Pod.Verify(ctx, raw)
 	switch {
-	case errors.Is(err, oidc.ErrExpired):
+	case errors.Is(err, idtoken.ErrExpired):
 		return identity.PodClaims{}, fmt.Errorf("%w (%v)", ErrPodTokenExpired, err)
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
+	case errors.Is(err, idtoken.ErrIssuerUnavailable):
 		return identity.PodClaims{}, err
 	case err != nil || claims.PodUID == "":
 		return identity.PodClaims{}, ErrPodIdentity
@@ -2064,7 +2064,7 @@ func (s *Service) verifyPodToken(ctx context.Context, raw string) (identity.PodC
 // enrollment recorded at Create, else ErrPodIdentity and the lease stays where it was. A token from
 // another pod or account never renews this one. A token whose check reached no verdict because the
 // issuer's key set could not be read renews nothing and refuses nothing: its error matches
-// oidc.ErrIssuerUnavailable (verifyPodToken). A machine session renews on its proof alone; a
+// idtoken.ErrIssuerUnavailable (verifyPodToken). A machine session renews on its proof alone; a
 // token on its renewal is ErrPodIdentity.
 //
 // A machine's own session renews only while the launcher credential that enrolled it is still

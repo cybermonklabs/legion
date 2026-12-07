@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // Kind is this provider's kind.
@@ -61,9 +61,9 @@ type Config struct {
 	Audiences []string
 	// Keys is the issuer's one key set, shared with every verifier of this issuer; the identity
 	// registry reads it at boot (identity/boot's Open).
-	Keys *oidc.Keys
+	Keys *idtoken.Keys
 	// Clock is the present the tokens of PodVerifier and CallerVerifier are judged against for
-	// exp (oidc.NewWithKeysForOn): nil, the real clock, as LoadConfig leaves it for every
+	// exp (idtoken.NewWithKeysForOn): nil, the real clock, as LoadConfig leaves it for every
 	// deployment, and a test's clocktest.Fake where the issuer stamps its tokens on that fake. The
 	// exchange's subject token (TokenTypes) is not judged on it: the RFC 8693 exchange judges that
 	// token's lifetime itself. It is no setting.

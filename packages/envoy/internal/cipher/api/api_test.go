@@ -50,7 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -84,7 +84,7 @@ type testServer struct {
 	// audience). The token exchange reads a set of its own (ciphertest.NewOAuthProvider). Nothing
 	// reads it before the server's first check, so a test sets its FailureSpacing before it sends
 	// anything.
-	keys *oidc.Keys
+	keys *idtoken.Keys
 	// machine is the broker's requests.Machine, which reads a record as the approval page does.
 	machine *requests.Machine
 	// uiToken is dispatchAccount's own projected token, the credential the routes Dispatch's
@@ -180,9 +180,9 @@ func newTestServerOf(t *testing.T, file string, clk clock.Clock, adjust func(*ap
 
 	issuer := oidctest.New(t)
 	podKey := issuer.PublishKey(t, "signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := idtoken.NewKeys(context.Background(), issuer.URL())
 	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
+		t.Fatalf("idtoken.NewKeys: %v", err)
 	}
 	// The kubernetes identity provider over the issuer's one key set, as cmd/cipherd's registry
 	// holds it: its pod verifiers at the enrolment and the registration audiences.

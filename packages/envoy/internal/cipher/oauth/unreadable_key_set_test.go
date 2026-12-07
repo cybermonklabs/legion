@@ -38,7 +38,7 @@ func TestATokenExchangeThroughAnUnreadableKeySetIsTemporarilyUnavailable(t *test
 	t.Run("spacing", func(t *testing.T) {
 		f := newExchangeFixture(t, func(*oauth.Config) {})
 		// The cluster's key set is the one the exchange's Kubernetes token type reads its keys
-		// through (identities.build hands the provider this *oidc.Keys), so its spacing is the trade's.
+		// through (identities.build hands the provider this *idtoken.Keys), so its spacing is the trade's.
 		f.identities.cluster.Keys.FailureSpacing = 2500 * time.Millisecond
 		f.cluster.FailKeys(http.StatusServiceUnavailable)
 		status, header, body := f.post(t, "/token", exchangeForm(f.podToken(t, "pod-uid-1", nil), oauthwire.SubjectTokenTypeKubernetes, "implementer-g1"), newKey(t))

@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // createEnrollmentBody is POST /v1/enrollments's body (the shared broker contract's
@@ -179,7 +179,7 @@ func (s *server) createEnrollment(w http.ResponseWriter, r *http.Request, cred e
 	case errors.Is(err, enroll.ErrPodTokenExpired):
 		writeError(w, http.StatusForbidden, "POD_TOKEN_EXPIRED", err.Error())
 		return
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
+	case errors.Is(err, idtoken.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the pod's token", err)
 		return
 	case errors.Is(err, enroll.ErrPodIdentity):
@@ -466,7 +466,7 @@ func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id stri
 	case errors.Is(err, enroll.ErrPodTokenExpired):
 		writeError(w, http.StatusForbidden, "POD_TOKEN_EXPIRED", err.Error())
 		return
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
+	case errors.Is(err, idtoken.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the pod's token on its renewal", err)
 		return
 	case errors.Is(err, enroll.ErrPodIdentity):

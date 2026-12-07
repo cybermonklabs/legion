@@ -1,4 +1,4 @@
-package oidc
+package idtoken
 
 import (
 	"context"
@@ -15,7 +15,7 @@ import (
 
 const (
 	checkClientID     = "broker-client"
-	checkClientSecret = "broker-client-secret"
+	checkClientSecret = "broker-client-not-a-secret"
 )
 
 // TestCheckClientReadsTheIssuersAnswerAboutTheClient pins the whole vocabulary of a client check

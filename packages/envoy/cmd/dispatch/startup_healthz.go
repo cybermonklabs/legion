@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // dispatchHandler mounts the three probes the process serves - /healthz, /livez and /metrics -
@@ -64,8 +64,8 @@ func refuseContentSniffing(next http.Handler) http.Handler {
 // them: the sign-in issuer's code flow and the service-account token verifier, each nil when boot
 // configures none.
 type issuers struct {
-	signIn        *oidc.CodeFlow
-	serviceTokens *oidc.LazyVerifier
+	signIn        *idtoken.CodeFlow
+	serviceTokens *idtoken.LazyVerifier
 }
 
 // gitHubReads is what /healthz names the GitHub reads from (githubreads): which of the four this
@@ -186,7 +186,7 @@ func (g *gitHubReads) member() *gitHubReadsMember {
 // read, and where a service-account token issuer is, `service_tokens` reports the same of that
 // one; each is null when not configured. Neither decides `ok`: a process whose issuer is down
 // serves agents and the people whose confirmation stands, answers only what needs the issuer 503,
-// and discovers it in the background (oidc.CodeFlow.Run, oidc.LazyVerifier.Run), so failing the
+// and discovers it in the background (idtoken.CodeFlow.Run, idtoken.LazyVerifier.Run), so failing the
 // probe would take that service away for an outage it serves through. A deploy check that needs
 // sign-in asserts `signin: true` itself.
 //

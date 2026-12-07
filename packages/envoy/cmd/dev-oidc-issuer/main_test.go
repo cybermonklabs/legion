@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -87,9 +87,9 @@ func TestTheTokenFileVerifiesAgainstTheIssuerAndIsRewrittenBeforeItLapses(t *tes
 	})
 
 	issuerURL := awaitListening(t, &stderr)
-	keys, err := oidc.NewKeys(context.Background(), issuerURL)
+	keys, err := idtoken.NewKeys(context.Background(), issuerURL)
 	if err != nil {
-		t.Fatalf("oidc.NewKeys(%s): %v", issuerURL, err)
+		t.Fatalf("idtoken.NewKeys(%s): %v", issuerURL, err)
 	}
 	// The broker's own verifier of a projected token, the kubernetes identity provider's, judging
 	// exp on the row's fake, the clock the issuer stamps its tokens on.
@@ -349,7 +349,7 @@ func TestTheCodeFlowSignsInTheDefaultPersonUntilAnotherIsQueued(t *testing.T) {
 	issuerURL := startRun(t, fake, "--code-flow", testClientID+"="+secretFile(t, testClientSecret+"\n")+"="+testCallback, "--sign-in-as", "Alice@D.example", "--sign-in-group", "dispatch-members")
 
 	authorizeEndpoint, tokenEndpoint := discoveryEndpoints(t, issuerURL)
-	verifier, err := oidc.NewOn(ctx, issuerURL, testClientID, fake)
+	verifier, err := idtoken.NewOn(ctx, issuerURL, testClientID, fake)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -405,7 +405,7 @@ func TestTheCodeFlowSignsInTheDefaultPersonUntilAnotherIsQueued(t *testing.T) {
 		t.Fatalf("token exchange with another secret: status %d, body %s, want 401 invalid_client", status, body)
 	}
 
-	flow := oidc.NewCodeFlow(issuerURL, testClientID, testClientSecret, testDomain)
+	flow := idtoken.NewCodeFlow(issuerURL, testClientID, testClientSecret, testDomain)
 	flow.VerifyTokensOn(fake)
 	authURL, err := flow.AuthURL(ctx, testRedirect, "state-3", "nonce-3")
 	if err != nil {
@@ -499,7 +499,7 @@ func TestOneIssuerServesTwoClients(t *testing.T) {
 		if err := json.Unmarshal(body, &tokens); status != http.StatusOK || err != nil {
 			t.Fatalf("%s's token exchange: status %d, body %s, want 200 with an ID token", clientID, status, body)
 		}
-		verifier, err := oidc.NewOn(ctx, issuerURL, clientID, fake)
+		verifier, err := idtoken.NewOn(ctx, issuerURL, clientID, fake)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -649,7 +649,7 @@ func TestTheDeviceFlowSignsInOnceTheUserCodeIsApproved(t *testing.T) {
 	issuerURL := startRun(t, fake, "--device-flow", deviceClientID+"="+secretFile(t, deviceClientSecret+"\n"), "--sign-in-as", "Alice@D.example")
 	_, tokenEndpoint := discoveryEndpoints(t, issuerURL)
 	endpoint := deviceEndpoint(t, issuerURL)
-	verifier, err := oidc.NewOn(ctx, issuerURL, deviceClientID, fake)
+	verifier, err := idtoken.NewOn(ctx, issuerURL, deviceClientID, fake)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -879,7 +879,7 @@ func TestTheActionsTokenRequestAnswersInGitHubsShapes(t *testing.T) {
 		if len(answer) != 1 || !isString || value == "" {
 			t.Fatalf("the token request for %q answered %s, want the key value alone, holding a token", audience, body)
 		}
-		verifier, err := oidc.NewOn(ctx, issuerURL, verifiedFor, fake)
+		verifier, err := idtoken.NewOn(ctx, issuerURL, verifiedFor, fake)
 		if err != nil {
 			t.Fatal(err)
 		}

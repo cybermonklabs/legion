@@ -13,7 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -55,9 +55,9 @@ func TestMembershipAgesAConfirmationByTheDatabasesClock(t *testing.T) {
 		People:   people,
 		Sessions: &testSessionStore{generations: map[string]int64{memberEmail: 0}},
 		Rule:     GroupRule{Group: memberGroup},
-		SignIn: refresherFunc(func(context.Context, string) (oidc.Session, error) {
+		SignIn: refresherFunc(func(context.Context, string) (idtoken.Session, error) {
 			refreshes.Add(1)
-			return oidc.Session{}, fmt.Errorf("oidc: refresh: %w: the test answers none", oidc.ErrIssuerUnavailable)
+			return idtoken.Session{}, fmt.Errorf("oidc: refresh: %w: the test answers none", idtoken.ErrIssuerUnavailable)
 		}),
 	}
 	confirmedAgo := func(age time.Duration) {

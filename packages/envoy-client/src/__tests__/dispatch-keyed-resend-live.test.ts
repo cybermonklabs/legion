@@ -36,7 +36,7 @@ const BODY = "The write whose first attempt the caller lookup refused.";
 
 /**
  * A bearer shaped like a JWT, which a server with an OIDC issuer configured reads as a projected
- * service-account token (`oidc.LooksLikeJWT`): three base64url segments. Its issuer is the dead
+ * service-account token (`idtoken.LooksLikeJWT`): three base64url segments. Its issuer is the dead
  * port the stack is started with, and nothing of it is ever verified.
  */
 const SERVICE_TOKEN = [

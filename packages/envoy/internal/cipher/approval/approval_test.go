@@ -713,8 +713,8 @@ func TestABatchDecidesEachRecordOnItsOwn(t *testing.T) {
 }
 
 // TestASignInWhoseProviderCannotBeReached: a provider whose discovery document cannot be read is
-// a 503 naming its issuer. The read that failed is oidc's, shared by every caller and not read
-// again for five seconds (internal/oidc/discovery.go's discoveryRetrySpacing), so a page load
+// a 503 naming its issuer. The read that failed is idtoken's, shared by every caller and not read
+// again for five seconds (internal/oidc/idtoken/discovery.go's discoveryRetrySpacing), so a page load
 // during the outage is answered from that failure at once rather than queued behind a read of
 // its own; the first load after that wait reads the provider again and signs the person in. The
 // wait runs on the sign-in's clock, a fake the row moves: a nanosecond short of the five seconds

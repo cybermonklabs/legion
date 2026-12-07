@@ -412,7 +412,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 		}
 		// The cause names which: a wrong audience, an expired token, an issuer this broker takes no
 		// NATS token from, or a key set it could not fetch. The verifiers' errors carry no token
-		// (internal/oidc), so the cause is safe to log; it is never answered.
+		// (internal/oidc/idtoken), so the cause is safe to log; it is never answered.
 		return Decision{}, refuse(labelServiceToken, "service token not verified").because(err)
 	}
 	if caller.Expiry.Sub(caller.IssuedAt) > longestServiceToken {

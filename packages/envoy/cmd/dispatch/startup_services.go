@@ -160,7 +160,7 @@ func (startup *startupState) configureRuntime() {
 	// this process's evaluator judges by.
 	built.MergeWindowRepos = mergeWindow
 	built.MergeWindowQueueCaps = boot.MergeWindowQueueCaps
-	// Set only when configured: a nil *oidc.LazyVerifier in the interface field would read as a
+	// Set only when configured: a nil *idtoken.LazyVerifier in the interface field would read as a
 	// configured verifier, and every JWT-shaped bearer would be sent to it.
 	if serviceTokens != nil {
 		built.OIDC = serviceTokens

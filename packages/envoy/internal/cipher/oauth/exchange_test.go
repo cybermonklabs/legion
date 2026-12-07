@@ -35,7 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
@@ -99,7 +99,7 @@ const (
 // told about, whose token type is then registered unconfigured.
 type issuer struct {
 	URL, Audience string
-	Keys          *oidc.Keys
+	Keys          *idtoken.Keys
 }
 
 // identities is the identity configuration a test's exchange registers, as cmd/cipherd's
@@ -192,11 +192,11 @@ func newExchangeFixture(t *testing.T, adjust func(*oauth.Config), changes ...fun
 	t.Helper()
 	cluster, ghIssuer := oidctest.New(t), oidctest.New(t)
 	clusterKey, githubKey := cluster.PublishKey(t, "cluster-key"), ghIssuer.PublishKey(t, "github-key")
-	clusterKeys, err := oidc.NewKeys(context.Background(), cluster.URL())
+	clusterKeys, err := idtoken.NewKeys(context.Background(), cluster.URL())
 	if err != nil {
 		t.Fatalf("cluster keys: %v", err)
 	}
-	githubKeys, err := oidc.NewKeys(context.Background(), ghIssuer.URL())
+	githubKeys, err := idtoken.NewKeys(context.Background(), ghIssuer.URL())
 	if err != nil {
 		t.Fatalf("GitHub keys: %v", err)
 	}

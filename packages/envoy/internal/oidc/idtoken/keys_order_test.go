@@ -1,4 +1,4 @@
-package oidc
+package idtoken
 
 // keys_order_test.go holds Keys to the order its reads end in, under testing/synctest, whose fake
 // clock does not move while a read runs: a read that succeeds and the read after it that fails end

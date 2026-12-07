@@ -47,7 +47,7 @@ type CallerVerifier interface {
 	// Issuer is the `iss` this verifier's tokens carry, which the NATS auth service picks a
 	// verifier by.
 	Issuer() string
-	// VerifyCaller verifies raw for this verifier's audience. An error matching oidc.ErrIssuer
+	// VerifyCaller verifies raw for this verifier's audience. An error matching idtoken.ErrIssuer
 	// is another issuer's token; *NoAccountError is a sound token that names no account.
 	VerifyCaller(ctx context.Context, raw string) (Caller, error)
 }
@@ -60,7 +60,7 @@ type NoAccountError struct{ Reason, Brief string }
 
 func (e *NoAccountError) Error() string { return e.Reason }
 
-// KeySource answers the public key a token's header names: *oidc.Keys is one, reading the
+// KeySource answers the public key a token's header names: *idtoken.Keys is one, reading the
 // issuer's published set.
 type KeySource interface {
 	// Key is the public key a token naming kid and signed with alg is checked against.

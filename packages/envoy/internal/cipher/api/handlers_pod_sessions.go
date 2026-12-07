@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthstore"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // thumbprintShape is an RFC 7638 SHA-256 thumbprint as a registrar sends it: 32 bytes,
@@ -159,10 +159,10 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 	}
 	claims, err := s.podSessionToken(r.Context(), body.PodToken)
 	switch {
-	case errors.Is(err, oidc.ErrExpired):
+	case errors.Is(err, idtoken.ErrExpired):
 		writeError(w, http.StatusUnauthorized, "POD_TOKEN_EXPIRED", "the pod's ServiceAccount token has expired")
 		return
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
+	case errors.Is(err, idtoken.ErrIssuerUnavailable):
 		refuseIssuerUnavailable(w, "verify the pod's ServiceAccount token", err)
 		return
 	case err != nil:
@@ -230,10 +230,10 @@ func (s *server) registerPodSession(w http.ResponseWriter, r *http.Request, regi
 // BROKER_K8S_OIDC_AUDIENCE lists (Deps.Enroll.Pod) and, where BROKER_POD_REGISTRATION_AUDIENCE is
 // set, at that audience too (Deps.PodRegistrationTokens). A token either verifier accepts is
 // answered its claims. Any other is answered the error of the verifier whose audience it carries:
-// an oidc.ErrAudience from one verifier yields to the other's error. A verifier judges a token's
+// an idtoken.ErrAudience from one verifier yields to the other's error. A verifier judges a token's
 // audience before its expiry, so an expired token of any of those audiences answers
-// oidc.ErrExpired, and the daemon retries it; a token of none of them answers the second
-// verifier's oidc.ErrAudience. registerPodSession is the one caller, so no other route accepts a
+// idtoken.ErrExpired, and the daemon retries it; a token of none of them answers the second
+// verifier's idtoken.ErrAudience. registerPodSession is the one caller, so no other route accepts a
 // token of the registration audience.
 func (s *server) podSessionToken(ctx context.Context, raw string) (identity.AccountClaims, error) {
 	claims, err := s.deps.Enroll.Pod.VerifyAccount(ctx, raw)
@@ -244,7 +244,7 @@ func (s *server) podSessionToken(ctx context.Context, raw string) (identity.Acco
 	switch {
 	case registrationErr == nil:
 		return registration, nil
-	case errors.Is(err, oidc.ErrAudience):
+	case errors.Is(err, idtoken.ErrAudience):
 		return identity.AccountClaims{}, registrationErr
 	default:
 		return identity.AccountClaims{}, err

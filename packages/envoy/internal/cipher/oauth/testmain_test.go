@@ -72,7 +72,7 @@ func TestAnotherServersCloseLeavesTheDefaultTransportsConnectionOpen(t *testing.
 // These tests use http.DefaultClient in provider_test.go (post and the DPoP skew test),
 // narrowing_test.go (postWithHeaders), exchange_test.go (postToken), person_signin_test.go
 // (postTokenWith), launcher_key_test.go (launcherAPI.call and http.PostForm),
-// restricted_machine_test.go, and dpop_proof_unstorable_test.go. The issuers' oidc.NewKeys
+// restricted_machine_test.go, and dpop_proof_unstorable_test.go. The issuers' idtoken.NewKeys
 // reads also use the default transport: go-oidc uses http.DefaultClient for discovery, and
 // Keys.HTTPClient has no transport of its own. A nil client in projectaccess.New uses
 // http.DefaultClient through dispatchread.New (held_test.go, k3_dispatch_states_test.go,

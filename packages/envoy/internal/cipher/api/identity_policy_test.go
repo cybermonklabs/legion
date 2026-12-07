@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/google"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // kubernetesRegistry is the identity registry of a Kubernetes provider listing accounts and
@@ -66,7 +66,7 @@ func fleetPolicy(t testing.TB, services map[string]string) *exchange.Set {
 
 // kubernetesCaller is the kubernetes provider's API verifier of issuer's projected tokens at
 // audience, over issuer's key set keys: what the identity registry hands the API for a cluster.
-func kubernetesCaller(t testing.TB, issuer string, keys *oidc.Keys, audience string) identity.CallerVerifier {
+func kubernetesCaller(t testing.TB, issuer string, keys *idtoken.Keys, audience string) identity.CallerVerifier {
 	t.Helper()
 	provider, err := kubernetes.New(kubernetes.Config{Issuer: issuer, Keys: keys})
 	if err != nil {
@@ -76,7 +76,7 @@ func kubernetesCaller(t testing.TB, issuer string, keys *oidc.Keys, audience str
 }
 
 // googleCaller is the google provider's API verifier of issuer's identity tokens at audience.
-func googleCaller(t testing.TB, issuer string, keys *oidc.Keys, audience string) identity.CallerVerifier {
+func googleCaller(t testing.TB, issuer string, keys *idtoken.Keys, audience string) identity.CallerVerifier {
 	t.Helper()
 	provider, err := google.New(google.Config{Issuer: issuer, Keys: keys, Audience: audience})
 	if err != nil {

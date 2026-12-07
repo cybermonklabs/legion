@@ -4,8 +4,8 @@ package main
 //
 // The copy's listener takes a send's role mark from Dispatch's verified principal alone
 // (ENVOY_DISPATCH_PRINCIPAL), and verifies every identity token against an issuer it discovers
-// (ENVOY_OIDC_ISSUER, internal/oidc). A listener that cannot read its issuer's discovery document
-// takes no mark from Dispatch: an older one exits, and a newer one starts and answers that
+// (ENVOY_OIDC_ISSUER, internal/oidc/idtoken). A listener that cannot read its issuer's discovery
+// document takes no mark from Dispatch: an older one exits, and a newer one starts and answers that
 // issuer's tokens 503 until it can read it. The copy's namespace lets its pods reach each other
 // and DNS and nothing else, the cluster's own token issuer among the rest, so the copy carries an
 // issuer of its own, inside the namespace. This command makes it: it generates one P-256 key,

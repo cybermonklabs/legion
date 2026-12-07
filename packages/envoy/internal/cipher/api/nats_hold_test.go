@@ -30,7 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/testpool"
 )
@@ -94,7 +94,7 @@ func newHoldRig(t *testing.T) *holdRig {
 	}
 	issuer := oidctest.New(t)
 	signer := issuer.PublishKey(t, "nats-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := idtoken.NewKeys(context.Background(), issuer.URL())
 	if err != nil {
 		t.Fatal(err)
 	}

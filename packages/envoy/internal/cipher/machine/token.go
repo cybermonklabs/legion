@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // MaxTokenLoginLifetime bounds a token login twice: the token it presents lives at most this long
@@ -80,8 +80,8 @@ type TokenCredential struct {
 // ErrTokenLoginsOff. The other refusals are ErrTokenExpired, ErrTokenInvalid,
 // ErrTokenTooLongLived and ErrAccountNotListed; none repeats the token. A token whose check
 // reached no verdict because the issuer's key set could not be read is none of them: its error is
-// the verifier's, matching oidc.ErrIssuerUnavailable and carrying the key set's wait
-// (oidc.RetryAfter), since the token may be sound and its caller sends it again.
+// the verifier's, matching idtoken.ErrIssuerUnavailable and carrying the key set's wait
+// (idtoken.RetryAfter), since the token may be sound and its caller sends it again.
 //
 // The answer also names the person that BROKER_POD_OPERATORS maps the account to
 // (ServiceAccount.Person), as the setting is at this call. It names no person for an account that
@@ -101,13 +101,13 @@ func (s *Service) VerifyServiceToken(ctx context.Context, token string) (Service
 
 // tokenRefusal is a ServiceAccount token that did not verify: ErrTokenExpired for one past its
 // expiry, else ErrTokenInvalid, each naming why. A check that reached no verdict because the
-// issuer's key set could not be read (oidc.ErrIssuerUnavailable) is no refusal: err comes back as
+// issuer's key set could not be read (idtoken.ErrIssuerUnavailable) is no refusal: err comes back as
 // it came, with the key set's wait it carries, never as ErrTokenInvalid.
 func tokenRefusal(err error) error {
 	switch {
-	case errors.Is(err, oidc.ErrIssuerUnavailable):
+	case errors.Is(err, idtoken.ErrIssuerUnavailable):
 		return err
-	case errors.Is(err, oidc.ErrExpired):
+	case errors.Is(err, idtoken.ErrExpired):
 		return fmt.Errorf("%w (%v)", ErrTokenExpired, err)
 	}
 	return fmt.Errorf("%w (%v)", ErrTokenInvalid, err)

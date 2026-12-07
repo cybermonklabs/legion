@@ -3,7 +3,7 @@
 // onto ASCII ones — U+212A KELVIN SIGN to k, U+0130 to i with a combining dot — so an address
 // nobody listed would compare equal to one somebody did. A comparison is sound only while both of
 // its sides fold the same way, so every person's login and every account address an admission
-// compares goes through this one function: the sign-in that writes a login (oidc.WorkspaceLogin,
+// compares goes through this one function: the sign-in that writes a login (idtoken.WorkspaceLogin,
 // the Cognito username rule), the canonical form that compares logins (Login, which Dispatch's and
 // the broker's CanonicalLogin both read, and which internal/ciphertoken reads the broker's person
 // in) and the listener's account lists. So do the airlock's host and header names

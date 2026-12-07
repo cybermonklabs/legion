@@ -22,7 +22,7 @@ import (
 )
 
 // googleIssuer is the identity provider every account in these tests is of, as
-// oidc.CanonicalIssuer spells Google's; googleSchemeless is Google's other spelling of it.
+// idtoken.CanonicalIssuer spells Google's; googleSchemeless is Google's other spelling of it.
 const (
 	googleIssuer     = "https://accounts.google.com"
 	googleSchemeless = "accounts.google.com"

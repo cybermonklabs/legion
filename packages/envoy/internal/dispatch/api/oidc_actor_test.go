@@ -13,7 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -43,9 +43,9 @@ func (ti *serviceTokenIssuer) mint(t *testing.T, audience string) string {
 	return ti.Mint(t, ti.signing, ti.Claims(serviceTokenSubject, audience))
 }
 
-func (ti *serviceTokenIssuer) verifier(t *testing.T) *oidc.Verifier {
+func (ti *serviceTokenIssuer) verifier(t *testing.T) *idtoken.Verifier {
 	t.Helper()
-	verifier, err := oidc.New(context.Background(), ti.URL(), serviceTokenAudience)
+	verifier, err := idtoken.New(context.Background(), ti.URL(), serviceTokenAudience)
 	if err != nil {
 		t.Fatalf("build verifier for %s: %v", ti.URL(), err)
 	}
@@ -174,11 +174,11 @@ func TestServiceTokenForAnotherAudienceIsRejectedAsInvalidToken(t *testing.T) {
 }
 
 // issuerDownVerifier is a service-account token verifier whose issuer cannot be reached, as
-// *oidc.LazyVerifier answers before its issuer is discovered.
+// *idtoken.LazyVerifier answers before its issuer is discovered.
 type issuerDownVerifier struct{}
 
-func (issuerDownVerifier) Verify(context.Context, string) (oidc.Claims, error) {
-	return oidc.Claims{}, fmt.Errorf("%w: the test's issuer is down", oidc.ErrIssuerUnavailable)
+func (issuerDownVerifier) Verify(context.Context, string) (idtoken.Claims, error) {
+	return idtoken.Claims{}, fmt.Errorf("%w: the test's issuer is down", idtoken.ErrIssuerUnavailable)
 }
 
 // signInDownIdentity is a person whose lapsed confirmation the sign-in issuer could not renew,
@@ -186,13 +186,13 @@ func (issuerDownVerifier) Verify(context.Context, string) (oidc.Claims, error) {
 type signInDownIdentity struct{}
 
 func (signInDownIdentity) Login(*http.Request) (string, error) {
-	return "", fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, fmt.Errorf("oidc: refresh: %w: 503", oidc.ErrIssuerUnavailable))
+	return "", fmt.Errorf("%w: %w", identity.ErrSignInUnavailable, fmt.Errorf("oidc: refresh: %w: 503", idtoken.ErrIssuerUnavailable))
 }
 
 // Each issuer's outage answers its own code on one server: a service-account token whose issuer
 // is down is 503 OIDC_ISSUER_UNAVAILABLE, never the sign-in's SIGNIN_UNAVAILABLE, and a person
 // whose confirmation the sign-in issuer could not renew is 503 SIGNIN_UNAVAILABLE, though that
-// error carries oidc.ErrIssuerUnavailable too.
+// error carries idtoken.ErrIssuerUnavailable too.
 func TestAServiceTokenIssuerOutageAndASignInOutageEachAnswerTheirOwnCode(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := newTestServer(t, testServerOptions{oidc: issuerDownVerifier{}, identity: signInDownIdentity{}})

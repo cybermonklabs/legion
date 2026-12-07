@@ -77,6 +77,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -1863,10 +1864,10 @@ func serviceNames(cfg config.Config) []string {
 // discovery does: an issuer that accepts the connection and never answers refuses the boot rather
 // than hanging it with no health endpoint serving. No key is fetched here; the first token read
 // reads the set.
-func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
+func issuerKeys(ctx context.Context, issuer string) (*idtoken.Keys, error) {
 	discovery, cancel := context.WithTimeout(ctx, oidc.DiscoveryTimeout)
 	defer cancel()
-	return oidc.NewKeys(discovery, issuer)
+	return idtoken.NewKeys(discovery, issuer)
 }
 
 // typeMinters is the broker's minter for each type. Its arguments are the production minters in
@@ -1917,7 +1918,7 @@ const (
 type clientCheckLog struct {
 	// notReady is the state clientCheckFailedMessage last named, and empty when it has named none
 	// since the client was last ready.
-	notReady oidc.ClientCheck
+	notReady idtoken.ClientCheck
 	// unwritten is whether the last pass's write failed.
 	unwritten bool
 }
@@ -1952,17 +1953,17 @@ func runClientChecks(ctx context.Context, signIn approval.SignIn, st *store.Stor
 // clientCheckUnwrittenMessage when it fails after one that did not, and clientCheckWrittenMessage
 // when it succeeds after one that failed.
 func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.Store, logged *clientCheckLog) {
-	check, err := oidc.CheckClient(ctx, signIn.Issuer, signIn.ClientID, signIn.ClientSecret)
+	check, err := idtoken.CheckClient(ctx, signIn.Issuer, signIn.ClientID, signIn.ClientSecret)
 	if ctx.Err() != nil {
 		// The process is stopping: this answer is the end of the context, not the provider's,
 		// so it is neither logged nor written, and what logged holds stands.
 		return
 	}
 	switch {
-	case check == oidc.ClientCheckReady && logged.notReady != "":
+	case check == idtoken.ClientCheckReady && logged.notReady != "":
 		slog.Info(clientCheckReadyMessage, "issuer", redact.URL(signIn.Issuer), "was", logged.notReady)
 		logged.notReady = ""
-	case check != oidc.ClientCheckReady && check != logged.notReady:
+	case check != idtoken.ClientCheckReady && check != logged.notReady:
 		slog.Warn(clientCheckFailedMessage, "state", check, "issuer", redact.URL(signIn.Issuer), "error", redact.Error(err, signIn.Issuer))
 		logged.notReady = check
 	}
@@ -2081,7 +2082,7 @@ func versions(ctx context.Context, stdout, stderr io.Writer) int {
 // say why: each of them exists to work on a schema it brings up to date first).
 func endSessions(ctx context.Context, login string, stdout, stderr io.Writer) int {
 	// The form every login comparison in the module is made in (record.CanonicalLogin), and the
-	// form oidc.WorkspaceLogin stores a session under: a login typed in another case ends the
+	// form idtoken.WorkspaceLogin stores a session under: a login typed in another case ends the
 	// person's sessions here as surely as the one they signed in with.
 	login = record.CanonicalLogin(login)
 	cfg, err := config.Load(os.Getenv)

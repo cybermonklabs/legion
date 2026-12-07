@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/projectrepos"
 	"github.com/sjawhar/envoy/internal/clock"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -577,7 +577,7 @@ func googleEdgeServer(t *testing.T, services string) (ts *testServer, dispatch *
 // or signs with google's keys itself.
 func googleEdgeServerOf(t *testing.T, google *oidctest.Issuer, services string) (*testServer, *projectaccesstest.Server) {
 	t.Helper()
-	keys, err := oidc.NewKeys(context.Background(), google.URL())
+	keys, err := idtoken.NewKeys(context.Background(), google.URL())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -9,7 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/fold"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -23,7 +23,7 @@ var _ SignInRule = GroupRule{}
 // Person names the person by the email the username a federated provider issued carries,
 // `<provider>_<email>` for a provider the token's identities name, and never from the email
 // claim, which a person can write. A person outside the group is ErrNotMember.
-func (r GroupRule) Person(claims oidc.Claims) (string, error) {
+func (r GroupRule) Person(claims idtoken.Claims) (string, error) {
 	email, ok := providerEmail(claims)
 	if !ok {
 		return "", fmt.Errorf("%w: username %q", ErrNoPerson, claims.Username)
@@ -35,12 +35,12 @@ func (r GroupRule) Person(claims oidc.Claims) (string, error) {
 }
 
 // RefusalLogFields names the pool username a refusal's log line carries.
-func (r GroupRule) RefusalLogFields(claims oidc.Claims) []any {
+func (r GroupRule) RefusalLogFields(claims idtoken.Claims) []any {
 	return []any{"username", claims.Username}
 }
 
 // Subject is always empty under a group: Dispatch records no account subject for a pool sign-in.
-func (r GroupRule) Subject(claims oidc.Claims) string {
+func (r GroupRule) Subject(claims idtoken.Claims) string {
 	return ""
 }
 
@@ -56,7 +56,7 @@ func (r GroupRule) CanRefresh(stored string) bool {
 }
 
 // ConfirmSubject always records no subject under a group.
-func (r GroupRule) ConfirmSubject(claims oidc.Claims, stored string) (string, error) {
+func (r GroupRule) ConfirmSubject(claims idtoken.Claims, stored string) (string, error) {
 	return "", nil
 }
 
@@ -93,12 +93,12 @@ func (r GroupRule) WriteConfirm(ctx context.Context, people auth.PeopleStore, em
 
 // providerEmail is the email a federated provider's username carries, the Cognito sign-in pool's
 // `<provider>_<email>` shape, with its ASCII letters lowered (fold.ASCII) and nothing else folded.
-func providerEmail(claims oidc.Claims) (string, bool) {
+func providerEmail(claims idtoken.Claims) (string, bool) {
 	for _, provider := range claims.Providers {
 		if provider == "" {
 			continue
 		}
-		if rest, ok := strings.CutPrefix(claims.Username, provider+"_"); ok && oidc.EmailShape.MatchString(rest) {
+		if rest, ok := strings.CutPrefix(claims.Username, provider+"_"); ok && idtoken.EmailShape.MatchString(rest) {
 			return fold.ASCII(rest), true
 		}
 	}

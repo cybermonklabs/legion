@@ -54,7 +54,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // issueKeyShape is a Dispatch issue key, `INFRA-431`, unanchored. Go's regular expressions and
@@ -75,10 +75,10 @@ func projectKeyProblem(field, value string) string {
 }
 
 // ServiceTokenVerifier verifies a Kubernetes pod's projected service-account token.
-// *oidc.LazyVerifier is the one Dispatch serves with: until its issuer is discovered every Verify
-// fails with an error matching oidc.ErrIssuerUnavailable.
+// *idtoken.LazyVerifier is the one Dispatch serves with: until its issuer is discovered every Verify
+// fails with an error matching idtoken.ErrIssuerUnavailable.
 type ServiceTokenVerifier interface {
-	Verify(ctx context.Context, raw string) (oidc.Claims, error)
+	Verify(ctx context.Context, raw string) (idtoken.Claims, error)
 }
 
 // AgentPublisher is what a person's targeted message is queued through when no store of the
@@ -1621,7 +1621,7 @@ func (s *server) credentialOf(r *http.Request) (credentialKind, string) {
 		return credentialNoBearer, ""
 	case auth.MatchesSharedAgentToken(r, token, s.deps.AgentTokens):
 		return credentialSharedToken, ""
-	case s.deps.OIDC != nil && oidc.LooksLikeJWT(token):
+	case s.deps.OIDC != nil && idtoken.LooksLikeJWT(token):
 		return credentialServiceToken, token
 	}
 	return credentialPersonalToken, token
@@ -1647,12 +1647,12 @@ var (
 // reads its token as refused.
 func (s *server) serviceTokenActor(r *http.Request, token string) (model.Actor, bool, error) {
 	claims, err := s.deps.OIDC.Verify(r.Context(), token)
-	if errors.Is(err, oidc.ErrIssuerUnavailable) {
+	if errors.Is(err, idtoken.ErrIssuerUnavailable) {
 		return model.Actor{}, false, errorf(apicode.OIDCIssuerUnavailable,
 			"the service-account token issuer cannot be reached; try again in a minute")
 	}
 	if err != nil {
-		reason := oidc.Reason(err)
+		reason := idtoken.Reason(err)
 		// The class only. The error carries the token's own unverified iss and
 		// aud, which an unauthenticated caller chooses: optionalActor runs
 		// before any authorization, so logging them lets anyone write what they

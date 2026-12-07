@@ -18,7 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -50,9 +50,9 @@ func withPodVerifier(t *testing.T, svc *Service) (*oidctest.Issuer, *oidctest.Ke
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "signing-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := idtoken.NewKeys(context.Background(), issuer.URL())
 	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
+		t.Fatalf("idtoken.NewKeys: %v", err)
 	}
 	pods, err := kubernetes.New(kubernetes.Config{Issuer: issuer.URL(), Keys: keys})
 	if err != nil {

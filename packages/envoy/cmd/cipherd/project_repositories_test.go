@@ -112,7 +112,7 @@ func TestTheBrokerBinaryAnswersAGoogleEdgeListener(t *testing.T) {
 // the Google one and BROKER_K8S_OIDC_AUDIENCE listing two audiences. The Kubernetes edge listener's
 // token of the second listed audience is answered PRIV's list, and so is the Google edge
 // listener's identity token: the list's verifier finds that token of another issuer
-// (oidc.ErrIssuer), which is the one answer on which the broker hands a token on to its Google
+// (idtoken.ErrIssuer), which is the one answer on which the broker hands a token on to its Google
 // verifier, as it does beside one audience.
 func TestTheBrokerBinaryAnswersEdgeListenersBesideAPodAudienceList(t *testing.T) {
 	t.Parallel()

@@ -103,6 +103,7 @@ jobs:
         -//packages/envoy/internal/kvwatch/kvwatchtest:all
         -//packages/envoy/natscred:all
         -//packages/envoy/internal/oidc:all
+        -//packages/envoy/internal/oidc/idtoken:all
         -//packages/envoy/internal/dispatch/delivery/...
         -//packages/envoy/internal/dispatch/store/...
         -//packages/envoy/internal/dispatch/api:all

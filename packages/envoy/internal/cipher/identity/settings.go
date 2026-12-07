@@ -1,6 +1,6 @@
 package identity
 
-import "github.com/sjawhar/envoy/internal/oidc"
+import "github.com/sjawhar/envoy/internal/oidc/idtoken"
 
 // Shared is what the broker's own settings know and no provider's variables say: the kinds of
 // account those settings name as callers, the Workspace domain a person signs in from, the
@@ -33,7 +33,7 @@ type NATSService struct {
 
 // Keys reads an issuer's published key set. The broker reads an issuer once a boot, however many
 // providers or verifiers that issuer's tokens serve.
-type Keys func(issuer string) (*oidc.Keys, error)
+type Keys func(issuer string) (*idtoken.Keys, error)
 
 // Opened is what one provider's configuration built: the provider itself, its caller verifier for
 // each use its settings give it an audience for, its own fields of GET /v1/settings

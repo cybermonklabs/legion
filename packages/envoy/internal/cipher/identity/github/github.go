@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // Kind is this provider's kind.
@@ -36,7 +36,7 @@ type Config struct {
 	Audience string
 	// Keys is the issuer's published key set, which the identity registry reads at boot
 	// (identity/boot's Open).
-	Keys *oidc.Keys
+	Keys *idtoken.Keys
 	// BROKER_EXCHANGE_WORKFLOWS: the GitHub workflows whose runs exchange their token,
 	// whitespace-separated <repository>=<workflow path>=<ref>=<project>=<person>[=<session>] entries,
 	// such as

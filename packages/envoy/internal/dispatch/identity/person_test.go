@@ -5,14 +5,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // dispatchMembers is the group rule the Cognito tests sign in under.
 var dispatchMembers = GroupRule{Group: "dispatch-members"}
 
 func TestPersonIsTheLowercasedEmailTheProviderUsernameCarries(t *testing.T) {
-	email, err := dispatchMembers.Person(oidc.Claims{
+	email, err := dispatchMembers.Person(idtoken.Claims{
 		Username:  "ExampleIdP_A.B+C@D.example",
 		Groups:    []string{"other-group", "dispatch-members"},
 		Providers: []string{"ExampleIdP"},
@@ -26,7 +26,7 @@ func TestPersonIsTheLowercasedEmailTheProviderUsernameCarries(t *testing.T) {
 }
 
 func TestPersonOutsideTheGroupIsRefusedByName(t *testing.T) {
-	email, err := dispatchMembers.Person(oidc.Claims{
+	email, err := dispatchMembers.Person(idtoken.Claims{
 		Username:  "ExampleIdP_contractor@d.example",
 		Groups:    []string{"other-group"},
 		Providers: []string{"ExampleIdP"},
@@ -37,7 +37,7 @@ func TestPersonOutsideTheGroupIsRefusedByName(t *testing.T) {
 	if email != "contractor@d.example" {
 		t.Fatalf("refused person = %q, want the email, so the refusal can name them", email)
 	}
-	if _, err := dispatchMembers.Person(oidc.Claims{Username: "ExampleIdP_x@d.example", Providers: []string{"ExampleIdP"}}); !errors.Is(err, ErrNotMember) {
+	if _, err := dispatchMembers.Person(idtoken.Claims{Username: "ExampleIdP_x@d.example", Providers: []string{"ExampleIdP"}}); !errors.Is(err, ErrNotMember) {
 		t.Fatalf("Person in no group: err = %v, want ErrNotMember", err)
 	}
 }
@@ -45,7 +45,7 @@ func TestPersonOutsideTheGroupIsRefusedByName(t *testing.T) {
 // Only a username a federated provider issued carries an email Dispatch trusts: a pool's own
 // account, or a username whose remainder is not an address, names nobody.
 func TestPersonRefusesAUsernameNoProviderIssued(t *testing.T) {
-	for _, claims := range []oidc.Claims{
+	for _, claims := range []idtoken.Claims{
 		{Username: "sami@d.example", Groups: []string{"dispatch-members"}},
 		{Username: "ExampleIdP_sami@d.example", Groups: []string{"dispatch-members"}},
 		{Username: "OtherProvider_sami@d.example", Groups: []string{"dispatch-members"}, Providers: []string{"ExampleIdP"}},
@@ -64,8 +64,8 @@ var workspace = DomainRule{Domain: "example.com"}
 
 // googleAccount is a verified Google ID token's claims, as a domain-mode code flow reads them, for
 // an account of the Workspace domain example.com.
-func googleAccount() oidc.Claims {
-	return oidc.Claims{Subject: "110169484474386276334", Email: "A.Person@example.com", EmailVerified: true, HostedDomain: "example.com"}
+func googleAccount() idtoken.Claims {
+	return idtoken.Claims{Subject: "110169484474386276334", Email: "A.Person@example.com", EmailVerified: true, HostedDomain: "example.com"}
 }
 
 // Under the domain rule a person is the lowercased email of a token whose hd is the domain and
@@ -82,17 +82,17 @@ func TestPersonUnderTheDomainIsTheVerifiedEmailOfTheDomain(t *testing.T) {
 func TestPersonUnderTheDomainRefusesEachWayWithItsReason(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
-		change func(*oidc.Claims)
+		change func(*idtoken.Claims)
 		want   error
 		email  string
 	}{
-		{"another domain", func(c *oidc.Claims) { c.HostedDomain = "other.example" }, ErrNotInDomain, "a.person@example.com"},
-		{"a domain that only matches when lowercased", func(c *oidc.Claims) { c.HostedDomain = "Example.com" }, ErrNotInDomain, "a.person@example.com"},
-		{"no hd: an account outside any Workspace", func(c *oidc.Claims) { c.HostedDomain = "" }, ErrNotInDomain, "a.person@example.com"},
-		{"an email Google has not verified", func(c *oidc.Claims) { c.EmailVerified = false }, ErrEmailNotVerified, "a.person@example.com"},
-		{"no email", func(c *oidc.Claims) { c.Email = "" }, ErrNoEmail, ""},
-		{"an email of no address's shape", func(c *oidc.Claims) { c.Email = "not-an-address" }, ErrNoEmail, ""},
-		{"no subject", func(c *oidc.Claims) { c.Subject = "" }, ErrNoPerson, ""},
+		{"another domain", func(c *idtoken.Claims) { c.HostedDomain = "other.example" }, ErrNotInDomain, "a.person@example.com"},
+		{"a domain that only matches when lowercased", func(c *idtoken.Claims) { c.HostedDomain = "Example.com" }, ErrNotInDomain, "a.person@example.com"},
+		{"no hd: an account outside any Workspace", func(c *idtoken.Claims) { c.HostedDomain = "" }, ErrNotInDomain, "a.person@example.com"},
+		{"an email Google has not verified", func(c *idtoken.Claims) { c.EmailVerified = false }, ErrEmailNotVerified, "a.person@example.com"},
+		{"no email", func(c *idtoken.Claims) { c.Email = "" }, ErrNoEmail, ""},
+		{"an email of no address's shape", func(c *idtoken.Claims) { c.Email = "not-an-address" }, ErrNoEmail, ""},
+		{"no subject", func(c *idtoken.Claims) { c.Subject = "" }, ErrNoPerson, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			claims := googleAccount()
@@ -113,7 +113,7 @@ func TestPersonUnderTheDomainRefusesEachWayWithItsReason(t *testing.T) {
 // The domain rule reads none of a Cognito token's claims: a username and groups a pool issued sign
 // nobody in, and the group rule reads none of the Workspace claims.
 func TestEachRuleReadsOnlyItsOwnClaims(t *testing.T) {
-	cognito := oidc.Claims{Username: "ExampleIdP_a@example.com", Groups: []string{"dispatch-members"}, Providers: []string{"ExampleIdP"}, Subject: "pool-subject"}
+	cognito := idtoken.Claims{Username: "ExampleIdP_a@example.com", Groups: []string{"dispatch-members"}, Providers: []string{"ExampleIdP"}, Subject: "pool-subject"}
 	if _, err := workspace.Person(cognito); !errors.Is(err, ErrNoEmail) {
 		t.Errorf("a Cognito token under the domain rule: err = %v, want ErrNoEmail", err)
 	}

@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	dispatchcipher "github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -75,23 +75,23 @@ func logServiceTokens(boot bootConfig) {
 
 // serviceTokenVerifier is the verifier of the projected service-account tokens boot's
 // DISPATCH_OIDC_ISSUER issues to DISPATCH_OIDC_AUDIENCE, nil when boot configures none. It reads
-// nothing: the issuer is discovered in the background (oidc.LazyVerifier.Run, which main starts at
+// nothing: the issuer is discovered in the background (idtoken.LazyVerifier.Run, which main starts at
 // boot) or by the first token, and until then a JWT-shaped bearer is answered 503.
-func serviceTokenVerifier(boot bootConfig) *oidc.LazyVerifier {
+func serviceTokenVerifier(boot bootConfig) *idtoken.LazyVerifier {
 	if boot.OIDCIssuer == "" {
 		return nil
 	}
 	// A zero OIDCDiscoveryRetry, every deployment's, leaves discovery's waits as they are.
-	return oidc.NewLazyVerifier(boot.OIDCIssuer, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
+	return idtoken.NewLazyVerifier(boot.OIDCIssuer, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
 }
 
 // oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait
 // DISPATCH_TEST_OIDC_DISCOVERY_RETRY sets, as the spacing between failed attempts and as the
 // background loop's first wait, where it is set, and none of their own otherwise.
-func oidcDiscoveryRetry(boot bootConfig) []oidc.LazyOption {
-	return []oidc.LazyOption{
-		oidc.WithDiscoveryRetrySpacing(boot.OIDCDiscoveryRetry),
-		oidc.WithDiscoveryRetryFirst(boot.OIDCDiscoveryRetry),
+func oidcDiscoveryRetry(boot bootConfig) []idtoken.LazyOption {
+	return []idtoken.LazyOption{
+		idtoken.WithDiscoveryRetrySpacing(boot.OIDCDiscoveryRetry),
+		idtoken.WithDiscoveryRetryFirst(boot.OIDCDiscoveryRetry),
 	}
 }
 

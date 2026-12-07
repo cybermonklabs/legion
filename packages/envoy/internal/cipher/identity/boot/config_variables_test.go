@@ -5,7 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -486,8 +486,8 @@ func TestTheExchangeBootLineCountsEveryKindOfWorkflow(t *testing.T) {
 		"BROKER_EXCHANGE_JOB_WORKFLOWS":    varRepository + "=.github/workflows/job.yaml=" + varRef + "=" + varProject,
 		"BROKER_EXCHANGE_RESULT_WORKFLOWS": varRepository + "=.github/workflows/ci-results.yaml=refs/heads/main=refs/heads/*=" + varProject + "=" + varPerson,
 	})
-	if _, err := boot.Open(context.Background(), settings, func(context.Context, string) (*oidc.Keys, error) {
-		return oidc.NewKeysAt(varGitHubIssuer), nil
+	if _, err := boot.Open(context.Background(), settings, func(context.Context, string) (*idtoken.Keys, error) {
+		return idtoken.NewKeysAt(varGitHubIssuer), nil
 	}); err != nil {
 		t.Fatalf("Open: %v", err)
 	}

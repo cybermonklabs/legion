@@ -13,7 +13,7 @@ import (
 // before it binds its port (the broker's issuerKeys): an issuer that accepts the connection and
 // never answers has to refuse the boot rather than hang it, since a hung boot serves no health
 // endpoint and reports nothing. Dispatch and the Envoy listener read nothing at boot and discover
-// in the background instead (LazyVerifier, discovery.go).
+// in the background instead (idtoken.LazyVerifier, internal/oidc/idtoken/discovery.go).
 const DiscoveryTimeout = 30 * time.Second
 
 // ConfigFromEnv reads the both-or-neither issuer/audience pair named by

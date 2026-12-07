@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // DefaultAzureTokenFile is the broker pod's projected ServiceAccount token for Azure federation.
@@ -55,7 +55,7 @@ func (m AzureLogin) Mint(_ context.Context, req MintRequest) (Minted, error) {
 		return Minted{}, fmt.Errorf("%w: read Azure projected token file", ErrMintUpstream)
 	}
 	token := strings.TrimSpace(string(data))
-	if !oidc.LooksLikeJWT(token) {
+	if !idtoken.LooksLikeJWT(token) {
 		return Minted{}, fmt.Errorf("%w: Azure projected token is not a JWT", ErrMintUpstream)
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(token[strings.IndexByte(token, '.')+1 : strings.LastIndexByte(token, '.')])

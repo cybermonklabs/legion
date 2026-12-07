@@ -6,14 +6,14 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/identitytest"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 const contractAccount = "system:serviceaccount:example-ns:example-worker"
 
 func TestKubernetesRunsTheIdentityContract(t *testing.T) {
 	identitytest.Contract(t, identitytest.Fixture{
-		New: func(t *testing.T, issuer string, keys *oidc.Keys, audience string) identity.Provider {
+		New: func(t *testing.T, issuer string, keys *idtoken.Keys, audience string) identity.Provider {
 			p, err := kubernetes.New(kubernetes.Config{
 				Issuer: issuer, Keys: keys, ExchangeAudience: audience,
 				Accounts: []kubernetes.AccountEntry{{Account: contractAccount, Project: "ACME", Person: "ada@example.com"}},

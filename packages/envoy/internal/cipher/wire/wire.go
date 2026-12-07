@@ -276,7 +276,7 @@ type PersonSignInRevokedResponse struct {
 type RevokePersonSubjectRequest struct {
 	// The address, a login as record.CanonicalLogin spells it.
 	Person string `json:"person"`
-	// The identity provider both accounts are of, as oidc.CanonicalIssuer spells it.
+	// The identity provider both accounts are of, as idtoken.CanonicalIssuer spells it.
 	Issuer string `json:"issuer"`
 	// The `sub` of the account that no longer holds the address: every credential it holds under
 	// the address ends, and the broker refuses it any new one.

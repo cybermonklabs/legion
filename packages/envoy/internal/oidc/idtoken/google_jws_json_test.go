@@ -1,4 +1,4 @@
-package oidc
+package idtoken
 
 // Regression test from the final review of cybermonklabs/legion#4160. At 17da83d280 it failed
 // with EXPLOIT: VerifyGoogleIdentity read email and email_verified from the token's text, between

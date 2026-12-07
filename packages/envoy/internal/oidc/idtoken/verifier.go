@@ -1,8 +1,8 @@
-// Package oidc verifies OIDC tokens against one issuer and one or more audiences — a
+// Package idtoken verifies OIDC tokens against one issuer and one or more audiences — a
 // Kubernetes pod's projected service-account token, for the Dispatch server and
 // the Envoy listener — and signs a person in to Dispatch with the authorization
 // code flow against its sign-in issuer (CodeFlow).
-package oidc
+package idtoken
 
 import (
 	"context"

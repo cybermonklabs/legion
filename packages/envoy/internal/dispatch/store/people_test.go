@@ -12,7 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -124,11 +124,11 @@ func captureLogs(t *testing.T) *bytes.Buffer {
 // revokingPool is a sign-in pool on this machine with Dispatch's app client and the revocation
 // endpoint its discovery names, and the code flow a people store revokes through, as main hands it
 // the one it builds.
-func revokingPool(t *testing.T) (*oidctest.Issuer, *oidc.CodeFlow) {
+func revokingPool(t *testing.T) (*oidctest.Issuer, *idtoken.CodeFlow) {
 	t.Helper()
 	pool := oidctest.New(t)
 	pool.EnableCodeFlow(pool.PublishKey(t, "pool-key"), "dispatch-client", "client-secret")
-	return pool, oidc.NewCodeFlow(pool.URL(), "dispatch-client", "client-secret", "")
+	return pool, idtoken.NewCodeFlow(pool.URL(), "dispatch-client", "client-secret", "")
 }
 
 // storePlainRefreshToken stores token for email in plain text with the statement the release

@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
 
@@ -23,9 +23,9 @@ func audiences(t *testing.T) audienceRig {
 	t.Helper()
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "cluster-key")
-	keys, err := oidc.NewKeys(context.Background(), issuer.URL())
+	keys, err := idtoken.NewKeys(context.Background(), issuer.URL())
 	if err != nil {
-		t.Fatalf("oidc.NewKeys: %v", err)
+		t.Fatalf("idtoken.NewKeys: %v", err)
 	}
 	p, err := kubernetes.New(kubernetes.Config{
 		Issuer: issuer.URL(), Keys: keys,
@@ -63,8 +63,8 @@ func TestAPodTokenOfEveryListedAudienceVerifies(t *testing.T) {
 			t.Errorf("Verify(a pod token of %q) = %+v, want the account and its pod", audience, claims)
 		}
 	}
-	if _, err := verifier.Verify(ctx, rig.podToken(t, "broker-other")); !errors.Is(err, oidc.ErrAudience) {
-		t.Errorf("Verify(a pod token of an unlisted audience) = %v, want oidc.ErrAudience", err)
+	if _, err := verifier.Verify(ctx, rig.podToken(t, "broker-other")); !errors.Is(err, idtoken.ErrAudience) {
+		t.Errorf("Verify(a pod token of an unlisted audience) = %v, want idtoken.ErrAudience", err)
 	}
 }
 
@@ -84,8 +84,8 @@ func TestACallersTokenOfEveryListedAudienceVerifies(t *testing.T) {
 			t.Errorf("VerifyCaller(a token of %q) = %+v, want the account", audience, caller.Account)
 		}
 	}
-	if _, err := verifier.VerifyCaller(ctx, rig.podToken(t, "broker-other")); !errors.Is(err, oidc.ErrAudience) {
-		t.Errorf("VerifyCaller(a token of an unlisted audience) = %v, want oidc.ErrAudience", err)
+	if _, err := verifier.VerifyCaller(ctx, rig.podToken(t, "broker-other")); !errors.Is(err, idtoken.ErrAudience) {
+		t.Errorf("VerifyCaller(a token of an unlisted audience) = %v, want idtoken.ErrAudience", err)
 	}
 }
 

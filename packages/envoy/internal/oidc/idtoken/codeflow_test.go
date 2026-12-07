@@ -1,4 +1,4 @@
-package oidc
+package idtoken
 
 import (
 	"bytes"
@@ -26,7 +26,7 @@ import (
 
 const (
 	flowClientID     = "dispatch-client"
-	flowClientSecret = "dispatch-client-secret"
+	flowClientSecret = "dispatch-client-not-a-secret"
 	flowRedirect     = "https://dispatch.example/auth/callback"
 	flowUsername     = "ExampleIdP_a.b+c@d.example"
 	flowDomain       = "example.com"

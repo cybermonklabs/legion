@@ -8,7 +8,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
 // The Google account the credential behind a token naming a person records is part of what an
@@ -89,9 +89,9 @@ func TestIntrospectionAnswersTheAccountTheTokensCredentialRecords(t *testing.T) 
 		{
 			name: "a dev box session's token, exchanged from its machine login's",
 			token: func(t *testing.T) string {
-				return devBox(t, f.approvedCredential(t, oidc.GoogleIssuer, approverSubject), "ada-devbox")
+				return devBox(t, f.approvedCredential(t, idtoken.GoogleIssuer, approverSubject), "ada-devbox")
 			},
-			person: person, issuer: oidc.GoogleIssuer, subject: approverSubject,
+			person: person, issuer: idtoken.GoogleIssuer, subject: approverSubject,
 			proves: "the account that approved the machine login",
 		},
 		{
@@ -157,14 +157,14 @@ func TestATokenRecordsWhenItsCredentialWasMade(t *testing.T) {
 	var signInMade int64
 	if err := f.pool.QueryRow(ctx, `insert into person_signins (person, thumbprint, machine_account, issuer, subject, created_at, last_used_at)
 		values ($1, $2, $3, $4, $5, now() - interval '3 days', now() - interval '3 days') returning floor(extract(epoch from created_at))::bigint`,
-		person, thumbprint(t, key), signInMachine, oidc.CanonicalIssuer(f.googleIssuer.URL()), "109"+person).Scan(&signInMade); err != nil {
+		person, thumbprint(t, key), signInMachine, idtoken.CanonicalIssuer(f.googleIssuer.URL()), "109"+person).Scan(&signInMade); err != nil {
 		t.Fatalf("the sign-in this box key made three days ago: %v", err)
 	}
 	signInToken := f.exchanged(t, signInForm(
 		f.personToken(t, person, deviceAudience, true, signInDomain),
 		f.machineToken(t, signInMachine, machineAudience, true),
 		"ada-box-made"), key)
-	credential := f.approvedCredential(t, oidc.GoogleIssuer, approverSubject)
+	credential := f.approvedCredential(t, idtoken.GoogleIssuer, approverSubject)
 	var loginMade int64
 	if err := f.pool.QueryRow(ctx, `select floor(extract(epoch from created_at))::bigint from launcher_credentials where id = $1::uuid`, credential).Scan(&loginMade); err != nil {
 		t.Fatalf("read the machine login's creation time: %v", err)

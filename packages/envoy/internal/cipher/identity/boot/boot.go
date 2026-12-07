@@ -18,12 +18,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/settingsfields"
-	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
-// KeysFunc reads an issuer's published key set: oidc.NewKeys in production, a seam for a test
+// KeysFunc reads an issuer's published key set: idtoken.NewKeys in production, a seam for a test
 // that must not reach a real issuer.
-type KeysFunc func(ctx context.Context, issuer string) (*oidc.Keys, error)
+type KeysFunc func(ctx context.Context, issuer string) (*idtoken.Keys, error)
 
 // Boot is what Open built: the registry, the pod verifiers enrollment and the pod-session
 // registration route read, and the providers' fields of GET /v1/settings.
@@ -358,8 +358,8 @@ func ParsePodAccount(setting, text, account string) (string, error) {
 // two entries of different providers that fix one session name are refused for the one built
 // first (TestTwoProvidersEntriesAreRefusedForTheWorkflowFirst).
 func Open(ctx context.Context, s Settings, keysFor KeysFunc) (Boot, error) {
-	read := map[string]*oidc.Keys{}
-	keys := func(issuer string) (*oidc.Keys, error) {
+	read := map[string]*idtoken.Keys{}
+	keys := func(issuer string) (*idtoken.Keys, error) {
 		if k, ok := read[issuer]; ok {
 			return k, nil
 		}
