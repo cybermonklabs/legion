@@ -75,8 +75,8 @@ func (rankCaptureRequest) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func (p *deliveryRankProof) scopeRefused() {
 	board, credential := p.scopedRankBoard()
-	a := board.project("A", rankPriority, 1)
-	pvt := board.project("P", rankPriority, 1)
+	a := board.project("A", 1)
+	pvt := board.project("P", 1)
 	a.boot()
 	pvt.boot()
 	_, sign := credential(pvt.cfg.Project)
@@ -87,15 +87,18 @@ func (p *deliveryRankProof) scopeRefused() {
 	}
 }
 
+// scopeHidden is c-scope's hidden step: D of A inherits the place of a private issue it blocks,
+// which stands above E, so A's decision, read with a credential that names A alone, puts D first
+// and sets hidden_inputs, and no answer names the private issue or its project.
 func (p *deliveryRankProof) scopeHidden() {
 	board, credential := p.scopedRankBoard()
-	a := board.project("A", rankPriority, 1)
-	q := board.project("P", rankPriority, 1)
+	a := board.project("A", 1)
+	q := board.project("P", 1)
 	const hiddenTitle = "Private ledger dependency"
 	d := a.file("Borrowing start", 2, nil)
 	e := a.file("Independent start", 2, nil)
-	a.before(e.Key, d.Key)
-	hidden := q.file(hiddenTitle, 1, map[string]any{"blocked_by": []string{d.Key}})
+	hidden := q.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{d.Key}})
+	board.order(hidden, e, d)
 	// Production ownership routes require a signed-in team owner. Set the fixture project's
 	// initial visibility in the isolated database, as the rank API fixture does.
 	if _, err := board.pool.Exec(p.t.Context(), `update projects set visibility='private' where key=$1`, q.cfg.Project); err != nil {
@@ -119,9 +122,9 @@ func (p *deliveryRankProof) scopeHidden() {
 	// D and E were both still in triage at boot, so this holder can take the only slot.
 	a.putHolder("Occupied before ranking")
 	a.todo(d, e)
-	state := a.line(rankPriority, d, e)
-	if band := state.Issues[d.Key].WaitingLine.Priority; band == nil || record.Priority(*band) != record.P1 {
-		p.t.Fatalf("%s did not borrow P1 from the hidden input", d.Key)
+	state := a.line(d, e)
+	if line := state.Issues[d.Key].WaitingLine; line == nil || line.Priority != nil {
+		p.t.Fatalf("%s stands in a priority band or in no line: %+v", d.Key, line)
 	}
 	code, refused := dispatchAnswerWith(p.t, proxy.url, http.MethodPost, "/api/v1/projects/"+q.cfg.Project+"/delivery-rank", rankRequestBody(hidden.Key), bearing(token))
 	if code != http.StatusForbidden || !bytes.Contains(refused, []byte(`"PROJECT_SCOPE"`)) {
@@ -146,13 +149,13 @@ func (p *deliveryRankProof) scopeHidden() {
 				Starting []string `json:"starting"`
 			} `json:"bands"`
 		}
-		if answer.status == http.StatusOK && json.Unmarshal(answer.body, &got) == nil && got.Hidden && len(got.Bands) == 2 && got.Bands[0].Band == record.P1.String() && got.Bands[1].Band == record.P2.String() && strings.Join(got.Bands[0].Starting, ",") == d.Key && strings.Join(got.Bands[1].Starting, ",") == e.Key {
+		if answer.status == http.StatusOK && json.Unmarshal(answer.body, &got) == nil && got.Hidden && len(got.Bands) == 1 && got.Bands[0].Band == record.BandAll && strings.Join(got.Bands[0].Starting, ",") == d.Key+","+e.Key {
 			found = true
 			p.note("scoped rank bytes: %s", answer.body)
 		}
 	}
 	if !found {
-		p.t.Fatal("the proxy saw no scoped decision with hidden_inputs and D above E in P1")
+		p.t.Fatal("the proxy saw no scoped decision with hidden_inputs and D above E in the one band")
 	}
 	p.note("the rank request for the private project was refused; no rank answer contained its issue's key, title, sequence or project")
 }

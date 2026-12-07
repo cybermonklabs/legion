@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -31,11 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-const (
-	rankPriority = string(record.PriorityFirst)
-	rankBoard    = string(record.BoardRankAlone)
-)
-
 type deliveryRankProof struct {
 	liveProof
 	root, broker, legion, baseRoot, baseLegion, baseDispatch string
@@ -43,6 +39,11 @@ type deliveryRankProof struct {
 	daemonLog, dispatchLog                                   io.Writer
 }
 
+// rankStep is one step of the proof. Its name starts with the id of the check it serves: the
+// checks of INFRA-6648's Verification document (c-one-order, c-returned, c-own-place,
+// c-dependencies, c-across, c-no-setting, c-unread), and the reader release's own checks it still
+// proves (c-event, c-unread, c-compat, c-scope, c-release). base asks for the archived pre-reader
+// build (buildBase), and cli for the branch's `legion` executable.
 type rankStep struct {
 	name string
 	base bool
@@ -67,22 +68,25 @@ func TestDeliveryRankLive(t *testing.T) {
 		p.dispatchLog = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
 	}
 	steps := []rankStep{
-		{"c-order-case-1", false, false, func(p *deliveryRankProof) { p.orderCase(rankPriority, 2, 2, true) }},
-		{"c-order-case-2", false, false, func(p *deliveryRankProof) { p.orderCase(rankPriority, 3, 1, false) }},
-		{"c-order-case-3", false, false, func(p *deliveryRankProof) { p.orderCase(rankBoard, 3, 1, true) }},
-		{"c-order-case-4-priority-first", false, false, func(p *deliveryRankProof) { p.oldestReturn(rankPriority) }},
-		{"c-order-case-4-board-rank-alone", false, false, func(p *deliveryRankProof) { p.oldestReturn(rankBoard) }},
-		{"c-order-holders-priority-first", false, true, func(p *deliveryRankProof) { p.orderHolders(rankPriority) }},
-		{"c-order-holders-board-rank-alone", false, true, func(p *deliveryRankProof) { p.orderHolders(rankBoard) }},
-		{"c-own-place-priority-first", false, false, func(p *deliveryRankProof) { p.ownPlace(rankPriority) }},
-		{"c-own-place-board-rank-alone", false, false, func(p *deliveryRankProof) { p.ownPlace(rankBoard) }},
-		{"c-chain-priority-first", false, false, func(p *deliveryRankProof) { p.chain(rankPriority) }},
-		{"c-chain-board-rank-alone", false, false, func(p *deliveryRankProof) { p.chain(rankBoard) }},
-		{"c-chain-p0", false, false, (*deliveryRankProof).p0},
+		// c-one-order: one board order across projects orders the line, not priority.
+		{"c-one-order-admission", false, true, (*deliveryRankProof).oneOrderAdmission},
+		// c-returned: the work that came back goes first, oldest first.
+		{"c-returned-new-work", false, true, (*deliveryRankProof).returnedNewWork},
+		{"c-returned-oldest-first", false, true, (*deliveryRankProof).returnedOldestFirst},
+		// c-own-place: a new start ranks by its own place, never its tree root's.
+		{"c-own-place-admission", false, false, (*deliveryRankProof).ownPlaceAdmission},
+		// c-dependencies: an unfinished start prerequisite inherits the rank of each issue it blocks.
+		{"c-dependencies-chain", false, false, (*deliveryRankProof).chain},
+		{"c-dependencies-other-project", false, false, (*deliveryRankProof).prerequisiteInOtherProject},
+		{"c-dependencies-holders", false, true, (*deliveryRankProof).orderHolders},
+		{"c-dependencies-p0", false, false, (*deliveryRankProof).p0},
+		// c-across: Dispatch's answer for issues of any projects.
+		{"c-across-order", false, false, (*deliveryRankProof).acrossOrder},
+		{"c-across-tie", false, false, (*deliveryRankProof).acrossTie},
+		{"c-across-inheritance", false, false, (*deliveryRankProof).acrossInheritance},
+		{"c-across-scope", false, false, (*deliveryRankProof).acrossScope},
+		// The reader release's own checks (INFRA-7240), on the one order.
 		{"c-event-upgrade", true, false, (*deliveryRankProof).upgrade},
-		{"c-event-own-project", false, false, (*deliveryRankProof).ownEvent},
-		{"c-event-lender", false, false, (*deliveryRankProof).lenderEvent},
-		{"c-event-lender-during-read", false, false, (*deliveryRankProof).lenderDuringRead},
 		{"c-unread-refusal", false, true, (*deliveryRankProof).refusal},
 		{"c-unread-move", false, false, (*deliveryRankProof).moveDuringRead},
 		{"c-unread-return", false, false, (*deliveryRankProof).returnDuringRead},
@@ -137,6 +141,9 @@ type rankBoardRig struct {
 	*deliveryRankProof
 	server *scratchDispatch
 	pool   *pgxpool.Pool
+	// projects is each project of the step on this Dispatch, by key, for the moves and spacers
+	// that place an issue in its own project (order).
+	projects map[string]*rankProject
 }
 
 func (p *deliveryRankProof) board(env ...string) *rankBoardRig {
@@ -149,16 +156,20 @@ func (p *deliveryRankProof) withBoard(server *scratchDispatch) *rankBoardRig {
 		p.t.Fatal(err)
 	}
 	p.t.Cleanup(pool.Close)
-	return &rankBoardRig{p, server, pool}
+	return &rankBoardRig{p, server, pool, map[string]*rankProject{}}
 }
 
 // rankProject uses the handover rig's API calls, on this step's shared Dispatch and its own daemon database.
 type rankProject struct {
 	*personHandoverRig
-	board *rankBoardRig
+	board   *rankBoardRig
+	spacers int
 }
 
-func (b *rankBoardRig) project(letter, setting string, cap int) *rankProject {
+// project creates project letter followed by a random suffix on the step's Dispatch, with its own
+// daemon's configuration and database and an admission cap of cap. No project has a delivery-rank
+// setting: Dispatch ranks every project by the one board order.
+func (b *rankBoardRig) project(letter string, cap int) *rankProject {
 	t := b.t
 	cfg := workflowConfigOn(t, b.broker, func(*testing.T, string) string { return b.server.base })
 	cfg.Project = letter + randomSuffix(t)[:8]
@@ -181,18 +192,9 @@ func (b *rankBoardRig) project(letter, setting string, cap int) *rankProject {
 	pool := store.NewPool(raw)
 	t.Cleanup(pool.Close)
 	r := &rankProject{personHandoverRig: &personHandoverRig{t: t, baseURL: b.server.base, cfg: cfg, pool: pool, logs: &syncBuffer{}, github: admissionIssuesGitHub(t), architects: map[string]rigArchitect{}, daemonLog: b.daemonLog}, board: b}
-	if setting == rankBoard {
-		r.setOrder(setting)
-	}
-	b.note("project %s: cap %d, setting %s, its own daemon database", cfg.Project, cap, setting)
+	b.projects[cfg.Project] = r
+	b.note("project %s: cap %d, its own daemon database", cfg.Project, cap)
 	return r
-}
-
-func (r *rankProject) setOrder(setting string) {
-	tag, err := r.board.pool.Exec(r.t.Context(), `update projects set rank_order=$1 where key=$2`, setting, r.cfg.Project)
-	if err != nil || tag.RowsAffected() != 1 {
-		r.t.Fatalf("set rank_order of %s: %s %v", r.cfg.Project, tag, err)
-	}
 }
 
 func (r *rankProject) file(title string, priority int, fields map[string]any) scratchIssue {
@@ -222,6 +224,93 @@ func (r *rankProject) before(key, neighbor string) scratchIssue {
 	return r.patch(key, asPerson, map[string]any{"rank": map[string]string{"before": neighbor}})
 }
 
+// rankPlace is an issue's own rank as Dispatch reads it back: its board rank, compared as bytes,
+// then its creation time, then its key.
+type rankPlace struct {
+	Key       string    `json:"key"`
+	Rank      string    `json:"rank"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+func (a rankPlace) above(b rankPlace) bool {
+	if a.Rank != b.Rank {
+		return a.Rank < b.Rank
+	}
+	if !a.CreatedAt.Equal(b.CreatedAt) {
+		return a.CreatedAt.Before(b.CreatedAt)
+	}
+	return a.Key < b.Key
+}
+
+func (b *rankBoardRig) place(key string) rankPlace {
+	b.t.Helper()
+	var read rankPlace
+	dispatchCall(b.t, b.server.base, http.MethodGet, "/api/v1/issues/"+key, nil, &read)
+	if read.Rank == "" || read.CreatedAt.IsZero() {
+		b.t.Fatalf("Dispatch answered %s with no board rank or creation time: %+v", key, read)
+	}
+	return read
+}
+
+// places holds that issues stand in the one board order in the order given, highest first, as
+// each issue's board rank, creation time and key read back from Dispatch place it, and notes them.
+func (b *rankBoardRig) places(issues ...scratchIssue) []rankPlace {
+	b.t.Helper()
+	read := make([]rankPlace, len(issues))
+	var shown []string
+	for i, issue := range issues {
+		read[i] = b.place(issue.Key)
+		shown = append(shown, fmt.Sprintf("%s (rank %q, created %s)", read[i].Key, read[i].Rank, read[i].CreatedAt.Format(time.RFC3339Nano)))
+		if i > 0 && !read[i-1].above(read[i]) {
+			b.t.Fatalf("the one board order does not put %s above %s: %s", read[i-1].Key, read[i].Key, strings.Join(shown, ", "))
+		}
+	}
+	b.note("one board order, highest first: %s", strings.Join(shown, ", "))
+	return read
+}
+
+// order places issues, of any projects, in the one board order in the order given, highest first,
+// strictly by board rank, through Dispatch's own moves, and reads the order back (places).
+// Dispatch moves an issue only among the issues of its own project: a neighbour of another project
+// is 400 RANK_INPUT, and dispatch://INFRA-8196 builds moves between neighbours of two projects. So
+// each issue in turn moves to the end of its own project's board (PATCH rank {}), and where that
+// end does not rank below the issue placed before it, a spacer filed at the end of the project
+// pushes the end down before the issue moves there again.
+func (b *rankBoardRig) order(issues ...scratchIssue) []rankPlace {
+	b.t.Helper()
+	var floor string
+	for _, issue := range issues {
+		project, _, _ := strings.Cut(issue.Key, "-")
+		r := b.projects[project]
+		if r == nil {
+			b.t.Fatalf("no project of this step holds %s", issue.Key)
+		}
+		for {
+			var moved rankPlace
+			dispatchCallAs(b.t, b.server.base, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"rank": map[string]string{}}, &moved, asPerson)
+			if moved.Rank > floor {
+				floor = moved.Rank
+				break
+			}
+			r.spacer()
+		}
+		b.note("moved %s to the end of its project's board, at rank %q", issue.Key, floor)
+	}
+	return b.places(issues...)
+}
+
+// spacer files an issue at the end of the project's board that no daemon reads: it stays in
+// triage and carries no legion label.
+func (r *rankProject) spacer() {
+	r.t.Helper()
+	r.spacers++
+	if r.spacers > 64 {
+		r.t.Fatalf("%s needed more than 64 spacers to place an issue", r.cfg.Project)
+	}
+	issue := r.create(asSession, fmt.Sprintf("Board spacer %d of %s", r.spacers, r.cfg.Project), map[string]any{"force": true})
+	r.board.note("filed spacer %s at the end of %s's board", issue.Key, r.cfg.Project)
+}
+
 func (r *rankProject) todo(issues ...scratchIssue) {
 	for _, issue := range issues {
 		r.setStatus(issue.Key, "todo")
@@ -247,23 +336,52 @@ func rankStateText(s api.State) string {
 	return fmt.Sprintf("setting %q order %v readAt %v unread %+v", rank.Setting, rank.Order, rank.ReadAt, rank.Unread)
 }
 
-func rankCurrent(s api.State, setting string, order ...string) bool {
-	rank := s.Admission.Rank
-	return rank != nil && string(rank.Setting) == setting && rank.ReadAt != nil && rank.Unread == nil && slices.Equal(rank.Order, order)
-}
-
-func (r *rankProject) line(setting string, issues ...scratchIssue) api.State {
-	var keys []string
+func issueKeys(issues []scratchIssue) []string {
+	keys := make([]string, 0, len(issues))
 	for _, issue := range issues {
 		keys = append(keys, issue.Key)
 	}
-	return r.wait("current rank line "+fmt.Sprint(keys), func(s api.State) bool { return rankCurrent(s, setting, keys...) })
+	return keys
+}
+
+// rankCurrent says whether the daemon holds a current decision, under board rank alone, that
+// orders its line as order.
+func rankCurrent(s api.State, order ...string) bool {
+	rank := s.Admission.Rank
+	return rank != nil && rank.Setting == record.BoardRankAlone && rank.ReadAt != nil && rank.Unread == nil && slices.Equal(rank.Order, order)
+}
+
+func (r *rankProject) line(issues ...scratchIssue) api.State {
+	keys := issueKeys(issues)
+	return r.wait("current rank line "+fmt.Sprint(keys), func(s api.State) bool { return rankCurrent(s, keys...) })
 }
 
 func (r *rankProject) slot(winner scratchIssue, other ...string) api.State {
 	want := append(append([]string{}, other...), winner.Key)
 	slices.Sort(want)
 	return r.wait("slot for "+winner.Key, func(s api.State) bool { return slices.Equal(holders(s), want) })
+}
+
+// takesSlot waits for the free slot to go to want or to one of rivals, each holding it beside the
+// slots of keep alone, and fails the step naming the rival that took it. It then waits for
+// Dispatch to show want in_progress.
+func (r *rankProject) takesSlot(want scratchIssue, rivals []scratchIssue, keep ...string) api.State {
+	r.t.Helper()
+	candidates := append([]scratchIssue{want}, rivals...)
+	holding := func(s api.State, issue scratchIssue) bool {
+		return slices.Equal(holders(s), slices.Sorted(slices.Values(append(slices.Clone(keep), issue.Key))))
+	}
+	s := r.wait("the free slot to go to one of "+fmt.Sprint(issueKeys(candidates)), func(s api.State) bool {
+		return slices.ContainsFunc(candidates, func(issue scratchIssue) bool { return holding(s, issue) })
+	})
+	for _, rival := range rivals {
+		if holding(s, rival) {
+			r.t.Fatalf("%s takes the free slot ahead of %s: active %v, waiting %v", rival.Key, want.Key, s.Admission.Active, s.Admission.Waiting)
+		}
+	}
+	awaitDispatchStatus(r.t, r.baseURL, want.Key, "in_progress")
+	r.board.note("%s takes the free slot; Dispatch shows it in_progress", want.Key)
+	return s
 }
 
 func (r *rankProject) putHolder(title string) scratchIssue {
@@ -372,6 +490,8 @@ func (r *rankProject) launch(key string, role claim.Role) (string, string) {
 	return session, secret
 }
 
+// sendBack returns issue from accepting through its architect's own request_backward_move, so it
+// owes its worker a start and holds no slot (LineReturning).
 func (r *rankProject) sendBack(issue scratchIssue) {
 	r.wait(issue.Key+" at accepting without a slot", func(s api.State) bool {
 		return s.Issues[issue.Key].Phase == phase.Accepting && s.Issues[issue.Key].Slot == nil
@@ -389,8 +509,10 @@ func (r *rankProject) sendBack(issue scratchIssue) {
 	r.board.note("architect's backward request for %s answered 200; waitingLine.kind=returning", issue.Key)
 }
 
-func (r *rankProject) returnedWinner(issue scratchIssue) {
-	r.slot(issue)
+// returnedWinner holds that issue, which came back, takes the free slot ahead of rivals and that
+// its implementer's start is delivered.
+func (r *rankProject) returnedWinner(issue scratchIssue, rivals ...scratchIssue) {
+	r.takesSlot(issue, rivals)
 	r.workerTask(issue, claim.RoleImplementer, phase.Implementing)
 }
 
@@ -400,47 +522,86 @@ func (r *rankProject) workerTask(issue scratchIssue, role claim.Role, at phase.P
 		worker := s.Issues[issue.Key].Workers[role].Claim
 		return worker.Session == session && worker.PendingTask != nil && worker.PendingTask.Phase == at
 	})
+	r.board.note("%s's %s start is delivered: its ready claim holds the %s task", issue.Key, role, at)
 }
 
-func (p *deliveryRankProof) orderCase(setting string, rPriority, nPriority int, returnWins bool) {
-	r := p.board().project("A", setting, 1)
-	returned := r.file("Returning implementation", rPriority, nil)
-	r.seedTree(returned, phase.Accepting)
-	r.boot()
-	holder := r.putHolder("Slot owner")
-	newRoot := r.file("New start", nPriority, nil)
-	r.before(newRoot.Key, returned.Key)
-	r.todo(newRoot)
-	r.sendBack(returned)
-	r.wait("both the returned issue and the new root waiting", func(s api.State) bool {
-		return slices.Contains(s.Admission.Waiting, returned.Key) && slices.Contains(s.Admission.Waiting, newRoot.Key)
-	})
-	r.free(holder, "backlog")
-	if returnWins {
-		r.returnedWinner(returned)
-	} else {
-		r.newWinner(newRoot)
+// cliState is `legion state --json` of r's daemon, read with the branch's `legion`.
+func (p *deliveryRankProof) cliState(r *rankProject) api.State {
+	p.t.Helper()
+	var state api.State
+	if err := json.Unmarshal([]byte(rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state", "--json")), &state); err != nil {
+		p.t.Fatalf("legion state --json: %v", err)
+	}
+	return state
+}
+
+// cliActive holds that `legion state --json` lists exactly want under admission.active.
+func (p *deliveryRankProof) cliActive(r *rankProject, want ...scratchIssue) {
+	p.t.Helper()
+	state := p.cliState(r)
+	if got, keys := holders(state), slices.Sorted(slices.Values(issueKeys(want))); !slices.Equal(got, keys) {
+		p.t.Fatalf("legion state --json admission.active = %v, want %v", got, keys)
+	}
+	p.note("legion state --json lists %v under admission.active", state.Admission.Active)
+}
+
+// rankBandWords is what a waiting line reason says where it names a priority band: "at P1",
+// "with no priority", "It has no priority, so it waits after every issue at P0 to P3."
+var rankBandWords = regexp.MustCompile(`\bP[0-3]\b|no priority`)
+
+// cliLine holds that `legion state --json` and `legion state` of r show the daemon's current
+// decision under board rank alone ordering its line as order, with exactly order waiting in that
+// order, and that neither names a priority band in any member's reason.
+func (p *deliveryRankProof) cliLine(r *rankProject, order ...scratchIssue) {
+	p.t.Helper()
+	keys := issueKeys(order)
+	state := p.cliState(r)
+	rank := state.Admission.Rank
+	if rank == nil || rank.Setting != record.BoardRankAlone || rank.ReadAt == nil || rank.Unread != nil || !slices.Equal(rank.Order, keys) {
+		p.t.Fatalf("legion state --json rank = %s, want board_rank_alone, read, ordering %v", rankStateText(state), keys)
+	}
+	if !slices.Equal(state.Admission.Waiting, keys) {
+		p.t.Fatalf("legion state --json admission.waiting = %v, want %v", state.Admission.Waiting, keys)
+	}
+	for _, key := range keys {
+		line := state.Issues[key].WaitingLine
+		if line == nil || line.Priority != nil || rankBandWords.MatchString(line.Reason) {
+			p.t.Fatalf("legion state --json: %s's waiting line names a priority band or none at all: %+v", key, line)
+		}
+		p.note("legion state --json: %s: %q", key, line.Reason)
+	}
+	text := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state")
+	var said, block bool
+	var listed []string
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.HasPrefix(line, "rank: board rank alone, read ") {
+			said = true
+			p.note("legion state: %s", line)
+		}
+		if strings.HasPrefix(line, "waiting line: ") {
+			block = true
+			p.note("legion state: %s", line)
+			continue
+		}
+		member, indented := strings.CutPrefix(line, "  ")
+		if block = block && indented; !block {
+			continue
+		}
+		if rankBandWords.MatchString(member) {
+			p.t.Fatalf("legion state names a priority band in its waiting line: %q", line)
+		}
+		key, _, _ := strings.Cut(member, " ")
+		listed = append(listed, key)
+		p.note("legion state: %s", line)
+	}
+	if !said || !slices.Equal(listed, keys) {
+		p.t.Fatalf("legion state did not say board rank alone and list %v in that order (listed %v):\n%s", keys, listed, text)
 	}
 }
 
-func (p *deliveryRankProof) oldestReturn(setting string) {
-	r := p.board().project("A", setting, 1)
-	older := r.file("First return", 2, nil)
-	newer := r.file("Second return", 2, nil)
-	r.before(newer.Key, older.Key)
-	r.seedTree(older, phase.Accepting)
-	r.seedTree(newer, phase.Accepting)
-	r.boot()
-	holder := r.putHolder("Slot custodian")
-	r.sendBack(older)
-	r.sendBack(newer)
-	r.free(holder, "backlog")
-	r.returnedWinner(older)
-}
-
-func (p *deliveryRankProof) orderHolders(setting string) {
+func (p *deliveryRankProof) orderHolders() {
 	board := p.board()
-	r := board.project("A", setting, 2)
+	r := board.project("A", 2)
 	proxy := newRankProxy(p.t, board.server.base, nil)
 	r.cfg.DispatchURL = proxy.url
 	r.boot()
@@ -455,16 +616,13 @@ func (p *deliveryRankProof) orderHolders(setting string) {
 	r.before(w.Key, h.Key)
 	r.before(z.Key, w.Key)
 	r.todo(z, w)
-	r.line(setting, z, w)
+	r.line(z, w)
 	cli := p.checkHolderSlots(r, w.Key, 1, h.Key, g.Key)
 	if !slices.Equal(blockedBy(cli, z.Key), []string{h.Key}) {
 		p.t.Fatalf("Z (%s) does not wait on H (%s): %v", z.Key, h.Key, cli.Admission.Blocked)
 	}
 	// Dispatch assigns rank strings, so assert the relative board places 30 < 50 < 60 < 90.
-	zRank, wRank, hRank, gRank := cli.Issues[z.Key].Rank, cli.Issues[w.Key].Rank, cli.Issues[h.Key].Rank, cli.Issues[g.Key].Rank
-	if zRank == "" || !(zRank < wRank && wRank < hRank && hRank < gRank) {
-		p.t.Fatalf("board order is not Z < W < H < G: %q, %q, %q, %q", zRank, wRank, hRank, gRank)
-	}
+	board.places(z, w, h, g)
 	decision := p.rankAt(proxy, *cli.Admission.Rank.ReadAt)
 	if decision.First != w.Key || !belowFirst(decision, g.Key) || belowFirst(decision, h.Key) {
 		p.t.Fatalf("Dispatch answers first %q and holders %+v, want first W (%s), G (%s) below it and H (%s) not",
@@ -483,12 +641,7 @@ func belowFirst(decision record.RankDecision, holder string) bool {
 // JSON identifies the holders and the waiter, but does not say which holders it counted below.
 func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below int, holding ...string) api.State {
 	p.t.Helper()
-	url := "LEGION_DAEMON_URL=" + r.d.base
-	out := rankRun(p.t, p.root, "env", url, p.legion, "state", "--json")
-	var state api.State
-	if err := json.Unmarshal([]byte(out), &state); err != nil {
-		p.t.Fatalf("legion state --json: %v", err)
-	}
+	state := p.cliState(r)
 	slots := state.Admission.Slots
 	want := record.BelowFirstWaiting{Count: below, First: first}
 	if slots == nil || slots.BelowFirstWaiting == nil || *slots.BelowFirstWaiting != want || slots.P0 != 0 ||
@@ -511,7 +664,7 @@ func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below
 	if below == 1 {
 		reason = fmt.Sprintf("1 holder ranks below %s, which waits for a slot.", first)
 	}
-	text := rankRun(p.t, p.root, "env", url, p.legion, "state")
+	text := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state")
 	prefix := fmt.Sprintf("slots: %d of %d in use (0 P0): ", len(holding), len(holding))
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
@@ -530,17 +683,13 @@ func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below
 // and that `legion state --json` names no first waiter.
 func (p *deliveryRankProof) checkUncountedSlots(r *rankProject) {
 	p.t.Helper()
-	url := "LEGION_DAEMON_URL=" + r.d.base
-	var state api.State
-	if err := json.Unmarshal([]byte(rankRun(p.t, p.root, "env", url, p.legion, "state", "--json")), &state); err != nil {
-		p.t.Fatalf("legion state --json: %v", err)
-	}
+	state := p.cliState(r)
 	slots := state.Admission.Slots
 	if slots == nil || slots.BelowFirstWaiting != nil {
 		p.t.Fatalf("legion state --json slots = %+v, want no first waiter and no count without a current decision", slots)
 	}
 	const waits = "The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
-	text := rankRun(p.t, p.root, "env", url, p.legion, "state")
+	text := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state")
 	for line := range strings.SplitSeq(text, "\n") {
 		if line = strings.TrimSpace(line); !strings.HasPrefix(line, "slots: ") {
 			continue
@@ -552,80 +701,4 @@ func (p *deliveryRankProof) checkUncountedSlots(r *rankProject) {
 		return
 	}
 	p.t.Fatalf("legion state printed no slots line:\n%s", text)
-}
-
-func (p *deliveryRankProof) ownPlace(setting string) {
-	r := p.board().project("A", setting, 1)
-	parent := r.file("Parent tree", 2, nil)
-	child := r.file("Released child", 2, map[string]any{"parent": parent.Key})
-	r.setStatus(child.Key, "backlog")
-	r.seedTree(parent, phase.Admitted)
-	r.boot()
-	holder := r.putHolder("Filling capacity")
-	other := r.file("Middle root", 2, nil)
-	r.before(other.Key, child.Key)
-	session, secret := r.launch(parent.Key, claim.RoleArchitect)
-	grant := sessionGrants(r.t, r.d, session, secret, parent.Key)
-	code, body := r.d.request(http.MethodPost, "/legion/v1/waves/release", api.WaveReleaseRequest{GrantID: grant(), Issues: []string{child.Key}}, false)
-	if code != http.StatusOK {
-		r.t.Fatalf("release %s: %d %s", child.Key, code, body)
-	}
-	p.note("architect of %s released %s: HTTP %d", parent.Key, child.Key, code)
-	r.todo(other)
-	r.wait("both starts waiting", func(s api.State) bool {
-		return slices.Contains(s.Admission.Waiting, child.Key) && slices.Contains(s.Admission.Waiting, other.Key)
-	})
-	r.free(holder, "backlog")
-	state := r.slot(other)
-	awaitDispatchStatus(r.t, r.baseURL, other.Key, "in_progress")
-	if !slices.Contains(state.Admission.Waiting, child.Key) {
-		r.t.Fatalf("%s did not stay in the line", child.Key)
-	}
-}
-
-func (p *deliveryRankProof) chain(setting string) {
-	r := p.board().project("A", setting, 1)
-	r.boot()
-	holder := r.putHolder("Occupant")
-	c := r.file("Last prerequisite", 2, nil)
-	b := r.file("Middle dependency", 2, map[string]any{"blocked_by": []string{c.Key}})
-	d := r.file("High-ranked dependent", 2, map[string]any{"blocked_by": []string{b.Key}})
-	x := r.file("Independent contender", 2, nil)
-	r.before(b.Key, c.Key)
-	r.before(d.Key, b.Key)
-	r.before(x.Key, b.Key)
-	r.todo(d, b, c, x)
-	r.wait("chain and independent root waiting", func(s api.State) bool {
-		return slices.Equal(blockedBy(s, d.Key), []string{b.Key}) && slices.Equal(blockedBy(s, b.Key), []string{c.Key}) && slices.Contains(s.Admission.Waiting, c.Key) && slices.Contains(s.Admission.Waiting, x.Key)
-	})
-	r.free(holder, "backlog")
-	r.newWinner(c)
-	s := r.d.state()
-	if !slices.Equal(blockedBy(s, b.Key), []string{c.Key}) || !slices.Equal(blockedBy(s, d.Key), []string{b.Key}) {
-		p.t.Fatalf("prerequisites did not hold B and D: %v", s.Admission.Blocked)
-	}
-	r.free(c, "done")
-	r.newWinner(b)
-	r.free(b, "done")
-	r.newWinner(d)
-}
-
-func (p *deliveryRankProof) p0() {
-	r := p.board().project("A", rankPriority, 1)
-	r.boot()
-	holder := r.putHolder("Ordinary slot owner")
-	b := r.file("Borrowing prerequisite", 2, nil)
-	q := r.file("Priority lender", 0, map[string]any{"blocked_by": []string{b.Key}})
-	q2 := r.file("Urgent unblocked", 0, nil)
-	r.before(q.Key, b.Key)
-	r.before(q2.Key, b.Key)
-	r.todo(q, b, q2)
-	r.newWinner(q2, holder.Key)
-	s := r.wait("borrowed P0 band without a slot", func(s api.State) bool {
-		line := s.Issues[b.Key].WaitingLine
-		return line != nil && line.Priority != nil && record.Priority(*line.Priority) == record.P0 && s.Issues[b.Key].Slot == nil
-	})
-	p.note("%s waitingLine: %+v", b.Key, s.Issues[b.Key].WaitingLine)
-	r.free(holder, "backlog")
-	r.newWinner(b, q2.Key)
 }

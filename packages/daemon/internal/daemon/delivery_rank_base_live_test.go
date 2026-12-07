@@ -365,7 +365,7 @@ func (p *deliveryRankProof) baseGitHub(gitRoot, head string) (string, string) {
 }
 
 func (p *deliveryRankProof) upgrade() {
-	a := p.board().project("A", rankPriority, 1)
+	a := p.board().project("A", 1)
 	stop := p.startBase(a)
 	pulse := a.file("Cursor advance", 2, nil)
 	a.patch(pulse.Key, asPerson, map[string]any{"title": "Cursor advances again"})

@@ -676,8 +676,8 @@ Each item below names a script, then what it proves.
 
 - `delivery-rank.sh`
 
-  Dispatch ranks the daemon's waiting line, including returns, prerequisites and inputs the caller cannot see.
-  The proof changes project settings while daemons run, holds and refuses rank reads, and checks mixed releases and `legion rank-readers`.
+  Dispatch ranks every issue by one board order across projects, with no priority term and no project setting, and the daemon's waiting line follows it, including returns, prerequisites in any project and inputs the caller cannot see.
+  The proof places issues through Dispatch's own moves, reads Dispatch's answer for issues of any projects, holds and refuses rank reads, and checks mixed releases and `legion rank-readers`.
   No Docker, model, GitHub App or deployed Dispatch.
 
   See [delivery-rank.sh](#delivery-ranksh).
@@ -4479,7 +4479,9 @@ LEGION_TEST_PG_DSN='<loopback PostgreSQL with pgvector>' bash scripts/e2e/delive
 ```
 
 This proof drives Dispatch and the whole daemon through real API calls and JetStream events.
-Each step uses fresh projects and isolated databases.
+It holds the `api` checks of dispatch://INFRA-6648's Verification document: Dispatch ranks every issue by one board order across all projects — board rank compared as bytes, then creation time, then key — with no priority term and no project setting, an unfinished start prerequisite inherits the rank of each issue it blocks, and the daemon's waiting line is one band, the work that came back first and oldest first, then the new starts in Dispatch's order.
+It also keeps the checks of the reader release (dispatch://INFRA-7240) that still hold on the one order: the stale answers the daemon discards, refused and missing reads, the pre-reader daemon and Dispatch beside this build, scoped and hidden inputs, and `legion rank-readers`.
+Each step starts a Dispatch of its own from the checkout, on a database of its own, with fresh projects and one daemon, on a database of its own, for each project the step names.
 The daemon runs with a fake claim runtime, or with the OMP stand-in when the proof starts the archived `legion` executable.
 The compatibility steps start a local Envoy listener so Dispatch receives the actual state messages on JetStream.
 No agent, Docker, live GitHub App or deployed Dispatch is required.
@@ -4496,17 +4498,62 @@ If the merge base already contains the reader, the proof uses the newest first-p
 The archived base costs two serial Go builds, one for `legion` and one for Dispatch, plus the disk space for the extracted tree.
 The proof pays that cost once per run that selects steps requiring a base.
 
+A place is an issue's position in the one board order across projects, and a smaller number is higher.
+A step sets the places of its issues through Dispatch's own moves (`PATCH /api/v1/issues/{key}` with `rank`) and reads each issue's board rank, creation time and key back from Dispatch before it reads the daemon (`places` in `internal/daemon/delivery_rank_live_test.go`); no step writes a board rank with SQL.
+Dispatch moves an issue only among the issues of its own project: a neighbour of another project is `400 RANK_INPUT`, and dispatch://INFRA-8196 builds moves between neighbours of two projects.
+So a step that orders issues of two projects (`order`) moves each in turn to the end of its own project's board (`rank: {}`), and where that end would not rank below the issue placed before it, it first files a spacer at the end of that project, an issue that stays in triage with no `legion` label, so no daemon reads it.
+Dispatch gives the first issue of every project the same board rank string, so `c-across-tie` makes its two issues of one string as the first issue of each of two new projects, the one it creates first in the project whose key sorts last.
+
+Each step's name starts with the id of the check it serves.
+The steps of INFRA-6648's checks, each a paragraph of its check block:
+
+| step | driven by | read back as |
+| :--- | :--- | :--- |
+| `c-one-order-admission` | project A, cap 1, a holder in its one slot, new roots N1 (P1) and N2 (P3) with N2 placed above N1; the holder moved to `backlog` | `legion state --json` and `legion state` show N2 first in a current decision that says board rank alone, and no waiting reason names a priority band (`P0` to `P3` or "no priority"); N2 takes the freed slot, `legion state --json` lists it under `admission.active`, and Dispatch shows it `in_progress` |
+| `c-returned-new-work` | returned R3 (P3), sent back from `accepting` by its architect's own `request_backward_move`, and new root N1 (P1) placed above it, with one slot freed | R3 takes the slot ahead of N1, `legion state --json` lists it under `admission.active`, and its implementer's start is delivered |
+| `c-returned-oldest-first` | R90 returns first and R10, placed above it, returns after it, both by their architects' `request_backward_move`; one slot freed | R90 takes the slot ahead of R10, as above |
+| `c-own-place-admission` | root T1 (place 10), its child C (place 90) released by T1's architect, root T2 (place 50); one slot freed | T2 takes the slot ahead of C, and C stays in the line |
+| `c-dependencies-chain` | new root D (place 10) blocked by B (place 90), B blocked by C (place 95), new root X (place 50); one slot freed, then C done, then B done | C takes the first slot while D and B stay held, B the second ahead of X, D the third |
+| `c-dependencies-other-project` | D2 of project P (place 15), blocked by B2 of project Q (place 90), and X2 of Q (place 50), each project with its own daemon; Q's slot freed | P's daemon holds D2 on B2, and B2 takes Q's slot ahead of X2 |
+| `c-dependencies-holders` | holders H and G, P0 Z blocked by H and W waiting first, placed Z, W, H, G | `legion state` counts one holder below W, and Dispatch's decision puts G below W and H, which inherits Z's place, not below it; no holder counts as P0 |
+| `c-dependencies-p0` | B, blocked on by P0 issue Q placed above it, and unblocked P0 Q2 | Q2 starts outside the cap; B stands first after Q in the line with no slot and no priority band, and takes the slot only when the holder's frees |
+| `c-across-order` | a1 of A placed between b1 and b2 of B, each priority against the order; `POST /api/v1/delivery-rank` for a1, b1, b2 | b1, a1, b2, none inheriting |
+| `c-across-tie` | b3 of B created before a2 of A, both of one board rank string, a2's key first | b3 before a2 |
+| `c-across-inheritance` | b0 of B, above b1, blocked by a1 of A, which stands between b1 and b2 | a1, b1, b2, with a1 inheriting from b0 |
+| `c-across-scope` | private project H (its visibility set in the isolated database), whose issue, above every other, is blocked by b2; a credential that names B alone | H's issue alone is answered unread, as a key no issue holds is; the answer for a1, b1, b2 lists b2 first, inheriting from no issue it names, sets `hidden_inputs`, and neither answer holds the hidden issue's key, title or sequence or H's key |
+
+The reader release's steps, on the one order:
+`c-event-upgrade` (a pre-reader daemon's durable consumer is kept by the branch daemon, which adds the project subject);
+`c-unread-refusal`, `c-unread-move`, `c-unread-return`, `c-unread-link`, `c-unread-holder` and `c-unread-waiting` (a refused read starts nothing, and an answer held while a board move, a return, a new cross-project link, a holder's move or a finished prerequisite changes its inputs is discarded and read again);
+`c-compat-mixed`, `c-compat-first-read`, `c-compat-old-dispatch` and `c-compat-write` (a pre-reader daemon beside a branch daemon, the state before the first decision, a pre-reader Dispatch with no rank route, and a project PATCH naming `rank_order`, which writes nothing by it and answers no `rank_order`);
+`c-scope-refused`, `c-scope-hidden` and `c-scope-expiry` (a credential of another project is refused, a hidden lender sets `hidden_inputs` and leaks nothing, and such a decision is read again after 55 to 75 s);
+and `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear` and `c-release-read-no-list` (`legion rank-readers`).
+Each per-setting step of the reader release is one step now, and the steps whose whole point was a project's setting (`c-event-own-project`, `c-event-lender`, `c-event-lender-during-read`) are gone with the setting.
+
 Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step names.
-For example, `DELIVERY_RANK_STEPS=c-order,c-unread-move` selects the return-order cases, both holder comparisons, and the waiting issue moved during a read.
+For example, `DELIVERY_RANK_STEPS=c-returned,c-dependencies-chain` selects both returned steps and the chain.
+`DELIVERY_RANK_STEPS=c-across` selects the four answers across projects.
+`DELIVERY_RANK_STEPS=c-one-order-admission,c-own-place-admission,c-dependencies-other-project` selects the admission paragraphs of c-one-order and c-own-place and the prerequisite in another project.
 `DELIVERY_RANK_STEPS=c-unread-link,c-scope-expiry` selects the link added during a read and the timed reread for hidden inputs.
-`DELIVERY_RANK_STEPS=c-order-holders-priority-first,c-order-holders-board-rank-alone,c-unread-holder` selects the three slot-holder steps.
-The first two check that a holder inherits its dependent's rank without becoming a P0 holder.
-The third checks that a holder's board move makes the daemon discard an answer that was still in flight.
-`DELIVERY_RANK_STEPS=c-unread-waiting` selects the step in which a prerequisite finishes during a read, so one more issue waits for a slot.
-It checks that the daemon discards the answer in flight and that the slots line then names that issue as the first waiter.
 The script stops at the first failure.
 `DELIVERY_RANK_EVIDENCE_DIR` keeps the transcript, driver output, and NATS, daemon and Dispatch logs.
 If unset, the script creates and prints a directory under `TMPDIR`.
+
+Each negative control is a run by hand of a patched copy of the checkout: `git archive` of the working copy's commit (`jj log -r @ --no-graph -T commit_id`, or `HEAD` under git) into a directory of its own under `TMPDIR`, the one change the control names made there, and `bash <copy>/scripts/e2e/delivery-rank.sh` with `DELIVERY_RANK_STEPS` at the check, so Dispatch and the driver are built from the copy and no production code carries a fault switch.
+Each run must end `delivery rank e2e: FAIL at proof`, its driver's output naming the step:
+
+| control | change in the copy | the run fails at |
+| :--- | :--- | :--- |
+| priority first (c-one-order) | `rankInputs` (`internal/dispatch/deliveryrank/load.go`) reads `coalesce(i.priority, 4)::text \|\| i.rank` for the board rank | `c-one-order-admission`, at the current line N2, N1, which the daemon reads as N1, N2 |
+| band the line by priority (c-returned) | the same read, and `BuildAnswer` (`answer.go`) answers `rank_order` `priority_first` with one band for each priority | `c-returned-new-work`: N1 takes the free slot ahead of R3 |
+| order the work that came back by place (c-returned) | `MainRule.Order` (`packages/daemon/internal/record/slot_rule.go`) is `LineReturnedByRank` | `c-returned-oldest-first`: R10 takes the free slot ahead of R90 |
+| place a new start by its tree root's place (c-own-place) | `rankInputs` reads the board rank of an issue's parent where it has one, which for C is its tree root T1's | `c-own-place-admission`: C takes the free slot ahead of T2 |
+| no inheritance of start prerequisites (c-dependencies) | `readInputs` gives no prerequisite a lender | `c-dependencies-chain`: X takes the free slot ahead of C |
+| inheritance through one link only (c-dependencies) | `resolve` takes each lender's own rank, not its effective rank | `c-dependencies-chain`: X takes the free slot ahead of C |
+| inheritance only within the prerequisite's project (c-dependencies) | `readInputs` gives a prerequisite only the lenders of its own project | `c-dependencies-other-project`: X2 takes the free slot ahead of B2 |
+| order across projects by project, then place (c-across) | `BuildAcross` sorts the order by project first | `c-across-order`, which reads a1, b1, b2 |
+| equal board ranks by key alone (c-across) | `Compare` (`rank.go`) skips the creation time | `c-across-tie`, which reads a2 before b3 |
+| the hidden issue's key in the answer (c-across) | `BuildAcross` names every rank source | `c-across-scope`, at the hidden issue's key in the answer |
 
 ## experiment.sh
 
