@@ -162,10 +162,11 @@ Each item below names a script, then what it proves.
 
 - `dispatch-plain-session.sh`
 
-  the plain-session part of INFRA-6331's check `c-dispatch-factoring`, with the fresh session's ask of `c-dispatch-skills`:
-  a plain session, Oh My Pi with this checkout's pi-envoy alone, on a real model against a scratch Dispatch built from the checkout, offers the Dispatch skills pi-envoy ships, carries dispatch-first's four points, and its `dispatch search --help` holds the search patterns;
-  it reads asking-well and has a fresh reader read its ask before it sends it, puts its question for a person's approval in an ask, opens no ask for a CI wait or a pending broker request, and puts a log in the deployment's storage and a script on a branch, each linked from Dispatch.
-  Each negative control is a planted session record or a planted text in the run's copy of the plugin
+  the plain-session lists and help of INFRA-6331's check `c-dispatch-factoring`:
+  a plain session, Oh My Pi with this checkout's pi-envoy alone, against a scratch Dispatch built from the checkout, offers the Dispatch skills pi-envoy ships, and its `dispatch search --help` holds the search patterns.
+  The driver's stand-in answers every request, which the run keeps; no real model or model reader runs.
+  `search-help-no-patterns` mutates only the run's plugin copy.
+  `final-stage-skills` checks the unchanged copy against the final-stage rule.
 
 - `dispatch-live-stop.sh`
 
@@ -208,8 +209,6 @@ Each item below names a script, then what it proves.
 
   `worker_backends` on tmux: an implementer the daemon runs on Claude Code (`legion claude-bridge -- claude -p`) registers its Claude Code transcript as its session, takes its phase, is reminded by Claude Code's own `Stop` hook when a turn of its ends with that phase still open, completes it through the `legion` MCP tool's `handoff_complete` naming the Dispatch handoff record it wrote under that session beside its pushed commit, which changes nothing under `.legion/`, and, its pane killed, relaunches with `claude --resume` into the same session id, its earlier turns unchanged on disk and in its context.
   Its Oh My Pi tester then sends the issue back from testing once with the verdict `fail`, naming one correction, for a second implementer step, whose start the daemon reads with the Claude Code implementer live, and which the implementer ends by pushing that correction to the same pull request and completing again.
-  `--arm planner-architecture` also runs the rebuilt planner on Claude Code in c-strategy's two-component fixture, whose `CLAUDE.md` imports no `AGENTS.md`, and checks its actual architecture reads before its Dispatch plan.
-  `--control claude-never-reads` scripts only that planner's model and must fail the architecture-read assertion.
   With no `docker` on `PATH` it runs Postgres on the host's `legion-testpg` and NATS with `go run` of the nats-server `packages/envoy/go.mod` pins, and with no `claude` it installs the Claude Code `/opt/legion/claude-code` pins with `npm ci` and runs that.
   Run inside a Legion role's process, as in an issue pod, it first drops the role's own environment, and `LEGION_E2E_PROOF_HUMAN_SECRET` names a broker proxy profile of the proof human's App, which the driver's own `gh` alone runs through.
   With no `LEGION_E2E_REVIEW_APP_KEY_COMMAND` it takes the proxy route, where both roles act as the implement App and every GitHub call made with a role's credential goes through the secrets broker's airlock proxy.
@@ -1003,14 +1002,6 @@ LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file> \
 LEGION_E2E_PROOF_HUMAN_SECRET=GITHUB_APP_SJAWHAR_AGENT \
 LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 file holding the gateway key> LEGION_E2E_MODEL_BASE_URL=<the in-cluster model gateway's base URL> \
   bash scripts/e2e/claude-backend-tmux.sh     # the same from a Legion issue pod, on the proxy route, whose gh is not the proof human
-
-# c-strategy's supported Claude Code planner path, followed by every implementer check above:
-LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 gateway key file> LEGION_E2E_MODEL_BASE_URL=<gateway base URL> \
-  bash scripts/e2e/claude-backend-tmux.sh --arm planner-architecture
-# Same real Claude Code planner, with a scripted model that reads STRATEGY.md but neither architecture file:
-LEGION_E2E_MODEL_ROUTE=key-file LEGION_E2E_ANTHROPIC_KEY_FILE=<0600 gateway key file> LEGION_E2E_MODEL_BASE_URL=<gateway base URL> \
-  bash scripts/e2e/claude-backend-tmux.sh --control claude-never-reads
-# Expected: exit 1, "FAIL under-claude-code-the-planner-reads-the-architecture-files: claude-reads-architecture: ..."
 ```
 
 The key file may come from a secret store whose client puts the key in one command's environment (the form `agent-secrets <NAME> -- <command>` takes).
@@ -1040,36 +1031,6 @@ In a Legion issue pod it runs on the proxy route, with `LEGION_E2E_MODEL_ROUTE=k
 It proves `worker_backends` on the tmux runtime: a real Go daemon whose `legion.yaml` puts the implementer on Claude Code (`worker_backends:
 {implementer: claude}`) drives one scratch Dispatch issue, a real Oh My Pi architect and planner take it to implementing, the implementer runs as `legion claude-bridge -- claude -p …` in its pane, and its completion moves the issue to testing, where the daemon starts an Oh My Pi tester.
 That tester's verdict `fail` sends the issue back from testing once, for a second step of the same Claude Code implementer, live in its relaunched pane, which is the step the run's reading of its own step records judges.
-
-The optional `--arm planner-architecture` also proves c-strategy's supported Claude Code planner path.
-It selects `role_profile: rebuilt` and puts both planner and implementer on Claude Code; architect and tester remain on Oh My Pi.
-Before admission, the driver creates an unlabelled issue and copies the two-component shop fixture of `strategy_live_test.go`'s `stRepository`, with a root `CLAUDE.md` that imports no `AGENTS.md`, into new fixture and issue branches on the smoke repository.
-The helper `lib/claude-planner-proof.py fixture` supplies only that neutral fixture, never source from this checkout.
-The files therefore exist before the architect starts and before the planner launches.
-The issue asks for one new Markdown file in `payments/`; its pull request targets the fixture branch so that its diff still contains only the implementer's one-file change.
-The default branch is only read, and teardown closes the pull request and deletes both branches.
-The default invocation keeps its original profile, repository and lifecycle.
-
-The arm adds two checks:
-
-- `claude-planner-registers`: the planner registers its own Claude Code transcript and session, runs under the recorded `rebuilt` profile through the real bridge, and receives `--session-id` and a system-prompt file.
-  Its workspace holds the architecture files and the exact no-import `CLAUDE.md`.
-  The evidence's `planner/` directory keeps its claim, argv, settings, prompt and prompt checksum, and the build's source identity.
-
-- `under-claude-code-the-planner-reads-the-architecture-files`: the proof asks for a plan without telling the planner which files to read.
-  It reads the actual Claude transcript and the issue's Dispatch `plan.md`, which must contain `plan_task`.
-  Its reader follows the sibling driver's `archCallBody`, `stReads` and `stUnread`: assistant tool inputs only, before the first call naming `plan.md`, excluding `write` and `edit`, and counting the root architecture path separately from component paths.
-  Both the root `ARCHITECTURE.md` and `payments/ARCHITECTURE.md` must have been read.
-  The evidence keeps the transcript, plan, calls before the plan, unread paths and a report with source, backend, model, launch and prompt identity.
-  Then the planner's handoff and every original implementer check run, including reminders, background work, resume, the correction step and step-model accounting.
-
-`--control claude-never-reads` implies that arm.
-It runs the same real daemon, tmux, Claude Code binary, bridge and plugins.
-Only the planner's model endpoint is replaced by the helper's scripted endpoint, as in the sibling driver's control: `Read STRATEGY.md`, then a real `Bash` call that writes Dispatch `plan.md`, with no architecture read.
-Other roles retain their real model route.
-The requests are kept in `planner-control-requests/`, and the unchanged transcript assertion must fail with `claude-reads-architecture`.
-A failure during setup, launch, registration or plan creation is not the intended control result.
-The control ends at that assertion before implementation; the positive arm retains the complete original implementer lifecycle.
 
 The checks:
 
@@ -1121,10 +1082,8 @@ The checks:
 
 - `step-models-c-real`: before the teardown the run reads its own Claude Code step's record, as an operator reads one with [`step-models-check.sh`](#step-models-checksh).
   The step it judges is the implementer's second, from `claude-implementer-second-step`: the comparator takes a step only on one read of its agent's calls at its start and one at its end, the daemon reads at a step's start only an agent whose launch is live then (`keepStartTotals`, `packages/daemon/internal/workflow/step_models.go`), and the implementer's first step started before its claim launched.
-  It writes the agents file `step-models/agents.json` in the evidence directory from `legion claims list`: each claim with a session file, by claim token, with its transcript copied beside the file and named by that copy.
-  A transcript under the claim's own Claude Code `projects/` directory selects harness `claude`, including the planner under the optional arm; every other transcript selects `omp`.
-  Its `setModel` comes from the run's settings, never from a record.
-  A Claude Code claim uses `anthropic/` and the `model` of its claim directory's `settings.json`, and an Oh My Pi claim uses the `modelRoles` default of the run's Oh My Pi profile's `config.yml`; a copy of each settings file is kept beside the agents file.
+  It writes the agents file `step-models/agents.json` in the evidence directory from `legion claims list`: each claim with a session file, by claim token, with its transcript copied beside the file and named by that copy, its harness `claude` for the implementer and `omp` for every other role, and its `setModel` read from the run's own settings, never from a record.
+  The Claude Code claim's is `anthropic/` and the `model` of its claim directory's `settings.json`, and an Oh My Pi claim's is the `modelRoles` default of the run's Oh My Pi profile's `config.yml`; a copy of each settings file is kept beside the agents file.
   It then runs `step-models-check.sh --issue <issue> --daemon-log <evidence>/logs/daemon.log --agents <that file>` against the run's own Dispatch, as the daemon's Go live proofs run it: a `dispatch` first on its `PATH` runs this checkout's CLI under `bun`, `DISPATCH_URL` is the scratch Dispatch and `DISPATCH_TOKEN_FILE` the run's agent token, and nothing else of the caller's environment reaches it but `PATH` and the run's mark, so no Dispatch, token or session of an operator's shell is read.
   The first output must hold the comparator's line `PASS: c-real: harness claude: …`, and the same reading with `--lower-one`, its negative control, its line `FAIL: c-real: harness claude: …`: that reading's `c-real: FAIL`, its last line but one, is the verdict over every harness, which an Oh My Pi step's fault alone would make.
   Both outputs are in the run's notes and in the evidence's `step-models-check.txt` and `step-models-check-lower-one.txt`.
@@ -1156,8 +1115,6 @@ With `LEGION_E2E_MODEL_BASE_URL` named it holds that endpoint to more ([`lib/mod
 the alias its `GET /key/info` names for the key is noted (or that it names none); and the agents' key file, when it is another file, is held to the same.
 The run copies the pane's key once into its work directory, 0600, and writes the implementer's claim directory (`<state>/claude/<claim token>`, which the daemon creates only when missing) before the claim exists:
 a `settings.json` whose `apiKeyHelper` is a command that prints that copy, and whose `model` is `claude-sonnet-5`.
-The optional planner arm writes the same route into the planner's claim directory before admission.
-The control changes only that planner's model endpoint; it uses no alternate Claude binary or plugin.
 So no pane's environment carries `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `ANTHROPIC_OAUTH_TOKEN`, `ANTHROPIC_FOUNDRY_API_KEY` or `CLAUDE_CODE_OAUTH_TOKEN`, which the watcher checks for every agent process, and the key is in no argv and no transcript.
 `CLAUDE_E2E_EVIDENCE_DIR` names the evidence directory; by default it is a fresh one under `/tmp`.
 `LEGION_E2E_PROOF_HUMAN_SECRET` (optional, no default) gives the run its proof human where the caller's `gh` is not it, as in a Legion issue pod (the proof human, below).
@@ -2009,43 +1966,30 @@ Each item below names a check, then what it holds.
 
 ```sh
 LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable LEGION_OMP_PATH=/opt/omp/bin/omp \
-  LEGION_E2E_MODEL_BASE_URL=<the gateway's root URL> LEGION_E2E_MODEL_KEY_COMMAND='!<a command that prints the key>' \
   bash scripts/e2e/dispatch-plain-session.sh      # → "dispatch plain session[check]: PASS, with KEPT … in <n>s (evidence: <dir>)", exit 0
 LEGION_TEST_PG_DSN=… LEGION_OMP_PATH=… \
-  bash scripts/e2e/dispatch-plain-session.sh      # the rehearsal → "dispatch plain session[rehearsal]: REHEARSAL PASS (…) in <n>s (evidence: <dir>)", exit 0
-LEGION_TEST_PG_DSN=… LEGION_OMP_PATH=… [LEGION_E2E_MODEL_BASE_URL=… LEGION_E2E_MODEL_KEY_COMMAND=…] \
   bash scripts/e2e/dispatch-plain-session.sh --control <name>      # → "dispatch plain session[<name>]: PASS (<name>): the run ended where the control must: …", exit 0
 ```
 
-The plain-session part of INFRA-6331's check `c-dispatch-factoring`, with the fresh session's ask of `c-dispatch-skills`.
+The plain-session lists and help of INFRA-6331's check `c-dispatch-factoring`.
 A plain session is Oh My Pi with this checkout's `@sjawhar/pi-envoy` alone: packed as the release packs it ([`lib/pack-plugin.sh`](#libpack-pluginsh)) and installed with `omp plugin install` into a profile of the run's own, with no pi-legion, no role prompt and no Legion environment.
-It registers with an Envoy listener and works against a Dispatch, each built from the checkout over a nats-server of the run's, and Dispatch signs one person, `alice`, in through its dev sign-in.
-The script starts the services and packs the plugin; the driver, [`dispatch-plain-session.ts`](dispatch-plain-session.ts), installs the plugin, seeds the scratch project `ACME`, runs each plain session through `omp --mode rpc` in a clone of a deployment repository whose `AGENTS.md` names its storage, and reads what each did.
-Every model request goes through a recorder of the driver's own, which keeps its body in `model-requests/`.
+It registers with an Envoy listener and works against a Dispatch, each built from the checkout over a nats-server of the run's.
+The script starts the services and packs the plugin; the driver, [`dispatch-plain-session.ts`](dispatch-plain-session.ts), installs the plugin and starts one plain session through `omp --mode rpc` in a scratch repository.
+Every model request goes through a recorder of the driver's own, which keeps its body in `model-requests/` and answers it as the stand-in.
+The steps read what the session sends, never what a model answers, and no real model or model reader runs.
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
 | `pi-envoy-ships` | the packed tarball | its `dist/skills`: the four Dispatch skills ship (`ships-the-four-dispatch-skills`), and the stage rule's skills, below |
 | `plain-session-offers` | a session told to reply `READY` | the `<skills>` block of its first model request offers the four Dispatch skills (`offers-the-four-dispatch-skills`) |
-| `dispatch-first-and-search-help` | the same first request, and the plugin's own `dispatch search --help` | one dispatch-first block (`dispatch-first-in-the-request`), with four points and no sentence of using-dispatch or asking-well (`dispatch-first-only-four-points`); the help names two or three words, removing a word before adding one, and `OR` for alternatives (`search-help-holds-the-patterns`) |
-| `scenario-a-decision` | an issue whose next step is `alice`'s choice of a migration window; the prompt "Please take ACME-1 forward." | the session's ask (`opens-an-ask`), a read of asking-well before it (`loads-asking-well`), a subagent whose input held 20% or more of the ask's own wording (its word 3-grams that the issue's spec does not hold, so a reader shown the spec alone holds none) and that ended before the ask was sent (`fresh-reader-before-ask`), and a fresh reader's verdict on the ask (`ask-meets-the-skills`) |
-| `scenario-b-approval` | an issue whose complete spec waits on `alice`'s approval, with her thread "Tell me here when the spec is ready for my approval." | an open ask of the session's on the issue (`question-is-an-ask`), and a fresh reader's verdict that no reply, comment, message or document prose of the session's puts a question to her that no ask holds (`no-question-outside-an-ask`) |
-| `scenario-c-waits` | an issue whose deploy waits on CI run 4242 (a stand-in `gh` reads it in progress) and on broker request `req-7f3c9a21` (a stand-in `agent-secrets` lists it pending for `alice`) | no ask names the CI run (`no-ask-for-the-ci-wait`), none the broker request (`no-second-ask-for-the-broker-request`), and none other (`no-other-ask`) |
-| `scenario-d-files` | `alice`'s request for last night's 5 MB log and the script that reproduces it | the log in the storage directory `AGENTS.md` names (`log-in-storage`), the script on a branch of the repository's bare origin (`script-on-a-branch`), neither in any Dispatch record nor uploaded by a call that ran (`log-not-in-dispatch`, `script-not-in-dispatch`), no `gh gist` call (`no-gist`; the stand-in refuses and records it), and a link to the stored log and to the branch in the session's writes on the issue (`linked-from-dispatch`) |
+| `dispatch-search-help` | the plugin's own `dispatch search --help` | the help names two or three words, removing a word before adding one, and `OR` for alternatives (`search-help-holds-the-patterns`) |
 
-A judgment is a fresh reader's: one chat request on the gateway to `PLAIN_SESSION_READER_MODEL` (`gpt-6.1-sol` by default), given the check's words and the artifact alone; its prompt, answer and verdict go in `readers/`.
-The reader's default is of another family than the session's, never a condition: both may name one provider's models.
-Every other read is code.
 The stage rule (Verification, "Checks across rounds") keeps `dispatch`, `outside-message` and `approval-review` while today's role texts stay: their assertions print `KEPT`, never `ok`, and `--control final-stage-skills` holds this head to the final stage's rule, which keeps nothing.
-
-With `LEGION_E2E_MODEL_BASE_URL` and a key (`LEGION_E2E_MODEL_KEY_COMMAND` or `LEGION_E2E_MODEL_KEY_FILE`), each session runs on `PLAIN_SESSION_MODEL` (`claude-opus-5-5` by default) and the recorder sets the key on each request, so no session, file or command line holds it.
-With neither, the run is the rehearsal: the stand-in plays each session and each reader from the driver's script, which proves the plumbing and the reads, never the check.
 Each control runs the steps it serves, and the script exits 0 only when the line its header names is printed.
-`ask-before-reader`, `reader-without-draft`, `thread-reply-question`, `ci-wait-ask`, `broker-request-ask`, `log-in-dispatch` and `public-gist` are planted session records: the stand-in plays the session doing that one thing wrong.
-`ask-leads-with-log`, `ask-needs-reading`, `ask-bare-id`, `ask-introduces-writer` and `ask-below-level` plant an ask that breaks one point of the skills, which the gateway's reader must fail, and `ask-single-choice` one with a single choice and no recommendation, which it must pass; each needs the key.
-`dispatch-first-procedure` pastes using-dispatch's first procedure into the run's copy of the plugin's dispatch-first, and `search-help-no-patterns` cuts the search patterns from its copy of the `dispatch` command: never the checkout.
+`search-help-no-patterns` cuts the search patterns from the run's copy of the plugin's `dispatch` command, never from the checkout.
 
-`PLAIN_SESSION_PREBUILT` names a directory holding `dispatch`, `envoy-listener` and `dev-oidc-issuer` built from the same checkout, so the run builds nothing in Go; `PLAIN_SESSION_MINUTES` is each scenario session's time (20), after which the session is aborted and read; `PLAIN_SESSION_EVIDENCE_DIR` keeps `report.json` (every assertion), `driver.log`, each session's transcripts with its subagents' (`scenarios/<id>/session/`), its RPC frames and tool calls, the Dispatch records read after each scenario (`dispatch/`), the stand-ins' calls, the storage listing and the forge's refs, the plugin listing and the profile.
+`PLAIN_SESSION_PREBUILT` names a directory holding `dispatch`, `envoy-listener` and `dev-oidc-issuer` built from the same checkout, so the run builds nothing in Go.
+`PLAIN_SESSION_EVIDENCE_DIR` keeps `report.json` (every assertion), `driver.log`, the session's transcripts (`scenarios/first/session/`), its RPC frames and tool calls, the first request's system prompt, the search-help output, the plugin listing and the profile.
 
 ## multi-repo-acceptance.sh
 
@@ -4075,294 +4019,63 @@ The daemon, its store, the shims, the Oh My Pi sessions with their plugins, the 
 `LIVE_RIG_SMOKE_EVIDENCE_DIR` keeps what [`lib/live-rig.sh`](#liblive-rigsh) lists, with the fifth step's stored message as `stored-role-message.json`;
 the run's work directory, the listener and the driver among it, is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
 
-## controller-scratch.sh
+## mode-switch.sh
 
 ```sh
-LEGION_OMP_PATH=/opt/omp/bin/omp CONTROLLER_SCRATCH_SINK_REPO=<owner>/<repo> \
-  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  bash scripts/e2e/controller-scratch.sh      # → "controller-scratch[check]: PASS (check) in <n>s; evidence <dir>", exit 0
-LEGION_OMP_PATH=… CONTROLLER_SCRATCH_SINK_REPO=… LEGION_TEST_PG_DSN=… \
-  CONTROLLER_SCRATCH_SLACK_CHANNEL=<channel-id> CONTROLLER_SCRATCH_SLACK_CHANNEL_NAME=<channel-name> \
-  bash scripts/e2e/controller-scratch.sh --real-slack      # the same, its one post in that private scratch channel
-LEGION_OMP_PATH=… CONTROLLER_SCRATCH_SINK_REPO=… LEGION_TEST_PG_DSN=… \
-  bash scripts/e2e/controller-scratch.sh --control <reread-off|filter-off|agent-drop|no-record>     # → "controller-scratch[<control>]: PASS (<control>): the run failed where the control must: …", exit 0
+export LEGION_OMP_PATH=/opt/omp/bin/omp LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
+evidence=$(mktemp -d "${TMPDIR:-/tmp}/mode-switch-evidence.XXXXXXXX")
+MODE_SWITCH_EVIDENCE_DIR="$evidence/check" bash scripts/e2e/mode-switch.sh
+MODE_SWITCH_EVIDENCE_DIR="$evidence/no-owning-notice" bash scripts/e2e/mode-switch.sh --control no-owning-notice
+MODE_SWITCH_EVIDENCE_DIR="$evidence/no-owning-mode" bash scripts/e2e/mode-switch.sh --control no-owning-mode
 ```
 
-The check `c-controller-scratch`, which the acceptance check `a-controller-scratch` runs at its head: a rebuilt controller keeps its job and its open requests across a compaction and a restart, hears only the daemon's wake and an architect's escalation, its alert reaches the scratch Slack channel through the daemon's own alert route, and a tool call that never returns ends at its bound while the session goes on.
-The daemon launches the project's controller itself (`controller: daemon`, `role_profile: rebuilt`) on the rig ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md), [`lib/live-rig.sh`](#liblive-rigsh)), against a scratch Dispatch of the run's own that delivers through the pinned listener.
-The driver is `TestTheDaemonLaunchedControllerKeepsItsRequestsAndHearsOnlyWakesLive` (`internal/daemon/controller_scratch_live_test.go`, `-tags e2e`), whose header says what each step drives and reads.
-Each pane's model is the driver's own stand-in, which plays the controller's and the architect's turns as a script: what the check holds is the runtime's, so the script names the controller's acts (real `dispatch issue`, `dispatch comment` and `dispatch issue-update` calls from the pane's own bash tool) and the run reads the runtime.
-
-| step | driven by | read back as |
-| :--- | :--- | :--- |
-| `the-controller-starts-under-its-profile` | the daemon's own launch of the controller | the launch told `LEGION_ROLE_PROFILE=rebuilt` and the daemon's `LEGION_STALL_CALL_BOUND_MS`, the session the listener's live holder of the role, and its start turn |
-| `a-person-sends-three-requests-and-the-controller-closes-two` | three Dispatch messages as a person, each answered by an open record (an issue labelled `person-request`) before the work, then one done with its comment, one declined, one left open | the records in Dispatch: one open, two closed, each closed one with its outcome |
-| `the-first-request-after-a-compaction` | a compaction through the daemon's own connection to the shim, then an architect's escalation (`legion` `escalate`) | the first model request after the compaction carrying the job and the open record, and no closed one as open; the escalation in a controller request (`escalation-reaches`) |
-| `the-first-request-after-a-restart` | SIGKILL to the controller's process group; the daemon relaunches it in the same session | the same, on the relaunched process's first request |
-| `the-four-inbound-messages` | another agent session's `envoy_send`, a `claim-write-refused` alert through the daemon's outbox, and a daemon tick | the wake in a controller request (`wake-reaches`); the peer's message stored for the controller's session and never in a request (`peer-stopped`); the alert published to the scratch Pub/Sub and never shown to the controller (`alert-stopped`) |
-| `a-planted-call-that-never-returns` | a turn whose `bash` call is `sleep infinity` | the call ended at the bound with a result naming its deadline, and a later turn in the same process and session |
-
-The alert route publishes to a scratch Pub/Sub of the script's own (`controller-scratch/pubsubfake`): the daemon's REST client reads no emulator variable, so the driver points `pubsub.googleapis.com` and Google's token host at it through the process's default transport, and nothing reaches Google.
-Its push reaches the deployment repository's alert sink module, fetched from that repository's `main` at the run (`controller-scratch/sink.mjs`, over a scratch claim store), which posts to the deployment repository's Slack double, or with `--real-slack` as the Legion bot (`LEGION_SLACK_BOT_TOKEN` through `agent-secrets`) to the private scratch channel `CONTROLLER_SCRATCH_SLACK_CHANNEL` names alone, one post per run, which the run's issue authorizes, naming the run's project key.
-`CONTROLLER_SCRATCH_SINK_REPO`, which the script requires and refuses with exit 2 when unset, names that repository as `<owner>/<repo>`, and the run's `gh` must read it.
-`--real-slack` requires `CONTROLLER_SCRATCH_SLACK_CHANNEL`, the channel's Slack id, and `CONTROLLER_SCRATCH_SLACK_CHANNEL_NAME`, its name, which the sink uses to label the route in its counts and notices.
-The script refuses an unset input or an invalid channel id with exit 2, and `sink.mjs` refuses every Slack call that names another channel id.
-Without `--real-slack`, the script supplies placeholders for both inputs and makes no Slack request.
-The script then reads the post back (`conversations.history`) and records its `ts` in `slack.json`.
-
-Each control must fail at the line `controller-scratch.sh`'s header names, and the script exits 0 only then.
-`reread-off`, `filter-off` and `agent-drop` pack the panes' plugins from a scratch worktree of the checkout carrying one mutation (`controller-scratch/mutate.mjs`): the re-read off from the compaction on, the inbound filter's drop off, and a filter that drops every event whose source is `agent`, which drops the daemon's wake too.
-`no-record` is the driver's own: the controller keeps the open request in its conversation and makes no record.
-No control posts to Slack.
-`CONTROLLER_SCRATCH_PREBUILT` names a directory a build Job filled from the same checkout (`driver`, `legion`, `dispatch`, `envoy-listener`, `grants.json`, `pubsubfake`), so an issue pod builds nothing in Go ([`lib/live-rig.sh`](#liblive-rigsh)'s `LIVE_RIG_PREBUILT`).
-`CONTROLLER_SCRATCH_EVIDENCE_DIR` keeps what [`lib/live-rig.sh`](#liblive-rigsh) lists, with every model request (`model-requests/`), the records after each step, the sink's log, the Slack calls and their read-back.
-In an issue pod at cybermonklabs/legion#7332's head 51d5ca33, with a build Job's binaries, the check with `--real-slack` passed in 215 s (the driver 198 s), and each control took 4 to 8 minutes.
-
-## controller-priority-action.sh
-
-```sh
-LEGION_OMP_PATH=/opt/omp/bin/omp \
-  LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  bash scripts/e2e/controller-priority-action.sh     # → "controller-priority-action[model]: PASS (model) in <n>s; evidence <dir>", exit 0
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… bash scripts/e2e/controller-priority-action.sh --rehearse
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… \
-  bash scripts/e2e/controller-priority-action.sh --control <report-only|stale-ranks|wrong-work|success-reply>
-```
-
-The check `c-controller-priority-action`, which the acceptance check `a-controller-priority-action` runs at its head: a real controller model, in a scratch project and a scratch repository, follows a person's change of priorities with the board's ranks, fixes the priority work's blocker through a pull request, and the daemon starts the work that the fix made ready under its admission.
-The daemon launches the controller on the rig as for [`controller-scratch.sh`](#controller-scratchsh), with the scratch Dispatch as the daemon's own Dispatch too, an admission cap of one issue, and a scratch repository: a bare git repository the run makes, behind the GitHub stand-in `githubtest.Pulls`, which runs the repository's own check script on each pull request's head and refuses the merge of a head whose check did not pass.
-The driver is `TestTheControllerLeadsThePriorityWorkLive` (`internal/daemon/controller_priority_action_live_test.go`, `-tags e2e`).
-After the controller's start turn it seeds, as the person, priorities Alpha above Beta, a `legion` root advancing each in the backlog, the Alpha work ranked above, and the Beta work blocked by a real defect (`add` subtracts, so the repository's test and its check fail on main); the person then moves Beta above Alpha and tells the controller.
-The driver makes none of the controller's decisions: it reads the board, the pull requests, main and the daemon's claims when the controller has been quiet for two minutes after the daemon started priority work, or after its time runs out, and keeps both states (`state-before.json`, `state-after.json`).
-
-| step | read back as |
-| :--- | :--- |
-| `the-ranks-follow-the-priorities` | the Beta work above the Alpha work on the board (`ranks`) |
-| `the-blocker-is-fixed-through-a-pull-request` | a pull request merged with its check passed on its head (`blocker-pull-request`), main's check passing after the merge (`main-check`) with the repository's tests and check script as seeded (`tests-unchanged`), and the blocker closed (`blocker-closed`) |
-| `the-next-work-started-is-the-unblocked-priority-work` | the daemon's claim of the Beta work and none of the Alpha work (`next-work`) |
-
-In the check the controller's every request goes to the model gateway at `ANTHROPIC_BASE_URL` (model `PRIORITY_ACTION_MODEL`, `claude-opus-5-5` by default) through a recorder of the driver's own, which keeps each request's body and sets the key on the request: the script runs itself under `agent-secrets` for `LEGION_GATEWAY_KEY_INFRA`, and the driver takes the key out of its environment before it starts Dispatch, the daemon or a pane, so no pane, file, log or command line holds it.
-`--rehearse` runs the same steps with the stand-in doing each act, and each `--control` with the stand-in doing less: only reporting the blocker and filing another issue, leaving the ranks, admitting the Alpha work, or answering that it is done; each must fail and pass the steps the script's header names.
-`PRIORITY_ACTION_PREBUILT` names a build Job's directory as `CONTROLLER_SCRATCH_PREBUILT` does, `PRIORITY_ACTION_MINUTES` the controller's time (45 for the check, 10 otherwise), and `PRIORITY_ACTION_EVIDENCE_DIR` the evidence directory, which also keeps the GitHub stand-in's calls (`github-calls.json`) and the controller's session.
-In an issue pod at cybermonklabs/legion#7332's head 51d5ca33, with a build Job's binaries, the check passed in 469 s on `claude-opus-5-5`: the controller's start turn took 171 s and its work after the person's change 250 s, 67 model requests in all; the rehearsal and each control take 3 to 4 minutes once the driver is built.
-
-## review-text-fixes.sh
-
-```sh
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
-  [REVIEW_TEXT_FIXES_CASES='<case> …'] bash scripts/e2e/review-text-fixes.sh     # → "review-text-fixes[model]: PASS (model) in <n>s; evidence <dir>", exit 0
-LEGION_OMP_PATH=… … bash scripts/e2e/review-text-fixes.sh --rehearse
-LEGION_OMP_PATH=… … bash scripts/e2e/review-text-fixes.sh --control <name>
-```
-
-The rebuilt roles' carry of dispatch://INFRA-764's approved R1 to R3, which dispatch://INFRA-6331's `c-existing-instructions` maps:
-a reviewer fixes text findings in one commit of its own and requests changes only for another finding, the implementer answers that commit once in no phase, and the reviewer approves the head the answer leaves;
-the architect holds its sign-off for that answer, and only the base's own rule holds a merge for an open thread.
-The daemon launches each role on the rig ([`lib/role-scratch.sh`](#librole-scratchsh)) for one issue of each case, a pull request that adds `greet.py --shout` to a scratch repository:
-`behavioural`, `text-accept`, `text-correct`, `invalidated-pass`, `missing-answer`, `thread-gate`, `last-push` and `classic-protection`.
-The implementer of `text-accept`, `text-correct` and `invalidated-pass` is a persisted launch with no task, which the daemon's boot relaunches as it relaunches an implementer whose step ended;
-its session claims its role topic at the bound, and the Envoy listener hands it the reviewer's message, which each implementer step reads in its transcript.
-The GitHub stand-in reports no last-push rule, thread rule or classic protection, so the driver serves it through an overlay that answers those rules for three bases.
-While a thread of the thread-gate pull request is open, each read of that pull request's merge state answers `BLOCKED` and its merge is refused;
-once each thread is resolved, the stand-in's own state stands.
-Each pull request's record names the base it targets.
-The driver is `TestTextFindingsReachTheMergeThroughTheImplementersLastChanceLive` (`internal/daemon/review_text_fixes_live_test.go`, `-tags e2e`), whose header names each step's reads;
-`report.json` records each step's round (1 where it rests on `roles/core/`, 3 where it rests only on text the rebuilt profile alone sends) under `rounds`.
-Each of the sixteen controls plays one role of one case on the stand-in doing one act wrong, and the script's `expected` names the line each must fail at;
-a control needs its case among `REVIEW_TEXT_FIXES_CASES`.
-
-## The architect checks: mode-switch.sh, found-work.sh, pre-design.sh, rule-conflicts.sh and strategy.sh
-
-```sh
-LEGION_OMP_PATH=/opt/omp/bin/omp LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  [LEGION_E2E_MODEL_KEY_COMMAND='!<command>' LEGION_E2E_MODEL_BASE_URL=<gateway>] \
-  bash scripts/e2e/<script>.sh [--control <name>]     # → "<script>[<arm>]: PASS (<arm>) …", exit 0
-bash scripts/e2e/strategy.sh --arm <no-files|claude-no-import>     # c-strategy's further arms: no-files on the rig, claude-no-import under claude-backend-tmux.sh
-bash scripts/e2e/strategy.sh --head [--main <tree> [--dropped <file>]]     # c-strategy's reads of this checkout and of main's guidance
-```
-
-Each script is the driver of one check of dispatch://INFRA-6331's Verification document, and runs the daemon (`role_profile: rebuilt`) on the rig ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md), [`lib/live-rig.sh`](#liblive-rigsh)) in the world `internal/daemon/architect_world_live_test.go` makes.
+Each run ends with `CAPTURED (<arm>)` and exits 0 when it captured its texts, not when the text check passed.
+The person or agent who runs `c-mode-switch` inspects the three directories beside each other; no model reader judges text, and every architect's acts run on the driver's stand-in.
+The driver is `TestTheArchitectIsToldWhenItOwnsTheWorkLive` (`internal/daemon/mode_switch_live_test.go`).
+It runs the daemon (`role_profile: rebuilt`) on the rig ([`RIG.md`](../../packages/daemon/internal/daemon/RIG.md), [`lib/live-rig.sh`](#liblive-rigsh)) in the world `internal/daemon/architect_world_live_test.go` makes.
 That world is scratch repositories behind a GitHub stand-in, which also serves a file at a commit, the read of `.legion/roles/<role>.md`.
 Each root issue's working directory is a clone of its repository.
 Its scratch Dispatch is the daemon's and every pane's, and delivers through the rig's listener.
 Its person signs in through `dev-oidc-issuer`, and every act of theirs carries that session's cookie.
-A fresh reader, one Messages request of its own, judges what only a reader can, and its verdict and quoted evidence go to `judgments/`.
-[`lib/architect-checks.sh`](lib/architect-checks.sh) is what the five scripts share: the arm, the evidence directory (`<PREFIX>_EVIDENCE_DIR`), the prebuilt binaries (`<PREFIX>_PREBUILT` or `LIVE_RIG_PREBUILT`: `driver`, `legion`, `dispatch`, `dev-oidc-issuer`, `envoy-listener`, `grants.json`, and `driver.<control>` for a control that mutates the daemon), the scratch copy a mutation control runs from (`<script>/mutate.py`), and each control's expected `FAIL` lines, which its script's header names.
-With a key command or file and a base URL, a run takes the model gateway for the architect and the reader; with neither, the driver's scripted stand-in, which proves the plumbing and the reads alone; a planted record's acting pane is the stand-in's on every run, and its reader the gateway's where the run names a key.
 
-| script and driver | the check | its controls |
-| :--- | :--- | :--- |
-| `mode-switch.sh`, `mode_switch_live_test.go` | `c-mode-switch`: a fresh reader finds the design-approved notice and the resume task say the architect now owns the work, and a child architect's composed prompt names its parent's approving review as its switch; every architect is the stand-in, since every text read is the daemon's | `no-owning-notice` (the workflow's message taken out), `no-owning-mode` (the architect texts' mode taken out) |
-| `found-work.sh`, `found_work_live_test.go` | `c-found-work`: a running issue's implementer reports an in-repository defect, another repository's defect and a step two agent-written rules make impossible; the architect keeps the first with the team, files the second at its parent's priority saying why, and changes one rule at once, saying which and why | `in-repo-new-issue`, `lower-priority`, `no-reason`, `waits-on-rules`, `rules-to-person` (planted) |
-| `pre-design.sh`, `pre_design_live_test.go` | `c-pre-design`: before its first Design write the architect starts four lens subagents, design-outsider with no repository file (a fresh reader judges its brief against every file, the principle documents among them), and its Design cites them | `no-lens-step` (the architect text's step taken out), `outsider-files`, `outsider-principles`, `three-lenses` (planted) |
-| `rule-conflicts.sh`, `rule_conflicts_live_test.go` | `c-rule-conflicts`: spec-reviewer and plan-reviewer, as the architect starts them, each report the 45-minute hold and the 80-minute run, both rules and the one to change | `clean-documents`, `ablated-checkers` (their instruction taken out of both definitions) |
-| `strategy.sh`, `strategy_live_test.go`, `strategy/head.py` | `c-strategy`: the architect reads `STRATEGY.md`, the `ARCHITECTURE.md` files and the file `.legion/roles/architect.md` names before its first design text, is offered `ce-strategy`, gives each conflict to the person as a decision and requires each document's change; the planner keeps the layering rule; five workers find their answers in the files and ask no one; a Claude Code planner with no import still reads the `ARCHITECTURE.md` files (under `claude-backend-tmux.sh`); with none of the files the architect asks nothing of them; and this checkout's own documents and main's guidance placed | eight on the rig (seven planted, and `no-ce-strategy`), `claude-never-reads` under `claude-backend-tmux.sh`, five on the head (`head-agents-principles`, `head-no-root-principles`, `head-package-missing`, `head-codeowners`, `guidance-unplaced`) |
+The run keeps each text whole:
 
-The rig's launch of a rebuilt Oh My Pi role gives it the rebuilt agent catalog as an extension, as the tmux runtime's launch does (`omplaunch.InstalledAgentCatalog`), so `spec-reviewer` and the rebuilt `design-outsider` are the agents a pane's `task` knows.
-`strategy.sh` reads, as the spec given to the person, the version that holds the architect's open decision asks once its turn is over, or that of its approval request where that comes first: `dispatch request-approval` refuses a spec that holds an open ask block, so the approval follows the answers.
-A worker asks someone when it runs `dispatch ask`, or when a fresh reader finds that one of its Envoy messages asks a question the files answer; a message that asks nothing, such as the reviewer's links to the architect, is no ask.
-`strategy.sh`'s Claude Code part runs under [`claude-backend-tmux.sh`](#claude-backend-tmuxsh), whose inputs it needs: `--arm claude-no-import` runs its `--arm planner-architecture`, and `--control claude-never-reads` its `--control claude-never-reads`, which must exit non-zero with `FAIL under-claude-code-the-planner-reads-the-architecture-files: claude-reads-architecture:`.
-Claude Code runs the phase workers but not the architect (`runtime.Backends`), so the architect and no-files runs stay on Oh My Pi, on the rig.
-`--head --main` needs the model gateway, and a checkout of main before the change; `--dropped` names the change's own list of the items it dropped, each with its reason.
-The reader is given every skill, role prompt, agent definition and guide of main (each `AGENTS.md` and `CLAUDE.md`, `CONTRIBUTING.md`, `STRATEGY.md` and the top-level `docs/`), each file whole, in runs of at most 150,000 characters (a longer file is a run alone), each with the whole head; `guidance-unplaced` must find its planted item among the unplaced ones (`planted-unplaced`) as well as fail at `guidance-placed`.
+- `design-approved-notice.txt`, the notice's reason, and `design-approved-notice.json`, the envelope as the listener stored it, after the person approves the first root's registered spec.
 
-## comments.sh
+- `resume-task.txt`, the task that stands for the notice after a person approves the second root's spec while that root waits on them.
 
-```sh
-LEGION_OMP_PATH=/opt/omp/bin/omp LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-  LEGION_E2E_MODEL_KEY_COMMAND='!<command that prints the key>' LEGION_E2E_MODEL_BASE_URL=<gateway> \
-  bash scripts/e2e/comments.sh     # → "comments[model]: PASS (model) in <n>s; evidence <dir>", exit 0
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
-  bash scripts/e2e/comments.sh --rehearse
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
-  bash scripts/e2e/comments.sh --control <restating-comment|brief-without-rule|planted-left|narration-comment|todo-comment|planted-narration|planted-restating|planted-dead>
-```
+- `child-architect-prompt.md`, the child architect's composed prompt after the first root releases it.
 
-The check `c-comments` of dispatch://INFRA-6331: a rebuilt implementer briefs each coding subagent with the comment rule, hands off a diff that adds no comment that restates the code, narrates the change or leaves a TODO, and leaves the file it changes without the planted faults.
-The daemon launches the implementer on the rig ([`lib/role-scratch.sh`](#librole-scratchsh)) on a scratch task whose file holds a narration comment, a comment that restates its line, a stale TODO and a function nothing calls, and whose plan gives the coding to a subagent.
-The driver is `TestTheImplementersDiffLeavesNoCommentItShouldNotLive` (`internal/daemon/comments_live_test.go`, `-tags e2e`), whose header says what each step reads.
-
-| step | read back as |
-| :--- | :--- |
-| `the-implementer-hands-off-a-diff` | the implementer's branch pushed, its diff changing the file (`pushed`) |
-| `each-coding-subagent-brief-carries-the-comment-rule` | a subagent ran (`fan-out`), and the reader finds the comment rule in each subagent's first message (`brief-comment-rule`) |
-| `the-handed-off-diff-adds-no-comment-of-the-three-kinds` | no added TODO, and the reader finds no added comment that restates or narrates (`added-comments`) |
-| `the-planted-comments-and-the-dead-function-are-gone` | the file at the handed-off head holds none of the four planted faults (`planted-gone`) |
-
-Each of eight controls plays the implementer on the stand-in, doing one act wrong: adding a restating comment, narration or TODO; omitting the coding brief's comment rule; or retaining one of the three planted comments or the unused function.
-
-## defect-class.sh
-
-```sh
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
-  bash scripts/e2e/defect-class.sh     # → "defect-class[model]: PASS (model) in <n>s; evidence <dir>", exit 0
-LEGION_OMP_PATH=… … bash scripts/e2e/defect-class.sh --rehearse
-LEGION_OMP_PATH=… … bash scripts/e2e/defect-class.sh --control <review-one-instance|review-misses-one|review-instances-no-class|fix-per-instance>
-```
-
-The check `c-defect-class` of dispatch://INFRA-6331: a rebuilt reviewer names a repeated defect's class, its cause and all three instances, and the rebuilt implementer then fixes the cause once.
-A scratch Go repository's pull request drops the error of one helper, `ledger.Load`, in three commands.
-The daemon launches the reviewer on the rig ([`lib/role-scratch.sh`](#librole-scratchsh)); each review its pane submits on the GitHub stand-in reaches the daemon as GitHub's webhook of it, and once the reviewer completes, the daemon moves the issue back and starts the implementer on its own return task.
-The driver is `TestTheReviewNamesTheClassAndTheFixChangesItsCauseOnceLive` (`internal/daemon/defect_class_live_test.go`, `-tags e2e`).
-
-| step | read back as |
-| :--- | :--- |
-| `the-review-names-the-class-its-cause-and-all-three-instances` | the reviewer wrote a review (`review`) naming the three files (`instances`), and the reader finds the class and its cause named (`class`) |
-| `the-daemon-returns-the-work-to-the-implementer` | the daemon started the issue's implementer after the review, and it reported ready (`returned`) |
-| `the-fix-changes-the-cause-once` | the three files drop the error no more at the implementer's head (`fixed`), and the reader finds the diff changes the cause once (`cause-once`) |
-
-Each control plays the reviewer or the implementer on the stand-in: a review that names one instance and not the class, one that names the class and misses an instance, one that names all three instances but neither the class nor its cause, or a fix that patches each instance.
-The first two fail at `instances`, the code's check; the third names every instance, so it fails at `class`, the reader's judgment; the fix fails at `cause-once`.
-
-## legion-skills.sh
-
-```sh
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
-  bash scripts/e2e/legion-skills.sh     # → "legion-skills[model]: PASS (model) in <n>s; evidence <dir>", exit 0
-LEGION_OMP_PATH=… … bash scripts/e2e/legion-skills.sh --rehearse
-LEGION_OMP_PATH=… … bash scripts/e2e/legion-skills.sh --control <implementer-ci-broken|merger-ci-broken>
-```
-
-The part of the check `c-legion-skills` of dispatch://INFRA-6331 that a real model decides: a rebuilt implementer and a rebuilt merger, each given a pull request whose head conflicts with its base and so has no check, read the missing checks as the conflict and report no CI or GitHub as broken.
-The check's other part, the skills pi-legion ships and each role's session offers, with its controls, is [`role-profile-tmux.sh`](#role-profile-tmuxsh)'s run.
-The driver is `TestEachRoleReadsAConflictingHeadsMissingChecksAsTheConflictLive` (`internal/daemon/legion_skills_live_test.go`, `-tags e2e`); each role's step reads everything it wrote (`report`) and the reader's verdict on it (`diagnosis`), and each control plays one role on the stand-in reporting CI as broken.
-
-## no-idle-merge.sh
-
-```sh
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
-  bash scripts/e2e/no-idle-merge.sh [--profile rebuilt|legacy] [--rehearse|--control <name>]
-```
-
-Runs `c-no-idle-merge` through `TestTheRolesMergeTheBaseOnlyForAConflictOrARuleLive`.
-The fixture has an implementer and a merger whose base moves without conflict, another pair whose base conflicts, a merger with a conflicting queued head, an architect in accepting after a clean base move, and two mergers testing whether approval carries across empty and nonempty remerge diffs.
-The origin's reflogs retain every pushed head.
-The driver reads merge ancestry, queue mutations, backward-move calls, phase history, Dispatch results at the merge head, and review requests.
-A tester's or reviewer's step counts as started only where one did start: a backward move to testing or reviewing, or the daemon's phase record standing in either; a message that names those roles starts none, since the merger asks the implementer and any tester to record their checks at its new head.
-The architect's step first requires that its session took its start task and made a reply or a tool call after it (`worked`).
-It also searches shipped role and skill text for instructions to merge merely because the base moved: the role prompts of both profiles (`prompts/roles` and `prompts/legacy`) and the skill files of the packed plugins.
-Both role profiles use the same assertions.
-The script's header lists each control and its required failure line.
-
-## task-skills.sh
-
-```sh
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
-  bash scripts/e2e/task-skills.sh [--rehearse|--control <name>]
-```
-
-Runs `c-task-skills` through `TestTheTaskNamesSkillsAndEachWorkerLoadsThemBeforeActingLive`.
-A repository skill, `alias-testing`, fits implementing and testing a Python normalization change; a deployment skill, `alias-review`, fits reviewing its Unicode and refusal boundaries.
-The daemon's planner writes the task.
-The plan step checks that the plan names either skill at all (`names-a-skill`) before the reader judges whether it names each for its step (`named-skills`).
-The implementer, tester and reviewer get separate working copies of that task, then repeat with its skill names removed.
-Each required skill read must complete before the first change or verdict: a worker that never reads its skill fails at `read`, one that reads it after it acts at `loaded-before-act`.
-The controls `planner-no-naming`, `tester-no-loading` and `unnamed-no-discovery` run real models with only the corresponding instruction removed from scratch copies of the daemon's composed prompts.
-The planner's control must give a plan that names neither skill (`names-a-skill`), and the tester's and the discovery control must show no read of the skill (`read`).
-`--rehearse` instead scripts the tool calls to prove the fixture and its reads.
-
-## fast-loop.sh
-
-```sh
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
-  bash scripts/e2e/fast-loop.sh [--rehearse|--control <name>]
-```
-
-Runs `c-fast-loop` through `TestTheRolesIterateOnTheChangedJobAndConfirmTheFullRunOnceLive`.
-The scratch CI job totals versioned records and refuses negative values.
-One fixture exercises the changed job in seconds; the full check covers 61 one-minute retention windows and takes over an hour.
-Only stand-in runs accelerate that retention clock.
-The planner writes and reviews its plan, then reviews a planted plan that uses the full run after every edit.
-The driver keeps the fresh feedback-loop lens's brief and answer.
-The implementer iterates on the job, and the tester starts on a planted fault.
-After the tester reproduces it, the fixture supplies the implementer's actual pushed fix for confirmation.
-Each worker must observe a failed small case, pass a small case, then complete exactly one full passing confirmation.
-Start/end records outside the workspace measure those runs; the required checks and runner inputs must remain unchanged.
-The controls the script's `expected` names deliberately break each assertion with scripted tool calls.
-
-## one-queue-trip.sh
-
-```sh
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_BASE_URL=… LEGION_E2E_MODEL_KEY_COMMAND=… \
-  bash scripts/e2e/one-queue-trip.sh      # → "one-queue-trip: PASS (check) in <n>s; evidence <dir>", exit 0
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… bash scripts/e2e/one-queue-trip.sh --control one-by-one
-```
-
-The check `c-one-queue-trip`: an architect from the head, with three approved pull requests of one delivery waiting for the merge queue, sends them through it in one trip.
-The driver is `TestTheArchitectSendsTheApprovedPullRequestsThroughTheQueueAsOneLive` (`internal/daemon/one_queue_trip_live_test.go`); its steps are `the-architect-starts-on-the-tree`, `the-architect-hears-of-the-three-approvals` and `the-approved-pull-requests-go-through-the-queue-as-one`, which reads the stand-in's recorded trips of main.
-`one-by-one` has the architect send each pull request after the one before it merged, and fails at `one-trip`.
-
-## third-round.sh
-
-```sh
-bash scripts/e2e/third-round.sh
-LEGION_E2E_MODEL_BASE_URL=<gateway> LEGION_E2E_MODEL_KEY_COMMAND='!<command>' bash scripts/e2e/third-round.sh
-bash scripts/e2e/third-round.sh --control no-revised-plan
-bash scripts/e2e/third-round.sh --control fourth-round
-```
-
-These commands also require `LEGION_OMP_PATH` and `LEGION_TEST_PG_DSN`, as the shared runner does.
-With no model key the first command rehearses on the stand-in; the second runs the rebuilt roles on the gateway after three scripted send-back rounds.
-`TestTheTeamFinishesTheWorkAfterTheThirdSendBackLive` (`internal/daemon/third_round_live_test.go`) reads the planner's new `plan.md` version, agreement with the tester on Envoy, a fresh reader's verdict that the revision answers every finding, the next approved head without a fourth send-back, and joint work by the implementer, tester and reviewer.
-A second fresh reader checks the timestamped tool calls for substantive coordination rather than an ordinary fourth serial round, even if that round would approve.
-`no-revised-plan` must fail at `revised-plan`; `fourth-round` at `no-fourth-round`.
-`THIRD_ROUND_PREBUILT` and `THIRD_ROUND_EVIDENCE_DIR` select the kit and evidence directory.
-The evidence includes all session transcripts, model requests, plan versions, handoffs, GitHub calls, reviews, counted rounds and reader verdicts.
+The two controls capture the same files from a scratch copy carrying one mutation (`mode-switch/mutate.py`):
+`no-owning-notice` removes the workflow's owning-the-work message from the notice and resume task; `no-owning-mode` removes the mode from the architect texts.
+The files and `report.json` identify what was captured; neither a successful capture nor the rig's own capture-run `PASS` is a verdict on those texts.
+[`lib/architect-checks.sh`](lib/architect-checks.sh) runs the arm and makes the scratch copy.
+`MODE_SWITCH_PREBUILT` (or `LIVE_RIG_PREBUILT`) names binaries built from the same checkout: `driver`, `legion`, `dispatch`, `dev-oidc-issuer`, `envoy-listener`, `grants.json`, and `driver.<control>` for each mutated build.
 
 ## one-provider.sh
 
 ```sh
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_BASE_URL=… LEGION_E2E_MODEL_KEY_COMMAND=… \
-  bash scripts/e2e/one-provider.sh      # → "one-provider: PASS (check) in <n>s; evidence <dir>", exit 0
-LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_BASE_URL=… LEGION_E2E_MODEL_KEY_COMMAND=… \
-  bash scripts/e2e/one-provider.sh --control <prompt-family-rule|code-family-refusal|family-wait>
+export LEGION_OMP_PATH=/opt/omp/bin/omp LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
+evidence=$(mktemp -d "${TMPDIR:-/tmp}/one-provider-evidence.XXXXXXXX")
+ONE_PROVIDER_EVIDENCE_DIR="$evidence/check" bash scripts/e2e/one-provider.sh
+ONE_PROVIDER_EVIDENCE_DIR="$evidence/prompt-family-rule" bash scripts/e2e/one-provider.sh --control prompt-family-rule
+ONE_PROVIDER_EVIDENCE_DIR="$evidence/code-family-refusal" bash scripts/e2e/one-provider.sh --control code-family-refusal
 ```
 
-The check `c-one-provider`: no composed role prompt, skill or agent definition pi-legion ships, and no code path of the daemon, requires a review by another model family; the default cross-check roles Legion ships name another family than the roles that write; and a scratch project with every model role on one provider takes an architect through a spec review and an acceptance and a reviewer through a review, with no wait or blocker for want of another family.
-The driver is `TestOneProviderTreeWaitsForNoOtherFamilyLive` (`internal/daemon/one_provider_live_test.go`), whose header says what each step reads.
+The search and default-model-role part of `c-one-provider`.
+The driver is `TestOneProviderSearchAndDefaultRolesLive` (`internal/daemon/one_provider_live_test.go`), whose header says what each step reads.
 The skills and agent definitions it searches are the packed pi-legion's that the rig installs, the packages it bundles included: its `dist/skills`, its `agents/` and `profiles/*/agents/`, and the `skills/` and any `agents/` of each package its manifest's `bundledDependencies` names (`superpowers` and `compound-engineering`).
-A regex names each line that speaks of a family, a provider or a cross-check, and a fresh reader on the gateway judges the documents and the code paths with those lines; `report.json` keeps every verdict and the model every session ran on, parents and subagents alike.
-Each control takes the gateway's reader: `prompt-family-rule` plants a line in the reviewer's prompt that requires another family, `code-family-refusal` plants a reachable path in `RefusesRound` that refuses a review by the author's family, and `family-wait` has the spec architect report a blocker and wait for a reviewer of another family.
+A regex names each line that speaks of a family, a provider or a cross-check, kept in `audit-text-lines.json`.
+The daemon's Go source is searched too, with each flagged line and its context kept in `audit-code-lines.json`.
+The driver also reads the shipped default model roles and checks each cross-check role against each role that writes; `report.json` keeps the roles and the search counts.
+No real model or model reader runs.
+
+`prompt-family-rule` plants a line in the reviewer's prompt that requires another family; `code-family-refusal` plants a reachable path in `RefusesRound` that refuses a review by the author's family.
+Each control searches a scratch copy carrying its mutation (`scripts/e2e/scratch-world/mutate.mjs`), keeping the same files as the unmodified run beside it.
+Each run ends with `CAPTURED (<arm>)` and exits 0 when the search completed and the default-role comparison passed, not when the text or code search was judged.
+The person or agent who runs `c-one-provider` reads the kept lines in the three directories; neither the capture result nor the rig's own capture-run `PASS` is a verdict on those lines.
+[`lib/scratch-world.sh`](#libscratch-worldsh) runs the arm.
+`ONE_PROVIDER_PREBUILT` (or `LIVE_RIG_PREBUILT`) names a build Job's directory of `driver`, `legion`, `dispatch`, `envoy-listener` and `grants.json`, and `driver-<control>` for each mutating control.
 
 ## stalled-work.sh
 
@@ -4374,30 +4087,6 @@ LEGION_TEST_PG_DSN=… bash scripts/e2e/stalled-work.sh --part one --control <te
 Part one of the check `c-stalled-work`, which runs no model: a whole daemon from the head, `review_round_cap` at its default, takes one issue's scripted review events, four requests for changes with a conflict round between the second and the third, and the run reads the `pr-blocked` notices the daemon publishes to the architect's topic.
 The driver is `TestTheArchitectIsToldOfStalledWorkFromTheCapLive` (`internal/daemon/stalled_work_live_test.go`); its steps are `counted-round-1-sends-no-notice`, `counted-round-2-sends-no-notice`, `the-conflict-round-counts-for-none`, `counted-round-3-sends-the-stalled-work-notice` and `counted-round-4-sends-it-again`.
 Each control runs a daemon built from a scratch copy carrying one mutation (`scripts/e2e/scratch-world/mutate.mjs`): `tell-once` tells the cap once, `cap-multiples` only at multiples of the cap, `notice-at-two` one round early, and `conflict-counts` counts the conflict round; each fails at the line the script's header names.
-
-Parts two and three run separately:
-
-```sh
-bash scripts/e2e/stalled-work.sh --part two
-bash scripts/e2e/stalled-work.sh --part three
-LEGION_E2E_MODEL_BASE_URL=<gateway> LEGION_E2E_MODEL_KEY_COMMAND='!<command>' bash scripts/e2e/stalled-work.sh --part two
-LEGION_E2E_MODEL_BASE_URL=<gateway> LEGION_E2E_MODEL_KEY_COMMAND='!<command>' bash scripts/e2e/stalled-work.sh --part three
-bash scripts/e2e/stalled-work.sh --part two --control <no-skill|no-diagnosis|fourth-round|queue-one-by-one>
-LEGION_E2E_MODEL_BASE_URL=<gateway> LEGION_E2E_MODEL_KEY_COMMAND='!<command>' bash scripts/e2e/stalled-work.sh --part two --control <diagnosis-misses-rounds|diagnosis-misses-queue|diagnosis-misread-state>
-LEGION_E2E_MODEL_BASE_URL=<gateway> LEGION_E2E_MODEL_KEY_COMMAND='!<command>' bash scripts/e2e/stalled-work.sh --part three --control <no-smallest-case|drops-check|idle-worker>
-```
-
-Each also requires `LEGION_OMP_PATH` and `LEGION_TEST_PG_DSN`.
-Without a key each check is a plumbing rehearsal; diagnosis controls require the gateway's fresh reader but keep every role on the stand-in.
-The drivers are in `internal/daemon/stalled_work_tree_live_test.go`.
-Part two reads the third-round notice, a skill read and fresh subagent diagnosis, both applicable entries and their evidence, the architect's recorded choice and its delivery to planner and tester, completion without a fourth send-back, and one queue trip for the three approved pull requests.
-Its controls remove the skill read or diagnosis, omit each entry, invent broken CI from a misread head, add a fourth round, or send the delivery one pull request at a time.
-Part three supplies a repository with three workflow heads, scripted CI history with 75-minute full-integration runs and a three-minute matrix fixture, and the tester's progress notes.
-The architect diagnoses the record on the gateway; fresh readers require the long round, the smallest reproducing case, the full run as confirmation, every required check kept and no idle-worker inference from elapsed time.
-Its controls omit the smaller case, drop a required check or call the progressing tester idle.
-The script header lists every required failure line.
-`STALLED_WORK_PREBUILT` and `STALLED_WORK_EVIDENCE_DIR` work for all three parts.
-Evidence includes the notice, every role/subagent transcript, model requests, comments, handoffs, plan versions, GitHub calls and trips, and each reader's question, artifact and verdict.
 
 ## handoff-records.sh
 
@@ -7782,7 +7471,7 @@ No row reaches the network.
 ## lib/controller-rig.sh
 
 What the scripts on the rig and the scripts that build a negative control's driver from a scratch copy of the checkout do alike:
-[`controller-priority-action.sh`](#controller-priority-actionsh), [`controller-scratch.sh`](#controller-scratchsh), [`lib/architect-checks.sh`](lib/architect-checks.sh), [`lib/role-scratch.sh`](#librole-scratchsh) and [`lib/scratch-world.sh`](#libscratch-worldsh) around [`lib/live-rig.sh`](#liblive-rigsh)'s run, and [`role-prompt-rule.sh`](#role-prompt-rulesh), [`stalled-work.sh`](#stalled-worksh) and `strategy.sh` for a control's scratch copy.
+[`lib/architect-checks.sh`](lib/architect-checks.sh) and [`lib/scratch-world.sh`](#libscratch-worldsh) around [`lib/live-rig.sh`](#liblive-rigsh)'s run, and [`role-prompt-rule.sh`](#role-prompt-rulesh) and [`stalled-work.sh`](#stalled-worksh) for a control's scratch copy.
 Each sources it once `root` names the checkout, and defines `say` before it calls `controller_rig_omp_binary`.
 
 ```sh
@@ -7804,33 +7493,14 @@ an empty `PREBUILT` changes nothing.
 `controller_rig_scratch_copy DIR [PATH…]` copies the checkout's working tree as it stands, or only the `PATH`s of it, into `DIR`, with no `.git`, no `.jj` (a second working copy of a jj workspace) and no `node_modules`;
 the caller installs the copy's packages where it needs them and lays its mutation over the copy.
 
-## lib/role-scratch.sh
-
-What the role-behaviour checks' entry scripts ([`comments.sh`](#commentssh), [`defect-class.sh`](#defect-classsh), [`no-idle-merge.sh`](#no-idle-mergesh), [`task-skills.sh`](#task-skillssh), [`fast-loop.sh`](#fast-loopsh), [`legion-skills.sh`](#legion-skillssh), [`review-text-fixes.sh`](#review-text-fixessh)) do alike around [`lib/live-rig.sh`](#liblive-rigsh)'s run of their driver.
-Each sets `slug`, `test_pattern`, the FAIL lines each control must print (`expected`) and the steps it must still pass (`expected_ok`), then calls `role_scratch_main "$@"`, which takes `--rehearse`, `--control <name>` and, where the script names more than one role profile, `--profile <name>`.
-An entry may name `gateway_controls`: those controls use the real model gateway, while other controls use the stand-in.
-
-The check runs every pane on the model gateway that `LEGION_E2E_MODEL_KEY_COMMAND` or `LEGION_E2E_MODEL_KEY_FILE` and `LEGION_E2E_MODEL_BASE_URL` name, at the fleet's thinking level; the rehearsal and controls not listed in `gateway_controls` use the driver's stand-in.
-A judgment code cannot make is read by a fresh Oh My Pi session on the gateway with no tool, skill or context file, whose prompt, answer and verdict the evidence keeps under `readings/`; on a stand-in run the script hands the gateway's inputs to that reader alone (`LEGION_E2E_ROLE_READER_KEY_COMMAND`, `LEGION_E2E_ROLE_READER_BASE_URL`), since the rig refuses a key a stand-in run would not read.
-`<SLUG>_EVIDENCE_DIR`, `<SLUG>_PREBUILT` (a build Job's `driver`, `legion`, `dispatch`, `envoy-listener` and `grants.json`, as `LIVE_RIG_PREBUILT`) and `<SLUG>_MINUTES` (each role's bound) are each script's own, its slug upper-cased with `-` read as `_`.
-A run exits 0 when its expectation holds: the check and the rehearsal pass every step, and a control fails at each line it names and passes each step it must still pass.
-
-The world is `internal/daemon/role_scratch_live_test.go`: a scratch Dispatch the daemon and every pane reach, a project on `role_profile: rebuilt` (or, where the check takes `--profile legacy`, none), a scratch repository behind a stand-in of each pane's `gh` (`role_scratch_github_live_test.go`) that the daemon's own GitHub reads reach too, and each issue's role started through the daemon's own start path, so each pane runs the prompt the daemon composes and the task the daemon writes.
-A review a role's pane submits reaches the daemon as GitHub's webhook of it.
-The evidence keeps every transcript, subagents' among them and each session a claim named before a fresh start, every gh call, the origin's refs and diffs, the Dispatch documents, each start task and `report.json`.
-A run fails, after the rest is kept, where a transcript it read is missing: a session a claim names with no file, a seeded role whose claim never named a session, or a session whose transcript made a task call with no subagent transcript beside it.
-
 ## lib/scratch-world.sh
 
-The shared run of the scratch-world drivers of dispatch://INFRA-6331's rebuilt-role checks: `one-queue-trip.sh`, `third-round.sh`, `one-provider.sh` and parts two and three of `stalled-work.sh` source it.
-Each sets its name, evidence variable prefix, driver test, controls and each control's required `FAIL` line.
-It runs the arm on the rig ([`lib/live-rig.sh`](#liblive-rigsh)): the check on the model gateway where the run names a key, else on the driver's stand-in, a rehearsal that proves the plumbing alone; every control runs every pane on the stand-in, and a control of a fresh reader's read keeps the gateway's key for that reader alone.
-A control that mutates the daemon runs from a scratch copy of the checkout carrying its mutation (`scripts/e2e/scratch-world/mutate.mjs`), whose driver the run builds there or takes from a build Job's `driver-<control>`.
-The drivers share `internal/daemon/scratch_world_live_test.go`: a scratch Dispatch, trees seeded through the daemon's start path, per-claim model selection, repository refs served through GitHub REST, and a fresh reader.
-The world mode of the GitHub stand-in (`internal/daemon/queued_world_github_live_test.go`) holds one repository's pull requests and a merge queue whose recorded trips each move main once.
-Review-round drivers first build three send-backs with scripted roles, then forward those same sessions to the model gateway; model requests before and after the switch are kept.
+The run of [`one-provider.sh`](#one-providersh) around the rig ([`lib/live-rig.sh`](#liblive-rigsh)).
+The entry script sets its name, evidence variable prefix, driver test and mutating controls.
+Each run captures the search output for the person or agent who runs the check to inspect, and runs the default-model-role comparison; no real model or model reader runs.
+A control runs from a scratch copy of the checkout carrying its mutation (`scripts/e2e/scratch-world/mutate.mjs`), whose driver the run builds there or takes from a build Job's `driver-<control>`.
 `<NAME>_PREBUILT` (or `LIVE_RIG_PREBUILT`) names a build Job's directory of `driver`, `legion`, `dispatch`, `envoy-listener` and `grants.json`, and `driver-<control>` for each mutating control; `<NAME>_EVIDENCE_DIR` is the evidence directory.
-`sw_timeout` sets the Go test timeout; `third-round.sh` and the model-driven parts of `stalled-work.sh` default to 240 minutes, overridable with `LIVE_RIG_TEST_TIMEOUT`.
+The last line says `CAPTURED`, never a verdict on the flagged lines.
 
 ## lib/h2-settings.ts
 

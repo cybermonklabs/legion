@@ -751,22 +751,3 @@ func clockAt(at time.Time) string {
 	}
 	return at.UTC().Format("15:04:05.000Z")
 }
-
-// holds ends the step at assertion where ok is false.
-func (r *rig) holds(ok bool, assertion, format string, args ...any) {
-	r.t.Helper()
-	if !ok {
-		r.fails(assertion, format, args...)
-	}
-}
-
-// keepTranscript copies token's current session file into the controller proof's evidence.
-func (r *rig) keepTranscript(token claim.Token) {
-	held, ok := r.heldClaim(token)
-	if !ok || held.SessionFile == "" {
-		return
-	}
-	if body, err := os.ReadFile(held.SessionFile); err == nil {
-		writeProofFile(r.t, filepath.Join(r.evidence, "controller-session.jsonl"), string(body))
-	}
-}

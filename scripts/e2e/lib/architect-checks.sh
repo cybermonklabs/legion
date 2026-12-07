@@ -1,57 +1,44 @@
 # shellcheck shell=bash
-# What the drivers of dispatch://INFRA-6331's architect checks do alike: pre-design.sh,
-# rule-conflicts.sh, mode-switch.sh, found-work.sh and strategy.sh. Sourced, never run.
+# What mode-switch.sh, the driver of dispatch://INFRA-6331's check c-mode-switch, does around the
+# rig's run. Sourced, never run.
 #
 # The entry script sets, then calls arch_check_main "$@" as its last command:
 #
 #   root          the checkout
-#   arch_name     the script's name and evidence prefix (rule-conflicts)
-#   arch_prefix   its variables' prefix (RULE_CONFLICTS: RULE_CONFLICTS_EVIDENCE_DIR, _PREBUILT)
+#   arch_name     the script's name and evidence prefix (mode-switch)
+#   arch_prefix   its variables' prefix (MODE_SWITCH: MODE_SWITCH_EVIDENCE_DIR, _PREBUILT)
 #   arch_pattern  the driver's -test.run
 #   arch_arm_env  the variable the driver reads the arm from
-#   arch_expect   an associative array: each control's name, and the FAIL lines its run must
-#                 print, each `<step> at <assertion>`, separated by `|`
-#   arch_mutated  an associative array: each control that runs from a scratch copy of the checkout
-#                 with its one mutation (<arch_name>/mutate.py <copy> <control>), the value `plugin`
-#                 where the mutation is of what the panes load, or `daemon` where it is of the
-#                 daemon the driver runs, whose prebuilt driver is then driver.<control>
+#   arch_mutated  an associative array: each control, which runs from a scratch copy of the
+#                 checkout with its one mutation (<arch_name>/mutate.py <copy> <control>), the
+#                 value `daemon` where the mutation is of the daemon the driver runs, whose
+#                 prebuilt driver is then driver.<control>
 #
-# Each run exits 0 only when its expectation holds: the check's run passes every step, and a
-# control's run prints each FAIL line arch_expect names for it. Inputs: LEGION_TEST_PG_DSN and
-# LEGION_OMP_PATH, as lib/live-rig.sh reads them; the model gateway as lib/live-rig.sh reads it
-# (LEGION_E2E_MODEL_KEY_COMMAND or LEGION_E2E_MODEL_KEY_FILE, LEGION_E2E_MODEL_BASE_URL,
-# LEGION_E2E_MODEL); <PREFIX>_EVIDENCE_DIR, optional; <PREFIX>_PREBUILT or LIVE_RIG_PREBUILT,
-# optional, a directory a build Job filled from this same checkout (driver, legion, dispatch,
-# dev-oidc-issuer, envoy-listener, grants.json, and driver.<control> for each control that mutates
-# the daemon), so the run builds nothing in Go.
+# Each run captures texts that no model reads: the person or agent who runs the check reads them.
+# The check's run captures them from this checkout, and a control's run from its mutated copy. A
+# run exits 0 when its driver passed every step, each of which fails only where the run could not
+# capture its text, and its last line says CAPTURED, never PASS. Every pane runs on the driver's
+# scripted stand-in, so the run unsets any model key it is given. Inputs: LEGION_TEST_PG_DSN and
+# LEGION_OMP_PATH, as lib/live-rig.sh reads them; <PREFIX>_EVIDENCE_DIR, optional; <PREFIX>_PREBUILT or
+# LIVE_RIG_PREBUILT, optional, a directory a build Job filled from this same checkout (driver,
+# legion, dispatch, dev-oidc-issuer, envoy-listener, grants.json, and driver.<control> for each
+# control that mutates the daemon), so the run builds nothing in Go.
 
 # arch_check_main ARGS: the whole run.
 arch_check_main() {
   local arm=check
-  # arch_passes, optional: an associative array of the check's own further arms, each run with
-  # --arm <name> and held to pass as the check is.
-  declare -p arch_passes >/dev/null 2>&1 || declare -gA arch_passes=()
   while [ $# -gt 0 ]; do
     case $1 in
       --control)
-        if [ -z "${2:-}" ] || [ -z "${arch_expect[${2:-none}]+set}" ]; then
-          echo "FAIL setup: --control takes one of ${!arch_expect[*]}, not '${2:-}'" >&2
-          exit 2
-        fi
-        arm=$2
-        shift 2
-        ;;
-      --arm)
-        # An arm of the check's own that must pass, as the check does (arch_passes).
-        if [ -z "${2:-}" ] || [ -z "${arch_passes[${2:-none}]+set}" ]; then
-          echo "FAIL setup: --arm takes one of ${!arch_passes[*]}, not '${2:-}'" >&2
+        if [ -z "${2:-}" ] || [ -z "${arch_mutated[${2:-none}]+set}" ]; then
+          echo "FAIL setup: --control takes one of ${!arch_mutated[*]}, not '${2:-}'" >&2
           exit 2
         fi
         arm=$2
         shift 2
         ;;
       *)
-        echo "FAIL setup: unknown argument '$1': this script takes --control <name> or --arm <name>" >&2
+        echo "FAIL setup: unknown argument '$1': this script takes --control <name>" >&2
         exit 2
         ;;
     esac
@@ -61,12 +48,11 @@ arch_check_main() {
   [ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/$arch_name-$arm-evidence.XXXXXXXX")
   mkdir -p "$evidence"
   local prebuilt=${!prebuilt_var:-${LIVE_RIG_PREBUILT:-}}
-  local model=either
   local mutated=${arch_mutated[$arm]:-}
   arch_evidence=$evidence arch_arm=$arm
   arch_kit=$(mktemp -d "${TMPDIR:-/tmp}/$arch_name-kit.XXXXXXXX")
   trap 'rm -rf "$arch_kit"' EXIT
-  arch_say "evidence $evidence; head $(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown); model $model; prebuilt ${prebuilt:-none}; mutation ${mutated:-none}"
+  arch_say "evidence $evidence; head $(git -C "$root" rev-parse HEAD 2>/dev/null || echo unknown); model standin; prebuilt ${prebuilt:-none}; mutation ${mutated:-none}"
   if [ -n "$prebuilt" ]; then
     local name
     for name in driver legion dispatch dev-oidc-issuer envoy-listener grants.json; do
@@ -94,10 +80,10 @@ arch_check_main() {
     fi
   fi
 
-  local expect=pass status=0
-  if [ "$arm" != check ] && [ -z "${arch_passes[$arm]+set}" ]; then expect=fail; fi
+  local status=0
   (
     controller_rig_unset_session
+    unset LEGION_E2E_MODEL_KEY_COMMAND LEGION_E2E_MODEL_KEY_FILE
     export GOMAXPROCS=${GOMAXPROCS:-2}
     export "$arch_arm_env=$arm"
     controller_rig_prebuilt "$prebuilt" "$run_root"
@@ -106,24 +92,14 @@ arch_check_main() {
     export LEGION_E2E_REPO_ROOT=$run_root
     # shellcheck source-path=SCRIPTDIR source=live-rig.sh
     . "$root/scripts/e2e/lib/live-rig.sh"
-    live_rig_proof "$arch_name $arm" "$arch_name-$arm" "$arch_pattern" "$rig_evidence" "$expect" "$model"
+    live_rig_proof "$arch_name $arm capture" "$arch_name-$arm" "$arch_pattern" "$rig_evidence" pass standin
   ) || status=$?
   arch_say "the rig's run exited $status (its transcript: $evidence/transcript.log)"
   local failed
   failed=$(grep -E '^FAIL [a-z0-9-]+ at ' "$evidence/proof.log" 2>/dev/null || true)
-  arch_say "the steps that failed: ${failed//$'\n'/; }"
-  if [ "$expect" = pass ]; then
-    [ "$status" -eq 0 ] || arch_die "the $arm run failed ($status); see $evidence/proof.log" "$status"
-    arch_say "PASS ($arm); evidence $evidence"
-    return 0
-  fi
-  local want line
-  IFS='|' read -r -a want <<<"${arch_expect[$arm]}"
-  for line in "${want[@]}"; do
-    grep -qF -- "FAIL $line (" "$evidence/proof.log" 2>/dev/null ||
-      arch_die "the control $arm did not fail where it must: no line \"FAIL $line\" in $evidence/proof.log"
-  done
-  arch_say "PASS ($arm): the run failed where the control must: ${arch_expect[$arm]//|/; }"
+  [ -z "$failed" ] || arch_say "the steps that failed: ${failed//$'\n'/; }"
+  [ "$status" -eq 0 ] || arch_die "the $arm run did not capture its texts ($status); see $evidence/proof.log" "$status"
+  arch_say "CAPTURED ($arm): the texts and report.json are in $evidence, for the person or agent who runs the check to read; no model read them"
 }
 
 # arch_copy DIR: a scratch copy of the checkout (lib/controller-rig.sh's controller_rig_scratch_copy)

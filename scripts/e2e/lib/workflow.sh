@@ -131,18 +131,18 @@ wait_for_architect() {
   until_true 300 "live architect on $1 to register" architect_is_live "$1"
   assert_claim_endpoints "$1" architect
 }
-# architect_registers_gate ISSUE LABEL [SECONDS] waits for a root's architect to register its gate
-# on its own. The proof prompts it with nothing: from the task its start carries and the daemon's
+# architect_registers_gate ISSUE LABEL waits for a root's architect to register its gate on its
+# own. The proof prompts it with nothing: from the task its start carries and the daemon's
 # catch-up notice it writes the
 # spec (requesting approval when the design gate is armed) and registers the gate. The registration
 # must name the one primary artifact Dispatch created, so a real agent cannot register an unrelated
-# document. SECONDS bounds the wait for the registration, 900 where it is empty or not given.
+# document.
 architect_registers_gate() {
   local issue=$1 label=$2 artifact
   artifact=$(dispatch_get "issues/$issue" | jq -er .primary_artifact_id)
   wait_for_architect "$issue"
   until_true 300 "$label architect to be given its catch-up notice" notice_delivered "$issue" architect "$(notice_needle catch-up "$issue")"
-  until_true "${3:-900}" "$label architect to register primary artifact $artifact on its own" gate_registered "$issue" "$artifact"
+  until_true 900 "$label architect to register primary artifact $artifact on its own" gate_registered "$issue" "$artifact"
 }
 
 # A delivered notice is rendered into the receiving agent's session as the listener's envelope,

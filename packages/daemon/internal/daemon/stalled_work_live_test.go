@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The driver of part one of scripts/e2e/stalled-work.sh, dispatch://INFRA-6331's check
-// c-stalled-work; its parts two and three are stalled_work_tree_live_test.go's.
+// c-stalled-work.
 //
 // Part one (TestTheArchitectIsToldOfStalledWorkFromTheCapLive) feeds one issue scripted review
 // events through a whole daemon from the head, in a scratch project under `role_profile: rebuilt`

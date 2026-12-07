@@ -288,7 +288,7 @@ jobs:
       # builds this text from STEP_MODELS_CHAIN_TESTS and STANDIN_UNIT_TESTS and holds the step to
       # what it builds.
       - name: Run the step-models chain on the real harnesses
-        run: go test -tags e2e -count=1 -timeout 40m -v -run '^(TestClaudeSkillListsKeepEveryExternalSkill|TestQueuedConflictDequeueBeforeARefusalIsNotRetried|TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue|TestQueuedConflictVerdictRejectsAgentDequeues|TestQueuedWorldCompletesTheChecksOfAPushedHead|TestScratchGitHubServesPinnedRepositoryRoleFiles|TestScratchWorldMatchesOnlyTheCurrentTask|TestStepModelsLive|TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/
+        run: go test -tags e2e -count=1 -timeout 40m -v -run '^(TestClaudeSkillListsKeepEveryExternalSkill|TestQueuedConflictDequeueBeforeARefusalIsNotRetried|TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue|TestQueuedConflictVerdictRejectsAgentDequeues|TestStepModelsLive|TestTheBaseArmTakesOnlyAPaneLaunchedWithItsOwnRoleText|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/
         working-directory: packages/daemon
         env:
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log

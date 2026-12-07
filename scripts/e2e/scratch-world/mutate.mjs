@@ -1,7 +1,7 @@
 // mutate.mjs ROOT CONTROL applies one negative control's mutation to the scratch copy of the
-// checkout at ROOT, which lib/scratch-world.sh makes for that control alone and builds the control's
-// driver from (or a build Job builds driver-<control> from). It never touches the checkout the
-// script runs from. Each mutation replaces exact lines of the daemon's source, each of which must
+// checkout at ROOT, which stalled-work.sh or lib/scratch-world.sh makes for that control alone and
+// builds the control's driver from (or a build Job builds driver-<control> from). It never touches
+// the checkout the script runs from. Each mutation replaces exact lines of the daemon's source, each of which must
 // occur exactly once, so a head that moved a line fails the control here rather than running it
 // unmutated.
 //

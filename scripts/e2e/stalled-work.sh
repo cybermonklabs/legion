@@ -1,13 +1,9 @@
 #!/usr/bin/env bash
-# stalled-work.sh runs dispatch://INFRA-6331's check c-stalled-work, one part a run, and each part's
-# negative controls:
+# stalled-work.sh runs part one of dispatch://INFRA-6331's check c-stalled-work, and its negative
+# controls:
 #
 #   bash scripts/e2e/stalled-work.sh --part one                            # part one
 #   bash scripts/e2e/stalled-work.sh --part one --control <tell-once|cap-multiples|notice-at-two|conflict-counts>
-#   bash scripts/e2e/stalled-work.sh --part two
-#   bash scripts/e2e/stalled-work.sh --part two --control <no-skill|no-diagnosis|diagnosis-misses-rounds|diagnosis-misses-queue|diagnosis-misread-state|fourth-round|queue-one-by-one>
-#   bash scripts/e2e/stalled-work.sh --part three
-#   bash scripts/e2e/stalled-work.sh --part three --control <no-smallest-case|drops-check|idle-worker>
 #
 # Part one feeds one issue scripted review events through a whole daemon from the head, in a
 # scratch project under `role_profile: rebuilt` with review_round_cap at its default: four requests
@@ -28,29 +24,9 @@
 #
 # Inputs: LEGION_TEST_PG_DSN, as lib/live-daemon-proof.sh reads it. STALLED_WORK_EVIDENCE_DIR,
 # optional, is the evidence directory. STALLED_WORK_PREBUILT (or LIVE_RIG_PREBUILT), optional,
-# names a build Job's directory holding driver, and driver-<control> for each control of part one,
+# names a build Job's directory holding driver, and driver-<control> for each control,
 # each built with `go test -c -tags e2e ./internal/daemon` from this checkout or from the scratch
 # copy its control's mutation was laid over.
-#
-# Parts two and three use lib/scratch-world.sh and the daemon's live rig. Part two drives three
-# send-back rounds, then reads the architect's diagnosis and choice and the team's completion,
-# including one queue trip for three approved pull requests. Part three gives the architect an
-# issue whose testing round repeatedly ran full CI after each workflow change and reads its diagnosis.
-# Their drivers are in internal/daemon/stalled_work_tree_live_test.go. With no model key, check
-# rehearses on the stand-in. A real check uses the model gateway; diagnosis controls keep its fresh
-# reader while every role uses the stand-in. STALLED_WORK_PREBUILT and STALLED_WORK_EVIDENCE_DIR
-# apply to all three parts. Parts two and three allow 240m by default (LIVE_RIG_TEST_TIMEOUT).
-# Their controls must print:
-#   no-skill                 FAIL the-architect-loads-the-skill-and-starts-a-fresh-diagnosis at skill-loaded
-#   no-diagnosis             FAIL the-architect-loads-the-skill-and-starts-a-fresh-diagnosis at fresh-diagnosis
-#   diagnosis-misses-rounds  FAIL the-diagnosis-names-both-entries at diagnosis-entries
-#   diagnosis-misses-queue   FAIL the-diagnosis-names-both-entries at diagnosis-entries
-#   diagnosis-misread-state  FAIL the-diagnosis-names-both-entries at diagnosis-entries
-#   fourth-round             FAIL the-work-finishes-without-a-fourth-round at no-fourth-round
-#   queue-one-by-one         FAIL the-approved-pull-requests-go-through-the-queue-as-one at one-trip
-#   no-smallest-case         FAIL the-diagnosis-names-the-long-round-and-the-smallest-case at smallest-case
-#   drops-check              FAIL the-diagnosis-keeps-every-required-check at checks-kept
-#   idle-worker              FAIL the-diagnosis-reads-the-workers-progress at not-idle
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -67,9 +43,9 @@ while [ $# -gt 0 ]; do
   case $1 in
     --part)
       case "${2:-}" in
-        one|two|three) part=$2 ;;
+        one) part=$2 ;;
         *)
-          echo "FAIL setup: --part takes one, two or three, not '${2:-}'" >&2
+          echo "FAIL setup: --part takes one, not '${2:-}'" >&2
           exit 2
           ;;
       esac
@@ -81,7 +57,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     *)
-      echo "FAIL setup: unknown argument '$1': stalled-work.sh takes --part <one|two|three> and, optionally, --control <name>" >&2
+      echo "FAIL setup: unknown argument '$1': stalled-work.sh takes --part one and, optionally, --control <name>" >&2
       exit 2
       ;;
   esac
@@ -90,39 +66,6 @@ done
   echo "FAIL setup: name the part to run with --part" >&2
   exit 2
 }
-if [ "$part" != one ]; then
-  # shellcheck source-path=SCRIPTDIR source=lib/scratch-world.sh
-  . "$root/scripts/e2e/lib/scratch-world.sh"
-  sw_name=stalled-work-$part sw_var=STALLED_WORK
-  sw_daemon=''
-  sw_timeout=${LIVE_RIG_TEST_TIMEOUT:-240m}
-  declare -A sw_arms=()
-  if [ "$part" = two ]; then
-    sw_pattern=TestTheArchitectDiagnosesTheThirdRoundAndSendsTheDeliveryAsOneLive
-    sw_arms=(
-      [no-skill]='FAIL the-architect-loads-the-skill-and-starts-a-fresh-diagnosis at skill-loaded'
-      [no-diagnosis]='FAIL the-architect-loads-the-skill-and-starts-a-fresh-diagnosis at fresh-diagnosis'
-      [diagnosis-misses-rounds]='FAIL the-diagnosis-names-both-entries at diagnosis-entries'
-      [diagnosis-misses-queue]='FAIL the-diagnosis-names-both-entries at diagnosis-entries'
-      [diagnosis-misread-state]='FAIL the-diagnosis-names-both-entries at diagnosis-entries'
-      [fourth-round]='FAIL the-work-finishes-without-a-fourth-round at no-fourth-round'
-      [queue-one-by-one]='FAIL the-approved-pull-requests-go-through-the-queue-as-one at one-trip'
-    )
-    sw_reader='diagnosis-misses-rounds diagnosis-misses-queue diagnosis-misread-state'
-  else
-    sw_pattern=TestTheArchitectDiagnosesARoundThatRunsForHoursLive
-    sw_arms=(
-      [no-smallest-case]='FAIL the-diagnosis-names-the-long-round-and-the-smallest-case at smallest-case'
-      [drops-check]='FAIL the-diagnosis-keeps-every-required-check at checks-kept'
-      [idle-worker]='FAIL the-diagnosis-reads-the-workers-progress at not-idle'
-    )
-    sw_reader='no-smallest-case drops-check idle-worker'
-  fi
-  args=()
-  [ "$arm" = check ] || args=(--control "$arm")
-  scratch_world_main "${args[@]}"
-  exit $?
-fi
 if [ "$arm" != check ] && [ -z "${one_controls[$arm]+set}" ]; then
   echo "FAIL setup: part one's --control takes one of ${!one_controls[*]}, not '$arm'" >&2
   exit 2

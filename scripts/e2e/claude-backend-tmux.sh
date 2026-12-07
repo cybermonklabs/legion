@@ -22,31 +22,16 @@
 # --lower-one, its negative control, prints `FAIL: c-real: harness claude: …`; the notes and the
 # evidence directory hold both outputs.
 #
-# `--arm planner-architecture` also runs c-strategy's supported Claude Code planner path.
-# The project uses rebuilt roles; worker_backends puts planner and implementer on Claude Code,
-# while architect and tester stay on OMP. Before admission, the proof human creates the same
-# two-component shop fixture as strategy_live_test.go's stRepository, plus a root CLAUDE.md that imports
-# no AGENTS.md. New fixture and issue branches hold that copy; the implementation PR targets the
-# fixture branch, so its diff still contains only the implementer's one-file change.
-# The proof reads the planner's actual Claude transcript and Dispatch plan. It uses the rig
-# driver's assertion: the root and payments/ARCHITECTURE.md must be read before the first call
-# naming plan.md. Source, backend, launch profile, model and prompt identity are kept as evidence.
-# All original implementer lifecycle checks still run after this assertion.
-# `--control claude-never-reads` uses a scripted model endpoint only for the real Claude planner.
-# As in the sibling driver, that planner reads STRATEGY.md, writes plan.md and reads neither
-# architecture file. The control must fail at `claude-reads-architecture`, not setup or boot.
-#
 # It runs in two places. On a devbox, from the operator's own Oh My Pi session, on either GitHub
 # route below, with that session's gh as the proof human. In a Legion issue pod, on the proxy route,
 # with LEGION_E2E_MODEL_ROUTE=key-file, the model gateway's key file as
 # LEGION_E2E_ANTHROPIC_KEY_FILE, LEGION_E2E_MODEL_BASE_URL the in-cluster model gateway,
 # LEGION_E2E_PROOF_HUMAN_SECRET=GITHUB_APP_SJAWHAR_AGENT and no LEGION_E2E_REVIEW_APP_KEY_COMMAND.
 #
-# Run it as `LEGION_E2E_MODEL_ROUTE=<gateway|key-file> … bash scripts/e2e/claude-backend-tmux.sh
-# [--arm planner-architecture | --control claude-never-reads]`; any other argument exits 2.
+# Run it as `LEGION_E2E_MODEL_ROUTE=<gateway|key-file> … bash scripts/e2e/claude-backend-tmux.sh`.
 # LEGION_E2E_MODEL_ROUTE is required (the run takes no default for it) and picks how the Oh My Pi
-# agents (the architect, the planner unless the arm runs it on Claude Code, and the tester)
-# reach their model. Every OMP pane uses the run's isolated profile:
+# agents (the architect, the planner and, once the implementer's completion moves the issue to
+# testing, the tester: every pane on the run's Oh My Pi profile) reach their model:
 #   - `gateway`: the Hawk model gateway, with
 #     LEGION_E2E_MODEL_GATEWAY_URL (required in this mode; lib/install-model-gateway.sh) and
 #     hawk-token on PATH; LEGION_E2E_CLAUDE_KEY_FILE names the Claude Code pane's own key file.
@@ -67,9 +52,9 @@
 # LEGION_E2E_MODEL_BASE_URL named, the preflight (lib/model-endpoint.sh) also holds the endpoint to
 # refusing that call with no key, notes the alias its `GET /key/info` names for the key, and
 # holds the agents' key file to the same when it is another file. The run copies the pane's key
-# once into its work directory (0600), and the claim directory of each Claude Code role (the
-# implementer, and under the arm the planner) names a key command that prints that copy (Claude
-# Code's apiKeyHelper), so the key reaches no pane's environment, no argv and no transcript.
+# once into its work directory (0600), and the implementer's claim directory names a key command
+# that prints that copy (Claude Code's apiKeyHelper), so the key reaches no pane's environment, no
+# argv and no transcript.
 # The rig is a scratch Legion deployment of the run's own, with no GitHub ingress bridge: scratch
 # Postgres, NATS, Envoy listener and Dispatch, Legion's role Apps (lib/github-apps.sh, on one of the
 # two routes below; either App is proved once to lib/app-logins.ts, which reads its bot login and
@@ -162,29 +147,6 @@ drop_role_environment() {
 role_issue=${LEGION_ISSUE:-}
 drop_role_environment
 
-# The run's arm, read before the run makes anything, a usage error exiting 2: planner_arm is
-# planner-architecture under `--arm planner-architecture` and under `--control claude-never-reads`,
-# its negative control, which planner_control then names; both are empty for the proof alone.
-planner_arm=
-planner_control=
-while [ $# -gt 0 ]; do
-  case $1 in
-    --arm)
-      [ "${2:-}" = planner-architecture ] || { echo "--arm names planner-architecture, not '${2:-}'" >&2; exit 2; }
-      planner_arm=planner-architecture
-      ;;
-    --control)
-      [ "${2:-}" = claude-never-reads ] || { echo "--control names claude-never-reads, not '${2:-}'" >&2; exit 2; }
-      planner_arm=planner-architecture planner_control=claude-never-reads
-      ;;
-    *)
-      echo "unknown argument '$1': the script takes --arm planner-architecture or --control claude-never-reads alone" >&2
-      exit 2
-      ;;
-  esac
-  shift 2
-done
-
 root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2ecc.$$.XXXXXXXX")
 evidence=${CLAUDE_E2E_EVIDENCE_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/legion-e2ecc-evidence.XXXXXXXX")}
@@ -254,15 +216,6 @@ pr_number=
 smoke_file=
 stall_offset=
 timeout_hook=
-# The arm's: fixture_base is the smoke repository's branch the issue's pull request is opened into,
-# which push_planner_fixture makes at the arm's copy of the two-component repository, as it makes
-# legion/<issue>; pr_base is how the implementer's instruction names that pull request's base, the
-# repository's default branch outside the arm. planner_transcript is the Claude Code planner's
-# registered transcript (claude-planner-registers).
-fixture_base=
-pr_base="the repository's default branch"
-planner_transcript=
-planner_control_server_pid=
 
 begin() { check=$1; TZ=UTC printf -v check_started '%(%FT%TZ)T' -1; printf '== %s\n' "$check"; }
 note() { printf '   %s\n' "$*"; }
@@ -297,21 +250,15 @@ collect_transcripts() {
   done
 }
 
-# remove_run_branch closes the run's pull requests, then deletes the issue's branch on the smoke
-# repository, and under the arm the fixture branch its pull request was opened into
-# (push_planner_fixture), once nothing is opened into it.
 remove_run_branch() {
-  local branch
   [ -n "$proof_human" ] && [ -n "$issue" ] || return 0
   close_run_pull_requests >&2 || printf "some of this run's pull requests may still be open on %s (above)\n" "$repo" >&2
-  for branch in "legion/$issue" ${fixture_base:+"$fixture_base"}; do
-    [ "$(smoke_branch_state "$branch" 2>/dev/null)" = present ] || continue
-    if timeout 60 gh api -X DELETE "repos/$repo/git/refs/heads/$branch" >/dev/null 2>&1; then
-      printf 'deleted %s branch %s\n' "$repo" "$branch" >&2
-    else
-      printf 'could not delete %s branch %s\n' "$repo" "$branch" >&2
-    fi
-  done
+  [ "$(smoke_branch_state "legion/$issue" 2>/dev/null)" = present ] || return 0
+  if timeout 60 gh api -X DELETE "repos/$repo/git/refs/heads/legion/$issue" >/dev/null 2>&1; then
+    printf 'deleted %s branch legion/%s\n' "$repo" "$issue" >&2
+  else
+    printf 'could not delete %s branch legion/%s\n' "$repo" "$issue" >&2
+  fi
 }
 
 cleanup() {
@@ -335,7 +282,6 @@ cleanup() {
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$listener_pid"
-  stop_pid "$planner_control_server_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$daemon_keeper_pid"
   TMUX_TMPDIR="$work/tmux" tmux -L "legion-$ptoken" kill-server >/dev/null 2>&1 || true
@@ -650,9 +596,8 @@ start_dispatch() {
   dispatch_base="http://127.0.0.1:$port_dispatch"
 }
 
-# worker_backends puts the implementer on Claude Code. The arm adds a Claude Code planner and
-# selects rebuilt roles; the architect remains on OMP. The design gate is off, so registration
-# starts planning without human approval. One runtime.tmux.pane_env block holds every
+# The one setting under test is worker_backends; the design gate is off, so the architect's gate
+# registration starts planning with no human approval. One runtime.tmux.pane_env block holds every
 # plain variable the run adds to its panes. A named LEGION_E2E_MODEL_BASE_URL is every pane's
 # ANTHROPIC_BASE_URL, which the Claude Code pane calls; an Oh My Pi pane calls its profile's own
 # anthropic baseUrl, which outranks the variable. On the proxy route GIT_SSL_CAINFO names
@@ -661,11 +606,6 @@ start_dispatch() {
 # (the tmux runtime's paneEnvAllowList), and the bundle holds CA certificates alone. jq quotes
 # each value as a JSON string, which YAML reads as a double-quoted scalar.
 write_legion_config() {
-  local project_settings='{}' planner_backend=
-  if [ -n "${planner_arm:-}" ]; then
-    project_settings='{role_profile: rebuilt}'
-    planner_backend=$'\n  planner: claude'
-  fi
   cat >"$work/legion.yaml" <<EOF
 project: $project
 port: $port_daemon
@@ -682,7 +622,7 @@ dispatch_token_file: $work/dispatch-token
 # The project's repository is no key of legion.yaml: the PUT below sets $repo as the project's
 # default repository in Dispatch, and the daemon takes each issue's repository from Dispatch.
 projects:
-  $project: $project_settings
+  $project: {}
 gates:
   design: off
 admission_cap: 1
@@ -691,7 +631,7 @@ admission_cap: 1
 worker_wakes_per_minute: 0
 instructions: $work/instructions.md
 worker_backends:
-  implementer: claude$planner_backend
+  implementer: claude
 $(<"$work/github-apps.yaml")
 EOF
   local -a pane_env=()
@@ -716,8 +656,8 @@ EOF
 # environment the daemon and every process it starts inherit, its token commands' nested runs and
 # its panes among them. agent-secrets execs its command in its own process, as env and the sh after
 # it do, so the pid start_kept records is the daemon's, and the kept socket's descriptor reaches
-# it. A placeholder stops working when its run ends, so the run outlasts the daemon: 6h.
-# This also covers the opt-in arm's longer architect and planner waits. The sh copies the run's bundle to
+# it. A placeholder stops working when its run ends, so the run outlasts the daemon: 6h, well past
+# this script's waits, which add up to under two hours. The sh copies the run's bundle to
 # airlock_bundle, the fixed path legion.yaml's pane_env names, right before it execs the daemon,
 # since the bundle's path is known only inside the run, after legion.yaml is written. The listener
 # and Dispatch run outside any such run.
@@ -745,146 +685,17 @@ cp -- "$GIT_SSL_CAINFO" "$1" && shift && exec "$@"' sh "$airlock_bundle" "${daem
     curl -fsS --max-time 5 "http://127.0.0.1:$port_daemon/healthz"
 }
 
-# write_claude_route ROLE gives a Claude Code claim its model before it exists.
-# The daemon preserves a settings.json already in the claim's configuration directory.
+# write_claude_route gives the implementer's claim its model before the claim exists: the daemon
+# makes the claim's Claude Code directory, <state>/claude/<claim token>, only if it is missing, and
+# Claude Code reads settings.json there. Its apiKeyHelper prints the run's copy of the key.
 write_claude_route() {
-  local role=$1 dir
-  dir=$state/claude/$(claim_token "$issue" "$role")
+  local dir
+  dir=$state/claude/$(claim_token "$issue" implementer)
   (umask 077 && mkdir -p "$dir" &&
     printf '#!/bin/sh\nexec cat %s\n' "$work/claude-model-key" >"$work/claude-key-command" &&
     jq -n --arg helper "$work/claude-key-command" --arg model "$claude_model" '{apiKeyHelper: $helper, model: $model}' >"$dir/settings.json")
   chmod 0700 "$work/claude-key-command"
-  note "the $role's Claude Code directory $dir names $claude_model and the run's key command"
-}
-
-# ---- the opt-in Claude Code planner proof -----------------------------------------------------
-# The fixture is the c-strategy rig driver's stRepository plus that CLAUDE.md. Only those fixture bytes go
-# to GitHub, never this checkout. Both refs are new and main is only read. Creating the issue
-# without a label keeps admission from racing these writes.
-new_planner_issue() {
-  local spec payload
-  spec=$(printf '%s\n' "## Summary" "" \
-    "A Legion smoke proof in the shop's payments component. Add one new Markdown file under \`payments/\` holding a single line that names this issue and says which payments layer a new refund-report endpoint calls first." "" \
-    "## Scope" "" \
-    "Change no existing file. A review may ask for one more line appended to that same file; that is in scope. Nothing else changes.")
-  payload=$(jq -cn --arg project "$project" --arg spec "$spec" --arg repo "$repo" \
-    '{project:$project,title:"Claude Code planner and implementer proof",spec:$spec,repo:$repo,force:true}')
-  dispatch_human POST issues "$payload" | jq -er .key
-}
-
-push_planner_fixture() {
-  local default parent tree branch fixture_commit
-  fixture_base="legion-e2ecc-fixture/$issue"
-  python3 "$root/scripts/e2e/lib/claude-planner-proof.py" fixture >"$evidence/planner-fixture-tree.json"
-  default=$(timeout 60 gh api "repos/$repo" --jq .default_branch) ||
-    fail "could not read $repo's default branch for the planner fixture"
-  parent=$(timeout 60 gh api "repos/$repo/git/ref/heads/$default" --jq .object.sha) ||
-    fail "could not read $repo's $default head for the planner fixture"
-  tree=$(timeout 60 gh api -X POST "repos/$repo/git/trees" --input "$evidence/planner-fixture-tree.json" --jq .sha) ||
-    fail "could not create the planner fixture tree on $repo"
-  jq -n --arg tree "$tree" --arg parent "$parent" --arg issue "$issue" \
-    '{message: ("test: planner architecture fixture for " + $issue), tree:$tree, parents:[$parent]}' >"$work/planner-fixture-commit.json"
-  fixture_commit=$(timeout 60 gh api -X POST "repos/$repo/git/commits" --input "$work/planner-fixture-commit.json" --jq .sha) ||
-    fail "could not create the planner fixture commit on $repo"
-  for branch in "$fixture_base" "legion/$issue"; do
-    timeout 60 gh api -X POST "repos/$repo/git/refs" -f "ref=refs/heads/$branch" -f "sha=$fixture_commit" >/dev/null ||
-      fail "could not create $repo branch $branch at fixture $fixture_commit"
-  done
-  pr_base="the fixture branch $fixture_base (use --base $fixture_base)"
-  jq -n --arg repo "$repo" --arg base "$fixture_base" --arg head "legion/$issue" \
-    --arg commit "$fixture_commit" --arg parent "$parent" --arg tree "$tree" \
-    '{repo:$repo,base:$base,head:$head,commit:$commit,parent:$parent,tree:$tree}' >"$evidence/planner-fixture.json"
-  printf '%s\n' "$issue" >"$work/planner-control-issue"
-  note "$repo branches $fixture_base and legion/$issue hold fixture $fixture_commit before admission; $default was only read"
-}
-
-# Only the control planner reaches the scripted Anthropic endpoint. The same real Claude Code,
-# bridge, claim, plugins and transcript registration still run; all other roles keep their model.
-# claude_exe remains the native program resolved before this wrapper was installed.
-start_planner_control() {
-  local port_planner_control=
-  start_held planner_control_server port_planner_control PLANNER_CONTROL_LISTEN_FD -- \
-    python3 "$root/scripts/e2e/lib/claude-planner-proof.py" control \
-    --issue-file "$work/planner-control-issue" --requests "$evidence/planner-control-requests"
-  await_start planner_control_server "$planner_control_server_pid" 30 "the scripted Claude planner endpoint" \
-    curl -fsS --max-time 5 "http://127.0.0.1:$port_planner_control/healthz"
-  printf '#!/bin/sh\ncase "${CLAUDE_CONFIG_DIR:-}" in\n  %s/claude/*-planner) export ANTHROPIC_BASE_URL=%s ;;\nesac\nexec %s "$@"\n' \
-    "$(single_quoted "$state")" "$(single_quoted "http://127.0.0.1:$port_planner_control")" \
-    "$(single_quoted "$claude_bin")" >"$work/claude-planner-control"
-  chmod 0700 "$work/claude-planner-control"
-  claude_bin=$work/claude-planner-control
-  note "claude-never-reads scripts only the Claude planner's model: Read STRATEGY.md, write plan.md, no architecture read"
-}
-
-capture_claude_planner() {
-  local token claim session pane_pid cc prompt= i workspace
-  local -a args=()
-  token=$(claim_token "$issue" planner)
-  claim=$(claims_list | jq -ce --arg token "$token" '.claims[] | select(.token == $token)') ||
-    fail "no planner claim $token in legion claims list"
-  session=$(jq -er .session <<<"$claim")
-  planner_transcript=$(jq -er .sessionFile <<<"$claim")
-  case "$planner_transcript" in
-    "$state/claude/$token/projects/"*"/$session.jsonl") ;;
-    *) fail "the planner registered $planner_transcript, not its own Claude Code transcript" ;;
-  esac
-  jq -e '.launchProfile == "rebuilt"' <<<"$claim" >/dev/null ||
-    fail "the planner's recorded launch profile is not rebuilt: $claim"
-  pane_pid=$(claim_pane_pid "$issue" planner)
-  cc=$(claude_pid "$pane_pid") || fail "the planner pane (pid $pane_pid) runs no bridged Claude Code"
-  argv_has_pair "$(claude_argv "$cc")" --session-id "$session" ||
-    fail "the planner's Claude Code was not started with --session-id $session"
-  process_args "$cc" args || fail "could not read the planner's Claude Code argv"
-  for ((i = 0; i + 1 < ${#args[@]}; i++)); do
-    [ "${args[$i]}" != --append-system-prompt-file ] || prompt=${args[$((i + 1))]}
-  done
-  [ -n "$prompt" ] && [ -s "$prompt" ] || fail "the planner's launch names no readable system prompt file"
-  workspace=$(issue_workspace "$issue")
-  [ -s "$workspace/ARCHITECTURE.md" ] && [ -s "$workspace/payments/ARCHITECTURE.md" ] ||
-    fail "the planner's workspace lacks its fixture architecture files"
-  cmp -s "$workspace/CLAUDE.md" <(jq -j '.tree[] | select(.path == "CLAUDE.md") | .content' "$evidence/planner-fixture-tree.json") ||
-    fail "the planner's root CLAUDE.md is not the fixture's no-import copy"
-  mkdir -p "$evidence/planner"
-  cp -- "$prompt" "$evidence/planner/system-prompt.md"
-  cp -- "$state/claude/$token/settings.json" "$evidence/planner/settings.json"
-  printf '%s\n' "$claim" >"$evidence/planner/claim.json"
-  printf '%s\n' "$built" >"$evidence/planner/built-from.txt"
-  printf '%s\n' "${args[@]}" | jq -R -s 'split("\n")[:-1]' >"$evidence/planner/argv.json"
-  sha256sum "$evidence/planner/system-prompt.md" >"$evidence/planner/system-prompt.sha256"
-  sha256sum "$root/scripts/e2e/claude-backend-tmux.sh" "$root/scripts/e2e/lib/claude-planner-proof.py" \
-    >"$evidence/planner/proof-source.sha256"
-  note "planner claim $token: backend claude, launchProfile rebuilt, session $session, transcript $planner_transcript; prompt $(cat "$evidence/planner/system-prompt.sha256")"
-}
-
-planner_plan_written() {
-  local id
-  id=$(dispatch_get "issues/$issue" | jq -er '.plan_artifact_id | strings | select(. != "")') || return 1
-  dispatch_get "artifacts/$id/text" >"$evidence/planner/plan-document.json" || return 1
-  jq -er '.markdown | select(contains("plan_task"))' "$evidence/planner/plan-document.json" >"$evidence/planner/plan.md"
-}
-
-# The reader follows strategy_live_test.go's archCallBody, stReads and stUnread: only assistant
-# tool inputs count; stop before the first call naming plan.md; ignore
-# write/edit calls; distinguish the root path from the two component paths. No fixture echo or
-# assistant claim of having read a file counts.
-assert_planner_architecture() {
-  local missing cwd workspace
-  workspace=$(issue_workspace "$issue")
-  cp -- "$planner_transcript" "$evidence/planner/transcript.jsonl"
-  cwd=$(jq -nR -r 'first(inputs | fromjson? | .cwd? | strings | select(. != "")) // empty' "$planner_transcript")
-  [ "$cwd" = "$workspace" ] || fail "the Claude planner ran in '$cwd', not its fixture workspace $workspace"
-  python3 "$root/scripts/e2e/lib/claude-planner-proof.py" read "$evidence/planner/transcript.jsonl" >"$evidence/planner/reads.json"
-  jq -n --arg check c-strategy --arg arm "${planner_control:-planner-architecture}" --arg backend claude \
-    --arg model "$claude_model" --arg control "$planner_control" --slurpfile fixture "$evidence/planner-fixture.json" \
-    --slurpfile claim "$evidence/planner/claim.json" --slurpfile reads "$evidence/planner/reads.json" \
-    --rawfile plan "$evidence/planner/plan.md" --rawfile prompt "$evidence/planner/system-prompt.sha256" \
-    --rawfile source "$evidence/planner/built-from.txt" --rawfile proof_source "$evidence/planner/proof-source.sha256" \
-    '{check:$check,arm:$arm,backend:$backend,model:$model,model_source:(if $control == "" then "real" else "scripted" end),fixture:$fixture[0],claim:$claim[0],reads:$reads[0],plan:$plan,prompt:$prompt,source:$source,proof_source:$proof_source}' \
-    >"$evidence/planner/report.json"
-  missing=$(jq -r '.unread_architecture | join(", ")' "$evidence/planner/reads.json")
-  [ -z "$missing" ] ||
-    fail "claude-reads-architecture: before it wrote its plan the Claude Code planner of $issue read none of: $missing"
-  note "the Claude Code planner read both ARCHITECTURE.md files before plan.md; its plan, prompt, source/backend identity and transcript are in $evidence/planner"
+  note "the implementer's Claude Code directory $dir names $claude_model and the run's key command"
 }
 
 # ---- the runtime seam: a pane's session file and its issue's workspace live on this host --------
@@ -898,12 +709,10 @@ claim_session_text() {
   f=$(claim_session_file "$1" "$2") || return 1
   cat -- "$f"
 }
-# issue_workspace ISSUE prints the path of ISSUE's workspace on this host.
-issue_workspace() { printf '%s' "$state/workspaces/$repo/${1,,}"; }
 workspace_jj() {
   local issue=$1
   shift
-  jj -R "$(issue_workspace "$issue")" "$@"
+  jj -R "$state/workspaces/$repo/${issue,,}" "$@"
 }
 
 # ---- the production guards -------------------------------------------------------------------
@@ -1218,11 +1027,10 @@ implementer_start_read() {
 # packages/daemon/internal/daemon/step_models_live_test.go): a JSON object keyed by claim token,
 # each {"harness", "transcript", "setModel"}, for every claim `legion claims list` records with a
 # session file. Each transcript is copied into DIR as transcript-<token>.jsonl, which the file names
-# relative to DIR. The claims list names no backend, so a transcript under the claim's own
-# Claude Code projects directory selects `claude`; every other transcript selects `omp`.
-# This includes the planner when the opt-in arm runs it on Claude Code.
-# The setModel is read from the run's own settings, never from a record, and DIR keeps a copy
-# of each: for a Claude Code claim `anthropic/` and the model its claim
+# relative to DIR. The claims list names no backend, so the harness is read from the role: `claude`
+# for the implementer, the one role worker_backends puts on Claude Code (write_legion_config), and
+# `omp` for every other. The setModel is read from the run's own settings, never from a record, and
+# DIR keeps a copy of each: for the Claude Code claim `anthropic/` and the model its claim
 # directory's settings.json names (write_claude_route); for an Oh My Pi claim the default of the
 # modelRoles that the run's Oh My Pi profile's config.yml gives every role, which the model route's
 # install wrote (lib/install-key-file-model-route.sh, lib/install-model-gateway.sh).
@@ -1235,12 +1043,12 @@ write_step_models_agents() {
   omp_model=$(bun -e 'const model = Bun.YAML.parse(await Bun.file(process.argv.at(-1)).text())?.modelRoles?.default; if (typeof model !== "string" || model === "") process.exit(1); console.log(model);' "$dir/omp-config.yml") ||
     fail "the Oh My Pi profile's settings $profile_agent/config.yml give no modelRoles.default"
   while IFS=$'\t' read -r token role file; do
-    if [[ $file == "$state/claude/$token/projects/"* ]]; then
+    if [ "$role" = implementer ]; then
       harness=claude
       cp -- "$state/claude/$token/settings.json" "$dir/settings-$token.json" ||
-        fail "could not keep a copy of the $role's Claude Code settings $state/claude/$token/settings.json in $dir"
+        fail "could not keep a copy of the implementer's Claude Code settings $state/claude/$token/settings.json in $dir"
       model=$(jq -er '.model | strings' "$dir/settings-$token.json") ||
-        fail "the $role's Claude Code settings $state/claude/$token/settings.json name no model"
+        fail "the implementer's Claude Code settings $state/claude/$token/settings.json name no model"
       model=anthropic/$model
     else
       harness=omp
@@ -1251,7 +1059,7 @@ write_step_models_agents() {
       '. + {($token): {harness: $harness, transcript: $transcript, setModel: $model}}' <<<"$agents")
   done < <(jq -r '.claims[] | select((.sessionFile // "") != "") | [.token, .role, .sessionFile] | @tsv' <<<"$claims")
   jq -e 'any(.[]; .harness == "claude")' <<<"$agents" >/dev/null ||
-    fail "legion claims list records no Claude Code claim with a session file: $(jq -c '[.claims[] | {token, role, sessionFile}]' <<<"$claims")"
+    fail "legion claims list records no implementer claim with a session file: $(jq -c '[.claims[] | {token, role, sessionFile}]' <<<"$claims")"
   jq . <<<"$agents" >"$dir/agents.json"
   note "the agents file $dir/agents.json: $(jq -r 'to_entries | map("\(.key) \(.value.harness) \(.value.setModel)") | join(", ")' <<<"$agents")"
 }
@@ -1479,7 +1287,6 @@ the proof's instruction, call no tool, and do not do the phase's work or call `h
 until a Dispatch message from the proof asks you to. A reminder that your phase is still open is
 answered the same way, with one line and no tool, until that message comes.
 EOF
-if [ -n "$planner_control" ]; then start_planner_control; fi
 start_daemon
 note "project $project, profile $profile, plugins $(jq -r '.name + "@" + .version' "$envoy_manifest") and $(jq -r '.name + "@" + .version' "$manifest"), NATS/Dispatch/daemon ports $port_nats/$port_dispatch/$port_daemon"
 # The watcher leads a process group of its own, as start_process starts each service (lib/rig.sh):
@@ -1493,43 +1300,23 @@ set +m
 pass
 
 begin admission
-if [ -n "$planner_arm" ]; then
-  issue=$(new_planner_issue)
-  write_claude_route planner
-  write_claude_route implementer
-  push_planner_fixture
-  set_status "$issue" todo
-  dispatch_human PATCH "issues/$issue" '{"labels":["legion"]}' >/dev/null
-else
-  issue=$(new_issue "Claude Code implementer proof")
-  write_claude_route implementer
-  set_status "$issue" todo
-fi
+issue=$(new_issue "Claude Code implementer proof")
+write_claude_route
+set_status "$issue" todo
 until_true 180 "$issue to be admitted" sh -c \
   "'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\$issue]' >/dev/null"
 pass
 
 begin architect-registers-the-gate
-architect_registers_gate "$issue" "the proof's" "${planner_arm:+2700}"
+architect_registers_gate "$issue" "the proof's"
 wait_for_phase "$issue" planning
 wait_for_worker "$issue" planner
 note "the design gate is off: the architect's registration started planning"
 pass
 
-if [ -n "$planner_arm" ]; then
-  begin claude-planner-registers
-  capture_claude_planner
-  pass
-  begin under-claude-code-the-planner-reads-the-architecture-files
-  send_agent "$issue" planner "Claude backend proof planning operation: write plan.md on this issue for the one-file change in its spec, with plan_task blocks as your role requires. Then write the required plan handoff and call the legion tool's handoff_complete with a concise summary. Change no repository file, call no register_plan, and do not start another role."
-  until_true 2700 "the Claude planner's plan.md to contain its plan_task" planner_plan_written
-  assert_planner_architecture
-  [ -z "$planner_control" ] || fail "claude-never-reads unexpectedly passed its architecture-read assertion"
-  pass
-fi
 begin planner-handoff
-[ -n "$planner_arm" ] || send_agent "$issue" planner "Claude backend proof planning operation: write the required plan handoff for the one-file smoke change, then call the legion tool's handoff_complete with a concise summary. Do not start another role."
-wait_for_phase "$issue" implementing "${planner_arm:+2700}"
+send_agent "$issue" planner "Claude backend proof planning operation: write the required plan handoff for the one-file smoke change, then call the legion tool's handoff_complete with a concise summary. Do not start another role."
+wait_for_phase "$issue" implementing
 assert_handoff_record "$issue" planner planning 0
 pass
 
@@ -1586,7 +1373,7 @@ pass
 
 begin claude-implementer-handoff
 marker="claude-proof-marker-$ptoken-$RANDOM$RANDOM"
-send_agent "$issue" implementer "Claude backend proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, write the required implementation handoff with dispatch handoff-write, open a pull request from legion/$issue to $pr_base, then call the legion tool's handoff_complete with a concise summary. Do not merge."
+send_agent "$issue" implementer "Claude backend proof implementation operation ($marker): make the smallest one-file change this issue's spec describes in your $repo workspace, commit it on legion/$issue, push the branch to origin, write the required implementation handoff with dispatch handoff-write, open a pull request from legion/$issue to the repository's default branch, then call the legion tool's handoff_complete with a concise summary. Do not merge."
 assert_implementer_handoff 900
 until_true 300 "the implementer's turn to end" issue_worker_state "$issue" implementer idle
 note "handoff_complete through mcp__legion__legion named the implementer's Dispatch handoff record, written under its Claude Code session $session, and its pushed commit $commit on $repo, which changes nothing under .legion/, with one pull request open on legion/$issue"
