@@ -7,8 +7,10 @@ const SupersedeRowsMarker = "supersede_rows_marker"
 // SupersedeRowsFiles supplies the same SQL fixture to the every-database and
 // two-build rollback tests. Each argument is a forward migration filename, so
 // callers can choose versions above the real set without changing the SQL or rows.
-// Before creates rows with inline keys; L moves the keys into supersede_old_keys;
-// N supersedes L and moves either old form into supersede_new_keys.
+// Before creates rows with inline keys; L copies the keys into supersede_old_keys.
+// N supersedes L, copies either old form into supersede_new_keys and clears inline keys.
+// Keeping the inline column nullable lets an L-only rollback execute L if its skip
+// row is lost: the marker exposes that mistake without a missing-column boot failure.
 func SupersedeRowsFiles(beforeName, landedName, supersedingName string) map[string]string {
 	const before = `create table supersede_rows (
     id text primary key,
@@ -21,8 +23,8 @@ create table supersede_old_keys (
     id text primary key references supersede_rows (id),
     key text not null unique
 );
-insert into supersede_old_keys (id, key) select id, key from supersede_rows;
-alter table supersede_rows drop column key;
+insert into supersede_old_keys (id, key) select id, key from supersede_rows where key is not null;
+alter table supersede_rows alter column key drop not null;
 `
 	const superseding = `create table supersede_new_keys (
     id text primary key references supersede_rows (id),
@@ -32,16 +34,14 @@ do $$
 begin
     if to_regclass('supersede_old_keys') is not null then
         execute 'insert into supersede_new_keys (id, key) select id, key from supersede_old_keys';
-    end if;
-    if exists (select 1 from pg_attribute
-        where attrelid = 'supersede_rows'::regclass and attname = 'key'
-            and attnum > 0 and not attisdropped) then
-        execute 'insert into supersede_new_keys (id, key) select id, key from supersede_rows';
+    else
+        execute 'insert into supersede_new_keys (id, key) select id, key from supersede_rows where key is not null';
     end if;
 end
 $$;
 drop table if exists supersede_old_keys;
-alter table supersede_rows drop column if exists key;
+alter table supersede_rows alter column key drop not null;
+update supersede_rows set key = null where key is not null;
 drop table if exists supersede_rows_marker;
 `
 	return map[string]string{
