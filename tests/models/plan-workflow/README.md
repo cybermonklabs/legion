@@ -459,14 +459,20 @@ measured elsewhere names its source here.
   for each planted fault, at `timeouts.transpile`. The validator refuses a model whose `deep` bounds add up to more than
   21,000 s. At `deep` this model's two stages run different modules, so TLC runs each `violate` property, each witness
   and each planted fault itself: the hold run, 5 `violate` runs, 23 witness runs, 45 fault runs, 46 transpiles and the
-  two families come to 19,897 s. These bounds are provisional. `transpile` 107 s and `fault` 15 s come from build Job
-  `infra-6542-transpile-6624s` on 2026-12-02, on `main` `9286c1c0` with this model's files of `b286c90d`: 23 transpiles
-  of 32.6 s to 53.4 s, 22 faults' TLC of 2.1 s to 6.7 s, and the hold run's TLC 261.9 s with a transpile of 39.9 s
-  (dispatch://INFRA-6542/comment/1179f753-b8dd-4e8b-a0e1-307bb5ae9309). `hold` 375 s, `violate` 110 s, `witness` 105 s
-  and the two families' 2,510 s and 8,450 s are twice the longest measured run of each kind, below (`report.md`, "The
-  deeper run's bounds for each kind of run"). Each stays provisional until the dispatched deep run at this head measures
-  every kind, and is then set at twice the longest time measured there
-  (dispatch://INFRA-6542/comment/3283fb50-52c1-46c5-bd88-b0700f5a5db8). With the scope `chains+uncoded`, at `07021c0f`,
+  two families come to 19,157 s. Each bound is twice the longest time of its kind that the dispatched deep run measured
+  on GitHub's runner at `16be535f` (run 47714741836, job 146288933254, 2026-12-06T23:14:09Z to 2026-12-07T01:46:35Z,
+  every check passed), as the issue's architect decided
+  (dispatch://INFRA-6542/comment/3283fb50-52c1-46c5-bd88-b0700f5a5db8): the `hold` run's TLC 251.3 s (`hold` 503 s), a
+  `violate` run's 50.4 s (101 s), a witness's 51.3 s (103 s), a planted fault's TLC 6.5 s (13 s), a transpile 35.6 s
+  (72 s), and shard 0 of each family, its generator, transpile and TLC together, 1,398.8 s for the approved text and
+  4,542.2 s for `variant2` (2,798 s and 9,085 s). A check's time there includes the transpile it ran, and its kind's
+  bound counts its TLC run alone (`tools/models/internal/runner/search.go`, `capture`); a family's bound counts its
+  generator, transpile and TLC together (`runner/family.go`). No run reached its bound, so no kind needed a measure
+  without one. The default `timeout`, 235 s, bounds no run: each kind this model runs has its own bound, and the model
+  has no temporal property. The models command's whole `deep` run took 9,111 s there. Earlier, build Job
+  `infra-6542-transpile-6624s` measured, on 2026-12-02, 23 transpiles of 32.6 s to 53.4 s, 22 faults' TLC of 2.1 s to
+  6.7 s, and the hold run's TLC 261.9 s with a transpile of 39.9 s
+  (dispatch://INFRA-6542/comment/1179f753-b8dd-4e8b-a0e1-307bb5ae9309). With the scope `chains+uncoded`, at `07021c0f`,
   the hold run of `deep.qnt` takes 76 s for the approved text (56,428 distinct states), 128 s for the variant (104,930)
   and 71 s for `variant2` (45,363), and each `violate` run 39 s to 124 s, each within the one 235 s bound that every TLC
   run then had. The models command's whole `run plan-workflow --depth deep` took 4,428 s at
@@ -488,7 +494,7 @@ measured elsewhere names its source here.
   INFRA-1232 normal, 95 s and 143 s on INFRA-4681 normal (two tasks, eight steps), 464 s and 1,237 s on INFRA-3193
   normal, and 839 s on INFRA-3585 normal's approved text; on every other text and plan it does not end within 1,800 s,
   and the simulator checks it. At `ci` the simulator and `quint test` check INFRA-1232 normal, and the deeper run's TLC
-  stage (`deep.qnt`) holds it too. No other corpus plan fits that stage, whose one hold run has the `hold` bound, 375 s:
+  stage (`deep.qnt`) holds it too. No other corpus plan fits that stage, whose one hold run has the `hold` bound, 503 s:
   at `5c0d7582`, in `deep.qnt` the hold run took 127 s; with INFRA-4681 normal or INFRA-3193 normal added it takes
   1,113 s or 1,648 s, and with INFRA-3585 normal it does not end within 3,600 s ("Corpus plans that the deeper run's TLC
   stage does not hold", below). `report.md` gives each plan's results, and the corpus README each plan's depth and the
@@ -551,7 +557,7 @@ gives every run):
 
 - **INFRA-4681 normal and INFRA-3193 normal.** Added to `deep.qnt` as two setups (both texts, one failed report for
   each step and every other bound 0), at `5c0d7582`, the hold run ends in 1,113 s (739,723 states) and 1,648 s
-  (904,374 states). The deeper run's `hold` bound is 375 s.
+  (904,374 states). The deeper run's `hold` bound is 503 s.
 - **INFRA-3585 normal.** Added the same way, the hold run does not end within 3,600 s (2,831,761 states by then).
 - **The other ten plans.** TLC's hold run does not end within 1,800 s, with one failed report for each step and every
   other bound 0, for at least one text, alone, with no fixture beside it (corpus/README.md gives the states).
@@ -560,7 +566,7 @@ With `deep`'s own bounds (one refused merge for each task and one defect), the h
 INFRA-3193 normal or INFRA-3585 normal added does not end within 3,600 s. Decision 17 of dispatch://INFRA-6551 gives
 each kind of TLC run its own bound, and those bounds are on the runner (`depths.deep.exhaustive.timeouts`). Placed again
 against them, as the issue's architect decided (dispatch://INFRA-6542/comment/e6b0cf90-1b92-4712-b579-2cce064d9a18), no
-candidate's hold run fits the `hold` bound of 375 s.
+candidate's hold run fits the `hold` bound of 503 s.
 
 ## The root spec's requirements
 

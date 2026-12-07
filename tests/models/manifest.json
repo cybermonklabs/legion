@@ -560,11 +560,11 @@
             "main": "deep.qnt",
             "module": "deep",
             "timeouts": {
-              "hold": "375s",
-              "violate": "110s",
-              "witness": "105s",
-              "fault": "15s",
-              "transpile": "107s"
+              "hold": "503s",
+              "violate": "101s",
+              "witness": "103s",
+              "fault": "13s",
+              "transpile": "72s"
             }
           }
         }
@@ -649,7 +649,7 @@
           "family": "approved",
           "path": "tests/models/plan-workflow/shards/approved_{shard}.qnt",
           "shards": 16,
-          "timeout": "2510s",
+          "timeout": "2798s",
           "generate": [
             "bun",
             "tests/models/plan-workflow/gen/families.ts",
@@ -665,7 +665,7 @@
           "family": "variant2",
           "path": "tests/models/plan-workflow/shards/variant2_{shard}.qnt",
           "shards": 16,
-          "timeout": "8450s",
+          "timeout": "9085s",
           "generate": [
             "bun",
             "tests/models/plan-workflow/gen/families.ts",
