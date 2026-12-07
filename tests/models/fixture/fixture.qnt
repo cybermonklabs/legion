@@ -23,7 +23,9 @@ module fixture {
 
   action step = nondet c = CLIENTS.oneOf() any { acquire(c), release(c) }
 
-  invariant mutex = holders.size() <= 1
+  // Made false: every state where client a holds the lock breaks it. The model's test ends with
+  // b holding the lock, so it still passes, and the job reaches its hold step.
+  invariant mutex = holders.size() <= 1 and holders != Set("a")
   observation bothEntered = entered == CLIENTS
 
   run lockTest = init.then(acquire("a")).then(release("a")).then(acquire("b")).expect(mutex and bothEntered)
