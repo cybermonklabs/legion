@@ -3,8 +3,11 @@ package sandbox
 import (
 	"bufio"
 	"context"
+	"errors"
+	"fmt"
 	"net"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -203,8 +206,9 @@ func TestALauncherIsAskedToReadWithinTheSlowCommandBudget(t *testing.T) {
 // review fixes, the half of its point 4 left untested): an issue whose pod the runtime cannot
 // name, here a key that names no Sandbox, and an issue whose Sandbox the runtime does not hold, are
 // each an error that names no pod, never an answer of no work, so the daemon keeps the pod. The
-// control is the pod a launch made, whose launcher says it reads no workspace: an error that names
-// that pod.
+// control is the pod a launch made, whose launcher is connected and says it reads no workspace:
+// that pod has no reader (INFRA-6764), an error that is a *runtime.NoWorkspaceReaderError and
+// names that pod.
 func TestAReadOfAPodTheRuntimeCannotNameOrHoldsNoneOfIsAReadThatCouldNotBeMade(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil)
@@ -218,16 +222,105 @@ func TestAReadOfAPodTheRuntimeCannotNameOrHoldsNoneOfIsAReadThatCouldNotBeMade(t
 			if err == nil || !strings.Contains(err.Error(), tc.says) || work.PodUID != "" || work.HoldsWork() || work.Head != "" {
 				t.Fatalf("the read of %q = %+v, %v; want an error that says %q and names no pod", tc.issue, work, err, tc.says)
 			}
+			if errors.Is(err, runtime.ErrNoWorkspaceReader) {
+				t.Fatalf("the read of %q = %v, want an ordinary error: the runtime knows no pod to have no reader", tc.issue, err)
+			}
 		})
 	}
 	t.Run("control:_a_pod_whose_launcher_reads_no_workspace", func(t *testing.T) {
 		loc := g.spawn(workerSpec(t))
 		pod := loc.Sandbox.PodUID
 		work, err := g.r.PodWorkspaceWork(ctx, testTree, false)
-		if err == nil || !strings.Contains(err.Error(), "no launcher of pod "+pod) || work.PodUID != pod || work.HoldsWork() {
-			t.Fatalf("the read of %s = %+v, %v; want an error that names its pod %s", testTree, work, err, pod)
+		var noReader *runtime.NoWorkspaceReaderError
+		if !errors.As(err, &noReader) || noReader.PodUID != pod || work.PodUID != pod || work.HoldsWork() {
+			t.Fatalf("the read of %s = %+v, %v; want a NoWorkspaceReaderError that names its pod %s", testTree, work, err, pod)
 		}
 	})
+}
+
+// readingLauncher connects a launcher of testTree under token beside the rig's own, whose hello
+// says it runs in pod podUID and reads a workspace, and which answers each workspace read with a
+// reading of a change. It returns once the runtime has read the launcher's first state, with the
+// count of the workspace reads it is sent.
+func readingLauncher(t *testing.T, g *rig, token claim.Token, podUID string) *atomic.Int32 {
+	t.Helper()
+	session := g.r.launchers.accept(token, testTree, time.Time{},
+		shimwire.LauncherHello{LauncherID: "reader-" + string(token), PodUID: podUID, ReadsWorkspace: true})
+	server, client := net.Pipe()
+	t.Cleanup(func() { _ = server.Close(); _ = client.Close() })
+	go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+	reads := &atomic.Int32{}
+	go func() {
+		writer := shimwire.NewWriter(client)
+		if err := writer.WriteFrame(shimwire.LauncherState{}); err != nil {
+			return
+		}
+		frames := shimwire.NewReader(bufio.NewReader(client))
+		for {
+			line, err := frames.ReadLine()
+			if err != nil {
+				return
+			}
+			frame, err := shimwire.Decode(line)
+			if err != nil {
+				return
+			}
+			if read, ok := frame.(shimwire.WorkspaceWork); ok {
+				reads.Add(1)
+				_ = writer.WriteFrame(shimwire.WorkspaceWorkResult{ID: read.ID, OK: true, Head: strings.Repeat("f", 40), Changed: true})
+			}
+		}
+	}()
+	testwait.Eventually(t, "the launcher of pod "+podUID+" that reads a workspace", func() bool {
+		return g.r.launchers.workspaceReader(testTree, podUID) == session
+	})
+	return reads
+}
+
+// PodWorkspaceWork, which the daemon asks of a pod in which no role process runs, reads through
+// the pod's launchers alone. Where the pod's connected, ready launchers all said nothing of
+// reading a workspace, the pod has no reader (INFRA-6764): a *runtime.NoWorkspaceReaderError, also
+// through the wrap of a caller, that names the issue, the pod and each launcher, for the ordinary
+// read and the read of every head alike. Where no launcher of the pod is connected and ready, the
+// runtime cannot tell yet, and the read is an ordinary error.
+func TestAPodNoRoleRunsInWithNoReadingLauncherIsANoWorkspaceReaderError(t *testing.T) {
+	t.Parallel()
+	g := newRig(t, nil)
+	tester := g.spawn(workerSpec(t))
+	reviewer := g.spawn(testSpec(t, otherToken, claim.RoleReviewer, testTree))
+	pod := tester.Sandbox.PodUID
+	if reviewer.Sandbox.PodUID != pod {
+		t.Fatalf("the reviewer runs in pod %s and the tester in %s, want the issue's one pod", reviewer.Sandbox.PodUID, pod)
+	}
+	for _, allHeads := range []bool{false, true} {
+		work, err := g.r.PodWorkspaceWork(g.ctx, testTree, allHeads)
+		if work.HoldsWork() || work.PodUID != pod {
+			t.Fatalf("allHeads=%t: the read = %+v, want no work, in pod %s", allHeads, work, pod)
+		}
+		for name, got := range map[string]error{"the runtime's error": err, "a caller's wrap": fmt.Errorf("outbox: check the release: %w", err)} {
+			var noReader *runtime.NoWorkspaceReaderError
+			if !errors.As(got, &noReader) || !errors.Is(got, runtime.ErrNoWorkspaceReader) {
+				t.Fatalf("allHeads=%t: %s = %v, want a NoWorkspaceReaderError", allHeads, name, got)
+			}
+			if noReader.Issue != testTree || noReader.PodUID != pod || len(noReader.Evidence) != 2 {
+				t.Fatalf("allHeads=%t: %s = %+v, want issue %s, pod %s and the two launchers as evidence", allHeads, name, noReader, testTree, pod)
+			}
+			evidence := strings.Join(noReader.Evidence, "\n")
+			for _, says := range []string{"launcher " + string(workerToken), "launcher " + string(otherToken)} {
+				if !strings.Contains(evidence, says) {
+					t.Fatalf("allHeads=%t: %s's evidence %q does not say %q", allHeads, name, noReader.Evidence, says)
+				}
+			}
+		}
+	}
+
+	for _, token := range []claim.Token{workerToken, otherToken} {
+		launcherSessionOf(g, token).close()
+	}
+	work, err := g.r.PodWorkspaceWork(g.ctx, testTree, false)
+	if err == nil || errors.Is(err, runtime.ErrNoWorkspaceReader) || !strings.Contains(err.Error(), "cannot tell yet") || work.PodUID != pod {
+		t.Fatalf("the read with no launcher of the pod connected = %+v, %v; want an ordinary error that names pod %s", work, err, pod)
+	}
 }
 
 // unexpectedFrame is a frame the launcher's side of a test did not expect.

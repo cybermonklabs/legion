@@ -685,9 +685,16 @@ type IssueVolumeReader interface {
 // named must be one whose process runs in the issue's pod:
 // its shim reads the workspace with the jj it already works with. The reviewer's shim works in a
 // clone of its own, which holds none of that workspace's work, so a read through the reviewer is
-// made by the launcher of the pod its process runs in (PodWorkspaceReader's read). The read keeps
+// made by another reader of the pod its process runs in. The read keeps
 // nothing of the work; the one thing it writes is jj's snapshot of the working copy
 // (Conn.WorkspaceWork). A runtime whose processes share no workspace implements nothing here.
+//
+// A role's shim that cannot read the workspace (ErrShimCannotReadWorkspace) does not end the read:
+// the runtime reads through another reader of the same pod, the pod's launcher where its hello said
+// it reads a workspace, or the shim of another role whose process runs in that pod. The answer names
+// the pod it was read in (WorkspaceWork.PodUID). Where the runtime knows that no reader of the pod
+// can read it, the error is a *NoWorkspaceReaderError. Every other error is a read that could not be
+// made, and the caller asks again later.
 type WorkspaceWorkReader interface {
 	WorkspaceWork(ctx context.Context, issue string, role claim.Role) (WorkspaceWork, error)
 }
@@ -702,13 +709,59 @@ type WorkspaceWorkReader interface {
 // it makes by issue or at a launch, since no role's shim runs there to read
 // through. A launch's own replacement reads through a launcher of the pod it names
 // (internal/runtime/sandbox's launchTaken). The pod read
-// is the one the runtime holds for the issue now; a pod with no launcher
-// that says it reads a workspace, a pod the runtime cannot name, and a launcher that refuses are
-// each an error, never an answer of no work. A runtime whose processes run in no pod implements
-// nothing here.
+// is the one the runtime holds for the issue now. A pod whose connected launchers all said nothing
+// of reading a workspace has no reader: that is a *NoWorkspaceReaderError. A pod with no
+// connected, ready launcher, a pod the runtime cannot name, and a launcher that refuses are each
+// an ordinary error. None of them is an answer of no work. A runtime whose processes run in no pod
+// implements nothing here.
 type PodWorkspaceReader interface {
 	PodWorkspaceWork(ctx context.Context, issue string, allHeads bool) (WorkspaceWork, error)
 }
+
+// ErrShimCannotReadWorkspace is a role's shim that cannot read the issue workspace. The shim was
+// built before the read, so it sent the `workspace-work` frame on to Oh My Pi, and Oh My Pi
+// refused the frame in a `response` frame with `success: false`. The type of that frame is the
+// answer, never the words in it (internal/stream's Conn.WorkspaceWork). The connection keeps that
+// answer: each later read on the same connection fails at once with this error, and sends no
+// frame. A new connection of the same claim is asked again once.
+//
+// A shim that knows the frame and refuses in a `workspace-work-result` frame (its jj read failed)
+// is not this. Neither is a malformed answer, a timeout, a closed connection or a cancelled
+// context. Each of those is a read that could not be made, and the caller asks again later.
+var ErrShimCannotReadWorkspace = errors.New("the role's shim cannot read the workspace")
+
+// ErrNoWorkspaceReader is a read of the issue workspace that no reader of the issue's pod can
+// make: no launcher of the pod said in its hello that it reads a workspace, and no role's shim in
+// the pod can read it. All roles of a pod run one image, so a shim of the pod that refused the
+// read by its frame (ErrShimCannotReadWorkspace) speaks for every shim of the pod. Where none did
+// (a read through the reviewer, whose shim reads its own clone), the pod has no shim that reads
+// only when no other role's claim records a process in it. Each NoWorkspaceReaderError is this
+// (errors.Is).
+var ErrNoWorkspaceReader = errors.New("no reader in the issue's pod can read its workspace")
+
+// NoWorkspaceReaderError is ErrNoWorkspaceReader for the pod it is about. Issue is the issue whose
+// workspace was to be read, and PodUID the pod in which no reader can read it. Evidence has one
+// sentence for each reader that the runtime could not use: each role's shim that refused the
+// read by its frame (its claim and Oh My Pi's words), and each connected, ready launcher of the
+// pod whose hello said nothing of reading a workspace (its token). A connected launcher of the
+// pod is what tells the runtime that the pod has no reader: where none is connected and ready, the
+// runtime cannot tell yet, and the read is an ordinary error. So is a read in which no shim
+// refused by its frame while a role's process in the pod has a shim the runtime cannot ask, for
+// example one with no connection yet.
+type NoWorkspaceReaderError struct {
+	Issue    string
+	PodUID   string
+	Evidence []string
+}
+
+// Error names the issue, the pod and each sentence of the evidence.
+func (e *NoWorkspaceReaderError) Error() string {
+	return fmt.Sprintf("read %s's workspace: %v: pod %s: %s", e.Issue, ErrNoWorkspaceReader, e.PodUID, strings.Join(e.Evidence, "; "))
+}
+
+// Is makes every NoWorkspaceReaderError an ErrNoWorkspaceReader: errors.Is(err,
+// ErrNoWorkspaceReader) holds for an err that is or wraps one.
+func (e *NoWorkspaceReaderError) Is(target error) bool { return target == ErrNoWorkspaceReader }
 
 // WorkspaceWork is what one read of an issue's workspace found (WorkspaceWorkReader,
 // PodWorkspaceReader). Work is a commit under a workspace's working copy or a local bookmark that
@@ -725,10 +778,11 @@ type WorkspaceWork struct {
 	Commits []string
 	// Count is how many work commits there are in all, those Commits lists included.
 	Count int
-	// PodUID is the pod whose workspace the read was made in, which a read through the pod's
-	// launcher names (PodWorkspaceReader), with its error too once it has chosen the pod; "" where
-	// the runtime cannot say. A read is evidence of that pod alone: a pod that took its place since
-	// holds another disk (R6 of #5285, Sol's point 2).
+	// PodUID is the pod whose workspace the read was made in. A read through the pod's launcher
+	// names it (PodWorkspaceReader), with its error too once it has chosen the pod, and so does a
+	// read through a role (WorkspaceWorkReader), the role's recorded pod; "" where the runtime
+	// cannot say. A read is evidence of that pod alone: a pod that took its place since holds
+	// another disk (R6 of #5285, Sol's point 2).
 	PodUID string
 }
 

@@ -41,7 +41,9 @@ var (
 // refused start at the branch runtime.ErrStartAtRefused, and a refused token request
 // runtime.ErrTokenRefused. No other refusal is any of them — a refused negotiation ahead of the
 // prompt, a refused get_state — so the match is on the command rather than an unconditional
-// Unwrap.
+// Unwrap. OMP's refusal of a workspace read is runtime.ErrShimCannotReadWorkspace through the
+// error that wraps it (WorkspaceWork), never through the refusal itself, since the shim's own
+// refusal of that read is a refusal of the same command.
 //
 // Outcome is the member of the closed set (runtime.Outcome) this refusal is, minted here from the
 // frame that carried it, since this is where the daemon reads the far side's answer: a refused
@@ -203,6 +205,11 @@ type Conn struct {
 	sent   map[string]struct{}
 	closed bool
 	done   chan struct{}
+	// workspaceUnread is the error of OMP's refusal of a workspace read on this connection: the
+	// shim was built before the read (runtime.ErrShimCannotReadWorkspace). It is nil until that
+	// answer comes, and then set once. Each later read returns it and writes nothing
+	// (WorkspaceWork).
+	workspaceUnread error
 	// codelessAt is when this connection last logged a prompt refusal with no code, and
 	// codelessUnlogged how many it has met since then without a line (logCodeless).
 	codelessAt       time.Time
@@ -476,9 +483,23 @@ func (c *Conn) StartAtBranch(ctx context.Context, at runtime.StartAt, timeout ti
 
 // WorkspaceWork asks the shim whether the workspace it runs in holds work that no branch or tag on
 // origin holds. The shim runs its two jj reads within timeout; the answer is awaited for that plus
-// the RPC timeout, the round trip. A shim built before the read forwards it to OMP, whose
-// unknown-command answer is a refusal like the shim's own.
+// the RPC timeout, the round trip.
+//
+// A shim that knows the read and cannot make it answers `ok: false` in its own result frame: a
+// *RefusedError with the shim's words, a read that could not be made, which the next call asks
+// again. A shim built before the read sends the frame on to OMP, which refuses a command it does
+// not know in a `response` frame. That frame type, and never the words in it, says that this
+// connection's shim cannot read the workspace: the error is runtime.ErrShimCannotReadWorkspace,
+// and wraps a *RefusedError with OMP's words (runtime.RefusalReason). The connection keeps that
+// answer, so each later call returns the same error at once and writes no frame. A new connection
+// of the claim is a new Conn, which asks again once.
 func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Duration) (runtime.WorkspaceWork, error) {
+	c.mu.Lock()
+	unread := c.workspaceUnread
+	c.mu.Unlock()
+	if unread != nil {
+		return runtime.WorkspaceWork{}, unread
+	}
 	id := rand.Text()
 	frame := shimwire.WorkspaceWork{ID: id, Issue: issue, TimeoutMs: int(timeout.Milliseconds())}
 	if err := frame.Validate(); err != nil {
@@ -502,7 +523,14 @@ func (c *Conn) WorkspaceWork(ctx context.Context, issue string, timeout time.Dur
 		// A shim that does not answer the frame itself forwards it, and OMP refuses a command
 		// it does not know.
 		if !answer.Success {
-			return runtime.WorkspaceWork{}, &RefusedError{Claim: c.claim, Command: shimwire.TypeWorkspaceWork, Reason: answer.Error}
+			refused := &RefusedError{Claim: c.claim, Command: shimwire.TypeWorkspaceWork, Reason: answer.Error}
+			c.mu.Lock()
+			if c.workspaceUnread == nil {
+				c.workspaceUnread = fmt.Errorf("%w: %w", refused, runtime.ErrShimCannotReadWorkspace)
+			}
+			unread := c.workspaceUnread
+			c.mu.Unlock()
+			return runtime.WorkspaceWork{}, unread
 		}
 	}
 	return runtime.WorkspaceWork{}, fmt.Errorf("worker-stream: %s %s answered by a %s frame", c.claim, shimwire.TypeWorkspaceWork, answer.FrameType())
