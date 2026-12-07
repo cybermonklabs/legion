@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"time"
 
@@ -20,44 +19,84 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// A tmux client that exits on its own did not time out, however long pipeDrainDelay then holds
-// runTmux open for something still holding its output pipes (a server that took the client's
-// stdio over the socket): its exit is its answer. In the first case the timeout is 100 ms short of
-// pipeDrainDelay, so the run always returns past it, while the client still has 900 ms to exit
-// under load; a runTmux that read a timeout from the deadline having passed would report the
-// client's own exit 3 as a timeout. In the second the client exits 0 well inside its timeout; a
-// runTmux that took exec.ErrWaitDelay for a failure would report that success as an error.
+// A tmux client that exits on its own did not time out, however long something still holding its
+// output pipes (a server that took the client's stdio over the socket) then holds runTmux open:
+// its exit is its answer. Each client writes its pid as its first act, answers, starts
+// pipeHolder's process, which holds the client's pipes until the row lets it go, and exits; each
+// runtime's clock is a fake.
+//
+// In the first case the row moves the fake past the client's deadline once the holder holds the
+// pipes and /proc/<pid> is gone, so runTmux's wait has reaped the client and its timeout can kill
+// nothing, and the row fails if runTmux answered before that move. The runtime's pipeDrainDelay
+// is the row's share of what is left of the test binary's deadline (testwait.Remaining), a span
+// the row never reaches, so the run stays open until the row lets the pipes go after the move,
+// and no span of real time decides which of the two comes first. A runTmux that read a timeout
+// from the deadline having passed would report the client's own exit 3 as a timeout. In the
+// second the fake never moves, and the runtime's drain is the constant, which gives up on the
+// held pipes; a runTmux that took exec.ErrWaitDelay for a failure would call that success an error.
 func TestRunTmuxReportsTheClientsOwnExitWhenSomethingHoldsItsPipesPastIt(t *testing.T) {
-	for name, testCase := range map[string]struct {
-		exit    int
-		timeout time.Duration
-	}{
-		"an exit 3, the pipes held past the timeout": {3, pipeDrainDelay - 100*time.Millisecond},
-		"an exit 0 inside the timeout":               {0, time.Minute},
-	} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			pidFile := filepath.Join(dir, "lingering.pid")
-			t.Cleanup(func() { killPIDFile(pidFile) })
-			client := fakeTmuxClient(t, dir, "echo answered; sleep 30 & echo $! >"+pidFile+"; exit "+strconv.Itoa(testCase.exit))
-			r := &Runtime{tmuxPath: client, commandTimeout: testCase.timeout, clock: clock.Real(), environ: []string{"PATH=" + os.Getenv("PATH")}}
-
-			started := time.Now()
-			res, err := r.runTmux(context.Background(), []string{"tmux", "-L", "legion-test", "list-panes"})
-			elapsed := time.Since(started)
-
-			if err != nil {
-				t.Fatalf("runTmux = %v after %s, want the client's own exit %d", err, elapsed, testCase.exit)
-			}
-			if elapsed < pipeDrainDelay {
-				t.Fatalf("runTmux returned after %s, inside pipeDrainDelay: nothing held the pipe, so this run proves nothing", elapsed)
-			}
-			if res.timedOut != 0 || res.exitCode != testCase.exit || strings.TrimSpace(res.stdout) != "answered" {
-				t.Errorf("runTmux = exit %d, timed out %s, stdout %q after %s; want exit %d, no timeout, and the answer: the client exited on its own inside its %s timeout",
-					res.exitCode, res.timedOut, res.stdout, elapsed, testCase.exit, testCase.timeout)
-			}
-		})
+	argv := []string{"tmux", "-L", "legion-test", "list-panes"}
+	// heldClient writes, in a directory of its own, a client that exits with exit once it has
+	// started pipeHolder's process, and answers the client and that directory.
+	heldClient := func(t *testing.T, exit int) (client, dir string) {
+		t.Helper()
+		dir = t.TempDir()
+		client = fakeTmuxClient(t, dir, `echo $$ >"`+dir+`/started"; echo answered; sh -c '`+pipeHolder+`' sh "`+dir+`" & exit `+strconv.Itoa(exit))
+		return client, dir
 	}
+
+	t.Run("an exit 3, the pipes held past the timeout", func(t *testing.T) {
+		client, dir := heldClient(t, 3)
+		fake := clocktest.New(time.Now())
+		deadline := fake.Now().Add(time.Minute)
+		r := &Runtime{tmuxPath: client, commandTimeout: time.Minute, pipeDrainDelay: testwait.Remaining(t), clock: fake, environ: []string{"PATH=" + os.Getenv("PATH")}}
+		ran := startRunTmux(t, r, argv)
+		// Registered after startRunTmux's cleanup, so it runs first: that cleanup waits for the run,
+		// which waits for the holder to let the pipes go.
+		t.Cleanup(func() { _ = letGo(dir) })
+		proc := "/proc/" + strconv.Itoa(awaitClientStarted(t, filepath.Join(dir, "started"), ran))
+		holding := filepath.Join(dir, "holding")
+		testwait.Eventually(t, "the client reaped ("+proc+" gone) and its pipes held ("+holding+")", func() bool {
+			unanswered(t, ran, "the row moved the fake clock past the client's deadline: nothing held its pipes past its exit, so this run proves nothing")
+			_, procErr := os.Stat(proc)
+			_, holdingErr := os.Stat(holding)
+			return errors.Is(procErr, os.ErrNotExist) && holdingErr == nil
+		})
+		if armed := fake.Armed(); !slices.Contains(armed, deadline) {
+			t.Fatalf("the client's deadline %s is not armed on the fake clock, which holds %v", deadline.Format(time.RFC3339Nano), armed)
+		}
+		fake.Set(deadline)
+		if err := letGo(dir); err != nil {
+			t.Fatalf("let the client's pipes go: %v", err)
+		}
+		got := testwait.Receive(t, "runTmux once the row let the client's pipes go", ran)
+
+		if got.err != nil || got.res.timedOut != 0 || got.res.exitCode != 3 || strings.TrimSpace(got.res.stdout) != "answered" {
+			t.Errorf("runTmux = %v, stdout %q; want exit 3, no timeout, no error, and the answer: the client exited on its own, and its deadline passed while its pipes were still held",
+				got, got.res.stdout)
+		}
+	})
+
+	t.Run("an exit 0 inside the timeout", func(t *testing.T) {
+		client, dir := heldClient(t, 0)
+		t.Cleanup(func() { _ = letGo(dir) })
+		r := &Runtime{tmuxPath: client, commandTimeout: time.Minute, clock: clocktest.New(time.Now()), environ: []string{"PATH=" + os.Getenv("PATH")}}
+
+		started := time.Now()
+		res, err := r.runTmux(context.Background(), argv)
+		elapsed := time.Since(started)
+
+		if err != nil {
+			t.Fatalf("runTmux = %v after %s, want the client's own exit 0", err, elapsed)
+		}
+		if elapsed < pipeDrainDelay {
+			t.Fatalf("runTmux returned after %s, inside pipeDrainDelay: nothing held the pipe, so this run proves nothing", elapsed)
+		}
+		if res.timedOut != 0 || res.exitCode != 0 || strings.TrimSpace(res.stdout) != "answered" {
+			t.Errorf("runTmux = exit %d, timed out %s, stdout %q after %s; want exit 0, no timeout, and the answer: the client exited on its own inside its timeout, on a clock that never moved",
+				res.exitCode, res.timedOut, res.stdout, elapsed)
+		}
+	})
 }
 
 // A message about a client its timeout killed names the timeout and no exit: the -1 runTmux
@@ -187,21 +226,34 @@ func startCall[T any](t *testing.T, call func(context.Context) T) <-chan T {
 	return answered
 }
 
-// awaitClientStarted waits until a fake tmux client has written marker, the fact that it runs,
-// and fails t at once if the run answers first. runTmux arms its deadline before it starts the
-// client, so a row that moved a fake clock on the arm alone could end the run's context before
-// the client started, and the run would answer a start error, not a timeout.
-func awaitClientStarted(t *testing.T, marker string, ran <-chan ranTmux) {
+// awaitClientStarted waits until a fake tmux client has written its pid to marker as its first
+// act, the fact that it runs, and answers that pid; it fails t at once if the run answers before
+// the client wrote it. runTmux arms its deadline before it starts the client, so a row that moved
+// a fake clock on the arm alone could end the run's context before the client started, and the
+// run would answer a start error, not a timeout.
+func awaitClientStarted(t *testing.T, marker string, ran <-chan ranTmux) int {
 	t.Helper()
-	testwait.Eventually(t, "the tmux client running (it writes "+marker+")", func() bool {
-		select {
-		case got := <-ran:
-			t.Fatalf("the run answered %+v, %v before its client started", got.res, got.err)
-		default:
+	return testwait.Until(t, "the tmux client running (it writes its pid to "+marker+")", func() (int, bool) {
+		raw, err := os.ReadFile(marker)
+		if line, whole := strings.CutSuffix(string(raw), "\n"); err == nil && whole {
+			if pid, err := strconv.Atoi(line); err == nil {
+				return pid, true
+			}
 		}
-		_, err := os.Stat(marker)
-		return err == nil
+		unanswered(t, ran, "its client started")
+		return 0, false
 	})
+}
+
+// unanswered fails t at once if the run under test has already answered on ran, before what the
+// row waits for, which before names.
+func unanswered(t *testing.T, ran <-chan ranTmux, before string) {
+	t.Helper()
+	select {
+	case got := <-ran:
+		t.Fatalf("runTmux answered %v before %s", got, before)
+	default:
+	}
 }
 
 // passDeadline waits until deadline is armed on fake, and fails t at once if the call under test,
@@ -476,16 +528,14 @@ func fakeTmuxClient(t *testing.T, dir, body string) string {
 	return path
 }
 
-// killPIDFile kills the process named by the PID pidFile holds, left running past a test's own
-// assertions by design (a backgrounded sleep standing in for what holds a client's pipes).
-func killPIDFile(pidFile string) {
-	raw, err := os.ReadFile(pidFile)
-	if err != nil {
-		return
-	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(raw)))
-	if err != nil {
-		return
-	}
-	_ = syscall.Kill(pid, syscall.SIGKILL)
+// pipeHolder is the shell program of a process that holds a fake tmux client's output pipes past
+// the client's own exit, as a server that took the client's stdio over the socket does: the
+// client starts it as `sh -c "$pipeHolder" sh DIR &`, DIR being the row's temporary directory. It
+// writes DIR/holding as its first act, and holds the pipes until the row writes DIR/release
+// (letGo) or removes DIR, so no span of real time ends the hold.
+const pipeHolder = `: >"$1/holding"; while [ ! -e "$1/release" ] && [ -d "$1" ]; do sleep 0.01; done`
+
+// letGo writes the release pipeHolder's process in dir waits for.
+func letGo(dir string) error {
+	return os.WriteFile(filepath.Join(dir, "release"), nil, 0o600)
 }

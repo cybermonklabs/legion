@@ -253,6 +253,13 @@ type Runtime struct {
 	readProc func(path string) ([]byte, error)
 	// writeBundle writes a refreshed bundle. Tests can hold the write under launchMu.
 	writeBundle func(root string, bundle ghconfig.Bundle) ([]string, error)
+	// pipeDrainDelay, when positive, is how long runTmux waits for a client's output pipes once
+	// the client has exited or been killed (exec.Cmd.WaitDelay), in place of the constant
+	// pipeDrainDelay; zero, which every runtime New builds has, is the constant. A field so an
+	// in-package test can give that wait a span of real time the row never reaches, and end the
+	// run by letting the client's pipes go after a move of the runtime's clock, never by the
+	// wait's own end.
+	pipeDrainDelay time.Duration
 
 	// launchMu serializes everything that decides which window a pane lands in and every change
 	// to the private server's set of panes the runtime must not race: session creation, a launch's
@@ -519,6 +526,9 @@ func (r *Runtime) runTmux(ctx context.Context, argv []string) (result, error) {
 	cmd := exec.CommandContext(bounded, r.tmuxPath, argv[1:]...)
 	cmd.Env = r.environ
 	cmd.WaitDelay = pipeDrainDelay
+	if r.pipeDrainDelay > 0 {
+		cmd.WaitDelay = r.pipeDrainDelay
+	}
 	killed := procgroup.KilledByContext(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
