@@ -204,9 +204,10 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
         ) : null}
         {/* Neither Retry is disabled while what it sent is out, since Chromium drops the focus of
             a focused button that turns disabled to the page: its line stays, the read's Retry
-            reads busy and a press then joins the read that is out, and the write's Retry takes
-            no press (`refused`) and a press then is dropped. Each failure is drawn afresh, so one
-            that repeats in the same words is said again. */}
+            reads busy while a read the reader waits on is out and a press then joins the read
+            that is out, and the write's Retry takes no press (`refused`) and a press then is
+            dropped. Each failure is drawn afresh, so one that repeats in the same words is said
+            again. */}
         {subscribers.error ? (
           <DetailsErrorLine
             error={subscribers.failure}
@@ -214,7 +215,7 @@ export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
             message={STATE_LINES.subscribers_unreadable}
             onRetry={subscribers.refetch}
             {...readRetry}
-            retrying={subscribers.fetching}
+            retrying={subscribers.retrying}
           />
         ) : null}
         {unsubscribeRefusal === null ? null : (

@@ -5,6 +5,7 @@ import { useLocation } from "react-router-dom";
 import { api, type WriteBounds } from "../../api/client";
 import { inboxQuery, userStateQuery } from "../../api/queries";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type {
   Actor,
   Anchor,
@@ -34,7 +35,7 @@ import {
 import { useIssuePageChoice } from "../issue-page/choice";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
-import { useNewIssuePageFreshness } from "../refs/reference-target";
+import { standsFailed, useNewIssuePageFreshness } from "../refs/reference-target";
 import { useAnsweredAsks } from "./useAnsweredAsks";
 import { type CommentAction, useCommentActionQueue } from "./useCommentActionQueue";
 
@@ -393,6 +394,8 @@ export function useMarginItems(
     },
     ...freshness,
   });
+  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
+  const commentsRetry = useReadRetry(comments, commentsQueryKey);
   const userState = useQuery({ ...userStateQuery(), enabled: owner?.kind === "issue" });
   const dismissed =
     owner?.kind === "issue" ? (userState.data?.[owner.key]?.dismissed ?? NO_PINS) : NO_PINS;
@@ -648,15 +651,15 @@ export function useMarginItems(
     },
   });
 
-  const answeredAskError = answeredAsks.error;
-  const retryAnsweredAsk =
-    answeredAskError === undefined ? undefined : () => void answeredAskError.refetch();
+  const retryAnsweredAsk = answeredAsks.failed ? () => void answeredAsks.retry() : undefined;
 
   return {
     actionFailure,
     answeredAsksPending: answeredAsks.pending,
+    /** Whether a read of the answered asks the reader waits on is out: their Retry's busy. */
+    answeredAsksRetrying: answeredAsks.retrying,
     asksPending: asks.isPending,
-    commentsError: comments.isError,
+    commentsError: comments.isError || standsFailed(comments),
     commentsPending: comments.isPending,
     commentRecords: comments.data ?? [],
     /** The decisions beside the spec's blocks, in the spec's order. */
@@ -686,7 +689,7 @@ export function useMarginItems(
     resolvedThreads,
     isClosed: owner?.kind === "document" ? false : undefined,
     retryAnsweredAsk,
-    retryComments: () => void comments.refetch(),
+    retryComments: () => void commentsRetry.retry(),
     retryItem,
     threads,
   };

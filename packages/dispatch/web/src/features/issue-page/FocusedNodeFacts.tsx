@@ -12,6 +12,7 @@ import { flushSync } from "react-dom";
 import { api, type WriteBounds } from "../../api/client";
 import { askThreadQuery, whoAmIQuery } from "../../api/queries";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
@@ -45,7 +46,7 @@ import { type AgentPart, AgentParts, useAgentText } from "../refs/AgentName";
 import { postDeletion } from "../refs/post-marks";
 import { standsFailed } from "../refs/reference-target";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import type { FocusedNode } from "./focused-node";
 import { recipient } from "./history-model";
 import { useMarginDrawer } from "./margin-slot";
@@ -253,19 +254,20 @@ function AskThreadFacts({
   const thread = held?.thread ?? own.data;
   // Retry is never disabled while it reads again, since Chromium drops the focus of a focused
   // button that turns disabled to the page, so a read that fails again leaves the focus on it; a
-  // press while the question is read joins that read (`retryRead`).
+  // press while the question is read joins that read and promotes it (`useReadRetry`).
+  const ownRead = useReadRetry(own, askThreadQuery(askId).queryKey);
   const retry = useRetryHandOff(firstControl);
   return (
     <>
       {held === undefined && standsFailed(own) ? (
         <div className="mt-2">
           <DetailsErrorLine
-            error={own.error}
+            error={ownRead.error}
             failure={own.errorUpdateCount}
             message={ANSWER_LINES.ask_thread_unreadable}
-            onRetry={retryRead(own)}
+            onRetry={() => void ownRead.retry()}
             {...retry}
-            retrying={own.isFetching}
+            retrying={ownRead.retrying}
           />
         </div>
       ) : null}

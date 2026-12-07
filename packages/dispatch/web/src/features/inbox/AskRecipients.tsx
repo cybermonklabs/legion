@@ -12,6 +12,7 @@ import {
 import { invalidateWaitingForPaused } from "../../api/query-client";
 import { useReadBound } from "../../api/read-bound";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Ask, AskFollower, IssueDetails, Subscriber } from "../../api/types";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -22,6 +23,7 @@ import { textMutedOnSurface } from "../../theme/shell-classes";
 import { RouteReachUnknownMarker, UnreachableRouteMarker } from "../issue/RouteReach";
 import { UnsubscribeDialog } from "../issue/UnsubscribeDialog";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { standsFailed } from "../refs/reference-target";
 import { sessionChipClassName, sessionRemoveButtonClassName } from "../refs/SessionChip";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 
@@ -268,9 +270,10 @@ export function AskRecipients({
   // fetch is two Envoy listener round trips (interests + sessions), so it is held fresh for a
   // while rather than refetched on every mount and focus; the event feed's invalidation still
   // refreshes it.
+  const subscribersKey = ["subscribers", subscription?.id];
   const subscribersQuery = useQuery({
     enabled: readsSubscribers,
-    queryKey: ["subscribers", subscription?.id],
+    queryKey: subscribersKey,
     queryFn: (context) => {
       if (subscription === undefined) {
         throw new Error("Ask recipients query requires an owner.");
@@ -279,6 +282,9 @@ export function AskRecipients({
     },
     staleTime: 30_000,
   });
+  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
+  const subscribersRetry = useReadRetry(subscribersQuery, subscribersKey);
+  const subscribersFailed = subscribersQuery.isError || standsFailed(subscribersQuery);
   const subscriberRows = subscribersQuery.data ?? EMPTY_SUBSCRIBERS;
   const text = useAgentText();
   const { count, issueRows, routeSession, subscribers, unknownRoute } = reachRows({
@@ -296,7 +302,7 @@ export function AskRecipients({
   // an ask on neither an issue nor a document has no subscribers to read. The sign-in check
   // (`human`) holds back no read in the app, since `AuthGate` (`app.tsx`) draws the dashboard
   // only for a signed-in person.
-  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError);
+  const counted = !readsSubscribers || (!subscribersQuery.isPending && !subscribersFailed);
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const [open, setOpen] = useState(false);
   // Each is a `DELETE`: made again after one that landed, it finds the session off the ask
@@ -362,7 +368,7 @@ export function AskRecipients({
     followers.length === 0 &&
     issueRows.length === 0 &&
     subscribers.length === 0 &&
-    !subscribersQuery.isError
+    !subscribersFailed
   ) {
     return null;
   }
@@ -488,13 +494,13 @@ export function AskRecipients({
           )}
         </>
       )}
-      {subscribersQuery.isError ? (
+      {subscribersFailed ? (
         <div className="mt-2">
           <QueryError
-            error={subscribersQuery.error}
+            error={subscribersRetry.error}
             message="Subscribers unavailable — Envoy listener unreachable."
-            onRetry={() => subscribersQuery.refetch()}
-            retrying={subscribersQuery.isFetching}
+            onRetry={() => void subscribersRetry.retry()}
+            retrying={subscribersRetry.retrying}
           />
         </div>
       ) : null}

@@ -36,6 +36,7 @@ import { deliveryModesOf, MODE_LABELS, noDeliveryLine } from "../conversation/de
 import { useAgents } from "../conversation/useAgents";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { AgentName, AgentUnresponsiveNote, useAgentText } from "../refs/AgentName";
+import { standsFailed } from "../refs/reference-target";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { DIALOG_RETURN_ATTRIBUTE } from "../shell/useDialog";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -573,7 +574,8 @@ export function AgentConversationPage({
         />
         {paneControls}
       </header>
-      {stored.isError ? (
+      {/* A read that failed holding no answer keeps its line while it is read again. */}
+      {stored.isError || standsFailed(stored) ? (
         <p className={`mt-2 text-sm ${dangerText}`}>
           Could not load your messages with this session.
         </p>

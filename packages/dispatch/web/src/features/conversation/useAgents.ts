@@ -1,6 +1,7 @@
 import { type RefetchOptions, useQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { useCallback, useMemo } from "react";
 
+import { useReadRetries } from "../../api/read-retry";
 import type { Agent } from "../../api/types";
 import {
   agentsQuery,
@@ -22,7 +23,8 @@ import {
  * `isPending` holds only until a first read settles, and a failure - `isError`, `error` and
  * `refilling` - stands through every later read until one succeeds.
  * `refreshWhileOpen` keeps the list fresh through the shell's one poller (`AgentRegistryPoller`)
- * while this caller is mounted and enabled, instead of an interval of its own.
+ * while this caller is mounted and enabled, instead of an interval of its own. `retry` is a
+ * person's read of the list, which joins a read out and promotes it (`useReadRetry`).
  */
 export function useAgents(
   enabled: boolean,
@@ -35,6 +37,7 @@ export function useAgents(
   isPending: boolean;
   refetch: (options?: RefetchOptions) => Promise<unknown>;
   refilling: boolean;
+  retry: () => Promise<unknown>;
 } {
   useRegistryPolling(enabled && refreshWhileOpen);
   const { data, error, errorUpdateCount, refetch, status } = useQuery({
@@ -44,6 +47,12 @@ export function useAgents(
     // a second request inside the poller's 15 s.
     refetchOnMount: !refreshWhileOpen,
   });
+  // One function for as long as the list is observed, as `refetch` is.
+  const retries = useReadRetries();
+  const retry = useCallback(
+    () => retries.retry(agentsQuery().queryKey, refetch),
+    [refetch, retries]
+  );
   const agents = data ?? EMPTY_AGENTS;
   // What the reads last settled, rather than what a read is doing now (`useAgentListSettled`): a
   // view that read a list gone back to pending as no answer yet would put its loading state in
@@ -63,7 +72,8 @@ export function useAgents(
       isPending: !current && !isError,
       refetch,
       refilling,
+      retry,
     }),
-    [agents, current, failure, isError, refetch, refilling]
+    [agents, current, failure, isError, refetch, refilling, retry]
   );
 }

@@ -4,6 +4,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { api, isSubscriberNotFound, removedEvenIfGone } from "../../api/client";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Artifact } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { dangerText } from "../../theme/shell-classes";
@@ -15,11 +16,12 @@ import { SubscribedAgents } from "../issue/SubscribedAgents";
 import { useAgentText } from "../refs/AgentName";
 import { buildProjectPath, parseProjectPath } from "../refs/page-routes";
 import { ReferencedBy } from "../refs/ReferencedBy";
+import { standsFailed } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute as documentReferenceRoute } from "../refs/routes";
 import { firstHighlightTerm } from "../search/search-model";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { useProjectArtifact } from "./useProjectArtifact";
+import { projectArtifactKey, useProjectArtifact } from "./useProjectArtifact";
 
 /**
  * The document's subscribed agents, with the unsubscribe the reader makes from that list and the
@@ -31,10 +33,14 @@ import { useProjectArtifact } from "./useProjectArtifact";
  */
 function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): ReactNode {
   const queryClient = useQueryClient();
+  const subscribersKey = ["subscribers", artifact.id];
   const subscribers = useQuery({
-    queryKey: ["subscribers", artifact.id],
+    queryKey: subscribersKey,
     queryFn: (context) => readerOf(context).getArtifactSubscribers(artifact.id),
   });
+  // A failed list keeps its failure and Retry while it is read again (`standsFailed`).
+  const subscribersRetry = useReadRetry(subscribers, subscribersKey);
+  const subscribersFailed = subscribers.isError || standsFailed(subscribers);
   const agentText = useAgentText();
   // The press carries the document it unsubscribes from, its id and its name: the route takes the
   // id, and the sentence of a stopped unsubscribe the name, from the press rather than from the
@@ -62,14 +68,14 @@ function DocumentSubscribers({ artifact }: { readonly artifact: Artifact }): Rea
           unsubscribe.mutate({ artifactId: artifact.id, name: artifact.name, sessionId })
         }
         ownerLabel={`${artifact.project}/${artifact.slug}`}
-        subscribers={subscribers.isError ? [] : (subscribers.data ?? [])}
+        subscribers={subscribersFailed ? [] : (subscribers.data ?? [])}
       />
-      {subscribers.isError ? (
+      {subscribersFailed ? (
         <QueryError
-          error={subscribers.error}
+          error={subscribersRetry.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."
-          onRetry={() => subscribers.refetch()}
-          retrying={subscribers.isFetching}
+          onRetry={() => void subscribersRetry.retry()}
+          retrying={subscribersRetry.retrying}
         />
       ) : null}
       {unsubscribe.isError ? (
@@ -126,6 +132,7 @@ export function DocumentPage(): ReactNode {
         notFoundLinkText={`Back to ${documentRoute.project} documents`}
         notFoundTo={buildProjectPath({ kind: "documents", project: documentRoute.project })}
         query={artifact}
+        queryKey={projectArtifactKey(documentRoute)}
       />
     );
   }

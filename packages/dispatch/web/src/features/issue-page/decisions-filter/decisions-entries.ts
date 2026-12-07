@@ -2,6 +2,7 @@ import { useQueries, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
 import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
+import { useReadRetries } from "../../../api/read-retry";
 import type { IssueDetails } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -54,16 +55,18 @@ import {
  * either still lets an issue that holds nothing say so.
  *
  * The seam says too which of those two reads stands refused (`unreadable`), which of them is
- * being read now (`retrying`) and how many times each has failed (`failures`), and asks one of
- * them alone again (`retry`). A read stands refused by the page's one rule for a failed read
- * (`standsFailed`): it holds no answer, and a fetch of it failed since it last held one. Its
- * status is not the rule: TanStack Query sets a read that holds no answer back to pending, its
- * error cleared, the moment it runs again, and the read stays refused until it answers. The body
- * draws a line with a Retry for each refused read, in place of the entries that read would give;
- * while the read runs again the line stays, with the focus its Retry holds, the Retry reads busy,
- * and a Retry pressed then asks nothing more. The line says the read's failure again only for a
- * new one: a run that ends with none, cancelled or paused while the browser is offline, leaves
- * the count as it was, and with it the line's alert. How a read stands and how it is asked again
+ * being read now as a read the reader waits on (`retrying`) and how many times each has failed
+ * (`failures`), and asks one of them alone again (`retry`). A read stands refused by the page's
+ * one rule for a failed read (`standsFailed`): it holds no answer, and a fetch of it failed since
+ * it last held one. Its status is not the rule: TanStack Query sets a read that holds no answer
+ * back to pending, its error cleared, the moment it runs again, and the read stays refused until
+ * it answers. The body draws a line with a Retry for each refused read, in place of the entries
+ * that read would give; while the read runs again the line stays, with the focus its Retry
+ * holds. While the reader waits on that run the Retry reads busy, and a Retry pressed then asks
+ * nothing more; a background run leaves it free, and its press promotes that run. The line says
+ * the read's failure again only for a new one: a run that ends with none, cancelled or paused
+ * while the browser is offline, leaves the count as it was, and with it the line's alert. How a
+ * read stands and how it is asked again
  * belong to the read, and only this module names one, so they are read here and the body knows
  * a read only by the word its line is drawn for. A read whose refetch fails over an answer it
  * already holds keeps that answer, which the view still draws from, so it is not among the
@@ -101,11 +104,13 @@ interface DecisionsEntries {
    *  only move a decision between the review list and the reader's own, so they are not waited
    *  for. A read that failed holds none. */
   readonly readsHeld: boolean;
-  /** Asks `read` alone again, by its own query's refetch. */
+  /** Asks `read` alone again as the reader's read: it joins a fetch of that read out and
+   *  promotes it (`useReadRetries`). */
   readonly retry: (read: DecisionsRead) => void;
-  /** Each of the decisions read and the asks, in that order, that is being read now, a first
-   *  read, a Retry's or any other (TanStack Query's `isFetching`). A refused read stays refused
-   *  while it runs again, so its line stays drawn, its Retry busy. */
+  /** Each of the decisions read and the asks, in that order, that is being read now as a read
+   *  the reader waits on (`useReadRetries`): a first read, a Retry's, or a background read a
+   *  Retry promoted. A refused read stays refused while it runs again, so its line stays drawn;
+   *  its Retry is busy only while the reader waits on that run. */
   readonly retrying: readonly DecisionsRead[];
   /** Each of the decisions read and the asks, in that order, that stands refused
    *  (`standsFailed`): it holds no answer, and a fetch of it failed since it last held one. A read
@@ -175,8 +180,13 @@ export function useDecisionsEntries({
     ],
     [asksRefused, decisionsRefused]
   );
-  const decisionsFetching = decisionsRead.isFetching;
-  const asksFetching = asksRead.isFetching;
+  const retries = useReadRetries();
+  const issueKey = issue.key;
+  const decisionsFetching = retries.retrying(
+    issueDecisionsQuery(issueKey, true).queryKey,
+    decisionsRead.isFetching
+  );
+  const asksFetching = retries.retrying(issueAsksQuery(issueKey).queryKey, asksRead.isFetching);
   const retrying = useMemo<readonly DecisionsRead[]>(
     () => [
       ...(decisionsFetching ? (["issue-decisions"] as const) : []),
@@ -195,9 +205,11 @@ export function useDecisionsEntries({
   const refetchAsks = asksRead.refetch;
   const retry = useCallback(
     (read: DecisionsRead) => {
-      void (read === "issue-decisions" ? refetchDecisions() : refetchAsks());
+      void (read === "issue-decisions"
+        ? retries.retry(issueDecisionsQuery(issueKey, true).queryKey, refetchDecisions)
+        : retries.retry(issueAsksQuery(issueKey).queryKey, refetchAsks));
     },
-    [refetchAsks, refetchDecisions]
+    [issueKey, refetchAsks, refetchDecisions, retries]
   );
   const changes = useMemo(
     () => decisionChanges(decisions, comments, issue, documents),

@@ -6,6 +6,7 @@ import { useLocation } from "react-router-dom";
 import type { WriteBounds } from "../../api/client";
 import { artifactAtAddress, primarySpec } from "../../api/issue-cache";
 import { issueQuery, whoAmIQuery } from "../../api/queries";
+import { useReadRetry } from "../../api/read-retry";
 import type { Ask } from "../../api/types";
 import { useSending } from "../../hooks/useSending";
 import { composerNameOf } from "../conversation/composer-names";
@@ -20,6 +21,7 @@ import { eventItemId } from "../issue/pins";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { useMarginDrawer } from "../issue-page/margin-slot";
 import { parseIssuePath, parseProjectPath, unknownToShell } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { COMPACT_VIEWPORT_QUERY, PHONE_VIEWPORT_QUERY } from "../shell/useDialog";
 import type { MarginComposer } from "./CommentsTab";
 import type { MarginSheetModel } from "./MarginSheet";
@@ -176,6 +178,9 @@ export function useMarginSheet(): MarginSheetModel {
   }, [sheetReplySendingNow]);
   const marginRef = useRef<HTMLElement>(null);
   const issue = useQuery({ ...issueQuery(issueKey), enabled: issueKey !== undefined });
+  // A failed issue read keeps its failure and Retry while it is read again (`standsFailed`).
+  const issueRetry = useReadRetry(issue, issueQuery(issueKey).queryKey);
+  const issueFailed = issue.isError || standsFailed(issue);
   const viewer = useQuery(whoAmIQuery());
   const visibleArtifact =
     documentRoute === undefined
@@ -252,6 +257,7 @@ export function useMarginSheet(): MarginSheetModel {
   const {
     actionFailure,
     answeredAsksPending,
+    answeredAsksRetrying,
     asksPending,
     commentsError,
     commentsPending,
@@ -721,7 +727,7 @@ export function useMarginSheet(): MarginSheetModel {
       onRetryAction: retryItem,
       onRetryAnsweredAsk: retryAnsweredAsk,
       onRetryComments: retryComments,
-      onRetryIssue: () => void issue.refetch(),
+      onRetryIssue: () => void issueRetry.retry(),
       onToggleResolved: () => setShowResolved((current) => !current),
       onToggleThread,
     },
@@ -729,6 +735,7 @@ export function useMarginSheet(): MarginSheetModel {
     items: {
       actionFailure,
       answeredAsksPending,
+      answeredAsksRetrying,
       arriving,
       asksPending,
       commentsError,
@@ -738,9 +745,9 @@ export function useMarginSheet(): MarginSheetModel {
       keptDrafts,
       marginRef,
       isClosed,
-      issueError: issue.isError,
+      issueError: issueFailed,
       owner,
-      issuePending: issue.isPending,
+      issuePending: issue.isPending && !issueFailed,
       needsYou,
       onSelectCard,
       openAskCount,

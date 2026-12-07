@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 
 import { nextOffsetPage } from "../../api/queries";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
@@ -21,6 +22,7 @@ import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { parseIssuePath, unknownToShell } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
+import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceKind, textSourceOf } from "../refs/text-references";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -45,18 +47,24 @@ const RELATION_LABELS: Record<string, string> = {
 export function PersonPage(): ReactNode {
   const { login = "" } = useParams();
   useDocumentTitle(`${login} · Dispatch`);
+  const nodesKey = ["people", login, "nodes"];
   const nodes = useInfiniteQuery({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
     queryFn: (context) =>
       readerOf(context).listPersonNodes(login, { limit: PAGE_SIZE, offset: context.pageParam }),
-    queryKey: ["people", login, "nodes"],
+    queryKey: nodesKey,
   });
+  // A read that failed holding no answer keeps its failure, named by the last error it saw,
+  // while it is read again (`standsFailed`, `useReadRetry`).
+  const { error } = useReadRetry(nodes, nodesKey);
 
-  if (nodes.isPending) return <LoadingSkeleton label="Loading this person's nodes" />;
-  if (nodes.isError) {
-    return <p className={dangerText}>Could not load this page: {nodes.error.message}</p>;
+  if (nodes.isError || standsFailed(nodes)) {
+    return (
+      <p className={dangerText}>Could not load this page: {error?.message ?? "network error"}</p>
+    );
   }
+  if (nodes.isPending) return <LoadingSkeleton label="Loading this person's nodes" />;
   const rows = nodes.data.pages.flatMap((page) => page.rows ?? []);
 
   return (

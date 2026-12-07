@@ -2,7 +2,8 @@ import { useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { readerOf } from "../../api/read-purpose";
-import { useNewIssuePageFreshness } from "../refs/reference-target";
+import { useReadRetry } from "../../api/read-retry";
+import { standsFailed, useNewIssuePageFreshness } from "../refs/reference-target";
 import type { MarginOwner } from "./useMarginItems";
 
 /**
@@ -11,6 +12,10 @@ import type { MarginOwner } from "./useMarginItems";
  */
 export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: string | undefined) {
   const freshness = useNewIssuePageFreshness();
+  const queryKey =
+    owner?.kind === "document"
+      ? ["artifact", owner.artifactId, "asks"]
+      : ["asks", owner?.kind === "issue" ? owner.key : undefined];
   const query = useQuery({
     enabled: owner !== undefined,
     queryFn: (context) => {
@@ -21,12 +26,10 @@ export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: stri
         ? readerOf(context).listArtifactAsks(owner.artifactId, "all")
         : readerOf(context).listIssueAsks(owner.key, "all");
     },
-    queryKey:
-      owner?.kind === "document"
-        ? ["artifact", owner.artifactId, "asks"]
-        : ["asks", owner?.kind === "issue" ? owner.key : undefined],
+    queryKey,
     ...freshness,
   });
+  const retry = useReadRetry(query, queryKey);
   const asks = useMemo(
     () =>
       owner?.kind === "document"
@@ -39,7 +42,12 @@ export function useAnsweredAsks(owner: MarginOwner | undefined, artifactID: stri
     /** Every ask of the owner, unfiltered: what the Pinned tab resolves a pinned ask from. */
     all: query.data ?? [],
     asks,
-    error: query.isError ? query : undefined,
+    /** Whether the read is said as failed: also while it is read again (`standsFailed`). */
+    failed: query.isError || standsFailed(query),
     pending: query.isPending,
+    /** The reader's read of the asks again, joining and promoting a read out (`useReadRetry`). */
+    retry: retry.retry,
+    /** Whether a read of the asks the reader waits on is out (`useReadRetry`). */
+    retrying: retry.retrying,
   };
 }

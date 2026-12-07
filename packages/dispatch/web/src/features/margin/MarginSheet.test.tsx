@@ -55,6 +55,7 @@ test("an issue margin offers Comments and Pinned, Comments first", () => {
         items: {
           actionFailure: undefined,
           answeredAsksPending: false,
+          answeredAsksRetrying: false,
           arriving: false,
           asksPending: false,
           commentsPending: false,
@@ -160,6 +161,7 @@ test("a document owner shows the Comments tab and comment composer only", () => 
           items: {
             actionFailure: undefined,
             answeredAsksPending: false,
+            answeredAsksRetrying: false,
             arriving: false,
             asksPending: false,
             commentsError: false,
@@ -301,6 +303,7 @@ test("MarginSheet shows the selected phone thread in a full-height view with a B
             items: {
               actionFailure: undefined,
               answeredAsksPending: false,
+              answeredAsksRetrying: false,
               arriving: false,
               asksPending: false,
               commentsError: false,
@@ -458,6 +461,7 @@ test("the standalone document phone sheet shows each suggestion's diff and Accep
             items: {
               actionFailure: undefined,
               answeredAsksPending: false,
+              answeredAsksRetrying: false,
               arriving: false,
               asksPending: false,
               commentsError: false,

@@ -68,6 +68,7 @@ import { PostBody } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { buildAgentLivePath } from "../refs/page-routes";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
+import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { WorkspaceLink } from "../refs/WorkspaceLink";
@@ -371,10 +372,12 @@ function CommentThreadBody({
       : undefined,
     thread.thread_id
   );
-  if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (comments.isError) {
+  // A read that failed holding no answer keeps its failure while it is read again
+  // (`standsFailed`), as each thread's read below does.
+  if (comments.isError || standsFailed(comments)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
+  if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
   const byId = new Map(comments.data.map((comment) => [comment.id, comment]));
   const root = byId.get(thread.thread_id);
   const replies = comments.data
@@ -494,10 +497,10 @@ function MessageThreadBody({
     messages.isSuccess && read !== undefined ? messages.data : undefined,
     thread.thread_id
   );
-  if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (messages.isError) {
+  if (messages.isError || standsFailed(messages)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
+  if (messages.isPending) return <LoadingSkeleton label="Opening the thread" />;
   const root = read?.message;
   const rootTurn = root === undefined ? undefined : messageTurn(root);
   const replies = (read?.replies ?? []).map((message) => messageTurn(message));
@@ -584,10 +587,10 @@ function AskThreadBody({
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
-  if (read.isError) {
+  if (read.isError || standsFailed(read)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
+  if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
   return (
     <div className="mt-2" data-inbox-thread={thread.thread_id} ref={markNewest}>
       {/* Keyed by the ask: the column draws this body for one ask's thread after another, and
@@ -673,10 +676,10 @@ function AgentThreadBody({
     thread.thread_id
   );
   const markNewest = useAgentThreadRead(thread, read?.replies ?? NO_REPLIES);
-  if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
-  if (messages.isError) {
+  if (messages.isError || standsFailed(messages)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this conversation.</p>;
   }
+  if (messages.isPending) return <LoadingSkeleton label="Opening the conversation" />;
   const newest = read === undefined ? undefined : ((read.replies ?? []).at(-1) ?? read.message);
   const turn = (message: MessageWithTrees): ThreadTurn => {
     const withdrawn = withdrawnFromSession(message.deliveries, sessionId);

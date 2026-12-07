@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { projectArchitectureSourcesQuery } from "../../api/queries";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { IssueComponents, IssueDetails } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { QueryError } from "../../components/QueryError";
@@ -33,6 +34,7 @@ import {
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "../settings/ArchitectureSourcesSection";
 import { useDetailsRefusal } from "./HeaderDetails";
 import { useIssueComponents } from "./useIssueComponents";
@@ -156,6 +158,11 @@ export function IssueComponentsLine({
   const drawnChips =
     limit === undefined ? undefined : new Set(componentChipIds(components).slice(0, limit));
   const sources = useQuery(projectArchitectureSourcesQuery(issue.project));
+  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
+  const sourcesRetry = useReadRetry(
+    sources,
+    projectArchitectureSourcesQuery(issue.project).queryKey
+  );
   const [pickerOpen, setPickerOpen] = useState(false);
   const namesComponents = components.mode === "explicit" && (components.ids ?? []).length > 0;
   const tree = useQuery({
@@ -283,16 +290,16 @@ export function IssueComponentsLine({
           a cached answer keeps what that answer drew. Inside `NoTooltips` (the new issue page)
           those words are in none of that page's own lists, so it keeps its own rule there: the
           picker while the project's answer names a source. */}
-      {page !== null ? null : sources.isPending ? (
+      {page !== null ? null : sources.isPending && !standsFailed(sources) ? (
         <span className={`${part} text-xs ${quiet}`} role="status">
           {SOURCES_LOADING}
         </span>
       ) : sources.data === undefined ? (
         <QueryError
-          error={sources.error}
+          error={sourcesRetry.error}
           message="Components unavailable: this project's architecture sources could not be read."
-          onRetry={() => void sources.refetch()}
-          retrying={sources.isFetching}
+          onRetry={() => void sourcesRetry.retry()}
+          retrying={sourcesRetry.retrying}
         />
       ) : sources.data.length === 0 ? (
         <span className={`${part} text-xs ${quiet}`}>

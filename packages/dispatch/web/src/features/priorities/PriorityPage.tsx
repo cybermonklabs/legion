@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { advancesIssuesQuery, prioritiesQuery } from "../../api/queries";
+import { useReadRetry } from "../../api/read-retry";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -13,6 +14,7 @@ import { card, linkHoverText, linkText, textSecondaryOnCanvas } from "../../them
 import { IssuesTable } from "../project/IssuesTable";
 import { selectIssues } from "../project/issues-table-model";
 import { buildProjectPath } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { useKeymapScope } from "../shell/keymap";
 import { FIELD_CHIP, HEADING_BOX, InPlaceField } from "./InPlaceField";
 import { PriorityDescription } from "./PriorityDescription";
@@ -93,6 +95,7 @@ export function PriorityPage(): ReactNode {
 /** The page of the priority `id`: its read, and the priority drawn once the read holds it. */
 function PriorityView({ id }: { id: string }): ReactNode {
   const priorities = useQuery(prioritiesQuery());
+  const retry = useReadRetry(priorities, prioritiesQuery().queryKey);
   const work = useQuery({ ...advancesIssuesQuery({ advances: id }, true), enabled: id !== "" });
   // The keys every table is walked with (`j`, `k`, `x`, `o`, Enter), which a table registers
   // in the `project` scope: the work table is the one table this page draws, so they are its.
@@ -118,16 +121,17 @@ function PriorityView({ id }: { id: string }): ReactNode {
     [priorities.data]
   );
 
-  if (priorities.isPending) return <LoadingSkeleton label="Loading the priority" />;
-  if (priorities.isError)
+  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
+  if (priorities.isError || standsFailed(priorities))
     return (
       <QueryError
-        error={priorities.error}
+        error={retry.error}
         message="Could not load the priority."
-        onRetry={() => void priorities.refetch()}
-        retrying={priorities.isFetching}
+        onRetry={() => void retry.retry()}
+        retrying={retry.retrying}
       />
     );
+  if (priorities.isPending) return <LoadingSkeleton label="Loading the priority" />;
   const items = buildPriorityItems(priorities.data.priorities ?? []);
   const item = items.find((candidate) => candidate.priority.id === id);
   if (item === undefined)

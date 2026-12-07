@@ -9,6 +9,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
 import { promoteFetchOut, readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { IssueDetails, UserState } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -21,7 +22,7 @@ import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import { overlaps, ViewportAnchor } from "../shell/ViewportAnchor";
 import { useCatchUp } from "../steps/StepsTab";
 import { issueAsks } from "./agents-only";
-import { DetailsErrorLine, retryRead } from "./details-error";
+import { DetailsErrorLine } from "./details-error";
 import { ENTRY_CONTROLS, SHOW_MORE_CONTROL, ShowMoreWords } from "./details-leaves";
 import type { HandoffFold } from "./HistoryHandoff";
 import { useHandoffBodies } from "./handoff-band";
@@ -168,6 +169,8 @@ export function IssueHistory({
         mergeEventPages(current as EventPages | undefined, incoming as EventPages)
       ),
   });
+  // The log's Retry while its first page stands failed (`useReadRetry`).
+  const logRead = useReadRetry(log, historyLogKey(issueKey));
   // The first event of the whole log past the reader's read mark, shared with the Conversation
   // tab under its key: every thread carries `seq` 0, since the filtered log leaves out the events
   // that write a post, so its first turn's `created_at` against this moment tells whether the
@@ -584,14 +587,15 @@ export function IssueHistory({
   // disabled while it reads, since Chromium drops the focus of a focused button that turns
   // disabled to the page, so the focus stays on the control pressed while its read is out, and a
   // press of it then joins that read rather than ending it and sending another (`readOlderPage`
-  // for a page, `retryRead` for the log). Each press, made with the focus on its control, is held
-  // until what it asked for is drawn, and a press of the control already held keeps the first
-  // press's hold, the controls drawn before it with it, so the press that joins changes nothing of
-  // the hand-on; then a focus left on the page moves, and so does one still on that control once
-  // what it asked for is drawn, while a read that failed leaves it there, beside the line that
-  // says so. A reader who has put the focus elsewhere by then keeps it there. From the press until
-  // its reads settle, Details keeps the place of the entry next to the pressed control
-  // (`keepEntryBeside`), so the entries drawn under it leave that entry where the reader saw it.
+  // for a page, `useReadRetry` for the log). Each press, made with the focus on its control, is
+  // held until what it asked for is drawn, and a press of the control already held keeps the
+  // first press's hold, the controls drawn before it with it, so the press that joins changes
+  // nothing of the hand-on; then a focus left on the page moves, and so does one still on that
+  // control once what it asked for is drawn, while a read that failed leaves it there, beside the
+  // line that says so. A reader who has put the focus elsewhere by then keeps it there. From the
+  // press until its reads settle, Details keeps the place of the entry next to the pressed
+  // control (`keepEntryBeside`), so the entries drawn under it leave that entry where the reader
+  // saw it.
   // The one move of Details a hand-on makes is to bring the element it gives the focus to into
   // Details' view, by the least scroll (`handTo`), and keep it wholly there as it grows
   // (`keepFocusedInView`): the first entry a press draws can stand below the view, as under a new
@@ -762,7 +766,7 @@ export function IssueHistory({
   const failed = saysFailure ? (
     <div ref={failure}>
       <DetailsErrorLine
-        error={log.error}
+        error={logRead.error}
         failure={pageFailure?.failure ?? log.errorUpdateCount}
         message={ANSWER_LINES.history_unreadable}
         onRetry={() => {
@@ -770,10 +774,11 @@ export function IssueHistory({
           // focus on as it does; the log's Retry, under the heading, to the heading. Neither is
           // disabled while it reads, since Chromium drops the focus of a focused button that
           // turns disabled to the page, so a read that fails again leaves the focus on it; it
-          // reads busy while its own read is out, and a press then joins that read rather than
-          // ending it and sending another: the next page's as `readOlderPage` says, which ends a
-          // refetch of the log that is out, the log's by `retryRead`, which the query decides as
-          // the press lands, as the render's `isFetching` can be older than a second press made
+          // reads busy while its own read is out, the log's only while the reader waits on it, and
+          // a press then joins that read rather than ending it and sending another: the next
+          // page's as `readOlderPage` says, which ends a refetch of the log that is out, the log's
+          // by `useReadRetry`, which promotes the read it joins and lets the query decide as the
+          // press lands, as the render's `isFetching` can be older than a second press made
           // before React draws the first one's read.
           const active = document.activeElement;
           if (
@@ -789,9 +794,9 @@ export function IssueHistory({
           if (nextPageFailed) {
             setAsked(true);
             readOlderPage();
-          } else void retryRead(log)();
+          } else void logRead.retry();
         }}
-        retrying={nextPageFailed ? log.isFetchingNextPage : log.isFetching}
+        retrying={nextPageFailed ? log.isFetchingNextPage : logRead.retrying}
       />
     </div>
   ) : null;

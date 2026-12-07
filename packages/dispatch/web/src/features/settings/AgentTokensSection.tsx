@@ -5,6 +5,7 @@ import { type FormEvent, type ReactNode, useState } from "react";
 import { api } from "../../api/client";
 import { replaceQueryData } from "../../api/query-client";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type {
   AgentToken,
   CreatedAgentToken,
@@ -45,6 +46,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { useDispatchSignIn } from "../credentials/logic/capabilities";
+import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -251,6 +253,9 @@ export function AgentTokensSection(): ReactNode {
     queryKey: agentTokensQueryKey,
     queryFn: (context) => readerOf(context).listAgentTokens(),
   });
+  // A failed list keeps its failure and Retry while it is read again (`standsFailed`).
+  const tokensRetry = useReadRetry(tokens, agentTokensQueryKey);
+  const tokensFailed = tokens.isError || standsFailed(tokens);
   // The scopes Dispatch says the person at this browser holds (`GET /api/v1/whoami`). Set P0 is
   // drawn, on the mint form and on each row of a token that writes, only once they name `p0`:
   // while the read has not answered, where it failed, and where a build before p0 answered it, no
@@ -396,15 +401,15 @@ export function AgentTokensSection(): ReactNode {
         Create a token for an agent you run. Its writes are attributed to you.
       </p>
 
-      {tokens.isPending ? (
+      {tokens.isPending && !tokensFailed ? (
         <p className={`mt-6 ${textMutedOnCanvas}`}>Loading agent tokens…</p>
       ) : null}
-      {tokens.isError ? (
+      {tokensFailed ? (
         <div className="mt-6">
           <QueryError
             message="Couldn't load agent tokens."
-            onRetry={() => void tokens.refetch()}
-            retrying={tokens.isFetching}
+            onRetry={() => void tokensRetry.retry()}
+            retrying={tokensRetry.retrying}
           />
         </div>
       ) : null}

@@ -4,6 +4,7 @@ import { useLocation } from "react-router-dom";
 
 import { primarySpec } from "../../../api/issue-cache";
 import { artifactBlocksQuery, issueCoverageQuery, issueResultsQuery } from "../../../api/queries";
+import { useReadRetry } from "../../../api/read-retry";
 import type { CheckBlock } from "../../../api/types";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { useAddressTarget } from "../address-target";
@@ -125,6 +126,8 @@ export function useVerificationReads(issueKey: string): {
   // again by age and the view's reads cannot drift from the tree's.
   const coverage = useQuery({ ...issueCoverageQuery(issueKey), ...EVENT_FRESH });
   const results = useQuery({ ...issueResultsQuery(issueKey), ...EVENT_FRESH });
+  const coverageRetry = useReadRetry(coverage, issueCoverageQuery(issueKey).queryKey);
+  const resultsRetry = useReadRetry(results, issueResultsQuery(issueKey).queryKey);
   const checks = useMemo(() => results.data?.checks ?? [], [results.data]);
   // The blocks read of the Verification document too: a check learns the statements it serves
   // from its block's `serves` pointer, which only that read carries (`tree-drafts.ts`). Drawn
@@ -144,6 +147,7 @@ export function useVerificationReads(issueKey: string): {
   // view empty, and the failed line needs this read's own error and Retry.
   const documentId = checks.length === 0 ? undefined : results.data?.verification_artifact_id;
   const blocks = useQuery({ ...artifactBlocksQuery(documentId ?? ""), enabled: false });
+  const blocksRetry = useReadRetry(blocks, artifactBlocksQuery(documentId ?? "").queryKey);
   // Each read has answered where it holds data, and not by its status: a background refetch
   // that fails sets TanStack Query's status to error and keeps the data it last answered, and
   // the query cache keeps that data when the stage mounts this slot again as the reader comes
@@ -161,11 +165,14 @@ export function useVerificationReads(issueKey: string): {
     results.data !== undefined &&
     (documentId === undefined || blocks.data !== undefined);
   // Each read that failed with no answer held, by its name, with the press that asks that read
-  // alone again and whether it runs again; the body says them in an order of its own.
+  // alone again and whether a read of it the reader waits on runs; the body says them in an
+  // order of its own.
   const failed: Partial<Record<VerificationRead, FailedRead>> = {};
-  if (standsFailed(coverage)) failed.coverage = failedRead(coverage);
-  if (standsFailed(results)) failed.results = failedRead(results);
-  if (documentId !== undefined && standsFailed(blocks)) failed.blocks = failedRead(blocks);
+  if (standsFailed(coverage)) failed.coverage = failedRead(coverage, coverageRetry);
+  if (standsFailed(results)) failed.results = failedRead(results, resultsRetry);
+  if (documentId !== undefined && standsFailed(blocks)) {
+    failed.blocks = failedRead(blocks, blocksRetry);
+  }
   const reads: VerificationReads =
     Object.keys(failed).length > 0
       ? { failed, state: "failed" }
@@ -177,16 +184,16 @@ export function useVerificationReads(issueKey: string): {
 
 /** What the line of a read that failed is given: which refusal it says, the read's own count of
  *  its refusals (`errorUpdateCount`), as the outline gives it (`outline-reads.ts`); the press
- *  that asks that read alone again; and whether it runs again (`isFetching`), while which the
- *  line's Retry asks nothing more. */
-function failedRead(read: {
-  readonly errorUpdateCount: number;
-  readonly isFetching: boolean;
-  readonly refetch: () => Promise<unknown>;
-}): FailedRead {
+ *  that asks that read alone again, which joins and promotes a fetch of it out; and whether a
+ *  read of it the reader waits on runs, while which the line's Retry asks nothing more
+ *  (`useReadRetry`). */
+function failedRead(
+  read: { readonly errorUpdateCount: number },
+  retry: { readonly retry: () => Promise<unknown>; readonly retrying: boolean }
+): FailedRead {
   return {
     failure: read.errorUpdateCount,
-    retry: () => void read.refetch(),
-    retrying: read.isFetching,
+    retry: () => void retry.retry(),
+    retrying: retry.retrying,
   };
 }

@@ -12,8 +12,9 @@ import {
 import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
-import { issueCoverageQuery } from "../../api/queries";
+import { issueCoverageQuery, issueQuery, userStateQuery } from "../../api/queries";
 import { useReadScopeHold } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Artifact, IssuePriority } from "../../api/types";
 import { EmptyState } from "../../components/EmptyState";
 import { QueryError } from "../../components/QueryError";
@@ -40,6 +41,7 @@ import {
   parseIssuePath,
   unknownToShell,
 } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { buildReferencePath, documentRoute } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { NotFoundPage } from "../shell/NotFoundPage";
@@ -296,6 +298,13 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
     state,
   } = useIssueDetail(route);
   const landing = useItemLanding(route, issue.data);
+  // A failed read keeps its failure and Retry while it is read again (`standsFailed`), and its
+  // Retry is the reader's read of each read that failed (`useReadRetry`).
+  const issueRetry = useReadRetry(issue, issueQuery(route.key).queryKey);
+  const stateRetry = useReadRetry(state, userStateQuery().queryKey);
+  // A read that failed holding no answer stands failed even while it is read again.
+  const issueFailed = standsFailed(issue);
+  const stateFailed = standsFailed(state);
   const navigate = useNavigate();
   const panelScroll = useRef<Partial<Record<IssueTab, number>>>({});
   const page = useRef<HTMLElement>(null);
@@ -472,8 +481,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   // A failed issue read is reported before an item link's landing: the landing waits on the
   // issue to tell it which artifact an anchor names, so reading its pending state first turns a
   // 500 into "Loading issue…" for good.
-  if (issue.isError || state.isError) {
-    const notFound = issue.error instanceof ApiError && issue.error.status === 404;
+  if (issue.isError || state.isError || issueFailed || stateFailed) {
+    const notFound = issueRetry.error instanceof ApiError && issueRetry.error.status === 404;
     return (
       <section>
         <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
@@ -488,8 +497,8 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
             <QueryError
               message="Couldn't load this issue."
               onRetry={() => {
-                void issue.refetch();
-                void state.refetch();
+                if (issue.isError || issueFailed) void issueRetry.retry();
+                if (state.isError || stateFailed) void stateRetry.retry();
               }}
             />
           </div>
@@ -503,7 +512,11 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       </section>
     );
   }
-  if (issue.isPending || state.isPending || landing?.kind === "pending") {
+  // An item read that failed holding no answer keeps its line while it is read again: its
+  // landing is pending then, and carries the failure it stands on (`ItemLanding`'s `failed`).
+  const drawnLanding =
+    landing?.kind === "pending" && landing.failed !== undefined ? landing.failed : landing;
+  if (issue.isPending || state.isPending || drawnLanding?.kind === "pending") {
     return <p className={textMutedOnCanvas}>Loading issue…</p>;
   }
   if (issue.data === undefined) {
@@ -511,14 +524,17 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
   }
   // The rewrite replaces the address with the whole id rather than adding to the reader's
   // history, so Back still leaves the page they came from.
-  if (landing?.kind === "redirect" || landing?.kind === "rewrite") {
-    return <Navigate replace to={landing.to} />;
+  if (drawnLanding?.kind === "redirect" || drawnLanding?.kind === "rewrite") {
+    return <Navigate replace to={drawnLanding.to} />;
   }
-  if (isItemRoute(route) && landing?.kind === "ambiguous") {
-    return <ItemMatchList candidates={landing.candidates} route={route} />;
+  if (isItemRoute(route) && drawnLanding?.kind === "ambiguous") {
+    return <ItemMatchList candidates={drawnLanding.candidates} route={route} />;
   }
-  if (isItemRoute(route) && (landing?.kind === "missing" || landing?.kind === "unavailable")) {
-    return <ItemLandingFailure landing={landing} route={route} />;
+  if (
+    isItemRoute(route) &&
+    (drawnLanding?.kind === "missing" || drawnLanding?.kind === "unavailable")
+  ) {
+    return <ItemLandingFailure landing={drawnLanding} route={route} />;
   }
 
   // The page draws each tab's document as `issueDocuments` chooses it (`drawn`), the choice the

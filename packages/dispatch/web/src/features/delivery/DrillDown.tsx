@@ -22,6 +22,7 @@ import {
 } from "../../theme/shell-classes";
 import { AgentName } from "../refs/AgentName";
 import { buildIssuePath } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { NO_COMPONENT, NO_ISSUE, NO_SESSION, PLACEHOLDER_LABELS } from "./lib/facets";
 import { formatMinutes } from "./lib/format";
@@ -146,13 +147,14 @@ function PRDetail({
   );
 }
 
-/** Every job of the run, with each result, read once the drill-down opens. */
+/** Every job of the run, with each result, read once the drill-down opens. A read that failed
+ *  keeps its failure while the run's change reads it again (`standsFailed`). */
 function RunJobs({ runId, durations }: { runId: number; durations: boolean }): ReactNode {
   const detail = useQuery(deliveryRunQuery(runId));
-  if (detail.isPending) return <div className={`text-sm ${textMutedOnSurface}`}>Loading…</div>;
-  if (detail.isError) {
+  if (detail.isError || standsFailed(detail)) {
     return <div className={`text-sm ${textMutedOnSurface}`}>The run's jobs could not be read.</div>;
   }
+  if (detail.isPending) return <div className={`text-sm ${textMutedOnSurface}`}>Loading…</div>;
   return (detail.data.jobs ?? []).map((job) => {
     const durationMs = jobDurationMs(job);
     return (

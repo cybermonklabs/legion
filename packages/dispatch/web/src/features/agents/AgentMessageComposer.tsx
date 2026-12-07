@@ -26,6 +26,7 @@ import { composerSend, useHeldSends } from "../conversation/held-sends";
 import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
+import { standsFailed } from "../refs/reference-target";
 import { focusOnDocument } from "../shell/roving";
 import { StopTrying } from "../writes/StopTrying";
 import { isLive, ofKind, useWriteSelection, useWrites, type Write } from "../writes/write-store";
@@ -333,6 +334,8 @@ export function AgentIssuePicker({
     queryFn: (context) => readerOf(context).listIssues({ open: true }),
     queryKey: ["agents", "issue-picker"],
   });
+  // A failed list keeps saying so while it is read again (`standsFailed`).
+  const issuesFailed = issues.isError || standsFailed(issues);
   const titles = useMemo(
     () => new Map((issues.data ?? []).map((issue) => [issue.key, issue.title])),
     [issues.data]
@@ -347,7 +350,7 @@ export function AgentIssuePicker({
   // "No issue" is a pick no read stands behind, so only a list still on its way offers nothing;
   // a shut list draws no options, so it is handed none.
   const issueOptions =
-    !issuePickerOpen || issues.isPending
+    !issuePickerOpen || (issues.isPending && !issuesFailed)
       ? []
       : ["", ...(committedClosed ? [issueKey] : []), ...titles.keys()];
   // The list opens at once and draws its issues once the read lands, and only then takes the
@@ -382,8 +385,8 @@ export function AgentIssuePicker({
   return (
     <MultiSelect
       disabled={sending}
-      emptyMessage={issues.isPending ? "Loading issues…" : "No issue matches that."}
-      error={issues.isError ? "Could not load issues." : null}
+      emptyMessage={issues.isPending && !issuesFailed ? "Loading issues…" : "No issue matches that."}
+      error={issuesFailed ? "Could not load issues." : null}
       focusOnOpen={false}
       label="Issue"
       marks={ISSUE_LIST_MARKS}

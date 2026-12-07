@@ -6,6 +6,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
 import { projectsQuery } from "../../api/queries";
+import { useReadRetry } from "../../api/read-retry";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
 import type { PageWords } from "../../components/tooltips";
@@ -300,10 +301,14 @@ function RepositoryList({
     select: (listed) => listed.find((candidate) => candidate.key === project)?.default_repo,
   });
   const defaultRepo = projects.data;
+  const projectsRetry = useReadRetry(projects, projectsQuery().queryKey);
   const [open, setOpen] = useState(false);
   /** Whether the typed repository was refused here, for not being `owner/name`. */
   const [refused, setRefused] = useState(false);
-  const failure = projects.isError ? "Could not load projects." : null;
+  // A failed list keeps its failure and Retry while it is read again. Its `select` can answer
+  // nothing for a list it holds, so its status says whether it holds one: pending holds none.
+  const projectsFailed = projects.isError || (projects.isPending && projects.errorUpdateCount > 0);
+  const failure = projectsFailed ? "Could not load projects." : null;
   // The issue's own repository stays in the list whether or not it is the project's default, so
   // the list never lacks the value it marks picked.
   const options = [
@@ -345,7 +350,9 @@ function RepositoryList({
           createLabel={(typed) => `Use "${typed}"`}
           disabled={disabled}
           emptyMessage={
-            projects.isPending ? "Loading repositories…" : "No repository matches that."
+            projects.isPending && !projectsFailed
+              ? "Loading repositories…"
+              : "No repository matches that."
           }
           error={refused ? NOT_OWNER_NAME : failure}
           label={repoControlName(issueKey)}
@@ -384,8 +391,8 @@ function RepositoryList({
       {failure === null ? null : (
         <QueryError
           message={failure}
-          onRetry={() => void projects.refetch()}
-          retrying={projects.isFetching}
+          onRetry={() => void projectsRetry.retry()}
+          retrying={projectsRetry.retrying}
         />
       )}
       {write.failed ? (

@@ -1,13 +1,12 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef } from "react";
 
 import { api } from "../../api/client";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { Subscriber } from "../../api/types";
 import { useAgentText } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
 import { type KeyedWriteResult, useKeyedWrite } from "../writes/useKeyedWrite";
-import { retryRead } from "./details-error";
 import { CONTROL_LABELS } from "./page-words";
 
 /** The sessions subscribed to an issue, and the write that takes one off. The panel's People
@@ -23,13 +22,14 @@ export interface IssueSubscribers {
   /** How many times the read has failed, which keys the failure the line says
    *  (`DetailsErrorLineProps.failure`), so a read that fails again is said again. */
   readonly errorUpdateCount: number;
-  /** The last failure itself, held while the read Retry sent again is out, so the panel can tell
-   *  a listener that is refilling from one that failed (`DetailsErrorLine`). */
+  /** The last failure itself, held while a read of it is out (`useReadRetry`), so the panel can
+   *  tell a listener that is refilling from one that failed (`DetailsErrorLine`). */
   readonly failure: unknown;
-  readonly fetching: boolean;
-  /** Sends the read again, or joins the read that is out rather than ending it and sending
-   *  another (`retryRead`). */
+  /** Sends the read again, or joins the read that is out and promotes it rather than ending it
+   *  and sending another (`useReadRetry`). */
   readonly refetch: () => void;
+  /** Whether Retry reads busy: while a read the reader waits on is out (`useReadRetry`). */
+  readonly retrying: boolean;
   readonly rows: readonly Subscriber[];
   readonly unsubscribe: KeyedWriteResult<void, string, unknown>;
 }
@@ -37,15 +37,15 @@ export interface IssueSubscribers {
 export function useIssueSubscribers(issueKey: string): IssueSubscribers {
   const queryClient = useQueryClient();
   const agentText = useAgentText();
+  const subscribersKey = ["subscribers", issueKey];
   const subscribers = useQuery({
-    queryKey: ["subscribers", issueKey],
+    queryKey: subscribersKey,
     queryFn: (context) => readerOf(context).getIssueSubscribers(issueKey),
   });
   const rows = subscribers.data ?? [];
   // A fetch of a read that holds no answer clears its failure as it starts, while its line is
   // still drawn: that line goes on saying the failure it said, refilling or not.
-  const lastFailure = useRef<unknown>(null);
-  if (subscribers.error !== null) lastFailure.current = subscribers.error;
+  const read = useReadRetry(subscribers, subscribersKey);
   const unsubscribe = useKeyedWrite({
     write: (sessionId: string, bounds) => api.unsubscribeIssueSession(issueKey, sessionId, bounds),
     method: "DELETE",
@@ -60,9 +60,9 @@ export function useIssueSubscribers(issueKey: string): IssueSubscribers {
     counted: subscribers.data !== undefined,
     error: standsFailed(subscribers),
     errorUpdateCount: subscribers.errorUpdateCount,
-    failure: subscribers.error ?? lastFailure.current,
-    fetching: subscribers.isFetching,
-    refetch: retryRead(subscribers),
+    failure: read.error,
+    refetch: () => void read.retry(),
+    retrying: read.retrying,
     rows,
     unsubscribe,
   };

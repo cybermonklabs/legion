@@ -1,10 +1,14 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { http } from "msw";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
+import { answerRequests } from "../../__tests__/network";
 import { api } from "../../__tests__/shared-api";
+import { type Admission, backgroundAdmission } from "../../api/background-admission";
 import { DispatchQueryClient } from "../../api/query-client";
+import { openInteractiveScope, readInBackground } from "../../api/read-purpose";
 import type { IssueReferenceSummary, PersonNode, PersonNodes } from "../../api/types";
 import { PERSON_PATH } from "../../app-route-paths";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -238,5 +242,68 @@ test("a row whose comment its author deleted keeps its place as the deleted line
     expect(row?.textContent).toContain("Open");
   } finally {
     page.restore();
+  }
+});
+
+// The page's first read of the person's nodes failed, so it holds no page and says so with the
+// error it saw. A refresh nobody asked for (window focus, an event's refresh) is a background
+// read, which waits for the browser's budget of background starts: here one that hands out none,
+// as where the browser's storage refused it. TanStack sets the read back to pending, its error
+// cleared, as that fetch starts. The page goes on saying it failed, in the same words, and draws
+// no loading line, and the refresh is not sent.
+test("a first read that failed keeps its failure and its error while a background refresh waits for a budget that hands out none", async () => {
+  const sent: (string | null)[] = [];
+  answerRequests(
+    http.get("/api/v1/people/alice/nodes", ({ request }) => {
+      sent.push(request.headers.get("Dispatch-Web-Read"));
+      return Response.json(
+        { code: "DATABASE_BUSY", error: "the database is busy" },
+        { status: 503 }
+      );
+    })
+  );
+  let waited = 0;
+  const admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+    waited += 1;
+    const { promise, reject } = Promise.withResolvers<Admission>();
+    signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    return promise;
+  });
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  // The press that opened the page opened a scope of the person's read.
+  openInteractiveScope(queryClient);
+  const view = render(
+    <MemoryRouter initialEntries={["/people/alice"]}>
+      <QueryClientProvider client={queryClient}>
+        <Routes>
+          <Route element={<PersonPage />} path={PERSON_PATH} />
+        </Routes>
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const failure = "Could not load this page: the database is busy";
+
+  try {
+    await screen.findByText(failure);
+    act(() => {
+      void readInBackground(queryClient, () =>
+        queryClient.refetchQueries({ queryKey: ["people", "alice", "nodes"] })
+      );
+    });
+    await waitFor(() => expect(waited).toBe(1));
+    expect(queryClient.getQueryState(["people", "alice", "nodes"])?.fetchStatus).toBe("fetching");
+    expect(
+      screen.queryByText(failure),
+      "the refresh waiting for the budget took the failure away"
+    ).not.toBeNull();
+    expect(
+      screen.queryByRole("status", { name: "Loading this person's nodes" }),
+      "the page says it is loading while a background refresh of its failed read waits"
+    ).toBeNull();
+    expect(sent).toEqual(["interactive"]);
+  } finally {
+    view.unmount();
+    admit.mockRestore();
+    queryClient.clear();
   }
 });

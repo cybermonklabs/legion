@@ -382,9 +382,10 @@ test("a names read that fails for a tree that grew keeps the names in hand, and 
 });
 
 // A names read back on a set of addresses whose failure the names line has counted holds no
-// answer there, so the line stands on it, busy while it runs again, but that failure is one the
-// line has said, so its count stays (`useLineRefusals`).
-test("a names read back on a set of addresses whose failure the line counted stands busy with its failure unchanged", async () => {
+// answer there, so the line stands on it while it runs again. That read is automatic, so no
+// person waits on it and the line's Retry is not busy. Its failure is one the line has said, so
+// its count stays (`useLineRefusals`).
+test("a names read back on a set of addresses whose failure the line counted keeps its line with a free Retry and its failure unchanged", async () => {
   // Where set, a names read stays out until it settles; every one of them fails.
   let out: Promise<void> | undefined;
   const stubs = stubTreeReads(async () => {
@@ -410,7 +411,11 @@ test("a names read back on a set of addresses whose failure the line counted sta
     // is out.
     out = held.promise;
     await act(async () => client.setQueryData(["comments", KEY], []));
-    await waitFor(() => expect(view.result.current?.retrying).toBe(true));
+    await waitFor(() => expect(client.isFetching()).toBeGreaterThan(0));
+    expect(
+      view.result.current?.retrying,
+      "the line's Retry reads busy while only an automatic read is out"
+    ).toBe(false);
     expect(view.result.current?.failure, "the first set's failure was said again").toBe(2);
     expect(view.result.current?.speaks, "the line said again a failure it had said").toBe(false);
     view.unmount();

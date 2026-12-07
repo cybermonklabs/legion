@@ -25,6 +25,7 @@ import {
   secondaryButtonText,
 } from "../../theme/shell-classes";
 import { useDetailsRefusal } from "../issue/HeaderDetails";
+import { standsFailed } from "../refs/reference-target";
 import { stoppedWriteNote } from "../writes/keyed-write";
 import { endedStopped, useKeyedWrite } from "../writes/useKeyedWrite";
 import { PriorityChip } from "./PriorityChip";
@@ -156,6 +157,8 @@ export function IssuePriorityLine({
     ...prioritiesQuery(),
     enabled: open || advances.length > 0,
   });
+  // A failed list keeps saying so while it is read again (`standsFailed`).
+  const prioritiesFailed = priorities.isError || standsFailed(priorities);
   const rows = useMemo(() => priorities.data?.priorities ?? [], [priorities.data]);
   const places = useMemo(() => priorityPlaces(rows), [rows]);
   // A priority's order and title, as the picker offers it and the new issue page names it.
@@ -281,7 +284,7 @@ export function IssuePriorityLine({
       chevron={false}
       disabled={disabled}
       emptyMessage={
-        priorities.isPending
+        priorities.isPending && !prioritiesFailed
           ? (page?.ANSWER_LINES.loading_priorities ?? "Loading priorities…")
           : "No priority to choose."
       }
@@ -340,7 +343,7 @@ export function IssuePriorityLine({
   // is a row of Details inside `NoTooltips` or the Advances row of today's issue header's Details.
   const refusals = (
     <>
-      {priorities.isError ? (
+      {prioritiesFailed ? (
         <span
           className={`${page === null ? "max-w-full [overflow-wrap:anywhere] " : ""}text-xs ${failed}`}
           role="alert"

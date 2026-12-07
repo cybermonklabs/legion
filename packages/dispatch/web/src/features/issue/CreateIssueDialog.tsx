@@ -6,6 +6,7 @@ import { useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
+import { useReadRetry } from "../../api/read-retry";
 import type { CreateIssueInput, Issue } from "../../api/types";
 import { heldField } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
@@ -27,6 +28,7 @@ import {
 } from "../../theme/shell-classes";
 import { MentionField } from "../conversation/MentionField";
 import { buildIssuePath, routeProjectOf, unknownToShell } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
@@ -77,6 +79,9 @@ export function CreateIssueDialog({
   const titleRef = useRef<HTMLInputElement>(null);
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
   const projects = useQuery(projectsQuery());
+  // A failed list keeps its failure and Retry while it is read again (`standsFailed`).
+  const projectsRetry = useReadRetry(projects, projectsQuery().queryKey);
+  const projectsFailed = projects.isError || standsFailed(projects);
   const routeProject = unknownToShell(location.pathname, newPage)
     ? undefined
     : routeProjectOf(location.pathname);
@@ -169,13 +174,13 @@ export function CreateIssueDialog({
             <MultiSelect
               disabled={mutation.isPending}
               emptyMessage={
-                projects.isPending
+                projects.isPending && !projectsFailed
                   ? "Loading projects…"
-                  : projects.isError || available.length > 0
+                  : projectsFailed || available.length > 0
                     ? "No project matches that."
                     : "No projects yet"
               }
-              error={projects.isError ? "Could not load projects." : null}
+              error={projectsFailed ? "Could not load projects." : null}
               label="Project"
               mode="single"
               onOpenChange={setProjectListOpen}
@@ -188,7 +193,7 @@ export function CreateIssueDialog({
               value={selectedProject === "" ? undefined : selectedProject}
             >
               {selectedProject === ""
-                ? projects.isPending
+                ? projects.isPending && !projectsFailed
                   ? "Loading projects…"
                   : "Choose a project"
                 : undefined}
@@ -199,11 +204,11 @@ export function CreateIssueDialog({
               No projects yet — create one under Settings first.
             </p>
           ) : null}
-          {projects.isError ? (
+          {projectsFailed ? (
             <QueryError
               message="Could not load projects."
-              onRetry={() => void projects.refetch()}
-              retrying={projects.isFetching}
+              onRetry={() => void projectsRetry.retry()}
+              retrying={projectsRetry.retrying}
             />
           ) : null}
           <label className={`block text-sm font-medium ${textSecondaryOnSurface}`}>

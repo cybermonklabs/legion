@@ -1,8 +1,10 @@
 import { type ReactNode, useId, useState } from "react";
 
 import type { ArtifactOwner } from "../../api/client";
+import { useReadRetry } from "../../api/read-retry";
 import type { Ask } from "../../api/types";
 import { linkHoverText, linkText } from "../../theme/shell-classes";
+import { standsFailed } from "../refs/reference-target";
 import type { DocumentOwner } from "../refs/routes";
 import type { DwellRef } from "../shell/useDwell";
 import { composerFirst } from "../threads/thread-layout";
@@ -54,15 +56,16 @@ export function AskThreadDisclosure({
   const [composerOpen, setComposerOpen] = useState(false);
   const composerId = useId();
   const unsentReply = useUnsentReply(ask);
-  if (thread.isError) {
-    const message =
-      thread.error instanceof Error ? thread.error.message : "Unable to load replies.";
+  // A failed thread keeps its failure and Retry while it is read again (`standsFailed`).
+  const retry = useReadRetry(thread, ["ask-thread", ask.id]);
+  if (thread.isError || standsFailed(thread)) {
+    const message = retry.error instanceof Error ? retry.error.message : "Unable to load replies.";
     return (
       <button
         aria-expanded="false"
         className={`mt-3 min-h-11 text-sm font-medium ${linkText} ${linkHoverText}`}
         onClick={() => {
-          void thread.refetch();
+          void retry.retry();
         }}
         title={message}
         type="button"

@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { LabelPill } from "../../components/Pill";
@@ -19,6 +20,7 @@ import { capabilityLabel } from "../conversation/delivery";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { ReferenceHostIs } from "../refs/reference-host";
+import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 
@@ -26,20 +28,23 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
  *  again after the sender navigated away from it. */
 export function BroadcastsPage(): ReactNode {
   useDocumentTitle("Broadcasts · Dispatch");
+  const queryKey = ["broadcast", "list"];
   const broadcasts = useQuery({
     queryFn: (context) => readerOf(context).listBroadcasts(),
-    queryKey: ["broadcast", "list"],
+    queryKey,
   });
+  // A read that failed holding no answer keeps its failure, named by the last error it saw,
+  // while it is read again (`standsFailed`, `useReadRetry`).
+  const { error } = useReadRetry(broadcasts, queryKey);
 
-  if (broadcasts.isPending) return <LoadingSkeleton label="Loading broadcasts" />;
-  if (broadcasts.isError) {
+  if (broadcasts.isError || standsFailed(broadcasts)) {
     return (
       <p className={dangerText}>
-        Could not load broadcasts:{" "}
-        {broadcasts.error instanceof Error ? broadcasts.error.message : "network error"}
+        Could not load broadcasts: {error instanceof Error ? error.message : "network error"}
       </p>
     );
   }
+  if (broadcasts.isPending) return <LoadingSkeleton label="Loading broadcasts" />;
 
   return (
     <section aria-label="Broadcasts">

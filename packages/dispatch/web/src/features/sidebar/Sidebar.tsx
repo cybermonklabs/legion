@@ -43,6 +43,7 @@ import {
   routeIsInbox,
   unknownToShell,
 } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
 
 /** The rows the Agents heading folds, named so the heading's chevron can say what it controls. */
@@ -252,6 +253,23 @@ export function Sidebar({
       </button>
     );
 
+  // A read that failed holding no answer keeps the rail's failure while it is read again
+  // (`standsFailed`), rather than turn it back into the loading line.
+  if (
+    inbox.isError ||
+    pinned.isError ||
+    projects.isError ||
+    standsFailed(inbox) ||
+    standsFailed(pinned) ||
+    standsFailed(projects)
+  ) {
+    return (
+      <>
+        {hideControl}
+        <p className={`mt-8 text-sm ${railDangerText}`}>Could not load navigation.</p>
+      </>
+    );
+  }
   if (inbox.isPending || pinned.isPending || projects.isPending) {
     return (
       <>
@@ -262,14 +280,6 @@ export function Sidebar({
         <p className={`mt-8 text-sm ${railMutedText}`} data-inbox-count-pending="">
           Loading navigation…
         </p>
-      </>
-    );
-  }
-  if (inbox.isError || pinned.isError || projects.isError) {
-    return (
-      <>
-        {hideControl}
-        <p className={`mt-8 text-sm ${railDangerText}`}>Could not load navigation.</p>
       </>
     );
   }

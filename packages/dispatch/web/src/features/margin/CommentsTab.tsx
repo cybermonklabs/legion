@@ -44,6 +44,8 @@ export interface MarginComposer {
 interface CommentsTabProps {
   actionFailure: CommentActionFailure | undefined;
   answeredAsksPending: boolean;
+  /** Whether a read of the answered asks the reader waits on is out: their Retry's busy. */
+  answeredAsksRetrying: boolean;
   /** The margin has not yet arrived on the document (`MarginSheetModel`'s `arriving`): the card
    *  list is `aria-busy` until it has. The tabs above the list stay outside it. */
   arriving: boolean;
@@ -237,6 +239,7 @@ export function MarginAskCard({
 export function CommentsTab({
   actionFailure,
   answeredAsksPending,
+  answeredAsksRetrying,
   arriving,
   artifactSlug,
   asksPending,
@@ -318,7 +321,7 @@ export function CommentsTab({
           <QueryError
             message="Could not load this document's asks."
             onRetry={onRetryAnsweredAsk}
-            retrying={answeredAsksPending}
+            retrying={answeredAsksRetrying}
           />
         )}
         {commentsError ? (

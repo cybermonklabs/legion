@@ -6,10 +6,11 @@ import { legionIssueQuery } from "../../api/legion-issue";
 import { issueStepsQuery } from "../../api/queries";
 import { refreshQueries } from "../../api/query-refresh";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import { pageFailedText } from "../../theme/classes";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
 import { standsFailed } from "../refs/reference-target";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import { TimeValue } from "./history-entries";
 import { type LegionPlacePart, legionBlockOf, waitReadsDocuments } from "./legion-block";
 import { authorText, pageChrome } from "./page-structure";
@@ -106,6 +107,7 @@ function PlacePart({ part }: { part: LegionPlacePart }): ReactNode {
  */
 export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
   const query = useQuery(legionIssueQuery(issueKey));
+  const read = useReadRetry(query, legionIssueQuery(issueKey).queryKey);
   const documents = useQuery({
     enabled: waitReadsDocuments(query.data),
     queryFn: (context) => readerOf(context).listArtifacts(issueKey),
@@ -187,12 +189,12 @@ export function LegionBlock({ issueKey }: { issueKey: string }): ReactNode {
       )}
       {failed ? (
         <DetailsErrorLine
-          error={query.error}
+          error={read.error}
           failure={query.errorUpdateCount}
           message={ANSWER_LINES.legion_unreadable}
-          onRetry={retryRead(query)}
+          onRetry={() => void read.retry()}
           {...retry}
-          retrying={query.isFetching}
+          retrying={read.retrying}
         />
       ) : null}
     </section>

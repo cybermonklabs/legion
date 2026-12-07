@@ -4,6 +4,7 @@ import { Link, useLocation } from "react-router-dom";
 
 import { ApiError } from "../../api/client";
 import { issueQuery } from "../../api/queries";
+import { useReadRetry } from "../../api/read-retry";
 import { QueryError } from "../../components/QueryError";
 import { DOCUMENT_SCROLL_ATTRIBUTE } from "../../hooks/useFootInset";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -14,6 +15,7 @@ import {
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
 import { type IssueRoute, parseIssuePath } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET } from "./contents-frame";
@@ -56,6 +58,9 @@ export function IssueOutlinePage(): ReactNode {
  */
 function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
   const issue = useQuery(issueQuery(route.key));
+  // A failed read keeps its failure and Retry while it is read again (`standsFailed`), and the
+  // Retry is the reader's read (`useReadRetry`).
+  const retry = useReadRetry(issue, issueQuery(route.key).queryKey);
   // While the page is mounted, the shell's Details drawer draws its head in the page's words and
   // lands an address on its cards by the page's rule.
   useDrawerPage(issue.data);
@@ -68,8 +73,8 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
 
   // The shell gives the page's column no padding of its own (`app.tsx`), so what the page draws
   // in place of its slots takes the inset its header would.
-  if (issue.isError) {
-    const notFound = issue.error instanceof ApiError && issue.error.status === 404;
+  if (issue.isError || standsFailed(issue)) {
+    const notFound = retry.error instanceof ApiError && retry.error.status === 404;
     return (
       <section className={`pt-2 ${PAGE_INSET}`}>
         <h1 className={`text-xl font-semibold ${textPrimaryOnCanvas}`}>
@@ -81,7 +86,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
           </p>
         ) : (
           <div className="mt-2">
-            <QueryError message="Couldn't load this issue." onRetry={() => void issue.refetch()} />
+            <QueryError message="Couldn't load this issue." onRetry={() => void retry.retry()} />
           </div>
         )}
         <Link

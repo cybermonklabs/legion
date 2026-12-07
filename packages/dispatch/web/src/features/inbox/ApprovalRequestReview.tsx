@@ -24,6 +24,7 @@ import {
   useRefusalSurface,
 } from "../doc/form-refusals";
 import { reviewReadKeys } from "../doc/review-reads";
+import { standsFailed } from "../refs/reference-target";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { answerAskInput } from "./answer-ask";
 import type { AskPress } from "./ask-writes";
@@ -78,7 +79,10 @@ export function useRequestDocuments(
   });
   return documents.map((document, index): RequestDocument => {
     const read = reads[index];
-    if (read?.isError) return { document, state: "failed" };
+    // A read that failed holding no answer stays failed while it is read again (`standsFailed`).
+    if (read !== undefined && (read.isError || standsFailed(read))) {
+      return { document, state: "failed" };
+    }
     if (read?.data === undefined) return { document, state: "pending" };
     const approval = read.data.approval;
     return {

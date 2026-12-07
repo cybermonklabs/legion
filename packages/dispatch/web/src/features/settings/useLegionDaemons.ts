@@ -6,7 +6,9 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 
 import { legionDaemonQuery, projectsQuery } from "../../api/queries";
+import { useReadRetries } from "../../api/read-retry";
 import type { LegionSetting, Project } from "../../api/types";
+import { standsFailed } from "../refs/reference-target";
 
 /** The daemons of every project, and the state of the reads behind them. `daemons` and
  *  `projects` are set once every read has answered, `daemons` by project key, as a list of
@@ -16,14 +18,18 @@ export interface LegionDaemons {
   readonly projects: readonly Project[] | undefined;
   /** The project list or any one project's daemon is still being read for the first time. */
   readonly isPending: boolean;
-  /** The project list or at least one project's daemon could not be read. */
+  /** The project list or at least one project's daemon could not be read. A read that failed
+   *  holding no answer goes on counting while it is read again (`standsFailed`). */
   readonly isError: boolean;
-  readonly isFetching: boolean;
-  /** Reads again what failed: the project list, or each daemon whose read failed. */
+  /** Whether the reader waits on a read of every one of those that failed (`useReadRetries`). */
+  readonly retrying: boolean;
+  /** Reads again what failed, as the reader's reads: the project list, or each daemon whose read
+   *  failed. Each joins a read of it out and promotes it (`useReadRetries`). */
   readonly retry: () => void;
 }
 
 export function useLegionDaemons(): LegionDaemons {
+  const retries = useReadRetries();
   const projects = useQuery(projectsQuery());
   const keys = projects.data?.map((project) => project.key) ?? [];
   const reads = useQueries({
@@ -34,27 +40,39 @@ export function useLegionDaemons(): LegionDaemons {
             .flatMap((result) => (result.data == null ? [] : [result.data]))
             .sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : 0))
         : undefined,
-      isError: results.some((result) => result.isError),
-      isFetching: results.some((result) => result.isFetching),
-      isPending: results.some((result) => result.isPending),
-      retryFailed: () => {
-        for (const result of results) if (result.isError) void result.refetch();
-      },
+      // Each daemon whose read failed, by its project, with its own `refetch`, which is one
+      // function for as long as the read is observed.
+      failing: results.flatMap((result, index) =>
+        result.isError || standsFailed(result)
+          ? [{ isFetching: result.isFetching, key: keys[index] ?? "", refetch: result.refetch }]
+          : []
+      ),
+      isPending: results.some((result) => result.isPending && !standsFailed(result)),
     }),
   });
+  const projectsFailed = projects.isError || standsFailed(projects);
+  const daemonsWaited =
+    reads.failing.length > 0 &&
+    reads.failing.every(({ isFetching, key }) =>
+      retries.retrying(legionDaemonQuery(key).queryKey, isFetching)
+    );
   const ready = projects.isSuccess && reads.daemons !== undefined;
   return {
     daemons: ready ? reads.daemons : undefined,
-    isError: projects.isError || reads.isError,
-    isFetching: projects.isFetching || reads.isFetching,
-    isPending: projects.isPending || reads.isPending,
+    isError: projectsFailed || reads.failing.length > 0,
+    isPending: (projects.isPending && !projectsFailed) || reads.isPending,
     projects: ready ? projects.data : undefined,
     retry: () => {
-      if (projects.isError) {
-        void projects.refetch();
+      if (projectsFailed) {
+        void retries.retry(projectsQuery().queryKey, projects.refetch);
         return;
       }
-      reads.retryFailed();
+      for (const { key, refetch } of reads.failing) {
+        void retries.retry(legionDaemonQuery(key).queryKey, refetch);
+      }
     },
+    retrying: projectsFailed
+      ? retries.retrying(projectsQuery().queryKey, projects.isFetching)
+      : daemonsWaited,
   };
 }

@@ -2258,6 +2258,72 @@ test("a first read of the log that failed keeps its line and its Retry, with the
   }
 });
 
+// A first read of the log that failed holds no page. An event then names the log, and the
+// refresh scheduler's refetch of it is a background read, which waits for the browser's budget of
+// background starts. TanStack sets the log back to pending, its error cleared, as that fetch
+// starts. The line stays, and its Retry does not read busy, since no read the reader waits on is
+// out. A press of Retry promotes the waiting refetch: it goes at once as the person's read, with
+// no start of the budget's, and the history draws the log it answers.
+test("a first read of the log that failed keeps its line and a free Retry while an event's refetch waits for the budget, and Retry sends that refetch at once as the person's read", async () => {
+  const starts = holdBackgroundStarts();
+  const { restore } = nameLogReads([]);
+  const reads: NamedLogRead[] = [];
+  let failing = true;
+  answerRequests(
+    http.get(`/api/v1/issues/${KEY}/events`, ({ request }) => {
+      const { searchParams } = new URL(request.url);
+      if (searchParams.has("after")) return Response.json([]);
+      reads.push({
+        before: searchParams.get("before"),
+        read: request.headers.get("Dispatch-Web-Read"),
+      });
+      return failing
+        ? Response.json({ code: "DATABASE_BUSY", error: "the database is busy" }, { status: 503 })
+        : Response.json(Array.from({ length: 3 }, (_, index) => claimAgo(3 - index, index + 1)));
+    })
+  );
+  let unmount: (() => void) | undefined;
+
+  try {
+    const drawn = drawHistory(undefined, { visitMark: 100000 });
+    unmount = drawn.unmount;
+    // The log's first page, read as the history mounts with no scope open, waits as well.
+    await waitFor(() => expect(starts.waiting()).toBe(1));
+    starts.grant();
+    expect(await screen.findByRole("alert")).toHaveTextContent(ANSWER_LINES.history_unreadable);
+    failing = false;
+    eventNamesLog(drawn.queryClient);
+    await waitFor(() => expect(starts.waiting()).toBe(1));
+    expect(drawn.queryClient.getQueryState(HISTORY_LOG)?.fetchStatus).toBe("fetching");
+    expect(
+      screen.getByRole("alert"),
+      "the refetch waiting for the budget took the failure away"
+    ).toHaveTextContent(ANSWER_LINES.history_unreadable);
+    expect(
+      screen.queryByText(ANSWER_LINES.loading_history),
+      "the history says it is loading while a background refetch of the failed log waits"
+    ).toBeNull();
+    const retry = screen.getByRole("button", { name: CONTROL_LABELS.retry });
+    expect(retry, "Retry reads busy while only a background refetch is out").not.toHaveAttribute(
+      "aria-busy"
+    );
+
+    await userEvent.click(retry);
+    await waitFor(() => expect(drawnEntries()).toHaveLength(3));
+    expect({ reads, waiting: starts.waiting() }).toEqual({
+      reads: [
+        { before: null, read: "background" },
+        { before: null, read: "interactive" },
+      ],
+      waiting: 0,
+    });
+  } finally {
+    unmount?.();
+    restore();
+    starts.restore();
+  }
+});
+
 // Show more is not disabled while its page is read either: Chromium would drop its focus to
 // the page (`chromium-focus-fixup.ts`). A keyboard reader stays on it while the page is out, and
 // once the page lands with older pages still left, Show more draws the next 20 entries, the one

@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { prioritiesQuery } from "../../api/queries";
+import { useReadRetry } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
 import { focusLost, landWhole } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -18,6 +19,7 @@ import { textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { IssuesTable } from "../project/IssuesTable";
 import type { IssueListing } from "../project/issues-table-data";
 import { runningIssueStatuses } from "../project/issues-table-model";
+import { standsFailed } from "../refs/reference-target";
 import { useKeymapScope } from "../shell/keymap";
 import { NewPriority, newPriorityActionIn } from "./NewPriority";
 import { PrioritiesTable } from "./PrioritiesTable";
@@ -163,6 +165,7 @@ const isTab = (value: string): value is PrioritiesTab => Object.hasOwn(TAB_LABEL
  */
 export function PrioritiesPage(): ReactNode {
   const priorities = useQuery(prioritiesQuery());
+  const retry = useReadRetry(priorities, prioritiesQuery().queryKey);
   const params = useAddressParams();
   const update = useAddressUpdate();
   const address = usePageAddress();
@@ -251,16 +254,17 @@ export function PrioritiesPage(): ReactNode {
     const opener = newPriorityActionIn(orderPanel.current);
     if (opener !== null) landWhole(opener);
   }, [written]);
-  if (priorities.isPending) return <LoadingSkeleton label="Loading priorities" />;
-  if (priorities.isError)
+  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
+  if (priorities.isError || standsFailed(priorities))
     return (
       <QueryError
-        error={priorities.error}
+        error={retry.error}
         message="Could not load the priorities."
-        onRetry={() => void priorities.refetch()}
-        retrying={priorities.isFetching}
+        onRetry={() => void retry.retry()}
+        retrying={retry.retrying}
       />
     );
+  if (priorities.isPending) return <LoadingSkeleton label="Loading priorities" />;
   const body = priorities.data;
   const rows = body.priorities ?? [];
   // Each tab's panel is in the page whichever is chosen, as the tab list's `aria-controls`

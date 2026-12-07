@@ -3,6 +3,7 @@ import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools";
 import { onlineManager, type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
+import { http } from "msw";
 import type { ComponentProps, ReactNode } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import { controlBar, withCss } from "../../__tests__/chips-line";
@@ -12,13 +13,16 @@ import { FootFloat } from "../../__tests__/foot-float";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { drawOver, type FocusMove, layRowsOut, watchMoves } from "../../__tests__/laid-out-rows";
 import { optionNames, pick, pickNamed } from "../../__tests__/list-picks";
+import { answerRequests } from "../../__tests__/network";
 import { endWindowScroll, installResizeObserver } from "../../__tests__/scroll-box";
 import { answerIssuePatches, answerRoute } from "../../__tests__/send-answers";
 import { api } from "../../__tests__/shared-api";
 import { userOnFakeClock } from "../../__tests__/user";
+import { type Admission, backgroundAdmission } from "../../api/background-admission";
 import { ApiError, issuePatchRequest, REQUEST_DEADLINE_MS } from "../../api/client";
 import { boardMoveMutationKey, projectIssuesQuery, userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
+import { readInBackground } from "../../api/read-purpose";
 import type { Agent, CreateIssueInput, Issue, IssueDetails, IssueSummary } from "../../api/types";
 import { HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/DataTable";
 import { causedByReader, holdHandOff, pressArmed, pressMadeIn } from "../../components/focus-place";
@@ -1011,6 +1015,70 @@ test("ancestor reads have one retry policy rather than multiplying inner and out
   });
   await screen.findByText(/Could not load 1 ancestor;/);
   expect(get.mock.calls.length).toBe(3);
+});
+
+// A walk of the ancestors that could not read a parent names it, and Retry loading ancestors
+// reads the walk again. The walk the page starts on its own, with no press, is a background read,
+// whose read of each parent waits for the browser's budget of background starts: here one that
+// hands out a start only when the case grants one. A refresh nobody asked for walks them again,
+// and its read of the parent waits for a start that never comes. A press of Retry is the
+// reader's read, with no scope of a press open: it promotes the walk out, and the walk's read of
+// the parent with it, so the parent is read at once as the person's read and the epic is drawn.
+test("Retry loading ancestors pressed while a background walk waits for the budget reads the parent at once as the person's read", async () => {
+  const user = userEvent.setup();
+  const sent: (string | null)[] = [];
+  let failing = true;
+  answerRequests(
+    http.get("/api/v1/issues/CORE-9", ({ request }) => {
+      sent.push(request.headers.get("Dispatch-Web-Read"));
+      return failing
+        ? Response.json({ code: "INTERNAL", error: "the parent is unreachable" }, { status: 500 })
+        : Response.json({ ...savedIssue("CORE-9"), labels: ["epic"], title: "Epic CORE-9" });
+    })
+  );
+  const waiting: ((start: Admission) => void)[] = [];
+  const admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+    const { promise, reject, resolve } = Promise.withResolvers<Admission>();
+    waiting.push(resolve);
+    signal?.addEventListener(
+      "abort",
+      () => {
+        const at = waiting.indexOf(resolve);
+        if (at !== -1) waiting.splice(at, 1);
+        reject(signal.reason);
+      },
+      { once: true }
+    );
+    return promise;
+  });
+  restores.push(() => admit.mockRestore());
+  const { client } = table([issue("CORE-1")]);
+  await screen.findByRole("row", { name: "CORE-1 Work CORE-1" });
+  act(() => {
+    client.setQueryData(projectIssuesQuery("CORE", [], true).queryKey, [
+      issue("CORE-1", { parent: "CORE-9" }),
+    ]);
+  });
+  await waitFor(() => expect(waiting).toHaveLength(1));
+  waiting.shift()?.({ started: () => undefined });
+  await screen.findByText(/Could not load 1 ancestor;/);
+  expect(sent).toEqual(["background"]);
+
+  failing = false;
+  act(() => {
+    void readInBackground(client, () => client.refetchQueries({ queryKey: ["issue-ancestors"] }));
+  });
+  await waitFor(() => expect(waiting).toHaveLength(1));
+  expect(sent, "the background walk read the parent past a budget that hands out none").toEqual([
+    "background",
+  ]);
+  await user.click(screen.getByRole("button", { name: "Retry loading ancestors" }));
+  await waitFor(() => expect(screen.queryByText(/Could not load 1 ancestor;/)).toBeNull());
+  expect({ sent, waiting: waiting.length }).toEqual({
+    sent: ["background", "interactive"],
+    waiting: 0,
+  });
+  expect(screen.queryByText("Unknown epic")).toBeNull();
 });
 
 test("Start next stops at a refused predecessor and names every issue that did not move up", async () => {

@@ -25,6 +25,7 @@ import { scrollElementToTop } from "../doc/scroll-block";
 import { type ServedAsk, servedAskOfBlock } from "../doc/typed-block-drawing";
 import { VersionView } from "../doc/VersionView";
 import { MarkdownBody } from "../refs/MarkdownBody";
+import { standsFailed } from "../refs/reference-target";
 import { textSourceOf } from "../refs/text-references";
 import { useThreadOrder } from "../threads/thread-order";
 import {
@@ -327,8 +328,12 @@ function ApprovalBody({
   const latestVersion =
     artifact === undefined ? undefined : versionsNewestFirst(artifact.versions)[0]?.number;
   // A document the column cannot read, and a request on a document that holds no version to
-  // show, both fall back to the card.
-  const failed = artifactQuery.isError || (artifact !== undefined && latestVersion === undefined);
+  // show, both fall back to the card. A read that failed holding no answer goes on falling back
+  // while it is read again (`standsFailed`).
+  const failed =
+    artifactQuery.isError ||
+    standsFailed(artifactQuery) ||
+    (artifact !== undefined && latestVersion === undefined);
   // The version the column draws, read under the key `VersionView` reads it by: both readers
   // share the one cache entry, so naming it here costs the page no second request, and the
   // answer tells the column when the text it shows has landed.

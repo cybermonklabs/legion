@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useState } from "react";
 
 import { openInteractiveScope, readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { SearchOwner, Suggestions, WriteSuggestion } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { badgeLow } from "../../theme/classes";
@@ -13,6 +14,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { statusText } from "../project/board-model";
+import { standsFailed } from "../refs/reference-target";
 import { kindLabel, searchResultKind } from "../search/search-model";
 import { RELATED_DEBOUNCE_MS, RELATED_TITLE_MIN } from "./related-timing";
 
@@ -39,6 +41,7 @@ function useRelatedItems(project: string, title: string) {
   // copy, so the section empties the moment the reader clears the box and nothing restates the
   // rule outside this hook.
   const shown = project !== "" && trimmed.length >= RELATED_TITLE_MIN;
+  const queryKey = ["related", project, debounced];
   const query = useQuery({
     enabled,
     // This check opts out of the app's `staleTime: 30_000` (`web/src/main.tsx`) and of
@@ -49,12 +52,14 @@ function useRelatedItems(project: string, title: string) {
     gcTime: 0,
     queryFn: (context) =>
       readerOf(context).relatedItems(project, debounced, { signal: context.signal }),
-    queryKey: ["related", project, debounced],
+    queryKey,
     staleTime: 0,
   });
+  // A failed check keeps its failure and Retry while it is read again (`standsFailed`).
+  const retry = useReadRetry(query, queryKey);
   // The answer on screen is always the answer to the title in the box: while the debounced copy
   // lags the box, what the query holds answers a title the reader has already left.
-  return { query, shown, trimmed, waiting: debounced !== trimmed };
+  return { query, retry, shown, trimmed, waiting: debounced !== trimmed };
 }
 
 /**
@@ -67,8 +72,8 @@ function useRelatedItems(project: string, title: string) {
  * items…" at every pause in their typing.
  */
 export function RelatedItems({ project, title }: { project: string; title: string }): ReactNode {
-  const { query, shown, trimmed, waiting } = useRelatedItems(project, title);
-  const failed = shown && !waiting && query.isError;
+  const { query, retry, shown, trimmed, waiting } = useRelatedItems(project, title);
+  const failed = shown && !waiting && (query.isError || standsFailed(query));
   // The answer to the title in the box, once there is one: while a check is out, or while the
   // box has moved past the title the query answers, there is none to show.
   const answer = failed || waiting ? undefined : query.data;
@@ -80,8 +85,8 @@ export function RelatedItems({ project, title }: { project: string; title: strin
     body = (
       <QueryError
         message="Could not check for related items."
-        onRetry={() => void query.refetch()}
-        retrying={query.isFetching}
+        onRetry={() => void retry.retry()}
+        retrying={retry.retrying}
       />
     );
   } else if (answer === undefined) {

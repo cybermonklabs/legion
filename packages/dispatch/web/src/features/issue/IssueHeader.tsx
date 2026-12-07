@@ -15,6 +15,7 @@ import { mergeIssue } from "../../api/issue-cache";
 import { projectsQuery, userStateQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type {
   Artifact,
   ExternalLink,
@@ -64,6 +65,7 @@ import { issueStatuses, openIssueStatuses, statusText } from "../project/board-m
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { ReferencedBy } from "../refs/ReferencedBy";
+import { standsFailed } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap } from "../shell/keymap";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
@@ -169,13 +171,17 @@ export function IssueHeader({
   const [subscribersOpen, setSubscribersOpen] = useState(false);
   const [referencesOpen, setReferencesOpen] = useState(false);
   const agentText = useAgentText();
+  const subscribersKey = ["subscribers", issue.key];
   const subscribers = useQuery({
-    queryKey: ["subscribers", issue.key],
+    queryKey: subscribersKey,
     queryFn: (context) => readerOf(context).getIssueSubscribers(issue.key),
   });
-  const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
+  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
+  const subscribersRetry = useReadRetry(subscribers, subscribersKey);
+  const subscribersFailed = subscribers.isError || standsFailed(subscribers);
+  const subscriberList = subscribersFailed ? [] : (subscribers.data ?? []);
   // The count is a claim about who is subscribed, so only a read that answered makes it.
-  const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
+  const subscribersCounted = !subscribersFailed && subscribers.data !== undefined;
   // Every write here names `write` before its callbacks: its answer and its variables are what
   // the callbacks below read.
   const unsubscribe = useKeyedWrite({
@@ -899,12 +905,12 @@ export function IssueHeader({
               : "Saving…"}
         </span>
       ) : null}
-      {subscribers.isError ? (
+      {subscribersFailed ? (
         <QueryError
-          error={subscribers.error}
+          error={subscribersRetry.error}
           message="Subscribed agents unavailable — Envoy listener unreachable."
-          onRetry={() => subscribers.refetch()}
-          retrying={subscribers.isFetching}
+          onRetry={() => void subscribersRetry.retry()}
+          retrying={subscribersRetry.retrying}
         />
       ) : null}
       {updateState.isError ? (

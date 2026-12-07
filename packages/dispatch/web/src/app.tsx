@@ -28,6 +28,7 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain } from "./api/query-client";
 import { INTERACTIVE_READ, useNavigationReadScope, useReadScopeHold } from "./api/read-purpose";
+import { useReadRetry } from "./api/read-retry";
 import type { AuthenticatedUser } from "./api/types";
 import { AGENT_WORKSPACE_PATH } from "./app-route-paths";
 import {
@@ -75,6 +76,7 @@ import {
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
+import { standsFailed } from "./features/refs/reference-target";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
 import { SearchPalette } from "./features/search/SearchPalette";
@@ -1379,12 +1381,16 @@ async function heldWritesOfGoneHolder(queryClient: QueryClient, login: string): 
 export function AuthGate(): ReactNode {
   const queryClient = useQueryClient();
   const whoAmI = useQuery(whoAmIQuery());
+  // A check that failed with no answer held keeps its failure while a background check waits
+  // (`useReadRetry`), so the sign-in page or the connection error page stays drawn meanwhile.
+  const retry = useReadRetry(whoAmI, whoAmIQuery().queryKey);
+  const failed = whoAmI.isError || standsFailed(whoAmI);
   // A sign-in check that comes back 401 ends this page's session: every read it holds was made
   // for the person who has gone, and the sign-in that follows - in this tab or another - answers
   // with an `event_head` of its own, which the feed resumes from. So the cache is emptied as a
   // sign-out empties it, and the app that mounts next reads everything afresh rather than
   // keeping rows older than its new head.
-  const signedOut = whoAmI.isError && isUnauthorized(whoAmI.error);
+  const signedOut = failed && isUnauthorized(retry.error);
   useEffect(() => {
     if (!signedOut) return;
     queryClient.removeQueries({ predicate: (query) => query.queryKey[0] !== "whoami" });
@@ -1449,7 +1455,8 @@ export function AuthGate(): ReactNode {
     });
   }, [queryClient]);
 
-  if (whoAmI.isPending) {
+  // A check that stands failed draws its failure rather than the skeleton while it is read again.
+  if (whoAmI.isPending && !failed) {
     return <ShellSkeleton />;
   }
   // A definitive auth outcome always wins, even over stale "signed in" data from before a
@@ -1464,7 +1471,7 @@ export function AuthGate(): ReactNode {
       <ShellSkeleton />
     );
   }
-  return <ConnectionErrorPage onRetry={() => void whoAmI.refetch()} />;
+  return <ConnectionErrorPage onRetry={() => void retry.retry()} />;
 }
 
 /** Opens a person's scope at each navigation (`useNavigationReadScope`): a leaf of its own, so

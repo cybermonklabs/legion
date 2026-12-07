@@ -7,13 +7,14 @@ import { MemoryRouter } from "react-router-dom";
 
 import { onFakeClock } from "../../__tests__/fake-clock";
 import { DispatchQueryClient } from "../../api/query-client";
+import { useReadRetry } from "../../api/read-retry";
 import { useDetailsFocusKeeper } from "../margin/details-focus-keeper";
 import { DESKTOP_WIDTH, issue, stubViewport } from "../margin/margin-fixture";
 import { buildIssuePath } from "../refs/page-routes";
 import { standsFailed } from "../refs/reference-target";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { DetailsDrawerShell, detailsDrawerClient } from "./details-drawer-fixture";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import {
   DETAILS_ATTRIBUTE,
   type MarginFill,
@@ -576,11 +577,13 @@ test("a press whose act marks the control busy in no way is answered once two fr
 });
 
 /** A row of Details whose read failed: its line says so with Retry (`DetailsErrorLine`) while
- *  the read stands failed (`standsFailed`), Retry reads busy while the read it sent is out, and it
- *  hands its focus on to Collapse, above it, where the reader's press of Retry took it away
- *  (`useRetryHandOff`). Each read the row makes is answered by the case (`read`). */
+ *  the read stands failed (`standsFailed`), Retry reads busy while the read the reader waits on
+ *  is out (`useReadRetry`), and it hands its focus on to Collapse, above it, where the reader's
+ *  press of Retry took it away (`useRetryHandOff`). Each read the row makes is answered by the
+ *  case (`read`). */
 function FailedRow({ read }: { read: () => Promise<string> }): ReactNode {
   const row = useQuery({ queryFn: read, queryKey: ["row"] });
+  const retry = useReadRetry(row, ["row"]);
   const collapse = useRef<HTMLButtonElement>(null);
   const handOff = useRetryHandOff(() => collapse.current);
   return (
@@ -591,12 +594,12 @@ function FailedRow({ read }: { read: () => Promise<string> }): ReactNode {
       <div data-top={140}>
         {standsFailed(row) ? (
           <DetailsErrorLine
-            error={row.error}
+            error={retry.error}
             failure={row.errorUpdateCount}
             message="The row could not be read."
-            onRetry={retryRead(row)}
+            onRetry={() => void retry.retry()}
             {...handOff}
-            retrying={row.isFetching}
+            retrying={retry.retrying}
           />
         ) : (
           <p data-top={140}>{row.data ?? "Loading…"}</p>

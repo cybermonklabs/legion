@@ -11248,9 +11248,9 @@ test("a failed names read's line stays drawn, with the focus on its Retry, while
 // The same for the one more names read, which names what a typed block's words cite that the
 // batched read was not given (`useIssueTree`): its set changes when the batched read answers the
 // block's new words, here after a comment arrives. While its read of the set before stood failed,
-// the read under the new set stands failed too, with the failures counted so far, and busy: the
-// names have not answered at any point, so the line stays drawn, with the focus on its Retry and
-// the same alert.
+// the read under the new set stands failed too, with the failures counted so far: the names have
+// not answered at any point, so the line stays drawn, with the focus on its Retry and the same
+// alert. That read is automatic, so no person waits on it and the Retry is not busy.
 test("a failed one more names read's line stays drawn, with the focus on its Retry, while it is read under the addresses a step's new words cite", async () => {
   setViewport(1440);
   const cited = "dispatch://CORE-7";
@@ -11325,8 +11325,8 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     ).toBe(alert);
     expect(
       retry.getAttribute("aria-busy"),
-      "the names' Retry does not read busy while the one more read runs under the new addresses"
-    ).toBe("true");
+      "the names' Retry reads busy while only an automatic read runs under the new addresses"
+    ).toBeNull();
   } finally {
     await act(async () => moreOut.resolve({ targets: [] } as never));
     blocks.mockRestore();
@@ -11419,8 +11419,8 @@ test("a failed one more names read's line stays drawn, with the focus on its Ret
     ).toBe(alert);
     expect(
       retry.getAttribute("aria-busy"),
-      "the names' Retry does not read busy while the batched read is out"
-    ).toBe("true");
+      "the names' Retry reads busy while only the automatic batched read is out"
+    ).toBeNull();
   } finally {
     await act(async () => batchedOut.resolve({ targets: [] } as never));
     blocks.mockRestore();

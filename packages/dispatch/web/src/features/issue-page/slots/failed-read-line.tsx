@@ -29,7 +29,8 @@ export interface FailedReadLineProps {
   message: string;
   /** Asks that read alone again. */
   onRetry: () => void;
-  /** Whether the read runs again (TanStack Query's `isFetching`). */
+  /** Whether a read of it the reader waits on runs (`useReadRetry`): a background read of it
+   *  leaves Retry free, and its press promotes that read. */
   retrying: boolean;
   /** Where false, the message carries no live role, so a screen reader does not say it. */
   speaks?: boolean;
@@ -43,12 +44,12 @@ export interface FailedReadLineProps {
  * own structure of rows.
  *
  * Retry is never disabled, since Chromium moves the focus of a control it disables to the page's
- * body: while the read runs again it reads busy (`aria-busy`, and a quieter look), and a press
- * then asks nothing again, since the run under way already asks it and a second request would
- * only cancel that one and start it over. A view may keep the line drawn while its read runs
- * again, as the outline does, so each failure draws the alert afresh (`failure`), and a screen
- * reader says it again even in the same words; it keys the alert alone, so Retry stays the same
- * button, with its focus.
+ * body: while a read the reader waits on runs again it reads busy (`aria-busy`, and a quieter
+ * look), and a press then asks nothing again, since the run under way already asks it and a
+ * second request would only cancel that one and start it over. A view may keep the line drawn
+ * while its read runs again, as the outline does, so each failure draws the alert afresh
+ * (`failure`), and a screen reader says it again even in the same words; it keys the alert alone,
+ * so Retry stays the same button, with its focus.
  *
  * When the line leaves the page with the focus in it, its read answered or out again, the box the
  * stage draws the view or the outline in (`StageBox`) puts the focus on the next failed read's

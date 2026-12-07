@@ -5,6 +5,7 @@ import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { architectureSourcesQuery } from "../../api/queries";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
@@ -52,6 +53,7 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { isPlainClick } from "../refs/picture-lightbox";
+import { standsFailed } from "../refs/reference-target";
 import { ARCHITECTURE_COMPONENT_PARAM } from "../refs/routes";
 import { Timestamp } from "../refs/Timestamp";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
@@ -170,11 +172,13 @@ function usePaneState(): PaneState {
  */
 export function ArchitecturePage({ project }: { project: string }): ReactNode {
   const queryClient = useQueryClient();
+  const queryKey = ["architecture", project];
   const tree = useQuery({
-    queryKey: ["architecture", project],
+    queryKey,
     queryFn: (context) => readerOf(context).getArchitecture(project),
     staleTime: 15_000,
   });
+  const retry = useReadRetry(tree, queryKey);
   // A rejected model comes back 200 with the reason in last_error; either way the tree's source
   // line settles from the refetch. A refusal of the request itself is the shell's to show, with
   // every other write's (`PendingWritesIndicator`).
@@ -189,17 +193,18 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     },
   });
 
-  if (tree.isPending) {
-    return <LoadingSkeleton label="Loading architecture" />;
-  }
-  if (tree.isError) {
+  // A tree that stands failed keeps its failure and Retry while it is read again.
+  if (tree.isError || standsFailed(tree)) {
     return (
       <QueryError
         message="Could not load the architecture."
-        onRetry={() => void tree.refetch()}
-        retrying={tree.isFetching}
+        onRetry={() => void retry.retry()}
+        retrying={retry.retrying}
       />
     );
+  }
+  if (tree.isPending) {
+    return <LoadingSkeleton label="Loading architecture" />;
   }
   return (
     <ArchitectureTreeView

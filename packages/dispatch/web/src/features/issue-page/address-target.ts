@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { useNavigate } from "react-router-dom";
 
 import { ambiguousItems } from "../../api/client";
+import { useReadRetries } from "../../api/read-retry";
 import type { Ask, Comment, IssueDetails, MessageRead } from "../../api/types";
 import {
   type ItemLanding,
@@ -166,10 +167,10 @@ export type AddressFallback =
    * answered: an item of another issue, or one that stands beside a document (`redirect`); an id
    * written short, which names one item (`rewrite`) or several (`ambiguous`); or none this issue
    * holds (`missing`), or a read that failed (`unavailable`). `route` is the item's route, which
-   * the match list and the failure name the item by. `retrying` is whether the read the landing
-   * answers from runs again, as a Retry of a failed one asks, and `failure` how many times that
-   * read has failed since the address was followed (its `errorUpdateCount`, less the count it
-   * held as the following first read it), which tells one failure's line from the next.
+   * the match list and the failure name the item by. `retrying` is whether a read the landing
+   * answers from runs as a read the reader waits on (`useReadRetries`), and `failure` how many
+   * times that read has failed since the address was followed (its `errorUpdateCount`, less the
+   * count it held as the following first read it), which tells one failure's line from the next.
    */
   | {
       readonly failure: number;
@@ -389,7 +390,10 @@ export function useAddressFallback({
   const state = useSyncExternalStore(subscribe, () =>
     readKey === undefined ? undefined : client.getQueryState(readKey)
   );
-  const retrying = state?.fetchStatus === "fetching";
+  // Its Retry is busy only while a read the reader waits on is out (`useReadRetries`).
+  const retries = useReadRetries();
+  const retrying =
+    readKey !== undefined && retries.retrying(readKey, state?.fetchStatus === "fetching");
   const failures = state?.errorUpdateCount ?? 0;
   const failedBefore = before?.failedBefore ?? (readKey === undefined ? undefined : failures);
   const refused = landing?.kind === "pending" ? ambiguousItems(state?.error) : undefined;

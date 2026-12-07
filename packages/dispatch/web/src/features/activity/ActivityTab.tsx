@@ -18,6 +18,7 @@ import {
 import { writePin } from "../issue/pin-write";
 import { eventItemId, isPinnedEvent, stateForIssue } from "../issue/pins";
 import { AgentName, useAgentText } from "../refs/AgentName";
+import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { ViewportAnchor } from "../shell/ViewportAnchor";
 import { ActivityLine } from "./ActivityLine";
@@ -82,11 +83,13 @@ export function ActivityTab({ issueKey, state }: ActivityTabProps): ReactNode {
       op: isPinnedEvent(dismissed, eventId) ? "unpin" : "pin",
     }));
 
+  // A log that failed holding no answer keeps its failure while it is read again
+  // (`standsFailed`).
+  if (log.isError || standsFailed(log)) {
+    return <p className={dangerText}>Could not load the activity.</p>;
+  }
   if (log.isPending) {
     return <p className={textMutedOnCanvas}>Loading activity…</p>;
-  }
-  if (log.isError) {
-    return <p className={dangerText}>Could not load the activity.</p>;
   }
 
   // The stream prepends each published event to the front of page 0 (`prependEventToLog`) and

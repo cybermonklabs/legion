@@ -12,7 +12,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { withBlock } from "../refs/block-reference";
 import { BlockReferences } from "../refs/ReferencedBy";
 import { ReferenceLink } from "../refs/ReferenceLink";
-import { useReferenceLabel, useReferenceTarget } from "../refs/reference-target";
+import { standsFailed, useReferenceLabel, useReferenceTarget } from "../refs/reference-target";
 import { buildDispatchReference, documentRoute, parseNodeReference } from "../refs/routes";
 
 /** The `block[]` attribute `name` of `block` as the pointers it holds; empty for a block that
@@ -105,17 +105,19 @@ function Tasks({ artifact }: { artifact: Artifact }): ReactNode {
       });
   }, [artifact, data]);
 
+  // A read that failed holding no answer keeps its failure while it is read again
+  // (`standsFailed`).
+  if (blocks.isError || standsFailed(blocks)) {
+    return (
+      <p className={dangerText} data-testid="plan-error">
+        Could not load the plan's tasks.
+      </p>
+    );
+  }
   if (blocks.isPending) {
     return (
       <p className={textMutedOnCanvas} data-testid="plan-loading">
         Loading tasks…
-      </p>
-    );
-  }
-  if (blocks.isError) {
-    return (
-      <p className={dangerText} data-testid="plan-error">
-        Could not load the plan's tasks.
       </p>
     );
   }

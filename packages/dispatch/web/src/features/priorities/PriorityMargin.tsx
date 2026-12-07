@@ -7,6 +7,7 @@ import { textMutedOnCanvas } from "../../theme/classes";
 import { borderDefault, dangerText, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { dateKey, dayLabel } from "../activity/activity-model";
 import { AgentName } from "../refs/AgentName";
+import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 
 /** One act of the history in the words a person reads, with no field name and no value a
@@ -67,13 +68,15 @@ function foldRuns(acts: readonly PriorityAct[]): PriorityAct[] {
  *  (`VISIBILITY`). */
 function PriorityHistory({ id }: { id: string }): ReactNode {
   const history = useQuery(priorityHistoryQuery(id));
-  if (history.isPending) return <LoadingSkeleton label="Loading what happened" />;
-  if (history.isError)
+  // A read that failed holding no answer keeps its failure while it is read again
+  // (`standsFailed`).
+  if (history.isError || standsFailed(history))
     return (
       <p className={`text-sm ${dangerText}`} role="alert">
         Could not load what happened to this priority.
       </p>
     );
+  if (history.isPending) return <LoadingSkeleton label="Loading what happened" />;
   // The day a reading stands on, read once for the whole list: a reading that crossed midnight
   // part way down it would head two entries of the same day differently.
   const today = dateKey(new Date().toISOString());

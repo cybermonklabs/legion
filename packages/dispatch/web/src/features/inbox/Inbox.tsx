@@ -77,6 +77,7 @@ import { useAgentRegistry } from "../refs/agent-registry";
 import { COPY_REF_SELECTOR, CopyRefButton } from "../refs/CopyRefButton";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { INBOX_FILTER_FIELDS, type InboxFilterField } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import {
   buildReferencePath,
   INBOX_FILTER_VOCABULARY,
@@ -2822,7 +2823,9 @@ function InboxBody({
   // stands over it in every state, first in one fragment, so the line is the same element from
   // the first draw on: the drawer's close button keeps the focus the dialog gave it as the list
   // lands, and a reader who pressed `f` while the list loaded keeps typing in the same box.
-  if (inbox.isPending || whoAmI.isPending) {
+  // A read that failed holding no answer goes on saying it failed while it is read again
+  // (`standsFailed`).
+  if ((inbox.isPending && !standsFailed(inbox)) || whoAmI.isPending) {
     return (
       <>
         {headerLineOf(false)}
@@ -2830,7 +2833,7 @@ function InboxBody({
       </>
     );
   }
-  if (inbox.isError || viewer === undefined || place === undefined) {
+  if (inbox.isError || standsFailed(inbox) || viewer === undefined || place === undefined) {
     return (
       <>
         {headerLineOf(false)}
@@ -3081,8 +3084,12 @@ function InboxBody({
             what the filter saying so is for. A person's count counts asks and threads, so it is
             drawn only once the thread read has answered, as every field's above is. */}
         <MultiSelect
-          emptyMessage={people.isPending ? "Loading people…" : "No matching person."}
-          error={people.isError ? "Could not load the people list." : null}
+          emptyMessage={
+            people.isPending && !standsFailed(people) ? "Loading people…" : "No matching person."
+          }
+          error={
+            people.isError || standsFailed(people) ? "Could not load the people list." : null
+          }
           label="Assignee"
           onChange={chooseAssignees}
           onOpenChange={(open) => {

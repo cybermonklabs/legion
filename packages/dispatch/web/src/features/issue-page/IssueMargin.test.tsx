@@ -2555,11 +2555,12 @@ test("the titles' Retry whose blockers changed elsewhere to a set whose read fai
 // The reader presses the titles' Retry, and while its read is out another session changes the
 // issues this one waits on to a set whose titles Details failed to read too. Drawing that set reads
 // its titles again, and that read stands failed while it is out, so the line stays, with its Retry
-// and the focus, and the reader presses Retry again, which joins that read. The session then puts
-// back the set of the first press, whose read fails, so the line stays, and changes the set again
-// to that of the second press, whose read is still out. The first press's read failing answers the
-// first press alone: once the second press's read answers, the line goes for that answer, and the
-// focus Retry held goes on to the row's control rather than to the page's body.
+// and the focus. That read is automatic, so no person waits on it and the Retry is not busy. The
+// reader presses Retry again, which joins that read. The session then puts back the set of the
+// first press, whose read fails, so the line stays, and changes the set again to that of the
+// second press, whose read is still out. The first press's read failing answers the first press
+// alone: once the second press's read answers, the line goes for that answer, and the focus Retry
+// held goes on to the row's control rather than to the page's body.
 test("the titles' Retry pressed again under another set hands its focus to the row's control once that press's read answers, though the first press's read failed meanwhile", async () => {
   const details = titlesRetryDetails();
   const otherRead = Promise.withResolvers<ReferenceTargets>();
@@ -2569,7 +2570,13 @@ test("the titles' Retry pressed again under another set hands its focus to the r
     details.titles.mockImplementationOnce(() => otherRead.promise);
     details.drawBlockers(["CORE-4"]);
     await details.blockedBy().findByRole("link", { name: "CORE-4" });
-    await waitFor(() => expect(retry).toHaveAttribute("aria-busy", "true"));
+    await waitFor(() =>
+      expect(details.queryClient.getQueryState(details.otherSet)?.fetchStatus).toBe("fetching")
+    );
+    expect(
+      retry,
+      "the titles' Retry reads busy while only an automatic read of the new set is out"
+    ).not.toHaveAttribute("aria-busy");
     expect(document.activeElement, "the titles' Retry lost the focus as the set changed").toBe(
       retry
     );

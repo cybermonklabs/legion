@@ -12,6 +12,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
+import { useReadRetry } from "../../api/read-retry";
 import type {
   CreateProjectInput,
   Project,
@@ -41,6 +42,7 @@ import {
   textPrimaryOnCanvas,
   textSecondaryOnCanvas,
 } from "../../theme/shell-classes";
+import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -79,6 +81,9 @@ export function ProjectsSection(): ReactNode {
   const [projectAssignee, setProjectAssignee] = useState<string | null>(null);
   const projectSubmitGuard = useSubmitGuard();
   const projects = useQuery(projectsQuery());
+  // A failed read keeps its failure and Retry while it is read again (`standsFailed`).
+  const projectsRetry = useReadRetry(projects, projectsQuery().queryKey);
+  const projectsFailed = projects.isError || standsFailed(projects);
   // The form shows a refused create beside the key it was refused over.
   const createProject = useKeyedWrite({
     inline: true,
@@ -99,6 +104,8 @@ export function ProjectsSection(): ReactNode {
     },
   });
   const defaults = useQuery(projectDefaultAssigneesQuery());
+  const defaultsRetry = useReadRetry(defaults, projectDefaultAssigneesQuery().queryKey);
+  const defaultsFailed = defaults.isError || standsFailed(defaults);
   // The people list is read only once a reader reaches for a picker, as `AssigneeControl` does
   // it, so opening Settings makes no request for it.
   const [wantUsers, setWantUsers] = useState(false);
@@ -133,13 +140,15 @@ export function ProjectsSection(): ReactNode {
         Native issues are grouped under a project key, such as CORE-1.
       </p>
 
-      {projects.isPending ? <p className={`mt-6 ${textMutedOnCanvas}`}>Loading projects…</p> : null}
-      {projects.isError ? (
+      {projects.isPending && !projectsFailed ? (
+        <p className={`mt-6 ${textMutedOnCanvas}`}>Loading projects…</p>
+      ) : null}
+      {projectsFailed ? (
         <div className="mt-6">
           <QueryError
             message="Couldn't load projects."
-            onRetry={() => void projects.refetch()}
-            retrying={projects.isFetching}
+            onRetry={() => void projectsRetry.retry()}
+            retrying={projectsRetry.retrying}
           />
         </div>
       ) : null}
@@ -174,7 +183,7 @@ export function ProjectsSection(): ReactNode {
                         onReach={() => setWantUsers(true)}
                         people={users.status}
                         project={candidate.key}
-                        readFailed={defaults.isError}
+                        readFailed={defaultsFailed}
                         // A project the defaults read has not answered for - one created since
                         // that read - reads as not read yet rather than as nobody: every project
                         // names a person, and the read behind this cell is the one place it is.
@@ -203,12 +212,12 @@ export function ProjectsSection(): ReactNode {
             repository is optional. An issue of the project takes it when the issue and its parent
             issues name no repository.
           </p>
-          {defaults.isError ? (
+          {defaultsFailed ? (
             <div className="mt-4">
               <QueryError
                 message="Couldn't load the default assignees."
-                onRetry={() => void defaults.refetch()}
-                retrying={defaults.isFetching}
+                onRetry={() => void defaultsRetry.retry()}
+                retrying={defaultsRetry.retrying}
               />
             </div>
           ) : null}

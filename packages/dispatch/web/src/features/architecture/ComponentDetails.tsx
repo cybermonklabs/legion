@@ -27,6 +27,7 @@ import { GitHubLink } from "../issue/GitHubLink";
 import { statusText } from "../project/board-model";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
+import { standsFailed } from "../refs/reference-target";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { Timestamp } from "../refs/Timestamp";
 import { expansionStorageKey, placeChild, splitWork } from "./logic/architecture-model";
@@ -328,11 +329,13 @@ function IssueChildren({
   tree: ArchitectureTree;
 }): ReactNode {
   const detail = useQuery(issueQuery(parent));
+  // A read that failed holding no answer keeps its failure while it is read again
+  // (`standsFailed`).
+  if (detail.isError || standsFailed(detail)) {
+    return <p className={`px-3 pb-2 text-xs ${dangerText}`}>Could not load the children.</p>;
+  }
   if (detail.isPending) {
     return <p className={`px-3 pb-2 text-xs ${textMutedOnSurface}`}>Loading children…</p>;
-  }
-  if (detail.isError) {
-    return <p className={`px-3 pb-2 text-xs ${dangerText}`}>Could not load the children.</p>;
   }
   const children = detail.data.children ?? [];
   if (children.length === 0) {

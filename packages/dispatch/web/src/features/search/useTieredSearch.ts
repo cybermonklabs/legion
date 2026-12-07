@@ -1,5 +1,10 @@
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
-import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  type QueryKey,
+  type UseQueryResult,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 
 import { openInteractiveScope, readerOf } from "../../api/read-purpose";
@@ -25,6 +30,8 @@ export interface TieredSearch {
   readonly asked: string;
   /** The one answer the list, what it says about itself and the highlight all read. */
   readonly search: UseQueryResult<SearchResponse>;
+  /** The key `search` is read under, whose fetch out its Retry joins (`useReadRetry`). */
+  readonly searchKey: QueryKey;
   /** The pause tier's refusal for the current query, even when keyword rows are still shown. */
   readonly wholeError: Error | null;
   /** Whether the box has moved on from the words the answer in hand was asked for, so the hits
@@ -121,6 +128,7 @@ export function useTieredSearch({
     askedIn.current.words.add(words);
   }, [asksKeywords, holdWithin, words]);
   const keywordRequest: SearchRequest = { ...request, keywords_only: true };
+  const keywordsKey = ["search", words, keywordRequest];
   const keywords = useQuery<SearchResponse>({
     enabled: asksKeywords,
     // A new function on each render: React Query reuses a placeholder it already drew without
@@ -141,18 +149,21 @@ export function useTieredSearch({
           },
     queryFn: (context) =>
       readerOf(context).search(words, keywordRequest, { signal: context.signal }),
-    queryKey: ["search", words, keywordRequest],
+    queryKey: keywordsKey,
   });
+  const meaningKey = ["search", words, request];
   const meaning = useQuery({
     enabled: ready && restedQuery === words,
     queryFn: (context) => readerOf(context).search(words, request, { signal: context.signal }),
-    queryKey: ["search", words, request],
+    queryKey: meaningKey,
   });
+  // The fused order once the pause's search of the query in hand has answered, and the keyword
+  // order until then.
+  const fused = restedQuery === words && meaning.data !== undefined;
   return {
     asked: debouncedQuery,
-    // The fused order once the pause's search of the query in hand has answered, and the
-    // keyword order until then.
-    search: restedQuery === words && meaning.data !== undefined ? meaning : keywords,
+    search: fused ? meaning : keywords,
+    searchKey: fused ? meaningKey : keywordsKey,
     waiting: enabled && debouncedQuery !== words,
     wholeError: restedQuery === words ? meaning.error : null,
   };

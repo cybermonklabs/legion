@@ -53,6 +53,7 @@ import { UnreachableRouteMarker } from "../issue/RouteReach";
 import { buildIssuePath } from "../refs/page-routes";
 import { closeRefPreview } from "../refs/RefPreview";
 import { referenceTriggerProps } from "../refs/reference-trigger";
+import { standsFailed } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
 import { useKeymap, useKeymapScope } from "../shell/keymap";
 import { closestMatching, focusOnDocument } from "../shell/roving";
@@ -937,10 +938,13 @@ export function IssueBoard({
         <ParentStatusDialog question={question} />
       </>
     );
-  const body = issues.isPending ? (
-    <LoadingSkeleton label="Loading board" />
-  ) : issues.isError ? (
+  // A read that failed holding no answer keeps its failure while it is read again
+  // (`standsFailed`).
+  const boardFailed = issues.isError || standsFailed(issues);
+  const body = boardFailed ? (
     <p className={textSecondaryOnSurface}>Could not load board.</p>
+  ) : issues.isPending ? (
+    <LoadingSkeleton label="Loading board" />
   ) : (
     <section aria-label="Project board" className="min-w-0" ref={boardRef}>
       {error === undefined ? null : (

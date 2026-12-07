@@ -72,6 +72,9 @@ export interface MarginSheetModel {
   items: {
     actionFailure: CommentActionFailure | undefined;
     answeredAsksPending: boolean;
+    /** Whether a read of the answered asks the reader waits on is out (`useReadRetry`): what
+     *  their Retry reads busy by. */
+    answeredAsksRetrying: boolean;
     /** The margin has not yet arrived on the open document (`useMarginSheet`): its threads are
      *  not in, or it has not yet shown again what it holds there, a compose that comes back with
      *  the arrival included. The margin's card list (`CommentsTab`) is `aria-busy` until then. */
@@ -194,6 +197,7 @@ export function MarginSheet({
     items: {
       actionFailure,
       answeredAsksPending,
+      answeredAsksRetrying,
       arriving,
       asksPending,
       commentsError,
@@ -470,6 +474,7 @@ export function MarginSheet({
             <CommentsTab
               actionFailure={actionFailure}
               answeredAsksPending={answeredAsksPending}
+              answeredAsksRetrying={answeredAsksRetrying}
               arriving={arriving}
               artifactSlug={visibleArtifact.slug}
               asksPending={asksPending}

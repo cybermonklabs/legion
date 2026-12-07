@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
+import { useReadRetry } from "../../api/read-retry";
 import type { IssueCollaboratorPerson } from "../../api/types";
 import { pagePaperBg } from "../../theme/classes";
 import {
@@ -16,7 +17,7 @@ import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { AgentName } from "../refs/AgentName";
 import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
-import { DetailsErrorLine, retryRead, useRetryHandOff } from "./details-error";
+import { DetailsErrorLine, useRetryHandOff } from "./details-error";
 import { groupsDrawn, useListPages } from "./details-leaves";
 import { PROPERTY_LABELS, pageChrome } from "./page-structure";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
@@ -97,6 +98,7 @@ export function IssueCollaboratorList({
   owner: RefObject<HTMLElement | null>;
 }): ReactNode {
   const query = useQuery(issueCollaboratorsQuery(issueKey));
+  const read = useReadRetry(query, issueCollaboratorsQuery(issueKey).queryKey);
   // Each list's pages, which hold the box its entries are drawn in, where a press of its Show
   // more finds the first entry it drew.
   const legionPages = useListPages();
@@ -106,8 +108,9 @@ export function IssueCollaboratorList({
   // the focus goes to the control that opens the list rather than fall to the page, as Unpin in
   // Pinned hands it on (`IssuePins.tsx`). It is never disabled while it reads again, so a read
   // that fails again leaves the focus on it: Chromium drops the focus of a focused button that
-  // turns disabled to the page. It reads busy then, and a press while the list is read joins
-  // that read rather than ending it and sending another (`retryRead`).
+  // turns disabled to the page. It reads busy while a read the reader waits on is out, and a
+  // press while the list is read joins that read and promotes it rather than ending it and
+  // sending another (`useReadRetry`).
   const retry = useRetryHandOff(() => owner.current);
   // The failure line stands in place of the loading line while the read stands failed
   // (`standsFailed`).
@@ -115,9 +118,9 @@ export function IssueCollaboratorList({
     <DetailsErrorLine
       failure={query.errorUpdateCount}
       message={ANSWER_LINES.collaborators_unreadable}
-      onRetry={retryRead(query)}
+      onRetry={() => void read.retry()}
       {...retry}
-      retrying={query.isFetching}
+      retrying={read.retrying}
     />
   ) : null;
   if (query.data === undefined) {

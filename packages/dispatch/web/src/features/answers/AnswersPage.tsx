@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 
 import { nextOffsetPage } from "../../api/queries";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { MyAnswerRow } from "../../api/types";
 import { CappedGroup } from "../../components/CappedGroup";
 import { EmptyState } from "../../components/EmptyState";
@@ -26,6 +27,7 @@ import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { PostPreview } from "../refs/PostBody";
 import { EditedMark } from "../refs/PostMarks";
 import { postDeletion } from "../refs/post-marks";
+import { standsFailed } from "../refs/reference-target";
 import { Timestamp } from "../refs/Timestamp";
 import { textSourceOf } from "../refs/text-references";
 import { focusOnDocument } from "../shell/roving";
@@ -48,12 +50,17 @@ function ChangeAnswerCard({
     queryKey: ["ask-thread", askId],
     staleTime: Number.POSITIVE_INFINITY,
   });
-  if (thread.isPending) return <LoadingSkeleton label="Loading the ask" />;
-  if (thread.isError) {
+  // A read that failed holding no answer keeps its failure, named by the last error it saw,
+  // while it is read again (`standsFailed`, `useReadRetry`).
+  const { error } = useReadRetry(thread, ["ask-thread", askId]);
+  if (thread.isError || standsFailed(thread)) {
     return (
-      <p className={`text-sm ${dangerText}`}>Could not load the ask: {thread.error.message}</p>
+      <p className={`text-sm ${dangerText}`}>
+        Could not load the ask: {error?.message ?? "network error"}
+      </p>
     );
   }
+  if (thread.isPending) return <LoadingSkeleton label="Loading the ask" />;
   return (
     <AskCard
       ask={thread.data.ask}
@@ -211,13 +218,17 @@ export function AnswersPage(): ReactNode {
   const [changing, setChanging] = useState<{ askId: string; takeFocus: () => boolean } | null>(
     null
   );
+  const answersKey = ["me", "answers"];
   const answers = useInfiniteQuery({
     getNextPageParam: nextOffsetPage,
     initialPageParam: 0,
     queryFn: (context) =>
       readerOf(context).listMyAnswers({ limit: PAGE_SIZE, offset: context.pageParam }),
-    queryKey: ["me", "answers"],
+    queryKey: answersKey,
   });
+  // A read that failed holding no answer keeps its failure while it is read again
+  // (`standsFailed`, `useReadRetry`).
+  const answersRead = useReadRetry(answers, answersKey);
 
   const openChange = (askId: string) => {
     // The thread read can outlast the press. Give its form the focus once, unless the reader
@@ -234,10 +245,14 @@ export function AnswersPage(): ReactNode {
     });
   };
 
-  if (answers.isPending) return <LoadingSkeleton label="Loading your answers" />;
-  if (answers.isError) {
-    return <p className={dangerText}>Could not load your answers: {answers.error.message}</p>;
+  if (answers.isError || standsFailed(answers)) {
+    return (
+      <p className={dangerText}>
+        Could not load your answers: {answersRead.error?.message ?? "network error"}
+      </p>
+    );
   }
+  if (answers.isPending) return <LoadingSkeleton label="Loading your answers" />;
   const rows = answers.data.pages.flatMap((page) => page.rows ?? []);
   // The card belongs to the ask, under the first answer row that names it: after a change that is
   // the new answer's row, so the card the person is looking at stays mounted where they are. A

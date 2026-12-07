@@ -1,6 +1,5 @@
 import {
   type InfiniteData,
-  type QueryClient,
   type QueryKey,
   type UseInfiniteQueryResult,
   useInfiniteQuery,
@@ -20,13 +19,14 @@ import {
 
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
 import { promoteFetchOut } from "../../../api/read-purpose";
+import { useReadRetries, useReadRetry } from "../../../api/read-retry";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
 import { dashboardRepliesQuery, isDaemon } from "../../dashboard/useWaitingItems";
 import { useAgentText } from "../../refs/AgentName";
 import { buildIssuePath } from "../../refs/page-routes";
-import { EVENT_FRESH } from "../../refs/reference-target";
+import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { agentRoleWord } from "../agent-role";
 import { pageChrome } from "../page-structure";
 import { ANSWER_LINES, EMPTY_STATE_LINES, THREADS_WORDS } from "../page-words";
@@ -103,6 +103,7 @@ interface FailedRead {
   readonly failure: number;
   /** Asks that read alone again. */
   readonly retry: () => void;
+  /** Whether a read of it the reader waits on is out (`useReadRetry`). */
   readonly retrying: boolean;
 }
 
@@ -127,7 +128,8 @@ interface RouteRead {
   readonly id: string;
   /** The pages read so far, first to last, or undefined while the first has not answered. */
   readonly pages: readonly ThreadPage[] | undefined;
-  /** The read's error, null while none stands. */
+  /** The read's error, kept while a first page that failed is read again (`useReadRetry`), and
+   *  null while none stands. */
   readonly error: unknown;
   readonly failure: number;
   readonly fetching: boolean;
@@ -146,22 +148,27 @@ interface RouteRead {
    *  (`promoteFetchOut`): its wait for the browser's budget of background starts ends, and it
    *  goes at once as the person's read. */
   readonly promote: () => void;
-  /** Reads the route again from its first page. */
+  /** Reads the route again from its first page, as the reader's read: it joins a read of the
+   *  route out and promotes it (`useReadRetry`). */
   readonly refetch: () => void;
+  /** Whether a read of the route the reader waits on is out (`useReadRetry`): its line's Retry
+   *  reads busy by it. */
+  readonly retrying: boolean;
 }
 
-function routeRead<P extends ThreadPage>(
+function useRouteRead<P extends ThreadPage>(
   id: string,
   query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>,
-  client: QueryClient,
   queryKey: QueryKey
 ): RouteRead {
+  const client = useQueryClient();
+  const read = useReadRetry(query, queryKey);
   const promote = () => {
     const out = client.getQueryCache().find({ exact: true, queryKey });
     if (out !== undefined) promoteFetchOut(client, out);
   };
   return {
-    error: query.error,
+    error: read.error,
     failure: query.errorUpdateCount,
     fetching: query.isFetching,
     hasNext: query.hasNextPage,
@@ -176,8 +183,9 @@ function routeRead<P extends ThreadPage>(
     nextFailed: query.isFetchNextPageError,
     pages: query.data?.pages,
     promote,
-    refetch: () => void query.refetch(),
+    refetch: () => void read.retry(),
     refetchFailed: query.isRefetchError,
+    retrying: read.retrying,
   };
 }
 
@@ -188,11 +196,11 @@ function failedRoute(route: RouteRead): FailedRead[] {
   if (route.error === null || isOlderBuild(route.error)) return [];
   if (route.pages === undefined || route.refetchFailed) {
     return [
-      { failure: route.failure, id: route.id, retry: route.refetch, retrying: route.fetching },
+      { failure: route.failure, id: route.id, retry: route.refetch, retrying: route.retrying },
     ];
   }
   return route.nextFailed
-    ? [{ failure: route.failure, id: route.id, retry: route.next, retrying: route.fetching }]
+    ? [{ failure: route.failure, id: route.id, retry: route.next, retrying: route.retrying }]
     : [];
 }
 
@@ -305,20 +313,23 @@ function useWaitingChoice({
       : [],
   });
   // Each unheld row's records: from its own read once that answered, an empty list where that
-  // read failed, and absent while it is out.
+  // read stands failed, which it goes on doing while it is read again (`standsFailed`), and
+  // absent while it is out. Its line's Retry is the reader's read (`useReadRetries`).
+  const retries = useReadRetries();
   const fetched = new Map<string, readonly ThreadRecord[]>();
   const failed: FailedRead[] = [];
   for (const [at, row] of unheld.entries()) {
     const read = reads[at];
     if (read?.data !== undefined) {
       fetched.set(row.thread_id, threadRecords(read.data as ThreadSource));
-    } else if (read?.isError === true) {
+    } else if (read !== undefined && standsFailed(read)) {
+      const { queryKey } = threadQuery(issueKey, row);
       fetched.set(row.thread_id, []);
       failed.push({
         failure: read.errorUpdateCount,
         id: `thread-${row.thread_id}`,
-        retry: () => void read.refetch(),
-        retrying: read.isFetching,
+        retry: () => void retries.retry(queryKey, read.refetch),
+        retrying: retries.retrying(queryKey, read.isFetching),
       });
     }
   }
@@ -411,14 +422,13 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
 
   // Each route's read with its key, which the route promotes its read out by (`RouteRead.promote`).
-  const client = useQueryClient();
   const allComments = commentThreadsQuery(key);
   const allMessages = messageThreadsQuery(key, "in");
   const allAsks = askThreadsQuery(key);
   const all = [
-    routeRead("comments", useInfiniteQuery(allComments), client, allComments.queryKey),
-    routeRead("messages", useInfiniteQuery(allMessages), client, allMessages.queryKey),
-    routeRead("asks", useInfiniteQuery(allAsks), client, allAsks.queryKey),
+    useRouteRead("comments", useInfiniteQuery(allComments), allComments.queryKey),
+    useRouteRead("messages", useInfiniteQuery(allMessages), allMessages.queryKey),
+    useRouteRead("asks", useInfiniteQuery(allAsks), allAsks.queryKey),
   ];
   // Mine's keys name the reader's login, and with none they would be All's own, so its reads
   // stand off until the login has answered.
@@ -427,32 +437,28 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const mineMessages = messageThreadsQuery(key, "in", login);
   const mineAsks = askThreadsQuery(key, login);
   const mine = [
-    routeRead(
+    useRouteRead(
       "mine-comments",
       useInfiniteQuery({ ...mineComments, enabled: mineOn }),
-      client,
       mineComments.queryKey
     ),
-    routeRead(
+    useRouteRead(
       "mine-messages",
       useInfiniteQuery({ ...mineMessages, enabled: mineOn }),
-      client,
       mineMessages.queryKey
     ),
-    routeRead(
+    useRouteRead(
       "mine-asks",
       useInfiniteQuery({ ...mineAsks, enabled: mineOn }),
-      client,
       mineAsks.queryKey
     ),
   ];
   const agentsOn = opened.has("agents");
   const agentThreads = messageThreadsQuery(key, "none");
   const agents = [
-    routeRead(
+    useRouteRead(
       "agents",
       useInfiniteQuery({ ...agentThreads, enabled: agentsOn }),
-      client,
       agentThreads.queryKey
     ),
   ];
@@ -490,19 +496,22 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
           replies: replies.data,
           state: state.data,
         };
+  // A read the marks come from that stands failed keeps its line while it is read again
+  // (`standsFailed`), and its Retry is the reader's read (`useReadRetries`).
+  const retries = useReadRetries();
   const markFailures: FailedRead[] = [
-    { id: "viewer", query: viewer },
-    { id: "replies", query: replies },
-    { id: "state", query: state },
-    { id: "events", query: events },
-  ].flatMap(({ id, query }) =>
-    query.data === undefined && query.isError
+    { id: "viewer", query: viewer, queryKey: whoAmIQuery().queryKey },
+    { id: "replies", query: replies, queryKey: dashboardRepliesQuery(key).queryKey },
+    { id: "state", query: state, queryKey: userStateQuery().queryKey },
+    { id: "events", query: events, queryKey: threadEventsQuery(key).queryKey },
+  ].flatMap(({ id, query, queryKey }) =>
+    standsFailed(query)
       ? [
           {
             failure: query.errorUpdateCount,
             id,
-            retry: () => void query.refetch(),
-            retrying: query.isFetching,
+            retry: () => void retries.retry<unknown>(queryKey, query.refetch),
+            retrying: retries.retrying(queryKey, query.isFetching),
           },
         ]
       : []

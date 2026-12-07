@@ -1,5 +1,5 @@
-import { type QueryObserverResult, useQueries } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { type QueryKey, type QueryObserverResult, useQueries } from "@tanstack/react-query";
+import { useMemo, useState } from "react";
 
 import { primarySpec, roleDocument } from "../../api/issue-cache";
 import {
@@ -8,6 +8,7 @@ import {
   issueCoverageQuery,
   issueResultsQuery,
 } from "../../api/queries";
+import { useReadRetries } from "../../api/read-retry";
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import type { PublishedReferences } from "../refs/reference-names";
@@ -49,12 +50,13 @@ export interface FailedRead {
    *  goes to the first such line, the questions' before it (`bringsQuestions`), where one
    *  stands failed (`IssueTree`'s opening), and the names place no row. */
   readonly placesRows: boolean;
-  /** Asks that read alone again; the names line's asks again every names read that holds no
-   *  answer under its set of addresses (`NamesFailure.retry`). */
+  /** Asks that read alone again as the reader's read, joining and promoting a fetch of it out
+   *  (`useReadRetries`); the names line's asks again every names read that holds no answer
+   *  under its set of addresses (`NamesFailure.retry`). */
   readonly retry: () => void;
-  /** Whether the read runs again (TanStack Query's `isFetching`); for the names line, whether
-   *  one of the names reads that hold no answer under their set runs, again or as a first read
-   *  of a new set (`NamesFailure.retrying`). */
+  /** Whether a read of it the reader waits on runs (`useReadRetries`); for the names line,
+   *  whether one of the names reads that hold no answer under their set runs so, again or as a
+   *  first read of a new set (`NamesFailure.retrying`). */
   readonly retrying: boolean;
   /** Whether the line says its failure; the names line's comes from `NamesFailure.speaks`. */
   readonly speaks: boolean;
@@ -192,25 +194,33 @@ function queriesOf<T extends readonly { readonly query: object }[]>(
   };
 }
 
+/** A line's Retry, and whether it is busy, for the read under `queryKey` (`useOutlineReads`). */
+type LineRetry = (
+  queryKey: QueryKey,
+  read: QueryObserverResult<unknown>
+) => Pick<FailedRead, "retry" | "retrying">;
+
 /** The line of each of `answers`' reads that stands failed (`standsFailed`), in their order, and
- *  none for a read that does not: while its read runs again the line stays, busy (`retrying`).
- *  The read at `index` draws its line under the key and in the words `lineOf(index)` gives, which
- *  says too whether the questions come from it, and is asked only for a read that stands failed.
- *  Its Retry is the read's own `refetch`, which asks that read alone again and is one function
- *  for as long as the read is observed, so a line that says the same is the same value. */
+ *  none for a read that does not: while its read runs again the line stays, busy while the reader
+ *  waits on it (`retrying`). The read at `index` is the query `queries` gives at that place, and
+ *  draws its line under the key and in the words `lineOf(index)` gives, which says too whether
+ *  the questions come from it, and is asked only for a read that stands failed. Its Retry asks
+ *  that read alone again (`lineRetry`). */
 function failedLines(
   answers: readonly QueryObserverResult<unknown>[],
+  queries: readonly { readonly queryKey: QueryKey }[],
+  lineRetry: LineRetry,
   lineOf: (index: number) => Pick<FailedRead, "bringsQuestions" | "key" | "message">
 ): FailedRead[] {
   return answers.flatMap((answer, index) => {
-    if (!standsFailed(answer)) return [];
+    const queryKey = queries[index]?.queryKey;
+    if (!standsFailed(answer) || queryKey === undefined) return [];
     return [
       {
         ...lineOf(index),
         failure: answer.errorUpdateCount,
         placesRows: true,
-        retry: answer.refetch,
-        retrying: answer.isFetching,
+        ...lineRetry(queryKey, answer),
         speaks: true,
       },
     ];
@@ -271,17 +281,37 @@ function useNamesLine(namesFailure: NamesFailure | undefined): readonly FailedRe
  * new set is out, though no names read stands failed then - the tree draws the names an older
  * set's read gave meanwhile. Its Retry asks again every names read that holds no answer under its
  * set, a first read of a new set included, and no other read, and the line is busy while one of
- * those runs (`retrying`). Whether the names are held is the tree's own answer
- * (`IssueTreeView.namesHeld`). The conversation's reads are kept too, which tell a turn the
- * outline leaves out (`useAddressFallback`).
+ * those runs as the reader's read (`retrying`). Whether the names are held is the tree's own
+ * answer (`IssueTreeView.namesHeld`). The conversation's reads are kept too, which tell a turn
+ * the outline leaves out (`useAddressFallback`).
  */
 export function useOutlineReads(issue: IssueDetails): OutlineReads {
   const { blocksHeld, namesFailure, namesHeld, published, root } = useIssueTree(issue);
   const key = issue.key;
   const documentIds = treeDocumentIds(issue);
+  // Each line's Retry is the reader's read of that read alone, which joins a fetch of it out and
+  // promotes it (`useReadRetries`). It is made once for each read's observer, whose `refetch` is
+  // one function for as long as the read is observed, so a line that says the same is the same
+  // value.
+  const retries = useReadRetries();
+  const [presses] = useState(() => new WeakMap<object, () => void>());
+  const lineRetry: LineRetry = (queryKey, read) => {
+    let retry = presses.get(read.refetch);
+    if (retry === undefined) {
+      retry = () => void retries.retry(queryKey, read.refetch);
+      presses.set(read.refetch, retry);
+    }
+    return { retry, retrying: retries.retrying(queryKey, read.isFetching) };
+  };
+  // The keys and the freshness `useIssueTree` reads each document's blocks under, so these
+  // cost no request of their own.
+  const documentQueries = documentIds.map((id) => ({
+    ...artifactBlocksQuery(id),
+    ...EVENT_FRESH,
+  }));
   const documents = useQueries({
     combine: (answers): { failed: readonly FailedRead[]; settled: boolean } => ({
-      failed: failedLines(answers, (index) => {
+      failed: failedLines(answers, documentQueries, lineRetry, (index) => {
         const id = documentIds[index] ?? "";
         return {
           bringsQuestions: false,
@@ -291,18 +321,17 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
       }),
       settled: answers.every((answer) => !answer.isPending),
     }),
-    // The keys and the freshness `useIssueTree` reads each document's blocks under, so these
-    // cost no request of their own.
-    queries: documentIds.map((id) => ({ ...artifactBlocksQuery(id), ...EVENT_FRESH })),
+    queries: documentQueries,
   });
   const six = sixReads(key);
+  const sixQueries = queriesOf(six);
   const own = useQueries({
     combine: (
       answers
     ): { failed: readonly FailedRead[]; reads: OutlineReads["reads"]; settled: boolean } => {
       const [, , , asks, comments, messages] = answers;
       return {
-        failed: failedLines(answers, (index) => ({
+        failed: failedLines(answers, sixQueries, lineRetry, (index) => ({
           bringsQuestions: six[index].bringsQuestions,
           key: six[index].line,
           message: six[index].message,
@@ -316,7 +345,7 @@ export function useOutlineReads(issue: IssueDetails): OutlineReads {
         settled: answers.every((answer) => !answer.isPending),
       };
     },
-    queries: queriesOf(six),
+    queries: sixQueries,
   });
   const names = useNamesLine(namesFailure);
   const failed = useMemo(

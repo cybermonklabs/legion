@@ -2,9 +2,10 @@ import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 
 import { referenceTargetsQuery } from "../../api/queries";
+import { useReadRetry } from "../../api/read-retry";
 import type { DecisionEntry } from "../../api/types";
 import type { QueryErrorProps } from "../../components/QueryError";
-import { EVENT_FRESH } from "../refs/reference-target";
+import { EVENT_FRESH, standsFailed } from "../refs/reference-target";
 import type { StatementWords } from "./adapters";
 import { blockWords } from "./block-words";
 
@@ -50,11 +51,19 @@ export function useStatementExcerpts(
       ),
     [decisions]
   );
+  const query = referenceTargetsQuery(references);
   const read = useQuery({
-    ...referenceTargetsQuery(references),
+    ...query,
     ...EVENT_FRESH,
     placeholderData: keepPreviousData,
   });
+  // Names kept from another set (`keepPreviousData`) are no answer of this read, so a failed
+  // read under this set keeps its failure while it is read again (`standsFailed`).
+  const own = read.isPlaceholderData ? undefined : read.data;
+  const retry = useReadRetry(
+    { data: own, error: read.error, isFetching: read.isFetching, refetch: read.refetch },
+    query.queryKey
+  );
   const targets = read.data?.targets;
   const statementOf = useMemo(() => {
     const named = new Map((targets ?? []).map((target) => [target.ref, target]));
@@ -66,9 +75,14 @@ export function useStatementExcerpts(
     };
   }, [targets]);
   return {
-    failure: read.isError
-      ? { error: read.error, onRetry: () => void read.refetch(), retrying: read.isFetching }
-      : undefined,
+    failure:
+      read.isError || standsFailed({ data: own, errorUpdateCount: read.errorUpdateCount })
+        ? {
+            error: retry.error,
+            onRetry: () => void retry.retry(),
+            retrying: retry.retrying,
+          }
+        : undefined,
     statementOf,
   };
 }

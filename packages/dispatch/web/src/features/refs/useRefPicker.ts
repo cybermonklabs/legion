@@ -7,6 +7,7 @@ import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { apiErrorMessage, isSourceNotFound } from "../../api/client";
 import { issueCollaboratorsQuery, usersQuery, whoAmIQuery } from "../../api/queries";
 import { openInteractiveScope, readerOf } from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import type { ArtifactWithTrees, GraphReferences, SearchResult } from "../../api/types";
 import { useAgents } from "../conversation/useAgents";
 import { readRecents } from "../search/recents";
@@ -40,7 +41,7 @@ import {
   rankPickerRows,
   readTrigger,
 } from "./ref-picker";
-import { agentArtifactsQuery, architectureQuery } from "./reference-target";
+import { agentArtifactsQuery, architectureQuery, standsFailed } from "./reference-target";
 import {
   buildDispatchReference,
   type DispatchReferenceRoute,
@@ -463,6 +464,11 @@ export function useRefPicker({
     ...architectureQuery(componentProject),
     enabled: readsComponents,
   });
+  // The failure the components' read last saw, kept while it is read again: a 404 is an answer.
+  const architectureError = useReadRetry(
+    architecture,
+    architectureQuery(componentProject).queryKey
+  ).error;
   // A typed key opens no scope of a person's read (`read-purpose.ts`). The picker's rows wait on
   // its lists. So the picker opens a scope in the commit that starts reading them, before their
   // reads start.
@@ -634,26 +640,36 @@ export function useRefPicker({
   ) {
     setActiveId(active.id);
   }
+  // A read that failed holding no answer stays failed while it is read again (`standsFailed`),
+  // so the list says it is unreachable rather than loading.
+  const failedRead = (read: { data: unknown; errorUpdateCount: number; isError: boolean }) =>
+    read.isError || standsFailed(read);
+  const pendingRead = (read: { data: unknown; errorUpdateCount: number; isPending: boolean }) =>
+    read.isPending && !standsFailed(read);
   const reads = [
     {
       asked: searching,
-      failed: search.isError,
-      pending: search.isPending || search.isPlaceholderData,
+      failed: failedRead(search),
+      pending: pendingRead(search) || search.isPlaceholderData,
     },
-    { asked: readsCollaborators, failed: collaborators.isError, pending: collaborators.isPending },
-    { asked: readsUsers, failed: users.isError, pending: users.isPending },
+    {
+      asked: readsCollaborators,
+      failed: failedRead(collaborators),
+      pending: pendingRead(collaborators),
+    },
+    { asked: readsUsers, failed: failedRead(users), pending: pendingRead(users) },
     {
       asked: readsComponents,
       // A project with no architecture source answers 404 rather than an empty tree, which is
       // an answer and not a failure (`isSourceNotFound`).
-      failed: architecture.isError && !isSourceNotFound(architecture.error),
-      pending: architecture.isPending,
+      failed: failedRead(architecture) && !isSourceNotFound(architectureError),
+      pending: pendingRead(architecture),
     },
-    { asked: openedNode !== undefined, failed: parts.isError, pending: parts.isPending },
+    { asked: openedNode !== undefined, failed: failedRead(parts), pending: pendingRead(parts) },
     {
       asked: openedSession !== undefined,
-      failed: documents.isError,
-      pending: documents.isPending,
+      failed: failedRead(documents),
+      pending: pendingRead(documents),
     },
   ];
   const waiting =

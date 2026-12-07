@@ -1,10 +1,17 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { advancesIssuesQuery, issueQuery, projectIssuesQuery } from "../../api/queries";
-import { readContextOf, readingAs } from "../../api/read-purpose";
+import {
+  INTERACTIVE_READ,
+  promoteFetchOut,
+  readContextOf,
+  readingAs,
+} from "../../api/read-purpose";
+import { useReadRetry } from "../../api/read-retry";
 import { claimIsTakeable } from "../issue/ClaimChip";
 import { useAgentText } from "../refs/AgentName";
 import type { AgentRegistry } from "../refs/agent-registry";
+import { standsFailed } from "../refs/reference-target";
 import { openIssueStatuses } from "./board-model";
 import { buildItems, type EpicAncestor, isEpic } from "./issues-table-model";
 
@@ -98,22 +105,28 @@ export function useIssueTableItems(
   // Scoped, the listing is the priority's own, which names no project: a priority belongs to
   // none, so the work under it is every project's. A listing its open read answers whole never
   // asks for this one (`answeredWhole`, which `IssuesTable` reads).
-  const everyIssue = useQuery({
-    ...("project" in listing
-      ? projectIssuesQuery(listing.project, [])
-      : advancesIssuesQuery(listing)),
-    enabled: wantsDone,
-  });
+  const everyRead =
+    "project" in listing ? projectIssuesQuery(listing.project, []) : advancesIssuesQuery(listing);
+  const everyIssue = useQuery({ ...everyRead, enabled: wantsDone });
   const doneLoaded = wantsDone && everyIssue.data !== undefined;
-  const openIssues = useQuery({
-    ...("project" in listing
+  const openRead =
+    "project" in listing
       ? projectIssuesQuery(listing.project, [], true)
-      : advancesIssuesQuery(listing, true)),
-    enabled: !doneLoaded,
-  });
+      : advancesIssuesQuery(listing, true);
+  const openIssues = useQuery({ ...openRead, enabled: !doneLoaded });
+  // Each listing's Retry is the reader's read, which joins a read of it out and promotes it
+  // (`useReadRetry`).
+  const everyRetry = useReadRetry(everyIssue, everyRead.queryKey);
+  const openRetry = useReadRetry(openIssues, openRead.queryKey);
   const issues = doneLoaded ? everyIssue : openIssues;
+  const issuesRetry = doneLoaded ? everyRetry : openRetry;
+  // A listing that failed is said as failed while it is read again (`standsFailed`).
   const listingError =
-    wantsDone && everyIssue.isError ? everyIssue : issues.isError ? issues : undefined;
+    wantsDone && (everyIssue.isError || standsFailed(everyIssue))
+      ? everyRetry
+      : issues.isError || standsFailed(issues)
+        ? issuesRetry
+        : undefined;
   const all = useMemo(() => issues.data ?? [], [issues.data]);
   const missingParents = useMemo(() => {
     const keys = new Set(all.map((issue) => issue.key));
@@ -123,15 +136,20 @@ export function useIssueTableItems(
       ),
     ];
   }, [all]);
+  const ancestryKey = ["issue-ancestors", listingName(listing), ...missingParents];
   const ancestry = useQuery({
-    queryKey: ["issue-ancestors", listingName(listing), ...missingParents],
+    queryKey: ancestryKey,
     enabled: missingParents.length > 0,
     retry: false,
     queryFn: async (context) => {
       // Each parent is read by a fetch of its own issue's query, which reads for what this walk's
       // fetch reads for (`readingAs`): a walk a refresh started stays a background read to its
       // last parent, and one the page's load started stays its load.
-      const read = readContextOf(context);
+      // A person's read that meets the walk, as its Retry does, meets the parents' reads too.
+      // Each parent's fetch out is promoted with the walk, since its own wait for the budget would
+      // hold the walk's answer. The parents read after that are the person's.
+      const walk = readContextOf(context);
+      const promoted = walk.query?.promoted;
       const known = new Map<string, EpicAncestor>(all.map((issue) => [issue.key, issue]));
       const ancestors: EpicAncestor[] = [];
       // A parent this reader cannot read — deleted, or in a project they are not in — costs
@@ -151,6 +169,16 @@ export function useIssueTableItems(
         if (missing.length === 0) return { ancestors, unreadable: [...unreadable] };
         for (let from = 0; from < missing.length; from += PARENT_READS_IN_FLIGHT) {
           const slice = missing.slice(from, from + PARENT_READS_IN_FLIGHT);
+          const promoteSlice = () => {
+            for (const key of slice) {
+              const parent = queryClient
+                .getQueryCache()
+                .find({ exact: true, queryKey: issueQuery(key).queryKey });
+              if (parent !== undefined) promoteFetchOut(queryClient, parent);
+            }
+          };
+          promoted?.addEventListener("abort", promoteSlice, { once: true });
+          const read = promoted?.aborted === true ? INTERACTIVE_READ : walk;
           const answers = await Promise.allSettled(
             slice.map((key) =>
               readingAs(queryClient, read, () =>
@@ -158,6 +186,7 @@ export function useIssueTableItems(
               )
             )
           );
+          promoted?.removeEventListener("abort", promoteSlice);
           answers.forEach((answer, index) => {
             const key = slice[index];
             if (answer.status === "fulfilled") {
@@ -169,6 +198,8 @@ export function useIssueTableItems(
       }
     },
   });
+  // Its Retry is the reader's read, which joins a walk out and promotes it (`useReadRetry`).
+  const ancestryRetry = useReadRetry(ancestry, ancestryKey);
   const epics = useMemo(() => all.filter(isEpic), [all]);
   const allItems = useMemo(
     () =>
@@ -184,10 +215,12 @@ export function useIssueTableItems(
     all,
     allItems,
     ancestry,
+    ancestryRetry,
     doneLoaded,
     epics,
     everyIssue,
     issues,
+    issuesRetry,
     listingError,
     missingParents,
   };

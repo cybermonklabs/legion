@@ -11,6 +11,7 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { readerOf } from "../../api/read-purpose";
+import { useReadRetries } from "../../api/read-retry";
 import type { IssueDetails } from "../../api/types";
 import { issueDecisionsQuery } from "../doc/spec-marks";
 import { type PublishedReferences, usePublishReferenceNames } from "../refs/reference-names";
@@ -93,11 +94,11 @@ export interface NamesFailure {
    *  a new failure, and the line draws its alert again only then. It is no read's own
    *  `errorUpdateCount`. */
   readonly failure: number;
-  /** Asks again each names read that holds no answer under its set of addresses (its own
-   *  `refetch`), and no other read. */
+  /** Asks again each names read that holds no answer under its set of addresses, as the reader's
+   *  read, joining and promoting a fetch of it out (`useReadRetries`), and no other read. */
   readonly retry: () => void;
-  /** Whether one of those reads runs, again or under a new set of addresses (TanStack Query's
-   *  `isFetching`). */
+  /** Whether one of those reads runs as a read the reader waits on, again or under a new set of
+   *  addresses (`useReadRetries`). */
   readonly retrying: boolean;
   /** Whether the line speaks: not where it stands again for a failure it already said. */
   readonly speaks: boolean;
@@ -484,14 +485,17 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
   // which it is not while the gate is shut, so the line stays on the second read's failure
   // meanwhile; once the first read is asked for the address, the line stays on the first read's
   // read of that set, until that read answers. The Retry asks again each names read that holds
-  // no answer under its set, and the line is busy while one of those runs.
+  // no answer under its set, and the line is busy while one of those runs as the reader's read.
   const [{ refusals: failure, speaks, stands }] = useLineRefusals([
     [
       { errorUpdateCount: targets.errorUpdateCount, failing: !targetsAnswered, hash: targetsHash },
       { errorUpdateCount: more.errorUpdateCount, failing: !moreAnswered, hash: moreHash },
     ],
   ]);
-  const retrying = (!targetsAnswered && targets.isFetching) || (!moreAnswered && more.isFetching);
+  const retries = useReadRetries();
+  const retrying =
+    (!targetsAnswered && retries.retrying(targetsQuery.queryKey, targets.isFetching)) ||
+    (!moreAnswered && retries.retrying(moreQuery.queryKey, more.isFetching));
   const { refetch: refetchTargets } = targets;
   const { refetch: refetchMore } = more;
   const namesFailure = useMemo(
@@ -500,14 +504,26 @@ export function useIssueTree(issue: IssueDetails): IssueTreeView {
         ? {
             failure,
             retry: () => {
-              if (!targetsAnswered) void refetchTargets();
-              if (!moreAnswered) void refetchMore();
+              if (!targetsAnswered) void retries.retry(targetsQuery.queryKey, refetchTargets);
+              if (!moreAnswered) void retries.retry(moreQuery.queryKey, refetchMore);
             },
             retrying,
             speaks,
           }
         : undefined,
-    [failure, moreAnswered, refetchMore, refetchTargets, retrying, speaks, stands, targetsAnswered]
+    [
+      failure,
+      moreAnswered,
+      moreQuery,
+      refetchMore,
+      refetchTargets,
+      retries,
+      retrying,
+      speaks,
+      stands,
+      targetsAnswered,
+      targetsQuery,
+    ]
   );
   // The same answer every surface of this page would otherwise read one pointer at a time, which
   // a link in a document, in a decision's card or in a comment's preview shows, a row's in-place
