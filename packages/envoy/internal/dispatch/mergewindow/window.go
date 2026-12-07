@@ -303,10 +303,17 @@ func (w *window) walk(i int, byHeadRef map[string]int) ([]int, map[int]bool) {
 }
 
 // subject is whether pull request i gets a verdict: open, not a draft, with a standing approval
-// at any commit or a place in the queue, and landing on the default branch or a trunk not read.
+// at any commit, its reviews not read, or a place in the queue, and landing on the default branch
+// or a trunk not read. A pull request whose reviews were not read may hold an approval no read
+// has returned yet, so it gets a verdict, Not judged while Ready answers its reviews unread,
+// rather than leave a head it shares to the verdicts of the others alone; and its state is not
+// read (unread), so a lower-ranked pull request whose change conflicts with it gets no new success.
+// That holds unless GitHub answers it CONFLICTING at its head and base: outside the queue, Ready
+// refuses it on that conflict before it reads its reviews (approvalReadiness), so it holds
+// nothing, and a lower-ranked pull request whose change conflicts with it can get a success.
 func (w *window) subject(i int) bool {
 	p := w.prs[i]
-	if !p.Queued && (p.Draft || len(p.Approvals) == 0) {
+	if !p.Queued && (p.Draft || len(p.Approvals) == 0 && !slices.Contains(p.Unread, UnreadReviews)) {
 		return false
 	}
 	return w.mayLandOnDefault(i)

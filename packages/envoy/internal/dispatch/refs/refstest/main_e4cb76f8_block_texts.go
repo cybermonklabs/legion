@@ -294,8 +294,9 @@ const MainE4cb76f8BlockIndexAtTheCut = `
 // MainE4cb76f8CoveredBlockKind and MainE4cb76f8CoveredBlockAddress are the node kind and the
 // address of a covered block as main's search statements write them for the visibility predicate
 // of MainE4cb76f8SearchCoveredBlock: a caller that reads for a person passes that statement
-// refs.VisibleEnd(MainE4cb76f8CoveredBlockKind, MainE4cb76f8CoveredBlockAddress, true, "$6") and
-// binds refs.VisibilityArg of that person as $6.
+// refs.VisibleEnd(refs.AnyKind, MainE4cb76f8CoveredBlockKind, MainE4cb76f8CoveredBlockAddress, true,
+// "$6"), whose AnyKind tests a node of a standing kind for stale as main's predicate tested every
+// end, and binds refs.VisibilityArg of that person as $6.
 const (
 	MainE4cb76f8CoveredBlockKind    = `case r.kind when 'document' then 'block' else r.kind || '_block' end`
 	MainE4cb76f8CoveredBlockAddress = `case r.kind when 'document' then ar.ref_key else r.kind || '/' || r.id end || '#' || covered.block_id`

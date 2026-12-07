@@ -382,7 +382,7 @@ func writtenHit(t *testing.T, hit model.SearchResult) string {
 // of covers it picks for words, for blockHistoryReader, or nil for none.
 func mainCoveredBlock(t *testing.T, oracle *store.Store, document string, covers []string, words string) *string {
 	t.Helper()
-	statement := refstest.MainE4cb76f8SearchCoveredBlock(refs.VisibleEnd(refstest.MainE4cb76f8CoveredBlockKind, refstest.MainE4cb76f8CoveredBlockAddress, true, "$6"))
+	statement := refstest.MainE4cb76f8SearchCoveredBlock(refs.VisibleEnd(refs.AnyKind, refstest.MainE4cb76f8CoveredBlockKind, refstest.MainE4cb76f8CoveredBlockAddress, true, "$6"))
 	var block *string
 	if err := oracle.Pool.QueryRow(context.Background(), statement, "document", document, document, covers, words,
 		refs.VisibilityArg(blockHistoryReader)).Scan(&block); err != nil {

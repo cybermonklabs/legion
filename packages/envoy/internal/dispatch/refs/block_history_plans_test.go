@@ -111,7 +111,7 @@ func blockHistoryReads(document refstest.SeededDocument) []blockHistoryRead {
 			return fmt.Sprintf("%+v then %+v", found[ids[0]], found[ids[1]]), err
 		}},
 		{"BlockTexts", func(ctx context.Context, q Queryer) (string, error) {
-			texts, _, err := BlockTexts(ctx, q, []Target{
+			texts, _, err := BlockTexts(ctx, q, seededReader, []Target{
 				{Kind: BlockNodeKind, ID: node(seededKept)}, {Kind: BlockNodeKind, ID: node(refstest.SeededList)},
 			})
 			if err == nil && len(texts) != 2 {

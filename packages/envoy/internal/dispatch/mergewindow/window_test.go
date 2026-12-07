@@ -785,6 +785,20 @@ func TestStaleApprovalStillGetsAVerdict(t *testing.T) {
 	requireKind(t, verdicts, 3, mergewindow.Free, freeTitle(3))
 }
 
+// A pull request whose reviews were not read may hold an approval no read has returned yet, as
+// when a writer's later review event overwrote the approval a writers-only read returned: it gets
+// a verdict, Not judged, so the head it shares with #2 posts no success on #2's verdict alone.
+// Negative control: a subject rule that asks for an approval read gives #1 no verdict, and the
+// shared head succeeds on #2.
+func TestAPullRequestWhoseReviewsAreUnreadIsNotJudged(t *testing.T) {
+	t.Parallel()
+	reviewsUnread := func(p *mergewindow.PullRequest) { p.Approvals, p.Unread = nil, []string{mergewindow.UnreadReviews} }
+	s := window(pull(1, issueRank(1, "ACME", "A"), reviewsUnread), pull(2, issueRank(2, "ACME", "A"), atHead(headOf(1))))
+	verdicts := mergewindow.Evaluate(s, answer(s)).Heads
+	requireKind(t, verdicts, 1, mergewindow.NotJudged, "")
+	requireKind(t, verdicts, 2, mergewindow.Free, "")
+}
+
 func TestMergeGroupNeedsNoRead(t *testing.T) {
 	t.Parallel()
 	t.Run("the verdict", func(t *testing.T) {

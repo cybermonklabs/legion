@@ -953,7 +953,7 @@ func subjectBlockTexts(ctx context.Context, database *store.Store, documents []r
 		for index, block := range d.blocks {
 			targets[index] = blockTarget(d, block)
 		}
-		texts, owners, err := refs.BlockTexts(ctx, database.Pool, targets)
+		texts, owners, err := refs.BlockTexts(ctx, database.Pool, historyReader, targets)
 		if err != nil {
 			return nil, err
 		}
