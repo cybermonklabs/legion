@@ -229,15 +229,13 @@ func (r *mintRig) machine() *requests.Machine {
 		Store: r.st, Policy: r.policy, Secrets: r.local,
 		PendingTTL: 12 * time.Hour, Audience: checkAudience, Skew: time.Minute,
 		Replay: replayer(r.st), Log: slog.New(slog.DiscardHandler),
-		Minters: map[string]requests.Minter{
-			policy.TypeGitHubApp: app.Mint, policy.TypeGitHubInstallations: installations.Mint,
-			policy.TypeGoogleLogin: login.Mint, policy.TypeGoogleServiceAccount: serviceAccount.Mint,
-			policy.TypeAnthropicFederation: federation.Mint, policy.TypeAzureLogin: azure.Mint,
-		},
-		Metadata: map[string]requests.MetadataReader{
-			policy.TypeGitHubApp: app.Metadata, policy.TypeGitHubInstallations: installations.Metadata,
-			policy.TypeGoogleLogin: login.Metadata, policy.TypeGoogleServiceAccount: serviceAccount.Metadata,
-			policy.TypeAnthropicFederation: federation.Metadata, policy.TypeAzureLogin: azure.Metadata,
+		Minters: map[string]requests.TypeMinter{
+			policy.TypeGitHubApp:            {Mint: app.Mint, Metadata: app.Metadata},
+			policy.TypeGitHubInstallations:  {Mint: installations.Mint, Metadata: installations.Metadata},
+			policy.TypeGoogleLogin:          {Mint: login.Mint, Metadata: login.Metadata},
+			policy.TypeGoogleServiceAccount: {Mint: serviceAccount.Mint, Metadata: serviceAccount.Metadata},
+			policy.TypeAnthropicFederation:  {Mint: federation.Mint, Metadata: federation.Metadata},
+			policy.TypeAzureLogin:           {Mint: azure.Mint, Metadata: azure.Metadata},
 		},
 		GiveBacks:       map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack},
 		AirlockProxyURL: "http://127.0.0.1:13381",
@@ -596,7 +594,7 @@ func TestEveryAirlockValueKindHasAMetadataRow(t *testing.T) {
 	r := newMintRig(t)
 	m := r.machine()
 	for _, secretType := range policy.Types {
-		if m.Minters[secretType] == nil || m.Metadata[secretType] == nil {
+		if m.Minters[secretType].Mint == nil || m.Minters[secretType].Metadata == nil {
 			t.Errorf("the rig's broker has no minter or no metadata reader of %s", secretType)
 		}
 	}

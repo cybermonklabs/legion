@@ -214,8 +214,7 @@ type Option func(*rigConfig)
 type rigConfig struct {
 	lease          time.Duration
 	maxConns       int
-	minters        map[string]requests.Minter
-	metadata       map[string]requests.MetadataReader
+	minters        map[string]requests.TypeMinter
 	accessLifetime time.Duration
 	personPods     []personPod
 	projectAccess  *projectaccess.Client
@@ -323,12 +322,10 @@ func WithPoolMaxConns(n int) Option {
 	return func(c *rigConfig) { c.maxConns = n }
 }
 
-// WithMinters gives the broker a minter and a metadata reader for each type the two maps name, as
-// cmd/cipherd/main.go's typeMinters answers both, so a test releases a type secret through a
-// minter aimed at its own stub upstream, and a type secret behind the airlock through that type's
-// metadata, which calls no minter (requests.Machine.Metadata); none by default.
-func WithMinters(minters map[string]requests.Minter, metadata map[string]requests.MetadataReader) Option {
-	return func(c *rigConfig) { c.minters, c.metadata = minters, metadata }
+// WithMinters registers each type's mint and metadata reader together, as cmd/cipherd's
+// typeMinters does, so a test can aim both at its own upstream. No type is registered by default.
+func WithMinters(minters map[string]requests.TypeMinter) Option {
+	return func(c *rigConfig) { c.minters = minters }
 }
 
 // WithDispatchAccess wires the rig's broker to Dispatch at baseURL as cmd/cipherd wires one whose
@@ -537,7 +534,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 
 	reqMachine := &requests.Machine{
 		Store: st, Policy: cur, Secrets: secretStore, PendingTTL: 12 * time.Hour,
-		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters, Metadata: config.metadata,
+		Audience: srv.URL, EdgeAudience: edgeURL, Skew: time.Minute, Replay: enr.Replay, Minters: config.minters,
 		PodOperators: podOperators, Subjects: identities,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)

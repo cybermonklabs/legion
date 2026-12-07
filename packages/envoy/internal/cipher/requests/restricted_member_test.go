@@ -324,10 +324,10 @@ func TestARestrictedOperatorGetsNoSecret(t *testing.T) {
 					}
 				}
 				var mints atomic.Int32
-				f.m.Minters = map[string]Minter{policy.TypeAnthropicFederation: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				f.m.Minters = map[string]TypeMinter{policy.TypeAnthropicFederation: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 					mints.Add(1)
 					return secrets.Minted{Value: "minted-federation-token"}, nil
-				}}
+				}}}
 				session, key := newEnrollment(t, f.m.Store, "session", "fed-box-"+t.Name(), new(who.person), nil)
 				ask := func(t *testing.T, name string) Request {
 					t.Helper()

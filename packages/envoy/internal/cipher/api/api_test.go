@@ -1226,10 +1226,10 @@ func TestAFailedMintIs502MintFailed(t *testing.T) {
 	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
 	logged := policytest.CaptureLog(t)
 	ts := newTestServerWith(t, func(d *api.Deps) {
-		d.Machine.Minters = map[string]requests.Minter{
-			policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		d.Machine.Minters = map[string]requests.TypeMinter{
+			policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{}, fmt.Errorf("%w: Google login needs a new sign-in: invalid_grant (invalid_rapt)", secrets.ErrMintRefused)
-			},
+			}},
 		}
 	})
 	const canary = "refresh-not-a-secret-canary-4e1d"

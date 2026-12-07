@@ -144,7 +144,7 @@ const rereadListenWait = 5 * time.Second
 // table of a row or a few, ever meet, and far below the 60-second shutdownTimeout the grace period
 // already has to cover, so it can only fire on a database that has stopped answering.
 //
-// The headroom is measured, not assumed, though for the call as it stood before the ring: an
+// The measured headroom covers two statements:
 // insert ... on conflict do nothing and a select on oauth_provider_secret. Two sessions running
 // those two statements at the same moment against a fresh database - the contention a cold
 // two-pod boot makes on oauth_provider_secret, where both pods insert the row and one of them
@@ -1586,7 +1586,7 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 	// endpoints when it named them, and the real ones otherwise: a minter left zero mints against
 	// GitHub, Google and Anthropic themselves. Each type's metadata reader comes from the same
 	// minter: what a session's release of a name behind the airlock reads in place of a mint.
-	minters, metadata := typeMinters(
+	minters := typeMinters(
 		githubApp,
 		secrets.GoogleLogin{TokenURL: cfg.AirlockTestGoogleTokenURL, Retry: retry},
 		secrets.AzureLogin{TokenFile: cfg.AzureTokenFile, SecretName: cfg.AzureLoginSecret},
@@ -1618,7 +1618,6 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		ServiceEnrollers:  cfg.ServiceEnrollers,
 		PodOperators:      cfg.PodOperators,
 		Minters:           minters,
-		Metadata:          metadata,
 		// A GitHub App token a release minted and hands to nobody - a release that failed after
 		// the mint, or a value minted for a check that no pod's proxy took - goes back to GitHub
 		// through the same minter's endpoint and retry. A github-installations token has no
@@ -1867,9 +1866,9 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 	return oidc.NewKeys(discovery, issuer)
 }
 
-// typeMinters is the broker's minter for each type, and beside it each type's metadata reader,
-// which answers from the same minter's settings what its release would mint without minting it
-// (requests.Machine.Metadata). Its arguments are the production minters in newRequestMachine; a
+// typeMinters registers each type's mint and metadata read together. The metadata answers from
+// the same minter's settings what its release would mint without minting it
+// (requests.Machine.Minters). Its arguments are the production minters in newRequestMachine; a
 // test passes ones aimed at its own endpoints and projected token file, and its own binding of
 // each google-service-account and anthropic-federation secret to the account that minter may mint
 // for, which in production is BROKER_SERVICE_ACCOUNT_SECRETS; a minter given no binding at all
@@ -1879,25 +1878,16 @@ func issuerKeys(ctx context.Context, issuer string) (*oidc.Keys, error) {
 // cache they hold are pointers, so minters given one Retry still draw from its one budget and
 // read one cache. The github-installations minter takes no setting and calls no endpoint: it
 // reads the tokens the secret stores, so it is built here.
-func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation) (map[string]requests.Minter, map[string]requests.MetadataReader) {
+func typeMinters(githubApp secrets.GitHubApp, googleLogin secrets.GoogleLogin, azureLogin secrets.AzureLogin, googleServiceAccount *secrets.GoogleServiceAccount, anthropicFederation *secrets.AnthropicFederation) map[string]requests.TypeMinter {
 	installations := secrets.GitHubInstallations{}
-	minters := map[string]requests.Minter{
-		policy.TypeGitHubApp:            githubApp.Mint,
-		policy.TypeGitHubInstallations:  installations.Mint,
-		policy.TypeGoogleLogin:          googleLogin.Mint,
-		policy.TypeAzureLogin:           azureLogin.Mint,
-		policy.TypeGoogleServiceAccount: googleServiceAccount.Mint,
-		policy.TypeAnthropicFederation:  anthropicFederation.Mint,
+	return map[string]requests.TypeMinter{
+		policy.TypeGitHubApp:            {Mint: githubApp.Mint, Metadata: githubApp.Metadata},
+		policy.TypeGitHubInstallations:  {Mint: installations.Mint, Metadata: installations.Metadata},
+		policy.TypeGoogleLogin:          {Mint: googleLogin.Mint, Metadata: googleLogin.Metadata},
+		policy.TypeAzureLogin:           {Mint: azureLogin.Mint, Metadata: azureLogin.Metadata},
+		policy.TypeGoogleServiceAccount: {Mint: googleServiceAccount.Mint, Metadata: googleServiceAccount.Metadata},
+		policy.TypeAnthropicFederation:  {Mint: anthropicFederation.Mint, Metadata: anthropicFederation.Metadata},
 	}
-	metadata := map[string]requests.MetadataReader{
-		policy.TypeGitHubApp:            githubApp.Metadata,
-		policy.TypeGitHubInstallations:  installations.Metadata,
-		policy.TypeGoogleLogin:          googleLogin.Metadata,
-		policy.TypeAzureLogin:           azureLogin.Metadata,
-		policy.TypeGoogleServiceAccount: googleServiceAccount.Metadata,
-		policy.TypeAnthropicFederation:  anthropicFederation.Metadata,
-	}
-	return minters, metadata
 }
 
 // The sign-in client check's lines (checkSignInClient). Each says that a pass found other than

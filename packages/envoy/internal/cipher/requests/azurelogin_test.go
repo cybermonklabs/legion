@@ -32,7 +32,7 @@ func TestAzureLoginReleaseIsDisabledWithoutConfiguredSecret(t *testing.T) {
 	machine := &Machine{
 		Policy:  policytest.Current(t, local),
 		Secrets: local,
-		Minters: map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file}).Mint},
+		Minters: map[string]TypeMinter{policy.TypeAzureLogin: {Mint: (secrets.AzureLogin{TokenFile: file}).Mint, Metadata: (secrets.AzureLogin{TokenFile: file}).Metadata}},
 	}
 	secret := set.Secrets["AZURE_LOGIN"]
 	value, _, err := machine.release(t.Context(), requestedSecret{name: secret.Name, source: secret.Source, decision: policy.Approval}, secret)
@@ -95,7 +95,7 @@ func TestAzureLoginReleaseUsesThePolicySecretNameAndTier(t *testing.T) {
 			machine := &Machine{
 				Policy:  policytest.Current(t, local, fixtureService),
 				Secrets: local,
-				Minters: map[string]Minter{policy.TypeAzureLogin: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint},
+				Minters: map[string]TypeMinter{policy.TypeAzureLogin: {Mint: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Mint, Metadata: (secrets.AzureLogin{TokenFile: file, SecretName: "AZURE_LOGIN"}).Metadata}},
 			}
 			value, _, err := machine.release(t.Context(), granted, secret)
 			if row.allowed {

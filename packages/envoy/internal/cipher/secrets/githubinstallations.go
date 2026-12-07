@@ -440,13 +440,13 @@ func (m GitHubInstallations) Mint(_ context.Context, req MintRequest) (Minted, e
 	if req.GitHub.Value == githubname.ValueToken {
 		return Minted{Value: served.stored[0].Token, Expires: served.expires, Accounts: served.accounts, LeftOut: served.leftOut, Installations: installed}, nil
 	}
-	release := githubMintedInstallations{Installations: make(map[string]githubMintedInstallation, len(served.stored))}
+	release := GitHubInstallationsRelease{Installations: make(map[string]GitHubInstallationRelease, len(served.stored))}
 	for _, stored := range served.stored {
-		release.Installations[stored.Account] = githubMintedInstallation{InstallationID: stored.InstallationID, Token: stored.Token, ExpiresAt: stored.ExpiresAt}
+		release.Installations[stored.Account] = GitHubInstallationRelease{InstallationID: stored.InstallationID, Token: stored.Token, ExpiresAt: stored.ExpiresAt}
 	}
 	// Marshalling a map of strings, numbers and times cannot fail.
-	encoded, _ := json.Marshal(release)
-	return Minted{Value: string(encoded), Expires: served.expires, Accounts: served.accounts, LeftOut: served.leftOut, Installations: installed}, nil
+	encoded, _ := release.Encode()
+	return Minted{Value: encoded, Expires: served.expires, Accounts: served.accounts, LeftOut: served.leftOut, Installations: installed}, nil
 }
 
 // Metadata is what Mint would hand over for req, without a token: the installations whose stored

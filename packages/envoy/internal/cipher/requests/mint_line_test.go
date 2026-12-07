@@ -75,8 +75,8 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		policytest.TypeSecret("FEDERATION_KEY", fixtureOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation)),
 		policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"),
 	)
-	m.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			if req.GitHub != nil && req.GitHub.Value == githubname.ValueToken {
 				return secrets.Minted{Value: bareToken}, nil
 			}
@@ -86,14 +86,11 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 			return secrets.Minted{Value: `{"installations":{` +
 				`"Acme":{"installation_id":41,"token":"` + acmeToken + `","expires_at":"2100-01-01T00:00:00Z"},` +
 				`"Ada":{"installation_id":42,"token":"` + adaToken + `","expires_at":"2100-01-01T00:00:00Z"}}}`}, nil
-		},
-		policy.TypeAnthropicFederation: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+		}, Metadata: installationsMetadata(secrets.Installation{Account: "Acme", ID: 41}, secrets.Installation{Account: "Ada", ID: 42})},
+		policy.TypeAnthropicFederation: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			return secrets.Minted{Value: anthropicToken}, nil
-		},
+		}},
 	}
-	// The session's release of a github-app name behind the proxy reads the App's installations,
-	// as its metadata reader answers them, and mints nothing.
-	m.Metadata[policy.TypeGitHubApp] = installationsMetadata(secrets.Installation{Account: "Acme", ID: 41}, secrets.Installation{Account: "Ada", ID: 42})
 
 	// Stored values alone: no line.
 	_, stored := grantOf(t, m, enr, key, "read the stored token", "SECOND_TOKEN")

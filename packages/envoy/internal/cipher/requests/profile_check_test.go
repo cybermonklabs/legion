@@ -199,7 +199,7 @@ func newProfileFixture(t *testing.T, installations map[string]int64, github map[
 		Audience:   checkAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
-		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: stand.service.URL()}.Mint},
+		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: secrets.GitHubApp{Base: stand.service.URL()}.Mint, Metadata: secrets.GitHubApp{Base: stand.service.URL()}.Metadata}},
 	}
 	machine.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, machine.Policy)
 	return &profileFixture{Machine: machine, enrollmentID: enrollmentID, key: key, stand: stand}

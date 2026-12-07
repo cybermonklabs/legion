@@ -1451,14 +1451,14 @@ func TestTheReleaseNamesEachPermissionTheCutLeftOut(t *testing.T) {
 	capture := captureRecords(machine)
 	retag(t, machine, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	var scopes []secrets.GitHubScope
-	machine.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			if req.GitHub == nil {
 				return secrets.Minted{}, fmt.Errorf("%w: no scope", secrets.ErrMintRefused)
 			}
 			scopes = append(scopes, *req.GitHub)
 			return secrets.Minted{Value: "token", Accounts: []string{"ada"}, LeftOut: map[string][]string{"ada": {"contents:write", "members"}}}, nil
-		},
+		}},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
 	if err != nil || request.GrantID == nil {
@@ -1494,10 +1494,10 @@ func TestAScopeTheMinterRefusesIsNotAMintFailure(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newAppFixture(t, "APP_KEY")
 	retag(t, machine, requestTypeSecret("APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
-	machine.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			return secrets.Minted{}, fmt.Errorf("%w: GitHub answered HTTP 422", secrets.ErrMintNarrowingRefused)
-		},
+		}},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "APP_KEY"), "")
 	if err != nil || request.GrantID == nil {
@@ -1521,11 +1521,11 @@ func TestAGoogleProfileReleaseAsksForTheProfilesScopes(t *testing.T) {
 	machine.Policy = policytest.ProfiledCurrent(t, fixtureStore(machine),
 		policytest.ProfilesFile(`{"name": "GCP_FLEET_BIGQUERY", "source": "GCP_FLEET", "google": {"scopes": ["bigquery"]}}`), fixtureService)
 	var asked [][]string
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleServiceAccount: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleServiceAccount: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			asked = append(asked, req.GoogleScopes)
 			return secrets.Minted{Value: "access-token"}, nil
-		},
+		}},
 	}
 	hour := 3600
 	compact, err := record.Sign(key, machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "GCP_FLEET_BIGQUERY", Actions: []string{"inject"}}}, "query", "", &hour, time.Now())
@@ -1571,7 +1571,7 @@ func TestAGoogleProfileUnderAnotherNameMintsUnderItsSourcesBinding(t *testing.T)
 		BaseURL: iam.URL, HTTP: iam.Client(), Source: oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "broker-own-not-a-secret"}),
 		Accounts: map[string]string{"GCP_FLEET": account},
 	}
-	machine.Minters = map[string]Minter{policy.TypeGoogleServiceAccount: minter.Mint}
+	machine.Minters = map[string]TypeMinter{policy.TypeGoogleServiceAccount: {Mint: minter.Mint, Metadata: minter.Metadata}}
 	hour := 3600
 	compact, err := record.Sign(key, machine.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "GCP_FLEET_BIGQUERY", Actions: []string{"inject"}}}, "query", "", &hour, time.Now())
 	if err != nil {

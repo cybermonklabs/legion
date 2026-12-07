@@ -49,11 +49,11 @@ func TestAPlainGrantRacingATypeRetagNeverReleasesWhatTheTypeStores(t *testing.T)
 			ordinary := policytest.TypeValue(policy.TypeGoogleLogin)
 			retag(t, machine, policytest.Secret("RACED_LOGIN", fixtureOperator, tier, ordinary))
 			minted := 0
-			machine.Minters = map[string]Minter{
-				policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+			machine.Minters = map[string]TypeMinter{
+				policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 					minted++
 					return secrets.Minted{Value: "access-token"}, nil
-				},
+				}},
 			}
 			request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "RACED_LOGIN"), "")
 			if err != nil {

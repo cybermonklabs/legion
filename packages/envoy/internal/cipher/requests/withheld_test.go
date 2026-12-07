@@ -820,9 +820,9 @@ var sourceProfiles = policytest.ProfilesFile(
 func sourceFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	m, enr, key := targetFixture(t, policy.TierAgent, sourceProfiles)
-	m.Minters = map[string]Minter{policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 		return secrets.Minted{Value: "minted-token"}, nil
-	}}
+	}}}
 	return m, enr, key
 }
 

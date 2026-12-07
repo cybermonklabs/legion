@@ -112,8 +112,7 @@ func newGiveBackFixtureOf(t *testing.T, rules proxyrules.Rules, file string) *gi
 		Audience:   checkAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
-		Minters:    map[string]requests.Minter{policy.TypeGitHubApp: app.Mint},
-		Metadata:   map[string]requests.MetadataReader{policy.TypeGitHubApp: app.Metadata},
+		Minters:    map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
 		GiveBacks:  map[string]requests.GiveBack{policy.TypeGitHubApp: app.GiveBack},
 	}
 	f.Chain = requests.NewChainVerifier(st, checkAudience, time.Minute, f.Policy)
@@ -203,8 +202,9 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 		// moments before by the proxy's read, goes to nobody.
 		{name: "the proxy's read of a minted value the airlock cannot split", rules: appBehind, airlockRelease: true, want: requests.ErrAirlockValueShape,
 			breakIt: func(t *testing.T, f *giveBackFixture) {
-				mint := f.Minters[policy.TypeGitHubApp]
-				f.Minters[policy.TypeGitHubApp] = func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+				registration := f.Minters[policy.TypeGitHubApp]
+				mint := registration.Mint
+				registration.Mint = func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 					minted, err := mint(ctx, req)
 					var value struct {
 						Installations map[string]json.RawMessage `json:"installations"`
@@ -218,11 +218,13 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 					minted.Value = string(doubled)
 					return minted, nil
 				}
+				f.Minters[policy.TypeGitHubApp] = registration
 			}},
 		{name: "a later name the policy stops serving during the reads", want: requests.ErrGrantNotLive,
 			breakIt: func(t *testing.T, f *giveBackFixture) {
-				mint := f.Minters[policy.TypeGitHubApp]
-				f.Minters[policy.TypeGitHubApp] = func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+				registration := f.Minters[policy.TypeGitHubApp]
+				mint := registration.Mint
+				registration.Mint = func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 					minted, err := mint(ctx, req)
 					// ZED_KEY's tags no longer make it an agent secret, so the policy reloaded
 					// here drops it, while its stored value the release reads next is still there.
@@ -233,6 +235,7 @@ func TestAReleaseThatFailsGivesBackTheTokensItMinted(t *testing.T) {
 					}
 					return minted, err
 				}
+				f.Minters[policy.TypeGitHubApp] = registration
 			}},
 		{name: "a release whose airlock placeholders cannot be written", rules: zedBehind, want: errAnyFailure,
 			breakIt: func(t *testing.T, f *giveBackFixture) { renameTable(t, f, "airlock_placeholders") }},

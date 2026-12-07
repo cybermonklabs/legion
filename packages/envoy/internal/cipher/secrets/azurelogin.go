@@ -29,11 +29,18 @@ type AzureLogin struct {
 	Now        func() time.Time
 }
 
-type azureLoginRelease struct {
+// AzureLoginRelease is the JSON sign-in document, also rendered with an empty token for metadata.
+type AzureLoginRelease struct {
 	TenantID       string    `json:"tenant_id"`
 	ClientID       string    `json:"client_id"`
 	FederatedToken string    `json:"federated_token"`
 	ExpiresAt      time.Time `json:"expires_at"`
+}
+
+// Encode writes the public federated sign-in document, including its token and expiry fields.
+func (r AzureLoginRelease) Encode() (string, error) {
+	encoded, err := json.Marshal(r)
+	return string(encoded), err
 }
 
 // Mint returns a JSON document for an Azure federated sign-in only for the configured human-tier
@@ -72,14 +79,14 @@ func (m AzureLogin) Mint(_ context.Context, req MintRequest) (Minted, error) {
 	if !now().Before(expires) {
 		return Minted{}, fmt.Errorf("%w: Azure projected token has expired", ErrMintUpstream)
 	}
-	encoded, err := json.Marshal(azureLoginRelease{
+	encoded, err := (AzureLoginRelease{
 		TenantID: identity.TenantID, ClientID: identity.ClientID,
 		FederatedToken: token, ExpiresAt: expires,
-	})
+	}).Encode()
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: Azure projected token expiry cannot be encoded", ErrMintUpstream)
 	}
-	return Minted{Value: string(encoded), Expires: expires}, nil
+	return Minted{Value: encoded, Expires: expires}, nil
 }
 
 // Metadata is the tenant and client ids Mint would release for req, read from the stored value

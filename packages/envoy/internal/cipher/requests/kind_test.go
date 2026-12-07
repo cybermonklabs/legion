@@ -52,11 +52,11 @@ func TestAgentTypeSecretIsGrantedAtOnceAndMintsForEachRelease(t *testing.T) {
 	machine, enrollmentID, key, _ := newAppFixture(t, "GITHUB_APP_KEY")
 	retag(t, machine, requestTypeSecret("GITHUB_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	calls := 0
-	machine.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			calls++
 			return secrets.Minted{Value: "minted-token-" + string(rune('0'+calls))}, nil
-		},
+		}},
 	}
 
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "GITHUB_APP_KEY"), "")
@@ -85,14 +85,14 @@ func TestAGitHubAppReleaseMintsForTheOwnersThePolicyServesNow(t *testing.T) {
 	retag(t, machine, secret)
 	var got []string
 	calls := 0
-	machine.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			calls++
 			if req.GitHub != nil {
 				got = req.GitHub.Accounts
 			}
 			return secrets.Minted{Value: "minted"}, nil
-		},
+		}},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "APP_KEY"), "")
 	if err != nil || request.GrantID == nil {
@@ -117,10 +117,10 @@ func TestHumanTypeSecretWaitsForApprovalThenMints(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, approver := newFixture(t)
 	retag(t, machine, requestTypeSecret("GOOGLE_LOGIN_KEY", policy.TypeGoogleLogin, policy.TierHuman, ""))
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			return secrets.Minted{Value: "access-token"}, nil
-		},
+		}},
 	}
 
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "GOOGLE_LOGIN_KEY"), "")
@@ -182,11 +182,11 @@ func TestPlainToTypeRetagEndsTheGrant(t *testing.T) {
 	plain := policytest.Secret("PLAIN_TO_TYPE", fixtureOperator, policy.TierAgent, policytest.TypeValue(policy.TypeGoogleLogin))
 	retag(t, machine, plain)
 	calls := 0
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			calls++
 			return secrets.Minted{Value: "minted"}, nil
-		},
+		}},
 	}
 	first, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read", "PLAIN_TO_TYPE"), "")
 	if err != nil || first.GrantID == nil {
@@ -210,11 +210,11 @@ func TestDeletedTypeSecretStopsReleasing(t *testing.T) {
 	machine, enrollmentID, key, _ := newFixture(t)
 	retag(t, machine, requestTypeSecret("DELETE_TYPE_KEY", policy.TypeGoogleLogin, policy.TierAgent, ""))
 	calls := 0
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			calls++
 			return secrets.Minted{Value: "access-token"}, nil
-		},
+		}},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "DELETE_TYPE_KEY"), "")
 	if err != nil || request.GrantID == nil {
@@ -252,15 +252,15 @@ func TestTypeRetagEndsTheGrantAndPreventsReuse(t *testing.T) {
 			secret := requestTypeSecret("RETAG_TYPE_KEY", policy.TypeGoogleLogin, policy.TierAgent, "")
 			retag(t, machine, secret)
 			calls := 0
-			machine.Minters = map[string]Minter{
-				policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+			machine.Minters = map[string]TypeMinter{
+				policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 					calls++
 					return secrets.Minted{Value: "access-token"}, nil
-				},
-				policy.TypeAzureLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				}},
+				policy.TypeAzureLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 					calls++
 					return secrets.Minted{Value: "federated-token"}, nil
-				},
+				}},
 			}
 			first, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "RETAG_TYPE_KEY"), "")
 			if err != nil || first.GrantID == nil {
@@ -322,9 +322,9 @@ func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T)
 			if release, err := machine.Values(t.Context(), decision.GrantID, enrollmentID, ReleaseCall{}); err == nil || release.Values != nil {
 				t.Fatalf("Values with no %s minter = %v, %v; want an error and nothing released", secretType, release.Values, err)
 			}
-			machine.Minters = map[string]Minter{secretType: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+			machine.Minters = map[string]TypeMinter{secretType: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{Value: minted}, nil
-			}}
+			}}}
 			release, err := machine.Values(t.Context(), decision.GrantID, enrollmentID, ReleaseCall{})
 			if err != nil || release.Values[name] != minted {
 				t.Fatalf("Values of a %s secret = %v, %v; want the minted %q", secretType, release.Values, err, minted)
@@ -345,10 +345,10 @@ func TestEveryTypeSecretReleasesItsMintedValueAndNeverItsStoredOne(t *testing.T)
 func TestAMaxGrantAddedLaterBoundsLiveGrantsAndPendingApprovals(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, approver := newFixture(t)
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			return secrets.Minted{Value: "access-token"}, nil
-		},
+		}},
 	}
 	retag(t, machine,
 		requestTypeSecret("AGENT_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, ""),
@@ -406,13 +406,13 @@ func TestATypeChangedAwayAndBackLeavesTheGrantEnded(t *testing.T) {
 			machine, enrollmentID, key, _ := newFixture(t)
 			secret := requestTypeSecret("BACK_TYPE_KEY", policy.TypeGoogleLogin, policy.TierAgent, "")
 			retag(t, machine, secret)
-			machine.Minters = map[string]Minter{
-				policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+			machine.Minters = map[string]TypeMinter{
+				policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 					return secrets.Minted{Value: "minted-token"}, nil
-				},
-				policy.TypeAzureLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				}},
+				policy.TypeAzureLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 					return secrets.Minted{Value: "federated-token"}, nil
-				},
+				}},
 			}
 			first, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "BACK_TYPE_KEY"), "")
 			if err != nil || first.GrantID == nil {
@@ -454,10 +454,10 @@ func TestATypeChangedAwayAndBackLeavesTheGrantEnded(t *testing.T) {
 func TestAMaxGrantLoweredBelowAGrantAndRaisedBackLeavesItEnded(t *testing.T) {
 	t.Parallel()
 	machine, enrollmentID, key, _ := newFixture(t)
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			return secrets.Minted{Value: "access-token"}, nil
-		},
+		}},
 	}
 	retag(t, machine, requestTypeSecret("BOUNDED_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, "1h"))
 	long, err := machine.Create(t.Context(), enrollmentID, signRequestFor(t, machine, key, 60*60, "BOUNDED_LOGIN"), "")
@@ -497,10 +497,10 @@ func TestAFailedMintIsNamedAndReleasesNothing(t *testing.T) {
 	lapsed := requestTypeSecret("LAPSED_LOGIN", policy.TypeGoogleLogin, policy.TierAgent, "")
 	lapsed.Value = `{"type":"authorized_user","client_id":"client","client_secret":"secret","refresh_token":"` + canary + `"}`
 	retag(t, machine, lapsed)
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			return secrets.Minted{}, errors.New("Google login needs a new sign-in: invalid_grant (invalid_rapt)")
-		},
+		}},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "LAPSED_LOGIN"), "")
 	if err != nil || request.GrantID == nil {
@@ -531,8 +531,9 @@ func TestAFailedMintsLineNamesItsAttempts(t *testing.T) {
 	registry := metrics.New()
 	retry := secrets.NewRetry(registry)
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}.Mint,
+	login := secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleLogin: {Mint: login.Mint, Metadata: login.Metadata},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "FLAKY_LOGIN"), "")
 	if err != nil || request.GrantID == nil {
@@ -585,8 +586,9 @@ func TestAMintWhoseReleaseEndedWritesNoFailureLine(t *testing.T) {
 	registry := metrics.New()
 	retry := secrets.NewRetry(registry)
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}.Mint,
+	login := secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleLogin: {Mint: login.Mint, Metadata: login.Metadata},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "ENDED_LOGIN"), "")
 	if err != nil || request.GrantID == nil {
@@ -632,8 +634,9 @@ func TestAMintThatPassesItsReleasesBoundIsAnUpstreamFailure(t *testing.T) {
 	registry := metrics.New()
 	retry := secrets.NewRetry(registry)
 	retry.Sleep = func(context.Context, time.Duration) error { return nil }
-	machine.Minters = map[string]Minter{
-		policy.TypeGoogleLogin: secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}.Mint,
+	login := secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client(), Retry: retry}
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGoogleLogin: {Mint: login.Mint, Metadata: login.Metadata},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read login", "SLOW_LOGIN"), "")
 	if err != nil || request.GrantID == nil {
@@ -671,13 +674,13 @@ func TestAMintThatRefusesTheStoredValueRefusesTheSecret(t *testing.T) {
 	secret := requestTypeSecret("REFUSED_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, "")
 	retag(t, machine, secret)
 	calls, refuse := 0, true
-	machine.Minters = map[string]Minter{policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 		calls++
 		if refuse {
 			return secrets.Minted{}, fmt.Errorf("%w: GitHub App secret needs an app_id and private_key", secrets.ErrMintStoredValue)
 		}
 		return secrets.Minted{Value: "minted"}, nil
-	}}
+	}}}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "REFUSED_APP_KEY"), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)
@@ -723,12 +726,12 @@ func TestAStoredValueRefusedAsItsCallerLeavesStillRefusesTheSecret(t *testing.T)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	calls := 0
-	machine.Minters = map[string]Minter{policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 		calls++
 		// The caller goes away while the minter decodes the value it was handed.
 		cancel()
 		return secrets.Minted{}, fmt.Errorf("%w: GitHub App secret needs an app_id and private_key", secrets.ErrMintStoredValue)
-	}}
+	}}}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read App key", "LEFT_APP_KEY"), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create = %+v, %v; want an automatic grant", request, err)

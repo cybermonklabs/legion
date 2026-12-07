@@ -67,14 +67,23 @@ type githubInstallationToken struct {
 	} `json:"repositories"`
 }
 
-type githubMintedInstallations struct {
-	Installations map[string]githubMintedInstallation `json:"installations"`
+// GitHubInstallationsRelease is the JSON document a GitHub installation-token release writes.
+// Metadata discovery uses the same document with empty tokens.
+type GitHubInstallationsRelease struct {
+	Installations map[string]GitHubInstallationRelease `json:"installations"`
 }
 
-type githubMintedInstallation struct {
+// GitHubInstallationRelease is one account's token and identity in a release document.
+type GitHubInstallationRelease struct {
 	InstallationID int64     `json:"installation_id"`
 	Token          string    `json:"token"`
 	ExpiresAt      time.Time `json:"expires_at"`
+}
+
+// Encode writes the public installation-token document, including its token and expiry fields.
+func (r GitHubInstallationsRelease) Encode() (string, error) {
+	encoded, err := json.Marshal(r)
+	return string(encoded), err
 }
 
 // githubAccessTokensBody is GitHub's POST /app/installations/{id}/access_tokens body for a
@@ -442,7 +451,7 @@ func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID 
 // check and no proxy took or spent (GiveBack). A revoke GitHub does not confirm is logged
 // (revokedUnreleasedMessage) after named, the key and value that say whose token it was. A check
 // holds no token here, having revoked each one at GitHub's answer and blanked it.
-func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted githubMintedInstallations, named ...any) {
+func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted GitHubInstallationsRelease, named ...any) {
 	for _, owner := range slices.Sorted(maps.Keys(minted.Installations)) {
 		installation := minted.Installations[owner]
 		if installation.Token == "" {
@@ -470,12 +479,12 @@ func (m GitHubApp) revokeUnreleased(ctx context.Context, mint *mintRetry, minted
 // confirm is logged with name= (revokedUnreleasedMessage) and leaves its token live until it
 // lapses.
 func (m GitHubApp) GiveBack(ctx context.Context, name, value, form string) {
-	var minted githubMintedInstallations
+	var minted GitHubInstallationsRelease
 	switch {
 	case value == "" || form == githubname.ValueApp:
 		return
 	case form == githubname.ValueToken:
-		minted.Installations = map[string]githubMintedInstallation{"": {Token: value}}
+		minted.Installations = map[string]GitHubInstallationRelease{"": {Token: value}}
 	case json.Unmarshal([]byte(value), &minted) != nil:
 		return
 	}
@@ -570,7 +579,7 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 	if err != nil {
 		return Minted{}, err
 	}
-	minted := githubMintedInstallations{Installations: make(map[string]githubMintedInstallation, len(each))}
+	minted := GitHubInstallationsRelease{Installations: make(map[string]GitHubInstallationRelease, len(each))}
 	// A release that fails at an installation after minting for an earlier one hands over none of
 	// its tokens, so it gives back every one it holds before it answers (revokeUnreleased).
 	defer func() {
@@ -608,7 +617,7 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 			}
 			return Minted{}, fmt.Errorf("%w: github app %s: installation %d: %w", ErrMintUpstream, secret.AppID, one.installation.ID, err)
 		}
-		minted.Installations[one.owner] = githubMintedInstallation{
+		minted.Installations[one.owner] = GitHubInstallationRelease{
 			InstallationID: one.installation.ID,
 			Token:          token.Token,
 			ExpiresAt:      token.ExpiresAt,
@@ -632,11 +641,11 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 		// one installation minted is the release.
 		return Minted{Value: minted.Installations[each[0].owner].Token, Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each)}, nil
 	}
-	encoded, err := json.Marshal(minted)
+	encoded, err := minted.Encode()
 	if err != nil {
 		return Minted{}, fmt.Errorf("%w: encode GitHub App installations: %w", ErrMintUpstream, err)
 	}
-	return Minted{Value: string(encoded), Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each)}, nil
+	return Minted{Value: encoded, Expires: expires, Accounts: accounts, LeftOut: leftOut, Installations: installationsOf(each)}, nil
 }
 
 // selectInstallations is each installation of installations, an App's listing, that a release of

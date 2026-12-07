@@ -375,7 +375,7 @@ func TestTheRequestMachineCarriesTheServicesByAccount(t *testing.T) {
 		t.Fatalf("request Machine's ServicesByAccount = %v, want %v", m.ServicesByAccount, want)
 	}
 	for _, secretType := range policy.Types {
-		if m.Minters[secretType] == nil {
+		if m.Minters[secretType].Mint == nil {
 			t.Errorf("request Machine has no minter for type %q, which the policy serves", secretType)
 		}
 	}
@@ -430,7 +430,7 @@ func TestTheAnthropicMinterMintsAtTheLocalStacksStandIns(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := newRequestMachine(cfg, nil, nil, nil, nil, nil, nil, nil, nil)
-	minted, err := m.Minters[policy.TypeAnthropicFederation](t.Context(), secrets.MintRequest{
+	minted, err := m.Minters[policy.TypeAnthropicFederation].Mint(t.Context(), secrets.MintRequest{
 		Name: secret, Source: secret, Type: policy.TypeAnthropicFederation, HumanTier: true, Value: storedVal,
 	})
 	if err != nil || minted.Value != standIn {

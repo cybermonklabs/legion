@@ -148,8 +148,7 @@ func newGitHubAppFieldServer(t *testing.T, off bool) *gitHubAppFieldServer {
 		// handed over raw. An App outside it is refused, which
 		// TestAnAppTheDeploymentDoesNotNameIsRefused holds.
 		d.Machine.GitHubAppFieldSecrets = "LEGION_IMPLEMENT_APP,GITHUB_APP_ADA"
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
-		d.Machine.Metadata = map[string]requests.MetadataReader{policy.TypeGitHubApp: s.metadata}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	return s
 }
@@ -899,7 +898,7 @@ func TestAnAppServedOnlyByOtherNamesWithAProjectTagIsAnswered(t *testing.T) {
 		d.Machine.ServicesByAccount = map[string]string{workerAccount: oldClientService}
 		d.Machine.GitHubAppFieldRequesters = oldClientService
 		d.Machine.GitHubAppFieldSecrets = "TAGGED_APP"
-		d.Machine.Minters = map[string]requests.Minter{policy.TypeGitHubApp: s.mint}
+		d.Machine.Minters = map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: s.mint, Metadata: s.metadata}}
 	})
 	pod := s.legionPod(t, "claim-tagged", "")
 	body := strings.ReplaceAll(oldClientBodies[0].request, "LEGION_IMPLEMENT_APP", "TAGGED_APP")

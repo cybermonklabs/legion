@@ -434,7 +434,7 @@ func (m *Machine) endJudgedGrant(ctx context.Context, grantID string, chainErr e
 // A granted name the airlock's rules name is released as placeholders instead of as its value. A
 // stored one is read as every other name's is, which is what says the value exists and which of
 // its document's fields fill slots. A minted one calls no minter: its slots come from its type and
-// the non-secret metadata its type's reader answers (airlockSlots, Machine.Metadata), and the
+// the non-secret metadata its type's reader answers (airlockSlots, Machine.Minters), and the
 // proxy mints the value itself when it first carries a call of the grant (AirlockValues). The one
 // minted name a release mints is one whose provider check its metadata cannot answer
 // (secrets.Metadata.CheckMints); that value is handed to this pod's proxy as the grant's first
@@ -865,7 +865,7 @@ func (m *Machine) release(ctx context.Context, g requestedSecret, served policy.
 // minterOf is this broker's minter of secretType, for a release of name, and an error naming both
 // where it has none.
 func (m *Machine) minterOf(name, secretType string) (Minter, error) {
-	mint := m.Minters[secretType]
+	mint := m.Minters[secretType].Mint
 	if mint == nil {
 		return nil, fmt.Errorf("secret %s is a minted type %q, but this broker has no token minter for it", name, secretType)
 	}

@@ -298,9 +298,9 @@ func TestWithholdingAReadProfileEndsItsWriteSiblingsAutomaticGrantOnEveryBoxOfTh
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			m, a, keyA := targetFixture(t, policy.TierAgent, siblingProfiles)
-			m.Minters = map[string]Minter{policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+			m.Minters = map[string]TypeMinter{policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 				return secrets.Minted{Value: "minted-not-a-secret"}, nil
-			}}
+			}}}
 			ctx := t.Context()
 			principal := exchange.PersonPrincipal(fixtureOperator)
 			nameTheSession(t, m, a, "sess-siblings", principal)

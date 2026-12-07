@@ -56,7 +56,7 @@ func mintedFixture(t *testing.T, tier, value, file string) (*Machine, string, *e
 	m, enrollmentID, key, _ := newAppFixture(t)
 	fixtureStore(m).Put(policytest.TypeSecret("APP_TOKENS", fixtureOperator, tier, policy.TypeGitHubInstallations, value))
 	m.Policy = policytest.ProfiledCurrent(t, fixtureStore(m), file, fixtureService)
-	m.Minters = map[string]Minter{policy.TypeGitHubInstallations: secrets.GitHubInstallations{}.Mint}
+	m.Minters = map[string]TypeMinter{policy.TypeGitHubInstallations: {Mint: secrets.GitHubInstallations{}.Mint, Metadata: secrets.GitHubInstallations{}.Metadata}}
 	return m, enrollmentID, key
 }
 

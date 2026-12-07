@@ -35,9 +35,9 @@ func twoNameGrant(t *testing.T, reason string) (m *Machine, enrollmentID, grantI
 		policytest.Secret("AWS_KEY", fixtureOperator, policy.TierAgent, `{"acc`+`ess_key_id":"AKI`+`AONE","sec`+`ret_acc`+`ess_key":"real-secret"}`),
 		policytest.TypeSecret("LOGIN_KEY", fixtureOperator, policy.TierAgent, policy.TypeGoogleLogin, policytest.TypeValue(policy.TypeGoogleLogin)),
 	)
-	m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 		return secrets.Minted{Value: "real-access-token"}, nil
-	}}
+	}, Metadata: m.Minters[policy.TypeGoogleLogin].Metadata}}
 	_, grantID = grantOf(t, m, enrollmentID, key, reason, "AWS_KEY", "LOGIN_KEY")
 	release, err := m.Values(t.Context(), grantID, enrollmentID, ReleaseCall{})
 	if err != nil {

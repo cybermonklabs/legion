@@ -343,6 +343,10 @@ The broker's docs (`docs/site/src/content/docs/broker/`: `concepts.md`, `operate
 `guides/`) say how its packages, policy, enrollment and CLI work; `cmd/cipher-refgen` writes their
 reference pages from the code's doc comments at the docs build, not in `go test`.
 
+`requests.Machine.Minters` registers one `requests.TypeMinter` per policy type.
+Each registration holds `Mint` and `Metadata` from the same configured provider; `ciphertest.WithMinters` takes that one map.
+Metadata discovery calls no minter: it renders the shared `secrets.GitHubInstallationsRelease` or `secrets.AzureLoginRelease` document with empty token fields, then applies the value release's slot and identity checks.
+
 `TestTheBinaryBoundsScalarValidity` extends the real token-revocation fixture with scalar validity,
 held, passed-deadline and unavailable controls.
 `TestThePreviousReleasedVerifierReadsTheExpandedScalarAnswer` runs a verifier built from the
@@ -356,7 +360,8 @@ the later strict-reader rollout check and also needs the script's `--with-broker
 It holds the verifier's and the renewer's answers, written before the token's revocation commits, on their way past the commit.
 It fails when a holder admits a revoked credential more than 10 s after the revocation was sent.
 It runs serially, since it holds a wall-clock bound.
-`TestEveryIndependentHolderHasARevocationRow` reads the routes that need `readsTokensBack` from `internal/cipher/api/routes_table.go` and fails when one has no holder in that test.
+`TestEveryIndependentHolderHasARevocationRow` reads registered routes through `api.TokenAnswerRoutes` and fails when a route requiring token introspection has no holder in that test.
+The inventory inspects evaluated power masks, including variable and combined powers, rather than parsing Go source.
 `TestTheBinaryRecordsTheNormalizedPrincipalForEachCredentialClass` drives the compiled broker through each kind of credential it accepts: no credential, a missing proof, a service's token login, its launcher credential, a pod's session proof, Dispatch's listed account, an edge listener's token and a person signed in to the approval page.
 For each kind, the test reads the record of one refusal. The record names the caller class, and, after a credential proved its caller, the identity of that caller.
 Where the caller's own action writes an audit row, the test checks that the row's actor names the same identity. These rows are the token login's, the enrollment's, the pod's `request.created` and the person's `request.granted`.

@@ -8,29 +8,22 @@
 // covered here.
 package main
 
-//ci:reads packages/envoy/internal/cipher/api/routes_table.go TestEveryIndependentHolderHasARevocationRow parses it for the routes whose handler needs readsTokensBack
-
 import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	gotoken "go/token"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
-	"path/filepath"
 	"slices"
-	"strconv"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
@@ -668,19 +661,19 @@ func requireLiveBatch(t *testing.T, body []byte) {
 	}
 }
 
-// routesTable is the broker's route table, from this package's directory.
-var routesTable = filepath.Join("..", "..", "internal", "cipher", "api", "routes_table.go")
-
-// TestEveryIndependentHolderHasARevocationRow: every independent holder of a token or grant
-// has a row that TestARevocationStopsEveryHolderWithinTenSeconds starts and holds
+// TestEveryIndependentHolderHasARevocationRow: every independent holder of the broker's
+// ten-second bound has a row that TestARevocationStopsEveryHolderWithinTenSeconds starts and holds
 // to the bound: the verifier, the batch renewer and the airlock's request. A holder reads a
-// token's answer from a route whose handler needs readsTokensBack, and those routes are read from
-// the broker's own route table, so a new route of that power fails this test until a holder reads
+// token's answer from a registered route whose required powers include token introspection.
+// Those routes are read semantically, so a new route of that power fails this test until a holder reads
 // it and has a row. The airlock's request reads its grant on the primary and no broker route, and
 // it is the one such holder.
 func TestEveryIndependentHolderHasARevocationRow(t *testing.T) {
 	t.Parallel()
-	declared := tokenAnswerRoutes(t)
+	var declared []string
+	for _, route := range api.TokenAnswerRoutes() {
+		declared = append(declared, route[0]+" "+route[1])
+	}
 	var read []string
 	names := map[string]bool{}
 	routeless := 0
@@ -694,6 +687,9 @@ func TestEveryIndependentHolderHasARevocationRow(t *testing.T) {
 		}
 		if holder.route == "" {
 			routeless++
+			if holder.name != airlockHolder {
+				t.Errorf("the %s reads no broker route; only the airlock's request may be routeless", holder.name)
+			}
 			continue
 		}
 		read = append(read, holder.route)
@@ -701,80 +697,9 @@ func TestEveryIndependentHolderHasARevocationRow(t *testing.T) {
 	slices.Sort(declared)
 	slices.Sort(read)
 	if !slices.Equal(declared, read) {
-		t.Errorf("the routes that hand a holder a token's answer (readsTokensBack in %s) are %v, and the independent holders read %v; want a holder with a row for each", routesTable, declared, read)
+		t.Errorf("the registered routes that hand a holder a token's answer are %v, and the independent holders read %v; want a holder with a row for each", declared, read)
 	}
 	if routeless != 1 {
 		t.Errorf("%d independent holders read no broker route; want one, the airlock's request", routeless)
 	}
-}
-
-// tokenAnswerRoutes is each row of the broker's route table, {method, path, handler}, whose
-// handler needs readsTokensBack, as "METHOD path".
-func tokenAnswerRoutes(t *testing.T) []string {
-	t.Helper()
-	file, err := parser.ParseFile(gotoken.NewFileSet(), routesTable, nil, parser.SkipObjectResolution)
-	if err != nil {
-		t.Fatalf("parse the broker's route table: %v", err)
-	}
-	var routes []string
-	ast.Inspect(file, func(node ast.Node) bool {
-		row, ok := node.(*ast.CompositeLit)
-		if !ok || len(row.Elts) != 3 {
-			return true
-		}
-		method, path := routeMethod(row.Elts[0]), routePath(row.Elts[1])
-		if method != "" && path != "" && needsPower(row.Elts[2], "readsTokensBack") {
-			routes = append(routes, method+" "+path)
-		}
-		return true
-	})
-	if len(routes) == 0 {
-		t.Fatalf("%s holds no {method, path, handler} row whose handler needs readsTokensBack, so this inventory reads no route", routesTable)
-	}
-	return routes
-}
-
-// routeMethod is the method a row's http.MethodX names, "" for any other expression.
-func routeMethod(expr ast.Expr) string {
-	selector, ok := expr.(*ast.SelectorExpr)
-	if !ok {
-		return ""
-	}
-	if pkg, ok := selector.X.(*ast.Ident); !ok || pkg.Name != "http" {
-		return ""
-	}
-	method, ok := strings.CutPrefix(selector.Sel.Name, "Method")
-	if !ok {
-		return ""
-	}
-	return strings.ToUpper(method)
-}
-
-// routePath is the path a row's string literal names, "" for any other expression.
-func routePath(expr ast.Expr) string {
-	literal, ok := expr.(*ast.BasicLit)
-	if !ok || literal.Kind != gotoken.STRING {
-		return ""
-	}
-	path, err := strconv.Unquote(literal.Value)
-	if err != nil {
-		return ""
-	}
-	return path
-}
-
-// needsPower reports whether a row's handler is built by accountAuth with power as its need.
-func needsPower(expr ast.Expr, power string) bool {
-	found := false
-	ast.Inspect(expr, func(node ast.Node) bool {
-		if call, ok := node.(*ast.CallExpr); ok && len(call.Args) > 0 {
-			fun, isIdent := call.Fun.(*ast.Ident)
-			need, needIsIdent := call.Args[0].(*ast.Ident)
-			if isIdent && needIsIdent && fun.Name == "accountAuth" && need.Name == power {
-				found = true
-			}
-		}
-		return !found
-	})
-	return found
 }

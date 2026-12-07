@@ -263,7 +263,7 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 		name string
 		// kind is the kind of policytest.Kinds the secret is behind, example where it names
 		// none; secret the secret the fixture serves, and metadata the reader of its type where
-		// the fixture's own does not answer it (fixtureMetadata).
+		// the fixture's own does not answer it (fixtureMinters).
 		kind     string
 		secret   memory.Secret
 		metadata MetadataReader
@@ -357,14 +357,16 @@ func TestTheReleasedShapeOfEachKind(t *testing.T) {
 			m, enr, key, _ := newPlaceholderFixture(t, bound(rule("SHAPE_KEY", cmp.Or(c.kind, "example"))), appNames(c.secret)...)
 			retag(t, m, c.secret)
 			if c.metadata != nil {
-				m.Metadata[c.secret.Tags[policy.TagType]] = c.metadata
+				m.Minters[c.secret.Tags[policy.TagType]] = TypeMinter{Metadata: c.metadata}
 			}
 			minted := 0
 			if secretType := c.secret.Tags[policy.TagType]; secretType != "" {
-				m.Minters = map[string]Minter{secretType: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				registration := m.Minters[secretType]
+				registration.Mint = func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 					minted++
 					return secrets.Minted{}, errors.New("a release behind the airlock called its minter")
-				}}
+				}
+				m.Minters[secretType] = registration
 			}
 			_, grantID := grantOf(t, m, enr, key, "read the secret", "SHAPE_KEY")
 			release, err := m.Values(t.Context(), grantID, enr, ReleaseCall{})
@@ -401,10 +403,12 @@ func TestTheReleasedShapeOfAnAzureLogin(t *testing.T) {
 	m, enr, key, _ := newPlaceholderFixture(t, bound(rule("AZURE_LOGIN", "example")))
 	retag(t, m, policytest.TypeSecret("AZURE_LOGIN", fixtureOperator, policy.TierHuman, policy.TypeAzureLogin, `{"tenant_id":"tenant","client_id":"client"}`))
 	minted := 0
-	m.Minters = map[string]Minter{policy.TypeAzureLogin: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	registration := m.Minters[policy.TypeAzureLogin]
+	registration.Mint = func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 		minted++
 		return secrets.Minted{}, errors.New("a release behind the airlock called its minter")
-	}}
+	}
+	m.Minters[policy.TypeAzureLogin] = registration
 	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "sign in to Azure", "AZURE_LOGIN"), "")
 	if err != nil || request.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want a pending request", request, err)
@@ -462,7 +466,7 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 		secret memory.Secret
 		mint   string
 		// metadata is what the session's release reads of a type the fixture's readers do not
-		// answer (fixtureMetadata).
+		// answer (fixtureMinters).
 		metadata MetadataReader
 		// approve is for a type whose release refuses an automatic grant (azure-login).
 		approve  bool
@@ -516,14 +520,17 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 			m, enr, key, _ := newPlaceholderFixture(t, bound(rule("SHAPE_KEY", cmp.Or(c.kind, "example"))), appNames(c.secret)...)
 			retag(t, m, c.secret)
 			if c.metadata != nil {
-				m.Metadata[c.secret.Tags[policy.TagType]] = c.metadata
+				m.Minters[c.secret.Tags[policy.TagType]] = TypeMinter{Metadata: c.metadata}
 			}
 			wantExpires := time.Time{}
 			if c.mint != "" {
 				wantExpires = minted
-				m.Minters = map[string]Minter{c.secret.Tags[policy.TagType]: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+				secretType := c.secret.Tags[policy.TagType]
+				registration := m.Minters[secretType]
+				registration.Mint = func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 					return secrets.Minted{Value: c.mint, Expires: minted}, nil
-				}}
+				}
+				m.Minters[secretType] = registration
 			}
 			var grantID string
 			if c.approve {

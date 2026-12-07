@@ -146,11 +146,11 @@ func TestTheBrokerTrimsAStoredValuesTrailingLineEnding(t *testing.T) {
 		input := policytest.TypeValue(policy.TypeGitHubApp)
 		stored := input + "\n"
 		given := ""
-		m.Minters = map[string]Minter{
-			policy.TypeGitHubApp: func(_ context.Context, request secrets.MintRequest) (secrets.Minted, error) {
+		m.Minters = map[string]TypeMinter{
+			policy.TypeGitHubApp: {Mint: func(_ context.Context, request secrets.MintRequest) (secrets.Minted, error) {
 				given = request.Value
 				return secrets.Minted{Value: token}, nil
-			},
+			}},
 		}
 		released := grantAndRelease(t, m, enrollmentID, key,
 			policytest.TypeSecret(secret, fixtureOperator, policy.TierAgent, policy.TypeGitHubApp, stored), secret)

@@ -2,7 +2,7 @@
 // airlock_mint.go is where an airlock grant's mints happen, and where they do not. A session's
 // release of a name behind the airlock hands the session placeholders and no value, so it calls no
 // minter to learn which slots the value fills: it reads the name's type and non-secret metadata
-// instead (Machine.Metadata, airlockSlots). The proxy mints the value itself, once for each value
+// instead (Machine.Minters, airlockSlots). The proxy mints the value itself, once for each value
 // generation of the grant on its pod (AirlockValues, read by proxy's valuesFor). The one mint a
 // release still makes is a provider check that metadata cannot answer, and the value it mints is
 // handed to the release's own pod as that pod's first generation of the grant (HandedValues), so a
@@ -12,7 +12,6 @@ package requests
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -138,7 +137,7 @@ func (m *Machine) handOff(grantID string, checked grantRelease, read []releasedN
 
 // airlockSlots is a session's release of g, a granted name behind the airlock whose binding's way
 // is way, served as served. For a minted type it answers the slots the type's value would fill and
-// the shape the session holds in its place, read from the type's metadata (Machine.Metadata) with
+// the shape the session holds in its place, read from the type's metadata (Machine.Minters) with
 // no minter called, and handled true. A name of no minted type is answered unhandled: its release
 // reads the stored value as every release does, and takes the slots from that document's own
 // fields (airlockSplitOf). So is a name whose source cannot be read, which that release refuses in
@@ -162,7 +161,7 @@ func (m *Machine) airlockSlots(ctx context.Context, grantID string, checked gran
 	if err := azureApproval(g, secretType); err != nil {
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name, err)
 	}
-	reader := m.Metadata[secretType]
+	reader := m.Minters[secretType].Metadata
 	if reader == nil {
 		return releasedName{}, true, m.readFailed(grantID, checked.enrollmentID, g.name,
 			fmt.Errorf("secret %s is a minted type %q, but this broker has no metadata reader for it", g.name, secretType))
@@ -264,46 +263,33 @@ func metadataSplit(secretType, gitHubValue string, metadata secrets.Metadata, ex
 	}
 }
 
-// installationsSplit is metadataSplit's installations document: one slot per installation of
-// installations, each under its account lower-cased (GitHubSlot) and refused where two
-// installations are of one account, as githubAppSplit refuses the minted document's.
+// installationsSplit renders the mint's document with empty tokens and splits it by the same
+// rules as a minted value. The metadata must name at least one installation, and must not repeat
+// an account key that the document's map would otherwise overwrite.
 func installationsSplit(installations []secrets.Installation, expires time.Time) (airlockSplit, error) {
 	if len(installations) == 0 {
 		return airlockSplit{}, fmt.Errorf("%w: its metadata names no installation, which the airlock stands a placeholder in for", ErrAirlockValueShape)
 	}
-	values := map[string]string{}
-	identities := map[string]secrets.Installation{}
+	document := secrets.GitHubInstallationsRelease{Installations: make(map[string]secrets.GitHubInstallationRelease, len(installations))}
 	for _, installation := range installations {
-		slot := GitHubSlot(installation.Account)
-		if other, clash := identities[slot]; clash {
-			return airlockSplit{}, fmt.Errorf("%w: its installations %q and %q are the same owner, so one placeholder would stand for both", ErrAirlockValueShape, other.Account, installation.Account)
-		}
-		values[slot], identities[slot] = "", installation
+		document.Installations[installation.Account] = secrets.GitHubInstallationRelease{InstallationID: installation.ID, ExpiresAt: expires}
 	}
-	return airlockSplit{values: values, installations: identities, fill: func(bySlot map[string]string) (string, error) {
-		document := map[string]map[string]any{}
-		for slot, installation := range identities {
-			document[installation.Account] = map[string]any{"installation_id": installation.ID, "token": bySlot[slot], "expires_at": expires}
-		}
-		filled, err := json.Marshal(map[string]any{"installations": document})
-		return string(filled), err
-	}}, nil
+	if len(document.Installations) != len(installations) {
+		return airlockSplit{}, fmt.Errorf("%w: its metadata repeats an installation owner, so one placeholder would stand for both", ErrAirlockValueShape)
+	}
+	value, err := document.Encode()
+	if err != nil {
+		return airlockSplit{}, err
+	}
+	return airlockSplitOf("", policy.TypeGitHubApp, githubname.ValueInstallations, value)
 }
 
-// azureMetadataSplit is metadataSplit's azure-login document: the federated token's slot, and the
-// tenant and client ids the proxy holds every exchange of that token to, refused where either is
-// empty, as azureLoginSplit refuses a minted document naming none.
+// azureMetadataSplit renders the mint's document with an empty token and applies the minted
+// value's identity and slot checks.
 func azureMetadataSplit(identity secrets.AzureLoginValue, expires time.Time) (airlockSplit, error) {
-	if identity.TenantID == "" || identity.ClientID == "" {
-		return airlockSplit{}, fmt.Errorf("%w: its stored identity names no tenant or no client, which the airlock holds every exchange of its federated token to", ErrAirlockValueShape)
+	value, err := (secrets.AzureLoginRelease{TenantID: identity.TenantID, ClientID: identity.ClientID, ExpiresAt: expires}).Encode()
+	if err != nil {
+		return airlockSplit{}, err
 	}
-	return airlockSplit{values: map[string]string{SlotAzureFederated: ""}, azure: identity, fill: func(bySlot map[string]string) (string, error) {
-		filled, err := json.Marshal(map[string]any{
-			"tenant_id":       identity.TenantID,
-			"client_id":       identity.ClientID,
-			"federated_token": bySlot[SlotAzureFederated],
-			"expires_at":      expires,
-		})
-		return string(filled), err
-	}}, nil
+	return airlockSplitOf("", policy.TypeAzureLogin, "", value)
 }

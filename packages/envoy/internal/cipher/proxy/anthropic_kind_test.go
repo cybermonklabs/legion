@@ -184,9 +184,8 @@ func newAnthropicRig(t *testing.T) *anthropicRig {
 	k.machine = &requests.Machine{
 		Store: k.st, Policy: policytest.ProfiledCurrent(t, local, file), Secrets: local,
 		PendingTTL: 12 * time.Hour, Audience: profileAudience, Skew: time.Minute,
-		Replay:   (&enroll.Service{Store: k.st}).Replay,
-		Minters:  map[string]requests.Minter{policy.TypeAnthropicFederation: federation.Mint},
-		Metadata: map[string]requests.MetadataReader{policy.TypeAnthropicFederation: federation.Metadata},
+		Replay:  (&enroll.Service{Store: k.st}).Replay,
+		Minters: map[string]requests.TypeMinter{policy.TypeAnthropicFederation: {Mint: federation.Mint, Metadata: federation.Metadata}},
 		// Two strings the release carries to the session unread: the session here is the rig's
 		// own client, which is pointed at the rig's proxy and trusts its authority.
 		AirlockProxyURL: "http://127.0.0.1:13381", ProxyRoots: func() string { return "-----BEGIN CERTIFICATE-----\nanthropic-rig\n-----END CERTIFICATE-----\n" },

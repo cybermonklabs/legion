@@ -76,7 +76,7 @@ func TestATargetNeverWidensAWord(t *testing.T) {
 		Audience:   testAudience,
 		Skew:       time.Minute,
 		Replay:     replayer(st),
-		Minters:    map[string]Minter{policy.TypeGitHubApp: secrets.GitHubApp{Base: service.URL()}.Mint},
+		Minters:    map[string]TypeMinter{policy.TypeGitHubApp: {Mint: secrets.GitHubApp{Base: service.URL()}.Mint, Metadata: secrets.GitHubApp{Base: service.URL()}.Metadata}},
 	}
 	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
 
@@ -145,11 +145,11 @@ func TestATargetOfAnAppProfileIsRefused(t *testing.T) {
 		`{"name": "APP_JWT", "source": "APP_KEY", "github": {"accounts": ["acme"], "permissions": {"metadata": "read"}, "value": "app"}, "proxy": "github"}`,
 	))
 	asked := 0
-	m.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			asked++
 			return secrets.Minted{Value: "not-a-secret"}, nil
-		},
+		}},
 	}
 	for _, location := range []string{"https://github.com/acme", "https://github.com/acme/widgets"} {
 		if _, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_JWT", location), ""); !errors.Is(err, ErrTargetRefused) || !strings.Contains(err.Error(), "no target narrows it") {
@@ -435,11 +435,11 @@ func TestAReleaseOfABareTokenOfSeveralAccountsWithNoTargetIsRefused(t *testing.T
 		`{"name": "APP_KEY", "github": {"accounts": ["acme", "ada"], "permissions": {"contents": "read", "metadata": "read"}, "value": "token"}}`,
 	))
 	asked := 0
-	m.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			asked++
 			return secrets.Minted{Value: "not-a-secret"}, nil
-		},
+		}},
 	}
 	request, err := m.Create(t.Context(), enrollmentID, signTargetRequest(t, m, key, "APP_KEY", "https://github.com/ada"), "")
 	if err != nil || request.GrantID == nil {
@@ -469,11 +469,11 @@ func TestAReleaseMintsTheTargetsScope(t *testing.T) {
 		`{"name": "APP_KEY", "github": {"accounts": ["acme", "ada"], "repositories": ["ada/lean", "ada/proofs", "acme/site"], "permissions": {"contents": "read", "metadata": "read"}}}`,
 	))
 	var asked []secrets.GitHubScope
-	m.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	m.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			asked = append(asked, *req.GitHub)
 			return secrets.Minted{Value: "token"}, nil
-		},
+		}},
 	}
 	for _, row := range []struct {
 		name      string

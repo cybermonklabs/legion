@@ -23,13 +23,13 @@ func TestATypeSecretIsNeverReleasedToAnotherOperator(t *testing.T) {
 	machine, enrollmentID, key, _ := newAppFixture(t, "OWNERS_APP_KEY")
 	retag(t, machine, requestTypeSecret("OWNERS_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	var calls atomic.Int32
-	machine.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			if !req.Check {
 				calls.Add(1)
 			}
 			return secrets.Minted{Value: "minted-token"}, nil
-		},
+		}},
 	}
 	const other = "bob@example.com"
 	otherEnr, otherKey := newEnrollment(t, machine.Store, "session", "box-other-"+t.Name(), new(other), nil)
@@ -61,13 +61,13 @@ func TestAHumanTierGitHubAppSecretWaitsForItsOwnerThenMints(t *testing.T) {
 	machine, enrollmentID, key, approver := newAppFixture(t, "HUMAN_APP_KEY")
 	retag(t, machine, requestTypeSecret("HUMAN_APP_KEY", policy.TypeGitHubApp, policy.TierHuman, ""))
 	var owners []string
-	machine.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			if req.GitHub != nil && !req.Check {
 				owners = req.GitHub.Accounts
 			}
 			return secrets.Minted{Value: "minted-token"}, nil
-		},
+		}},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read the App key", "HUMAN_APP_KEY"), "")
 	if err != nil || request.State != "pending" || request.GrantID != nil || request.RecordID == nil {
@@ -93,10 +93,10 @@ func TestConcurrentReleasesOfOneTypeSecretAllMint(t *testing.T) {
 	machine, enrollmentID, key, _ := newAppFixture(t, "BUSY_APP_KEY")
 	retag(t, machine, requestTypeSecret("BUSY_APP_KEY", policy.TypeGitHubApp, policy.TierAgent, ""))
 	var calls atomic.Int32
-	machine.Minters = map[string]Minter{
-		policy.TypeGitHubApp: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
+	machine.Minters = map[string]TypeMinter{
+		policy.TypeGitHubApp: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			return secrets.Minted{Value: fmt.Sprintf("minted-token-%d", calls.Add(1))}, nil
-		},
+		}},
 	}
 	request, err := machine.Create(t.Context(), enrollmentID, signRequest(t, machine, key, "read the App key", "BUSY_APP_KEY"), "")
 	if err != nil || request.GrantID == nil {

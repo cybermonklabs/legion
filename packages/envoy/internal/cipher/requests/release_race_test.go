@@ -99,15 +99,17 @@ func TestAReleaseWhoseGrantEndsDuringItsMintReleasesNothing(t *testing.T) {
 					}
 					return nil
 				}
-				m.Minters = map[string]Minter{policy.TypeGoogleLogin: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
-					if err := during(ctx); err != nil {
-						return secrets.Minted{}, err
-					}
-					return secrets.Minted{Value: "minted-access-token"}, nil
+				m.Minters = map[string]TypeMinter{policy.TypeGoogleLogin: {
+					Mint: func(ctx context.Context, _ secrets.MintRequest) (secrets.Minted, error) {
+						if err := during(ctx); err != nil {
+							return secrets.Minted{}, err
+						}
+						return secrets.Minted{Value: "minted-access-token"}, nil
+					},
+					Metadata: func(ctx context.Context, _ secrets.MintRequest) (secrets.Metadata, error) {
+						return secrets.Metadata{}, during(ctx)
+					},
 				}}
-				m.Metadata[policy.TypeGoogleLogin] = func(ctx context.Context, _ secrets.MintRequest) (secrets.Metadata, error) {
-					return secrets.Metadata{}, during(ctx)
-				}
 				type answer struct {
 					values int
 					err    error

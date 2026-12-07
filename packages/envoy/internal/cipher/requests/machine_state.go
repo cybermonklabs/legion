@@ -259,6 +259,13 @@ type Minter func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, 
 // value.
 type MetadataReader func(ctx context.Context, req secrets.MintRequest) (secrets.Metadata, error)
 
+// TypeMinter registers a type's credential mint and its non-secret metadata read together.
+// Both functions use the same provider settings and account bindings.
+type TypeMinter struct {
+	Mint     Minter
+	Metadata MetadataReader
+}
+
 // GiveBack tries to undo, at its upstream, one minted value of a type that a release minted for the
 // secret name and then handed to nobody (secrets.GitHubApp.GiveBack): a release that failed after
 // the mint, a value minted for a check that no pod's proxy took (HandedValues), or a proxy's read
@@ -390,15 +397,10 @@ type Machine struct {
 	// nothing, and such a request is listed for everyone. cmd/cipherd wires the judge's read of
 	// Dispatch where BROKER_JUDGE_DISPATCH_URL is set.
 	Assignees Assignees
-	// Minters maps each policy type (policy.Types) to its Minter. A release never returns the
-	// stored value of a type secret.
-	Minters map[string]Minter
-	// Metadata maps each policy type (policy.Types) to its MetadataReader, which a session's
-	// release of a name of that type behind the airlock reads in place of the type's minter
-	// (airlockSlots, airlock_mint.go): such a release calls no minter to learn the slots it hands
-	// placeholders for. A type with none refuses such a release, as a type with no minter refuses
-	// its own.
-	Metadata map[string]MetadataReader
+	// Minters registers each policy type's mint and metadata read (policy.Types). A session's
+	// release behind the airlock reads Metadata without minting to discover its placeholder
+	// slots. A release never returns the stored value of a type secret.
+	Minters map[string]TypeMinter
 	// GiveBacks maps a policy type whose minted value the upstream can take back to its GiveBack,
 	// which a release calls for each such value it read and hands to nobody (giveBack,
 	// release.go). A type with none, and a Machine with no map, leaves such a value to lapse.

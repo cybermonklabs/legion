@@ -65,8 +65,7 @@ func TestSecretRetagOfAValueItCannotReadIsRefusedByTheBrokerUntilOneDecodes(t *t
 	profile := `{"name": "APP_KEY", "github": {"accounts": ["acme-org"], "permissions": {"metadata": "read"}}}`
 	app := secrets.GitHubApp{Base: github.URL, HTTP: github.Client()}
 	rig, local := awsRig(t, ciphertest.WithProfiles(policytest.ProfilesFile(profile)), ciphertest.WithMinters(
-		map[string]requests.Minter{policy.TypeGitHubApp: app.Mint},
-		map[string]requests.MetadataReader{policy.TypeGitHubApp: app.Metadata},
+		map[string]requests.TypeMinter{policy.TypeGitHubApp: {Mint: app.Mint, Metadata: app.Metadata}},
 	))
 	noAppID := appValue(t, map[string]string{"private_key": appKeyPEM(t)})
 	local.Put(awstest.Secret("APP_KEY", rig.Operator, policy.TierAgent, noAppID))

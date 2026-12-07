@@ -18,7 +18,7 @@ import (
 // behind the proxy, so the policy folds each profile's fingerprint into what a request records. It
 // is a fixture of its own because newFixture's loader has no profiles file at all, which is the
 // deployment every other row of this package is about. Its machine reads each type's metadata
-// through fixtureMetadata, as a session's release of a minted name behind the proxy does in place
+// through fixtureMinters, as a session's release of a minted name behind the proxy does in place
 // of a mint.
 func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID string, requesterKey *ecdsa.PrivateKey) {
 	t.Helper()
@@ -34,29 +34,27 @@ func newAirlockFixture(t *testing.T, file string) (m *Machine, enrollmentID stri
 		Skew:              time.Minute,
 		Replay:            replayer(st),
 		ServicesByAccount: map[string]string{fixtureSubject: fixtureService},
-		Metadata:          fixtureMetadata(),
+		Minters:           fixtureMinters(),
 	}
 	m.Chain = NewChainVerifier(st, testAudience, time.Minute, m.Policy)
 	return m, enrollmentID, requesterKey
 }
 
-// fixtureMetadata is the metadata reader of each type a session's release behind the proxy reads
-// in place of a mint (Machine.Metadata), for the fixture's own values: the stored value decoded as
-// its type reads it, with an azure-login's ids, for each type whose release is one string or an
-// Entra identity, and the stored tokens' own for github-installations, whose reader asks nobody. A
-// github-app's installations are GitHub's to list, so a row that releases one behind the proxy
-// sets that type's reader itself (installationsMetadata).
-func fixtureMetadata() map[string]MetadataReader {
+// fixtureMinters registers metadata readers for the fixture's stored values. The mint is left
+// unset until a test supplies one: metadata-only releases must not need it. A github-app's
+// installations are GitHub's to list, so a row that releases one behind the proxy sets that
+// type's reader itself (installationsMetadata).
+func fixtureMinters() map[string]TypeMinter {
 	decoded := func(_ context.Context, req secrets.MintRequest) (secrets.Metadata, error) {
 		value, err := secrets.ParseValue(req.Type, req.Value)
 		return secrets.Metadata{Azure: value.AzureLogin}, err
 	}
-	return map[string]MetadataReader{
-		policy.TypeGoogleLogin:          decoded,
-		policy.TypeGoogleServiceAccount: decoded,
-		policy.TypeAnthropicFederation:  decoded,
-		policy.TypeAzureLogin:           decoded,
-		policy.TypeGitHubInstallations:  secrets.GitHubInstallations{}.Metadata,
+	return map[string]TypeMinter{
+		policy.TypeGoogleLogin:          {Metadata: decoded},
+		policy.TypeGoogleServiceAccount: {Metadata: decoded},
+		policy.TypeAnthropicFederation:  {Metadata: decoded},
+		policy.TypeAzureLogin:           {Metadata: decoded},
+		policy.TypeGitHubInstallations:  {Metadata: secrets.GitHubInstallations{}.Metadata},
 	}
 }
 

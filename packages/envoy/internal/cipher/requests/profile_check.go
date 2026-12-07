@@ -153,7 +153,7 @@ func (m *Machine) checkProfiles(ctx context.Context, enr enrollmentRow, names []
 		}
 		// The minter of the profile's own type: github-app's asks GitHub, and
 		// github-installations' reads the tokens its minter stored, as the release does.
-		mint := m.Minters[secretType]
+		mint := m.Minters[secretType].Mint
 		if mint == nil {
 			m.skippedNarrowingCheck(enr.ID, d.Name, "this broker has no "+secretType+" minter", nil)
 			return nil
