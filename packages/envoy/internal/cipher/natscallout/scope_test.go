@@ -501,6 +501,7 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 // project's consumer, and the daemon's ordinary name get the held grant alone. The control is the
 // held grant on no connection, which grants no fresh name, so the rows can tell the two apart.
 func TestAHeldDaemonConnectionNamedForAGenerationGetsThatNameAlone(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 	tokens := map[string]platformToken{"pub-daemon-token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}

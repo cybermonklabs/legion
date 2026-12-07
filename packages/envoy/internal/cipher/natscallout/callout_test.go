@@ -163,6 +163,7 @@ func connectSession(t *testing.T, url string, s *session, errs chan<- error, ext
 // control is the answerer without that read, under which the decision is asked with no name and
 // the row fails.
 func TestTheServiceDecidesWithTheConnectionsName(t *testing.T) {
+	t.Parallel()
 	keys := testnats.NewCalloutKeys(t)
 	url := testnats.StartWithCallout(t, keys)
 	a := newSession(t, "ses_a", 15*time.Minute)
