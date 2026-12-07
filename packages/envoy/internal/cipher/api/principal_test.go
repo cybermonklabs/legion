@@ -91,9 +91,8 @@ const (
 
 var exampleCredential = uuid.MustParse("11111111-2222-4333-8444-555555555555")
 
-// principalRows are every adapter's and both self-authenticating handlers' rows. A session's
-// caller carries the session its proof's verification read (requests.Machine.ProvedSession),
-// whose session is not its enrollment's id.
+// principalRows covers every authentication adapter. Self-authenticating handlers are exercised
+// through their routes by TestSelfAuthenticatingHandlersRecordOnlyProvedCallers.
 func principalRows() map[string]principalRow {
 	person, service := examplePerson, exampleService
 	launcher := caller{launcher: enroll.Credential{ID: exampleCredential, Operator: &person, Service: &service}}
@@ -124,16 +123,14 @@ func principalRows() map[string]principalRow {
 			want: Principal{Kind: answer.CallerSignIn, Subject: person, Person: person, recorded: person}},
 		"operatorAuth": {auth: authOperator, caller: caller{operator: exampleAccount},
 			want: Principal{Kind: answer.CallerService, Subject: exampleAccount, Service: "operator", recorded: "operator@" + exampleAccount}},
-		"tokenLogin":   {auth: authService, caller: caller{service: login}, want: loginWant},
-		"rereadSecret": {auth: authProof, caller: session, want: sessionWant},
 	}
 }
 
 // TestEveryAuthenticationAdapterHasAPrincipalRow: the adapters the broker's route table is built
 // from are the eleven, read off each row's own authentication and hold step rather than counted,
-// and each of them and both handlers that authenticate their own caller (tokenLogin, behind a
-// public row, and rereadSecret's session proof) has a normalization row. A new adapter, or a row
-// built by one this inventory does not know, fails here until it has a row.
+// and each has a normalization row. The public routes whose handlers authenticate their own
+// callers are also inventoried; their answer records are exercised through the real routes.
+// A new adapter, or an unknown route adapter, fails until the inventory covers it.
 func TestEveryAuthenticationAdapterHasAPrincipalRow(t *testing.T) {
 	t.Parallel()
 	rows := principalRows()
@@ -150,9 +147,6 @@ func TestEveryAuthenticationAdapterHasAPrincipalRow(t *testing.T) {
 		}
 	}
 	for handler, route := range theSelfAuthenticatingHandlers {
-		if _, ok := rows[handler]; !ok {
-			t.Errorf("the self-authenticating handler %s has no principal row", handler)
-		}
 		found := false
 		for _, r := range routes() {
 			if r.Method+" "+r.Pattern == route {
@@ -166,8 +160,8 @@ func TestEveryAuthenticationAdapterHasAPrincipalRow(t *testing.T) {
 			t.Errorf("the route table has no %s, whose handler %s proves its own caller", route, handler)
 		}
 	}
-	if extra := len(rows) - len(theElevenAdapters) - len(theSelfAuthenticatingHandlers); extra != 0 {
-		t.Errorf("principalRows holds %d rows that are neither an adapter nor a self-authenticating handler", extra)
+	if extra := len(rows) - len(theElevenAdapters); extra != 0 {
+		t.Errorf("principalRows holds %d rows that are not authentication adapters", extra)
 	}
 }
 

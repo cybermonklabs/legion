@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -45,6 +46,16 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
+
+// fixturePrincipal normalizes this fixture's enrollment at a direct machine call's boundary.
+func fixturePrincipal(t *testing.T, m *requests.Machine, enrollmentID string) requests.SessionPrincipal {
+	t.Helper()
+	row, _, err := (&enroll.Service{Store: m.Store}).Lookup(t.Context(), enrollmentID)
+	if err != nil {
+		t.Fatalf("read the fixture enrollment: %v", err)
+	}
+	return m.ProvedSession(proof.Subject{EnrollmentID: enrollmentID, Enrollment: row})
+}
 
 // The profile every row serves, and what its request names. profileSource is the github-app
 // secret it is a profile of, an agent-tier secret of profileOperator, so a request is granted at
@@ -232,7 +243,7 @@ func (pr *profileRig) grant(t *testing.T, name, target string) (grantID string, 
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := m.Create(t.Context(), pr.enrollmentID, signed, "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, pr.enrollmentID), signed, "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%s) = %+v, %v; want a grant at once", name, request, err)
 	}

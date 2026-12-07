@@ -148,6 +148,15 @@ func (m *Machine) credentialProjects(e enrollmentRow) (person string, projects [
 		return *e.Operator, e.Projects
 	case personPodGrant(e) && !m.unmappedPersonPod(e):
 		return *e.Operator, e.Projects
+	default:
+		return m.mappedCredentialProjects(e)
+	}
+}
+
+// mappedCredentialProjects resolves the account's exchange mapping without treating the live
+// enrollment's operator or projects as the authenticated caller's identity.
+func (m *Machine) mappedCredentialProjects(e enrollmentRow) (person string, projects []string) {
+	switch {
 	case m.Exchange == nil || e.Subject == nil:
 		return "", nil
 	case e.Kind == "pod":
@@ -187,12 +196,34 @@ func (m *Machine) projectFacts(ctx context.Context, e enrollmentRow, names []str
 	})
 }
 
+// projectFactsFor resolves project authority for an authenticated request. A person's session or
+// pod uses the adapter's person and named projects. A credential acting for no person still uses
+// its account's exchange mapping, which is distinct from its enrollment's named projects.
+func (m *Machine) projectFactsFor(ctx context.Context, principal SessionPrincipal, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
+	var person string
+	var named []string
+	if principal.Person != "" {
+		person, named = principal.Person, principal.Projects
+	} else {
+		person, named = m.mappedCredentialProjects(e)
+	}
+	return atDecision(ctx, m.Projects, func(ctx context.Context, _ bool) (projectFacts, time.Time, error) {
+		facts, err := m.collectCredentialProjectFacts(ctx, person, named, names, set)
+		return facts, facts.asked, err
+	})
+}
+
 // collectProjectFacts is projectFacts without the bound on its answers' age, for a caller that
 // reads Dispatch further before it decides and so checks the age of everything it read at once
 // (atDecision): the approval's decision, the judge's project check and the listings.
 func (m *Machine) collectProjectFacts(ctx context.Context, e enrollmentRow, names []string, set *policy.Set) (projectFacts, error) {
-	tagged := taggedProjects(set, names)
 	person, named := m.credentialProjects(e)
+	return m.collectCredentialProjectFacts(ctx, person, named, names, set)
+}
+
+// collectCredentialProjectFacts asks Dispatch about the credential's resolved person and projects.
+func (m *Machine) collectCredentialProjectFacts(ctx context.Context, person string, named, names []string, set *policy.Set) (projectFacts, error) {
+	tagged := taggedProjects(set, names)
 	limited := anyChannelLimited(set, names)
 	// A project-channels name read by a credential that names no project is unlimited, and so is
 	// decided without asking Dispatch anything, as an untagged name is.

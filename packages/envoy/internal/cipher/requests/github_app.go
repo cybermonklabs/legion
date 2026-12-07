@@ -111,11 +111,11 @@ func (m *Machine) GitHubAppNarrowing(raw json.RawMessage) (GitHubAppNarrowing, e
 // anything is written. A request the profile would put to a person or the judge is refused the
 // same way, since the record a person decides holds the signed object, which names neither the
 // profile nor the target.
-func (m *Machine) CreateNarrowed(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing GitHubAppNarrowing) (Request, error) {
+func (m *Machine) CreateNarrowed(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string, narrowing GitHubAppNarrowing) (Request, error) {
 	if m.GitHubAppFieldOff {
 		return Request{}, ErrGitHubAppFieldRefused
 	}
-	return m.create(ctx, enrollmentID, compactRequest, sessionID, &narrowing)
+	return m.create(ctx, principal, compactRequest, sessionID, &narrowing)
 }
 
 // checkNarrowedObject refuses a request object a github_app field cannot narrow: one naming other
@@ -224,11 +224,11 @@ func (m *Machine) checkGitHubAppField(set *policy.Set, name string, requester po
 // narrowing's target. Where none is, and where the gate refuses, the request is refused
 // (ErrGitHubAppFieldRefused): there is no wider path. A name served as a profile of another
 // source is refused too: a released client names the stored secret.
-func (m *Machine) gitHubAppProfile(ctx context.Context, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string) (string, error) {
+func (m *Machine) gitHubAppProfile(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, set *policy.Set, facts projectFacts, name string, narrowing GitHubAppNarrowing, reason string) (string, error) {
 	if served, ok := set.Secrets[name]; ok && served.Profile != nil && served.Profile.Source != name {
 		return "", gitHubAppFieldRefused(name + " is a profile of " + served.Profile.Source + ", and the field narrows a stored github-app secret")
 	}
-	requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
+	requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
 	if err != nil {
 		return "", err
 	}
@@ -358,13 +358,13 @@ func (m *Machine) narrowedRelease(ctx context.Context, checked grantRelease, nar
 // logGitHubAppAnswer writes GitHubAppFieldAnsweredMessage for one answer at at, "request" or
 // "release", of name served as profile to enr, with ids, the request's or the grant's fields. It
 // names two services, as the grant log does (store.GrantLogEvent's Service and ClaimedService):
-// service, the one enr asks as and the policy decided under (serviceOf), and claimed_service, the
+// service, the authenticated principal's service, and claimed_service, the
 // one its launcher credential claims. They differ for a pod a login enrolled under a
 // BROKER_SERVICE_ENROLLERS pair, and service is empty where the account proves no service.
-func (m *Machine) logGitHubAppAnswer(ctx context.Context, at, name, profile string, enr enrollmentRow, narrowing GitHubAppNarrowing, ids ...any) {
+func (m *Machine) logGitHubAppAnswer(ctx context.Context, at, name, profile string, principal SessionPrincipal, enr enrollmentRow, narrowing GitHubAppNarrowing, ids ...any) {
 	attrs := append([]any{"at", at, "name", name, "profile", profile}, ids...)
-	attrs = append(attrs, "enrollment", enr.ID, "kind", enr.Kind, "person", deref(enr.Operator),
-		"service", m.serviceOf(enr), "claimed_service", deref(enr.Service),
+	attrs = append(attrs, "enrollment", principal.Enrollment, "kind", enr.Kind, "person", principal.Person,
+		"service", principal.Service, "claimed_service", deref(enr.Service),
 		"owner", narrowing.Owner, "repositories", narrowing.Repositories, "read_only", narrowing.ReadOnly)
 	answer.FromContext(ctx).NoteSecrets(name)
 	m.logger().Info(GitHubAppFieldAnsweredMessage, attrs...)

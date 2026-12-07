@@ -6,16 +6,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 )
 
-// SessionPrincipal is an enrolled session as the broker acts on it, normalized from its
-// enrollment's row and the settings the broker booted with: the enrollment the session's proof
-// names, the Envoy session it recorded ("" for none, never the enrollment's id), the person it acts
-// for and the service it asks as, both as the policy reads them (operatorOf, serviceOf), and the
-// projects it named. The API's session routes normalize a session's verified proof into one from
-// the row that proof's verification read (Machine.ProvedSession), and Create decides a request
-// under the one it normalizes from the enrollment row it read before its transaction, whose row it
-// then holds locked for share (lockLiveEnrollment): the policy's requester and the
-// request.created audit row are made from that one value (requesterFor, Actor), so the person and
-// service the audit row names are the ones the policy decided under.
+// SessionPrincipal is an enrolled session normalized at authentication from the enrollment row
+// its proof verified and the serving broker's settings. Create consumes that value throughout its
+// policy checks and request.created audit write; its live enrollment reads and row locks do not
+// replace the authenticated identity. Each new request authenticates again, and independent
+// approval and release decisions resolve their own current authority.
 type SessionPrincipal struct {
 	// Enrollment is the enrollment the session's proof names.
 	Enrollment string
@@ -35,6 +30,7 @@ type SessionPrincipal struct {
 func (p SessionPrincipal) Actor() string { return sessionActor(p.Enrollment) }
 
 // sessionActor is the one spelling of a session's stored actor: session: and its enrollment's id.
+// It preserves the stored actor spelling.
 func sessionActor(enrollmentID string) string { return "session:" + enrollmentID }
 
 // principalOf is e normalized as the policy reads it: the one place a session's person, service,

@@ -210,9 +210,9 @@ func launcherEndAuth(h func(*server, http.ResponseWriter, *http.Request, enroll.
 // names as its operator (refuseHeldProof): one Dispatch holds is refused 403 MEMBERSHIP_HELD, and
 // every person is 503 HOLD_UNCHECKABLE while the gate cannot decide. A pod's enrollment names no
 // operator and is asked nothing.
-func sessionAuth(h func(*server, http.ResponseWriter, *http.Request, string)) routeHandler {
+func sessionAuth(h func(*server, http.ResponseWriter, *http.Request, requests.SessionPrincipal)) routeHandler {
 	return routeHandler{auth: authProof, hold: (*server).refuseHeldProof, serve: func(s *server, w http.ResponseWriter, r *http.Request, who caller) {
-		h(s, w, r, who.enrollment)
+		h(s, w, r, who.principal(authProof).sessionPrincipal())
 	}}
 }
 

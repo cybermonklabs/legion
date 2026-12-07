@@ -172,7 +172,7 @@ func holdsNothingOf(t *testing.T, release Release, secret string) {
 // policy granted it at once.
 func grantOf(t *testing.T, m *Machine, enrollmentID string, key *ecdsa.PrivateKey, reason string, names ...string) (requestID, grantID string) {
 	t.Helper()
-	request, err := m.Create(t.Context(), enrollmentID, signRequest(t, m, key, reason, names...), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enrollmentID), signRequest(t, m, key, reason, names...), "")
 	if err != nil || request.GrantID == nil {
 		t.Fatalf("Create(%v) = %+v, %v; want a grant at once", names, request, err)
 	}
@@ -409,7 +409,7 @@ func TestTheReleasedShapeOfAnAzureLogin(t *testing.T) {
 		return secrets.Minted{}, errors.New("a release behind the airlock called its minter")
 	}
 	m.Minters[policy.TypeAzureLogin] = registration
-	request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "sign in to Azure", "AZURE_LOGIN"), "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "sign in to Azure", "AZURE_LOGIN"), "")
 	if err != nil || request.RecordID == nil {
 		t.Fatalf("Create = %+v, %v; want a pending request", request, err)
 	}
@@ -534,7 +534,7 @@ func TestAirlockValuesAnswersEachSlotsRealValue(t *testing.T) {
 			}
 			var grantID string
 			if c.approve {
-				request, err := m.Create(t.Context(), enr, signRequest(t, m, key, "sign in", "SHAPE_KEY"), "")
+				request, err := m.Create(t.Context(), fixturePrincipal(t, m, enr), signRequest(t, m, key, "sign in", "SHAPE_KEY"), "")
 				if err != nil || request.RecordID == nil {
 					t.Fatalf("Create = %+v, %v; want a pending request", request, err)
 				}

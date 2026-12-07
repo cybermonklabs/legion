@@ -668,9 +668,8 @@ func (m *Machine) requester(ctx context.Context, q querier, e enrollmentRow, fac
 	return m.requesterFor(ctx, q, m.principalOf(e), e, facts)
 }
 
-// requesterFor is requester of principal, the enrollment e normalized (principalOf): the person
-// and service the policy decides under are principal's, so a caller that writes principal into a
-// row (Create's request.created audit row) names the very identity the decision was made for.
+// requesterFor combines the authenticated principal with live withheld names and restriction
+// facts. Policy and request.created audit use the same person and service.
 func (m *Machine) requesterFor(ctx context.Context, q querier, principal SessionPrincipal, e enrollmentRow, facts projectFacts) (policy.Requester, error) {
 	rows, err := q.Query(ctx, `select name from withheld_secrets where enrollment_id=$1`, e.ID)
 	if err != nil {
@@ -749,6 +748,9 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 	return m.restrictedPerson(ctx, deref(e.Operator))
 }
 
+// Create takes the session principal the authentication adapter proved. All policy checks and
+// the request.created audit write use it; live enrollment reads still check the key and lease.
+//
 // Create verifies the request object (record.VerifyRequestObject, jti replay through the Replay
 // seam), requires iss to be this enrollment's own key and no login_hint (session requests never
 // name their own approver — that's the policy's job) and, on a broker that holds a project-access
@@ -847,15 +849,16 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // is held to its profile, so a requester the profile does not list is denied as such and is never
 // told what the profile names. A live grant is handed back, and a pending request joined, only for
 // the same names and the same target, since each grant releases its own request's scope.
-func (m *Machine) Create(ctx context.Context, enrollmentID, compactRequest, sessionID string) (Request, error) {
-	return m.create(ctx, enrollmentID, compactRequest, sessionID, nil)
+func (m *Machine) Create(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string) (Request, error) {
+	return m.create(ctx, principal, compactRequest, sessionID, nil)
 }
 
 // create is Create, and with narrowing, a body's github_app field, CreateNarrowed (github_app.go).
-func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sessionID string, narrowing *GitHubAppNarrowing) (Request, error) {
+func (m *Machine) create(ctx context.Context, principal SessionPrincipal, compactRequest, sessionID string, narrowing *GitHubAppNarrowing) (Request, error) {
 	if !validSessionID(sessionID) {
 		return Request{}, ErrSessionIDInvalid
 	}
+	enrollmentID := principal.Enrollment
 	enr, err := m.enrollment(ctx, enrollmentID)
 	if err != nil {
 		return Request{}, err
@@ -903,13 +906,13 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 	if !fresh {
 		return Request{}, fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 	}
-	req, err := m.createChecked(ctx, enr, enrollmentID, sessionID, obj, names, narrowing)
+	req, err := m.createChecked(ctx, principal, enr, sessionID, obj, names, narrowing)
 	if narrowing != nil && err == nil {
 		profile := names[0]
 		if len(req.Secrets) > 0 {
 			profile = req.Secrets[0].Name
 		}
-		m.logGitHubAppAnswer(ctx, "request", names[0], profile, enr, *narrowing, "request", req.ID, "state", req.State, "grant", deref(req.GrantID))
+		m.logGitHubAppAnswer(ctx, "request", names[0], profile, principal, enr, *narrowing, "request", req.ID, "state", req.State, "grant", deref(req.GrantID))
 	}
 	return req, err
 }
@@ -922,7 +925,8 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 // With narrowing, a body's github_app field, the request is served as the profile
 // gitHubAppProfile chooses, with narrowing's target, and one that would wait for a person or the
 // judge is refused before it is written.
-func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollmentID, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing) (Request, error) {
+func (m *Machine) createChecked(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sessionID string, obj record.RequestObject, names []string, narrowing *GitHubAppNarrowing) (Request, error) {
+	enrollmentID := principal.Enrollment
 	// Whether the session's person is a restricted member, asked here, on no transaction and
 	// before a live grant is looked for, so every read below — the reuse's re-check, the judge's
 	// lifetime, the profile check before a person is asked and the transaction's own evaluation —
@@ -962,7 +966,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// tagged name asks it nothing. Every evaluation of the request reads them: the judge's
 	// pre-evaluation below, the reuse of a live grant, the profile check, the responsible
 	// person's and the transaction's own.
-	facts, err := m.projectFacts(ctx, enr, names, set)
+	facts, err := m.projectFactsFor(ctx, principal, enr, names, set)
 	if err != nil {
 		return Request{}, err
 	}
@@ -973,11 +977,11 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		// with. The profiles of it carry the tag (policy.Secret.Project), so the choice and
 		// every evaluation after it read the facts of the candidates instead: without them such
 		// a request is refused policy.ErrNoProjectState, the case this choice exists to serve.
-		candidateFacts, err := m.projectFacts(ctx, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
+		candidateFacts, err := m.projectFactsFor(ctx, principal, enr, append([]string{names[0]}, set.ProfilesOf(names[0])...), set)
 		if err != nil {
 			return Request{}, err
 		}
-		chosen, err := m.gitHubAppProfile(ctx, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
+		chosen, err := m.gitHubAppProfile(ctx, principal, enr, set, candidateFacts, names[0], *narrowing, obj.Reason)
 		if err != nil {
 			return Request{}, err
 		}
@@ -987,7 +991,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	}
 	judgeBounded := false
 	if m.Judge != nil && m.namesAJudgeKey(set, names) {
-		requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
+		requester, err := m.requesterFor(ctx, m.Store.Pool, principal, enr, facts)
 		if err != nil {
 			return Request{}, err
 		}
@@ -1008,7 +1012,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		}
 	}
 	sorted := sortedCopy(names)
-	if existing, ok, err := m.reuseLiveGrant(ctx, enr, sorted, lifetime, set, target, facts, narrowing); err != nil {
+	if existing, ok, err := m.reuseLiveGrant(ctx, principal, enr, sorted, lifetime, set, target, facts, narrowing); err != nil {
 		return Request{}, err
 	} else if ok {
 		if err := m.endBesideReusedGrant(ctx, enrollmentID, sorted, existing.ID); err != nil {
@@ -1021,11 +1025,11 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// approval a profile the broker cannot mint would have spent is never asked for.
 	// A request narrowed by a github_app field is never put to a person (below), so it needs none.
 	if narrowing == nil {
-		if err := m.checkProfiles(ctx, enr, names, set, facts, obj.Reason, target); err != nil {
+		if err := m.checkProfiles(ctx, principal, enr, names, set, facts, obj.Reason, target); err != nil {
 			return Request{}, err
 		}
 	}
-	assignee := m.claimAssignee(ctx, enr, set, names, obj.Reason, facts)
+	assignee := m.claimAssignee(ctx, principal, enr, set, names, obj.Reason, facts)
 	tx, err := m.Store.Pool.Begin(ctx)
 	if err != nil {
 		return Request{}, err
@@ -1037,7 +1041,6 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	if err := lockLiveEnrollment(ctx, tx, enrollmentID); err != nil {
 		return Request{}, err
 	}
-	principal := m.principalOf(enr)
 	requester, err := m.requesterFor(ctx, tx, principal, enr, facts)
 	if err != nil {
 		return Request{}, err
@@ -1168,7 +1171,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	if judgeHolds {
 		m.Judge(PendingRequest{
 			RecordID: deref(req.RecordID), RequestID: r.id, EnrollmentID: enrollmentID,
-			SessionID: enr.SessionID, Secrets: r.names(), Decided: decidedNames(r.decisions), LifetimeSeconds: r.lifetime,
+			SessionID: principal.Session, Secrets: r.names(), Decided: decidedNames(r.decisions), LifetimeSeconds: r.lifetime,
 			Reason: r.reason, Approver: deref(req.Approver),
 		})
 	}
@@ -1526,8 +1529,8 @@ type newRequest struct {
 	// (Machine.requesterFor), so the request.created audit row names the person and the service the
 	// decision was made under rather than whoever a second read would answer later.
 	requester policy.Requester
-	// principal is the session the requester was made from (Machine.principalOf), whose actor the
-	// request.created audit row and its grant-log line are written under (SessionPrincipal.Actor).
+	// principal is the authenticated session the requester was made from, whose actor the
+	// request.created audit row and its grant-log line use (SessionPrincipal.Actor).
 	principal SessionPrincipal
 	// pendingExpiresAt is set only when state == "pending"; it is also the credential-request
 	// record's own ExpiresAt, computed once so the two never drift a few microseconds apart.
@@ -1601,6 +1604,8 @@ func (r newRequest) auditDetail() auditDetail {
 // it from the package-level grantLogEvent it builds on.
 func (r newRequest) createdRequestLogEvent(enr enrollmentRow) store.GrantLogEvent {
 	ev := grantLogEvent("request.created", r.principal.Actor(), enr)
+	ev.Person = r.principal.Person
+	ev.Session.SessionID = r.principal.Session
 	ev.RequestID = r.id
 	ev.Service = r.requester.Service
 	ev.Secrets = make([]store.GrantLogSecret, len(r.decisions))

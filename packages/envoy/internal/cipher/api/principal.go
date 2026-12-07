@@ -1,6 +1,9 @@
 package api
 
-import "github.com/sjawhar/envoy/internal/cipher/answer"
+import (
+	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
+)
 
 // Principal is who an authenticated request comes from, normalized once from the credential its
 // route's adapter proved (caller.principal): its kind, the answer record's caller class
@@ -9,12 +12,10 @@ import "github.com/sjawhar/envoy/internal/cipher/answer"
 // route's is the public kind, explicitly, and a route of the approval page reached with no live
 // sign-in is unauthenticated.
 //
-// The answer's record names the caller from it (record), and a session's request is decided and
-// audited under the same normalization (requests.Machine.ProvedSession, from the enrollment row
-// the session's proof verification read, and principalOf, which requests.Machine.Create applies to
-// the enrollment row it read before its transaction, whose row it then holds locked for share,
-// lockLiveEnrollment), so the policy's requester and the request.created audit row name the person
-// and service this Principal does.
+// The answer recorder and the session route consume this value. A request's policy checks and
+// request.created audit writer receive its session principal without normalizing the enrollment
+// again. The request machine still reads and locks the live enrollment and credential before
+// writing a request. Independent approval and release decisions authorize afresh.
 type Principal struct {
 	// Kind is the caller class the answer's record names (answer.Caller*).
 	Kind string
@@ -42,6 +43,13 @@ type Principal struct {
 // record is the caller class and identity the answer's record names for p
 // (answer.Recorder.NoteCaller), each kind's identity as the record has always spelled it.
 func (p Principal) record() (class, id string) { return p.Kind, p.recorded }
+
+// sessionPrincipal passes the authenticated session's identity to the request machine.
+func (p Principal) sessionPrincipal() requests.SessionPrincipal {
+	return requests.SessionPrincipal{
+		Enrollment: p.Enrollment, Session: p.Session, Person: p.Person, Service: p.Service, Projects: p.Projects,
+	}
+}
 
 // principal is c normalized as an adapter of auth proves it: the one place each adapter's caller
 // becomes a Principal. A session's is the session its proof's verification read

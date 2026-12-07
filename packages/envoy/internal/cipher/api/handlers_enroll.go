@@ -486,7 +486,8 @@ func (s *server) renewEnrollment(w http.ResponseWriter, r *http.Request, id stri
 	writeJSON(w, http.StatusOK, leaseResponse{LeaseExpiresAt: renewal.LeaseExpires})
 }
 
-func (s *server) readSelf(w http.ResponseWriter, r *http.Request, id string) {
+func (s *server) readSelf(w http.ResponseWriter, r *http.Request, principal requests.SessionPrincipal) {
+	id := principal.Enrollment
 	ctx := r.Context()
 	enr, err := s.deps.Enroll.Get(ctx, id)
 	if errors.Is(err, enroll.ErrNotLive) {

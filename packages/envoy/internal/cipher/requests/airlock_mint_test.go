@@ -311,7 +311,7 @@ func (r *mintRig) ask(t *testing.T, m *requests.Machine, name string) string {
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	request, err := m.Create(t.Context(), r.enrollmentID, compact, "")
+	request, err := m.Create(t.Context(), fixturePrincipal(t, m, r.enrollmentID), compact, "")
 	if err != nil {
 		t.Fatalf("Create(%s): %v", name, err)
 	}

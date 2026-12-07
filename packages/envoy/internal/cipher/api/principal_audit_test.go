@@ -3,16 +3,28 @@ package api_test
 import (
 	"context"
 	"crypto/ecdsa"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // The person's pod TestARestartWithANewMappingIsFollowedByTheSessionsNextRequest enrols: its
@@ -213,5 +225,161 @@ func TestARestartWithANewMappingIsFollowedByTheSessionsNextRequest(t *testing.T)
 	var operator string
 	if err := first.Store.Pool.QueryRow(ctx, `select operator from enrollments where id = $1`, enrollmentID).Scan(&operator); err != nil || operator != mappingPodPerson {
 		t.Fatalf("the enrollment records operator %q, %v; want %s still: the setting alone changed", operator, err, mappingPodPerson)
+	}
+}
+
+// A verified enrollment read and the later live read deliberately disagree. The real proof
+// verifier still checks the session's signature; only the database changes between its read and
+// the handler. Policy must use the authenticated person, service and projects, and the audit
+// writer must use that same identity and session. The next HTTP request authenticates afresh.
+func TestAuthenticatedPrincipalSurvivesAnEnrollmentChangeDuringTheRequest(t *testing.T) {
+	t.Parallel()
+	for _, mutation := range []struct{ name, person string }{
+		{"changed person", mappingPodOther},
+		{"cleared person", ""},
+	} {
+		t.Run(mutation.name, func(t *testing.T) {
+			const service, session, changedSession, project = "person-pod", "ses_proved", "ses_changed", "PRIV"
+			dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
+				project: {Visibility: "private", Owner: mappingPodPerson},
+			}, map[string]string{mappingPodPerson: projectaccess.MemberFull, mappingPodOther: projectaccess.MemberFull})
+			logged := &logtest.Recorder{}
+			var change atomic.Bool
+			ts := newTestServerWith(t, func(d *api.Deps) {
+				d.Machine.PodOperators = map[string]string{mappingPodAccount: mappingPodPerson}
+				d.Machine.ServicesByAccount = map[string]string{mappingPodAccount: service}
+				d.Machine.Projects = projectaccess.New(dispatch.URL, dispatch.Account, nil)
+				d.Machine.Log = slog.New(logged)
+				local := d.Machine.Secrets.(*memory.Store)
+				local.Put(policytest.Secret("PERSON_KEY", mappingPodPerson, policy.TierAgent, "person-value"))
+				local.Put(policytest.Secret("SERVICE_KEY", service, policy.TierAgent, "service-value"))
+				tagged := policytest.Secret("PROJECT_KEY", policy.OwnerShared, policy.TierAgent, "project-value")
+				tagged.Tags[policy.TagProject] = project
+				local.Put(tagged)
+				loader := policytest.Loader(local, service)
+				loader.ProjectChecks = true
+				current, err := policy.NewCurrent(t.Context(), loader, time.Hour)
+				if err != nil {
+					t.Fatal(err)
+				}
+				d.Policy, d.Machine.Policy = current, current
+				lookup := d.Proof.Lookup
+				d.Proof.Lookup = func(ctx context.Context, id string) (proof.Enrollment, bool, error) {
+					row, live, err := lookup(ctx, id)
+					if err != nil || !live || !change.CompareAndSwap(true, false) {
+						return row, live, err
+					}
+					_, err = d.Enroll.Store.Pool.Exec(ctx, `with credential as (
+				update launcher_credentials c set service='different-service'
+				from enrollments e where e.id=$1 and c.id=e.launcher_credential_id returning c.id
+			) update enrollments set operator=nullif($2,''), session_id=$3, projects='{}' where id=$1`,
+						id, mutation.person, changedSession)
+					if err != nil {
+						return proof.Enrollment{}, false, fmt.Errorf("change enrollment after the proof read: %w", err)
+					}
+					return row, live, nil
+				}
+			})
+			enrollmentID, key := ts.newPersonPodEnrollment(t, mappingPodAccount, mappingPodPerson, session)
+			if _, err := ts.Store.Pool.Exec(t.Context(), `update enrollments set projects=$2 where id=$1`, enrollmentID, []string{project}); err != nil {
+				t.Fatal(err)
+			}
+			change.Store(true)
+			names := []string{"PERSON_KEY", "SERVICE_KEY", "PROJECT_KEY"}
+			status, body := ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
+				map[string]any{"request": signAgentSecretRequest(t, key, ts.URL, "use the proved identity", names...)})
+			if status != http.StatusOK {
+				t.Fatalf("the authenticated request = %d %s, want 200", status, body)
+			}
+			created := decode[wireCreateRequestResponse](t, body)
+			if created.State != "granted" || created.GrantID == nil || change.Load() {
+				t.Fatalf("the request after the enrollment changed = %+v, change pending %t; want a grant under the proved person, service and projects", created, change.Load())
+			}
+			var actor, person, verifiedService string
+			if err := ts.Store.Pool.QueryRow(t.Context(), `select actor, coalesce(detail->>'person',''), coalesce(detail->>'service','')
+		from audit where kind='request.created' and request_id=$1`, created.RequestID).Scan(&actor, &person, &verifiedService); err != nil {
+				t.Fatal(err)
+			}
+			if actor != "session:"+enrollmentID || person != mappingPodPerson || verifiedService != service {
+				t.Errorf("request.created = actor %q, person %q, service %q; want the authenticated principal", actor, person, verifiedService)
+			}
+			lines := grantLogLines(t, logged)
+			if len(lines) != 1 {
+				t.Fatalf("request.created wrote %d grant-log lines, want 1: %v", len(lines), lines)
+			}
+			if lines[0]["person"] != mappingPodPerson || lines[0]["service"] != service || lines[0]["session"].(store.GrantLogSession).SessionID != session {
+				t.Errorf("the audit log names %v, want the authenticated person, service and session %s", lines[0], session)
+			}
+			var storedPerson, storedSession string
+			var operatorCleared bool
+			var storedProjects []string
+			if err := ts.Store.Pool.QueryRow(t.Context(), `select coalesce(operator,''), operator is null, session_id, projects from enrollments where id=$1`, enrollmentID).
+				Scan(&storedPerson, &operatorCleared, &storedSession, &storedProjects); err != nil {
+				t.Fatal(err)
+			}
+			if storedPerson != mutation.person || operatorCleared != (mutation.person == "") || storedSession != changedSession || len(storedProjects) != 0 {
+				t.Fatalf("the live enrollment = %s (cleared %t), %s, %v; want the deliberate conflicting identity", storedPerson, operatorCleared, storedSession, storedProjects)
+			}
+			status, body = ts.session(t, key, enrollmentID, http.MethodPost, "/v1/requests",
+				map[string]any{"request": signAgentSecretRequest(t, key, ts.URL, "authenticate the next request", names...)})
+			if status != http.StatusOK || decode[wireCreateRequestResponse](t, body).State != "denied" {
+				t.Fatalf("the next HTTP request = %d %s; want denied under its fresh principal", status, body)
+			}
+		})
+	}
+}
+
+// These are handler observations, not another copy of serviceAuth or sessionAuth's values.
+// A refusal after authentication records the proved caller, and an invalid credential records
+// no caller identity. Both public routes are served behind the real answer recorder.
+func TestSelfAuthenticatingHandlersRecordOnlyProvedCallers(t *testing.T) {
+	// Not parallel: the answer recorder writes to the process's default logger.
+	capture := &logtest.Recorder{}
+	logtest.SetDefault(t, capture)
+	broker := newHoldBroker(t)
+	id, key := broker.newSessionEnrollment(t, "principal-rereader", heldAda)
+	broker.hold()
+	const tokenPath, rereadPath = "/v1/launcher-credentials/token", "/v1/secrets/WORKER_TOKEN/reread"
+	token := broker.accountToken(t, daemonAccount, "", 20*time.Minute)
+	for _, row := range []struct {
+		name, path, class, caller, code string
+		status                          int
+		request                         func(t *testing.T) *http.Request
+	}{
+		{"tokenLogin proved", tokenPath, answer.CallerService, "legion-daemon@legion-system/legion-daemon-test", "REQUEST_INVALID", http.StatusBadRequest,
+			func(t *testing.T) *http.Request {
+				return request(t, http.MethodPost, broker.URL+tokenPath, jsonBody(t, map[string]any{"token": token, "request": "not-a-jws"}), nil)
+			}},
+		{"tokenLogin invalid", tokenPath, answer.CallerUnauthenticated, "", "TOKEN_INVALID", http.StatusUnauthorized,
+			func(t *testing.T) *http.Request {
+				return request(t, http.MethodPost, broker.URL+tokenPath, jsonBody(t, map[string]any{"token": "not-a-token", "request": "not-a-jws"}), nil)
+			}},
+		{"rereadSecret proved", rereadPath, answer.CallerSession, id, "MEMBERSHIP_HELD", http.StatusForbidden,
+			func(t *testing.T) *http.Request {
+				return broker.sessionCall(t, key, id, http.MethodPost, rereadPath, nil, nil)
+			}},
+		{"rereadSecret invalid", rereadPath, answer.CallerUnauthenticated, "", "PROOF_INVALID", http.StatusUnauthorized,
+			func(t *testing.T) *http.Request {
+				return broker.sessionCall(t, newSigningKey(t), id, http.MethodPost, rereadPath, nil, nil)
+			}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			got := send(t, http.DefaultClient, row.request(t))
+			if got.status != row.status || decode[wireError](t, got.body).Code != row.code {
+				t.Fatalf("%s = %d %s, want %d %s", row.path, got.status, got.body, row.status, row.code)
+			}
+			records := refusalRecords(capture, got.id())
+			if len(records) != 1 {
+				t.Fatalf("answer %s wrote %d refusal records, want 1", got.id(), len(records))
+			}
+			for field, want := range map[string]any{"caller_class": row.class, "caller": row.caller, "code": row.code} {
+				if records[0][field] != want {
+					t.Errorf("%s record %s = %v, want %v", row.name, field, records[0][field], want)
+				}
+			}
+			if row.path == rereadPath && !slices.Equal(records[0]["secrets"].([]string), []string{"WORKER_TOKEN"}) {
+				t.Errorf("reread record secrets = %v, want WORKER_TOKEN", records[0]["secrets"])
+			}
+		})
 	}
 }

@@ -533,7 +533,8 @@ func (m *Machine) values(ctx context.Context, grantID, enrollmentID string, call
 	// grant's next value generation, and back to its upstream where no proxy takes it.
 	m.handOff(grantID, checked, read)
 	if narrowing != nil {
-		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, checked.enr, *narrowing, "grant", grantID)
+		principal := SessionPrincipal{Enrollment: checked.enr.ID, Person: deref(checked.enr.Operator), Service: m.serviceOf(checked.enr)}
+		m.logGitHubAppAnswer(ctx, "release", asked, checked.granted[0].name, principal, checked.enr, *narrowing, "grant", grantID)
 	}
 	return release, nil
 }
@@ -1834,7 +1835,7 @@ var reuseLookupQuery = `select r.id, g.id::text, n.names from grants g
 // ApplyDecision, whose attempt is abandoned when the request moved under it), and a grant whose own
 // row names another enrollment than the caller's is one its release refuses the caller anyway
 // (checkRelease, ErrNotYours).
-func (m *Machine) reuseLiveGrant(ctx context.Context, enr enrollmentRow, sorted []string, lifetime *int, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
+func (m *Machine) reuseLiveGrant(ctx context.Context, principal SessionPrincipal, enr enrollmentRow, sorted []string, lifetime *int, set *policy.Set, target record.Target, facts projectFacts, narrowing *GitHubAppNarrowing) (Request, bool, error) {
 	matches, err := matchingRequests(ctx, m.Store.Pool, reuseLookupQuery, enr.ID, lifetime, sorted)
 	if err != nil {
 		return Request{}, false, err
@@ -1871,7 +1872,7 @@ candidates:
 		recheck := rulesVersion != set.Version || anyServiceOwned(set, granted) || anyListed(set, granted) || anyGroupOwned(set, granted) || anyProjectTagged(set, granted) || personPodGrant(enr)
 		var requester policy.Requester
 		if recheck {
-			if requester, err = m.requester(ctx, m.Store.Pool, enr, facts); err != nil {
+			if requester, err = m.requesterFor(ctx, m.Store.Pool, principal, enr, facts); err != nil {
 				return Request{}, false, err
 			}
 		}

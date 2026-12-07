@@ -30,6 +30,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
@@ -43,6 +44,16 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/logtest"
 )
+
+// fixturePrincipal normalizes fixture enrollment data for a direct request-machine call.
+func fixturePrincipal(t *testing.T, m *requests.Machine, enrollmentID string) requests.SessionPrincipal {
+	t.Helper()
+	row, _, err := (&enroll.Service{Store: m.Store}).Lookup(t.Context(), enrollmentID)
+	if err != nil {
+		t.Fatalf("read the fixture enrollment: %v", err)
+	}
+	return m.ProvedSession(proof.Subject{EnrollmentID: enrollmentID, Enrollment: row})
+}
 
 const (
 	// checkAudience is the broker's public URL every request object is signed for.
@@ -296,7 +307,7 @@ func (f *profileFixture) createWith(t *testing.T, details []record.Authorization
 	if err != nil {
 		t.Fatalf("sign the request object: %v", err)
 	}
-	return f.Create(t.Context(), f.enrollmentID, compact, "")
+	return f.Create(t.Context(), fixturePrincipal(t, f.Machine, f.enrollmentID), compact, "")
 }
 
 // heldRows counts the request rows, grant rows and credential-request records the broker holds.
