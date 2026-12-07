@@ -1011,6 +1011,26 @@ test("a `!` command's output of 1,500,000 characters shows under Claude Code", (
   ])
 })
 
+// The reader of a `!` command's output runs in the session's Envoy server, live and again at each
+// replay, over every row of the `command` door, so its time grows with the row's length and no
+// faster. Words a person pastes that start with `<bash-stdout>` and hold its close tag, each
+// followed by `<bash-stderr>`, many times over are no output of Claude Code's
+// (dispatch://LINUX-2501/comment/5d815b54-b7fe-43f0-8e54-3c142503755d).
+test("a pasted row of 656,014 characters of nested output tags is read within 1,000 ms", () => {
+  const live = harness()
+  const pasted = `<bash-stdout>${"</bash-stdout><bash-stderr>".repeat(16_000)}${"</bash-stderr>".repeat(16_000)}x`
+  expect(pasted).toHaveLength(656_014)
+  const started = performance.now()
+  live.feed(bashRow(pasted, "row-nested-tags", "composer"))
+  const shown = messages(live.replay())
+  const took = performance.now() - started
+
+  expect(shown.map((message) => [message.id, message.role])).toEqual([
+    ["u1000:row-nested-tags", "user"],
+  ])
+  expect(took).toBeLessThan(1_000)
+})
+
 // Claude Code files any user row whose last text starts with one of its command tags by the
 // `command` door, under the row's own origin: `composer` for words a person typed, a plugin's
 // `asUser` for a Dispatch Send. Only a row whose whole text is the shape Claude Code writes is
