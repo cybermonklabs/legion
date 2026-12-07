@@ -25,7 +25,6 @@ type ReadSet struct {
 // waits for a slot.
 type Answer struct {
 	Project      string
-	Setting      Setting
 	Bands        []BandEntries
 	First        string
 	Holders      []Holder
@@ -44,7 +43,7 @@ func BuildAnswer(project string, returned, starting, holding, waiting []string, 
 		return Answer{Project: project, Unread: loaded.Unread}
 	}
 	answer := Answer{
-		Project: project, Setting: BoardRankAlone, Bands: []BandEntries{},
+		Project: project, Bands: []BandEntries{},
 		Holders: make([]Holder, 0, len(holding)),
 		ReadSet: loaded.readSet, HiddenInputs: loaded.hiddenInputs,
 	}

@@ -51,7 +51,7 @@ const (
 	// stamped build is a new identity at each release on its own (Evaluator.Build); an unstamped
 	// one, a test's or a build from a changed checkout, has only this and conflicts.MethodVersion
 	// to tell it apart.
-	verdictRules = 5
+	verdictRules = 6
 )
 
 // connectionBuild is this binary's build, read once: the commit the image build stamps.
@@ -346,7 +346,9 @@ func (e *Evaluator) noChecksWrite(log *slog.Logger, repo string) {
 // snapshot judge alike only at one build, so another release judges a completed input again. Of
 // the queue it hashes only what a verdict reads: under a cap, the numbers its entries name, so
 // their count, and whether it was read; with no cap, nothing. An entry's state, position, merge
-// group and held mark move no verdict, so a change of them alone runs no pass.
+// group and held mark move no verdict, so a change of them alone runs no pass. Of each pull
+// request's rank it hashes no Priority, which no rule reads (DeliveryRank), so a change of an
+// issue's priority alone runs no pass either.
 func fingerprintOf(build string, s Snapshot) string {
 	if s.QueueCap == 0 {
 		s.Queue, s.QueueUnread = nil, ""
@@ -356,6 +358,10 @@ func fingerprintOf(build string, s Snapshot) string {
 			queue[k] = QueueEntry{Number: entry.Number}
 		}
 		s.Queue = queue
+	}
+	s.PullRequests = slices.Clone(s.PullRequests)
+	for k := range s.PullRequests {
+		s.PullRequests[k].Rank.Priority = nil
 	}
 	encoded, err := json.Marshal(struct {
 		Build         string

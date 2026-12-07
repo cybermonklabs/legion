@@ -4611,7 +4611,6 @@ The reader release's steps, on the one order:
 `c-compat-mixed`, `c-compat-first-read`, `c-compat-old-dispatch` and `c-compat-write` (a pre-reader daemon beside a branch daemon, the state before the first decision, a pre-reader Dispatch with no rank route, and a project PATCH naming `rank_order`, which writes nothing by it and answers no `rank_order`);
 `c-scope-refused`, `c-scope-hidden` and `c-scope-expiry` (a credential of another project is refused, a hidden lender sets `hidden_inputs` and leaks nothing, and such a decision is read again after 55 to 75 s);
 and `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear` and `c-release-read-no-list` (`legion rank-readers`).
-Each per-setting step of the reader release is one step now, and the steps whose whole point was a project's setting (`c-event-own-project`, `c-event-lender`, `c-event-lender-during-read`) are gone with the setting.
 
 Measured in a Legion issue pod (2 CPUs, `GOFLAGS=-p=1`, and `GOGC=50`, which keeps the driver's compile under the pod's memory guard):
 `DELIVERY_RANK_STEPS=c-one-order,c-returned,c-own-place,c-dependencies,c-across,c-unread-window`, the seventeen steps of INFRA-6648's checks, passed in 229 s with a warm build cache, its steps taking 215 s, 8 s to 19 s each, and the five merge window steps 10 s to 19 s of it;

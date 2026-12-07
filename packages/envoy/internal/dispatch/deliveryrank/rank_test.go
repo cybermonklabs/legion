@@ -118,7 +118,7 @@ func TestBuildAnswer(t *testing.T) {
 	data := buildTestLoaded(coreBases()...)
 	got := BuildAnswer("CORE", coreReturned, coreStarting, []string{"CORE-6", "CORE-4"}, waiting, data)
 	want := Answer{
-		Project: "CORE", Setting: BoardRankAlone,
+		Project: "CORE",
 		Bands:   []BandEntries{{All, []string{"CORE-3", "CORE-6", "CORE-1"}, []string{"CORE-4", "CORE-5", "CORE-2", "CORE-7"}}},
 		First:   "CORE-3",
 		Holders: []Holder{{Issue: "CORE-6", BelowFirst: true}, {Issue: "CORE-4", BelowFirst: true}},
@@ -143,8 +143,8 @@ func TestBuildAnswer(t *testing.T) {
 		}
 	})
 	t.Run("empty input has no bands or holders", func(t *testing.T) {
-		if got := BuildAnswer("CORE", nil, nil, nil, nil, Loaded{}); got.Setting != BoardRankAlone || got.Bands == nil || len(got.Bands) != 0 || got.Holders == nil || len(got.Holders) != 0 || got.First != "" {
-			t.Fatalf("BuildAnswer = %+v, want board_rank_alone, empty slices of bands and holders and no first", got)
+		if got := BuildAnswer("CORE", nil, nil, nil, nil, Loaded{}); got.Bands == nil || len(got.Bands) != 0 || got.Holders == nil || len(got.Holders) != 0 || got.First != "" {
+			t.Fatalf("BuildAnswer = %+v, want empty slices of bands and holders and no first", got)
 		}
 	})
 	t.Run("unread", func(t *testing.T) {

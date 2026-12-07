@@ -175,7 +175,7 @@ func loadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(string
 	if len(found) == 0 {
 		return each, nil
 	}
-	data := newLoaded()
+	var data Loaded
 	ranked, refusal, err := data.resolveRanks(ctx, tx, found, everyProject, visible, closureLimit)
 	if err != nil {
 		return Each{}, err
@@ -336,7 +336,8 @@ func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, re
 		if len(prerequisites) != 0 {
 			links[input.base.Issue] = prerequisites
 		}
-		if data.sees(input.base.Project, private, visible) {
+		// A load that answers no read set (loadEach) holds no maps to record one in.
+		if data.sees(input.base.Project, private, visible) && data.readSet.Issues != nil {
 			data.readSet.Issues[input.base.Issue] = issueSeq
 			data.readSet.Projects[input.base.Project] = projectSeq
 		}
@@ -437,9 +438,7 @@ func (input *rankInput) resolve() bool {
 		if !lender.resolve() {
 			return false
 		}
-		if Compare(lender.effective, effective) == Higher {
-			effective = lender.effective
-		}
+		effective = Highest(effective, lender.effective)
 	}
 	input.effective, input.resolved, input.visiting = effective, true, false
 	return true

@@ -77,6 +77,35 @@ func TestDeliveryRank(t *testing.T) {
 	}
 }
 
+// A pass judges a snapshot again only when what its verdicts read changed: a change of #1's
+// priority alone, which no rule reads, leaves the fingerprint as it was, and the snapshot still
+// carries that priority for its readers; #1 inheriting another issue's rank moves it.
+func TestTheFingerprintHashesTheRankButNotThePriority(t *testing.T) {
+	t.Parallel()
+	p0, p3 := 0, 3
+	snapshot := func(r mergewindow.DeliveryRank, priority *int) mergewindow.Snapshot {
+		r.Priority = priority
+		return window(pull(1, r), pull(2, issueAt("ACME", 50)))
+	}
+	own := issueAt("ACME", 20)
+	high := snapshot(own, &p0)
+	fingerprint := mergewindow.FingerprintOf("build", high)
+	for _, other := range []struct {
+		name     string
+		priority *int
+	}{{"P3", &p3}, {"no priority", nil}} {
+		if mergewindow.FingerprintOf("build", snapshot(own, other.priority)) != fingerprint {
+			t.Fatalf("#1's priority moved from P0 to %s alone, and the fingerprint moved", other.name)
+		}
+	}
+	if high.PullRequests[0].Rank.Priority != &p0 {
+		t.Fatal("after its fingerprint the snapshot no longer carries #1's priority, P0, for its readers")
+	}
+	if mergewindow.FingerprintOf("build", snapshot(inherits(own, issueAt("OTHER", 10)), &p0)) == fingerprint {
+		t.Fatal("#1 took OTHER-10's rank, and the fingerprint stayed")
+	}
+}
+
 // Through the evaluator, each pull request's rank is its issue's rank as deliveryrank's loader
 // reads it. L (ACME-90, #1) is an unfinished start prerequisite of OTHER-10, at place 10, and the
 // unrelated K (ACME-50, #2) conflicts with it: L takes OTHER-10's place, so it holds K, and K's

@@ -68,8 +68,8 @@ func TestLoad(t *testing.T) {
 				t.Fatalf("%s ranks %+v, want its own rank and the effective rank of %s", tc.key, got, tc.source)
 			}
 			answer := BuildAnswer("CORE", nil, starting, nil, nil, loaded)
-			if answer.Setting != BoardRankAlone || !reflect.DeepEqual(answer.Bands, []BandEntries{{All, []string{}, starting}}) {
-				t.Fatalf("got setting %q and bands %v, want board_rank_alone and the one band all", answer.Setting, answer.Bands)
+			if !reflect.DeepEqual(answer.Bands, []BandEntries{{All, []string{}, starting}}) {
+				t.Fatalf("got bands %v, want the one band all", answer.Bands)
 			}
 			if !maps.Equal(answer.ReadSet.Issues, tc.readSet.Issues) || !maps.Equal(answer.ReadSet.Projects, tc.readSet.Projects) || answer.HiddenInputs != tc.hidden {
 				t.Fatalf("read set = %+v, hidden = %v, want %+v, hidden = %v", answer.ReadSet, answer.HiddenInputs, tc.readSet, tc.hidden)
@@ -86,9 +86,9 @@ func TestLoad(t *testing.T) {
 		}
 		answer := BuildAnswer("CORE", nil, starting, holding, []string{"CORE-6"}, loaded)
 		want := []BandEntries{{All, []string{}, []string{"CORE-6", "CORE-7"}}}
-		if answer.Setting != BoardRankAlone || !reflect.DeepEqual(answer.Bands, want) || answer.First != "CORE-6" ||
+		if !reflect.DeepEqual(answer.Bands, want) || answer.First != "CORE-6" ||
 			!reflect.DeepEqual(answer.Holders, []Holder{{Issue: "CORE-7", BelowFirst: true}}) {
-			t.Fatalf("answer %+v, want board_rank_alone, bands %+v and the P0 holder below CORE-6", answer, want)
+			t.Fatalf("answer %+v, want bands %+v and the P0 holder below CORE-6", answer, want)
 		}
 	})
 	t.Run("wrong project and absent key", func(t *testing.T) {
@@ -408,7 +408,7 @@ func TestLoadCandidateLimit(t *testing.T) {
 func assertUnread(t *testing.T, answer Answer, code string) {
 	t.Helper()
 	if answer.Unread == nil || answer.Unread.Code != code || answer.Unread.Reason == "" ||
-		answer.Setting != "" || answer.Bands != nil || answer.First != "" || answer.Holders != nil || answer.ReadSet.Issues != nil || answer.ReadSet.Projects != nil || answer.HiddenInputs {
+		answer.Bands != nil || answer.First != "" || answer.Holders != nil || answer.ReadSet.Issues != nil || answer.ReadSet.Projects != nil || answer.HiddenInputs {
 		t.Fatalf("answer = %+v, unread = %+v, want only unread %q", answer, answer.Unread, code)
 	}
 }

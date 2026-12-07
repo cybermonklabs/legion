@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"os"
@@ -308,11 +309,7 @@ func (w *rankWindow) verdicts(what string, want func(map[int]rankVerdict) bool, 
 }
 
 func rankVerdictsText(verdicts map[int]rankVerdict) string {
-	numbers := make([]int, 0, len(verdicts))
-	for n := range verdicts {
-		numbers = append(numbers, n)
-	}
-	slices.Sort(numbers)
+	numbers := slices.Sorted(maps.Keys(verdicts))
 	parts := make([]string, len(numbers))
 	for i, n := range numbers {
 		parts[i] = fmt.Sprintf("#%d %s", n, verdicts[n])

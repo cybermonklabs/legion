@@ -44,7 +44,7 @@ type deliveryRankProof struct {
 
 // rankStep is one step of the proof. Its name starts with the id of the check it serves: the
 // checks of INFRA-6648's Verification document (c-one-order, c-returned, c-own-place,
-// c-dependencies, c-across, c-no-setting, c-unread), and the reader release's own checks it still
+// c-dependencies, c-across, c-unread, c-no-setting), and the reader release's own checks it still
 // proves (c-event, c-unread, c-compat, c-scope, c-release). base asks for the archived pre-reader
 // build (buildBase), and cli for the branch's `legion` executable.
 type rankStep struct {
@@ -584,6 +584,18 @@ func (p *deliveryRankProof) cliStateOf(legion string, r *rankProject) api.State 
 	return state
 }
 
+// cliText is `legion state` of r's daemon, read with the branch's `legion`.
+func (p *deliveryRankProof) cliText(r *rankProject) string {
+	p.t.Helper()
+	return p.cliTextOf(p.legion, r)
+}
+
+// cliTextOf is `legion state` of r's daemon, read with the executable legion.
+func (p *deliveryRankProof) cliTextOf(legion string, r *rankProject) string {
+	p.t.Helper()
+	return rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, legion, "state")
+}
+
 // cliActive holds that `legion state --json` lists exactly want under admission.active.
 func (p *deliveryRankProof) cliActive(r *rankProject, want ...scratchIssue) {
 	p.t.Helper()
@@ -633,7 +645,7 @@ func (p *deliveryRankProof) cliLineOf(legion string, r *rankProject, setting rec
 		}
 		p.note("legion state --json: %s: %q", key, line.Reason)
 	}
-	text := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, legion, "state")
+	text := p.cliTextOf(legion, r)
 	said := "rank: " + strings.ReplaceAll(string(setting), "_", " ") + ", read "
 	var saying, block bool
 	var listed []string
@@ -728,7 +740,7 @@ func (p *deliveryRankProof) checkHolderSlots(r *rankProject, first string, below
 	if below == 1 {
 		reason = fmt.Sprintf("1 holder ranks below %s, which waits for a slot.", first)
 	}
-	text := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state")
+	text := p.cliText(r)
 	prefix := fmt.Sprintf("slots: %d of %d in use (0 P0): ", len(holding), len(holding))
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
@@ -753,7 +765,7 @@ func (p *deliveryRankProof) checkUncountedSlots(r *rankProject) {
 		p.t.Fatalf("legion state --json slots = %+v, want no first waiter and no count without a current decision", slots)
 	}
 	const waits = "The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
-	text := rankRun(p.t, p.root, "env", "LEGION_DAEMON_URL="+r.d.base, p.legion, "state")
+	text := p.cliText(r)
 	for line := range strings.SplitSeq(text, "\n") {
 		if line = strings.TrimSpace(line); !strings.HasPrefix(line, "slots: ") {
 			continue

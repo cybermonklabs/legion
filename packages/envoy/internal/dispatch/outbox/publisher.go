@@ -1974,7 +1974,7 @@ func payloadSummary(event model.Event, slug string) string {
 		detail = payloadString(event.Payload, "body")
 	case strings.HasPrefix(event.Type, "comment."), strings.HasPrefix(event.Type, "suggestion."):
 		detail = payloadString(event.Payload, "body")
-	case event.Type == "project.updated" && event.Actor.Kind == deliveryrank.CutoverActor.Kind && event.Actor.ID == deliveryrank.CutoverActor.ID:
+	case event.Type == "project.updated" && event.Actor.SameAs(deliveryrank.CutoverActor):
 		// The delivery-rank cutover's event carries the project row as every project.updated does,
 		// so its summary names the rule that changed (api.DeliveryRankCutover).
 		detail = deliveryrank.CutoverSummary

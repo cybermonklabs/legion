@@ -3,6 +3,7 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -80,11 +81,7 @@ func LoadWindowSnapshot(ctx context.Context, db windowStore, repo string, now ti
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}
-	ranked := make([]string, 0, len(ranks.Ranked))
-	for key := range ranks.Ranked {
-		ranked = append(ranked, key)
-	}
-	rows, err := tx.Query(ctx, windowPrioritiesQuery, ranked)
+	rows, err := tx.Query(ctx, windowPrioritiesQuery, slices.Collect(maps.Keys(ranks.Ranked)))
 	if err != nil {
 		return mergewindow.Snapshot{}, err
 	}

@@ -85,13 +85,15 @@ const deliveryRankCutoverLockWait = "500ms"
 // A daemon of INFRA-7240's release discards a decision it read before the cutover once it hears
 // that event, since the decision's read set holds an earlier sequence of the project. The hook
 // answers the publish of those events, for the announcer to run once the transaction has
-// committed.
+// committed. Before it returns, wherever the transaction continues, it sets lock_timeout back to
+// what the transaction held before the bound, so the announcer's statements after it wait as they
+// did before it.
 func DeliveryRankCutover(deps Deps) func(ctx context.Context, tx pgx.Tx) (func(), error) {
 	s := &server{deps: deps}
 	return s.cutDeliveryRankOver
 }
 
-func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx) (func(), error) {
+func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx) (committed func(), err error) {
 	var made bool
 	if err := tx.QueryRow(ctx, deliveryRankCutoverMade).Scan(&made); err != nil {
 		return nil, fmt.Errorf("read whether the delivery rank cutover is made: %w", err)
@@ -99,9 +101,24 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx) (func(), er
 	if made {
 		return nil, nil
 	}
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, deliveryRankCutoverLockWait); err != nil {
+	var previous string
+	bound := &pgx.Batch{}
+	bound.Queue(`select current_setting('lock_timeout')`).QueryRow(func(row pgx.Row) error {
+		return row.Scan(&previous)
+	})
+	bound.Queue(`select set_config('lock_timeout', $1, true)`, deliveryRankCutoverLockWait)
+	if err := tx.SendBatch(ctx, bound).Close(); err != nil {
 		return nil, fmt.Errorf("bound the delivery rank cutover's lock waits: %w", err)
 	}
+	defer func() {
+		// A failed statement leaves the transaction aborted, and the announcer rolls it back.
+		if tx.Conn().PgConn().TxStatus() != 'T' {
+			return
+		}
+		if _, restore := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, previous); restore != nil && err == nil {
+			committed, err = nil, fmt.Errorf("restore lock_timeout after the delivery rank cutover: %w", restore)
+		}
+	}()
 	rows, err := tx.Query(ctx, `select project from legion_settings order by project`)
 	if err != nil {
 		return nil, fmt.Errorf("read the projects that have a Legion setting: %w", err)
