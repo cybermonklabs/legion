@@ -22,7 +22,7 @@ func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 	quote := func(blocks ...*Node) *Node { return &Node{Type: "blockquote", Children: blocks} }
 	// item is a tight list item as both readers read one, under a bullet or a number.
 	item := func(blocks ...*Node) *Node {
-		return &Node{Type: "list_item", Attrs: Attrs{"label": "•", "listType": "bullet", "checked": nil, "spread": false}, Children: blocks}
+		return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Null[bool](), Spread: Some(false)}}, Children: blocks}
 	}
 
 	// A spanPlace holds the paragraph `a ` and a code span, and writes that paragraph's line, line,
@@ -40,7 +40,7 @@ func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 		{
 			"in an ordered list item",
 			func(p *Node) *Node {
-				return doc(&Node{Type: "ordered_list", Attrs: Attrs{"order": float64(1), "spread": false}, Children: []*Node{item(p)}})
+				return doc(&Node{Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{item(p)}})
 			},
 			func(line string) string { return "1. " + line + "\n" },
 		},
@@ -48,8 +48,8 @@ func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 			"in a footnote definition",
 			func(p *Node) *Node {
 				return doc(
-					paragraph(text("x"), &Node{Type: "footnote_reference", Attrs: Attrs{"label": "1"}}),
-					&Node{Type: "footnote_definition", Attrs: Attrs{"label": "1"}, Children: []*Node{p}},
+					paragraph(text("x"), &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("1")}}}),
+					&Node{Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("1")}}, Children: []*Node{p}},
 				)
 			},
 			func(line string) string { return "x[^1]\n\n[^1]: " + line + "\n" },
@@ -142,7 +142,7 @@ func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 		return doc(container(paragraph(text(words), code(value), text(after))))
 	}
 	bullets := func(blocks ...*Node) *Node {
-		return &Node{Type: "bullet_list", Attrs: Attrs{"spread": false}, Children: []*Node{item(blocks...)}}
+		return &Node{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(false)}}, Children: []*Node{item(blocks...)}}
 	}
 	for _, test := range []struct {
 		name     string

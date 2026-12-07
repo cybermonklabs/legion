@@ -34,9 +34,9 @@ func TestASuggestionInsideAShortRowPadsEachShortRowAtItsEnd(t *testing.T) {
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, "| H1 | H2 |\n| --- | --- |\n| A | B |\n| X | x |\n| YQ | y |\n| C | D |\n")
 			shortenLiveRows(t, service, artifactID, 2, 3)
-			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "Q", pmdoc.Attrs{
-				"id": "s1", "by": "user:bob", "kind": test.kind,
-			})
+			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "Q", pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{
+				ID: pmdoc.Some("s1"), By: pmdoc.Some("user:bob"), Kind: pmdoc.Some(test.kind),
+			}})
 			assertLiveRowWidths(t, service, artifactID, 2, 2, 1, 1, 2)
 
 			if err := test.decide(service, artifactID); err != nil {
@@ -63,9 +63,7 @@ func TestRejectingAnInsertIntoTheHeaderRowPadsOnlyThatRowAtItsStart(t *testing.T
 	seedServiceText(t, service, artifactID, "Intro QQ\n\n| ZZH1 | H2 |\n| --- | --- |\n| A | B |\n| X | x |\n")
 	shortenLiveRows(t, service, artifactID, 2)
 	for _, run := range []string{"QQ", "ZZ"} {
-		browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, pmdoc.Attrs{
-			"id": "s1", "by": "user:bob", "kind": "insert",
-		})
+		browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, testInsertMarkAttrs("s1", "user:bob"))
 	}
 	assertLiveRowWidths(t, service, artifactID, 2, 2, 1)
 

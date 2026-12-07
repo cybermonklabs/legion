@@ -29,8 +29,10 @@ var tscTriggers = []string{"package.json", "bun.lock", "tsconfig*.json"}
 // reason. packages/dispatch/tsconfig.json is no entry: it is a solution, which the report reads as
 // one and checks nothing of (tscConfig).
 var tscExcluded = map[string]string{
-	"docs/site/tsconfig.json":              "it includes .astro/types.d.ts, which `astro sync` writes in the docs job, so the program does not compile from the tree alone",
-	"packages/dispatch/tsconfig.base.json": "it holds the options the package's programs extend and no file list, so read alone its default include opens the whole package as one program",
+	"docs/site/tsconfig.json":                                                   "it includes .astro/types.d.ts, which `astro sync` writes in the docs job, so the program does not compile from the tree alone",
+	"packages/dispatch/tsconfig.base.json":                                      "it holds the options the package's programs extend and no file list, so read alone its default include opens the whole package as one program",
+	"tools/moves/internal/transform/testdata/specifiers/tsconfig.json":          "it is a fixture of legion-carry's specifier pass, whose imports name missing and ambiguous files on purpose, so it is no program",
+	"tools/moves/internal/transform/testdata/specifiers/suffixes/tsconfig.json": "it is a fixture of legion-carry's specifier pass, whose imports name missing and ambiguous files on purpose, so it is no program",
 }
 
 // tscFlags are on the command line, so a tsconfig cannot turn them off. --strict changes no count

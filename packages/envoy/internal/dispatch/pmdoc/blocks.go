@@ -15,7 +15,7 @@ func findBlock(doc *Node, blockID string) ([]int, Range, bool) {
 	var found []int
 	var r Range
 	walk(doc, func(node *Node, path []int, pos, end int) bool {
-		if node.Type == "doc" || isInlineNodeType(node.Type) || node.Attrs[BlockIDAttr] != blockID {
+		if id, held := node.Attrs.BlockID.Get(); node.Type == "doc" || isInlineNodeType(node.Type) || !held || id != blockID {
 			return true
 		}
 		found = append([]int(nil), path...)
@@ -48,7 +48,7 @@ func (d ValidDocument) BlockDescendantIDs(blockID string) ([]string, error) {
 	var collect func(*Node)
 	collect = func(node *Node) {
 		if !isInlineNodeType(node.Type) {
-			if id, _ := node.Attrs[BlockIDAttr].(string); id != "" {
+			if id := node.ID(); id != "" {
 				ids = append(ids, id)
 			}
 		}
@@ -80,7 +80,7 @@ func (d ValidDocument) TableDescendantIDs() (map[string][]string, error) {
 	var descendants func(*Node, *[]string, map[string]struct{})
 	descendants = func(node *Node, ids *[]string, seen map[string]struct{}) {
 		if !isInlineNodeType(node.Type) {
-			if id, _ := node.Attrs[BlockIDAttr].(string); id != "" {
+			if id := node.ID(); id != "" {
 				if _, duplicate := seen[id]; !duplicate {
 					seen[id] = struct{}{}
 					*ids = append(*ids, id)
@@ -95,7 +95,7 @@ func (d ValidDocument) TableDescendantIDs() (map[string][]string, error) {
 		if node.Type != "table" {
 			return true
 		}
-		tableID, _ := node.Attrs[BlockIDAttr].(string)
+		tableID := node.ID()
 		if tableID == "" {
 			return true
 		}
@@ -214,10 +214,7 @@ func keptBlocks(node *Node, held map[string]struct{}) []*Node {
 		return nil
 	case isList(node), node.Type == "list_item" && kept[0].Type == "paragraph":
 		shell := &Node{Type: node.Type, Attrs: cloneAttrs(node.Attrs), Children: kept}
-		if shell.Attrs == nil {
-			shell.Attrs = Attrs{}
-		}
-		shell.Attrs[BlockIDAttr] = mintBlockID()
+		shell.SetID(mintBlockID())
 		return []*Node{shell}
 	case node.Type == "list_item" && !slices.ContainsFunc(kept, func(block *Node) bool { return !isList(block) }):
 		var items []*Node
@@ -374,7 +371,7 @@ func marksInNodes(nodes []*Node) []MarkRef {
 				if !strings.HasPrefix(mark.Type, "proof") && mark.Type != "dispatchAsk" {
 					continue
 				}
-				id, _ := mark.Attrs["id"].(string)
+				id := mark.Attrs.ID().Value()
 				if id == "" {
 					continue
 				}
@@ -405,10 +402,12 @@ func marksInNodes(nodes []*Node) []MarkRef {
 // removal of a block. This matches the browser editor's repair after an edit, paste, undo or redo
 // (packages/proof-editor/src/table-editing.ts).
 //
-// New cells use their row's cell kind and their column's alignment from the widest row. A missing
-// alignment stays absent, rather than taking fixTables' default left alignment, so rendering the
-// table keeps each column's alignment. The shared write budget refuses excessive padding before
-// any empty cells are allocated. Blocks outside first through last are not walked or cloned.
+// New cells use their row's cell kind and the default cell attributes, with the alignment of the
+// widest row's cell in their column (emptyTableCell): a held, null or malformed alignment is
+// copied as it is, and a cell without one gives a null alignment, which the renderer writes as
+// `---`, no alignment, so rendering the table keeps each column's alignment. The shared write
+// budget refuses excessive padding before any empty cells are allocated. Blocks outside first
+// through last are not walked or cloned.
 func PadTables(doc *Node, first, last int, cut CutRows, budget *WriteBudget) (*Node, error) {
 	rows := shortenedRows{cut.start.shortened(), cut.end.shortened(), cut.header.shortened()}
 	out := &Node{Type: doc.Type, Attrs: doc.Attrs, Children: append([]*Node(nil), doc.Children...)}
@@ -504,12 +503,7 @@ func padTable(table *Node, shortened shortenedRows, budget *WriteBudget) error {
 		}
 		cells := make([]*Node, 0, width-widths[index])
 		for range width - widths[index] {
-			alignment := widest.Children[column].Attrs["alignment"]
-			cells = append(cells, &Node{
-				Type:     kind,
-				Attrs:    Attrs{"alignment": alignment, "colspan": 1, "colwidth": nil, "rowspan": 1},
-				Children: []*Node{{Type: "paragraph"}},
-			})
+			cells = append(cells, emptyTableCell(kind, widest.Children[column]))
 			column++
 		}
 		if atStart {
@@ -746,7 +740,7 @@ func listItemRemoval(parent *Node, textblockPath []int) (removePath []int, hoist
 	case len(rest) == 1 && (rest[0].Type == "bullet_list" || rest[0].Type == "ordered_list"):
 		return parentPath, true, nil
 	default:
-		id, _ := parent.Attrs[BlockIDAttr].(string)
+		id := parent.ID()
 		return nil, false, fmt.Errorf(`%w: %w; delete {block:%q} removes the item with its content`, ErrSchema, ErrListItemContent, id)
 	}
 }
@@ -791,7 +785,7 @@ func (d ValidDocument) MoveBlock(blockID string, target Range, after bool) (*Nod
 		// wherever in it a browser edit left it (keepsAnyOrder).
 		if parent := nodeAtPath(doc, path[:len(path)-1]); AdmitsAfterContent(parent.Type, node.Type) {
 			noun := BlockNoun(parent.Type)
-			return nil, fmt.Errorf("%w: %s %q moves only with the %s %q holding it; move that %s", ErrSchema, node.Type, blockID, noun, blockIDOf(parent), noun)
+			return nil, fmt.Errorf("%w: %s %q moves only with the %s %q holding it; move that %s", ErrSchema, node.Type, blockID, noun, parent.ID(), noun)
 		}
 		return nil, fmt.Errorf("%w: %s %q cannot stand beside the anchor's block; move its enclosing block", ErrSchema, node.Type, blockID)
 	}

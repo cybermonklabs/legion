@@ -30,7 +30,7 @@ type MarkSpec struct {
 	Kind  MarkKind
 	ID    string
 	By    model.Actor
-	Attrs pmdoc.Attrs
+	Attrs *pmdoc.MarkAttrs
 }
 
 // MarkReply is a reply projected to Proof's stored-mark format.
@@ -73,13 +73,14 @@ func ActorRef(actor model.Actor) string {
 
 func (m MarkSpec) pmMark() pmdoc.Mark {
 	if m.Attrs != nil {
-		return pmdoc.Mark{Type: string(m.Kind), Attrs: m.Attrs}
+		return pmdoc.Mark{Type: string(m.Kind), Attrs: *m.Attrs}
 	}
-	attrs := pmdoc.Attrs{"id": m.ID, "by": ActorRef(m.By)}
+	id, by := pmdoc.Some(m.ID), pmdoc.Some(ActorRef(m.By))
+	var core pmdoc.CoreMarkAttrs = pmdoc.RecordMarkAttrs{ID: id, By: by}
 	if m.Kind == MarkSuggestion {
-		attrs["kind"] = "replace"
+		core = pmdoc.SuggestionMarkAttrs{ID: id, By: by, Kind: pmdoc.Some("replace")}
 	}
-	return pmdoc.Mark{Type: string(m.Kind), Attrs: attrs}
+	return pmdoc.Mark{Type: string(m.Kind), Attrs: pmdoc.MarkAttrs{Core: core}}
 }
 
 // Anchored is what an inline mark anchors to: the text it covers and the stable block that
@@ -287,7 +288,7 @@ func (s *Service) SuggestionKind(ctx context.Context, artifactID, id string) (st
 	if err != nil {
 		return "", err
 	}
-	attrs, found := pmdoc.MarkAttrs(tree, string(MarkSuggestion), id)
+	attrs, found := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 	if !found {
 		return "", ErrAnchorMissing
 	}
@@ -358,7 +359,7 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		if !ok {
 			return ErrAnchorOrphaned
 		}
-		attrs, ok := pmdoc.MarkAttrs(tree, string(MarkSuggestion), id)
+		attrs, ok := pmdoc.FindMarkAttrs(tree, string(MarkSuggestion), id)
 		if !ok {
 			return fmt.Errorf("%w: suggestion mark %q has no attributes", ErrDocSchema, id)
 		}
@@ -439,7 +440,8 @@ func (s *Service) applySuggestion(ctx context.Context, artifactID, id, replaceWi
 		if inline {
 			anchors, spans := pmdoc.MarksCovering(tree, range_)
 			pmdoc.AddMarks(replacement, slices.DeleteFunc(anchors, func(mark pmdoc.Mark) bool {
-				return mark.Type == string(MarkSuggestion) && mark.Attrs["id"] == id
+				markID, held := mark.Attrs.ID().Get()
+				return mark.Type == string(MarkSuggestion) && held && markID == id
 			}))
 			pmdoc.AddSpanMarks(replacement, pmdoc.WithoutWholeLinkWrittenAsItsText(tree, spans, range_))
 		}
@@ -528,14 +530,17 @@ func refuseBrokenAsks(before, after *pmdoc.Node) error {
 	return nil
 }
 
-func suggestionKind(attrs pmdoc.Attrs, id string) (string, error) {
-	value, ok := attrs["kind"]
-	if !ok {
+func suggestionKind(attrs pmdoc.MarkAttrs, id string) (string, error) {
+	suggestion, _ := attrs.Core.(pmdoc.SuggestionMarkAttrs)
+	kind, held := suggestion.Kind.Get()
+	if !held {
+		if value, malformed := attrs.MalformedSuggestionKind(); malformed {
+			return "", fmt.Errorf("%w: suggestion mark %q kind is %T", ErrDocSchema, id, value)
+		}
+		if suggestion.Kind.Present() {
+			return "", fmt.Errorf("%w: suggestion mark %q kind is <nil>", ErrDocSchema, id)
+		}
 		return "replace", nil
-	}
-	kind, ok := value.(string)
-	if !ok {
-		return "", fmt.Errorf("%w: suggestion mark %q kind is %T", ErrDocSchema, id, value)
 	}
 	switch kind {
 	case "replace", "delete", "insert":
