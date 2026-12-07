@@ -18,7 +18,7 @@ No Legion check compares the head that merges with a review's head.
 Whether another push after a review needs a new review is the repository's own rule.
 Never rebase the branch or make another branch or bookmark.
 Retro writes no handoff.
-In the workspace retro itself changes nothing.
+In the workspace retro changes nothing.
 Outside it, retro writes only step 4's `mktemp -d` directory, the PR body, the Dispatch comment and message, and, with no reviewer step, the review-thread replies and resolutions of step 1.
 It sets no GitHub or Dispatch label: Legion keeps phase state in the daemon.
 What the work taught is a `dispatch comment` for the skill librarian; no role writes to `docs/solutions/`.
@@ -36,7 +36,7 @@ send the command and its output to the architect's topic on your `Legion address
 
 ## Steps
 
-1. **Read the evidence**: the issue, the results of its checks (`dispatch results --issue <issue>`), the PR, and the thread of each plan task in `plan.md`.
+1. **Read the evidence**: the issue, its check results (`dispatch results --issue <issue>`), the PR, and the thread of each plan task in `plan.md`.
    Also read the tester's handoff (`dispatch handoff-read --issue <issue> --phase test`) where it has a tester step.
    Read the GitHub review of the last worker step's head where it has a reviewer step.
    A step of a role of the deployment writes no handoff: `dispatch steps --issue <issue>` shows how its runs ended.
@@ -70,7 +70,7 @@ send the command and its output to the architect's topic on your `Legion address
    When no point qualifies, write no comment.
 
 4. **Update the PR body** per `skill://legion-retro/references/pr-body-content.md`: the lines the repository derives from changed paths, where it derives any.
-   With no reviewer step, record step 1's bot threads in `Threads` at the head you found, and bring `Not proven / risk` up to date from the tester's handoff where the task has one, naming each check whose run has not concluded (`skill://legion-worker/references/pr-body.md`, "The brief for the human").
+   With no reviewer step, record step 1's bot threads in `Threads` at the head you found, and update `Not proven / risk` from the tester's handoff where the task has one, naming each check whose run has not concluded (`skill://legion-worker/references/pr-body.md`, "The brief for the human").
 
 5. **Post one Dispatch message on the issue**, at most 32,000 characters (never a `gh issue` write):
 
@@ -78,7 +78,7 @@ send the command and its output to the architect's topic on your `Legion address
    dispatch message --issue '<KEY>' --body-file - <<'EOF'
    ## Retro Complete
 
-   **Learnings:** the comment of step 3 (`dispatch://<KEY>/comment/<id>`), or none: <why no point qualified>.
+   **Learnings:** The retro comment records <what agents should do differently, in plain words> (dispatch://<KEY>/comment/<id>), or none: <why no point qualified>.
 
    **Key takeaways:**
    - <one to three reusable lessons>
@@ -107,9 +107,9 @@ send the command and its output to the architect's topic on your `Legion address
 
 ## Before you complete
 
-- Except beside the merge, `jj -R "$LEGION_WORKSPACE" diff --from "legion/${LEGION_ISSUE:?}@origin" --to @ --name-only` lists nothing, and the pull request head is unchanged.
+- Except beside the merge, `jj -R "$LEGION_WORKSPACE" diff --from "legion/${LEGION_ISSUE:?}@origin" --to @ --name-only` lists nothing, and the PR head is unchanged.
 
-- Beside the merge, you made no commit and pushed nothing of your own.
+- Beside the merge, you made and pushed no commit of your own.
 
 - The message is posted, and so is step 3's comment where a point qualified.
 
