@@ -243,14 +243,14 @@ export const ApprovalPathRequest = z.strictObject({
 });
 export type ApprovalPathRequest = z.infer<typeof ApprovalPathRequest>;
 /** The forms of the glue through which the replay's Dispatch parser answers a refusal as
- * Dispatch's routes answer it (dispatch-blocks.ts GLUE_SOURCES): each the call of Dispatch's own
+ * Dispatch's routes answer it (dispatch-blocks-glue.ts GLUE_SOURCES): each the call of Dispatch's own
  * mapping, `writeHandlerError`, as the api package of the commit the parser is built at declares
  * it, with the request or without it. */
 const PARSER_GLUE_FORMS = ["writeHandlerError(w, r, err)", "writeHandlerError(w, err)"] as const;
 export const parserGlue = z.enum(PARSER_GLUE_FORMS);
 export type ParserGlue = z.infer<typeof parserGlue>;
 /** The forms of the docs glue through which the replay's Dispatch parser answers the steps of a
- * write that read the text alone (dispatch-blocks.ts DOCS_GLUE_SOURCES): the one for a docs package
+ * write that read the text alone (dispatch-blocks-glue.ts DOCS_GLUE_SOURCES): the one for a docs package
  * that declares SeedRendering, ReplacementRendering, refuseCICheckText and introducedCIChecks, and
  * the one for a docs package that declares none of them, which calls the steps SeedText and
  * ReplaceText run there and leaves out the rule of a check block's own attributes, which such a
@@ -261,7 +261,7 @@ const PARSER_DOCS_GLUE_FORMS = [
 ] as const;
 export const parserDocsGlue = z.enum(PARSER_DOCS_GLUE_FORMS);
 export type ParserDocsGlue = z.infer<typeof parserDocsGlue>;
-/** What the served checkout's api and model packages declare (dispatch-blocks.ts parserDeclarations):
+/** What the served checkout's api and model packages declare (dispatch-blocks-glue.ts parserDeclarations):
  * the role-name refusal, spec-writer check, role-file conversion, file-precondition refusal and
  * file-version tokens. */
 export const ParserDeclarations = z.strictObject({
