@@ -352,12 +352,14 @@ sessions. The request names that turn, so a late request cannot stop the next on
 confirms the stop when the turn ends. A build that does not let the plugin abort a turn reports
 that Stop is unavailable.
 
-Stop does not remove messages already in Oh My Pi's queue. A queued Send starts a new turn when
-the stopped turn ends. A queued follow-up waits for the next turn. A Send the plugin still holds,
-because Dispatch has not answered its accept yet, is withdrawn instead: the plugin records the
-withdrawal on disk before the stop's answer names it, Dispatch marks the Send **Not run**, and no
-later answer of its accept, frame of it or restart hands it to Oh My Pi. You can also send a new
-message to the same session after a stop.
+Stop does not remove queued messages. A queued Send starts a new turn when the stopped turn
+ends. A queued follow-up waits for the next turn. You can also send a new message to the same
+session after a stop.
+
+A Send the plugin still holds, because Dispatch has not answered its accept yet, is withdrawn by
+a stop: the plugin records the withdrawal on disk before the stop's answer names it, Dispatch
+marks the Send **Not run**, and no later answer of its accept, frame of it or restart hands it to
+Oh My Pi.
 
 ## The live view after a restart
 

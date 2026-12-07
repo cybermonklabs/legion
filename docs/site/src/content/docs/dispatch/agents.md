@@ -462,8 +462,7 @@ If a different row holds focus, it keeps focus.
 - **Not run** means a stop removed a queued message before the session ran it. The message keeps
   that mark when anyone opens the conversation again. **Send again** sends its text as a new
   message in the current **Send as** mode. On an Oh My Pi session too, a stop withdraws a Send
-  that had not reached the session yet, and the live view marks it **Not run**; a Send already in
-  Oh My Pi's own queue still runs once the stopped turn ends.
+  that had not reached the session yet, and the live view marks it **Not run**.
 - Each message you sent that Dispatch has not made yet shows as its own turn at the end of the
   thread: **Sending…**, then, past 30 seconds, **Still sending** with **Stop trying**. A refused or
   stopped one shows the reason with **Retry** and **Discard**. Once Dispatch makes it, the stored
