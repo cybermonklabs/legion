@@ -13,20 +13,22 @@ import { replaceQueryData } from "../../api/query-client";
 import type { AccessGroup, ProjectAccess, ProjectAgentToken } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import {
+  switchOffBg,
+  switchOnBg,
+  switchThumbBg,
+  textMutedOnCanvas,
+  textPrimaryOnSurface,
+} from "../../theme/classes";
+import {
   borderDefault,
   card,
   dangerText,
   inputClasses,
   secondaryButtonCompact,
-  switchOffBg,
-  switchOnBg,
-  switchThumbBg,
-  textMutedOnCanvas,
   textPrimaryOnCanvas,
-  textPrimaryOnSurface,
   textSecondaryOnCanvas,
   textSecondaryOnSurface,
-} from "../../theme/classes";
+} from "../../theme/shell-classes";
 import { Timestamp } from "../refs/Timestamp";
 import { GROUPS_HEADING_ID } from "../settings/GroupsSection";
 import { useKeyedWrite } from "../writes/useKeyedWrite";

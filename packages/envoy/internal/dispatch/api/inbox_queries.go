@@ -17,18 +17,26 @@ import (
 // recursion over `comments`, so the two can be read against each other; query_plan_test.go pins
 // both from there.
 
-// loadInboxAskEdits reads the edits of each ask askIDs names, oldest first, keyed by the ask's
-// canonical id (loadAskEdits reads one ask's through it): the asks are read under row security,
-// and their ask.edited events through dispatch_ask_edit_events, an owner lookup given each ask's
-// id alone (plan D6, form F2), each event read by its id.
-func (s *server) loadInboxAskEdits(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskEdit, error) {
+// loadAskEditsByAsk reads every rewording of each listed ask back from its ask.edited events,
+// oldest first, keyed by ask id; an ask never edited gets an empty slice. At the present it reads
+// askEditsStatement; at a cut, the events askEventsSource gives, so a read at a cut reads each
+// ask's events through that ask's own index.
+func (s *server) loadAskEditsByAsk(ctx context.Context, q queryer, askIDs []string) (map[string][]model.AskEdit, error) {
 	edits := make(map[string][]model.AskEdit, len(askIDs))
 	for _, askID := range askIDs {
 		edits[askID] = []model.AskEdit{}
 	}
-	rows, err := q.Query(ctx, inboxAskEditsStatement, askIDs)
+	statement := askEditsStatement
+	if from, atCut := askEventsSource(ctx); atCut {
+		statement = `
+		select e.payload->>'id', e.payload->'previous', e.payload->'edited_by', e.created_at
+		from ` + from + `
+		where e.type = 'ask.edited'
+		order by e.payload->>'id', e.id`
+	}
+	rows, err := q.Query(ctx, statement, askIDs)
 	if err != nil {
-		return nil, fmt.Errorf("load inbox ask edits: %w", err)
+		return nil, fmt.Errorf("load ask edits: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
@@ -36,26 +44,29 @@ func (s *server) loadInboxAskEdits(ctx context.Context, q queryer, askIDs []stri
 		var previous, editedBy []byte
 		var at time.Time
 		if err := rows.Scan(&askID, &previous, &editedBy, &at); err != nil {
-			return nil, fmt.Errorf("scan inbox ask edit: %w", err)
+			return nil, fmt.Errorf("scan ask edit: %w", err)
 		}
 		var edit model.AskEdit
 		if err := json.Unmarshal(previous, &edit.Previous); err != nil {
-			return nil, fmt.Errorf("decode inbox ask edit previous: %w", err)
+			return nil, fmt.Errorf("decode ask edit previous: %w", err)
 		}
 		if err := json.Unmarshal(editedBy, &edit.EditedBy); err != nil {
-			return nil, fmt.Errorf("decode inbox ask edit editor: %w", err)
+			return nil, fmt.Errorf("decode ask edit editor: %w", err)
 		}
 		edit.At = timestampValue(at)
 		edits[askID] = append(edits[askID], edit)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("load inbox ask edits: %w", err)
+		return nil, fmt.Errorf("load ask edits: %w", err)
 	}
 	return edits, nil
 }
 
-// inboxAskEditsStatement is loadInboxAskEdits' read, $1 the asks' ids (text[]).
-const inboxAskEditsStatement = `
+// askEditsStatement is loadAskEditsByAsk's read at the present, $1 the asks' ids (text[]): the
+// asks are read under row security, and their ask.edited events through dispatch_ask_edit_events,
+// an owner lookup given each ask's id alone (plan D6, form F2), each event read by its id, each
+// ask keyed by its canonical id.
+const askEditsStatement = `
 		select k.id::text, e.payload->'previous', e.payload->'edited_by', e.created_at
 		from asks k
 		cross join lateral public.dispatch_ask_edit_events(k.id::text) edit
@@ -120,7 +131,7 @@ func (s *server) loadAskThreads(ctx context.Context, who model.Actor, askIDs []s
 	if err != nil {
 		return nil, err
 	}
-	edits, err := s.loadInboxAskEdits(ctx, q, askIDs)
+	edits, err := s.loadAskEditsByAsk(ctx, q, askIDs)
 	if err != nil {
 		return nil, err
 	}

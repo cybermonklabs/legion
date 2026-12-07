@@ -6,9 +6,8 @@
  * (`heldField`), and through the commit after the write's answer (`useHeldThroughAnswer`).
  * `StepButton`, `PanelTrigger`, `QueryError`'s Retry and the pages' own pressed controls use it,
  * and `RefusableButton`'s `busy` holds by the same rule. The hold through a write's answer keeps
- * the armed hand-off of the press that started the write live while it is on (`holdHandOff`). A
- * control held with nothing to do - since before its press, or still once what answers its press
- * has ended - keeps no press live (`armHandOff`).
+ * the armed hand-off of the press that started the write live while it is on (`holdHandOff`).
+ * A control held with nothing to do keeps no press live (`armHandOff`).
  */
 import { useEffect, useState } from "react";
 

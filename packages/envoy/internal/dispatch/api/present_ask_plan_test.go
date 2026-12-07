@@ -30,8 +30,9 @@ import (
 // store's begin, storetest.Request, which sends the role and her settings), and under row
 // security it reads events by their primary key alone: an ask's events by its id are read by an
 // owner lookup the statement calls (plan D6, form F2 or F3), whose body is planned as its owner
-// runs it (setLocalRole), bound to the values the routes read here give it (lookupArguments), and
-// held to the same rules, since that plan is where the index is read now.
+// runs it (setLocalRole), under its own plan_cache_mode (lookupBodyExplained), bound to the values
+// the routes read here give it (lookupArguments) where that plan is made for them, and held to the
+// same rules, since that plan is where the index is read now.
 func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -102,10 +103,12 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 	// of a document's block links to the ask that the count of the ask's backlinks makes for each
 	// mention from a document (dispatch_block_refs_by_source, refs' heldByABlock), the ask as the
 	// target and a document's uuid as an edge writes it. No document of this test mentions the
-	// ask, so the probe runs for no row here, and the uuid is one no row holds.
+	// ask, so the probe runs for no row here, and the uuid is one no row holds. A lookup that runs
+	// its generic plan alone (dispatch_ask_opened_event_ids) is explained with none of them bound.
 	lookupArguments := map[string][]any{
 		"dispatch_ask_edit_events":      {ask.ID},
 		"dispatch_ask_answered_events":  {[]string{ask.ID}},
+		"dispatch_ask_opened_event_ids": {[]string{ask.ID}},
 		"dispatch_person_words_to":      {contracts.LegacyAgentSubject(asOfAgentSession), time.Now().Add(-24 * time.Hour)},
 		"dispatch_block_refs_by_source": {"ask", ask.ID, "00000000-0000-4000-8000-000000000000"},
 	}
@@ -140,10 +143,7 @@ func TestPresentAskReadsDoNotUseEventsAskState(t *testing.T) {
 				if !bound {
 					t.Fatalf("%s calls the owner lookup %s, which lookupArguments binds no values for, so the plan its index is read in goes unheld:\n%s", s.read.route, lookup, s.sql)
 				}
-				if err := q.QueryRow(ctx, "explain (format json) "+lookupBody(t, db, lookup), arguments...).Scan(&raw); err != nil {
-					t.Fatalf("%s: explain the body of %s: %v", s.read.route, lookup, err)
-				}
-				plans = append(plans, explaintest.OnePlan(t, raw))
+				plans = append(plans, explaintest.OnePlan(t, lookupBodyExplained(t, q, lookup, arguments)))
 			}
 			scansEvents := false
 			for _, plan := range plans {

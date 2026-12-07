@@ -18,9 +18,9 @@ import (
 	"github.com/reearth/ygo/crdt"
 	ygws "github.com/reearth/ygo/provider/websocket"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest/crafted"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -1388,6 +1388,10 @@ func TestRenderReuseARoomBehindTheHeadRendersThePublish(t *testing.T) {
 	artifactID := createDocument(t, database, "# First")
 	taskA, _ := newTestServiceInstance(t, database)
 	taskB, _ := newTestServiceInstance(t, storetest.SecondProcess(t, database))
+	// The check reads task A's room after waits a loaded runner can stretch past ygo's idle window,
+	// and no peer marks the room in use while it waits, so hold both services' rooms resident.
+	holdRoomsResident(t, taskA)
+	holdRoomsResident(t, taskB)
 	sh := watchRenders(t, taskA, artifactID)
 	seedServiceText(t, taskA, artifactID, renderReuseDocument())
 	if err := taskA.warmLiveDocument(context.Background(), artifactID); err != nil {
@@ -1836,7 +1840,7 @@ func TestRenderReuseAnUnreadableAskBlockKeepsTheRoomsAskAuthors(t *testing.T) {
 	replica.mu.Lock()
 	ask := topLevelAskElement(t, replica.fragment)
 	replica.doc.Transact(func(txn *crdt.Transaction) {
-		docstest.WriteDeepChain(txn, &ask.YXmlFragment, pmdoc.MaxTreeDepth+1, "deeper than the schema nests")
+		crafted.WriteDeepChain(txn, &ask.YXmlFragment, pmdoc.MaxTreeDepth+1, "deeper than the schema nests")
 	})
 	replica.mu.Unlock()
 

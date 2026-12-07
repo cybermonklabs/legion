@@ -8,7 +8,6 @@ import (
 	"net/url"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -63,7 +62,7 @@ func listedRow(rows []model.IssueSummary, key string) (model.IssueSummary, bool)
 // priority is deleted after the cut. At the present the issue advances nothing, because a gone
 // priority is no priority. At the cut the priority was live, so the issue read and the listing
 // show the advance as it stood, and the listing's advances filter finds the issue. The state at
-// the cut is the priority's newest state tuple at the cut (prioritiesLiveAtCutTerm), not the
+// the cut is the priority's newest state tuple at the cut (prioritystore.PrioritiesLiveAtCut), not the
 // state that priority_nodes holds now.
 func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 	t.Parallel()
@@ -74,7 +73,7 @@ func TestAPriorityDeletedAfterTheCutIsAdvancedAtTheCut(t *testing.T) {
 	issue := asOfIssue(t, handler, map[string]any{"project": project, "title": "Advance a priority", "advances": []string{priority}})
 	settle()
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, handler, http.MethodDelete, "/api/v1/priorities/"+priority, nil, "alice")
 	settle()
 
@@ -148,7 +147,7 @@ func TestAComponentAttachmentChangedAfterTheCutReadsAsItStoodThen(t *testing.T) 
 	ownExplicit := create("Its own attachment is explicit at the cut", map[string]any{"components": platform})
 	settle()
 	cut := databaseCut(t, database)
-	time.Sleep(5 * time.Millisecond)
+	awaitDatabasePast(t, database, cut.Time())
 	for _, key := range []string{ownNone, noneParent, explicitParent, ownExplicit} {
 		asOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key,
 			map[string]any{"components": map[string]any{"mode": "explicit", "ids": []string{"api"}}}, "alice")

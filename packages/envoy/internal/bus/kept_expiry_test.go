@@ -12,7 +12,7 @@ import (
 // exactly as Dispatch's outbox wrote it: the first keep is the id the listener keeps the same
 // message under, a later one adds its attempt, and every id the outbox did not write that way -
 // another key's, another role's, another form's of the same role, a takeover's own, a malformed
-// attempt - reads as the first. A copy's id names the kept subject of its form (D8), so a private
+// attempt - reads as the first. A copy's id names the kept subject of its form, so a private
 // project's copy (private.<P>.<kept subject>) has an id of its own, which reads back the same way.
 func TestAKeptCopysAttemptIsReadBackFromItsMessageID(t *testing.T) {
 	t.Parallel()

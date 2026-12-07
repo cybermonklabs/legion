@@ -209,6 +209,7 @@ const updatedIssue = z.looseObject({
   components: components.optional(),
   repo: issueFields.repo.optional(),
   resolved_repo: issueFields.resolved_repo.optional(),
+  due_date: issueFields.due_date,
   labels: issueFields.labels.nullish(),
   blocked_by: issueFields.blocked_by.nullish(),
   advances: z.array(advance).nullable().optional(),
@@ -219,13 +220,16 @@ const updatedIssue = z.looseObject({
 export const WRITE_ROWS = {
   /** `issueCommand` reads `project` on a created issue's check lines (`relatedCheckLines`, which
    *  prints it where no check was made), so the row names it. It reads `components` only inside
-   *  `otherAdviceLines`, whose `try` prints a line of its own, so the row names none of it. */
+   *  `otherAdviceLines`, whose `try` prints a line of its own, so the row names none of it. It
+   *  reads `repo` and `due_date` behind a check of their own (`refuseUnsavedRepository`,
+   *  `refuseUnsavedDueDate`), which says what an answer without them means, so both are optional. */
   issue: z.looseObject({
     key: issueFields.key,
     title: issueFields.title,
     project: issueFields.project,
     assignee: issueFields.assignee.optional(),
     repo: issueFields.repo.optional(),
+    due_date: issueFields.due_date,
     advice: caughtAdvice,
   }),
   markdownRoundTrip: storesNothing(z.looseObject({ markdown: z.string() })),
@@ -265,6 +269,25 @@ export const WRITE_ROWS = {
   resolveAsk: z.looseObject({
     ...ask,
     resolution: z.looseObject({ reason: z.string() }).optional(),
+  }),
+  /** An answer as `answerCommand` reads it: the ask's state, and the answer Dispatch recorded,
+   *  which it prints - whose it is, the session or token that made it (`act`, whose members
+   *  `actorActText` reads behind guards of its own), the labels it chose and its text. The route
+   *  answers `selected` as `null` where it chose none, and `answer` as null on an ask with none,
+   *  which the command refuses. */
+  answerAsk: z.looseObject({
+    ...ask,
+    state: z.string(),
+    answer: z
+      .looseObject({
+        user: z.string(),
+        selected: z.array(z.string()).nullable(),
+        text: z.string().nullable(),
+        act: z
+          .looseObject({ session: z.string().optional(), token_name: z.string().optional() })
+          .optional(),
+      })
+      .nullable(),
   }),
   createProject: z.looseObject({
     key: z.string(),

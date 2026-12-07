@@ -20,13 +20,11 @@
  * declarations: nothing else does.
  */
 declare module "claude-code" {
-  /** One block of a message in Messages API form (`ApiContentBlock`). */
   export type ApiContentBlock = {
     type: string
     [field: string]: unknown
   }
 
-  /** The version of the engine the session runs on (`SessionVersion`). */
   export type SessionVersion = {
     /** The engine's full version, as `claude --version` prints it. */
     version: string
@@ -52,19 +50,16 @@ declare module "claude-code" {
   /** Why the session ended, the classic SessionEnd hook's own word. */
   export type SessionEndReason = "clear" | "resume" | "logout" | "prompt_input_exit" | "other"
 
-  /** The input of `session.end`. */
   export type SessionEndInput = {
     readonly reason: SessionEndReason
     /** The ending session's id; after a `/clear` or a resume the process goes on under another. */
     readonly sessionId: string
   }
 
-  /** What `session.end`'s `next(e)` resolves to. */
   export type SessionEndResult = {
     sessionId: string
   }
 
-  /** The input of `turn.start`: the prompt a model turn begins with. */
   export type TurnStartInput = {
     readonly text: string
     /** The turn's id, minted here; every `turn.step` and the `turn.complete` carry it. */
@@ -73,15 +68,12 @@ declare module "claude-code" {
     readonly agentId?: string
   }
 
-  /** What `turn.start`'s `next(e)` resolves to. */
   export type TurnStartResult = {
     turnId: string
   }
 
-  /** Why a turn ended. */
   export type TurnCompleteReason = "answer" | "aborted" | "refusal" | "error"
 
-  /** The input of `turn.complete`: the assistant's final message of a turn. */
   export type TurnCompleteInput = {
     readonly answer: string
     readonly durationMs: number
@@ -92,7 +84,6 @@ declare module "claude-code" {
     readonly agentId?: string
   }
 
-  /** What `turn.complete`'s `next(e)` resolves to. */
   export type TurnCompleteResult = {
     text: string
   }
@@ -118,14 +109,12 @@ declare module "claude-code" {
     readonly ref?: number
   }
 
-  /** A piece of the response's visible text, in block `index`. */
   export type TurnStepTextChunk = ChunkRef & {
     readonly kind: "text"
     readonly index: number
     readonly text: string
   }
 
-  /** A piece of the model's thinking, in block `index`. */
   export type TurnStepThinkingChunk = ChunkRef & {
     readonly kind: "thinking"
     readonly index: number
@@ -173,7 +162,6 @@ declare module "claude-code" {
     readonly ref: number
   }
 
-  /** One piece of a `turn.step` response as it streams through the chain. */
   export type TurnStepChunk =
     | TurnStepTextChunk
     | TurnStepThinkingChunk
@@ -211,7 +199,6 @@ declare module "claude-code" {
     | "notice"
     | "queue"
 
-  /** One row of a conversation as `session.append` hands it. */
   export type SessionAppendMessage = {
     readonly type: "user" | "assistant" | "attachment" | "system"
     /** An attachment's type or a notice's subtype; absent on user and assistant rows. */
@@ -235,7 +222,6 @@ declare module "claude-code" {
     readonly server?: string
   }
 
-  /** The input of `session.append`: one row being appended to a conversation of this session. */
   export type SessionAppendInput = {
     readonly message: SessionAppendMessage
     readonly door: SessionAppendDoor
@@ -261,7 +247,6 @@ declare module "claude-code" {
     readonly agentId?: string
   }
 
-  /** The argument of `$.prompt.submit`. */
   export type PromptSubmitArgs = {
     readonly text: string
     /** Submit the text as the person's own words, read without the plugin's frame. */
@@ -273,14 +258,12 @@ declare module "claude-code" {
     | { readonly text: string; readonly drop?: undefined }
     | { readonly drop: string; readonly text?: undefined }
 
-  /** The argument of `$.command.run`. */
   export type CommandRunArgs = {
     readonly command: string
     /** Everything after the name, as the person would type it; left out, `""`. */
     readonly args?: string
   }
 
-  /** What `$.command.run` resolves to. */
   export type CommandRunResult = {
     /** The command's output as a transcript line; absent when it showed nothing as text. */
     readonly text?: string
@@ -288,10 +271,8 @@ declare module "claude-code" {
     readonly context?: readonly string[]
   }
 
-  /** Where a command comes from. */
   export type CommandSource = "builtin" | "plugin" | "user" | "mcp"
 
-  /** One slash command as `$.command.list()` answers it. */
   export type CommandInfo = {
     readonly name: string
     readonly description: string
@@ -300,7 +281,6 @@ declare module "claude-code" {
     readonly plugin?: string
   }
 
-  /** A `/config` row's value. */
   export type ConfigValue = boolean | string | number | readonly string[]
 
   /** How a `/config` row takes its value. */
@@ -315,7 +295,6 @@ declare module "claude-code" {
     readonly tier: Tier
   }
 
-  /** One `/config` row as `$.config.list()` answers it. */
   export type ConfigRow = {
     readonly key: string
     readonly label: string
@@ -329,18 +308,15 @@ declare module "claude-code" {
     readonly isLocked: boolean
   }
 
-  /** The argument of `$.config.set`. */
   export type ConfigSetArgs = {
     readonly key: string
     readonly value: ConfigValue
   }
 
-  /** What `$.config.set` resolves to: the value once written, or why not. */
   export type ConfigSetResult =
     | { readonly value: ConfigValue; readonly deny?: undefined }
     | { readonly deny: string; readonly value?: undefined }
 
-  /** The argument of `$.model.fork`. */
   export type ModelForkRequest = {
     /** The one user message, appended to the session's own transcript as the main thread last
      *  sent it. */
@@ -353,13 +329,10 @@ declare module "claude-code" {
     | { readonly isAnswered: true; readonly text: string }
     | { readonly isAnswered: false; readonly reason: string }
 
-  /** Options of `$.http.fetch`. */
   export type HttpInit = {
     /** `GET` (default), `POST`, ... */
     method?: string
-    /** Request headers. */
     headers?: Record<string, string>
-    /** The request body, as text. */
     body?: string
     /** The absolute path of a Unix domain socket the request goes over instead of TCP (near
      *  100 B at most): one per session, in a private directory. The URL still gives path, query
@@ -367,33 +340,27 @@ declare module "claude-code" {
     socketPath?: string
   }
 
-  /** What `$.http.fetch` resolves with. */
   export type HttpResponse = {
     readonly status: number
     /** True for a 2xx status. */
     readonly ok: boolean
     /** Response headers, lower-cased names. */
     readonly headers: Record<string, string>
-    /** The body, as text. */
     readonly text: string
   }
 
-  /** Options of `$.clock.sleep`. */
   export type SleepOptions = {
     /** Ends the wait early with a rejection. */
     signal?: AbortSignal
   }
 
-  /** The engine as a hook receives it, in the nouns the mod calls. */
   export interface EngineInterface {
     readonly session: {
       /** The session's id, as it stands now: a `/clear` moves it. */
       id: () => Promise<string>
-      /** The version of the engine the session runs on. */
       version: () => Promise<SessionVersion>
       /** The session's model, by the id the engine resolved. */
       model: () => Promise<string>
-      /** Appends one row to a conversation of this session. */
       append: (args: SessionAppendArgs) => Promise<SessionAppendResult>
     }
     readonly prompt: {
@@ -412,7 +379,6 @@ declare module "claude-code" {
       fork: (request: ModelForkRequest) => Promise<ModelForkResult>
     }
     readonly http: {
-      /** Fetches `url` through the host; `init.socketPath` sends it over a Unix socket. */
       fetch: (url: string, init?: HttpInit) => Promise<HttpResponse>
     }
     readonly env: {

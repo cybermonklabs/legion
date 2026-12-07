@@ -175,9 +175,8 @@ func (d *DeviceFlow) Wait(ctx context.Context, authorization *oauth2.DeviceAuthR
 // (packages/cipher-client/src/device-login-reach.ts), which needs no most interval of its own.
 // x/oauth2's own DeviceAccessToken takes any lifetime, and a positive interval a time.Duration
 // holds, as sent.
-// It reads any other interval as 5 s in v0.38.0, the version this repository's workspace builds;
-// v0.37.0, which this module's go.mod names on its own, reads 0 as 5 s and panics its ticker on a
-// negative interval, or on one whose seconds wrap negative as a time.Duration.
+// It reads any other interval as 5 s in v0.38.0, the version this module's go.mod names and every
+// workspace that builds it selects.
 const (
 	defaultDeviceInterval = 5
 	LeastDeviceInterval   = 1
@@ -219,7 +218,7 @@ func BoundDeviceAuth(da *oauth2.DeviceAuthResponse, now time.Time) (hourEnds boo
 // ErrSignInEnded is a kept refresh token the issuer no longer honours: the person revoked the
 // grant at Google, or it expired. It is a sentinel because it is as final as a revoke the
 // broker records — no retry and no other caller cures it — so a client drops the token in hand
-// and its renewal loop stops on it (finalRefusal), and every reader of a sign-in falls back to
+// and its renewal loop stops on it (IsFinalRefusal), and every reader of a sign-in falls back to
 // this machine's own authority on it rather than asking the issuer again at every enrolment
 // (SignInAuthority.Current). Refresh returns it, with the command to sign in again
 // (FailureSignInRefused), for a refresh the issuer refuses 400 or 401 invalid_grant

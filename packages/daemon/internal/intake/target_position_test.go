@@ -207,12 +207,10 @@ func storeIssueEvent(t *testing.T, js jetstream.JetStream, subject, id string) *
 
 const publicIssueSubject = "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated"
 
-// The reconcile target is the largest last stored sequence over the two Dispatch issue filters.
-// Each probe reads its filter, not the stream's latest sequence:
-//   - a GitHub event and wake with no issue events give zero;
-//   - a public issue event followed by a GitHub event gives the issue sequence;
-//   - a public issue event followed by private issues of CAPTURE and OTHER gives the CAPTURE
-//     private issue sequence alone, since CAPTURE's private filter does not hold OTHER's subjects.
+// The reconcile target is the largest last stored sequence over all four Dispatch filters.
+// Each probe reads its filter, not the stream's latest sequence: GitHub events and wakes do not
+// move it, public issue and project updates do, and private issues and project updates of CAPTURE
+// move it while those of OTHER do not.
 //
 // Control: the stream's last sequence would be every row's answer read from STREAM.INFO, which the
 // second and third rows tell apart.
@@ -238,6 +236,19 @@ func TestTheReconcileTargetIsTheLastStoredSequenceOfEachDispatchFilter(t *testin
 			storeIssueEvent(t, js, subjectforms.PrivateSubject("OTHER", "notifications.dispatch.issue.OTHER.OTHER-1.issue.updated"), "dispatch-other-1")
 			return private.Sequence
 		}},
+		{"a public project update, then a wake", func(t *testing.T, js jetstream.JetStream) uint64 {
+			update := publish(t, js, projectUpdatedSubject("RANK"), envelopeJSON(t, "rank-public", "dispatch",
+				`{"project":"RANK","seq":6,"type":"project.updated","payload":{}}`))
+			publish(t, js, legionWakeSubject, envelopeJSON(t, "later-wake", "envoy", `{"kind":"listener_ready","at":1}`))
+			return update.Sequence
+		}},
+		{"private project updates of CAPTURE then OTHER", func(t *testing.T, js jetstream.JetStream) uint64 {
+			update := publish(t, js, subjectforms.PrivateSubject("CAPTURE", projectUpdatedSubject("CAPTURE")), envelopeJSON(t, "rank-private", "dispatch",
+				`{"project":"CAPTURE","seq":6,"type":"project.updated","payload":{}}`))
+			publish(t, js, subjectforms.PrivateSubject("OTHER", projectUpdatedSubject("OTHER")), envelopeJSON(t, "rank-other-private", "dispatch",
+				`{"project":"OTHER","seq":6,"type":"project.updated","payload":{}}`))
+			return update.Sequence
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -253,9 +264,10 @@ func TestTheReconcileTargetIsTheLastStoredSequenceOfEachDispatchFilter(t *testin
 	}
 }
 
-// The position combines the public and private Dispatch consumers. A private consumer that is
-// not open counts through its probe. The position is idle when both consumers are idle, and its
-// ack floor is the lowest among the busy ones. A hold releases once both are idle or have reached
+// The position combines the public and private Dispatch issue and project-update consumers. A
+// private consumer that is not open counts through its probe. The position is idle when every
+// consumer is idle, and its ack floor is the lowest among the busy ones. A hold releases once all
+// are idle or have reached
 // the target (Reached). The rows exercise these states:
 //   - all idle: the reading is idle, and the target 0;
 //   - one with a pending message: not idle, at its floor, short of the target;

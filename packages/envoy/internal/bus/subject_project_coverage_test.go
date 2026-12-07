@@ -13,7 +13,7 @@ import (
 // contracts.SubjectProject. Every subject the stream carries (StreamCarriedSubjects), and every
 // role lane, which it does not (roleLaneSubjects), is named here with the families its
 // publishers put under it, each with the publisher that does; the private form of each
-// (private.*.<subject>, D13) is named by withPrivateFamilies, with the private form of each of its
+// (private.*.<subject>) is named by withPrivateFamilies, with the private form of each of its
 // families, which SubjectProject reads as the project the name carries. A subject the stream
 // gains fails until it is named here, and a family named here fails until
 // contracts.SubjectProject has a row for it, so a family added to the bus later cannot reach the
@@ -60,9 +60,9 @@ var subjectProjectCensus = map[string][]string{
 }
 
 // withPrivateFamilies is census with the private form of each subject it names
-// (private.*.<subject>, D13) beside it, naming the private form of each of that subject's
+// (private.*.<subject>) beside it, naming the private form of each of that subject's
 // families: a private project's message of a family is put there by the same publisher, writing
-// the form of its message's project (D8).
+// the form of its message's project.
 func withPrivateFamilies(census map[string][]string) map[string][]string {
 	both := maps.Clone(census)
 	for subject, families := range census {

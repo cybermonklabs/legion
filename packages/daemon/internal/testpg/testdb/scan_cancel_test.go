@@ -17,8 +17,8 @@ func TestCancelAfterScanCancelsOnlyOnceTheScanHasEnded(t *testing.T) {
 	scanFailed := errors.New("the row could not be scanned")
 	for _, tc := range []struct {
 		name    string
-		sql     []string // the QueryRow calls of one transaction, in order
-		scanErr error    // what each Scan answers; nil scans 7
+		sql     []string
+		scanErr error
 		want    []string
 	}{
 		{

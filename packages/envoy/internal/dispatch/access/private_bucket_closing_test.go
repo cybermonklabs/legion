@@ -3,6 +3,7 @@ package access
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -10,16 +11,18 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
-	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/privatebucket"
 )
 
 // closingSeed adds, to the bucket's seed, CLOSE, a public project olga owns that names C0CLOSE001
 // and lists carol, which the rows begin closing; SHUT, a project closing since the seed, naming
-// C0SHUT0001; and CLASH and CLASH2, public projects naming a channel PRIV (private) and SHUT
-// (closing) name.
+// C0SHUT0001, private since seededPrivateSince; and CLASH and CLASH2, public projects naming a
+// channel PRIV (private) and SHUT (closing) name.
 func (r *bucketRig) closingSeed() {
 	r.t.Helper()
 	r.exec(`insert into projects (key, name, default_assignee) values
@@ -31,6 +34,18 @@ func (r *bucketRig) closingSeed() {
 		update projects set slack_channels = '{C0SHUT0001}' where key = 'CLASH2';
 		insert into project_access (project_key, principal_kind, principal, added_by) values
 			('CLOSE', 'person', 'carol@example.com', '{"kind":"user","id":"olga@example.com"}');`)
+	pinPrivateSince(r.t, r.database.Pool)
+}
+
+// closingValue is CLOSE's value once its closing state has begun, private since the private_since
+// q reads.
+func (r *bucketRig) closingValue(q Querier) []byte {
+	r.t.Helper()
+	since := r.privateSince(q, "CLOSE")
+	if since == nil {
+		r.t.Fatal("CLOSE has no private_since once its closing state has begun")
+	}
+	return wantProjectSince(r.t, "CLOSE", *since, []string{"C0CLOSE001"}, carol, olga)
 }
 
 // closingState is project key's visibility and closing_since, read on the rig's database.
@@ -70,21 +85,16 @@ func (tx *observedTx) Exec(ctx context.Context, sql string, args ...any) (pgconn
 	return tx.Tx.Exec(ctx, sql, args...)
 }
 
-// countedBusClient wraps a BusClient and counts every call that asks for its JetStream context or
-// NATS connection, the handles any bucket request on the hub goes through.
+// countedBusClient wraps a BusClient and counts every call that asks for its connection
+// (Current), the one every bucket request on the hub is opened on.
 type countedBusClient struct {
 	BusClient
 	requests atomic.Int64
 }
 
-func (c *countedBusClient) JS() natsgo.JetStreamContext {
+func (c *countedBusClient) Current() privatebucket.Connection {
 	c.requests.Add(1)
-	return c.BusClient.JS()
-}
-
-func (c *countedBusClient) Connection() *natsgo.Conn {
-	c.requests.Add(1)
-	return c.BusClient.Connection()
+	return c.BusClient.Current()
 }
 
 // TestASeedClientAsksTheHubForNoBucket: a Dispatch whose NATS client connects by an nkey seed
@@ -93,19 +103,18 @@ func (c *countedBusClient) Connection() *natsgo.Conn {
 // switch to public and a member-kind change fail as a refused bucket fails, change no table and
 // make no request; a reconcile while a project is closing or private reads the bucket as refused
 // and makes no request; and with nothing closing, private or limited the start's reconcile
-// succeeds, and neither it nor the periodic reconcile writes anything or makes a request
-// (dispatch://INFRA-6179).
+// succeeds, and neither it nor the periodic reconcile writes anything or makes a request.
 func TestASeedClientAsksTheHubForNoBucket(t *testing.T) {
 	hub := startBucketHub(t)
 	r := hub.rig(t)
 	r.closingSeed()
-	counted := &countedBusClient{BusClient: hub.bySeed}
+	counted := &countedBusClient{BusClient: privatebucket.NewClient(hub.bySeed)}
 	bucket, pool := r.countedBucket(func(context.Context) (BusClient, error) { return counted, nil })
 	outBefore := hub.bySeed.Connection().Stats().OutMsgs
 	requireNoHubRequest := func(what string) {
 		t.Helper()
 		if got := counted.requests.Load(); got != 0 {
-			t.Fatalf("%s: bucket asked the seed client for JS/Connection %d times, want 0", what, got)
+			t.Fatalf("%s: bucket asked the seed client for its connection %d times, want 0", what, got)
 		}
 		if sent := hub.bySeed.Connection().Stats().OutMsgs - outBefore; sent != 0 {
 			t.Fatalf("%s: seed client sent %d NATS messages to the hub, want 0", what, sent)
@@ -172,22 +181,23 @@ func TestASeedClientAsksTheHubForNoBucket(t *testing.T) {
 
 // TestTheClosingStateWritesTheBucketKeyBeforeItCommits: StartClosing writes the project's key, its
 // Slack channels and its people, under the bucket's lock and before the statement that sets
-// closing_since, in its own transaction, so INFRA-6182's 60-second floor counts from after the
+// closing_since, in its own transaction, so the API's developerBoxSettle counts from after the
 // key's write; a bucket that refuses the write leaves the project out of the closing state; a
 // rolled-back start leaves no key; the owner's switch to public deletes the key once it commits,
 // and the completed switch to private keeps it; a Slack channel another closing or private project
-// names refuses the start (dispatch://INFRA-6179, D4, W14).
+// names refuses the start.
 func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 	hub := startBucketHub(t)
-	closing := wantProject(t, "CLOSE", []string{"C0CLOSE001"}, carol, olga)
 
 	t.Run("key_before_commit", func(t *testing.T) {
 		r := hub.rig(t)
 		r.closingSeed()
+		var closing []byte
 		if err := r.write(r.bucket, func(tx pgx.Tx, w *BucketWrite) error {
 			if err := r.startClosing("CLOSE")(tx, w); err != nil {
 				return err
 			}
+			closing = r.closingValue(tx)
 			r.requireValue("while the start's transaction is open", "CLOSE", closing)
 			return nil
 		}); err != nil {
@@ -209,7 +219,7 @@ func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("start CLOSE's closing state: %v", err)
 		}
-		if !observed.sent || string(observed.atWrite) != string(closing) {
+		if closing := r.closingValue(r.database.Pool); !observed.sent || string(observed.atWrite) != string(closing) {
 			t.Fatalf("as the statement that sets closing_since was sent (%t), the bucket held %s at CLOSE, want %s", observed.sent, observed.atWrite, closing)
 		}
 		kv, ok := r.hub.kv(t)
@@ -248,7 +258,7 @@ func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 			if err := r.startClosing("CLOSE")(tx, w); err != nil {
 				return err
 			}
-			r.requireValue("while the start's transaction is open", "CLOSE", closing)
+			r.requireValue("while the start's transaction is open", "CLOSE", r.closingValue(tx))
 			return errRolledBack
 		}); !errors.Is(err, errRolledBack) {
 			t.Fatalf("the rolled-back start = %v, want the test's rollback", err)
@@ -265,6 +275,7 @@ func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 		if err := r.write(r.bucket, r.startClosing("CLOSE")); err != nil {
 			t.Fatalf("start CLOSE's closing state: %v", err)
 		}
+		closing := r.closingValue(r.database.Pool)
 		if err := r.write(r.bucket, func(tx pgx.Tx, w *BucketWrite) error {
 			if _, _, err := SetVisibility(r.ctx, tx, w, r.broker, "CLOSE", model.ProjectPublic, r.by); err != nil {
 				return err
@@ -286,6 +297,7 @@ func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 		if err := r.write(r.bucket, r.startClosing("CLOSE")); err != nil {
 			t.Fatalf("start CLOSE's closing state: %v", err)
 		}
+		closing := r.closingValue(r.database.Pool)
 		if err := r.write(r.bucket, func(tx pgx.Tx, w *BucketWrite) error {
 			_, _, err := SetVisibility(r.ctx, tx, w, r.broker, "CLOSE", model.ProjectPrivate, r.by)
 			return err
@@ -322,6 +334,47 @@ func TestTheClosingStateWritesTheBucketKeyBeforeItCommits(t *testing.T) {
 		// Control: a channel no other closing or private project names.
 		if err := r.write(r.bucket, r.startClosing("CLOSE")); err != nil {
 			t.Fatalf("the start of CLOSE, whose channel no other closing or private project names: %v", err)
+		}
+	})
+
+	// The start as a request runs it: as dispatch_app, under a viewer that sees every project but
+	// PRIV, the private project that names CLASH's channel, so row security hides PRIV from the
+	// request's own reads. The start reads every project's channels all the same and refuses
+	// CLASH's, naming no project, and names PRIV to a viewer who sees it.
+	t.Run("shared_channel_refused_as_request_role", func(t *testing.T) {
+		r := hub.rig(t)
+		r.closingSeed()
+		requests := storetest.Request(t, r.database)
+		hidden := model.Viewer{Person: erin, Open: true, Sees: []string{"CLASH", "CLASH2", "CLOSE", "PUB", "SHUT"}, AnyPrivate: true}
+		seeing := hidden
+		seeing.Sees = []string{"CLASH", "CLASH2", "CLOSE", "PRIV", "PUB", "SHUT"}
+		var seen []string
+		if err := requests.Pool.QueryRow(store.WithViewer(r.ctx, hidden), `select array(select key from projects order by key)`).Scan(&seen); err != nil {
+			t.Fatalf("read the projects under the viewer who does not see PRIV: %v", err)
+		}
+		if slices.Contains(seen, "PRIV") {
+			t.Fatalf("the viewer who does not see PRIV reads projects %v, PRIV among them", seen)
+		}
+		for _, row := range []struct {
+			name   string
+			viewer model.Viewer
+			want   string
+		}{
+			{"a viewer who does not see PRIV", hidden, "C0PRIV0001 is listed by a closing or private project you cannot see"},
+			{"a viewer who sees PRIV", seeing, "C0PRIV0001 is listed by PRIV, a closing or private project; " + ErrSlackChannelShared.Error()},
+		} {
+			viewing := store.WithViewer(r.ctx, row.viewer)
+			err := WriteWithBucket(viewing, requests.Pool.Begin, r.bucket, func(tx pgx.Tx, w *BucketWrite) error {
+				_, _, err := StartClosing(viewing, tx, w, r.broker, "CLASH", r.by)
+				return err
+			})
+			if !errors.Is(err, ErrSlackChannelShared) || err.Error() != row.want {
+				t.Fatalf("the start of CLASH as dispatch_app, under %s = %v, want ErrSlackChannelShared reading %q", row.name, err, row.want)
+			}
+			if _, since := r.closingState("CLASH"); since != nil {
+				t.Fatalf("CLASH is closing after its refused start under %s", row.name)
+			}
+			r.requireValue("after the refused start under "+row.name, "CLASH", nil)
 		}
 	})
 }

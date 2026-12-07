@@ -324,6 +324,7 @@ func requireRefused(t *testing.T, err error, label, reason string) {
 // answer whatever its age, or age it from the end of its refresh in place of its AskedAt (the aged
 // row fails, admitted at the bound).
 func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	const (
 		heldAccount              = "system:serviceaccount:legion-priv:legion-daemon"
@@ -352,7 +353,7 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 	require.NoError(t, err)
 	tokens := map[string]platformToken{}
 	for _, entry := range services {
-		tokens[entry.Account] = platformToken{account: entry.Account, issued: now, expiry: now.Add(time.Hour)}
+		tokens[entry.Account.Address] = platformToken{account: entry.Account.Address, issued: now, expiry: now.Add(time.Hour)}
 	}
 	exchange := exchangeWith(map[string]exchangeEntry{
 		heldAccount:              {person: entryPerson, projects: []string{"PRIV"}},
@@ -476,7 +477,7 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 		require.NotEmpty(t, projectsBefore, "the refresh asked Dispatch about no project")
 		require.NotEmpty(t, kindsBefore, "the refresh asked Dispatch no member kind")
 		for _, entry := range services {
-			_, _ = decide(t, entry.Account)
+			_, _ = decide(t, entry.Account.Address)
 		}
 		projectsAfter, kindsAfter := dispatch.asks()
 		require.Equal(t, projectsBefore, projectsAfter, "a decision asked Dispatch about a project")
@@ -495,6 +496,7 @@ func TestTheAuthServiceHoldsADaemonToItsExchangeProjects(t *testing.T) {
 // The negative control, run by hand: take scopeGrant's refusal of a daemon with AllProjects out,
 // and the second row fails, admitted with natsgrant.Daemon() whole.
 func TestADaemonEntryNamesItsProject(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	const account = "system:serviceaccount:legion-acme:legion-daemon"
 	services, err := config.ParseNATSServices("daemon/-/-=" + account)
@@ -511,7 +513,7 @@ func TestADaemonEntryNamesItsProject(t *testing.T) {
 		require.Equal(t, Decision{Name: "daemon/" + account, Grant: want, Expires: now.Add(time.Hour)}, decision)
 	})
 	t.Run("a daemon entry with every project is refused", func(t *testing.T) {
-		whole := config.NATSService{Kind: config.NATSDaemon, Account: account, AllProjects: true}
+		whole := config.NATSService{Kind: config.NATSDaemon, Account: inCluster(account), AllProjects: true}
 		reason := "daemon of every project refused: a daemon is held to its exchange projects, written daemon/-/-: service daemon/" + account
 		decision, err := Decide(t.Context(), deps, []config.NATSService{whole}, serviceRequest("daemon-token"))
 		require.Error(t, err, "admitted: %+v", decision)
@@ -532,8 +534,9 @@ func TestADaemonEntryNamesItsProject(t *testing.T) {
 // the decision: the decision waits on the held ask, and the test fails naming the decision that
 // did not return.
 func TestAnAdmissionNeverWaitsOnDispatch(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 	tokens := map[string]platformToken{"pub-daemon-token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
 	release := make(chan struct{})
 	dispatch := &dispatchAnswers{projects: map[string]bool{"PUB": true}, blockAfter: 1, release: release}
@@ -605,9 +608,10 @@ func TestAnAdmissionNeverWaitsOnDispatch(t *testing.T) {
 // bound, and the test fails there. Date a member kind by its refresh in place of the moment the
 // read gives with it: the kept kind is admitted at its bound, and the test fails there.
 func TestAHeldAnswerFollowsDispatchAndOutlivesAnOutageUpToTheBound(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
 	clock := &heldClock{at: now}
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 	tokens := make(map[string]platformToken, 1)
 	dispatch := &dispatchAnswers{projects: map[string]bool{"PUB": true}, private: map[string]bool{"PUB": true}}
 	deps := refreshedDeps(t, Deps{
@@ -697,8 +701,9 @@ func TestAHeldAnswerFollowsDispatchAndOutlivesAnOutageUpToTheBound(t *testing.T)
 // after the refusal; clear the refusal on a refresh that answered nothing, and it is admitted through
 // the outage; leave a refusal of the member-kind question uncounted, and the member-kind row admits.
 func TestDispatchRefusingTheBrokersTokenRefusesAHeldConnection(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 	tokens := map[string]platformToken{"pub-daemon-token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
 	dispatch := &dispatchAnswers{
 		projects: map[string]bool{"OPS": true, "PUB": true},
@@ -762,9 +767,10 @@ func TestDispatchRefusingTheBrokersTokenRefusesAHeldConnection(t *testing.T) {
 // reasons are read from the line the replica writes as it closes, which holds each refusal
 // label's first detail (reportWhileRunning).
 func TestTheServiceAsksDispatchAgainOnItsOwn(t *testing.T) {
+	// Not parallel: withAccessRefresh changes accessRefresh, a package variable the service reads.
 	withAccessRefresh(t, 100*time.Millisecond)
 	now := time.Now()
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 	tokens := map[string]platformToken{"pub-daemon-token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
 	dispatch := &dispatchAnswers{projects: map[string]bool{"PUB": true}, private: map[string]bool{"PUB": true}}
 	log := &logtest.Buffer{}

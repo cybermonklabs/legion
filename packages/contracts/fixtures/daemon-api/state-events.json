@@ -48,7 +48,42 @@
               ]
             }
           ],
-          "held": []
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "Dispatch has not answered the delivery rank read.",
+              "since": "2026-11-18T15:59:00Z"
+            }
+          },
+          "slots": {
+            "inUse": 0,
+            "cap": 1,
+            "p0": 0,
+            "working": {
+              "count": 0
+            },
+            "stopped": {
+              "count": 0
+            },
+            "person": {
+              "count": 0
+            },
+            "issue": {
+              "count": 0
+            },
+            "idle": {
+              "count": 0
+            },
+            "waitOnlyForSlot": {
+              "count": 0
+            },
+            "startedWithoutSlot": {
+              "count": 0
+            },
+            "line": "slots: 0 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+          }
         },
         "issues": {
           "LEGION-2": {
@@ -57,6 +92,8 @@
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
+            "rank": "B",
+            "rootRank": "B",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -73,17 +110,14 @@
               "length": 1,
               "part": "starting",
               "kind": "queued_root",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": false,
-              "rootRank": "B",
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.016667222222222222
@@ -94,6 +128,8 @@
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
+            "rank": "C",
+            "rootRank": "C",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -352,7 +388,7 @@
           "dedupe_key": "legion-outbox:2",
           "issued_at": 1795017660001,
           "payload_summary": "LEGION state 2-4",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":2,\"seq\":4,\"at\":\"2026-11-18T16:01:00.001000Z\",\"events\":[{\"seq\":2,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":null,\"new\":\"admitted\"},{\"field\":\"tree\",\"old\":null,\"new\":\"LEGION-1\"}]},{\"seq\":3,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"slot\",\"old\":null,\"new\":0}]},{\"seq\":4,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\"]}],\"waiting\":[\"LEGION-2\"],\"p0Holders\":0}}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":2,\"seq\":4,\"at\":\"2026-11-18T16:01:00.001000Z\",\"events\":[{\"seq\":2,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"phase\",\"old\":null,\"new\":\"admitted\"},{\"field\":\"tree\",\"old\":null,\"new\":\"LEGION-1\"}]},{\"seq\":3,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"slot\",\"old\":null,\"new\":0}]},{\"seq\":4,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"2026-11-18T15:59:00Z\",\"reason\":\"Dispatch has not answered the delivery rank read.\"}},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\"]}],\"waiting\":[\"LEGION-2\"],\"p0Holders\":0}}]}",
           "trace_id": "d2f7a2172bfca9b08ea2fbc43a6cfbe4"
         }
       ],
@@ -392,7 +428,43 @@
               ]
             }
           ],
-          "held": []
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "Dispatch has not answered the delivery rank read.",
+              "since": "2026-11-18T15:59:00Z"
+            }
+          },
+          "slots": {
+            "inUse": 1,
+            "cap": 1,
+            "p0": 0,
+            "working": {
+              "count": 0
+            },
+            "stopped": {
+              "count": 0
+            },
+            "person": {
+              "count": 0
+            },
+            "issue": {
+              "count": 0
+            },
+            "idle": {
+              "count": 1,
+              "oldest": "2026-11-18T16:01:00Z"
+            },
+            "waitOnlyForSlot": {
+              "count": 0
+            },
+            "startedWithoutSlot": {
+              "count": 0
+            },
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+          }
         },
         "issues": {
           "LEGION-1": {
@@ -401,6 +473,8 @@
             "phase": "admitted",
             "status": "in_progress",
             "tree": "LEGION-1",
+            "rank": "A",
+            "rootRank": "A",
             "treeRuns": true,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -414,7 +488,9 @@
             ],
             "slot": {
               "index": 0,
-              "admittedAt": "2026-11-18T16:01:00Z"
+              "admittedAt": "2026-11-18T16:01:00Z",
+              "state": "idle",
+              "since": "2026-11-18T16:01:00Z"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 5.555555555555555e-7
@@ -425,6 +501,8 @@
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
+            "rank": "B",
+            "rootRank": "B",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -441,17 +519,14 @@
               "length": 1,
               "part": "starting",
               "kind": "queued_root",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": false,
-              "rootRank": "B",
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.03333388888888889
@@ -462,6 +537,8 @@
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
+            "rank": "C",
+            "rootRank": "C",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -760,7 +837,43 @@
               ]
             }
           ],
-          "held": []
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "Dispatch has not answered the delivery rank read.",
+              "since": "2026-11-18T15:59:00Z"
+            }
+          },
+          "slots": {
+            "inUse": 1,
+            "cap": 1,
+            "p0": 0,
+            "working": {
+              "count": 1,
+              "oldest": "2026-11-18T16:02:00Z"
+            },
+            "stopped": {
+              "count": 0
+            },
+            "person": {
+              "count": 0
+            },
+            "issue": {
+              "count": 0
+            },
+            "idle": {
+              "count": 0
+            },
+            "waitOnlyForSlot": {
+              "count": 0
+            },
+            "startedWithoutSlot": {
+              "count": 0
+            },
+            "line": "slots: 1 of 1 in use (0 P0): 1 working (oldest 2026-11-18T16:02Z), 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+          }
         },
         "issues": {
           "LEGION-1": {
@@ -769,6 +882,8 @@
             "phase": "admitted",
             "status": "in_progress",
             "tree": "LEGION-1",
+            "rank": "A",
+            "rootRank": "A",
             "treeRuns": true,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -788,7 +903,9 @@
             ],
             "slot": {
               "index": 0,
-              "admittedAt": "2026-11-18T16:01:00Z"
+              "admittedAt": "2026-11-18T16:01:00Z",
+              "state": "working",
+              "since": "2026-11-18T16:02:00Z"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 0.016667222222222222
@@ -799,6 +916,8 @@
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
+            "rank": "B",
+            "rootRank": "B",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -815,17 +934,14 @@
               "length": 1,
               "part": "starting",
               "kind": "queued_root",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": false,
-              "rootRank": "B",
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.050000555555555555
@@ -836,6 +952,8 @@
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
+            "rank": "C",
+            "rootRank": "C",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -1134,7 +1252,42 @@
               ]
             }
           ],
-          "held": []
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "Dispatch has not answered the delivery rank read.",
+              "since": "2026-11-18T15:59:00Z"
+            }
+          },
+          "slots": {
+            "inUse": 1,
+            "cap": 1,
+            "p0": 0,
+            "working": {
+              "count": 1
+            },
+            "stopped": {
+              "count": 0
+            },
+            "person": {
+              "count": 0
+            },
+            "issue": {
+              "count": 0
+            },
+            "idle": {
+              "count": 0
+            },
+            "waitOnlyForSlot": {
+              "count": 0
+            },
+            "startedWithoutSlot": {
+              "count": 0
+            },
+            "line": "slots: 1 of 1 in use (0 P0): 1 working, 0 stopped, 0 person, 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+          }
         },
         "issues": {
           "LEGION-1": {
@@ -1143,6 +1296,8 @@
             "phase": "admitted",
             "status": "in_progress",
             "tree": "LEGION-1",
+            "rank": "A",
+            "rootRank": "A",
             "treeRuns": true,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -1162,7 +1317,8 @@
             ],
             "slot": {
               "index": 0,
-              "admittedAt": "2026-11-18T16:01:00Z"
+              "admittedAt": "2026-11-18T16:01:00Z",
+              "state": "working"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 0.03333388888888889
@@ -1173,6 +1329,8 @@
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
+            "rank": "B",
+            "rootRank": "B",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -1189,17 +1347,14 @@
               "length": 1,
               "part": "starting",
               "kind": "queued_root",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": false,
-              "rootRank": "B",
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.06666722222222222
@@ -1210,6 +1365,8 @@
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
+            "rank": "C",
+            "rootRank": "C",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -1508,7 +1665,43 @@
               ]
             }
           ],
-          "held": []
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "Dispatch has not answered the delivery rank read.",
+              "since": "2026-11-18T15:59:00Z"
+            }
+          },
+          "slots": {
+            "inUse": 1,
+            "cap": 1,
+            "p0": 0,
+            "working": {
+              "count": 0
+            },
+            "stopped": {
+              "count": 0
+            },
+            "person": {
+              "count": 0
+            },
+            "issue": {
+              "count": 0
+            },
+            "idle": {
+              "count": 1,
+              "oldest": "2026-11-18T16:01:00Z"
+            },
+            "waitOnlyForSlot": {
+              "count": 0
+            },
+            "startedWithoutSlot": {
+              "count": 0
+            },
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+          }
         },
         "issues": {
           "LEGION-1": {
@@ -1517,6 +1710,8 @@
             "phase": "admitted",
             "status": "in_progress",
             "tree": "LEGION-1",
+            "rank": "A",
+            "rootRank": "A",
             "treeRuns": true,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -1536,7 +1731,9 @@
             ],
             "slot": {
               "index": 0,
-              "admittedAt": "2026-11-18T16:01:00Z"
+              "admittedAt": "2026-11-18T16:01:00Z",
+              "state": "idle",
+              "since": "2026-11-18T16:01:00Z"
             },
             "treeMovedAt": "2026-11-18T16:01:00Z",
             "quietHours": 0.050000555555555555
@@ -1547,6 +1744,8 @@
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
+            "rank": "B",
+            "rootRank": "B",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -1563,17 +1762,14 @@
               "length": 1,
               "part": "starting",
               "kind": "queued_root",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": false,
-              "rootRank": "B",
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.08333388888888889
@@ -1584,6 +1780,8 @@
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
+            "rank": "C",
+            "rootRank": "C",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -1882,7 +2080,43 @@
               ]
             }
           ],
-          "held": []
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "Dispatch has not answered the delivery rank read.",
+              "since": "2026-11-18T15:59:00Z"
+            }
+          },
+          "slots": {
+            "inUse": 1,
+            "cap": 1,
+            "p0": 0,
+            "working": {
+              "count": 0
+            },
+            "stopped": {
+              "count": 0
+            },
+            "person": {
+              "count": 1,
+              "oldest": "2026-11-18T16:05:00Z"
+            },
+            "issue": {
+              "count": 0
+            },
+            "idle": {
+              "count": 0
+            },
+            "waitOnlyForSlot": {
+              "count": 0
+            },
+            "startedWithoutSlot": {
+              "count": 0
+            },
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 1 person (oldest 2026-11-18T16:05Z), 0 issue, 0 idle. Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+          }
         },
         "issues": {
           "LEGION-1": {
@@ -1891,6 +2125,8 @@
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
+            "rank": "A",
+            "rootRank": "A",
             "treeRuns": true,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -1910,7 +2146,9 @@
             ],
             "slot": {
               "index": 0,
-              "admittedAt": "2026-11-18T16:01:00Z"
+              "admittedAt": "2026-11-18T16:01:00Z",
+              "state": "person",
+              "since": "2026-11-18T16:05:00Z"
             },
             "waitingOn": {
               "kind": "ask",
@@ -1926,6 +2164,8 @@
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
+            "rank": "B",
+            "rootRank": "B",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -1942,17 +2182,14 @@
               "length": 1,
               "part": "starting",
               "kind": "queued_root",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": false,
-              "rootRank": "B",
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.10000055555555555
@@ -1963,6 +2200,8 @@
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
+            "rank": "C",
+            "rootRank": "C",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -2221,7 +2460,7 @@
           "dedupe_key": "legion-outbox:9",
           "issued_at": 1795017960001,
           "payload_summary": "LEGION state 9-10",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":9,\"seq\":10,\"at\":\"2026-11-18T16:06:00.001000Z\",\"events\":[{\"seq\":9,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"waitingOn\",\"old\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\"},\"new\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\",\"answeredAt\":\"2026-11-18T16:06:00Z\",\"answeredBy\":\"ask\"}}]},{\"seq\":10,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\"]}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"],\"p0Holders\":0}}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":9,\"seq\":10,\"at\":\"2026-11-18T16:06:00.001000Z\",\"events\":[{\"seq\":9,\"kind\":\"change\",\"issue\":\"LEGION-1\",\"changes\":[{\"field\":\"waitingOn\",\"old\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\"},\"new\":{\"ask\":\"ask-1\",\"kind\":\"ask\",\"since\":\"2026-11-18T16:05:00Z\",\"answeredAt\":\"2026-11-18T16:06:00Z\",\"answeredBy\":\"ask\"}}]},{\"seq\":10,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"2026-11-18T15:59:00Z\",\"reason\":\"Dispatch has not answered the delivery rank read.\"}},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\"]}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"],\"p0Holders\":0}}]}",
           "trace_id": "d364d62bac27a98a0e659f0775db6824"
         }
       ],
@@ -2262,7 +2501,43 @@
               ]
             }
           ],
-          "held": []
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "Dispatch has not answered the delivery rank read.",
+              "since": "2026-11-18T15:59:00Z"
+            }
+          },
+          "slots": {
+            "inUse": 1,
+            "cap": 1,
+            "p0": 0,
+            "working": {
+              "count": 0
+            },
+            "stopped": {
+              "count": 0
+            },
+            "person": {
+              "count": 0
+            },
+            "issue": {
+              "count": 0
+            },
+            "idle": {
+              "count": 1,
+              "oldest": "2026-11-18T16:01:00Z"
+            },
+            "waitOnlyForSlot": {
+              "count": 0
+            },
+            "startedWithoutSlot": {
+              "count": 0
+            },
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:01Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+          }
         },
         "issues": {
           "LEGION-1": {
@@ -2271,6 +2546,8 @@
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
+            "rank": "A",
+            "rootRank": "A",
             "treeRuns": true,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -2290,22 +2567,22 @@
             ],
             "slot": {
               "index": 0,
-              "admittedAt": "2026-11-18T16:01:00Z"
+              "admittedAt": "2026-11-18T16:01:00Z",
+              "state": "idle",
+              "since": "2026-11-18T16:01:00Z"
             },
             "waitingLine": {
               "place": 1,
               "length": 2,
               "part": "returned",
               "kind": "answered",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "A person answered it, and its work came back at 2026-11-18T16:06:00Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "A person answered it, and its work came back at 2026-11-18T16:06:00Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "waitingOn": {
               "kind": "ask",
@@ -2323,6 +2600,8 @@
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
+            "rank": "B",
+            "rootRank": "B",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -2339,17 +2618,14 @@
               "length": 2,
               "part": "starting",
               "kind": "queued_root",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": false,
-              "rootRank": "B",
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank, and 1 issue with no priority whose work came back stands ahead of all of them."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank, and 1 issue with no priority whose work came back stands ahead of all of them. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.11666722222222223
@@ -2360,6 +2636,8 @@
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
+            "rank": "C",
+            "rootRank": "C",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -2659,7 +2937,43 @@
               ]
             }
           ],
-          "held": []
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "Dispatch has not answered the delivery rank read.",
+              "since": "2026-11-18T15:59:00Z"
+            }
+          },
+          "slots": {
+            "inUse": 1,
+            "cap": 1,
+            "p0": 0,
+            "working": {
+              "count": 0
+            },
+            "stopped": {
+              "count": 0
+            },
+            "person": {
+              "count": 0
+            },
+            "issue": {
+              "count": 0
+            },
+            "idle": {
+              "count": 1,
+              "oldest": "2026-11-18T16:07:00Z"
+            },
+            "waitOnlyForSlot": {
+              "count": 0
+            },
+            "startedWithoutSlot": {
+              "count": 0
+            },
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+          }
         },
         "issues": {
           "LEGION-1": {
@@ -2668,6 +2982,8 @@
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
+            "rank": "A",
+            "rootRank": "A",
             "treeRuns": true,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -2687,22 +3003,22 @@
             ],
             "slot": {
               "index": 0,
-              "admittedAt": "2026-11-18T16:07:00Z"
+              "admittedAt": "2026-11-18T16:07:00Z",
+              "state": "idle",
+              "since": "2026-11-18T16:07:00Z"
             },
             "waitingLine": {
               "place": 1,
               "length": 2,
               "part": "returned",
               "kind": "answered",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "A person answered it, and its work came back at 2026-11-18T16:06:00Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "A person answered it, and its work came back at 2026-11-18T16:06:00Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "waitingOn": {
               "kind": "ask",
@@ -2720,6 +3036,8 @@
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
+            "rank": "B",
+            "rootRank": "B",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -2736,17 +3054,14 @@
               "length": 2,
               "part": "starting",
               "kind": "queued_root",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": false,
-              "rootRank": "B",
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank, and 1 issue with no priority whose work came back stands ahead of all of them."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank, and 1 issue with no priority whose work came back stands ahead of all of them. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.1333338888888889
@@ -2757,6 +3072,8 @@
             "phase": "done",
             "status": "done",
             "tree": "LEGION-3",
+            "rank": "C",
+            "rootRank": "C",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -3056,7 +3373,43 @@
               ]
             }
           ],
-          "held": []
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "Dispatch has not answered the delivery rank read.",
+              "since": "2026-11-18T15:59:00Z"
+            }
+          },
+          "slots": {
+            "inUse": 1,
+            "cap": 1,
+            "p0": 0,
+            "working": {
+              "count": 0
+            },
+            "stopped": {
+              "count": 0
+            },
+            "person": {
+              "count": 0
+            },
+            "issue": {
+              "count": 0
+            },
+            "idle": {
+              "count": 1,
+              "oldest": "2026-11-18T16:07:00Z"
+            },
+            "waitOnlyForSlot": {
+              "count": 0
+            },
+            "startedWithoutSlot": {
+              "count": 0
+            },
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+          }
         },
         "issues": {
           "LEGION-1": {
@@ -3065,6 +3418,8 @@
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
+            "rank": "A",
+            "rootRank": "A",
             "treeRuns": true,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -3084,22 +3439,22 @@
             ],
             "slot": {
               "index": 0,
-              "admittedAt": "2026-11-18T16:07:00Z"
+              "admittedAt": "2026-11-18T16:07:00Z",
+              "state": "idle",
+              "since": "2026-11-18T16:07:00Z"
             },
             "waitingLine": {
               "place": 1,
               "length": 2,
               "part": "returned",
               "kind": "answered",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "A person answered it, and its work came back at 2026-11-18T16:06:00Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "A person answered it, and its work came back at 2026-11-18T16:06:00Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "waitingOn": {
               "kind": "ask",
@@ -3117,6 +3472,8 @@
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
+            "rank": "B",
+            "rootRank": "B",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -3133,17 +3490,14 @@
               "length": 2,
               "part": "starting",
               "kind": "queued_root",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": false,
-              "rootRank": "B",
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank, and 1 issue with no priority whose work came back stands ahead of all of them."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank, and 1 issue with no priority whose work came back stands ahead of all of them. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.15000055555555555
@@ -3153,6 +3507,7 @@
             "generation": 1,
             "phase": "done",
             "status": "done",
+            "rank": "C",
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {}
@@ -3444,7 +3799,43 @@
               ]
             }
           ],
-          "held": []
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "Dispatch has not answered the delivery rank read.",
+              "since": "2026-11-18T15:59:00Z"
+            }
+          },
+          "slots": {
+            "inUse": 1,
+            "cap": 1,
+            "p0": 0,
+            "working": {
+              "count": 0
+            },
+            "stopped": {
+              "count": 0
+            },
+            "person": {
+              "count": 0
+            },
+            "issue": {
+              "count": 0
+            },
+            "idle": {
+              "count": 1,
+              "oldest": "2026-11-18T16:07:00Z"
+            },
+            "waitOnlyForSlot": {
+              "count": 0
+            },
+            "startedWithoutSlot": {
+              "count": 0
+            },
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+          }
         },
         "issues": {
           "LEGION-1": {
@@ -3453,6 +3844,8 @@
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
+            "rank": "A",
+            "rootRank": "A",
             "treeRuns": true,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -3472,22 +3865,22 @@
             ],
             "slot": {
               "index": 0,
-              "admittedAt": "2026-11-18T16:07:00Z"
+              "admittedAt": "2026-11-18T16:07:00Z",
+              "state": "idle",
+              "since": "2026-11-18T16:07:00Z"
             },
             "waitingLine": {
               "place": 1,
               "length": 2,
               "part": "returned",
               "kind": "answered",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "A person answered it, and its work came back at 2026-11-18T16:06:00Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "A person answered it, and its work came back at 2026-11-18T16:06:00Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "waitingOn": {
               "kind": "ask",
@@ -3505,6 +3898,8 @@
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
+            "rank": "B",
+            "rootRank": "B",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -3521,17 +3916,14 @@
               "length": 2,
               "part": "starting",
               "kind": "queued_root",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": false,
-              "rootRank": "B",
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank, and 1 issue with no priority whose work came back stands ahead of all of them."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank, and 1 issue with no priority whose work came back stands ahead of all of them. It waits on LEGION-8, which is not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8, which is not done."
             },
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.16666722222222222
@@ -3541,6 +3933,7 @@
             "generation": 1,
             "phase": "done",
             "status": "done",
+            "rank": "C",
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {}
@@ -3804,7 +4197,7 @@
           "dedupe_key": "legion-outbox:15",
           "issued_at": 1795018200001,
           "payload_summary": "LEGION state 15-15",
-          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":15,\"seq\":15,\"at\":\"2026-11-18T16:10:00.001000Z\",\"events\":[{\"seq\":15,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\",\"LEGION-9\"]}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"],\"p0Holders\":0}}]}",
+          "payload": "{\"project\":\"LEGION\",\"run\":\"5f0c7a3e-2b9d-4e61-8c47-1d3a9b6e2f80\",\"stateId\":\"3f6b2c8e-91d4-4a7b-b5e0-6c2d8f1a9e47\",\"firstSeq\":15,\"seq\":15,\"at\":\"2026-11-18T16:10:00.001000Z\",\"events\":[{\"seq\":15,\"kind\":\"admission\",\"admission\":{\"cap\":1,\"held\":[],\"rank\":{\"order\":[],\"readAt\":null,\"unread\":{\"since\":\"2026-11-18T15:59:00Z\",\"reason\":\"Dispatch has not answered the delivery rank read.\"}},\"trees\":[\"LEGION-1\",\"LEGION-2\"],\"active\":[\"LEGION-1\"],\"blocked\":[{\"issue\":\"LEGION-2\",\"blockedBy\":[\"LEGION-8\",\"LEGION-9\"]}],\"waiting\":[\"LEGION-1\",\"LEGION-2\"],\"p0Holders\":0}}]}",
           "trace_id": "b95303371a2ddcbd19504ff63961f34f"
         }
       ],
@@ -3846,7 +4239,43 @@
               ]
             }
           ],
-          "held": []
+          "held": [],
+          "rank": {
+            "order": [],
+            "readAt": null,
+            "unread": {
+              "reason": "Dispatch has not answered the delivery rank read.",
+              "since": "2026-11-18T15:59:00Z"
+            }
+          },
+          "slots": {
+            "inUse": 1,
+            "cap": 1,
+            "p0": 0,
+            "working": {
+              "count": 0
+            },
+            "stopped": {
+              "count": 0
+            },
+            "person": {
+              "count": 0
+            },
+            "issue": {
+              "count": 0
+            },
+            "idle": {
+              "count": 1,
+              "oldest": "2026-11-18T16:07:00Z"
+            },
+            "waitOnlyForSlot": {
+              "count": 0
+            },
+            "startedWithoutSlot": {
+              "count": 0
+            },
+            "line": "slots: 1 of 1 in use (0 P0): 0 working, 0 stopped, 0 person, 0 issue, 1 idle (oldest 2026-11-18T16:07Z). Started work without a slot: 0 wait only for a slot, 0 in all. The count of holders below the first waiting issue waits for Dispatch's delivery rank decision."
+          }
         },
         "issues": {
           "LEGION-1": {
@@ -3855,6 +4284,8 @@
             "phase": "awaiting_person",
             "status": "in_progress",
             "tree": "LEGION-1",
+            "rank": "A",
+            "rootRank": "A",
             "treeRuns": true,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -3874,22 +4305,22 @@
             ],
             "slot": {
               "index": 0,
-              "admittedAt": "2026-11-18T16:07:00Z"
+              "admittedAt": "2026-11-18T16:07:00Z",
+              "state": "idle",
+              "since": "2026-11-18T16:07:00Z"
             },
             "waitingLine": {
               "place": 1,
               "length": 2,
               "part": "returned",
               "kind": "answered",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": true,
               "since": "2026-11-18T16:06:00Z",
-              "reason": "A person answered it, and its work came back at 2026-11-18T16:06:00Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "A person answered it, and its work came back at 2026-11-18T16:06:00Z. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority whose work came back. It already holds its admission slot, so it resumes at the next pass whatever the cap says."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "waitingOn": {
               "kind": "ask",
@@ -3907,6 +4338,8 @@
             "phase": "admitted",
             "status": "todo",
             "tree": "LEGION-2",
+            "rank": "B",
+            "rootRank": "B",
             "treeRuns": false,
             "repo": "acme/widgets",
             "defaultBranch": "main",
@@ -3923,17 +4356,14 @@
               "length": 2,
               "part": "starting",
               "kind": "queued_root",
-              "partPlace": 1,
-              "partLength": 1,
               "holdsSlot": false,
-              "rootRank": "B",
               "ownRank": "B",
               "rootKey": "LEGION-2",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank, and 1 issue with no priority whose work came back stands ahead of all of them."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision."
             },
             "why": {
               "state": "waiting",
-              "reason": "It has not started. It has no priority, so it waits after every issue at P0 to P3. It is 1st of 1 issue with no priority that has not started, by its own Dispatch rank, and 1 issue with no priority whose work came back stands ahead of all of them. It waits on LEGION-8 and LEGION-9, which are not done."
+              "reason": "The daemon starts no issue from the line until it reads Dispatch's delivery rank decision. It waits on LEGION-8 and LEGION-9, which are not done."
             },
             "treeMovedAt": "2026-11-18T15:59:00Z",
             "quietHours": 0.18333388888888888
@@ -3943,6 +4373,7 @@
             "generation": 1,
             "phase": "done",
             "status": "done",
+            "rank": "C",
             "repo": "acme/widgets",
             "defaultBranch": "main",
             "workers": {}

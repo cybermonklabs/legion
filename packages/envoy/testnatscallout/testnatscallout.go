@@ -38,6 +38,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -172,6 +173,15 @@ func WithStaticUser(publicKey string, grant natsgrant.Permissions) Option {
 		}})
 	}
 }
+
+// The kinds of account a service's platform identity token names, as the broker's settings spell
+// them: a Kubernetes service account's subject, or a Google account's address. They are spelled
+// here rather than taken from a provider package, which only the identity registries name
+// (identity/boot's TestEachProviderStaysInItsPackage).
+const (
+	kubernetesAccountKind identity.Kind = "kubernetes"
+	googleAccountKind     identity.Kind = "google"
+)
 
 // Hub is a NATS server running in the test process with the real auth service in front of it
 // (Start): every client that is not one of the server's static users is admitted, or refused, by
@@ -315,11 +325,19 @@ func newRig(t testing.TB, services string, verify Verifier, given []Option) (*ri
 		},
 	}
 	r.deps = natscallout.Deps{
-		ServiceToken: func(ctx context.Context, raw string) (string, bool, time.Time, time.Time, error) {
+		ServiceToken: func(ctx context.Context, raw string) (identity.Caller, error) {
 			r.mu.Lock()
 			r.tokens = append(r.tokens, raw)
 			r.mu.Unlock()
-			return verify(ctx, raw)
+			account, google, issued, expiry, err := verify(ctx, raw)
+			if err != nil {
+				return identity.Caller{}, err
+			}
+			kind := kubernetesAccountKind
+			if google {
+				kind = googleAccountKind
+			}
+			return identity.Caller{Account: identity.Account{Kind: kind, Address: account}, IssuedAt: issued, Expiry: expiry}, nil
 		},
 		Log:     slog.New(slog.NewTextHandler(log, nil)),
 		Metrics: natscallout.NewMetrics(registry),
@@ -336,7 +354,7 @@ func newRig(t testing.TB, services string, verify Verifier, given []Option) (*ri
 // exchangeList is WithExchange's entries by account.
 type exchangeList map[string]ExchangeEntry
 
-// mapped is the entry of account, as exchange.Set.MappedForAccount answers it.
+// mapped is the entry of account, as identity.Registry.MappedForAccount answers it.
 func (entries exchangeList) mapped(account string) (string, []string, bool) {
 	entry, listed := entries[account]
 	if !listed {

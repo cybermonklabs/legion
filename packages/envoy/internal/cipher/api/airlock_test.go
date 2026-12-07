@@ -136,6 +136,62 @@ func TestTheValuesAnswerCarriesTheAirlock(t *testing.T) {
 	}
 }
 
+// TestTheValuesAnswerCarriesEachNamesVariables: the values answer writes, in each held-back name's
+// entry, the variables its kind declares, as a client reads them off the wire: a name behind a
+// kind of two variables carries both in the kind's order, and a name behind a kind of none carries
+// an empty list, written [] and not left out, since a missing member is how a broker from before
+// the field answers. It reads the raw body, because a decode reads a missing member, a null and []
+// alike.
+func TestTheValuesAnswerCarriesEachNamesVariables(t *testing.T) {
+	t.Parallel()
+	const kinds = `[{"name": "utest", "hosts": ["api.utest.example"], "ways": ["swap"], "variables": ["U_TOKEN", "U_KEY"]}, ` +
+		`{"name": "novars", "hosts": ["api.novars.example"], "ways": ["swap"]}]`
+	ts := newProfiledTestServer(t, policytest.KindsFileOf(kinds), func(d *api.Deps) {
+		d.Machine.Secrets.(*memory.Store).Put(policytest.Secret("SECOND_TOKEN", policy.OwnerShared, policy.TierAgent, "second-v1"))
+		proxyTag(t, d, "WORKER_TOKEN", "utest")
+		proxyTag(t, d, "SECOND_TOKEN", "novars")
+		d.Machine.AirlockProxyURL, d.Machine.ProxyRoots = testProxyURL, func() string { return testCACertificate }
+	})
+	enrollmentID, sessionKey := ts.newSessionEnrollment(t, "session-"+t.Name(), testApprover)
+	_, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/requests",
+		map[string]any{"request": signAgentSecretRequest(t, sessionKey, ts.URL, "read both tokens", "WORKER_TOKEN", "SECOND_TOKEN"), "session_id": nil})
+	created := decode[wireCreateRequestResponse](t, body)
+	if created.GrantID == nil {
+		t.Fatalf("POST /v1/requests = %s, want an automatic grant", body)
+	}
+
+	status, body := ts.session(t, sessionKey, enrollmentID, http.MethodPost, "/v1/grants/"+*created.GrantID+"/values", nil)
+	if status != http.StatusOK {
+		t.Fatalf("POST values = %d: %s", status, body)
+	}
+	names := rawMembers(t, rawMembers(t, rawMembers(t, body, "the answer")["airlock"], "the answer's airlock")["names"], "the airlock's names")
+	for name, want := range map[string]string{"WORKER_TOKEN": `["U_TOKEN","U_KEY"]`, "SECOND_TOKEN": `[]`} {
+		got, written := rawMembers(t, names[name], name+"'s entry")["variables"]
+		switch {
+		case !written:
+			t.Errorf("%s's entry writes no variables member; want %s: %s", name, want, body)
+		case string(got) != want:
+			t.Errorf("%s's entry writes variables %s; want %s: %s", name, got, want, body)
+		}
+	}
+	for _, value := range []string{"worker-v1", "second-v1"} {
+		if strings.Contains(string(body), value) {
+			t.Errorf("the answer carries the real value %q: %s", value, body)
+		}
+	}
+}
+
+// rawMembers is the JSON object raw, part of an answer that where names, as its members' own
+// bytes, so a row compares what the broker wrote and not what a decode makes of it.
+func rawMembers(t *testing.T, raw json.RawMessage, where string) map[string]json.RawMessage {
+	t.Helper()
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		t.Fatalf("%s is no JSON object: %v (%s)", where, err, raw)
+	}
+	return members
+}
+
 // TestAStoredSecretUnderADPoPBlockIsRefusedItsRelease: a stored secret whose name a dpop block of
 // the profiles file holds - the inline binding of a capability the broker mints and holds, never a
 // stored secret's release - is released to no session. The policy serves no secret by that name

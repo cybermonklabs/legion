@@ -129,7 +129,7 @@ func (d *standInDispatch) keepMemberKind(t *testing.T) {
 func heldOnStandIn(t *testing.T, d *standInDispatch) (Deps, func() error) {
 	t.Helper()
 	d.keepMemberKind(t)
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}, {Kind: config.NATSDaemon, Account: otherDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}, {Kind: config.NATSDaemon, Account: inCluster(otherDaemonAccount)}}
 	deps := Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}, otherDaemonAccount: {"OTHER"}}), Access: d.client.Access, MemberKind: d.client.MemberKindAsOf}
 	deps.held = newHeldAccess(deps, services)
 	require.NotNil(t, deps.held)
@@ -157,6 +157,7 @@ func heldOnStandIn(t *testing.T, d *standInDispatch) (Deps, func() error) {
 // for the rule count every answer as clearing, or count a member kind as one: the last decision
 // then admits PUB's daemon.
 func TestACachedAnswerKeepsTheRefusalOfTheBrokersToken(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		trade bool
@@ -197,6 +198,7 @@ func TestACachedAnswerKeepsTheRefusalOfTheBrokersToken(t *testing.T) {
 // answer asked during the refresh: the kept answers, asked before it began, never count while the
 // trades keep the cache full, and the test fails naming PUB.
 func TestARefusalOfTheBrokersTokenClearsOnAnAnswerAskedAfterIt(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		trades bool
@@ -251,6 +253,7 @@ func TestARefusalOfTheBrokersTokenClearsOnAnAnswerAskedAfterIt(t *testing.T) {
 // had all its answers: the kept answer, asked during that refresh, clears the refusal, and the test
 // fails naming PUB.
 func TestAnAnswerFromTheRefusingRefreshKeepsTheRefusal(t *testing.T) {
+	t.Parallel()
 	d := newStandInDispatch(t)
 	deps, decide := heldOnStandIn(t, d)
 	d.mode.Store(dispatchSplitPUB200)
@@ -272,10 +275,11 @@ func TestAnAnswerFromTheRefusingRefreshKeepsTheRefusal(t *testing.T) {
 // and nothing else: the refusal stands. The control lets a not-found count as asked now (as a zero
 // AskedAt would): GONE's kept not-found clears the refusal, and the test fails naming PUB.
 func TestACachedNotFoundKeepsTheRefusalOfTheBrokersToken(t *testing.T) {
+	t.Parallel()
 	d := newStandInDispatch(t)
 	d.keepMemberKind(t)
 	const thirdAccount = "system:serviceaccount:legion-third:legion-daemon"
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}, {Kind: config.NATSDaemon, Account: otherDaemonAccount}, {Kind: config.NATSDaemon, Account: thirdAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}, {Kind: config.NATSDaemon, Account: inCluster(otherDaemonAccount)}, {Kind: config.NATSDaemon, Account: inCluster(thirdAccount)}}
 	deps := Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}, otherDaemonAccount: {"GONE"}, thirdAccount: {"THIRD"}}), Access: d.client.Access, MemberKind: d.client.MemberKindAsOf}
 	deps.held = newHeldAccess(deps, services)
 	require.NotNil(t, deps.held)

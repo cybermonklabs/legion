@@ -3,7 +3,7 @@ body: |-
   envoy-infra's hub user for a Legion daemon now names its project, and the broker refuses a daemon entry that names no project.
 
   A `gcp:NatsHub` or `gcp:ClusteredNatsHub` user with `daemon: true` takes a new field, `daemonProject: <KEY>`, where `<KEY>` is the daemon's own `project` in `legion.yaml`.
-  The user is granted `DaemonPermissions(<KEY>)` (`natsgrant.DaemonOfProject`): the info, the create on its one filter, the pull and the acknowledgements of each of that project's five durables, the create of its two probes, the delete of `legion-go-<KEY>-dispatch-server`, the public role exceptions and `_INBOX.>`.
+  The user is granted `DaemonPermissions(<KEY>)` (`natsgrant.DaemonOfProject`): the info, the create on its one filter, the pull and the acknowledgements of each of that project's seven durables, the create of its four probes, the delete of `legion-go-<KEY>-dispatch-server`, the public role exceptions and `_INBOX.>`.
   Its consumer, probe and delete subjects are the ones the held `daemon/-/-` answer gives for the same project, and it reaches no other consumer of the stream.
   nats-server does not check a create's delivery mode, so the holder can still create one of its own consumers as a push consumer.
   The hub refuses `daemon: true` with no `daemonProject`, naming `users[<i>].daemonProject` and the form to write, `daemonProject: <KEY>` beside `daemon: true`, so the preview fails.

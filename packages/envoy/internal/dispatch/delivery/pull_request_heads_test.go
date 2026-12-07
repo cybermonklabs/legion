@@ -15,8 +15,10 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // seedHeadIssue records one issue the attribution can name, in the project that owns
@@ -1395,6 +1397,244 @@ func headRepos(t *testing.T, ctx context.Context, pool *store.Pool, number int) 
 		t.Fatalf("list the rows of #%d: %v", number, err)
 	}
 	return repos
+}
+
+func TestFreshPullRequestHeadKeepsIncompleteWindowAttributionPending(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name         string
+		pullStatus   int
+		commitStatus int
+		answered     bool
+		pending      bool
+	}{
+		{"complete attribution", http.StatusOK, http.StatusOK, true, false},
+		{"unread commit messages", http.StatusOK, http.StatusForbidden, true, true},
+		{"refused head read", http.StatusNotFound, http.StatusOK, false, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			issue := seedGadgetsIssue(t, ctx, pool, 26)
+			attributor := unrenamed().WithMergeWindow([]string{gadgetsRepo})
+			const number = 533
+			const sha = "2626262626262626262626262626262626262626"
+			if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+				Repo: gadgetsRepo, Number: number, HeadSHA: sha, HeadRef: "topic", BaseRef: "main", State: "open",
+			}); err != nil {
+				t.Fatal(err)
+			}
+			fake := newFakeGitHub(t)
+			fake.handle("GET /repos/acme/gadgets/pulls/533", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(row.pullStatus)
+				mustEncode(t, w, gadgetsPullPayload(number, "the work", sha))
+			})
+			fake.handle("GET /repos/acme/gadgets/pulls/533/commits", func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(row.commitStatus)
+				mustEncode(t, w, []any{map[string]any{"commit": map[string]any{"message": issue + ": the work"}}})
+			})
+			now := time.Now().Truncate(time.Microsecond)
+			head, answered, err := attributor.FreshPullRequestHead(ctx, pool, fake.newTestClient(), nil, gadgetsRepo, number, now)
+			if err != nil || answered != row.answered {
+				t.Fatalf("fresh head: answered = %v, error = %v; want %v and no error", answered, err, row.answered)
+			}
+			if answered && head.AttributionComplete != !row.pending {
+				t.Fatalf("fresh head: attribution complete = %v, want %v", head.AttributionComplete, !row.pending)
+			}
+			var pending bool
+			var checkedAt *time.Time
+			if err := pool.QueryRow(ctx, `
+				select checked_at, exists (select from pull_request_link_reads where repo = $1 and number = $2)
+				from pull_request_heads where repo = $1 and number = $2
+			`, gadgetsRepo, number).Scan(&checkedAt, &pending); err != nil {
+				t.Fatal(err)
+			}
+			if checkedAt == nil || !checkedAt.Equal(now) || pending != row.pending {
+				t.Fatalf("stored head: checked_at = %v, window read pending = %v; want %v and %v",
+					checkedAt, pending, now, row.pending)
+			}
+		})
+	}
+}
+
+// A results read's refresh runs under its caller's viewer, on the request pool (api's
+// refreshMerge, Attributor.FreshPullRequestHead). A refused read of an open row credited to
+// nobody stamps the row and owes the merge window a pending read of its pull request
+// (stampRefusedWindowHead): a row of pull_request_link_reads keyed by the canonical repository in
+// lower case. Here the row is kept under acme/old, the name its repository was renamed away from,
+// which bob, an open viewer, sees as a repository no issue resolves to, while acme/new, its
+// canonical name, is the repository of PRIV-1, an issue of the private project PRIV that bob does
+// not see: he passes the owed read's row by neither arm of the table's policy. The stamp and the
+// owed read run as the owner, so the read stamps the row and owes the read as with every project
+// public.
+func TestARequestsRefusedHeadReadOwesTheWindowItsPendingRead(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	pool, ctx := database.Pool, t.Context()
+	const oldRepo, newRepo, number = "acme/old", "acme/new", 535
+	if _, err := pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee, visibility) values ('PRIV', 'Private', 'alice', 'private');
+		insert into issues (key, project_key, number, title, status, created_by, rank, repo)
+		values ('PRIV-1', 'PRIV', 1, 'PRIV-1', 'todo', '{"kind":"system","id":"test"}'::jsonb, 'PRIV-1', 'acme/new')`); err != nil {
+		t.Fatalf("seed PRIV and PRIV-1: %v", err)
+	}
+	seedReadHead(t, ctx, pool, oldRepo, number, "open", "")
+	fake := newFakeGitHub(t)
+	fake.handle("GET /repos/acme/new/pulls/535", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		mustEncode(t, w, map[string]any{"message": "Not Found"})
+	})
+	request := storetest.Request(t, database)
+	asBob := store.WithViewer(ctx, model.Viewer{Person: "bob@example.com", Open: true, AnyPrivate: true})
+	var oldSeen, newSeen bool
+	var heads int
+	if err := request.Pool.QueryRow(asBob, `
+		select dispatch_repo_visible($1), dispatch_repo_visible($2),
+			(select count(*) from pull_request_heads where repo = $1 and number = $3)`, oldRepo, newRepo, number).Scan(&oldSeen, &newSeen, &heads); err != nil {
+		t.Fatal(err)
+	}
+	if !oldSeen || newSeen || heads != 1 {
+		t.Fatalf("bob sees %s by the repository rule: %t (want true), and %s: %t (want false), and reads the head of %s#%d %d times (want 1), so his read proves nothing",
+			oldRepo, oldSeen, newRepo, newSeen, oldRepo, number, heads)
+	}
+	attributor := NewAttributor(refs.NewRenames([]store.RepoRename{{From: oldRepo, To: newRepo}})).WithMergeWindow([]string{newRepo})
+	now := time.Now().Truncate(time.Microsecond)
+	if _, answered, err := attributor.FreshPullRequestHead(asBob, request.Pool, fake.newTestClient(), nil, oldRepo, number, now); err != nil || answered {
+		t.Fatalf("bob's read of %s#%d: answered = %t, error = %v; want a refused read stamped and no refusal of the read it owes the window", oldRepo, number, answered, err)
+	}
+	if stamped := readHead(t, ctx, pool, oldRepo, number).CheckedAt; stamped == nil || !stamped.Equal(now) {
+		t.Fatalf("the head of %s#%d after a refused read is stamped %v, want %v", oldRepo, number, stamped, now)
+	}
+	if !linkReadOwed(t, ctx, pool, newRepo, number) {
+		t.Fatalf("the refused read of %s#%d owes the merge window no read, where with every project public it owes one", newRepo, number)
+	}
+}
+
+func TestFreshPullRequestHeadSaysWhetherGitHubAnswered(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	issue := seedGadgetsIssue(t, ctx, pool, 25)
+	attributor := unrenamed()
+	fake := newFakeGitHub(t)
+	const sha = "2525252525252525252525252525252525252525"
+	eventAt := time.Date(2026, time.March, 1, 0, 0, 0, 0, time.UTC)
+	now := eventAt.Add(time.Hour)
+
+	answered := []struct {
+		name      string
+		number    int
+		headRepo  string
+		state     string
+		wantIssue string
+		wantFork  bool
+		locked    bool
+		archived  bool
+	}{
+		{name: "same repository", number: 526, headRepo: gadgetsRepo, state: "open", wantIssue: issue},
+		{name: "fork", number: 527, headRepo: "octocat/gadgets", state: "closed", wantFork: true},
+		{name: "deleted fork", number: 528, state: "open", wantFork: true},
+		{name: "locked pull request", number: 531, headRepo: gadgetsRepo, state: "open", wantIssue: issue, locked: true},
+		{name: "archived base repository", number: 532, headRepo: gadgetsRepo, state: "open", wantIssue: issue, archived: true},
+	}
+	for _, tt := range answered {
+		fake.handle(fmt.Sprintf("GET /repos/%s/pulls/%d", gadgetsRepo, tt.number), func(w http.ResponseWriter, _ *http.Request) {
+			payload := gadgetsPullPayload(tt.number, issue+": the work", sha)
+			payload["state"] = tt.state
+			payload["locked"] = tt.locked
+			payload["base"].(map[string]any)["repo"] = map[string]any{"archived": tt.archived}
+			head := payload["head"].(map[string]any)
+			if tt.headRepo == "" {
+				head["repo"] = nil
+			} else {
+				head["repo"] = map[string]any{"full_name": tt.headRepo}
+			}
+			mustEncode(t, w, payload)
+		})
+	}
+	const notFound, limited = 529, 530
+	fake.handle("GET /repos/acme/gadgets/pulls/529", func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	fake.handle("GET /repos/acme/gadgets/pulls/530", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+	})
+	client := fake.newTestClient()
+
+	for _, tt := range answered {
+		t.Run(tt.name, func(t *testing.T) {
+			head, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, tt.number, now)
+			if err != nil || !ok {
+				t.Fatalf("fresh head: answered = %v, error = %v; want true and no error", ok, err)
+			}
+			if head.HeadRepository != tt.headRepo || head.State != tt.state ||
+				creditedTo(head.IssueKey) != tt.wantIssue || head.EventAt == nil || !head.EventAt.Equal(eventAt) {
+				t.Fatalf("fresh head: repository = %q, state = %q, issue = %q, event_at = %v; want %q, %q, %q, %v",
+					head.HeadRepository, head.State, creditedTo(head.IssueKey), head.EventAt, tt.headRepo, tt.state, tt.wantIssue, eventAt)
+			}
+			if got := head.FromFork(); got != tt.wantFork {
+				t.Errorf("FromFork = %v, want %v", got, tt.wantFork)
+			}
+			if head.Locked != tt.locked || head.BaseArchived != tt.archived {
+				t.Errorf("fresh head: locked = %v, base archived = %v; want %v, %v", head.Locked, head.BaseArchived, tt.locked, tt.archived)
+			}
+			var state string
+			var issueKey *string
+			var storedEventAt, checkedAt *time.Time
+			if err := pool.QueryRow(ctx, `
+				select state, issue_key, event_at, checked_at from pull_request_heads where repo = $1 and number = $2
+			`, gadgetsRepo, tt.number).Scan(&state, &issueKey, &storedEventAt, &checkedAt); err != nil {
+				t.Fatalf("read stored head: %v", err)
+			}
+			if state != tt.state || creditedTo(issueKey) != tt.wantIssue ||
+				storedEventAt == nil || !storedEventAt.Equal(eventAt) || checkedAt == nil || !checkedAt.Equal(now) {
+				t.Fatalf("stored head: state = %q, issue = %q, event_at = %v, checked_at = %v; want %q, %q, %v, %v",
+					state, creditedTo(issueKey), storedEventAt, checkedAt, tt.state, tt.wantIssue, eventAt, now)
+			}
+		})
+	}
+
+	t.Run("not found only stamps the row", func(t *testing.T) {
+		if err := UpsertPullRequestHead(ctx, pool, nil, PullRequestHead{
+			Repo: gadgetsRepo, Number: notFound, HeadSHA: sha, HeadRef: "topic", BaseRef: "main",
+			State: "open", IssueKey: &issue, AttributionSource: string(sourceTitleBody),
+			AttributionComplete: true, Title: issue + ": the work", EventAt: &eventAt,
+		}); err != nil {
+			t.Fatalf("seed unread head: %v", err)
+		}
+		readRow := func() (row string, checkedAt *time.Time) {
+			t.Helper()
+			if err := pool.QueryRow(ctx, `
+				select (to_jsonb(h) - 'checked_at')::text, checked_at from pull_request_heads h where repo = $1 and number = $2
+			`, gadgetsRepo, notFound).Scan(&row, &checkedAt); err != nil {
+				t.Fatalf("read stored head: %v", err)
+			}
+			return row, checkedAt
+		}
+		before, _ := readRow()
+
+		_, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, notFound, now)
+		if err != nil || ok {
+			t.Fatalf("missing head: answered = %v, error = %v; want false and no error", ok, err)
+		}
+		after, checkedAt := readRow()
+		if checkedAt == nil || !checkedAt.Equal(now) || after != before {
+			t.Fatalf("missing head: checked_at = %v, row = %s; want %v and unchanged row %s", checkedAt, after, now, before)
+		}
+		if repos := headRepos(t, ctx, pool, notFound); len(repos) != 1 || repos[0] != gadgetsRepo {
+			t.Fatalf("missing head stored in %v, want only %s", repos, gadgetsRepo)
+		}
+	})
+
+	t.Run("rate limited", func(t *testing.T) {
+		_, ok, err := attributor.FreshPullRequestHead(ctx, pool, client, nil, gadgetsRepo, limited, now)
+		if _, isRateLimit := githubapp.AsRateLimit(err); ok || !isRateLimit {
+			t.Fatalf("rate-limited head: answered = %v, error = %v; want false and *githubapp.RateLimitError", ok, err)
+		}
+		if repos := headRepos(t, ctx, pool, limited); len(repos) != 0 {
+			t.Fatalf("rate-limited head stored in %v, want no row", repos)
+		}
+	})
 }
 
 // A head row stored under the name its repository was renamed away from, and unread. The

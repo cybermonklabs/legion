@@ -31,6 +31,8 @@ func TestDispatchDurablesMoveToThreeCopiesWhenAStartRaisesTheStream(t *testing.T
 		}
 	}
 
+	// Any member can become the metadata leader and must be able to place all three copies.
+	cluster.AwaitStatistics(t)
 	start(3)
 
 	for _, durable := range []string{bus.DispatchDeliveryDurable, bus.DispatchJobDurable} {

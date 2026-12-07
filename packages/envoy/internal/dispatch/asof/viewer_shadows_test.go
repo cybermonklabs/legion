@@ -28,19 +28,21 @@ var shadowKeyTables = map[string][]string{
 	"issue_external_links":     {"issues"},
 	"issue_components":         {"issues", "issue_components"},
 	"priority_tuples":          {"priority_tuples"},
-	"projects":                 {"projects", "repo_projects"},
-	"repo_projects":            {"repo_projects"},
+	"projects":                 {"projects"},
 	"asks":                     {"asks", "comments"},
 	"ask_followers":            {"asks", "comments"},
 	"comments":                 {"comments", "post_body_history"},
 	"messages":                 {"messages", "post_body_history"},
 	"comment_deliveries":       {"comment_deliveries", "comments"},
 	"message_deliveries":       {"message_deliveries", "messages"},
-	"artifacts":                {"artifacts"},
+	"artifacts":                {"artifacts", "artifact_retirements"},
+	"artifact_retirements":     {"artifact_retirements", "artifacts"},
 	"artifact_versions":        {"artifact_versions"},
 	"artifact_reviews":         {"artifact_reviews"},
 	"check_results":            {"check_results"},
 	"check_result_retractions": {"check_result_retractions"},
+	// graphTuplesShadow answers no row at every cut (`where false`), so it scans no table.
+	"graph_tuples": {},
 }
 
 // planRelations names, sorted and once each, every relation a plan of EXPLAIN (format json) scans,
@@ -158,6 +160,14 @@ func TestEveryShadowKeepsTheViewer(t *testing.T) {
 				}
 				if err := request.Pool.QueryRow(asof.WithCut(viewed, cut), "select count(*) from "+table).Scan(&atTheCut); err != nil {
 					t.Fatalf("%s: count %s at a cut of now: %v", name, table, err)
+				}
+				// graph_tuples' shadow intentionally answers no row at any cut (graphTuplesShadow):
+				// a read at a cut takes no fact off a tuple.
+				if table == "graph_tuples" {
+					if atTheCut != 0 {
+						t.Errorf("%s: the graph_tuples shadow at a cut of now answers %d rows, want 0", name, atTheCut)
+					}
+					continue
 				}
 				if atTheCut != present {
 					t.Errorf("%s: the %s shadow at a cut of now answers %d rows, and the table at the present %d: a read at a cut must keep the viewer",

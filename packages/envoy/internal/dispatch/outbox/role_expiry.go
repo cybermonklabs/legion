@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
@@ -36,11 +37,11 @@ const keptExpiryReadEvery = 30 * time.Second
 
 // The outcomes an outbox_role_copy_expiries row is settled with: the copy kept again on the role's
 // kept lane, forwarded to the session that held the role by then, reached with nothing sent (the
-// holder is the event's own actor), carried - the copy cannot be kept again, but another copy of
-// the event still carries its delivery to the role (recordCannotKeep) - or recorded undelivered
-// (role.undelivered). A copy cannot be kept again when the stream no longer holds it, or holds at
-// its sequence a message no read can decode or another event's copy (readExpiredCopy), and when
-// NATS refused its keep or its forward for good.
+// holder is the event's own actor, or may not be shown the event's project), carried - the copy
+// cannot be kept again, but another copy of the event still carries its delivery to the role
+// (recordCannotKeep) - or recorded undelivered (role.undelivered). A copy cannot be kept again
+// when the stream no longer holds it, or holds at its sequence a message no read can decode or
+// another event's copy (readExpiredCopy), and when NATS refused its keep or its forward for good.
 const (
 	expiryKept        = "kept"
 	expiryForwarded   = "forwarded"
@@ -191,12 +192,15 @@ func endRoleDelivery(ctx context.Context, deps Deps, tx pgx.Tx, record model.Rol
 // has committed.
 //
 // An event the log does not hold records nothing but an Error line, and so does one that names no
-// owner. Every event the outbox keeps a copy of for a role is of an issue or of an issue's
-// document: a role destination is the route (addRoute), which is read from the event's issue or
-// from the issue of its document (readBatchSQL, coalesce(i.route, ai.route)), and a role topic's
-// fallback row holds that route's copy (fallbackCopy.ofASessionsOwnTopic). So no write makes an
-// expiry of a project's own event or of a project document's, and none of those owners has a
-// place to post a message on (TestAProjectDocumentsEventReachesNoRole).
+// owner. A role an event's route names (addRoute) is kept a copy of only for an event of an issue
+// or of an issue's document: the route is read from the event's issue or from the issue of its
+// document (readBatchSQL, coalesce(i.route, ai.route)), and a role topic's fallback row holds that
+// route's copy (fallbackCopy.ofASessionsOwnTopic), so no route makes an expiry of a project's own
+// event or of a project document's (TestAProjectDocumentsEventReachesNoRole). A role an answer's
+// text names (addAnswerParties) is read from no route, so an answer to an ask on a project
+// document that names a role no session holds ends here too. A project document has no place to
+// post a message on, so this record in the document's history is that event's only notice
+// (noteUndelivered). No write makes an expiry of a project's own event.
 func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.RoleUndeliveredEventPayload) (*model.Event, error) {
 	event := model.Event{Type: model.RoleUndeliveredEventType, Actor: graphWriter}
 	var about undeliveredEvent
@@ -233,11 +237,6 @@ func appendUndelivered(ctx context.Context, deps Deps, tx pgx.Tx, record model.R
 	return &appended, nil
 }
 
-// expiredCopy is one outbox_role_copy_expiries row the expiry pass claimed: the copy of eventID
-// kept for role for the attempt'th time under dedupeKey, which the stream holds at sequence on
-// role's kept lane, the keep and drop times its notice named, how many of the pass's sends of it
-// failed so far (attempt_count), and claim, the next_attempt_at the pass's claim set, which every
-// write of the pass's record is guarded on.
 type expiredCopy struct {
 	eventID   int64
 	role      string
@@ -250,9 +249,6 @@ type expiredCopy struct {
 	claim     time.Time
 }
 
-// expiryRecord is what the expiry pass came to for one row: outcome when it settled it, failed
-// when its send failed, which counts an attempt and backs the row off (retry.Delay), and otherwise
-// a release of its claim for delay, counting nothing.
 type expiryRecord struct {
 	held    expiredCopy
 	outcome string
@@ -270,10 +266,12 @@ type expiryRecord struct {
 //     (roleForward.keep, handOverKept); the row settles kept once the stream acknowledged it;
 //   - a live holder is forwarded the copy, keyed by the one rule every forwarder of a role message
 //     follows (roleForward.forward), and the row settles forwarded;
-//   - a holder that is the event's own actor is reached with nothing sent, and the row settles
-//     skipped;
-//   - a holder that is not answering, or a resolution that failed, sends nothing: the row counts an
-//     attempt and backs off, as a batch's pending forward does, and is decided again when due.
+//   - a holder that is the event's own actor, or that may not be shown the event's project
+//     (withholdFromUnseenHolder, which logs it at Info), is reached with nothing sent, and the row
+//     settles skipped;
+//   - a holder that is not answering, a resolution that failed, or a holder whose sight could not
+//     be read, sends nothing: the row counts an attempt and backs off, as a batch's pending
+//     forward does, and is decided again when due.
 //
 // A send's answer is read, counted and logged by the rule the fallback pass reads its own by
 // (awaitAnswer, judgeSend): a keep or a forward NATS refuses for good means the copy cannot be
@@ -311,8 +309,6 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	}
 	full = len(claimed) == batchSize
 	var records []expiryRecord
-	// cannot is every claimed row whose copy cannot be kept again, with the reason its pair ends
-	// for if no other copy carries it (recordCannotKeep).
 	var cannot []cannotKeep
 	// Written even when ctx has ended, as the fallback pass's record is: what NATS accepted is
 	// recorded and what the pass did not decide is released.
@@ -347,7 +343,7 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		failedAttempt(held.failures+1, "expired copy", "event_id", held.eventID, "role", held.role, "keep_attempt", held.attempt)
 		records = append(records, expiryRecord{held: held, failed: true})
 	}
-	privateProjects, err := loadExpiryPrivateProjects(ctx, deps, claimed)
+	expiryProjects, err := loadExpiryPrivateProjects(ctx, deps, claimed)
 	if err != nil {
 		slog.Error("dispatch outbox: read the projects of expired copies", "error", err)
 		for _, held := range claimed {
@@ -363,6 +359,9 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
 	handed := newKeptHandovers()
 	var sent []sentKeep
+	// Reuse delivery readers for the expiry pass. Issue scope and sight remain per copy.
+	// Allocate them only if a copy can need an issue mask.
+	var masks *copyMasks
 	for _, held := range claimed {
 		if ctx.Err() != nil {
 			release(held, 0)
@@ -382,7 +381,10 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 		}
 		resolution, err := resolveRole(ctx, deps, held.role)
 		forward := forwardOf(held.role, item, resolution, err, time.Now())
-		forward.settledKeys, forward.keepAttempt, forward.private = item.MentionDedupeKeys, held.attempt+1, privateProjects[held.eventID]
+		of := expiryProjects[held.eventID]
+		forward.settledKeys, forward.keepAttempt = item.MentionDedupeKeys, held.attempt+1
+		forward.private, forward.maskIssueNames = of.private, of.maskIssueNames
+		withholdFromUnseenHolder(ctx, deps, held.role, item, forward)
 		switch {
 		case forward.skip != "":
 			records = append(records, expiryRecord{held: held, outcome: expirySkipped})
@@ -392,6 +394,22 @@ func (o *Outbox) keepExpiredCopiesAgain(ctx context.Context, hold fence) (full, 
 				"event_id", held.eventID, "role", held.role, "holder", forward.holder, "holder_state", forward.heldState, "error", forward.err)
 			fail(held)
 		default:
+			if of.maskIssueNames {
+				if masks == nil {
+					masks = newCopyMasks(deps)
+				}
+				masked, skip, err := maskExpiredIssueCopy(ctx, deps, masks, item, forward)
+				if err != nil {
+					slog.Error("dispatch outbox: mask an expired copy", "event_id", held.eventID, "role", held.role, "error", err)
+					fail(held)
+					continue
+				}
+				if skip {
+					records = append(records, expiryRecord{held: held, outcome: expirySkipped})
+					continue
+				}
+				item = masked
+			}
 			sent = append(sent, sentKeep{held: held, forward: forward, answer: forward.send(ctx, deps, sender, item, handed)})
 		}
 	}
@@ -481,11 +499,12 @@ const expiryClaimQuery = `
 
 // expiryPrivateProjectsQuery is loadExpiryPrivateProjects's one statement: for each claimed
 // expiry's event, the event's project when it is closing or private (eventProjectJoinSQL,
-// privateProjectSQL), and "" otherwise. Read outside expiryClaimQuery's for update statement so no
+// privateProjectSQL), and "" otherwise, with whether a project is private or a member limited
+// (access.AnySightMayWithholdSQL). Read outside expiryClaimQuery's for update statement so no
 // locking statement names issues, artifacts or projects (TestNoForUpdateOnOwnerTables), just as the
 // fallback pass separates fallbackClaimQuery and fallbackEventsQuery.
 var expiryPrivateProjectsQuery = `
-		select e.id, coalesce(` + privateProjectSQL + `, '')
+		select e.id, coalesce(` + privateProjectSQL + `, ''), ` + access.AnySightMayWithholdSQL() + `
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
@@ -516,9 +535,15 @@ func claimExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID) ([]e
 	})
 }
 
-// loadExpiryPrivateProjects reads, by event id, the project of each claimed expiry's event when
-// that project is closing or private, and "" otherwise (expiryPrivateProjectsQuery).
-func loadExpiryPrivateProjects(ctx context.Context, deps Deps, claimed []expiredCopy) (map[int64]string, error) {
+// expiryProject holds the event's current publish form and whether its issue references can need a mask.
+// private is empty for a public project. maskIssueNames also includes limited members.
+type expiryProject struct {
+	private        string
+	maskIssueNames bool
+}
+
+// loadExpiryPrivateProjects reads each claimed event's current expiryProject by event id.
+func loadExpiryPrivateProjects(ctx context.Context, deps Deps, claimed []expiredCopy) (map[int64]expiryProject, error) {
 	ids := make([]int64, 0, len(claimed))
 	for _, held := range claimed {
 		ids = append(ids, held.eventID)
@@ -529,19 +554,19 @@ func loadExpiryPrivateProjects(ctx context.Context, deps Deps, claimed []expired
 	}
 	type row struct {
 		eventID int64
-		private string
+		expiryProject
 	}
 	read, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 		var item row
-		err := r.Scan(&item.eventID, &item.private)
+		err := r.Scan(&item.eventID, &item.private, &item.maskIssueNames)
 		return item, err
 	})
 	if err != nil {
 		return nil, err
 	}
-	byEvent := make(map[int64]string, len(read))
+	byEvent := make(map[int64]expiryProject, len(read))
 	for _, item := range read {
-		byEvent[item.eventID] = item.private
+		byEvent[item.eventID] = item.expiryProject
 	}
 	return byEvent, nil
 }
@@ -570,11 +595,6 @@ const expiryRecordQuery = `
 		select mine from hold
 	`
 
-// recordExpiredCopies writes what an expiry pass came to, in one statement: each settled row with
-// its outcome, each failed row with one more attempt and a wait of retry.Delay of its new count,
-// and each released row with its claim replaced by the wait it was released with, or cleared when
-// that wait is none. It reports whether instance holds the publisher hold still, and writes no row
-// when it does not, as recordFallbackCopies writes none.
 func recordExpiredCopies(ctx context.Context, deps Deps, instance uuid.UUID, records []expiryRecord) (bool, error) {
 	if len(records) == 0 {
 		return true, nil

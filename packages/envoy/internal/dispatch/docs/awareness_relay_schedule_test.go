@@ -14,7 +14,8 @@ package docs
 // reading it: an awareness of its own, applied every update the room applies and purged of
 // nothing, as y-protocols leaves a tab connected to that room (relayProcess.browser). Nothing
 // else of the service is here: a schedule is its own awarenessHost, so it needs neither a
-// database nor a ygo server nor a timer.
+// database nor a ygo server. Its one timer is the roomSyncSendTimeout bound each send arms on
+// relayProcess's real clock (relayClock), which the send's return cancels at once.
 //
 // Every schedule is one goroutine at a time. An operation runs on a goroutine of its own and
 // parks in the windows real goroutines interleave in (awarenessWindows); the scheduler hands one
@@ -59,6 +60,8 @@ import (
 
 	"github.com/reearth/ygo/awareness"
 	"github.com/reearth/ygo/encoding"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 const (
@@ -195,6 +198,10 @@ func (p *relayProcess) notifyAwareness(_ context.Context, payload string) error 
 	p.peer.inbox = append(p.peer.inbox, payload)
 	return nil
 }
+
+// relayClock is the real clock: a schedule's sends hand their payload to the other process's
+// inbox and return at once, so the bound on them never ends one.
+func (p *relayProcess) relayClock() clock.Clock { return clock.Real() }
 
 func (p *relayProcess) relaySender() string { return p.name }
 

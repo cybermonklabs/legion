@@ -2,35 +2,14 @@ package storetest
 
 import (
 	"context"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// RequestPipeline is the statements batch's caller queued, and whether batch is a request pool's
-// pipeline: the one round trip a request pool sends each statement of Query, QueryRow and Exec,
-// and each batch of SendBatch, under a viewer as (store's viewer.go), its begin, the viewer's
-// settings and its commit around the caller's statements. A tracer handed such a batch
-// (pgx.TraceBatchStartData) reads the caller's statements here, as main sent them: one statement
-// alone, or the caller's batch. A batch of any other sender answers its own statements and false.
-func RequestPipeline(batch *pgx.Batch) ([]*pgx.QueuedQuery, bool) {
-	queued := batch.QueuedQueries
-	if len(queued) < 4 || queued[0].SQL != "begin" || !ViewerSettingsStatement(queued[1].SQL) ||
-		queued[len(queued)-1].SQL != "commit" {
-		return queued, false
-	}
-	return queued[2 : len(queued)-1], true
-}
-
-// ViewerSettingsStatement reports whether sql sets a viewer's settings (plan D2): a request pool's
-// settings statement, which a pipeline carries (RequestPipeline), or the begin of a transaction it
-// opens under a viewer, which carries them in the same round trip.
-func ViewerSettingsStatement(sql string) bool {
-	return strings.Contains(sql, "set_config('dispatch.viewer_sees'")
-}
-
 // asStatements is a tracer that is no pgx.BatchTracer, shown the statement a request pool's
-// pipeline carries alone (RequestPipeline) as main sent it: the statement's start when the
+// pipeline carries alone (store.RequestPipeline) as main sent it: the statement's start when the
 // pipeline starts, so the tracer holds or fails it before it is sent, and its end when its result
 // is read, or at the pipeline's end when it is never read. A pipeline carrying a caller's batch of
 // several statements, and every other batch, it is not shown, as pgx shows no batch to such a
@@ -50,7 +29,7 @@ type pipelinedStatement struct {
 type pipelinedStatementKey struct{}
 
 func (s asStatements) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
-	queued, pipelined := RequestPipeline(data.Batch)
+	queued, pipelined := store.RequestPipeline(data.Batch)
 	if !pipelined || len(queued) != 1 {
 		return ctx
 	}

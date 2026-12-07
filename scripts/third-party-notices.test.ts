@@ -12,7 +12,6 @@ afterEach(async () => {
   );
 });
 
-/** One bundled package under a scratch root, with the manifest and files given; its module's path. */
 async function bundledPackage(manifest: object, files: Record<string, string> = {}) {
   const root = await mkdtemp(join(tmpdir(), "third-party-notices-"));
   scratchDirectories.push(root);

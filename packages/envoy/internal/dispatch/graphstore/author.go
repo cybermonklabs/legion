@@ -108,30 +108,5 @@ func ActingCredential(actor model.Actor) any {
 // credential that binds null, and for a stored author that names nobody: a reader that proves no
 // author reads no author-private node, and a node no author wrote is nobody's.
 func AuthorIsSQL(column, param string) string {
-	bound := `(` + param + `::jsonb)`
-	return `coalesce(` + authorSQL(column) + ` = ` + authorKeySQL(bound+`->>'kind'`, bound+`->>'id'`) + `, false)`
-}
-
-// authorSQL is provedAuthor over a stored author, case for case and in the same order, and null
-// for a stored author that names none. An actor with no owner or no workload leaves the key out
-// (model.Actor's omitempty), which reads as null here as an empty name does.
-func authorSQL(column string) string {
-	return `case
-		when coalesce(` + column + `->>'owner', '') <> ''
-			then ` + authorKeySQL(`'`+authorPerson+`'`, column+`->>'owner'`) + `
-		when ` + column + `->>'kind' = 'user' and coalesce(` + column + `->>'id', '') <> ''
-			then ` + authorKeySQL(`'`+authorPerson+`'`, column+`->>'id'`) + `
-		when coalesce(` + column + `->>'id', '') <> ''
-		     and (coalesce(` + column + `->>'kind', '') <> 'session' or coalesce((` + column + `->>'proven')::boolean, false))
-			then ` + authorKeySQL(`coalesce(`+column+`->>'kind', '')`, column+`->>'id'`) + `
-		when coalesce(` + column + `->>'service', '') <> ''
-			then ` + authorKeySQL(`'`+authorService+`'`, column+`->>'service'`) + `
-	end`
-}
-
-// authorKeySQL is one author as the rule compares two: its kind, and its id, a person's login put
-// through user_threads_login, the form every SQL read of this tree compares a login in.
-func authorKeySQL(kind, id string) string {
-	return `jsonb_build_object('kind', ` + kind + `, 'id', case when ` + kind + ` = '` + authorPerson +
-		`' then user_threads_login(` + id + `) else ` + id + ` end)`
+	return `coalesce(public.dispatch_graph_author(` + column + `) = ` + param + `::jsonb, false)`
 }

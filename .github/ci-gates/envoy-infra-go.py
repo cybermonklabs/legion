@@ -19,3 +19,11 @@ GATE = with_reads(GATE, [
     Read('packages/envoy/internal/contracts/**', "filter envoy_infra_go held packages/envoy/internal/contracts/** by hand before the filters were computed: it selected 3 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/infra/**', "filter envoy_infra_go holds packages/envoy/infra/** by hand: its gofmt step moved to envoy-infra-build, and the filter kept the module; it selects 19 file(s) no other read of this gate declares", but=('**/*_test.go',)),
 ])
+# The natslive step is the merge-queue half of envoy-infra's old job, and the unit step that runs
+# the three packages' untagged tests went with the half a pull request runs (ci_job_reads.py's
+# docstring says what TAG_RUNS holds).
+TAG_RUNS = [
+    TagRun("envoy_infra_go", "envoy-infra-go", INFRA_NATSLIVE_STEP, "envoy_infra_build", "envoy-infra-build",
+           f"envoy-infra-build's \"{INFRA_PLAIN_STEP}\" runs {', '.join(INFRA_NATSLIVE_PACKAGES)} untagged",
+           job_file("envoy-infra-go")),
+]

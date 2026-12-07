@@ -28,6 +28,7 @@ import (
 // run. The control reads the member kind, the refusal and the answers under separate locks: PUB's
 // daemon is admitted many times, and the test fails naming how many.
 func TestADecisionNeverMixesTwoRefreshes(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		// visible is whether PUB's person sees PUB, and kind their member kind, in each state.
@@ -43,7 +44,7 @@ func TestADecisionNeverMixesTwoRefreshes(t *testing.T) {
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}, {Kind: config.NATSDaemon, Account: otherDaemonAccount}}
+			services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}, {Kind: config.NATSDaemon, Account: inCluster(otherDaemonAccount)}}
 			var second atomic.Bool
 			access := func(_ context.Context, project, _ string) (projectaccess.Answer, error) {
 				switch {
@@ -101,6 +102,7 @@ func TestADecisionNeverMixesTwoRefreshes(t *testing.T) {
 // refresh on a goroutine of its own: many ask about PUB, and many ask the member kind, at once, and
 // the test fails naming how many.
 func TestRunNeverOverlapsTwoRefreshes(t *testing.T) {
+	// Not parallel: withAccessRefresh changes accessRefresh, a package variable the service reads.
 	withAccessRefresh(t, time.Millisecond)
 	// asking counts one question's asks in flight, the most at once, and every ask.
 	type asking struct{ inflight, most, calls atomic.Int32 }
@@ -124,7 +126,7 @@ func TestRunNeverOverlapsTwoRefreshes(t *testing.T) {
 		ask(ctx, &kind)
 		return projectaccess.MemberFull, time.Time{}, nil
 	}
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}}
 	h := newHeldAccess(Deps{Exchange: exchangeOf(map[string][]string{pubDaemonAccount: {"PUB"}}), Access: access, MemberKind: memberKind}, services)
 	require.NotNil(t, h)
 	ctx, cancel := context.WithCancel(t.Context())

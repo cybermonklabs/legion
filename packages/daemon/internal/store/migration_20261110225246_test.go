@@ -73,11 +73,11 @@ func TestTheOutboxTakesTheHookPromptKindAndThePhaseTakesItsCountsWith20261110225
 		}
 	}
 	t.Logf("after the migration the outbox takes every kind, hook_prompt among them")
-	if err := queue("quiesce"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a row of a kind that is none = %v, want the constraint to refuse it", err)
+	if err := queue("quiesce"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a row of a kind that is none = %v, want the outbox kinds' foreign key to refuse it (23503)", err)
 	}
-	if err := queue("ready_merge"); err == nil || !strings.Contains(err.Error(), "outbox_kind_check") {
-		t.Fatalf("queueing a ready_merge row = %v, want the constraint to refuse it: the merge lane's kinds went with the merge the daemon no longer submits", err)
+	if err := queue("ready_merge"); !refusedForItsKind(err) {
+		t.Fatalf("queueing a ready_merge row = %v, want the outbox kinds' foreign key to refuse it (23503): the merge lane's kinds went with the merge the daemon no longer submits", err)
 	}
 
 	var moves string

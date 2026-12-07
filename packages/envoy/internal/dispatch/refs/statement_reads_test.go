@@ -134,18 +134,12 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	names := make([]string, len(tables))
 	for index, table := range tables {
 		names[index] = table.name
-		if _, err := tx.Exec(ctx, "alter table "+table.name+" disable trigger user"); err != nil {
-			t.Fatalf("turn the triggers of %s off: %v", table.name, err)
-		}
 	}
+	setUserTriggers(t, tx, false, names...)
 	for _, table := range tables {
 		copyText(t, tx, table.name, table.columns, rows[table.name])
 	}
-	for _, name := range names {
-		if _, err := tx.Exec(ctx, "alter table "+name+" enable trigger user"); err != nil {
-			t.Fatalf("turn the triggers of %s on: %v", name, err)
-		}
-	}
+	setUserTriggers(t, tx, true, names...)
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the fixture: %v", err)
 	}
@@ -165,6 +159,21 @@ var planViewer = model.Viewer{Open: true, Sees: []string{"CORE", "OPS", "OUT"}, 
 // statement (store.ErrNoViewer) and the system store ignores.
 func planContext() context.Context {
 	return store.WithViewer(context.Background(), planViewer)
+}
+
+// setUserTriggers turns every user trigger of each of tables on, or off, in tx, in the order of
+// tables, as loadFixture does around its copies.
+func setUserTriggers(t testing.TB, tx pgx.Tx, on bool, tables ...string) {
+	t.Helper()
+	action, state := "disable", "off"
+	if on {
+		action, state = "enable", "on"
+	}
+	for _, table := range tables {
+		if _, err := tx.Exec(context.Background(), "alter table "+table+" "+action+" trigger user"); err != nil {
+			t.Fatalf("turn the triggers of %s %s: %v", table, state, err)
+		}
+	}
 }
 
 // explainAnalyzed is the plan statement ran under, from explain (analyze, format json), in a

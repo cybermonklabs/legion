@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
@@ -99,7 +100,7 @@ func bearerRequest(path, authorize string) *http.Request {
 
 var served = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
-// googleRejectedMessage is the one line a refused Google identity token logs (googleIdentities.admits).
+// googleRejectedMessage is the one line a refused Google identity token logs (listenerAPIAuth.admitsGoogle).
 const googleRejectedMessage = "listener: Google identity token rejected"
 
 // ENVOY_OIDC_ACCOUNTS holds the projected-token branch to the subjects it lists: any pod of the
@@ -330,18 +331,19 @@ func TestEveryAdmittedRequestCountsItsCredential(t *testing.T) {
 	}
 	gate.open(routes)
 	closed := apiAuth(listenerAPIAuth{
-		token:    shared,
-		verifier: cluster.verifier,
-		google:   google.identities,
-		brokers:  listenerBrokerTokens(t, broker),
-		logger:   logger,
-		requests: requests,
-		route:    gate.route,
+		token:           shared,
+		verifier:        cluster.verifier,
+		google:          google.identities,
+		brokers:         listenerBrokerTokens(t, broker),
+		privateProjects: allPublicView(),
+		logger:          logger,
+		requests:        requests,
+		route:           gate.route,
 	}, gate)
 	open := apiAuth(listenerAPIAuth{logger: logger, requests: requests, route: gate.route}, gate)
 	// An open listener that takes broker tokens verifies one and counts it broker, never
 	// none_broker_token: that label is the open /v1 of a listener with no broker settings alone.
-	openWithBrokers := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), logger: logger, requests: requests, route: gate.route}, gate)
+	openWithBrokers := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), privateProjects: allPublicView(), logger: logger, requests: requests, route: gate.route}, gate)
 
 	rows := []struct {
 		credential string
@@ -425,16 +427,15 @@ func TestTheSharedTokenAndTheOpenPathWarnOnceAMinute(t *testing.T) {
 	t.Parallel()
 	const shared = "expected-token"
 	cluster := newClusterIssuer(t)
-	clock := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
-	now := func() time.Time { return clock }
+	fake := clocktest.New(time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC))
 	var logged bytes.Buffer
 	logger := logging.NewWithWriter("test-machine", &logged)
 	gate := newStartingGate("v1", logger)
 	routes := http.NewServeMux()
 	routes.Handle("/v1/sessions", served)
 	gate.open(routes)
-	closed := apiAuth(listenerAPIAuth{token: shared, verifier: cluster.verifier, logger: logger, route: gate.route, now: now}, gate)
-	open := apiAuth(listenerAPIAuth{logger: logger, route: gate.route, now: now}, gate)
+	closed := apiAuth(listenerAPIAuth{token: shared, verifier: cluster.verifier, logger: logger, route: gate.route, clock: fake}, gate)
+	open := apiAuth(listenerAPIAuth{logger: logger, route: gate.route, clock: fake}, gate)
 	caller := ciphertokentest.NewCaller(t)
 	unverified := func() *http.Request {
 		return brokerTokenRequest(t, caller, http.MethodGet, "/v1/sessions", "access-token-unverified", "")
@@ -486,7 +487,7 @@ func TestTheSharedTokenAndTheOpenPathWarnOnceAMinute(t *testing.T) {
 	}
 
 	// Inside the minute nothing more is logged, however close to its end.
-	clock = clock.Add(time.Minute - time.Second)
+	fake.Advance(time.Minute - time.Second)
 	serve(closed, bearerRequest("/v1/sessions", "Bearer "+shared))
 	serve(open, bearerRequest("/v1/sessions", ""))
 	serve(open, unverified())
@@ -495,7 +496,7 @@ func TestTheSharedTokenAndTheOpenPathWarnOnceAMinute(t *testing.T) {
 			t.Fatalf("%d lines %q a second before the minute ends, want 1; log: %s", len(found), message, logged.String())
 		}
 	}
-	clock = clock.Add(time.Second)
+	fake.Advance(time.Second)
 	serve(closed, bearerRequest("/v1/sessions", "Bearer "+shared))
 	serve(open, bearerRequest("/v1/sessions", ""))
 	serve(open, unverified())
@@ -643,7 +644,7 @@ func TestTheRouteLabelIsAPatternNeverAPath(t *testing.T) {
 	met := metrics.New()
 	logger := logging.NewWithWriter("test-machine", io.Discard)
 	gate := newStartingGate("v1", logger)
-	handler := v1API(listenerAPIAuth{logger: logger, requests: newListenerRequests(met), route: gate.route}, gate)
+	handler := v1API(listenerAPIAuth{privateProjects: allPublicView(), logger: logger, requests: newListenerRequests(met), route: gate.route}, gate)
 	outer := http.NewServeMux()
 	outer.Handle("/v1", handler)
 	outer.Handle("/v1/", handler)
@@ -783,7 +784,7 @@ func TestTheRouteLabelStaysBoundedForUnusualRequests(t *testing.T) {
 				routes.Handle("/v1/registry/", served)
 				gate.open(routes)
 			}
-			handler := v1API(listenerAPIAuth{token: tc.token, logger: logger, requests: newListenerRequests(met), route: gate.route}, gate)
+			handler := v1API(listenerAPIAuth{token: tc.token, privateProjects: allPublicView(), logger: logger, requests: newListenerRequests(met), route: gate.route}, gate)
 			outer := http.NewServeMux()
 			outer.Handle("/v1", handler)
 			outer.Handle("/v1/", handler)

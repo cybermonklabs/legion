@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
@@ -59,8 +60,6 @@ const fallbackClaim = time.Minute
 // what reaches the bound is a lane nobody is draining.
 const unnamedForwardBound = 2 * model.DeliveryClaimLapse
 
-// unnamedForwardBoundInterval is unnamedForwardBound as a Postgres interval literal in whole
-// seconds, for the reading that says whether such an attempt is past it (mentionDeliveryQuery).
 var unnamedForwardBoundInterval = fmt.Sprintf("interval '%d seconds'", int64(unnamedForwardBound/time.Second))
 
 // mentionAbandonedError is the error the outbox records on a mention attempt it settles failed
@@ -176,11 +175,6 @@ func (d mentionDeliveries) of(kind mentionKind) (mentionHolds, map[string]string
 	return d.holds(), d.fallbackKeys
 }
 
-// holds is the question every copy of the comment bound for a session asks of that session
-// (mentionHolds): the states of its own attempts, the hold of an attempt that names no session
-// yet whose role it turns out to hold, and the sessions a mention of this comment delivered to,
-// which a role route's forward reads beside those states (deliveredMentions,
-// mentionHolds.keyedByADeliveredMention).
 func (d mentionDeliveries) holds() mentionHolds {
 	return mentionHolds{outcomes: d.sessions, unpinned: d.unpinned, delivered: d.deliveredMentions}
 }
@@ -305,8 +299,6 @@ type mentionComment struct {
 	id    string
 }
 
-// mentionKind is the key a comment's mention attempts are grouped under: the session each counts
-// under (model.MentionSession), or its target as written.
 type mentionKind int
 
 const (
@@ -314,7 +306,6 @@ const (
 	targetMentions
 )
 
-// attemptKey is the SQL expression of a comment_deliveries row's key of this kind.
 func (k mentionKind) attemptKey() string {
 	if k == targetMentions {
 		return "target"
@@ -322,7 +313,6 @@ func (k mentionKind) attemptKey() string {
 	return model.MentionSessionSQL("comment_deliveries")
 }
 
-// fallbackColumn is the comment_fallback_copies column that names a row's key of this kind.
 func (k mentionKind) fallbackColumn() string {
 	if k == targetMentions {
 		return "target"
@@ -344,11 +334,8 @@ const (
 	// one a later attempt overtook, which its sender sends when its lane reaches it, or settles
 	// superseded once a later attempt has delivered the comment.
 	mentionResending
-	// mentionSending: an attempt whose send is live (model.MentionLiveSQL).
 	mentionSending
-	// mentionAbandoned: an attempt whose send was abandoned (model.MentionAbandonedSQL).
 	mentionAbandoned
-	// mentionFailed: every attempt failed, or none was recorded.
 	mentionFailed
 )
 
@@ -398,14 +385,12 @@ func mentionStateOf(sent, resending, sending, abandoned bool) mentionState {
 	return mentionFailed
 }
 
-// mentionOutcomes is what the attempts under each key of one kind came to.
 type mentionOutcomes struct {
 	kind mentionKind
 	// states holds the state of each key with an attempt; a key with none is mentionFailed.
 	states map[string]mentionState
 }
 
-// state is the state of key's attempts.
 func (o mentionOutcomes) state(key string) mentionState {
 	if state, ok := o.states[key]; ok {
 		return state
@@ -498,10 +483,6 @@ type unpinnedRole struct {
 	pastBound      bool
 }
 
-// newUnpinnedRoleMentions is the empty reading, which loadMentionDeliveries fills with the roles
-// and resolveUnpinnedRoleMentions with their holders and with what the roles it could name no
-// holder for came to. A reading whose every role resolved holds neither of those, and decides
-// nothing by them.
 func newUnpinnedRoleMentions() *unpinnedRoleMentions {
 	return &unpinnedRoleMentions{
 		roles:   map[string]unpinnedRole{},
@@ -738,13 +719,6 @@ func (h mentionHolds) named(key string) mentionState {
 	return state
 }
 
-// liveUnnamed reports whether an attempt of the comment that names no session yet, whose role
-// this read could name no holder for, is live (unpinnedRoleMentions.liveUnnamed). In the pass
-// that reads the event the copies bound for a session the owner's own work names read it beside
-// their own key's state, and every other copy reads that attempt only once it is past its
-// lease, through state; in the pass that reads a comment_fallback_copies row every row bound
-// for a session's own topic reads it, that row waiting at no cost to the comment's response
-// (decideFallbackCopy).
 func (h mentionHolds) liveUnnamed() bool {
 	return h.unpinned.liveUnnamed()
 }
@@ -840,16 +814,12 @@ func (h mentionHolds) live(key string) bool {
 	return h.named(key) == mentionSending
 }
 
-// record adds what the attempts of one row of mentionDeliveryQuery came to under key: the first
-// state of those key's rows came to.
 func (o mentionOutcomes) record(key string, state mentionState) {
 	if current, ok := o.states[key]; !ok || state < current {
 		o.states[key] = state
 	}
 }
 
-// copyHold is what the mention rule does with one copy of a new comment bound for a session's
-// own topic (destinations.leftTo).
 type copyHold int
 
 const (
@@ -904,10 +874,6 @@ func (d *destinations) leftToMention(sessionID string) bool {
 	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), false) != copyGoes
 }
 
-// workingSessionHold is that same rule asked of a session the owner's own work names - the
-// session its route names and the session that claims it (destinations.addWorkingSession) -
-// which reads what the comment's unpinned attempts whose holder this read could not name hold
-// back beside its own key's attempts.
 func (d *destinations) workingSessionHold(sessionID string) copyHold {
 	return d.leftTo(d.mentions.holds(), sessionID, contracts.LegacyAgentSubject(sessionID), true)
 }
@@ -986,8 +952,6 @@ func (d *destinations) leftTo(holds mentionHolds, key, destination string, unnam
 		return copyWaitsForAnUnnamedMention
 	}
 	if !mentionDecidesTheCopy(state) {
-		// No mention of the comment decides this copy, so the event publishes it, under the
-		// event's own key or a failed mention's (destinations.addSession).
 		return copyGoes
 	}
 	switch state {
@@ -1052,8 +1016,6 @@ func suppressesCurrentRoute(payload any, current *string, d *destinations) bool 
 	return d.leftTo(d.mentions.holds(), sessionID, topic, false) != copyGoes
 }
 
-// routeTopic is the subject addRoute gives route's copy, "" for a route that does not parse or
-// names neither a role nor a session.
 func routeTopic(route string) string {
 	parsed, err := model.ParseRoute(route)
 	if err != nil {
@@ -1244,14 +1206,27 @@ func (c fallbackCopy) ofASessionsOwnTopic() bool {
 	return c.kind == sessionMentions && c.destination == contracts.LegacyAgentSubject(c.key)
 }
 
-// fallbackEvent is the comment.created event a fallback copy is the envelope of, and the slug of
-// its artifact (envelope). private is the event's project when the pass's read found it closing or
-// private, and "" for a public one (fallbackEventsQuery): the copy goes out in that project's form
+// fallbackEvent is the comment.created event a fallback copy is the envelope of, the slug of its
+// artifact (envelope), mayWithhold, whether a session may be withheld the event's project
+// (access.SightMayWithholdSQL), which the read of the event answers beside it
+// (loadFallbackEvents), and private, the event's project when the pass's read found it closing or
+// private and "" for a public one (fallbackEventsQuery): the copy goes out in that project's form
 // (publishInForm, roleForward.private), as a batch's copies of its event do (pendingEvent.private).
+// maskIssueNames reports whether any project is private or any member is limited.
+// It is read beside the event. With neither, loadFallbackIssueScope adds no statement.
 type fallbackEvent struct {
-	event   model.Event
-	slug    string
-	private string
+	event          model.Event
+	slug           string
+	mayWithhold    bool
+	private        string
+	maskIssueNames bool
+}
+
+// judged reports whether the pass judges the sessions its copies of the event reach
+// (fallbackSight): the event names a project, and a session may be withheld it. With no project
+// private and no limited member no event is judged, and the pass reads no session's sight.
+func (e fallbackEvent) judged() bool {
+	return e.event.Project != "" && e.mayWithhold
 }
 
 // fallbackRecord is what a fallback pass came to for one row: settled, and published when it
@@ -1463,8 +1438,6 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 				"copies", len(records))
 		}
 	}()
-	// release leaves the row to a later pass, counting no attempt: it is due again once delay has
-	// passed, or at once when delay is none.
 	release := func(held fallbackCopy, delay time.Duration) {
 		records = append(records, fallbackRecord{held: held, delay: delay})
 	}
@@ -1476,7 +1449,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		failedAttempt(held.attempts+1, "fallback copy", "comment_id", held.commentID, "destination", held.destination)
 		records = append(records, fallbackRecord{held: held, failed: true})
 	}
-	events, err := loadFallbackEvents(ctx, deps, copies)
+	events, scope, err := loadFallbackEvents(ctx, deps, copies)
 	if err != nil {
 		slog.Error("dispatch outbox: read the events of fallback copies", "error", err)
 		for _, held := range copies {
@@ -1484,6 +1457,10 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 		}
 		return full, false, false
 	}
+	// Reuse the pass's session-project verdicts and delivery readers for its issue masks.
+	sight := newFallbackSight(ctx, deps, copies, events, scope)
+	masks := newCopyMasks(deps)
+	masks.issueScope, masks.issueSight = scope, sight.sees
 	type sentCopy struct {
 		held   fallbackCopy
 		out    fallbackSend
@@ -1493,12 +1470,8 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	// keep's failed probe on a connection the client has replaced since is told from NATS lost.
 	changed := deps.Publisher.ConnectionChanged()
 	sender := deps.Publisher.WindowUntil(hold.Deadline)
-	// One record for the pass, as a batch keeps one for its own window of sends (sendChains):
-	// what the handovers behind this pass's keeps have already handed a role's holder.
 	handed := newKeptHandovers()
 	var sent []sentCopy
-	// probeFailed is whether a keep answered that its handover's probe of the window's connection
-	// failed (errHandoverProbeFailed).
 	probeFailed := false
 	for _, held := range copies {
 		if ctx.Err() != nil {
@@ -1511,7 +1484,7 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 			fail(held)
 			continue
 		}
-		decision, out, err := decideFallbackCopy(ctx, deps, held, event)
+		decision, out, err := decideFallbackCopy(ctx, deps, held, event, sight, masks)
 		if decision != fallbackWaitsForAnEarlierEvent || err != nil {
 			deps.held.forget(held)
 		}
@@ -1546,9 +1519,6 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	for _, item := range sent {
 		err := awaitAnswer(ctx, item.answer)
 		probeFailed = probeFailed || errors.Is(err, errHandoverProbeFailed)
-		// A send's answer is read, counted and logged by the one rule both passes share
-		// (judgeSend). A role forward its holder's resolution held pending sent nothing at all
-		// and is counted under that holder.
 		verdict := judgeSend(ctx, deps, err, item.out.forward, "fallback copy",
 			"comment_id", item.held.commentID, "destination", item.held.destination)
 		switch verdict.outcome {
@@ -1573,16 +1543,11 @@ func (o *Outbox) publishFallbackCopies(ctx context.Context, hold fence) (full, f
 	return full, false, probeFailed && !(connectionReplaced(changed) && deps.Publisher.Connected())
 }
 
-// fallbackDecision is what a fallback pass does with one row (decideFallbackCopy).
 type fallbackDecision int
 
 const (
-	// fallbackWaits: the key's mention is still being sent or resent; the row waits for a later
-	// pass.
 	fallbackWaits fallbackDecision = iota
-	// fallbackSettles: the key's mention was sent; the row is settled with nothing sent.
 	fallbackSettles
-	// fallbackPublishes: no attempt of the key was sent and none is pending; the copy is published.
 	fallbackPublishes
 	// fallbackWaitsForAnEarlierEvent: the copy would be published, but an earlier event of the
 	// comment's owner still owes a send the copy's session may take (copyHolder, which the send's
@@ -1676,8 +1641,16 @@ func (s fallbackSend) send(ctx context.Context, deps Deps, sender bus.Sender, ha
 // work names reaches it nowhere (destinations.addWorkingSession, resolveUnpinnedRoleMentions).
 // What doubles still is a session this read named as a role's holder and the sender pinned
 // another mention to, the residual resolveUnpinnedRoleMentions holds.
+//
+// The session the copy would reach - the row's own session, or the holder a forward of a role
+// destination names - is judged once more, as the batch judged it when it held the row
+// (destinations.withheld, withholdUnseenHolders), by what the pass read of it (fallbackSight): one
+// that may not be shown the event's project now, its person taken off the project since or the
+// row held before this rule was, settles the row with nothing published, logged at Info. A copy
+// kept for a role nobody holds reaches no session here; the handover behind its keep judges the
+// holder it reaches (handOverKeptCopy).
 func decideFallbackCopy(
-	ctx context.Context, deps Deps, held fallbackCopy, event fallbackEvent,
+	ctx context.Context, deps Deps, held fallbackCopy, event fallbackEvent, sight *fallbackSight, masks *copyMasks,
 ) (fallbackDecision, fallbackSend, error) {
 	deliveries, err := mentionDeliveriesOf(ctx, deps.Store.Pool, held.commentID)
 	if err != nil {
@@ -1720,7 +1693,7 @@ func decideFallbackCopy(
 	}
 	forward := fallbackRoleForward(ctx, deps, item, held.destination)
 	if forward != nil {
-		forward.private = event.private
+		forward.private, forward.maskIssueNames = event.private, event.maskIssueNames
 		forward.mentionKeys, forward.settledKeys = deliveries.fallbackKeys, deliveries.settledKeys
 		if forward.keptFor == "" {
 			if deliveries.liveFor(forward.holder) {
@@ -1750,13 +1723,26 @@ func decideFallbackCopy(
 			return fallbackSettles, fallbackSend{}, nil
 		}
 	}
+	// The session the copy reaches is shown the event's project, or the copy is withheld and the
+	// row settled with nothing sent (fallbackSight).
+	key := fallbackCopyKey(held.destination, forward)
+	if session, ofASession := strings.CutPrefix(key, contracts.AgentTopicPrefix); ofASession && event.judged() {
+		sees, err := sight.sees(session, event.event.Project)
+		if err != nil {
+			return 0, fallbackSend{}, err
+		}
+		if !sees {
+			slog.Info(withheldLog,
+				"event", held.eventID, "project", event.event.Project, "session", session, "comment_id", held.commentID)
+			return fallbackSettles, fallbackSend{}, nil
+		}
+	}
 	// The copy goes after every earlier event of the comment's owner that still owes a send its
 	// session may take (model.MentionCopyHolderSQL): the row is published outside the owner's
 	// chains, so planChains holds nothing of it back, and a copy published past such an event
 	// reaches the session before it. The row waits as one whose mention is still being sent does,
 	// and holds nothing of its own back: the owner's later events go on. The pass counts and
 	// reports what it waits on (heldCopies).
-	key := fallbackCopyKey(held.destination, forward)
 	if by, err := copyHolder(ctx, deps, held.eventID, key, strings.TrimPrefix(key, contracts.AgentTopicPrefix)); err != nil {
 		return 0, fallbackSend{}, err
 	} else if by != nil {
@@ -1771,7 +1757,17 @@ func decideFallbackCopy(
 	} else if withdrawn {
 		return fallbackWithdrawn, fallbackSend{}, nil
 	}
-	return fallbackPublishes, fallbackSend{item: item, forward: forward, private: event.private}, nil
+	// The copy carries what its reader may learn of the deliveries the comment names, read once
+	// for the pass (masks, delivery_subjects.go); a copy that is none at all is settled with nothing
+	// sent.
+	masked, skip, err := masks.envelopeFor(ctx, item, destinationReader(held.destination, forward, event.event.Project))
+	if err != nil {
+		return 0, fallbackSend{}, err
+	}
+	if skip {
+		return fallbackSettles, fallbackSend{}, nil
+	}
+	return fallbackPublishes, fallbackSend{item: masked, forward: forward, private: event.private}, nil
 }
 
 // fallbackWithdrawnQuery is fallbackCopyWithdrawn's one statement, named as fallbackClaimQuery is.
@@ -1798,10 +1794,6 @@ func fallbackCopyWithdrawn(ctx context.Context, deps Deps, held fallbackCopy) (b
 	return withdrawn, nil
 }
 
-// fallbackCopyKey is the key of the session a row's copy reaches, as destination.key names it for
-// a batch's own send: the holder's agent subject for a role destination whose holder is known, and
-// otherwise the row's own destination - a session's own topic, or the role's topic for a copy kept
-// for the role's next holder, which reaches no session yet (roleForward).
 func fallbackCopyKey(subject string, forward *roleForward) string {
 	return destination{subject: subject, forward: forward}.key()
 }
@@ -1895,14 +1887,13 @@ func claimFallbackCopies(ctx context.Context, deps Deps) ([]fallbackCopy, error)
 	return copies, err
 }
 
-// fallbackEventsQuery is loadFallbackEvents's one statement, named as fallbackClaimQuery is. It
-// reads each event's project as the batch read does (readBatchSQL, eventProjectJoinSQL), with the
-// project itself when it is closing or private (privateProjectSQL) and an empty string otherwise
-// (fallbackEvent.private).
+// fallbackEventsQuery reads event ownership, slug and current publish form, as readBatchSQL does.
+// SightMayWithholdSQL reports whether this event project can hide a session.
+// AnySightMayWithholdSQL reports whether any project or member can require an issue mask.
 var fallbackEventsQuery = `
 		select e.id, e.issue_key, e.artifact_id::text, coalesce(e.project_key, i.project_key, ar.project_key, ''), e.seq,
 		       e.type, e.actor, e.notify, e.created_at, e.payload, coalesce(ar.slug, ''),
-		       coalesce(` + privateProjectSQL + `, '')
+		       ` + access.SightMayWithholdSQL("p") + `, coalesce(` + privateProjectSQL + `, ''), ` + access.AnySightMayWithholdSQL() + `
 		from events e
 		left join issues i on i.key = e.issue_key
 		left join artifacts ar on ar.id = e.artifact_id
@@ -1910,23 +1901,25 @@ var fallbackEventsQuery = `
 		where e.id = any($1)
 	`
 
-// loadFallbackEvents reads, by id, the comment.created events copies are the envelopes of, with
-// the artifact slug a document's envelope needs.
-func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (map[int64]fallbackEvent, error) {
+// loadFallbackEvents reads the claimed events and their issue scope.
+// It reads no extra scope statement when no project is private and no member is limited.
+// A failed statement fails the pass. A payload error affects only that event's fallback rows.
+// fallbackSight reads no session sight when no event needs a project check and the scope is nil.
+func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (map[int64]fallbackEvent, *issueCopyScope, error) {
 	ids := make([]int64, 0, len(copies))
 	for _, held := range copies {
 		ids = append(ids, held.eventID)
 	}
 	rows, err := deps.Store.Pool.Query(ctx, fallbackEventsQuery, ids)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	read, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (fallbackEvent, error) {
 		var item fallbackEvent
 		var actor, payload []byte
 		if err := row.Scan(
 			&item.event.ID, &item.event.IssueKey, &item.event.ArtifactID, &item.event.Project, &item.event.Seq,
-			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &item.slug, &item.private,
+			&item.event.Type, &actor, &item.event.Notify, &item.event.CreatedAt, &payload, &item.slug, &item.mayWithhold, &item.private, &item.maskIssueNames,
 		); err != nil {
 			return fallbackEvent{}, err
 		}
@@ -1939,23 +1932,21 @@ func loadFallbackEvents(ctx context.Context, deps Deps, copies []fallbackCopy) (
 		return item, nil
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	events := make(map[int64]fallbackEvent, len(read))
 	for _, item := range read {
 		events[item.event.ID] = item
 	}
-	return events, nil
+	scope, err := loadFallbackIssueScope(ctx, deps, events)
+	if err != nil {
+		return nil, nil, err
+	}
+	return events, scope, nil
 }
 
-// fallbackRecordQuery is recordFallbackCopies's one statement as a pass that published no copy
-// sends it, named as fallbackClaimQuery is. A pass whose copies delivered something sends the
-// store's arms of those deliveries between its writes and its answer (fallbackRecordWrites,
-// fallbackRecordAnswer).
 const fallbackRecordQuery = fallbackRecordWrites + fallbackRecordAnswer
 
-// fallbackRecordWrites is the part of fallbackRecordQuery before its answer: the publisher hold's
-// read and the rows' writes, after which recordFallbackCopies puts the store's arms.
 const fallbackRecordWrites = `
 		with hold as (
 			select exists (
@@ -1976,7 +1967,6 @@ const fallbackRecordWrites = `
 				and c.next_attempt_at = o.claim and h.mine
 		)`
 
-// fallbackRecordAnswer is the end of fallbackRecordQuery: whether the hold was this process's.
 const fallbackRecordAnswer = `
 		select mine from hold
 	`

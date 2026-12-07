@@ -21,6 +21,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
@@ -37,8 +38,11 @@ const crashTakeoverLane = "notifications.envoy.takeover."
 // (cfg.now) is a stateClock the row moves, set before the relays, the role forwarder and the role
 // lane took their copies of the configuration, and its forwards (cfg.forwardRole) pass a hold a
 // row can set (holdForward). The stream keeps its own clock, so the time it stored each of those
-// forwards is read on the row's clock (storedAt). The session registry keeps the real clock, so a
-// session the row registered stays live whatever the row does to the listener's clock.
+// forwards is read on the row's clock (storedAt). The session registry stands on the harness's
+// still session clock (listenerDeliveryHarness.sessionClock), so a session the row registered
+// stays live however long the row runs, whatever the row does to the listener's clock; every other
+// listener a row starts over the rig's stream (anotherListener, depsOn) runs its session registry
+// on that same clock.
 //
 // Its routes answer under two machine ids. mux is the listener's own: a session that registers
 // through it is relayed here, to its stand-in. away is the routes of a machine whose listener is
@@ -65,7 +69,7 @@ type crashRig struct {
 	// afterStore, when set, is the answer a forward of the listener's gives once the stream
 	// answered it, with that answer, in place of the answer itself: a row holds or loses an
 	// acknowledgement of a forward the stream stored (afterStoreOf).
-	afterStore atomic.Pointer[func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)]
+	afterStore atomic.Pointer[func(contracts.Envelope, contracts.StoredAck) (contracts.StoredAck, error)]
 }
 
 func newCrashRig(t *testing.T) *crashRig {
@@ -95,7 +99,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 	cfg := &rig.harness.config
 	cfg.now = rig.clock.Now
 	forward := cfg.forwardRole
-	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (bus.StoredAck, error), error) {
+	cfg.forwardRole = func(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (func() (contracts.StoredAck, error), error) {
 		if hold := rig.hold.Load(); hold != nil {
 			(*hold)(item)
 		}
@@ -104,7 +108,7 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 			return nil, err
 		}
 		stored := rig.recordStore(wait)
-		return func() (bus.StoredAck, error) {
+		return func() (contracts.StoredAck, error) {
 			ack, err := stored()
 			if after := rig.afterStore.Load(); after != nil && err == nil {
 				return (*after)(item, ack)
@@ -117,11 +121,12 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 	*cfg = wireTestRoleForwarder(t, *cfg)
 	delivery, err := connectSessionDelivery([]string{listenerURL},
 		inactiveThresholdFor(rig.harness.sessions, defaultSessionReapInterval, defaultSessionConsumerSweepInterval),
-		client, cfg.logger)
+		client, cfg.privateProjects, rig.harness.sessions, cfg.logger)
 	if err != nil {
 		t.Fatalf("the session-consumer connection did not open: %v", err)
 	}
 	t.Cleanup(delivery.close)
+	awaitConsumerDeletesAtEnd(t, delivery)
 	// The takeover grant's answer is the session delivery's, as main.go wires it.
 	cfg.consumerGrant.set(delivery.holdsConsumerGrant)
 	observer, err := bus.ConnectSessionConsumers([]string{sessionsURL}, 0, nil)
@@ -165,8 +170,8 @@ func newCrashRigAs(t *testing.T, listenerURL, sessionsURL string) *crashRig {
 // recordStore is wait, the wait of a forward of the rig's listener, which records under the
 // stream sequence of a forward the stream stored how far the row's clock then ran ahead of the
 // stream's (storedAt). A duplicate names a frame stored earlier, so it records nothing.
-func (rig *crashRig) recordStore(wait func() (bus.StoredAck, error)) func() (bus.StoredAck, error) {
-	return func() (bus.StoredAck, error) {
+func (rig *crashRig) recordStore(wait func() (contracts.StoredAck, error)) func() (contracts.StoredAck, error) {
+	return func() (contracts.StoredAck, error) {
 		ack, err := wait()
 		if err == nil && !ack.Duplicate {
 			rig.storeOffsets.Store(ack.Sequence, rig.clock.Now().Sub(time.Now()))
@@ -177,7 +182,7 @@ func (rig *crashRig) recordStore(wait func() (bus.StoredAck, error)) func() (bus
 
 // afterStoreOf sets the answer every forward of the listener's gives once the stream answered it
 // (afterStore), for the rest of the row.
-func (rig *crashRig) afterStoreOf(after func(contracts.Envelope, bus.StoredAck) (bus.StoredAck, error)) {
+func (rig *crashRig) afterStoreOf(after func(contracts.Envelope, contracts.StoredAck) (contracts.StoredAck, error)) {
 	rig.afterStore.Store(&after)
 	rig.t.Cleanup(func() { rig.afterStore.Store(nil) })
 }
@@ -200,12 +205,13 @@ func (rig *crashRig) storedAt(_ string, seq uint64, at time.Time) time.Time {
 func (rig *crashRig) cfg() listenerDeliveryHandlerConfig { return rig.harness.config }
 
 // anotherListener is a second listener of the deployment over the same stream - another task, or
-// this one started again - with a connection, caches and guards of its own, on the row's clock. It
-// shares the rig's takeover seams, since a row's fault is a point every listener of the deployment
-// passes.
+// this one started again - with a connection, caches and guards of its own, on the row's clock,
+// and with its session registry on the rig's session clock, so it judges each session the rig's
+// registry stamped as the rig's registry does. It shares the rig's takeover seams, since a row's
+// fault is a point every listener of the deployment passes.
 func (rig *crashRig) anotherListener() listenerDeliveryHandlerConfig {
 	rig.t.Helper()
-	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t)).config
+	cfg := newListenerDeliveryHarnessOn(rig.t, setupPublishTestClient(rig.t), session.WithSessionClock(rig.harness.sessionClock.Now)).config
 	cfg.now = rig.clock.Now
 	cfg.takeoverFaults = rig.harness.config.takeoverFaults
 	return wireTestRoleForwarder(rig.t, cfg)

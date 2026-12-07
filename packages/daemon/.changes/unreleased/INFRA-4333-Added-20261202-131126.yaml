@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  A task whose step names a role the deployment no longer defines is stopped, naming that step:
+  when it would move onto the step, at the daemon's boot, and when its issue is set to todo
+  again, so no step waits for a role nothing can start. The boot passes over a task that waits
+  on a person or on its children, since no stop can stand there: each such task stops on its
+  move onto the lost step, the return out of `awaiting_children` among them. The workflow reads
+  each stored step's type from its role in the deployment. No task's plan can name a role of the
+  deployment in this release: `register_plan` and `default_steps` take Legion's roles alone.
+time: 2026-12-02T13:11:26Z
+custom:
+    Issue: INFRA-4333

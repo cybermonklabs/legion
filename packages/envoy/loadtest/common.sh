@@ -1,6 +1,6 @@
 # shellcheck shell=bash
-# common.sh: what run-step.sh, run-series.sh and stack.sh share (README.md). They source it. Not
-# executable.
+# common.sh: what run-step.sh, run-series.sh, stack.sh and the polls run's scripts share
+# (README.md). They source it. Not executable.
 #
 # die MESSAGE prints MESSAGE, prefixed with the script's name, and exits 1. When
 # LOADTEST_DIE_FILE names a file, die also writes that line there, in place of what the file held:
@@ -16,6 +16,11 @@
 # LOADTEST_ROOT (default ${TMPDIR:-/tmp}/dispatch-loadtest, created), both as physical paths, and
 # exports them as LOADTEST_SRC and LOADTEST_ROOT. It sets DISPATCH_SRC, the checkout envoy-dispatch
 # is built from, to LOADTEST_DISPATCH_SRC (default SRC).
+#
+# sql_dispatch PSQL_ARGS... runs psql with PSQL_ARGS on database dispatch of ROOT's stack, at
+# ROOT/stack.json's .ports.postgres, with no ~/.psqlrc and none of this shell's environment, as
+# polls-check.sh and polls-limits.sh read it. Its psql is the stack's own (pgserver's, under
+# ROOT/pg), else /usr/bin/psql.
 #
 # stack_ports ROOT: the stack's ports for ROOT, "KEY PORT" a line. The defaults follow the root's
 # physical path (port_block, default_port): a root always gets the same block of 10 ports, and two
@@ -117,10 +122,8 @@ abs_file() {
   printf '%s/%s\n' "$(cd -- "$(dirname -- "$2")" && pwd -P)" "$(basename -- "$2")"
 }
 
-# sha256_of FILE: FILE's sha256, the hex alone.
 sha256_of() { sha256sum -- "$1" | cut -d' ' -f1; }
 
-# joined_sha256 FILE...: the sha256 of the files' concatenation.
 joined_sha256() { cat -- "$@" | sha256sum | cut -d' ' -f1; }
 
 usage() {
@@ -135,6 +138,21 @@ resolve_paths() {
   ROOT=$(cd -- "$ROOT" && pwd -P)
   export LOADTEST_SRC=$SRC LOADTEST_ROOT=$ROOT
   DISPATCH_SRC=${LOADTEST_DISPATCH_SRC:-$SRC}
+}
+
+# sql_dispatch PSQL_ARGS...: psql on database dispatch of ROOT's stack (the header says how).
+sql_dispatch() {
+  local bin=$ROOT/pg/venv/lib/python3.12/site-packages/pgserver/pginstall/bin psql port
+  if [ -x "$bin/psql" ]; then
+    psql=$bin/psql
+  elif [ -x /usr/bin/psql ]; then
+    psql=/usr/bin/psql
+  else
+    die "no psql: neither $bin/psql nor /usr/bin/psql exists"
+  fi
+  port=$(jq -er .ports.postgres "$ROOT/stack.json") || die "$ROOT/stack.json names no .ports.postgres"
+  env -i PATH=/usr/local/bin:/usr/bin:/bin HOME="$ROOT/home" TMPDIR="$ROOT/tmp" PGOPTIONS=--client-min-messages=warning \
+    "$psql" -X -q -v ON_ERROR_STOP=1 -h 127.0.0.1 -p "$port" -U postgres -d dispatch "$@"
 }
 
 # ---- the stack's ports ---------------------------------------------------------------------------
@@ -668,13 +686,10 @@ stack_ports() {
 # naming a holder that does not exist.
 LOCK_WAIT_TRIES=${LOADTEST_LOCK_WAIT_TRIES:-30}
 
-# lock_field NAME RECORD: the value of NAME= in a lock record.
 lock_field() { sed -n "s/^$1=//p" <<<"$2"; }
 
-# lock_pidns: this process's PID namespace ("pid:[N]"), empty when /proc does not show it.
 lock_pidns() { readlink /proc/self/ns/pid 2>/dev/null || true; }
 
-# lock_pid_alive PID: PID is a running process, not a zombie.
 lock_pid_alive() {
   local stat
   [[ $1 =~ ^[0-9]+$ ]] || return 1
@@ -682,8 +697,6 @@ lock_pid_alive() {
   [[ ${stat##*) } != Z* ]]
 }
 
-# lock_record_ns RECORD: where RECORD was written: "here" (this PID namespace), "elsewhere" (another
-# one) or "unknown" (the record names no PID namespace).
 lock_record_ns() {
   local ns
   ns=$(lock_field pidns "$1")
@@ -1131,8 +1144,6 @@ replay_fetch_parts() {
     seed) key=dump_sha256 ;;
     *) die "replay_fetch_parts: no part list $which" ;;
   esac
-  # The manifest names no issue: the operator names it, and nothing is read or downloaded without
-  # it (stack.sh replay-get, cluster.sh replay-prepare).
   [ -n "${LOADTEST_REPLAY_ISSUE:-}" ] ||
     die "LOADTEST_REPLAY_ISSUE is not set: set it to the issue the replay's parts are file artifacts of (the manifest names none)"
   issue=$LOADTEST_REPLAY_ISSUE
@@ -1148,11 +1159,6 @@ replay_fetch_parts() {
   [ "$got" = "$want" ] || die "the joined $which parts' sha256 is $got, the manifest's $key $want"
 }
 
-# replay_get_bundle MANIFEST DIR FROM_DIR LOADGEN: the bundle's parts under DIR/parts
-# (replay_fetch_parts), unpacked with `LOADGEN replay-unpack` into DIR/bundle (not again while
-# DIR/bundle.unpacked.json names the same parts and the bundle's bundle.meta.json), then checked
-# file by file with `LOADGEN replay-verify-bundle`, whose line goes into REPLAY_BUNDLE_VERIFIED.
-# LOADGEN is the caller's command (a function) that runs its loadgen.
 replay_get_bundle() {
   local manifest=$1 dir=$2 from_dir=$3 loadgen_cmd=$4 want
   replay_fetch_parts "$manifest" bundle "$dir/parts" "$from_dir"

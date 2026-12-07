@@ -357,24 +357,38 @@ var backlogMoveSchemas = []struct {
 	}, true},
 }
 
+// fastPathRequestRole is searchRequestRole with viewer_private false: the settings statement of an
+// open viewer while no project is private, which every policy passes by its fast path
+// (model.Viewer.ReadsEveryRow) and the one viewer of the request role readPriorities sends its
+// statement over the stored membership for (priorityMembersSeen).
+const fastPathRequestRole = `select set_config('role', 'dispatch_app', true), set_config('dispatch.viewer_sees', '', true),
+	set_config('dispatch.viewer_person', '', true), set_config('dispatch.viewer_open', 'true', true),
+	set_config('dispatch.viewer_session', '', true), set_config('dispatch.viewer_private', 'false', true),
+	set_config('dispatch.viewer_credential', '', true)`
+
 // TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex holds the read of each issue's move into
 // backlog or icebox (backlogMoveLateral) to one walk back through events_backlog_moves for each
 // row it reads the move of, which stops at the first event it reads. Under the request role the
 // walk is dispatch_issue_backlog_move's (plan D6, form F2), so the test holds two plans. The
-// statements' plans, as the request role plans them (searchRequestRole), call the function once
-// for each row in backlog or icebox they read the move of and read no event themselves
-// (requireBacklogMoveThroughItsLookup): the list of the second fault of the priorities read's
-// statement (priorityReadQuery), the plan of its CTE priorityBacklogListCTE, and the listing with
-// `?moved=true`. The statement is read with the arguments readPriorities binds: the live
-// priorities, and no project. Its newest event reads events too, which is no read of a move, so
-// the check takes the list's own plan. The listing is read with the arguments the route binds for
-// `?project=BACK&moved=true`, and the check takes its whole plan. And the plan of the function's
-// body, read from pg_proc and run as its owner for an issue in backlog, holds the walk itself
-// (requireBacklogMoveThroughItsIndex). Each is read under four plans, each run and measured: the
-// generic plan that a prepared statement settles on (explaintest.AnalyzedGenericPlan) and a plan
-// made for the values, both with sequential scans off and no other setting, as the package's plan
-// tests read them (explaintest.GenericPlan); a plan made for the values with the planner's default
-// settings; and a plan made for the values with bitmap scans off as well.
+// statements' plans, as the request role plans them, call the function once for each row in
+// backlog or icebox they read the move of and read no event themselves
+// (requireBacklogMoveThroughItsLookup). They are the list of the second fault, the plan of the CTE
+// priorityBacklogListCTE, in each statement readPriorities sends, under the viewer it sends that
+// statement for (priorityMembersSeen): the walking statement (priorityReadWalkQuery) under an open
+// viewer of a deployment that holds a private project (searchRequestRole), which reads no row of
+// priority_members, and the statement over the stored membership (priorityReadQuery) under an
+// open viewer while no project is private (fastPathRequestRole); and the listing with
+// `?moved=true`, under searchRequestRole. Both priorities statements are read with the arguments
+// readPriorities binds: the live priorities, and no project. Their newest event reads events too,
+// which is no read of a move, so the check takes the list's own plan. The listing is read with the
+// arguments the route binds for `?project=BACK&moved=true`, and the check takes its whole plan.
+// And the plan of the function's body, read from pg_proc and run as its owner for an issue in
+// backlog, holds the walk itself (requireBacklogMoveThroughItsIndex). Each is read under four
+// plans, each run and measured: the generic plan that a prepared statement settles on
+// (explaintest.AnalyzedGenericPlan) and a plan made for the values, both with sequential scans off
+// and no other setting, as the package's plan tests read them (explaintest.GenericPlan); a plan
+// made for the values with the planner's default settings; and a plan made for the values with
+// bitmap scans off as well.
 //
 // The controls are three other indexes under the same name (backlogMoveSchemas): none, which is
 // the schema of main; an index of every event on (issue_key, seq); and a partial index whose
@@ -417,15 +431,20 @@ func TestTheBacklogMoveReadsTheNewestMoveThroughItsIndex(t *testing.T) {
 
 	statements := []struct {
 		name, sql, part string
+		viewer, setup   string
 		arguments       []any
 		reads           int
 	}{
-		{"the second fault", priorityReadQuery, priorityBacklogListCTE, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
-		{"the listing with ?moved=true", listIssuesQuery, "", projectListingArguments(backlogMoveProject, true), corpus.standingInBacklog()},
+		{"the second fault of the walking statement", priorityReadWalkQuery, priorityBacklogListCTE,
+			"a viewer with a project private", searchRequestRole, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
+		{"the second fault of the statement over the stored membership", priorityReadQuery, priorityBacklogListCTE,
+			"a viewer on the fast path", fastPathRequestRole, []any{corpus.priorities, []string{}}, len(corpus.backlog)},
+		{"the listing with ?moved=true", listIssuesQuery, "",
+			"a viewer with a project private", searchRequestRole, projectListingArguments(backlogMoveProject, true), corpus.standingInBacklog()},
 	}
 	for statementNumber, statement := range statements {
-		for _, plan := range fourPlans(fmt.Sprintf("backlog_move_%d", statementNumber), statement.sql, []string{searchRequestRole}, statement.arguments) {
-			subject := fmt.Sprintf("%s under %s, as the request role", statement.name, plan.name)
+		for _, plan := range fourPlans(fmt.Sprintf("backlog_move_%d", statementNumber), statement.sql, []string{statement.setup}, statement.arguments) {
+			subject := fmt.Sprintf("%s under %s, as the request role for %s", statement.name, plan.name, statement.viewer)
 			requireBacklogMoveThroughItsLookup(t, checkedPlan(t, plan.plan, statement.part, subject), subject, statement.reads)
 		}
 	}

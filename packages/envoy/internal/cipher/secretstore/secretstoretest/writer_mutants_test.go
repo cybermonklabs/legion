@@ -17,8 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/secretstoretest"
 )
 
-// writerMutantVariable names the mutant TestWriterContractOnMutant's writer carries; unset is
-// "none".
 const writerMutantVariable = "WRITER_CONTRACT_MUTANT"
 
 var errRefDenied = errors.New("the reference store refused the call")
@@ -49,7 +47,6 @@ func newRefWriter(mutant string) *refWriter {
 	return &refWriter{mutant: mutant, lose: map[string]*atomic.Bool{}, deny: map[string]string{}}
 }
 
-// live is the first entry of id that is not deleted, or with deleted, any.
 func (w *refWriter) entry(id string, deleted bool) *refEntry {
 	for _, e := range w.entries {
 		if e.name == id && (deleted || !e.deleted) {
@@ -59,8 +56,6 @@ func (w *refWriter) entry(id string, deleted bool) *refEntry {
 	return nil
 }
 
-// start answers the denial armed for call, else the loss armed for it (nil for none), which the
-// call sets once it has applied and lost its answer.
 func (w *refWriter) start(call string) (lost *atomic.Bool, err error) {
 	if message, denied := w.deny[call]; denied {
 		delete(w.deny, call)
@@ -284,9 +279,6 @@ func (w *refWriter) Restore(_ context.Context, id string) error {
 	return nil
 }
 
-// TestWriterContractOnMutant runs the writer contract on the reference writer with the mutant
-// WRITER_CONTRACT_MUTANT names, none when unset: a plain run of the package passes it, and
-// TestWriterContractOnMutants runs it once per mutant in a child.
 func TestWriterContractOnMutant(t *testing.T) {
 	mutant := os.Getenv(writerMutantVariable)
 	if mutant == "" {

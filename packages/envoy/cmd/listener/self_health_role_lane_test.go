@@ -13,6 +13,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -98,7 +99,7 @@ func newRoleLaneHealthRig(t *testing.T, consumer string) *roleLaneHealthRig {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runSelfHealthMonitor(ctx, logging.NewWithWriter("test", rig.logs),
+		runSelfHealthMonitor(ctx, clock.Real(), logging.NewWithWriter("test", rig.logs),
 			func() error {
 				rig.gate.Lock()
 				defer rig.gate.Unlock()
@@ -405,7 +406,7 @@ func TestTheSelfHealthProbeSendsARefusedRoleLaneAgainOncePerPeriod(t *testing.T)
 // A role lane that stays granted fails no probe, and the probe sends it no subscription. The
 // lane's private subscription (private.*.notifications.role.>), which this grant refuses at the
 // lane's connect while the public one serves, is sent again by the probe once a reload grants it
-// (checkRoleLane, D13 of dispatch://INFRA-6179), and a role message on a private role lane then
+// (checkRoleLane), and a role message on a private role lane then
 // reaches the lane, still with no probe failed: a probe that sent a refused subscription only while
 // the public lane was inactive would never ask for the private one again.
 func TestTheSelfHealthProbeLogsNothingForAHealthyRoleLane(t *testing.T) {

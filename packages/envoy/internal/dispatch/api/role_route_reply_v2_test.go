@@ -41,6 +41,7 @@ func TestAV2ReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 	const holderA, holderB, other = "ses_role_a", "ses_role_b", "ses_role_other"
 
 	t.Run("a different session takes R: its reply and its error callback are accepted", func(t *testing.T) {
+		t.Parallel()
 		rig := newRoleRouteReplies(t)
 		const role = "v2-reply-takeover"
 		rig.listener.claim(role, holderA, true)
@@ -85,6 +86,7 @@ func TestAV2ReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 	})
 
 	t.Run("a session neither the attempt nor R's claim names is refused, and so is R's holder while it is not live", func(t *testing.T) {
+		t.Parallel()
 		rig := newRoleRouteReplies(t)
 		const role = "v2-reply-refused"
 		rig.listener.claim(role, holderA, true)
@@ -106,6 +108,7 @@ func TestAV2ReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 	})
 
 	t.Run("a role lookup the listener does not answer is 503 ENVOY_UNAVAILABLE", func(t *testing.T) {
+		t.Parallel()
 		rig := newRoleRouteReplies(t)
 		const role = "v2-reply-unanswered"
 		rig.listener.claim(role, holderA, true)
@@ -130,6 +133,7 @@ func TestAV2ReplyToARoleRouteAttemptComesFromTheRolesHolder(t *testing.T) {
 	})
 
 	t.Run("a failed read of the attempt's route is 500, never a refusal", func(t *testing.T) {
+		t.Parallel()
 		fault := &routeReadFault{}
 		rig := newRoleRouteRepliesTraced(t, fault)
 		const role = "v2-reply-read-fails"

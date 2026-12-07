@@ -21,6 +21,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -40,6 +41,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const (
@@ -203,6 +205,21 @@ func newProfileFixture(t *testing.T, installations map[string]int64, github map[
 	return &profileFixture{Machine: machine, enrollmentID: enrollmentID, key: key, stand: stand}
 }
 
+// skippedChecks are the NarrowingCheckSkippedMessage records capture holds, in the order the
+// check wrote them, each as its attributes with every value as its text.
+func skippedChecks(capture *logtest.Recorder) []map[string]string {
+	var lines []map[string]string
+	for _, r := range capture.Records() {
+		if r.Message != requests.NarrowingCheckSkippedMessage {
+			continue
+		}
+		attrs := map[string]string{}
+		r.Attrs(func(a slog.Attr) bool { attrs[a.Key] = a.Value.String(); return true })
+		lines = append(lines, attrs)
+	}
+	return lines
+}
+
 // standInAppValue is a github-app secret's stored value for the stand-in: the App id it answers
 // for, and a key of this test's own, which the minter signs its App JWT with.
 func standInAppValue(t *testing.T) string {
@@ -353,7 +370,7 @@ func TestAPendingRequestGetsTheCheckMintBeforeAPersonIsAsked(t *testing.T) {
 // before anybody is asked (secrets.ErrMintNoInstallation, naming the account). A target naming
 // one account of two that are both installed is minted on that account's installation alone.
 func TestAPendingRequestWithAnAccountTargetIsCheckedToo(t *testing.T) {
-	// Not parallel: it captures the process's default logger, whose records are every test's that logs meanwhile (policytest.CaptureLog, log.SetFlags).
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// installations are where the App is installed, accounts the profile's, as the
@@ -374,10 +391,11 @@ func TestAPendingRequestWithAnAccountTargetIsCheckedToo(t *testing.T) {
 		{name: "a target naming the account of two the App has no installation on", installations: map[string]int64{standInOwner: 7}, accounts: `["acme", "ada"]`, target: []string{"https://github.com/acme"}, account: otherOwner, want: secrets.ErrMintNoInstallation},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			logged := policytest.CaptureLog(t)
 			f := newProfileFixture(t, tc.installations, map[string]string{
 				"APP_KEY": `{"accounts": ` + tc.accounts + `, "permissions": {"contents": "read", "metadata": "read"}}`,
 			})
+			capture := &logtest.Recorder{}
+			f.Log = slog.New(capture)
 
 			request, err := f.createTargeted(t, "APP_KEY", tc.target...)
 			switch {
@@ -409,8 +427,8 @@ func TestAPendingRequestWithAnAccountTargetIsCheckedToo(t *testing.T) {
 			} else if asked := f.stand.tokenRequests(); len(asked) != 0 {
 				t.Fatalf("the check asked GitHub for %d tokens for an account with no installation; want none", len(asked))
 			}
-			if strings.Contains(logged.String(), requests.NarrowingCheckSkippedMessage) {
-				t.Fatalf("the check logged %q; want its verdict reached: %s", requests.NarrowingCheckSkippedMessage, logged.String())
+			if skipped := skippedChecks(capture); len(skipped) != 0 {
+				t.Fatalf("the check logged %q %v; want its verdict reached", requests.NarrowingCheckSkippedMessage, skipped)
 			}
 		})
 	}

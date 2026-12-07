@@ -31,8 +31,9 @@ const otherPerson = "grace@example.com"
 // throughout. The control holds a refresh's answers only when every question of it is answered:
 // PUB's daemon is refused on the first refresh, and the test fails naming PUB.
 func TestAProjectIsAdmittedOnItsOwnAnswerWhileAnotherFails(t *testing.T) {
+	t.Parallel()
 	now := time.Now()
-	services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}, {Kind: config.NATSDaemon, Account: otherDaemonAccount}}
+	services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}, {Kind: config.NATSDaemon, Account: inCluster(otherDaemonAccount)}}
 	tokens := map[string]platformToken{
 		"pub-token":   {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)},
 		"other-token": {account: otherDaemonAccount, issued: now, expiry: now.Add(time.Hour)},
@@ -100,6 +101,7 @@ func TestAProjectIsAdmittedOnItsOwnAnswerWhileAnotherFails(t *testing.T) {
 // drops a refresh's answers when it holds a refusal: the third decision admits the daemon on its
 // answer from before the revocation, and the test fails naming PUB.
 func TestARevocationBesideARefusalOfTheBrokersTokenIsKept(t *testing.T) {
+	t.Parallel()
 	for _, row := range []struct {
 		name string
 		// revoke takes PUB's daemon's access away at Dispatch; failRevoked fails the question
@@ -127,7 +129,7 @@ func TestARevocationBesideARefusalOfTheBrokersTokenIsKept(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			now := time.Now()
-			services := []config.NATSService{{Kind: config.NATSDaemon, Account: pubDaemonAccount}, {Kind: config.NATSDaemon, Account: otherDaemonAccount}}
+			services := []config.NATSService{{Kind: config.NATSDaemon, Account: inCluster(pubDaemonAccount)}, {Kind: config.NATSDaemon, Account: inCluster(otherDaemonAccount)}}
 			tokens := map[string]platformToken{"pub-token": {account: pubDaemonAccount, issued: now, expiry: now.Add(time.Hour)}}
 			dispatch := &dispatchAnswers{
 				projects: map[string]bool{"PUB": true, "OTHER": true},

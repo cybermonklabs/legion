@@ -99,13 +99,14 @@ func TestAPrivateSubjectDecodesAsItsPublicForm(t *testing.T) {
 	}{
 		{"an issue event", "notifications.dispatch.issue.CAPTURE.CAPTURE-3.issue.updated", capturedIssueUpdatedEnvelope(t)},
 		{"a wake", legionWakeSubject, envelopeJSON(t, "listener-wake-private", "envoy", `{"kind":"listener_ready","at":1}`)},
+		{"a project update", projectUpdatedSubject("CAPTURE"), envelopeJSON(t, "project-private", "dispatch", `{"project":"CAPTURE","seq":6,"type":"project.updated","payload":{"key":"CAPTURE"}}`)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			want, err := decodeMessage(row.public, "CAPTURE", capturedRepositories, row.data)
+			want, err := decodeMessage(row.public, "CAPTURE", capturedRepositories, row.data, nil)
 			if err != nil || want.Fact == nil {
 				t.Fatalf("decode the public form %s: %#v, %v; want a fact, so this row shows nothing", row.public, want.Fact, err)
 			}
-			got, err := decodeMessage(subjectforms.PrivateSubject("CAPTURE", row.public), "CAPTURE", capturedRepositories, row.data)
+			got, err := decodeMessage(subjectforms.PrivateSubject("CAPTURE", row.public), "CAPTURE", capturedRepositories, row.data, nil)
 			if err != nil {
 				t.Fatalf("decode the private form: %v", err)
 			}
@@ -117,7 +118,7 @@ func TestAPrivateSubjectDecodesAsItsPublicForm(t *testing.T) {
 	t.Run("another project's private issue event", func(t *testing.T) {
 		other := subjectforms.PrivateSubject("OTHER", "notifications.dispatch.issue.OTHER.OTHER-9.issue.updated")
 		for _, data := range [][]byte{capturedIssueUpdatedEnvelope(t), []byte(`{`)} {
-			got, err := decodeMessage(other, "CAPTURE", capturedRepositories, data)
+			got, err := decodeMessage(other, "CAPTURE", capturedRepositories, data, nil)
 			if err != nil || !reflect.DeepEqual(got, decodedMessage{}) {
 				t.Fatalf("decode of %s = %#v, %v; want no fact and no error", other, got, err)
 			}

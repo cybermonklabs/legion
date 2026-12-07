@@ -49,18 +49,27 @@ type knownSessions struct {
 //   - ask followers: an ask the session follows, whose answers Dispatch delivers to it
 //     (ask_followers_session_id).
 //
-// An answer delivered to a session is one of these: an ask's answer reaches the ask's followers,
-// a comment its mentions and a message its deliveries. The events whose published_destinations
-// name the session's topic are not read: no index serves that array for every event (the partial
-// events_person_words_destinations, 20261125131000, serves it for a person's events of five types
-// alone), and every such event reached the session through one of the rows above. A person's own
-// marks on a conversation (user_agent_state, user_agent_read, user_agent_reply_read) are not
-// counted either: they are one viewer's, and a person may write one for any id at all.
+// An answer delivered to a session is one of these but in one case: an ask's answer reaches the
+// ask's followers, a comment its mentions and a message its deliveries. The events whose
+// published_destinations name the session's topic are not read: no index serves that array for
+// every event (the partial events_person_words_destinations, 20261125131000, serves it for a
+// person's events of five types alone), and every such event reached the session through one of
+// the rows above, but for that case. It is an answer whose text names a session that does not
+// follow the ask (model.AskAnsweredEventPayload.NamedTargets), which reaches the session with none
+// of those rows: such a session is counted by its own activity or the registry copy, and an
+// answer that named it alone is no record here, since no index serves named_targets or
+// published_destinations for every event. A person's own marks on a conversation
+// (user_agent_state, user_agent_read, user_agent_reply_read) are not counted either: they are one
+// viewer's, and a person may write one for any id at all.
 //
 // A session whose only trace is a live registration younger than the stored copy (at most
 // routeRosterTTL old) has no record here yet; a caller asks this route only for the sessions the
 // live registry, GET /api/v1/agents, does not list.
-const knownSessionsStatement = `
+//
+// Of the sessions with a record it keeps those the request's viewer sees, by the rule the agents
+// list keeps (agentSessionSeen, access.SessionClause), in the same statement, so the batch stays
+// one round trip: a row for a session the caller cannot see would show the caller that it exists.
+var knownSessionsStatement = `
 	with listed as (
 		select distinct on (entry->>'session_id')
 		       entry->>'session_id' as id, nullif(entry->>'title', '') as title
@@ -74,7 +83,7 @@ const knownSessionsStatement = `
 		offset 0
 	) asked
 	left join listed on listed.id = asked.id
-	where listed.id is not null
+	where (listed.id is not null
 	   or exists (select 1 from public.dispatch_session_last_event(asked.id) newest
 	              where exists (select 1 from events e where e.id = newest.id))
 	   or exists (select 1 from messages m
@@ -82,7 +91,8 @@ const knownSessionsStatement = `
 	   or exists (select 1 from message_deliveries d where d.session_id = asked.id)
 	   or exists (select 1 from comment_deliveries c where c.session_id = asked.id)
 	   or exists (select 1 from artifacts a where a.session_id = asked.id)
-	   or exists (select 1 from ask_followers f where f.session_id = asked.id)
+	   or exists (select 1 from ask_followers f where f.session_id = asked.id))
+	  and ` + agentSessionSeen("asked.id") + `
 	order by asked.position`
 
 // knownSessionIDMax is the longest session id, in bytes, GET /api/v1/agents/known answers for. The
@@ -103,7 +113,9 @@ const knownSessionIDMax = text.MaxTargetBytes
 // (OAuthScopes), and actingPerson, which that read opens with too. That read already tells such a
 // caller whether a session has a conversation, one id per request. So `session` means here what it means on
 // every route, the session the request acts for, and a credential that proved a session is
-// refused one naming another (403 ACTOR_SESSION_MISMATCH).
+// refused one naming another (403 ACTOR_SESSION_MISMATCH). It answers only the sessions the
+// caller sees, as the agents list does (access.SessionClause, knownSessionsOf): a session the
+// caller cannot see is answered as one Dispatch holds no record of.
 //
 // `id` is held to its rule before anything is read, each refusal 400 INVALID_QUERY naming it: no
 // `id` at all, more than contracts.KnownSessionsMax of them (counted as sent, duplicates
@@ -126,7 +138,8 @@ func (s *server) listKnownSessions(w http.ResponseWriter, r *http.Request) {
 // knownSessionsOf is the work GET /api/v1/agents/known and GET /api/v2/known-sessions
 // (listKnownSessionsV2) both do once each has read its caller as the acting person: asked held to
 // the rule listKnownSessions describes, a refusal 400 INVALID_QUERY naming id, and then the
-// sessions of asked Dispatch holds any record of, in the order asked, each once, [] for none.
+// sessions of asked Dispatch holds any record of and the caller's viewer sees, as the agents list
+// keeps them (knownSessionsStatement), in the order asked, each once, [] for none.
 func (s *server) knownSessionsOf(ctx context.Context, asked []string) ([]knownSession, error) {
 	switch {
 	case len(asked) == 0:

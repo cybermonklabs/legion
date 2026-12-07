@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -90,10 +91,11 @@ func (k iapSocketKeys) expiring(t *testing.T, lifetime time.Duration) http.Heade
 // carries), plus oidc.IAPClockSkew, the skew the verifier allows. The verifier still admits the
 // assertion at exactly that exp plus the skew (its check is a strict Before), so a row that moves
 // the verifier's fake here has the assertion expired by the exp it carries, whatever moment the row
-// started at. It asks the verifier while the verifier still admits the assertion.
+// started at. It asks the verifier while the verifier still admits the assertion, on a context the
+// shared wait bounds (testwait.Context), since the ask fetches IAP's keys from the test's issuer.
 func (k iapSocketKeys) pastExpiry(t *testing.T, header http.Header) time.Time {
 	t.Helper()
-	claims, err := k.identity.Verifier.Verify(t.Context(), header.Get(identity.IAPAssertionHeader))
+	claims, err := k.identity.Verifier.Verify(testwait.Context(t), header.Get(identity.IAPAssertionHeader))
 	if err != nil {
 		t.Fatalf("the verifier refused the assertion whose expiry the row reads: %v", err)
 	}
@@ -229,7 +231,7 @@ func TestALiveSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *testing
 			switched.swap(change.apply(t, iap))
 			// The socket's one heartbeat on the server's clock; the socket it closes arms no other.
 			first := opened.Add(heartbeat)
-			awaitArmedAt(t, fake, "the socket's first heartbeat", first)
+			fake.AwaitArmedAt(t, "the socket's first heartbeat", first)
 			fake.Set(first)
 			if closed := socket.closeError(t); closed.Code != gws.ClosePolicyViolation {
 				t.Fatalf("the socket whose upgrade's assertion expired, %s, closed with %d %q, want %d: it is refused, not rotated",
@@ -254,15 +256,26 @@ type iapDocumentRig struct {
 }
 
 // newIAPDocumentRig starts the rig with its server's heartbeats on clk and its IAP verifier
-// judging an assertion's times on judged (newIAPSocketKeys), each a fake the row moves.
+// judging an assertion's times on judged (newIAPSocketKeys), each a fake the row moves. Its
+// document service runs production's settle delay on a fake no one moves (docs.Deps.Clock): no row
+// here waits for a settlement, so none runs before the service's shutdown settles what is owed.
+// Its writes to a document socket, the close frame a row reads among them, end at the test's
+// give-up (docs.Deps.PeerWriteDeadline, CloseFrameDeadline) rather than at ygo's ten seconds and
+// one second on the wall clock, so a loaded machine slow to write the close cannot turn it into a
+// drop. The service's shutdown and the server's background work are waited for at the test's end
+// through the shared wait, so one that never ends fails the test by name.
 func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.Clock) *iapDocumentRig {
 	t.Helper()
 	database := storetest.Open(t)
 	rig := &iapDocumentRig{iap: newIAPSocketKeys(t, database, judged)}
 	rig.switched = newSwitchedIdentity(rig.iap.identity)
 	broker := events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: rig.switched, Settle: time.Hour})
-	t.Cleanup(func() { _ = documents.Shutdown(context.Background()) })
+	giveUp := clock.DeadlineAt(testwait.GiveUpAt(t))
+	documents := docs.New(docs.Deps{
+		Store: database, Request: storetest.Request(t, database), Events: broker, Identity: rig.switched,
+		Clock: clocktest.New(time.Now()), PeerWriteDeadline: giveUp, CloseFrameDeadline: giveUp,
+	})
+	t.Cleanup(func() { _ = docstest.Shutdown(t, context.Background(), documents) })
 	stores := testDeps(t, database)
 	deps, err := NewDeps(DepsInput{
 		Store: stores.Store, System: stores.System, Identity: rig.switched, AgentTokens: sharedAgentTokens(t, "agent-token"),
@@ -272,7 +285,8 @@ func newIAPDocumentRig(t *testing.T, heartbeat time.Duration, clk, judged clock.
 		t.Fatalf("new API dependencies: %v", err)
 	}
 	mux := http.NewServeMux()
-	t.Cleanup(Register(mux, t.Context(), deps).Wait)
+	background := Register(mux, t.Context(), deps)
+	t.Cleanup(func() { testwait.Returns(t, "the server's background work to end", background.Wait) })
 	rig.sockets = &servedSockets{finished: make(map[string]chan struct{})}
 	rig.server = httptest.NewServer(rig.sockets.serve(mux.ServeHTTP))
 	t.Cleanup(rig.server.Close)
@@ -386,7 +400,7 @@ func TestADocumentSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *tes
 			rig.switched.swap(change.apply(t, rig.iap))
 			// The socket's one heartbeat on the server's clock; the socket it ends arms no other.
 			first := opened.Add(heartbeat)
-			awaitArmedAt(t, fake, "the document socket's first heartbeat", first)
+			fake.AwaitArmedAt(t, "the document socket's first heartbeat", first)
 			fake.Set(first)
 			testwait.Receive(t, fmt.Sprintf("the document socket whose upgrade's assertion expired, %s, to close", change.name), peer.connection().Ended)
 			connection := peer.connection()
@@ -405,7 +419,10 @@ func TestADocumentSocketBehindIAPClosesWhenItsExpiredAssertionIsAlsoWrong(t *tes
 }
 
 // A socket whose person no longer resolves is still cut as before, whatever identity it runs
-// under: only the credential's own expiry (identity.ErrCredentialExpired) is a rotation.
+// under: only the credential's own expiry (identity.ErrCredentialExpired) is a rotation. The
+// heartbeat that asks is the server's, at production's fifteen seconds on its clock, a fake the row
+// moves to that heartbeat once the socket has armed it; the socket's handler serves until the
+// refusal ends its request, so it runs on a goroutine of its own.
 func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -418,15 +435,22 @@ func TestOnlyAnExpiredCredentialRotatesASocket(t *testing.T) {
 		{"the sign-in issuer down", identity.ErrSignInUnavailable, context.Canceled},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, deps := newTestServer(t, testServerOptions{streamHeartbeat: 10 * time.Millisecond})
+			t.Parallel()
+			fake := clocktest.New(time.Now())
+			opened := fake.Now()
+			_, _, deps := newTestServer(t, testServerOptions{clock: fake})
 			served := directServer(deps)
 			cause := make(chan error, 1)
 			handler := served.whileCallerResolves(func(*http.Request) error { return tc.err }, func(w http.ResponseWriter, r *http.Request) {
 				<-r.Context().Done()
 				cause <- context.Cause(r.Context())
 			})
-			handler(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ws/live", nil))
-			if got := <-cause; !errors.Is(got, tc.want) {
+			// The test's context ends the request should the row fail before the heartbeat does.
+			go handler(httptest.NewRecorder(), httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/ws/live", nil))
+			first := opened.Add(deps.StreamHeartbeat)
+			fake.AwaitArmedAt(t, "the socket's first heartbeat", first)
+			fake.Set(first)
+			if got := testwait.Receive(t, "the heartbeat's refusal to end the socket's request, with its cause", cause); !errors.Is(got, tc.want) {
 				t.Fatalf("the heartbeat's refusal %v cancelled the socket with %v, want %v", tc.err, got, tc.want)
 			}
 		})

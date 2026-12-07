@@ -44,6 +44,11 @@ type DaemonConsumer struct {
 	// create alone a held grant holds, and from whose answer the daemon reads the last stored
 	// message of Filter. Only a Dispatch consumer has one; it is empty for every other.
 	Probe string
+	// StartsAfter names the consumer whose acknowledgement floor a new consumer of this row starts
+	// just after, where that consumer exists and this one does not: an earlier release delivered
+	// this row's messages on it, so the messages it has not acknowledged are this row's to deliver.
+	// It is empty for every other row.
+	StartsAfter string
 }
 
 // Holds reports whether the consumer's Filter matches every subject subject matches
@@ -64,11 +69,18 @@ func (c DaemonConsumer) ProbeCreateSubject() string {
 // subject of its create:
 //   - legion-go-<P>-dispatch: every issue's events (notifications.dispatch.issue.>), a Dispatch
 //     consumer;
+//   - legion-go-<P>-project: every project's project.updated
+//     (notifications.dispatch.project.*.project.updated), a Dispatch consumer, whose updates of
+//     projects that are neither P nor one its delivery rank reads the daemon drops in its own
+//     process. An earlier release heard them on legion-go-<P>-dispatch, so a new one starts just
+//     after that durable's acknowledgement floor (StartsAfter);
 //   - legion-go-<P>-github: every repository's GitHub events (notifications.github.>), whose
 //     events of repositories it does not hear the daemon drops in its own process;
 //   - legion-go-<P>-wake: the listener's wakes (bus.LegionWakeTopic);
-//   - legion-go-<P>-private-dispatch and legion-go-<P>-private-wake: the Dispatch issue and
-//     wake filters in the private form, under private.<P>. (contracts.PrivateSubject).
+//   - legion-go-<P>-private-dispatch, legion-go-<P>-private-project and
+//     legion-go-<P>-private-wake: the Dispatch issue filter, P's own project.updated and the wake
+//     filter in the private form, under private.<P>. (contracts.PrivateSubject). A private project's
+//     own update is stored in that form alone; another project's is never read in it.
 //
 // Each Dispatch consumer has a probe named for it, <name>-probe. A project that is no project key
 // (contracts.ProjectKeyPattern) is refused naming it, since it would widen every name and filter
@@ -79,11 +91,14 @@ func DaemonConsumers(project string) ([]DaemonConsumer, error) {
 	}
 	name := func(kind string) string { return daemonConsumerPrefix + project + "-" + kind }
 	issues := contracts.DispatchIssueTopicPrefix + ">"
+	updated := func(of string) string { return bus.DispatchTopicPrefix + "project." + of + ".project.updated" }
 	return []DaemonConsumer{
 		{Name: name("dispatch"), Filter: issues, Dispatch: true, Probe: name("dispatch-probe")},
+		{Name: name("project"), Filter: updated("*"), Dispatch: true, Probe: name("project-probe"), StartsAfter: name("dispatch")},
 		{Name: name("github"), Filter: contracts.GithubTopicPrefix + ">"},
 		{Name: name("wake"), Filter: bus.LegionWakeTopic},
 		{Name: name("private-dispatch"), Filter: contracts.PrivateSubject(project, issues), Dispatch: true, Private: true, Probe: name("private-dispatch-probe")},
+		{Name: name("private-project"), Filter: contracts.PrivateSubject(project, updated(project)), Dispatch: true, Private: true, Probe: name("private-project-probe")},
 		{Name: name("private-wake"), Filter: contracts.PrivateSubject(project, bus.LegionWakeTopic), Private: true},
 	}, nil
 }
