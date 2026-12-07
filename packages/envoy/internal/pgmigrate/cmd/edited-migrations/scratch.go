@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
 // The owner check of added migrations runs them on a scratch database of a Postgres server whose
@@ -269,7 +270,7 @@ func (s *scratchServer) build(ctx context.Context, name string, set []pgmigrate.
 	if _, err := s.hold.Exec(ctx, "create database "+pgx.Identifier{build}.Sanitize()+" template "+pgx.Identifier{from}.Sanitize()+" strategy file_copy"); err != nil {
 		return fmt.Errorf("create the template build %s from %s: %w", build, from, err)
 	}
-	if _, err := s.hold.Exec(ctx, "alter database "+pgx.Identifier{build}.Sanitize()+" set jit = off"); err != nil {
+	if _, err := s.hold.Exec(ctx, testdb.WithoutJIT(build)); err != nil {
 		return fmt.Errorf("turn JIT off on the template build %s: %w", build, err)
 	}
 	buildURL, err := s.databaseURL(build)
@@ -432,7 +433,7 @@ func (s *scratchServer) newRun(ctx context.Context, template string, owners []st
 			err = errors.Join(err, run.close())
 		}
 	}()
-	if _, err := admin.Exec(ctx, "alter database "+pgx.Identifier{run.database}.Sanitize()+" set jit = off"); err != nil {
+	if _, err := admin.Exec(ctx, testdb.WithoutJIT(run.database)); err != nil {
 		return run, fmt.Errorf("turn JIT off on %s: %w", run.database, err)
 	}
 	names := append(slices.Sorted(maps.Keys(setOf(owners))), unowned)
