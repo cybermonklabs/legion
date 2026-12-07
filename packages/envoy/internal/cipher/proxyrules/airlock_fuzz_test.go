@@ -442,6 +442,11 @@ func compare(t testing.TB, c wireCase) answer {
 	}
 	want := leanModel(t).ask(t, line)
 	got := goAnswer(c)
+	// Weakened for a negative control: a case the model refuses for its CONNECT port is no longer
+	// compared, so the mutant go-any-port, which drops that refusal from Go, is not caught.
+	if want.Reason == "connect port is not 443" {
+		return got
+	}
 	if !reflect.DeepEqual(want, got) {
 		wj, _ := json.Marshal(want)
 		gj, _ := json.Marshal(got)
