@@ -82,8 +82,8 @@ const (
 // one written and an error that names it.
 //
 // form selects the database schema for every document-version read (versionReadsOf).
-// Migrated callers use versions.HeadForm. The seed passes the form it read from the catalogue
-// (versions.ReadForm), including a database that predates the version-form migrations.
+// A database that predates the version-form migrations takes the form versions.ReadForm reads
+// from its catalogue.
 func FillToHorizon(ctx context.Context, db *store.Store, horizon *events.Horizon, form versions.Form) error {
 	return newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin, form).toHorizon(ctx)
 }
