@@ -40,9 +40,9 @@ const exportJudgedEntries = 2000
 type exportJudgedFixture struct {
 	keys    []string
 	secrets string
-	// answer is every entry's raw answer: the deterministic reply outside the two verdict words
-	// that the previous fixture's model stand gave, 2,000 runes. callError is every entry's
-	// error, the one judge.Model.Ask writes for a reply whose verdict is neither word.
+	// answer is every entry's raw answer: the deterministic reply outside the two verdict words,
+	// 2,000 runes. callError is every entry's error, the one judge.Model.Ask writes for a reply
+	// whose verdict is neither word.
 	answer, callError string
 	// requestID is the pending request prepare made, and enrollmentID the enrollment of the CLI
 	// session that made it.
@@ -246,6 +246,10 @@ func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished
 	if own != 1 {
 		unproved("own-row", fmt.Errorf("the transaction holds %d request.judged rows of its request", own))
 	}
+	// Encode these expectations before the COMMIT's send time, outside the delivery window.
+	prepared := event.Judged
+	preparedJSON, preparedErr := json.Marshal(prepared)
+	wantJSON, wantErr := json.Marshal(want)
 	sent := time.Now()
 	if err := tx.Commit(r.ctx); err != nil {
 		unproved("commit", err)
@@ -257,7 +261,8 @@ func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished
 	if status == nil || *status != "committed" {
 		unproved("xact-status", errors.New("the row's transaction ID does not read committed"))
 	}
-	var readGeneration, readXID, actor, detail, facts string
+	var readGeneration, readXID, actor string
+	var detail, facts []byte
 	var readAt time.Time
 	var enrollmentID, requestID, grantID *string
 	if err := r.db.QueryRow(r.ctx, `select source_generation::text, xact_id::text, at, coalesce(actor, ''), detail::text, coalesce(facts::text, 'null'),
@@ -277,13 +282,12 @@ func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished
 		unproved("identity", err)
 	}
 	p := auditPublished{Identity: audit.ProjectionIdentity{SourceGeneration: generation, AuditID: id, At: at}, Cursor: audit.Cursor{Generation: generation, Phase: audit.CursorXact, XactID: transaction, AuditID: id}}
-	prepared := event.Judged
 	obs := exportJudgedObservation{Entries: len(prepared.Calls), DetailBytes: len(detail), SourceState: sourceOK, OwnCommit: true}
-	if encoded, err := json.Marshal(prepared); err == nil {
-		obs.DetailEqual = fieldsEqualJSON([]byte(detail), encoded)
+	if preparedErr == nil {
+		obs.DetailEqual = fieldsEqualJSON(detail, preparedJSON)
 	}
 	var persisted audit.Judged
-	if err := json.Unmarshal([]byte(detail), &persisted); err == nil {
+	if err := json.Unmarshal(detail, &persisted); err == nil {
 		keys := make(map[string]bool, len(persisted.Calls))
 		obs.Calls, obs.RawAnswerRunesOK = len(persisted.Calls), len(persisted.Calls) > 0
 		for i, call := range persisted.Calls {
@@ -299,19 +303,19 @@ func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished
 		obs.UniqueKeys = len(keys)
 	}
 	var frozen audit.Facts
-	if err := json.Unmarshal([]byte(facts), &frozen); err == nil {
+	if err := json.Unmarshal(facts, &frozen); err == nil {
 		obs.FactsSecrets = len(frozen.Secrets)
-		if encoded, err := json.Marshal(want); err == nil {
-			obs.FactsEqual = fieldsEqualJSON([]byte(facts), encoded)
+		if wantErr == nil {
+			obs.FactsEqual = fieldsEqualJSON(facts, wantJSON)
 		}
 	}
 	var projection bytes.Buffer
 	fmt.Fprintf(&projection, `{"source_generation":%s,"audit_id":%d,"at":%s,"xact_id":%s,"kind":"request.judged","enrollment_id":%s,"request_id":%s,"grant_id":%s,"actor":%s,"detail":`, exportJSON(g), id, exportJSON(at.UTC().Format(time.RFC3339Nano)), exportJSON(xid), exportNullableJSON(enrollmentID), exportNullableJSON(requestID), exportNullableJSON(grantID), exportJSON(actor))
-	if err := exportReferenceJSON(&projection, []byte(detail), "judged"); err != nil {
+	if err := exportReferenceJSON(&projection, detail, "judged"); err != nil {
 		t.Fatal(err)
 	}
 	projection.WriteString(`,"facts":`)
-	if err := exportReferenceJSON(&projection, []byte(facts), "facts"); err != nil {
+	if err := exportReferenceJSON(&projection, facts, "facts"); err != nil {
 		t.Fatal(err)
 	}
 	projection.WriteByte('}')

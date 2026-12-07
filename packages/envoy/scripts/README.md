@@ -242,7 +242,12 @@ The row is the one that transaction inserted, read in it by its own transaction 
 Two contained brokers must deliver it within two minutes of that COMMIT under `export`'s page load and ordinary releases; `page-bound-holds` and `page-bound-refusal` are judged there as in `export`.
 A write, COMMIT or read-back that is not proved records UNKNOWN and ends the case, so nothing is timed from it.
 A missing entry, facts or size precondition leaves `judged-over-8m` and the timed delivery UNKNOWN.
-The row's evidence holds counts and flags alone: entries, distinct keys, failed calls, entries equal to the prepared ones, raw-answer lengths, detail and facts equality, and the reference's length; it includes no detail text, request key or credential.
+So does a source state that is not the intended one: a request that is not the CLI session's, is not pending, or does not name every key in key order.
+The row's evidence holds counts and flags alone, and no detail text, request key or credential.
+Its counts cover prepared entries, committed calls, distinct keys, failed calls with errors, and entries equal at the same position.
+They also cover the committed detail's byte length, the frozen-secret count and the reference's length.
+Flags report whether every raw answer has 2,000 runes, detail and facts match their references, and source state is correct.
+They also report proved COMMIT and read-back, and whether every precondition holds.
 A separately prepared valid legacy projection of at least 128 MiB, and fixtures with UTF-8 and JSON escapes, numbers above 2^53, long unmatched headers and an unterminated PEM block at end of input, reconstruct byte for byte against an independent reference, with redaction before fragmentation.
 Indexes stay within 10,000 rows and 8 MiB, parts within 4 MiB and manifests within 512 bytes, and each source identity appears once whatever its fragment count; the real read-only verifier witnesses the reconstructed content.
 Crashes after the source read starts, after some parts, before the manifest, after the manifest and before the cursor leave no partial progress and no manifest before every part, keep no source transaction over a held create, and the retry reuses the confirmed objects.
@@ -268,6 +273,7 @@ Its handled-fault seeds must pass `witness-refused` (a removed or altered refere
 After warm rounds it resets each reader's high-water mark through `clear_refs` and requires peak VmHWM minus idle VmRSS of at most 64 MiB through a complete export of a 128-MiB legacy row and a larger one, and of a 60-MiB row that lz4 stores below the run bound, every complete encoded native DataRow at most 512 KiB, and every ordinary release served; no other load runs in that window.
 The measured 8,388,641-byte scalar rewinds more than 8,192 bytes inside one fill on one SCROLL portal, header counts and coordinates hold through end of input, and each complete row equals its independent reference on two reads.
 Its `judged` group writes the oversized judged row as `export-large` does, with a source request and writer transaction of its own, before its export brokers start; two 1-GiB brokers then each read the whole row into an archive of its own, and each read and its contained verifier must equal the row's independent reference.
+A missing row precondition makes that group's `judged-large-reference` UNKNOWN.
 Each row is selected at most once per source operation (`one-selection-per-row`): each caller fill selects its row and portal once across every pure Window, and each run declares its NO SCROLL portal once, sends FETCH FORWARD alone and answers each row's header and spans once, through the replays of a run-served unfinished PEM header candidate while its run's cursor still reads the rows after it.
 A native source deeper than 10,000 verifies, and the malformed deep variants are refused as corrupt row JSON.
 An injected error after a confirmed part leaves no manifest, progress or open source transaction, and the retry completes from the database.
