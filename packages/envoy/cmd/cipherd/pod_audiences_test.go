@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -258,7 +259,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 		if launcher.CredentialID == "" {
 			t.Fatal("no launcher credential: M1's token logins with a token of a listed audience were refused, so no enrolment reaches the pod's token")
 		}
-		status, code := podclient.Pods{T: t, Base: base, Token: token}.EnrollRefused(launcher, next("example-pod-uid-"), podAccount)
+		status, code := podclient.Pods{T: t, Base: base, Token: token, Context: testwait.Context(t)}.EnrollRefused(launcher, next("example-pod-uid-"), podAccount)
 		return readerRefusal{status: status, code: code}
 	}
 	const releasePath = "/v1/oauth/exchange/pod-sessions/release"
@@ -274,7 +275,7 @@ func TestEveryPodTokenReaderTakesEachListedAudience(t *testing.T) {
 	m1 := podTokenReader{
 		name: "M1 enrolment",
 		take: func(t *testing.T, kind podTokenKind) {
-			pods := podclient.Pods{T: t, Base: base, Token: podclient.IssuerTokens(t, rig.cluster, rig.key, kind.audience)}
+			pods := podclient.Pods{T: t, Base: base, Token: podclient.IssuerTokens(t, rig.cluster, rig.key, kind.audience), Context: testwait.Context(t)}
 			launcher = pods.LogIn(registrarService, registrarAccount)
 			enrolled[kind.audience] = pods.Enroll(launcher, next("example-pod-uid-"), podAccount)
 		},

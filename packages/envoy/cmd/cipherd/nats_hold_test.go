@@ -212,7 +212,7 @@ func TestTheBrokerStartsWithNoVerifiedRow(t *testing.T) {
 	}
 
 	t.Log("--- the secrets broker serves a pod its grant meanwhile")
-	pods := podclient.Pods{T: t, Base: base, Token: podclient.IssuerTokens(t, issuer, signer, podAudience)}
+	pods := podclient.Pods{T: t, Base: base, Token: podclient.IssuerTokens(t, issuer, signer, podAudience), Context: testwait.Context(t)}
 	pod := pods.Enroll(pods.LogIn(service, loginAccount), "pod-a", podAccount)
 	reply := pods.Ask(pod, secretName)
 	if reply.State != "granted" || reply.GrantID == nil {

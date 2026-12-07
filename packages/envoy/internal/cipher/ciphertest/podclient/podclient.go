@@ -14,6 +14,7 @@ package podclient
 
 import (
 	"bytes"
+	"context"
 	"crypto/ecdsa"
 	"encoding/json"
 	"io"
@@ -46,6 +47,11 @@ type Pods struct {
 	// tokens for (one BROKER_K8S_OIDC_AUDIENCE lists), bound to the pod podUID, or to no pod when
 	// podUID is empty: IssuerTokens for an issuer in the test's own process.
 	Token func(account, podUID string) string
+	// Context is what each request is sent under. A test gives testwait.Context, which ends where
+	// its waits give up, so a request the broker never answers fails the test by name, naming its
+	// path, before the binary's deadline, where go test's alarm names no failed test. Nil sends
+	// each request under context.Background(), with no end, as a command does.
+	Context context.Context
 }
 
 // IssuerTokens is a Pods' Token, minted by issuer with key for audience.
@@ -243,9 +249,9 @@ func (b Pods) signed(p Pod, method, path string, body any) (int, []byte) {
 	return b.send(method, path, map[string]string{"Proof": proofHeader}, body)
 }
 
-// send sends body as JSON to path with the auth headers, logs the exchange with neither the
-// headers nor the body, since each can carry a credential, and returns the status and the
-// response body.
+// send sends body as JSON to path with the auth headers, under b.Context, logs the exchange with
+// neither the headers nor the body, since each can carry a credential, and returns the status and
+// the response body.
 func (b Pods) send(method, path string, auth map[string]string, body any) (int, []byte) {
 	b.T.Helper()
 	var payload []byte
@@ -255,7 +261,11 @@ func (b Pods) send(method, path string, auth map[string]string, body any) (int, 
 			b.T.Fatalf("encode the body of %s %s: %v", method, path, err)
 		}
 	}
-	request, err := http.NewRequest(method, b.Base+path, bytes.NewReader(payload))
+	ctx := b.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	request, err := http.NewRequestWithContext(ctx, method, b.Base+path, bytes.NewReader(payload))
 	if err != nil {
 		b.T.Fatalf("%s %s: %v", method, path, err)
 	}

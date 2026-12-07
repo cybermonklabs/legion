@@ -782,12 +782,27 @@ func TestTheBrokerRefusesABadSessionAccountPair(t *testing.T) {
 	}
 }
 
-// stopGrace is how long a broker gets to exit after the SIGTERM its test's cleanup sends. It is
-// the whole stop budget the process logs at boot — its drain plus its shutdown — so a broker
-// that honours that budget is never killed mid-drain. It is a span the cleanup holds open, not a
-// wait: a broker still running at the end of it is killed by cmdtest's own cleanup, and the row
-// that was about its stop is the one that says so (AwaitExit).
+// stopGrace is how long a broker gets to exit after the SIGTERM its test's cleanup sends, where
+// the test binary's deadline leaves that long (stopWait). It is the whole stop budget the process
+// logs at boot — its drain plus its shutdown — so a broker that honours that budget is never
+// killed mid-drain. It is a span the cleanup holds open, not a wait: a broker still running at the
+// end of it is killed by cmdtest's own cleanup, and the row that was about its stop is the one
+// that says so (AwaitExit).
 const stopGrace = 90 * time.Second
+
+// stopWait is how long startBroker's cleanup waits for the broker it signalled to exit: stopGrace,
+// or, where the test binary's deadline comes sooner, what is left before that deadline less
+// testwait.CleanupShare. cmdtest's own cleanup then kills a broker still running, inside the
+// deadline, so a row that failed beside a broker that will not stop still prints its --- FAIL
+// line, which go test's alarm would not. Under -timeout 0 there is no deadline, and it is
+// stopGrace.
+func stopWait(t *testing.T) time.Duration {
+	deadline, bounded := t.Deadline()
+	if !bounded {
+		return stopGrace
+	}
+	return min(stopGrace, time.Until(deadline)-testwait.CleanupShare)
+}
 
 // brokerOptions varies how startBroker starts a broker.
 type brokerOptions struct {
@@ -833,7 +848,7 @@ const drainEnv = "BROKER_DRAIN_SECONDS=0"
 
 // startBroker starts the broker binary with productionEnv, metricsListenEnv, drainEnv and
 // options.Env, waits for its "broker listening" line unless options.NoWaitForListening says not
-// to, and stops it with SIGTERM when t ends, killing it if it has not gone within stopGrace.
+// to, and stops it with SIGTERM when t ends, killing it if it has not gone within stopWait.
 func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 	t.Helper()
 	binary := options.Binary
@@ -844,16 +859,17 @@ func startBroker(t *testing.T, options brokerOptions) *brokerProcess {
 	cmd.Env = append(append(append(os.Environ(), productionEnv(t, options.Env)...), metricsListenEnv, drainEnv), options.Env...)
 	p := &brokerProcess{Process: cmdtest.Start(t, "broker", cmd)}
 	// Cleanups run last-registered-first, so this one — registered after cmdtest.Start's own —
-	// asks the broker to stop and waits for it to exit, for at most its whole stop budget, before
-	// cmdtest's cleanup kills the child. The signal's own error is dropped because a process that
-	// has already exited is nothing for a teardown to fail on. The wait is a plain select rather
-	// than the shared wait because a broker that will not stop is this teardown's to kill, never
-	// this row's to fail: a row about the stop itself asks AwaitExit for it.
+	// asks the broker to stop and waits for it to exit, for at most its whole stop budget, or what
+	// the test binary's deadline leaves of it (stopWait), before cmdtest's cleanup kills the
+	// child. The signal's own error is dropped because a process that has already exited is
+	// nothing for a teardown to fail on. The wait is a plain select rather than the shared wait
+	// because a broker that will not stop is this teardown's to kill, never this row's to fail: a
+	// row about the stop itself asks AwaitExit for it.
 	t.Cleanup(func() {
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		select {
 		case <-p.Exited:
-		case <-time.After(stopGrace):
+		case <-time.After(stopWait(t)):
 		}
 	})
 	if !options.NoWaitForListening {
