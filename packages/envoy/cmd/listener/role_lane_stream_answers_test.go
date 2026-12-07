@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -138,9 +139,10 @@ func TestAPublishWhoseKeepFailsOnNATSIsAnsweredUnavailable(t *testing.T) {
 // sometimes answered no responders (nats.go's own JetStream publish retries that answer for this
 // reason). The role lane holds such a forward and sends it again under the same Nats-Msg-Id, so
 // every message the lane takes is stored once on the holder's agent subject and none is reported
-// delivery_failed. The run goes on until at least three forwards were answered no responders -
-// counted off the held lines and the failed lines alike, so a lane that ends them is seen too - a
-// minute at most; a run that saw none cannot show the case and fails as such.
+// delivery_failed. The run goes on until at least 300 forwards were sent and three of them were
+// answered no responders - counted off the held lines and the failed lines alike, so a lane that
+// ends them is seen too; a run that never draws three cannot show the case, and the shared wait
+// fails it at its give-up, naming what it drew.
 func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
@@ -177,12 +179,20 @@ func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 			case <-stop:
 				return
 			case <-time.After(700 * time.Millisecond):
+				// The pace of the leader changes is the fault the row is about, a stream whose
+				// leader keeps changing under the forwards: it passes and fails nothing, which the
+				// counts of the held lines and the stored copies decide.
 			}
 			if _, err := admin.Request("$JS.API.STREAM.LEADER.STEPDOWN."+bus.Stream, nil, 5*time.Second); err == nil {
 				stepdowns.Add(1)
 			}
 		}
 	}()
+	stopStepdowns := sync.OnceFunc(func() {
+		close(stop)
+		<-stepped
+	})
+	t.Cleanup(stopStepdowns)
 	noResponders := func() int {
 		count := 0
 		logs := harness.logs.String()
@@ -195,21 +205,23 @@ func TestRoleLaneHoldsForwardsALeaderChangeAnswersNoResponders(t *testing.T) {
 		}
 		return count
 	}
+	// Each question of the shared wait sends the next forward until the run has drawn what it
+	// needs, so the forwards go out at the wait's own pace over the leader changes.
+	type drawn struct{ LeaderChanges, Sent, NoResponders int }
 	sent := 0
-	deadline := time.Now().Add(time.Minute)
-	for (noResponders() < 3 || sent < 300) && time.Now().Before(deadline) {
+	testwait.Until(t, "at least 300 forwards sent over the leader changes, three of them answered no responders, without which this run cannot show how the lane treats one", func() (drawn, bool) {
+		got := drawn{int(stepdowns.Load()), sent, noResponders()}
+		if got.Sent >= 300 && got.NoResponders >= 3 {
+			return got, true
+		}
 		item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, fmt.Sprintf("leader-change-%d", sent))
 		item.Payload = `{"type":"worker-queued"}`
 		handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
 		sent++
-		time.Sleep(5 * time.Millisecond)
-	}
-	close(stop)
-	<-stepped
+		return got, false
+	})
+	stopStepdowns()
 	seen := noResponders()
-	if seen == 0 {
-		t.Fatalf("UNKNOWN: %d leader changes over %d forwards drew no no-responders answer, so this run cannot show how the lane treats one", stepdowns.Load(), sent)
-	}
 	testnats.AwaitSettledStream(t, js, bus.Stream)
 	cfg.roleForwards.settled(t)
 

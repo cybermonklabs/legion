@@ -26,9 +26,14 @@ import (
 // forcedPointModeEnv names what forcedProxy does at its armed point: "" passes the operation on (the
 // control); "drop" closes the connection without writing it; "stall" writes nothing more on that
 // connection - the operation and every byte after it are swallowed - until the client gives the
-// connection up, as a listener whose pings go unanswered does (bus.WithSilentCutDetection); and
+// connection up, as a listener whose pings go unanswered does (bus.WithSilentCutDetection);
 // "late" holds the operation, and every byte after it, for lateHold and then writes them all, so
-// the server stores a forward whose window ended before its flush was answered.
+// the server stores a forward whose window ended before its flush was answered; and "lose" writes
+// that one operation nowhere and passes every byte after it, so the connection stays up, the
+// client's flush is answered, and the server never sees that publish: a forward lost on its way
+// with no fault the client can see but the acknowledgement that does not come. "lose" is row 130's
+// forced point (TestRoleLaneForwardsOneRoleWithoutDelayingAnother); the other three are
+// TestRoleLaneForcedPointDeliversEveryRoleMessage's.
 const forcedPointModeEnv = "ROLE_LANE_FORCED_MODE"
 
 // lateHold is how long the "late" forced point holds a forward: past its 2 s window
@@ -257,7 +262,11 @@ func (p *forcedProxy) join(client net.Conn) {
 				// unanswered until it declares the connection stale and closes it.
 				_, _ = io.Copy(io.Discard, reader)
 				return
+			case "lose":
+				continue
 			case "late":
+				// The hold is the fault itself, a forward that reaches the server after its window:
+				// its span, lateHold, is what the "late" row is about, and no wait of the test's.
 				time.Sleep(lateHold)
 			}
 		}
@@ -291,38 +300,36 @@ func listenerEventRecords(listener *listenerProcess, eventID string) []map[strin
 	return out
 }
 
-// awaitRoleOutcome waits, up to a minute, for the listener to log how it ended eventID, and returns
-// that line's msg (and error, if any).
+// awaitRoleOutcome waits, through the shared wait, for the listener to log how it ended eventID,
+// and returns that line's msg (and error, if any). Its failure prints the listener's lines for
+// eventID as it last read them.
 func awaitRoleOutcome(t *testing.T, listener *listenerProcess, eventID string) string {
 	t.Helper()
-	outcome := ""
-	ended := testwait.Holds(time.Minute, 20*time.Millisecond, func() bool {
-		for _, record := range listenerEventRecords(listener, eventID) {
+	return testwait.Until(t, "the listener to log an outcome for "+eventID, func() (string, bool) {
+		lines := listenerEventRecords(listener, eventID)
+		for _, record := range lines {
 			if msg, _ := record["msg"].(string); roleOutcomeLines[msg] {
-				outcome = msg
 				if errText, ok := record["error"].(string); ok {
-					outcome = msg + ": " + errText
+					return msg + ": " + errText, true
 				}
-				return true
+				return msg, true
 			}
 		}
-		return false
+		return fmt.Sprintf("no outcome; its lines for it: %v", lines), false
 	})
-	if !ended {
-		t.Fatalf("the listener logged no outcome for %s in a minute; its lines for it: %v", eventID, listenerEventRecords(listener, eventID))
-	}
-	return outcome
 }
 
-// awaitOutput waits, up to a minute, for pattern to match the listener's output past offset.
+// awaitOutput waits, through the shared wait, for pattern to match the listener's output past
+// offset. Its failure prints how much output past offset it last read.
 func awaitOutput(t *testing.T, listener *listenerProcess, offset int, pattern *regexp.Regexp, what string) {
 	t.Helper()
-	if !testwait.Holds(time.Minute, 20*time.Millisecond, func() bool {
+	testwait.Until(t, what+" in the listener's output", func() (string, bool) {
 		output := listener.Output.String()
-		return len(output) > offset && pattern.MatchString(output[offset:])
-	}) {
-		t.Fatalf("%s: not in the listener's output after a minute", what)
-	}
+		if len(output) > offset && pattern.MatchString(output[offset:]) {
+			return "", true
+		}
+		return fmt.Sprintf("%d bytes past offset %d, none matching %s", max(len(output)-offset, 0), offset, pattern), false
+	})
 }
 
 // storedOnSubjects sums the messages the notification stream holds on the subjects filter matches
@@ -368,7 +375,7 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 	switch mode {
 	case "", "drop", "stall", "late":
 	default:
-		t.Fatalf("%s=%q: want empty, drop, stall or late", forcedPointModeEnv, mode)
+		t.Fatalf("%s=%q: want empty, drop, stall or late (lose is TestRoleLaneForwardsOneRoleWithoutDelayingAnother's)", forcedPointModeEnv, mode)
 	}
 	const (
 		messages = 12
@@ -399,7 +406,9 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 	publisher := testnats.Connect(t, uri)
 	t.Cleanup(publisher.Close)
 	agentSubject := contracts.LegacyAgentSubject(holderID)
-	reconnected := regexp.MustCompile(`envoy nats reconnected name=envoy url=`)
+	// The main client's reconnect, under its whole name, envoy-listener <instance>, which slog's text
+	// handler quotes for its space; the role lane's and the relay's clients have names of their own.
+	reconnected := regexp.MustCompile(`envoy nats reconnected name="envoy-listener [^"]*"`)
 
 	// A message is settled once the listener forwarded it, or gave it up: a failed forward with no
 	// kept copy, while it holds no forward at all. A message given up is dropped: nothing the
@@ -422,16 +431,20 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 		given := failed && !kept && metricValue(t.Context(), t, listener, "envoy_role_forwards_outstanding") == 0
 		return given, given
 	}
-	deadline := time.Now().Add(time.Minute)
+	// awaitSettled waits, through the shared wait, for eventID to be settled, and reports whether
+	// the listener gave it up; its failure prints the listener's lines for eventID as it last read
+	// them.
 	awaitSettled := func(eventID string) (dropped bool) {
-		if !testwait.Holds(time.Until(deadline), 20*time.Millisecond, func() bool {
-			var settled bool
-			settled, dropped = settle(eventID)
-			return settled
-		}) {
-			t.Fatalf("%s is not settled within a minute; the listener's lines for it: %v", eventID, listenerEventRecords(listener, eventID))
+		type settling struct {
+			dropped bool
+			lines   []map[string]any
 		}
-		return dropped
+		return testwait.Until(t, eventID+" to be settled", func() (settling, bool) {
+			if settled, givenUp := settle(eventID); settled {
+				return settling{dropped: givenUp}, true
+			}
+			return settling{lines: listenerEventRecords(listener, eventID)}, false
+		}).dropped
 	}
 
 	published := make([]contracts.Envelope, 0, messages)
@@ -451,13 +464,11 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 			t.Logf("the listener's main connection reconnected after message %d", i)
 		}
 		if i == forcedAt {
-			deadline = time.Now().Add(time.Minute)
 			if awaitSettled(item.EventID) {
 				t.Errorf("message %d %s: the listener gave it up - its forward failed, it kept no copy and holds no forward (envoy_role_forwards_outstanding 0)", i, item.EventID)
 			}
 		}
 	}
-	deadline = time.Now().Add(time.Minute)
 	for _, item := range published {
 		awaitSettled(item.EventID)
 	}
@@ -467,29 +478,20 @@ func TestRoleLaneForcedPointDeliversEveryRoleMessage(t *testing.T) {
 	// The relay hands the holder each stored copy; wait until it has handed over as many as the
 	// stream holds.
 	relayed := map[string]int{}
-	deadline = time.Now().Add(time.Minute)
 	for uint64(len(relayed)) < stored {
-		select {
-		case frame := <-standIn.frames:
-			if frame.sessionID == holderID {
-				relayed[frame.eventID]++
-			}
-		case <-time.After(time.Until(deadline)):
-			t.Fatalf("the relay handed the holder %d of the %d copies the stream stores", len(relayed), stored)
+		frame := testwait.Receive(t, fmt.Sprintf("the relay to hand the holder %d of the %d copies the stream stores, after %d", len(relayed)+1, stored, len(relayed)), standIn.frames)
+		if frame.sessionID == holderID {
+			relayed[frame.eventID]++
 		}
 	}
 	// The live frames are the core copies of the forwards' publishes, which arrive with the publish
-	// and before its acknowledgement; they are counted for the report only.
+	// and before its acknowledgement; they are counted for the report only. Every copy the stream
+	// stores on the holder's agent subject came from a publish the server also handed the holder's
+	// core subscription, so the wait ends at the stored count.
 	live := map[string]int{}
-	liveDeadline := time.After(5 * time.Second)
-collectLive:
 	for len(live) < int(stored) {
-		select {
-		case frame := <-liveFrames:
-			live[frame.item.EventID]++
-		case <-liveDeadline:
-			break collectLive
-		}
+		frame := testwait.Receive(t, fmt.Sprintf("the live frame of %d of the %d copies the stream stores, after %d", len(live)+1, stored, len(live)), liveFrames)
+		live[frame.item.EventID]++
 	}
 	for drained := false; !drained; {
 		select {

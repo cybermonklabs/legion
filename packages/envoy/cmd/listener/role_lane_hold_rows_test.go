@@ -61,20 +61,19 @@ func TestForwardsQueuedBehindAHoldersWorkerAtShutdownAreKeptAfterTheDrain(t *tes
 		defer forwarder.mu.Unlock()
 		return len(forwarder.queues[holder])
 	}
-	if !testwait.Holds(20*time.Second, 10*time.Millisecond, func() bool { return forwards.Load() == 1 && queued() == messages-1 }) {
-		t.Fatalf("want the first forward in its publish and %d queued behind it; forwards %d, queued %d", messages-1, forwards.Load(), queued())
-	}
+	testwait.Until(t, fmt.Sprintf("the first forward in its publish and %d queued behind it", messages-1), func() (string, bool) {
+		made, behind := forwards.Load(), queued()
+		return fmt.Sprintf("forwards %d, queued %d", made, behind), made == 1 && behind == messages-1
+	})
 
 	forwarder.stopHolding()
 	close(release)
-	if !testwait.Holds(20*time.Second, 10*time.Millisecond, func() bool {
+	testwait.Until(t, "the holder's worker to end", func() (string, bool) {
 		forwarder.mu.Lock()
 		defer forwarder.mu.Unlock()
-		_, running := forwarder.queues[holder]
-		return !running
-	}) {
-		t.Fatalf("the holder's worker did not end; %d still queued", queued())
-	}
+		queue, running := forwarder.queues[holder]
+		return fmt.Sprintf("%d still queued", len(queue)), !running
+	})
 	if got := forwards.Load(); got != 1 {
 		t.Fatalf("the worker made %d forwards, want 1: the %d it took from its queue after the stop must park, not go out", got, messages-1)
 	}
@@ -213,9 +212,10 @@ func TestAMessageWhoseForwardMayBeStoredEndsWithThatForwardAtTheStop(t *testing.
 	item.Payload = `{"type":"worker-queued"}`
 
 	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-	if !testwait.Holds(20*time.Second, 10*time.Millisecond, func() bool { return forwards.Load() == 1 && forwarder.stopped() }) {
-		t.Fatal("the first forward and the stop did not happen")
-	}
+	testwait.Until(t, "the first forward and the stop", func() (string, bool) {
+		made, stopped := forwards.Load(), forwarder.stopped()
+		return fmt.Sprintf("forwards %d, stopped %t", made, stopped), made == 1 && stopped
+	})
 	forwarder.keepHeldNow()
 	forwarder.settled(t)
 

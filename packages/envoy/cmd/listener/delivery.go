@@ -813,6 +813,9 @@ func keepFailureHolds(err error) bool {
 // resolution that made a keep also returns that keep's own failure, its last value, for the caller
 // to record on the message it holds (roleHeld.keepAnswered); one that held on a read alone returns
 // nil there, since no read stores anything.
+//
+// A refused keep that ends its message under the stop rule logs its failure at DEBUG, so the stop
+// rule's line is the message's one ERROR (roleForwarder.resolutionKeepLevel).
 func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfig, item contracts.Envelope, role string, held roleHeld) (string, session.SessionEntry, roleResolution, error, error) {
 	resolved, err := roles.ResolveHolder(ctx, roleLaneClaims{cfg.roleClaimStore(), cfg.clk()}, roleHolderSessions{cfg.sessions, cfg.clk()}, role)
 	sessionID := resolved.Holder
@@ -830,7 +833,7 @@ func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 		// The keep's refusal, when a keep was made, is what the refusal's end names.
 		var keepErr error
 		if reason, keepable := roleKeptReason(resolved); keepable {
-			keepErr = keepRoleLaneMessage(ctx, cfg, role, item, reason, sessionID, laneKeepFailure)
+			keepErr = keepRoleLaneMessage(ctx, cfg, role, item, reason, sessionID, cfg.roleForwards.resolutionKeepLevel(held))
 			if keepErr == nil {
 				return "", session.SessionEntry{}, roleMessageEnded, nil, nil
 			}
@@ -885,6 +888,21 @@ func resolveCoreRoleHolder(ctx context.Context, cfg listenerDeliveryHandlerConfi
 		return sessionID, session.SessionEntry{}, roleMessageHeld, failure.Err, nil
 	}
 	return "", session.SessionEntry{}, roleMessageEnded, nil, nil
+}
+
+// resolutionKeepLevel is the level of the failure line of the keep resolveCoreRoleHolder makes for
+// held: the lane's own (laneKeepFailure) while the listener runs, and DEBUG
+// (laneKeepFailureEndedAtError) once it has stopped, for a message an earlier answer of which left
+// a stored copy possible (roleHeld.copyPossible), as keepHeld's keep at the stop is: a refusal then
+// ends the message under the stop rule (endRefused), whose line is the one ERROR of its end. It
+// reads the stop once the keep has failed, so a stop that came while the keep ran counts.
+func (f *roleForwarder) resolutionKeepLevel(held roleHeld) keepFailureLevel {
+	return func(err error) slog.Level {
+		if held.copyPossible() && f.stopped() {
+			return laneKeepFailureEndedAtError(err)
+		}
+		return laneKeepFailure(err)
+	}
 }
 
 // roleTopicDelivery takes a role-lane envelope from the lane's core subscription. An envelope the

@@ -45,6 +45,9 @@ func TestAPinnedMessageTheStopLeavesNoTimeToForwardEndsAtOnceUnderTheStopRule(t 
 	<-entered
 	forwarder.stopHolding()
 	keepBy := forwarder.keepHeldNow().Add(-roleStopLineReserve)
+	// The stop's share is the row's subject: the forward that pins the message ends only once less
+	// than roleStopForwardMin of the stop's deadline is left, and that deadline runs on the wall
+	// clock (keepHeldNow, reforwardShare), so the row spends it on the wall clock too.
 	time.Sleep(time.Until(keepBy.Add(-roleStopForwardMin)))
 	close(release)
 	forwarder.settled(t)

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -53,11 +54,14 @@ func (r pinRig) deleteSession(t *testing.T, sessionID string) {
 		t.Errorf("delete %s's session record: %v", sessionID, err)
 		return
 	}
-	if !testwait.Holds(10*time.Second, 10*time.Millisecond, func() bool {
-		_, state := r.harness.sessions.Lookup(sessionID)
+	// The caller may be a stand-in on the lane's own goroutine, so the wait reports rather than
+	// ends the test (testwait.InHelper), under the shared wait's bound.
+	var state session.State
+	if err := testwait.InHelper("pinRig.deleteSession", "the session cache to stop reading "+sessionID+" live after its record was deleted", func() bool {
+		_, state = r.harness.sessions.Lookup(sessionID)
 		return state != session.Live
-	}) {
-		t.Errorf("the session cache still reads %s live after its record was deleted", sessionID)
+	}); err != nil {
+		t.Errorf("the session cache still reads %s live after its record was deleted (last read %v): %v", sessionID, state, err)
 	}
 }
 
@@ -287,9 +291,10 @@ func TestAPinnedMessageWhoseHolderIsGoneIsKeptAtTheStop(t *testing.T) {
 	item := listenerTestEnvelope(contracts.RoleTopicPrefix+r.role, "pin-stored-gone-stop")
 	item.Payload = `{"type":"worker-queued"}`
 	coreNATSDeliveryHandler(cfg)(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-	if !testwait.Holds(20*time.Second, 10*time.Millisecond, func() bool { return forwards.Load() == 1 && forwarder.stopped() }) {
-		t.Fatal("the first forward and the stop did not happen")
-	}
+	testwait.Until(t, "the first forward and the stop", func() (string, bool) {
+		made, stopped := forwards.Load(), forwarder.stopped()
+		return fmt.Sprintf("forwards %d, stopped %t", made, stopped), made == 1 && stopped
+	})
 	forwarder.keepHeldNow()
 	forwarder.settled(t)
 

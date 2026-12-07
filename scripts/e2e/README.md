@@ -323,6 +323,9 @@ Each item below names a script, then what it proves.
   Runs the daemon's ten role-message flows over nine outbox kinds, the stall teller and the phase reminder against this checkout's listener and a three-server JetStream cluster.
   The conflict notice is a separate `role_message` flow; `conflict_confirm` publishes no message.
   Rows a to e cover a stalled NATS publish and recovery under one key, a sealed stream's `409 stream_refused`, each reachable final 4xx, sender-rate refusals, and each no-live-holder state.
+  Row b runs last: its first case seals the listener's stream for good, and each of its cases claims a role its holder already holds since row e's `/release`.
+  `ROLE_PUBLISH_EVIDENCE/load.log` holds, from the cluster's boot to the rig's exit, a load sample every 2 s and each row's and driver's start and end: one `nats` line per server (`/jsz`'s `api.total`, `api.errors`, `consumers`, `messages` and its answer time), one `procs` line (the CPU and RSS of each rig process) and one `node` line (the load average, CPU busy, and the cgroup's CPU use, throttling and memory).
+  It decides no verdict.
   Request faults and NATS state changes make the real listener write the answers; the HTTP gateway records and forwards them without replacing them.
   The daemon has no source session and is not sender-rate limited.
   The teller and reminder name their source session and receive `202 kept`, not 404, for an unheld role; the role's next holder receives each kept notice once through its durable consumer.
@@ -340,6 +343,28 @@ Each item below names a script, then what it proves.
   The script keeps its evidence under `ROLE_PUBLISH_EVIDENCE`, preserves every test command's exit status, requires each named test's verdict and prints one verdict per case and publisher.
   `--nats-only` boots the three-server cluster, proves its meta group formed, and stops it, with no Go build, Bun or PostgreSQL when `ROLE_PUBLISH_NATS_BIN` names a `nats-server`.
   It exits 0 only when every live row and the four contract tests pass.
+
+- `role-lane-field-shape.sh`
+
+  Check `c-field-shape`: under a 1-minute load of at least L for each CPU, each of N runs of `TestRoleLaneForwardsOneRoleWithoutDelayingAnother` (`packages/envoy/cmd/listener`) hands the busier role's holder 400 of its 400 role messages, with no race report and no failure line.
+
+  ```sh
+  bash scripts/e2e/role-lane-field-shape.sh --runs 8 --load-per-cpu L     # → "field shape: PASS: …", exit 0
+  bash scripts/e2e/role-lane-field-shape.sh --runs 8 --from-log <go test -v output> --status <its exit status>
+  ```
+
+  Run the first form in a builds Job whose pod has no sandbox, never in an issue pod: it loads every CPU it can run on, and a gVisor pod's `/proc/loadavg` reads 0, so there the load never reaches L and the run fails.
+  Needs `go` with cgo for the race detector, `awk`, `nproc` and GNU coreutils, in a checkout of the commit it judges.
+  It first builds the test's packages under the race detector with no load (`go test -race -c`), so the load spans the runs and not the compile.
+  It then starts L busy loops for each CPU at once, and one more for each CPU every 10 s while the 1-minute load for each CPU is below L, up to four times as many loops and `ROLE_LANE_FIELD_LOAD_WAIT` seconds (default 900), and fails at once when the load has not reached L by then.
+  It prints the load at the start and at the end, and fails when either is below L.
+  It runs `ROLE_LANE_P99_REPORT_ONLY=1 go test -count=N -race -timeout 40m -v -run '^TestRoleLaneForwardsOneRoleWithoutDelayingAnother$' ./cmd/listener/` in `packages/envoy` with `CGO_ENABLED=1`, keeps `go test`'s exit status, and leaves its output in `go-test.log` in a directory of the run's own under `TMPDIR`, whose path it prints.
+  The test prints `role lane: <n> of 400 messages received` on every run, a loss included, and, with `ROLE_LANE_P99_REPORT_ONLY` set, its p99 verdict as `p99 verdict (reported only): …` rather than fail on it.
+  The script prints one line for each run, with its count, its result and its p99 verdict, then each failure line and one summary line.
+  It passes only when `go test` exited 0, N runs started, each printed one count line of 400 of 400 and its `--- PASS` line, no run was skipped, and no race report (`WARNING: DATA RACE`, or the testing package's `race detected`) and no failure line (a `--- FAIL` or `FAIL` line, a panic or fatal error, a shared wait that gave up, or `no tests to run`) was printed.
+  The p99 verdict decides nothing.
+  `--from-log` judges a saved `go test -v` output of that command, whose `go test` exited with `--status`, by the same reading and rule, and measures no load.
+  Exit statuses: 0 the check passes; 1 it fails, with `field shape: FAIL: …` naming each run below 400 of 400 and every other reason; 2 a usage error or a missing tool.
 
 - `verification-results.sh`
 

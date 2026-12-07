@@ -201,10 +201,12 @@ func TestTheListenerShutdownEndsItsKVWatchersBeforeTheDrain(t *testing.T) {
 				}
 			}
 			if test.frozen {
-				// The row reads the drain of a reconnecting connection only if the drain met one.
+				// The row reads the drain of a reconnecting connection only if the drain met one. The
+				// drain's error names its cause and then how many messages it left untaken
+				// (bus.UndrainedError), so the cause is read wherever the text holds it.
 				reconnecting := countRecords(listener, "nats drain error", func(record map[string]any) bool {
 					text, _ := record["error"].(string)
-					return strings.HasSuffix(text, natsgo.ErrConnectionReconnecting.Error())
+					return strings.Contains(text, natsgo.ErrConnectionReconnecting.Error())
 				})
 				if reconnecting == 0 || leftToServer != len(listenerKVWatchers) {
 					t.Fatalf("the drain did not find the connection reconnecting, or a watcher's end did not say its consumer was left to the server:\n%s", output)

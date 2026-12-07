@@ -1440,9 +1440,9 @@ func startRoleLane(cfg config.Service, edge *edgeGrant, handler nats.MsgHandler,
 // there, and a delivery off the lane's handler that was running at the stop its NATS step
 // (roleForwarder.stopCtx), and a forward whose outcome came after the stop made no read of the
 // stream (roleForwarder.finish), so each held and parked at the stop; and each parked message's
-// end - a pinned message's forward once more and its keep among them - runs under one deadline
-// inside the wait (keepHeldNow), so it ends with its own line before the wait does. A message
-// still waiting then
+// end - a pinned message's forward once more, and its keep where that forward withdrew the copy it
+// may have stored (keepHeld), among them - runs under one deadline inside the wait (keepHeldNow),
+// so it ends with its own line before the wait does. A message still waiting then
 // is logged and left to the main client's drain, which a forward's outcome and a held message's
 // keep run through. A lane with no client, an edge listener's, drains no connection: it stops its
 // forwarder and waits for what the forwarder holds alone.

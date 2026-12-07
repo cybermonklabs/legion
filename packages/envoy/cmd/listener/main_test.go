@@ -3410,11 +3410,7 @@ func TestListenerDeliveryHandler_RoleMessageHeldAtShutdownIsKept(t *testing.T) {
 	item.Payload = `{"type":"worker-queued"}`
 
 	handler(&natsgo.Msg{Data: marshalListenerEnvelope(t, item)})
-	select {
-	case <-failed:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the forward was never made")
-	}
+	testwait.Receive(t, "the forward of the message the lane took", failed)
 	cfg.roleForwards.stopHolding()
 	cfg.roleForwards.keepHeldNow()
 	cfg.roleForwards.settled(t)
@@ -3559,11 +3555,7 @@ func TestListenerDeliveryHandler_TheLaneHandlerWaitsForASlotWhileEveryOneIsHeld(
 	}
 
 	down.Store(false)
-	select {
-	case <-fourth:
-	case <-time.After(20 * time.Second):
-		t.Fatal("the fourth message did not take a slot after the held ones ended")
-	}
+	testwait.Receive(t, "the fourth message to take a slot after the held ones ended", fourth)
 	forwarder.settled(t)
 	for _, item := range items {
 		if got := countLogged(harness.logs.String(), "listener role forwarded", item.EventID); got != 1 {

@@ -7,10 +7,13 @@ package main
 // delivery_failed for a message an earlier forward of which may be stored; a duplicate whose
 // withdrawal read failed and that was then resolved to another holder; and a withdrawal after an
 // acknowledgement that ran past the stop. Each names no symbol its fix adds, so it builds against
-// the lane before the fix and fails there for the reason it names.
+// the lane before the fix and fails there for the reason it names. The row of a keep a rule
+// refuses at the stop holds the stop's branch of the refusal's end (roleForwarder.endRefused),
+// which those fixes added; its control is the head with that branch publishing the exception.
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -494,6 +497,80 @@ func TestARefusedKeepOfAMessageWhoseEarlierForwardMayBeStoredSendsNoDeliveryFail
 	}
 	if got := refused.Load(); got != 1 {
 		t.Fatalf("the grant refused %d keeps of the message, want 1", got)
+	}
+	noException(t, probe)
+}
+
+// A message an earlier forward of which may be stored, whose keep a rule refuses at the stop, ends
+// under the stop rule as stop_unknown, with one ERROR line, the stop rule's, and no
+// delivery_failed: its forward to the first holder was stored with its acknowledgement lost, the
+// first holder's record was deleted and the role claimed by a session with no record, whose claim
+// stands lapsed. The forward once more before the pin drops is the duplicate it is, its copy is
+// withdrawn, and the resolution keeps the message for the lapsed claim; the listener stops as that
+// keep is made, and the grant refuses it (bus.ErrPublishDenied). The refusal proves nothing of the
+// copy the first forward stored, so the message is not reported lost (roleForwarder.endRefused),
+// and at the stop it ends as a message the stop cannot keep does, with the refusal on its line and
+// the keep's failure line at DEBUG. A lane that published the exception there would tell the
+// sender that a message its holder may read is lost.
+func TestARefusedKeepAtTheStopOfAMessageWhoseEarlierForwardMayBeStoredEndsUnderTheStopRule(t *testing.T) {
+	t.Parallel()
+	const lapsed = "ses_keep_refused_at_stop_lapsed"
+	r := newPinRig(t, "keep-refused-at-the-stop", "ses_keep_refused_at_stop_first")
+	probe := exceptionProbe(t, r.harness.client)
+	var forwarder *roleForwarder
+	var forwards, refused atomic.Int32
+	var stoppedAt atomic.Int64
+	cfg := r.harness.config
+	keep := cfg.keepPublish
+	cfg.keepPublish = func(ctx context.Context, subject string, item contracts.Envelope, msgID string) (bus.StoredAck, error) {
+		if strings.HasPrefix(item.DedupeKey, withdrawnFrameKeyPrefix) {
+			return keep(ctx, subject, item, msgID)
+		}
+		refused.Add(1)
+		stoppedAt.Store(int64(len(r.harness.logs.String())))
+		forwarder.stopHolding()
+		return bus.StoredAck{}, fmt.Errorf("%w: the grant no longer allows %s", bus.ErrPublishDenied, subject)
+	}
+	cfg.forwardRole = forwardLosingTheFirstAcknowledgement(r.harness.client, &forwards, func() {
+		r.deleteSession(t, r.first)
+		if _, err := r.harness.registry.SetRole(lapsed, "test-machine", r.role, false); err != nil {
+			t.Errorf("claim %s for %s, which has no record: %v", r.role, lapsed, err)
+		}
+	})
+	cfg = wireTestRoleForwarder(t, cfg)
+	forwarder = cfg.roleForwards
+	item, msg := laneMessage(t, r.role, "keep-refused-at-the-stop")
+
+	coreNATSDeliveryHandler(cfg)(msg)
+	forwarder.settled(t)
+
+	logs := r.harness.logs.String()
+	if got := refused.Load(); got != 1 {
+		t.Fatalf("the grant refused %d keeps of the message, want 1:\n%s", got, logs)
+	}
+	if got := forwards.Load(); got != 2 {
+		t.Fatalf("the lane made %d forwards, want 2: the first and the same one once more before the pin drops:\n%s", got, logs)
+	}
+	ends := linesIn(logs, roleHeldUnkeptLine, map[string]any{"event_id": item.EventID})
+	if len(ends) != 1 || ends[0]["level"] != "ERROR" || ends[0]["delivery_status"] != stopUnknownStatus || !strings.Contains(fmt.Sprint(ends[0]["error"]), bus.ErrPublishDenied.Error()) {
+		t.Fatalf("the stop rule's lines for %s are %v, want one at ERROR naming %s and the grant's refusal:\n%s", item.EventID, ends, stopUnknownStatus, logs)
+	}
+	var atTheStop []string
+	for line := range strings.SplitSeq(logs[stoppedAt.Load():], "\n") {
+		var record map[string]any
+		if json.Unmarshal([]byte(line), &record) == nil && record["level"] == "ERROR" && record["event_id"] == item.EventID {
+			atTheStop = append(atTheStop, fmt.Sprint(record["msg"]))
+		}
+	}
+	if len(atTheStop) != 1 {
+		t.Fatalf("the message logged %d ERROR lines after the stop, %q, want one, the stop rule's:\n%s", len(atTheStop), atTheStop, logs)
+	}
+	body := metricsBody(t, r.harness)
+	if unknown, unstored := counterValue(t, body, deliveredSeries(stopUnknownStatus)), counterValue(t, body, deliveredSeries(stopUnstoredStatus)); unknown != 1 || unstored != -1 {
+		t.Fatalf("the delivery outcome counter counts %s %d and %s %d (-1: never counted), want 1 and none:\n%s", stopUnknownStatus, unknown, stopUnstoredStatus, unstored, body)
+	}
+	if failed := countLogged(logs, "listener role holder is not live", item.EventID) + countLogged(logs, "listener role forward failed", item.EventID); failed != 0 {
+		t.Fatalf("the message ended as a failure %d times beside the stop rule, want none: a copy of it may be stored:\n%s", failed, logs)
 	}
 	noException(t, probe)
 }

@@ -83,6 +83,9 @@ func TestAForwardWhoseOutcomeComesLateInTheDrainsWaitEndsBeforeIt(t *testing.T) 
 		}
 		return func() (bus.StoredAck, error) {
 			close(entered)
+			// The forward's wait runs out at the moment the row hands it, 100 ms before the drain's
+			// wait ends: that span, on the wall clock the stop's deadline runs on (keepHeldNow), is
+			// the row's subject, a forward whose outcome comes late in the drain's wait.
 			time.Sleep(time.Until(<-waitUntil))
 			return bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrForwardNotStored, natsgo.ErrTimeout)
 		}, nil
@@ -426,6 +429,9 @@ func TestAForwardWhoseAcknowledgementIsLateAtTheStopEndsForwarded(t *testing.T) 
 			case <-ctx.Done():
 				return bus.StoredAck{}, fmt.Errorf("%w: %w", bus.ErrForwardNotStored, ctx.Err())
 			case <-time.After(timeout):
+				// The window the lane gave the forward, as bus.PendingForward.Wait keeps it: the
+				// stand-in's own span, which ends it only where the stop did not cut it (the
+				// control), and then the message's end after the drain's wait fails the row.
 				return bus.StoredAck{}, bus.ErrForwardNotStored
 			}
 		}, nil
@@ -506,9 +512,10 @@ func TestALateCopyWhoseWithdrawalNeverAnswersAtTheStopEndsBeforeTheDrainsWait(t 
 	item, msg := laneMessage(t, role, "late-withdrawal-at-the-stop")
 
 	coreNATSDeliveryHandler(cfg)(msg)
-	if !testwait.Holds(20*time.Second, 10*time.Millisecond, func() bool { return forwards.Load() == 1 && forwarder.stopped() }) {
-		t.Fatal("the first forward and the stop did not happen")
-	}
+	testwait.Until(t, "the first forward and the stop", func() (string, bool) {
+		made, stopped := forwards.Load(), forwarder.stopped()
+		return fmt.Sprintf("forwards %d, stopped %t", made, stopped), made == 1 && stopped
+	})
 	waitEnds := forwarder.keepHeldNow()
 	forwarder.settled(t)
 	ended := time.Now()
@@ -560,6 +567,9 @@ func TestAForwardWhosePublishIsHeldAtTheStopEndsWithTheMessageBehindIt(t *testin
 		case <-ctx.Done():
 			return nil, fmt.Errorf("bus: flush publish to %q: %w", subject, ctx.Err())
 		case <-time.After(timeout):
+			// The publish's window, as bus.Client.StartRequestStoredTo keeps it for its flush: the
+			// stand-in's own span, which ends it only where the stop did not cut it (the control),
+			// and then the messages' ends after the drain's wait fail the row.
 			return nil, fmt.Errorf("bus: flush publish to %q: %w", subject, natsgo.ErrTimeout)
 		}
 	}

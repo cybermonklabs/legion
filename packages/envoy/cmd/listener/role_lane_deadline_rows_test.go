@@ -80,6 +80,9 @@ func TestAPinnedMessageAtTheStopEndsInsideTheDrainsWait(t *testing.T) {
 			mu.Lock()
 			forwardEnds = append(forwardEnds, end)
 			mu.Unlock()
+			// The stall is the fault the row stands in: a forward whose flush runs out the whole
+			// window the lane gave it. Its span is that window, which the row reads (forwardEnds)
+			// against the drain's wait, so how long the sleep takes on this machine decides nothing.
 			time.Sleep(time.Until(end))
 			return bus.StoredAck{}, stalledForward
 		}, nil
@@ -97,11 +100,10 @@ func TestAPinnedMessageAtTheStopEndsInsideTheDrainsWait(t *testing.T) {
 	item, msg := laneMessage(t, role, "pinned-at-the-stop-stalled")
 
 	coreNATSDeliveryHandler(cfg)(msg)
-	if !testwait.Holds(20*time.Second, 10*time.Millisecond, func() bool {
-		return countLogged(harness.logs.String(), roleParkedLine, item.EventID) == 1
-	}) {
-		t.Fatalf("the message whose forward stalled was not parked at the stop:\n%s", harness.logs.String())
-	}
+	testwait.Until(t, "the message whose forward stalled to be parked at the stop", func() (int, bool) {
+		parked := countLogged(harness.logs.String(), roleParkedLine, item.EventID)
+		return parked, parked == 1
+	})
 	forwarder.keepHeldNow()
 	// The drain's wait, as roleLane.drain sets it once it has released the held messages: no
 	// step of a held message's end may be given longer than this.

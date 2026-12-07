@@ -8,6 +8,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -284,10 +285,17 @@ func publishRoleMessage(t *testing.T, conn *natsgo.Conn, role, message string) c
 func gatherForwards(t *testing.T, frames <-chan roleLaneFrame, n int) []roleLaneFrame {
 	t.Helper()
 	got := make([]roleLaneFrame, 0, n)
-	for len(got) < n {
-		got = append(got, testwait.Receive(t, fmt.Sprintf("forward %d of the %d the holder is sent, after %d", len(got)+1, n, len(got)), frames))
-	}
+	gatherForwardsInto(t, frames, n, &got)
 	return got
+}
+
+// gatherForwardsInto is gatherForwards appending to got, which holds every forward read so far
+// when the wait gives up too, for a row that reports how many came however it ends.
+func gatherForwardsInto(t *testing.T, frames <-chan roleLaneFrame, n int, got *[]roleLaneFrame) {
+	t.Helper()
+	for len(*got) < n {
+		*got = append(*got, testwait.Receive(t, fmt.Sprintf("forward %d of the %d the holder is sent, after %d", len(*got)+1, n, len(*got)), frames))
+	}
 }
 
 // noForwardPast fails when the holder has been handed a forward past the n its caller read. The
@@ -500,6 +508,16 @@ func TestRoleLaneForwardsAndStoresEachRoleMessageOnceAcrossTwoListeners(t *testi
 // percentile past 1 s, where over a quarter of that, 100 messages in 2.5 s, it does not. The
 // gathering ends on the count, and that no forward comes past them is read from what the listeners
 // report once settled, as the row of each message once across two listeners reads it.
+//
+// Every run prints how many of the 400 the holder received, a loss included, as the line
+// "role lane: <n> of 400 messages received", which c-field-shape reads
+// (scripts/e2e/role-lane-field-shape.sh). With ROLE_LANE_P99_REPORT_ONLY set and not empty, the
+// row prints its p99 verdict as "p99 verdict (reported only): ..." and does not fail on it; with
+// it unset or empty, the p99 bound fails the row. With ROLE_LANE_FORCED_MODE=lose, row 130's
+// forced control, each listener runs behind a forced-point proxy of its own (forcedProxy), armed
+// at its first forward to the live holder's agent subject, which it loses: a lane that gives up a
+// forward whose acknowledgement never came loses that message, and the row stops at the
+// gathering's wait.
 func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
 	// Not parallel: it requires the busier role's forwards to reach their holder within 1 s of
 	// their publish at the 99th percentile.
@@ -508,9 +526,25 @@ func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
 		duration = 10 * time.Second
 		messages = rate * int(duration/time.Second)
 	)
+	frames := make([]roleLaneFrame, 0, messages)
+	defer func() { t.Logf("role lane: %d of %d messages received", len(frames), messages) }()
+	mode := os.Getenv(forcedPointModeEnv)
+	if mode != "" && mode != "lose" {
+		t.Fatalf("%s=%q: want empty or lose (drop, stall and late are TestRoleLaneForcedPointDeliversEveryRoleMessage's)", forcedPointModeEnv, mode)
+	}
 	uri := testnats.URL(t)
 	machines := []string{"role-lane-busy-a", "role-lane-busy-b"}
-	listeners := startRoleLaneListeners(t, uri, nil, machines...)
+	var listeners []*listenerProcess
+	var proxies []*forcedProxy
+	if mode == "lose" {
+		for _, machine := range machines {
+			proxy := startForcedProxy(t, uri, mode)
+			proxies = append(proxies, proxy)
+			listeners = append(listeners, startRoleLaneListeners(t, proxy.url, nil, machine)[0])
+		}
+	} else {
+		listeners = startRoleLaneListeners(t, uri, nil, machines...)
+	}
 	for i, listener := range listeners {
 		requireRoleLaneQueue(t, listener, machines[i], bus.RoleLaneQueue)
 	}
@@ -524,6 +558,9 @@ func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
 	liveFrames := receiveRoleForwards(t, holders.Conn, liveID)
 	publisher := testnats.Connect(t, uri)
 	t.Cleanup(publisher.Close)
+	for _, proxy := range proxies {
+		proxy.arm(contracts.LegacyAgentSubject(liveID))
+	}
 
 	publishedAt := map[string]time.Time{}
 	published := make([]contracts.Envelope, 0, messages)
@@ -546,7 +583,12 @@ func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
 	}
 	ticker.Stop()
 
-	frames := gatherForwards(t, liveFrames, messages)
+	gatherForwardsInto(t, liveFrames, messages, &frames)
+	for i, proxy := range proxies {
+		if lost := proxy.firedCount(); lost != 1 {
+			t.Fatalf("listener %d's proxy lost %d forwards to the live holder, want 1: the forced point was not reached", i, lost)
+		}
+	}
 	latencies := make([]time.Duration, 0, messages)
 	for _, frame := range frames {
 		latencies = append(latencies, frame.arrived.Sub(publishedAt[frame.item.EventID]))
@@ -555,7 +597,13 @@ func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
 	p50 := latencies[len(latencies)/2]
 	p99 := latencies[int(math.Ceil(0.99*float64(len(latencies))))-1]
 	t.Logf("%d messages: forward latency p50 %s, p99 %s, slowest %s", messages, p50, p99, latencies[len(latencies)-1])
-	if p99 >= time.Second {
+	if os.Getenv(p99ReportOnlyEnv) != "" {
+		verdict := "pass"
+		if p99 >= time.Second {
+			verdict = "fail"
+		}
+		t.Logf("p99 verdict (reported only): %s: forward p99 %s while another role took its own messages, want under 1 s", verdict, p99)
+	} else if p99 >= time.Second {
 		t.Fatalf("forward p99 %s while another role took its own messages, want under 1 s", p99)
 	}
 	requireOncePerMessage(t, frames, published)
@@ -575,6 +623,11 @@ func TestRoleLaneForwardsOneRoleWithoutDelayingAnother(t *testing.T) {
 		}
 	}
 }
+
+// p99ReportOnlyEnv, set and not empty, makes TestRoleLaneForwardsOneRoleWithoutDelayingAnother
+// print its p99 verdict rather than fail on it, for c-field-shape, whose verdict is the delivery
+// alone.
+const p99ReportOnlyEnv = "ROLE_LANE_P99_REPORT_ONLY"
 
 // On a hub whose grant predates the shared queue group, each listener subscribes the role lane in
 // its machine's group, so each of two listeners on two machine ids forwards every role message:

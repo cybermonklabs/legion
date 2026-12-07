@@ -1,7 +1,6 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"strings"
 	"sync/atomic"
@@ -53,7 +52,7 @@ func TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld(t *testing.T) {
 	}
 	cfg := harness.config
 	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
-		return errors.New("nats: connection closed")
+		return fmt.Errorf("%w: the connection was not back before the window ended", bus.ErrNotSent)
 	})
 	forwarder := newRoleForwarderLimited(cfg, limit)
 	cfg.roleForwards = forwarder
@@ -163,9 +162,12 @@ func TestRoleLaneDrainLogsTheMessagesItLeavesUntaken(t *testing.T) {
 // A message the lane holds when the listener stops makes no keep at the stop: it parks, and keeps
 // only once the lane's own client has drained (keepHeldNow). That is what leaves the lane's
 // handler the window to keep the messages its subscription still holds, which go over the same
-// main connection: a listener holding its bound has up to 4,096 held messages against them.
+// main connection: a listener holding its bound has up to 4,096 held messages against them. Its
+// forwards left nothing on the wire, so none of them may be stored and it is pinned to no holder:
+// a message a forward of which may be stored is not kept at the stop
+// (TestAMessageWhoseForwardOnceMoreAtTheStopIsUnknownIsNotKept).
 func TestAHeldRoleMessageIsKeptOnlyOnceTheLaneHasDrained(t *testing.T) {
-	// Not parallel: the test checks a 200 ms quiet window before keepHeldNow, whose keeps have a 1.75 s deadline.
+	// Not parallel: roleForwarder.keepHeldNow gives the parked message's keep a shared 1.75 s deadline.
 	harness := newListenerDeliveryHarness(t)
 	const role = "parked-until-drained"
 	if err := harness.sessions.Put("ses_parked", session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
@@ -176,7 +178,7 @@ func TestAHeldRoleMessageIsKeptOnlyOnceTheLaneHasDrained(t *testing.T) {
 	}
 	cfg := harness.config
 	cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
-		return errors.New("nats: connection closed")
+		return fmt.Errorf("%w: the connection was not back before the window ended", bus.ErrNotSent)
 	})
 	forwarder := newRoleForwarderLimited(cfg, 1)
 	cfg.roleForwards = forwarder
@@ -191,18 +193,23 @@ func TestAHeldRoleMessageIsKeptOnlyOnceTheLaneHasDrained(t *testing.T) {
 	forwarder.stopHolding()
 
 	// The stop alone keeps nothing: the message parks with its slot, and says so, and the kept lane
-	// stays empty while the lane's handler would be keeping what its subscription holds.
+	// stays empty while the lane's handler would be keeping what its subscription holds. A parked
+	// message's keep waits for keepHeldNow's release (roleForwarder.keepNow), which the test has not
+	// made, so once it has parked no keep of it has been made and none can be until the release: the
+	// release still standing is the read that proves it, with no span of quiet.
 	waitFor(t, "the held message to park", func() bool {
 		return countLogged(harness.logs.String(), roleParkedLine, item.EventID) == 1
 	})
-	for i := range 20 {
-		if kept := countLogged(harness.logs.String(), "listener kept role message for the role's next holder", item.EventID); kept != 0 {
-			t.Fatalf("the held message was kept %d times %d ms after the stop, before the lane drained:\n%s", kept, i*10, harness.logs.String())
-		}
-		if outstanding := forwarder.outstanding(); outstanding != 1 {
-			t.Fatalf("%d role messages outstanding after the stop, want the 1 parked", outstanding)
-		}
-		time.Sleep(10 * time.Millisecond)
+	select {
+	case <-forwarder.keepNow:
+		t.Fatal("the parked messages were released to keep before the lane drained")
+	default:
+	}
+	if kept := countLogged(harness.logs.String(), "listener kept role message for the role's next holder", item.EventID); kept != 0 {
+		t.Fatalf("the held message was kept %d times after the stop, before the lane drained:\n%s", kept, harness.logs.String())
+	}
+	if outstanding := forwarder.outstanding(); outstanding != 1 {
+		t.Fatalf("%d role messages outstanding after the stop, want the 1 parked", outstanding)
 	}
 	assertNothingKept(t, harness.client, role)
 
