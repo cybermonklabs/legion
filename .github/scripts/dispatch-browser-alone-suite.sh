@@ -23,6 +23,12 @@
 # (.github/scripts/dispatch-browser-shard-suite.sh's header says what each is), and the scripts it
 # calls read and write under $RUNNER_TEMP, here the test's own $TEST_TMPDIR.
 #
+# At its end, after its record, it checks its own outputs with
+# .github/scripts/dispatch-browser-own-check.sh: its blob report and the count it printed, against
+# the rows that blob holds (an alone leg is not sharded and writes no row lists). The target fails
+# where the Playwright run or that check failed, and ends on the run's own status where the run
+# failed.
+#
 # Run from packages/dispatch under bazel test, through dispatch-browser-target.sh:
 #   bazel test --config=ci <the flags of .github/ci/configurations.json's browser-alone> \
 #     //packages/dispatch:e2e_webkit_alone
@@ -100,8 +106,14 @@ sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwrig
   tail -n 1 > "$out/rows/alone-$project.txt"
 # The sampler's two readings, titled with this leg so a run's notices say which leg each is from,
 # then what the run left behind, kept under the leg's record. After the suite and before the exit
-# below, so this leg still ends on the suite's own status.
+# below, so this leg still ends on the suite's own status, or on its own check's where the suite
+# passed.
 "$root/.github/scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$project"
 "$root/.github/scripts/dispatch-browser-alone-record.sh"
 cp -R "$RUNNER_TEMP/dispatch-e2e-record" "$out/record"
+# Last, the own check of what this leg wrote (the header says what it reads), whatever the
+# suite's status: a suite that failed keeps its own status, and one that passed takes the check's.
+own=0
+"$root/.github/scripts/dispatch-browser-own-check.sh" "$out" "alone-$project" || own=$?
+[ "$status" -ne 0 ] || status=$own
 exit "$status"

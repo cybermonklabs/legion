@@ -35,6 +35,11 @@
 # and check, the record) read and write under $RUNNER_TEMP, as they did in a job's step: here
 # that is the test's own $TEST_TMPDIR.
 #
+# At its end, after the file store's check, it checks its own outputs with
+# .github/scripts/dispatch-browser-own-check.sh: its blob report, its two row lists and the count
+# it printed, against the rows that blob holds. The target fails where the Playwright run or that
+# check failed, and ends on the run's own status where the run failed.
+#
 # Run from packages/dispatch under bazel test, through dispatch-browser-target.sh:
 #   bazel test --config=ci <the flags of .github/ci/configurations.json's x86-64-browser-full> \
 #     //packages/dispatch:e2e_full_shard_1
@@ -236,7 +241,8 @@ sed -n 's/^Running \([0-9][0-9]*\) tests\? using .*/\1/p' "$RUNNER_TEMP/playwrig
   tail -n 1 > "$out/rows/shard-$shard.txt"
 # The sampler's two readings, titled with this leg so a run's notices say which leg each is from,
 # then what the run left behind, kept under the leg's record. After the suite and before the exit
-# below, so this leg still ends on the suite's own status.
+# below, so this leg still ends on the suite's own status, or on its own check's where the suite
+# passed.
 title="shard $shard"
 [ "$lane" != references ] || title="shard $shard references"
 "$root/.github/scripts/dispatch-browser-samples.sh" report "$RUNNER_TEMP/dispatch-e2e-record" "$title"
@@ -245,4 +251,9 @@ cp -R "$RUNNER_TEMP/dispatch-e2e-record" "$out/record"
 # After the run: a write the stacks made that grew the store's collection fails the leg
 # (.github/ci-notes/dispatch-browser.md#why-the-file-store-is-checked-again-after-the-browser-step).
 (cd "$root" && timeout 120 packages/envoy/internal/tests3/one-collection.sh check dispatch-e2e-objects "$RUNNER_TEMP/weed.log")
+# Last, the own check of what this leg wrote (the header says what it reads), whatever the
+# suite's status: a suite that failed keeps its own status, and one that passed takes the check's.
+own=0
+"$root/.github/scripts/dispatch-browser-own-check.sh" "$out" "shard-$shard" || own=$?
+[ "$status" -ne 0 ] || status=$own
 exit "$status"
