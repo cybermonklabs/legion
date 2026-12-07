@@ -2,7 +2,7 @@
 // process, which counts each call the process makes with an installation token it minted or read,
 // by installation and consumer, and the content writes among them, and the github_rate_reading
 // line, program cipherd, that the process logs for each installation whose tokens it mints or
-// serves (githubrate.Write).
+// serves (githubrate.WriteCipherd).
 //
 // The minters register each token they mint or read (Register) and count each token request that
 // may have reached GitHub (Minted); the airlock's transport to GitHub's API hosts and cipherd's own
@@ -446,19 +446,17 @@ func (m *Meter) writeLine(r githubrate.Reading, final bool) {
 	if r.Error != "" {
 		r.Core, r.GraphQL = githubrate.Bucket{}, githubrate.Bucket{}
 	}
-	r.Program, r.Process, r.Incarnation, r.Final = Cipherd, m.process, m.incarnation, final
+	r.Program, r.Process = Cipherd, m.process
 	m.mu.Lock()
 	h := m.heldOf(installation)
 	h.seq++
-	r.Seq = h.seq
-	mints := h.mints
+	line := githubrate.CipherdReading{Reading: r, Incarnation: m.incarnation, Seq: h.seq, Final: final, Mints: h.mints}
 	h.mints = 0
 	m.mu.Unlock()
-	r.Mints = &mints
-	m.counter.Fill(installation, &r)
+	m.counter.Fill(installation, &line.Reading)
 	core, graphql := m.counter.Resets(installation)
-	r.BeforeReset = githubrate.InLastMinute(at, core, graphql, quota[0], quota[1])
-	githubrate.Write(m.log, r)
+	line.BeforeReset = githubrate.InLastMinute(at, core, graphql, quota[0], quota[1])
+	githubrate.WriteCipherd(m.log, line)
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	for i, reset := range [2]time.Time{core, graphql} {

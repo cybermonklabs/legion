@@ -139,7 +139,7 @@ type GrantSource interface {
 	AirlockRules() proxyrules.Rules
 	// RegisterEpochWrite registers one call of a grant of a Legion epoch whose method is not GET,
 	// HEAD or OPTIONS before a byte of it leaves (serveBound), in the broker's database, which a
-	// raise on any broker process reads (epochfence.Register): the registration's id and cut_by.
+	// raise on any broker process reads (epochfence.Register): the registration's id.
 	// An epoch below its account's fence is the *epochfence.Refusal of StaleEpoch, which this port
 	// answers 409 STALE_EPOCH, and any other error is a registration that did not happen, which
 	// it answers 503; neither sends anything.

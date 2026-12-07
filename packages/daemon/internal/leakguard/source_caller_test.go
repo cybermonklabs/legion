@@ -41,8 +41,8 @@ func TestALeakCheckReadCountsUnderTheLeakCheckCallerKind(t *testing.T) {
 	if mintedAs != "leak_check" {
 		t.Errorf("the read's token was minted as caller kind %q, want leak_check", mintedAs)
 	}
-	core, _ := counter.Own("77")
-	if core["leak_check"] != 1 || len(core) != 1 {
-		t.Fatalf("installation 77's own core calls = %v, want the one read counted as leak_check", core)
+	core, _ := counter.OwnCounts("77")
+	if core.Own["leak_check"] != 1 || len(core.Own) != 1 {
+		t.Fatalf("installation 77's own core calls = %v, want the one read counted as leak_check", core.Own)
 	}
 }

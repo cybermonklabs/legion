@@ -391,8 +391,8 @@ func (r *rateReader) write(reading githubrate.Reading) {
 
 // readInstallation reads installation's two counters under a read lease of its own, the core
 // counter as rateReader.core reads it and the GraphQL counter from GET /rate_limit, then the
-// daemon's own calls on each and the content writes among them (githubrate.Counter.Own and
-// OwnWrites), read last so the reading's own calls are among them. It returns the counters, or the
+// daemon's own calls on each and the content writes among them (githubrate.Counter.OwnCounts),
+// read last so the reading's own calls are among them. It returns the counters, or the
 // failure alone. The line says before_reset when the reading was taken in the last minute before
 // one of the installation's known resets, the ones it read or, where it read none, the ones the
 // reading holds from before: so a failed try in a last minute is a before_reset line carrying its

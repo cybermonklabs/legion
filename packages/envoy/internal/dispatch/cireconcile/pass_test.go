@@ -798,10 +798,10 @@ func TestReadRequestCallsCountUnderTheCIReconcileCallerKind(t *testing.T) {
 	if listed := h.readRequests(); len(listed) != 0 {
 		t.Fatalf("the read request was not answered: %+v", listed)
 	}
-	core, _ := counter.Own(strconv.FormatInt(h.github.installationID(), 10))
-	if core[string(githubreads.CIReconcile)] != 2 || core[githubrate.Other] != 0 {
+	core, _ := counter.OwnCounts(strconv.FormatInt(h.github.installationID(), 10))
+	if core.Own[string(githubreads.CIReconcile)] != 2 || core.Own[githubrate.Other] != 0 {
 		t.Fatalf("the read request's calls counted %v, want its two reads (check runs, check suites) under %s and none under %s",
-			core, githubreads.CIReconcile, githubrate.Other)
+			core.Own, githubreads.CIReconcile, githubrate.Other)
 	}
 }
 

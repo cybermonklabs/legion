@@ -27,17 +27,16 @@ const pastCut = 10 * time.Second
 const drainPoll = 250 * time.Millisecond
 
 // Registration is one airlock write of a grant of an epoch, as Register wrote it: the row's id,
-// which the airlock renews and ends it by, and its cut_by on the database's clock.
+// which the airlock renews and ends it by.
 type Registration struct {
-	ID    string
-	CutBy time.Time
+	ID string
 }
 
 // registerWrite writes one row of legion_epoch_writes: $1 the account, $2 and $3 the project and
 // epoch, $4 the grant; cut_by CutAfter past the transaction's now().
 const registerWrite = `insert into legion_epoch_writes (id, account, project, epoch, grant_id, cut_by)
 	values (gen_random_uuid(), $1, $2, $3, $4, now() + make_interval(secs => $5))
-	returning id::text, cut_by`
+	returning id::text`
 
 // Register registers one airlock write of grantID, a grant of account at e, before the airlock
 // sends any byte of it upstream, in one short transaction: Check reads the account's fence row for
@@ -59,7 +58,7 @@ func Register(ctx context.Context, pool *pgxpool.Pool, grantID, account string, 
 		return Registration{}, err
 	}
 	var r Registration
-	if err := tx.QueryRow(ctx, registerWrite, account, e.Project, e.Value, grantID, CutAfter.Seconds()).Scan(&r.ID, &r.CutBy); err != nil {
+	if err := tx.QueryRow(ctx, registerWrite, account, e.Project, e.Value, grantID, CutAfter.Seconds()).Scan(&r.ID); err != nil {
 		return Registration{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
