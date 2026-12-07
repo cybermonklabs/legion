@@ -27,9 +27,11 @@ Recover a jj mistake forward (`jj new`, `jj restore <paths>`), never with `jj un
 
 ## Reading a merge of the base
 
-Reviewers read the resulting pull request with `legion review-read diff` and the changes since the previous review with `legion review-read diff <previous-head>`.
-Other roles use `git show --remerge-diff <merge>` for the resolution and `git diff --stat <merge>^1 <merge>` for the files the base brought in.
-A check those files or the resolution can reach runs again, and a check the merge was made for has no pass to carry.
+Every role reads a merge of the base the same way:
+
+- `git show --remerge-diff <merge>` shows its resolution, and `git diff --stat <merge>^1 <merge>` lists the files the base brought in.
+
+- A check those files or the resolution can reach runs again, and a check the merge was made for has no pass to carry.
 
 For a reviewer, this lists your session's reviews, oldest first; no line, or `no head` on the last one, means you read the whole diff:
 
@@ -49,14 +51,14 @@ The daemon could not read the base's rules.
 Where every step of the task has run, in `accepting` with no step of its task after it, or in `retro` on a run that started before this release, which keeps the retro before the merge, the conflict waits for the merger.
 
 - Before `merging` the implementer gets a merge-forward message on its role topic, and in `merging` the merger does.
-  Merge the base forward in `$LEGION_WORKSPACE`, the one workspace every role of the issue shares, as *Reintegrating the base* says, and push the issue branch, with no handoff and no completion for the merge.
+  Merge the base forward in `$LEGION_WORKSPACE`, the one workspace every role of the issue but the reviewer shares, as *Reintegrating the base* says, and push the issue branch, with no handoff and no completion for the merge.
   In `implementing` the phase is the implementer's, and its assignment and its completion stand.
 
 - In `testing` and `reviewing`, the phase's worker is told to stop:
-  the tester stops writing the workspace, and the reviewer stops its review without a verdict at the old head.
+  the tester stops writing the workspace, and the reviewer, whose `$LEGION_WORKSPACE` is its own clone of the issue, stops its review.
   Stop at once and complete nothing at the old head.
   The tester keeps its turn and its jobs.
-  The reviewer keeps its session, but the daemon starts a process at the new recorded head before it sends the task, and that relaunch ends its process and the jobs of its turn.
+  The reviewer keeps its session, but it is started again in a clone at the new head before it is told that head, and that relaunch ends its process and the jobs of its turn.
   When the push lands you are told the new head: read the merge as above and go on at that head.
 
 - `HANDOFF_HEAD_MERGED_FORWARD`: a merge forward the daemon asked for has landed above the head your completion names, or your completion names no head; it moved nothing, and the daemon keeps the refusal, so the same call again is answered `HANDOFF_ALREADY_RECORDED`.

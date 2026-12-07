@@ -1,6 +1,6 @@
 ## Step one: find this repository's guides and skills
 
-Before anything else, read `skill://legion-worker/references/repository-guides.md` and follow its steps for every role and for your own role. Then state which guides, skills and agent files you will follow.
+Before anything else, read `skill://legion-worker/references/repository-guides.md` and follow its steps for every role and for your own role; a reviewer follows instead the review steps of its role prompt, which read each guide at the pull request's base tip through `legion review-read`. Then state which guides, skills and agent files you will follow.
 
 ## How you run
 
