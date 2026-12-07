@@ -140,7 +140,9 @@ test("a press after movement keeps held data through its click, then adopts the 
     act(() => jest.advanceTimersByTime(400));
     expect(shown()).toBe("first");
     view.rerender(<Harness data="third" onPick={onPick} />);
+    // Release the raw down without user-event adding another press or advancing the held clock.
     fireEvent.pointerUp(pick);
+    // Send this press's click in the same task as pointerup, before advancing the release timer.
     fireEvent.click(pick);
     expect(picked).toEqual(["first"]);
     expect(shown()).toBe("first");
@@ -158,10 +160,14 @@ test.each(["pointerUp", "pointerCancel"] as const)(
     const view = render(<Harness data="first" />);
     try {
       const root = screen.getByTestId("motion-root");
+      // user-event's hover sends a mouse sequence; arm only the motion hold before the read lands.
       fireEvent.pointerMove(root);
       view.rerender(<Harness data="second" />);
+      // Send only pointerdown so the press stays held; user-event's click would release it too.
       fireEvent.pointerDown(root);
+      // user-event's unhover sends a mouse sequence; send only pointerleave with an outside relatedTarget.
       fireEvent.pointerLeave(root, { relatedTarget: document.body });
+      // user-event's hover adds mouse transitions; send only a move while this raw press stays down.
       fireEvent.pointerMove(root);
       act(() => jest.advanceTimersByTime(400));
       expect(shown()).toBe("first");

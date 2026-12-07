@@ -6445,7 +6445,9 @@ test("a thread read held during a row press cannot open the default pane before 
     fireEvent.pointerDown(age);
     expect(selectedIds()).toEqual([]);
     expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
+    // Release the raw press that let the read land between its stages; user-event would add another press.
     fireEvent.pointerUp(age);
+    // Send only this press's click in the release's task, before the hold's release timer can run.
     fireEvent.click(age);
     await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
     expect(address()).toBe("/?item=ask-b&assignee=everyone");
