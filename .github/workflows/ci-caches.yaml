@@ -473,10 +473,12 @@ jobs:
           goroot=$(bazel run --noshow_progress --ui_event_filters=-info @rules_go//go -- env GOROOT)
           export PATH="$goroot/bin:$PATH"
           .github/scripts/check-go-work-sum.sh
-          execroot=$(bazel info execution_root)
+          # A repository's file is under the output base, where the fetch puts it: the execution
+          # root's external/ holds only the repositories of the last command that ran actions.
+          output_base=$(bazel info output_base)
           for repo in dispatch_previous_source dispatch_first_rollout_source; do
             mkdir -p "$RUNNER_TEMP/$repo"
-            tar -xzf "$execroot/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
+            tar -xzf "$output_base/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
             (cd "$RUNNER_TEMP/$repo" && go mod download)
           done
           packages/envoy/scripts/forced-order.sh -resolve-only -C packages/daemon -server 2.15.3 ./internal/testnats/
@@ -554,11 +556,12 @@ jobs:
         run: |
           set -euo pipefail
           bazel fetch --repo=@bun_deps
-          execroot=$(bazel info execution_root)
-          bun="$execroot/$(bazel cquery --output=files @bun//:bun)"
+          # Under the output base, as the go-modules job reads its sources above.
+          output_base=$(bazel info output_base)
+          bun="$output_base/$(bazel cquery --output=files @bun//:bun)"
           for repo in dispatch_previous_source dispatch_first_rollout_source; do
             mkdir -p "$RUNNER_TEMP/$repo"
-            tar -xzf "$execroot/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
+            tar -xzf "$output_base/$(bazel cquery --output=files "@$repo//:source.tar.gz")" -C "$RUNNER_TEMP/$repo" --strip-components=1
             (cd "$RUNNER_TEMP/$repo" && "$bun" install --frozen-lockfile --ignore-scripts)
           done
       - if: steps.bun-cache.outputs.cache-hit != 'true'
