@@ -1,6 +1,6 @@
 package gcp_test
 
-//ci:reads packages/envoy/cmd/dispatch/settings.go TestEveryDispatchVariableThePodRendersIsAServerSetting parses ../../cmd/dispatch/settings.go with go/parser
+//ci:reads packages/envoy/cmd/dispatch/settings_*.go !**/*_test.go TestEveryDispatchVariableThePodRendersIsAServerSetting globs and parses ../../cmd/dispatch/settings_*.go, test files passed over, for declared setting groups
 
 import (
 	"encoding/json"
@@ -127,37 +127,71 @@ func TestConstructRefusesTheRemovedSignInInputs(t *testing.T) {
 	}
 }
 
-// dispatchServerSettingNames reads only the settings table, not other constants or strings in the
-// source that could mention a variable which no setting reads.
+// dispatchServerSettingNames reads only the rows each feature declares through declareSettingGroup,
+// not other constants or strings in the source that could mention a variable which no setting reads.
 func dispatchServerSettingNames(t *testing.T) map[string]bool {
 	t.Helper()
-	f, err := parser.ParseFile(gotoken.NewFileSet(), "../../cmd/dispatch/settings.go", nil, parser.SkipObjectResolution)
+	paths, err := filepath.Glob("../../cmd/dispatch/settings_*.go")
 	require.NoError(t, err)
+	require.NotEmpty(t, paths)
 	names := map[string]bool{}
-	for node := range ast.Preorder(f) {
-		decl, ok := node.(*ast.ValueSpec)
-		if !ok || len(decl.Names) != 1 || decl.Names[0].Name != "settings" {
+	for _, path := range paths {
+		if strings.HasSuffix(path, "_test.go") {
 			continue
 		}
-		require.Len(t, decl.Values, 1)
-		for _, element := range decl.Values[0].(*ast.CompositeLit).Elts {
-			var name string
-			var file bool
-			for _, field := range element.(*ast.CompositeLit).Elts {
-				kv := field.(*ast.KeyValueExpr)
-				switch kv.Key.(*ast.Ident).Name {
-				case "Name":
-					name, err = strconv.Unquote(kv.Value.(*ast.BasicLit).Value)
-					require.NoError(t, err)
-				case "File":
-					file, err = strconv.ParseBool(kv.Value.(*ast.Ident).Name)
-					require.NoError(t, err)
-				}
+		f, err := parser.ParseFile(gotoken.NewFileSet(), path, nil, parser.SkipObjectResolution)
+		require.NoError(t, err)
+		for _, declaration := range f.Decls {
+			groupDecl, ok := declaration.(*ast.GenDecl)
+			if !ok || groupDecl.Tok != gotoken.VAR {
+				continue
 			}
-			require.NotEmpty(t, name, "each server settings row names its variable")
-			names[name] = true
-			if file {
-				names[name+"_FILE"] = true
+			for _, spec := range groupDecl.Specs {
+				decl := spec.(*ast.ValueSpec)
+				if len(decl.Values) == 0 {
+					continue
+				}
+				call, ok := decl.Values[0].(*ast.CallExpr)
+				if !ok {
+					continue
+				}
+				function, ok := call.Fun.(*ast.Ident)
+				if !ok || function.Name != "declareSettingGroup" {
+					continue
+				}
+				require.Len(t, decl.Values, 1)
+				require.Len(t, call.Args, 1)
+				group := call.Args[0].(*ast.CompositeLit)
+				require.Equal(t, "settingGroup", group.Type.(*ast.Ident).Name)
+				var rows *ast.CompositeLit
+				for _, field := range group.Elts {
+					kv := field.(*ast.KeyValueExpr)
+					if kv.Key.(*ast.Ident).Name == "Settings" {
+						rows = kv.Value.(*ast.CompositeLit)
+					}
+				}
+				require.NotNil(t, rows, "each declared setting group has a settings slice")
+				require.Equal(t, "setting", rows.Type.(*ast.ArrayType).Elt.(*ast.Ident).Name)
+				for _, element := range rows.Elts {
+					var name string
+					var file bool
+					for _, field := range element.(*ast.CompositeLit).Elts {
+						kv := field.(*ast.KeyValueExpr)
+						switch kv.Key.(*ast.Ident).Name {
+						case "Name":
+							name, err = strconv.Unquote(kv.Value.(*ast.BasicLit).Value)
+							require.NoError(t, err)
+						case "File":
+							file, err = strconv.ParseBool(kv.Value.(*ast.Ident).Name)
+							require.NoError(t, err)
+						}
+					}
+					require.NotEmpty(t, name, "each server settings row names its variable")
+					names[name] = true
+					if file {
+						names[name+"_FILE"] = true
+					}
+				}
 			}
 		}
 	}

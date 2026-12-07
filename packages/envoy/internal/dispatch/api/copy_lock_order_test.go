@@ -60,6 +60,10 @@ var (
 // owns one transaction per issue (api.server.repairIssueAsksOf). Each attempt at a one-shot
 // repair (main.tryBootRepair) likewise finishes its own transactions before returning.
 // Each release pass (main.releasePass.run) also finishes its own transactions before returning.
+// Database startup (main.startupState.openDatabase) likewise holds no transaction across its
+// return: migrations finish their own transactions, the schema read rolls back before install,
+// delivery.DrainPending drains in standalone statements, and releasePass.run ends each pass's
+// transactions. Later startup actions receive the pool, not an open transaction.
 var ownTransactionFunctions = []string{
 	"docs.Service.settleOwedNow",
 	"api.server.settleIssueBeforeClose",
@@ -71,6 +75,7 @@ var ownTransactionFunctions = []string{
 	"api.server.repairIssueAsksOf",
 	"main.tryBootRepair",
 	"main.releasePass.run",
+	"main.startupState.openDatabase",
 }
 
 // afterFuncPackages are the packages whose AfterFunc runs the function it is passed on a goroutine
