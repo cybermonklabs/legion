@@ -297,7 +297,9 @@ func (w *writerRun) requestFlows(t *testing.T) {
 		r.retag("writer-auto", "requesters", "")
 		pending = r.ask(p, "signin-off-pending", "WRITER_HUMAN")
 		r.step("request-denied/signin-off", "restart tested broker with sign-in off; sweeper denyUndecidable", writerSites("request.denied", "store.EndPendingRequests via requests.Machine.denyUndecidable"), func() {
-			r.boot(signInOffEnv()...)
+			// Off refuses beside it the device audience this rig's broker trades a person's own
+			// sign-in at (config.go, signInOffRefuses), so the restart clears that too.
+			r.boot(append(signInOffEnv(), "BROKER_SIGNIN_DEVICE_AUDIENCE=")...)
 			r.await(`select count(*) from requests where id=$1 and state='denied'`, pending.ID)
 		})
 	})

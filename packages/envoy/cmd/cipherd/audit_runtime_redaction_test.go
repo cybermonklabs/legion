@@ -275,7 +275,9 @@ func fieldsLargeLegacy(r *writerRig, at time.Time, token string) (int64, string,
 	}
 	prefix := fmt.Sprintf(`{"source_generation":"00000000-0000-0000-0000-000000000000","audit_id":%d,"at":"%s","xact_id":null,"kind":"request.judged","enrollment_id":null,"request_id":null,"grant_id":null,"actor":"fixture","detail":{"note":"`, id, at.Format(time.RFC3339Nano))
 	padding := strings.Repeat(" ", audit.ProjectionFragmentBytes-len(prefix)-6)
-	tail := strings.Repeat("z ", (5<<20)/2)
+	// The tail starts with a space: a token's shape runs on through the characters it may hold,
+	// so a letter against the token would be redacted with it.
+	tail := strings.Repeat(" z", (5<<20)/2)
 	note := padding + token + tail
 	if _, err := r.db.Exec(context.Background(), `insert into audit(id,at,kind,actor,detail) values($1,$2,'request.judged','fixture',$3::jsonb)`, id, at, string(fieldsJSON(map[string]string{"note": note}))); err != nil {
 		r.t.Fatal("insert immutable large legacy fixture (content withheld)")
