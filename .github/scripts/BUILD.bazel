@@ -1522,6 +1522,8 @@ go_srcs(
 # and fetches from the proxy any module the job's module cache lacks. Its cross builds of every
 # release command, cold, took 1,095.4 s in run 47846105895: eternal, which the lint configuration's
 # --test_timeout gives 2,200 s (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
+# notices-profile.sh times the script's commands where ci-caches.yaml's notices diagnostic passes
+# NOTICES_PROFILE_LOG with --test_env, and nowhere else (go-release-notices.sh says how).
 step_test(
     name = "go_release_notices",
     timeout = "eternal",
@@ -1534,6 +1536,7 @@ step_test(
     data = [
         "check-private-names.sh",
         "go-release-notices.sh",
+        "notices-profile.sh",
         "release-build-legion.sh",
         "release-push.sh",
         ":go_release_notices_go_srcs",
