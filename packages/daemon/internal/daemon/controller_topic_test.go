@@ -100,7 +100,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	pool := store.NewPool(raw)
 	t.Cleanup(pool.Close)
 	// standing is where a root stands as an admission pass reads it: its phase, its status, whether
-	// its tree lingers and whether it holds a slot. runningTree answers the one it recorded, and
+	// its tree lingers and whether it holds a slot. recordTree answers the one it recorded, and
 	// standingOf reads the one the record holds now.
 	type standing struct {
 		phase   phase.Phase
@@ -108,7 +108,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 		lingers bool
 		slotted bool
 	}
-	// Each tree is recorded in one transaction, as the daemon writes it. A tree the workflow runs is
+	// recordTree records a tree in one transaction, as the daemon writes it. A tree the workflow runs is
 	// admitted: its record at work, the slot its work holds and its lifecycle open under the
 	// workflow's authority, as promotion writes them. The lifecycle is what says the tree runs now
 	// that a slot counts one issue at work, so a pass that saw the slot without it would take the
@@ -119,7 +119,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// (treelifecycle.ErrAuthorityHeld), so an admission pass leaves that root where it stands
 	// whenever one runs, the passes the rank reader's reads apply among them. Slot indexes are
 	// unique across the shared database, so each slotted tree takes the next free one.
-	runningTree := func(issue string, authority treelifecycle.Authority) standing {
+	recordTree := func(issue string, authority treelifecycle.Authority) standing {
 		t.Helper()
 		recorded := record.Issue{
 			Key: issue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: issue, Project: cfg.Project, Title: "held", Phase: phase.Planning, Generation: 1, Status: "in_progress", Rank: "U",
@@ -149,7 +149,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 			_, err := records.OpenTreeLifecycle(context.Background(), tx, token, issue, authority)
 			return err
 		}); err != nil {
-			t.Fatalf("record the running tree %s: %v", issue, err)
+			t.Fatalf("record the tree %s: %v", issue, err)
 		}
 		hostWorkspace(t, cfg.StateDir, "acme/widgets", issue)
 		return standing{phase: recorded.Phase, status: recorded.Status, slotted: slotted}
@@ -189,7 +189,7 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// The planner's one launch the limit allows fails, and the operator is answered with it; the
 	// claim is failed, and the workflow holds the issue.
 	held := cfg.Project + "-1"
-	runningTree(held, treelifecycle.AuthorityWorkflow)
+	recordTree(held, treelifecycle.AuthorityWorkflow)
 	if status, body := d.request(http.MethodPost, "/legion/v1/operator/claims", api.SpawnRequest{Tree: held, Issue: held, Role: claim.RolePlanner, Prompt: "Plan it."}, true); status != http.StatusInternalServerError || !strings.Contains(string(body), "pane launch failed") {
 		t.Fatalf("spawn the planner = %d %s, want its one launch refused", status, body)
 	}
@@ -233,13 +233,12 @@ func TestARunOutHoldReachesTheArchitectAloneAndAControllerCopysRetriesNeverResen
 	// the line and is not done: the controller is told from a row of its own, and its topic refuses
 	// the first two tries.
 	failed := cfg.Project + "-2"
-	recorded := runningTree(failed, treelifecycle.AuthorityOperator)
+	recorded := recordTree(failed, treelifecycle.AuthorityOperator)
 	// One admission pass runs here, before the launch, whatever else runs one: a fact of the
 	// daemon's rank reader (delivery_rank.go), which runs the pass rule's pass whatever it wrote
-	// (admit's passFact), as the read that took the root out in CI did. The read's own fact
-	// (intake.RankDecisionRead) runs that pass only for the ask admission holds out, which the test
-	// cannot name, so this is the reader's other one, an expiry, which marks nothing unread of a
-	// decision with no hidden inputs. The pass leaves the operator's root where it stands.
+	// (admit's passFact). The read's own fact (intake.RankDecisionRead) runs that pass only for the
+	// ask admission holds out, which the test cannot name, so this is the reader's other one, an
+	// expiry, which marks nothing unread of a decision with no hidden inputs.
 	if _, err := apply(context.Background(), "delivery-rank", "delivery-rank-expired:"+cfg.Project+":forced-pass", intake.RankExpired{At: time.Now()}); err != nil {
 		t.Fatalf("run an admission pass: %v", err)
 	}

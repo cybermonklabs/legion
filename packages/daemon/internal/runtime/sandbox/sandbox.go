@@ -1341,9 +1341,8 @@ var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 // A review role (the reviewer, and each review role the deployment defines, r.reviewClone) is a
 // role whose shim does not work in the issue workspace: its LEGION_WORKSPACE is its own clone of
 // the issue (workspace.ReviewLocation), which holds none of the other roles' working copy or local
-// commits. A read through a review role — the idle release's and a left pod's close in reviewing,
-// whose phase worker it is, and a pod round's through its process — is made by the launcher of the
-// pod its process runs in, which reads the issue workspace (launcherWorkspaceWork) with the same
+// commits. A read through any role r.reviewClone selects is made by the launcher of the pod that
+// role's process runs in, which reads the issue workspace (launcherWorkspaceWork) with the same
 // heads, and the answer names that pod.
 func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Role, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	conn, loc, err := r.runningRoleConn(ctx, issue, role)
