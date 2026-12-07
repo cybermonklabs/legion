@@ -178,7 +178,8 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 // behind (GitHubApp.giveBackHook). The error of a failed call is its last attempt's, and carries
 // the number of attempts made (MintAttempts). The first attempt is made whatever time the
 // caller's deadline leaves, and a deadline that ends it fails the call as upstream; a retry is
-// made only when that deadline leaves its wait and a whole attempt after it (retryFits).
+// made only when that deadline leaves its wait and a whole attempt after it
+// (serverwait.Waitable in mintRetry.again).
 func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
 	if client == nil {
 		client = ownClient
