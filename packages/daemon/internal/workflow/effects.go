@@ -1644,8 +1644,18 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 	now := record.PhaseRowOf(rows, role)
 	row := now
 	worker := role != claim.RoleArchitect
+	// Resolve the claim from the entered place, through the same rule as its start (entryClaim,
+	// stepRunsOn, PlaceClaim), before the row: the row of the step carries from that claim's own runs
+	// alone (stepRunRow).
+	var token claim.Token
+	agent := claim.RoleAgentName(role)
+	if worker && recordsSteps(issue) {
+		if token, agent, err = entryClaim(issue, w, role); err != nil {
+			return 0, "", err
+		}
+	}
 	if worker {
-		if row, err = e.stepRunRow(ctx, tx, issue, w, rows, now, role); err != nil {
+		if row, err = e.stepRunRow(ctx, tx, issue, w, rows, now, role, token); err != nil {
 			return 0, "", err
 		}
 	}
@@ -1659,21 +1669,13 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 		}
 		row.Given = record.GivenTask{Task: work, Entry: row.Entry, Generation: issue.Generation}
 	}
-	// Resolve the claim from the entered place, through the same rule as its start (entryClaim,
-	// stepRunsOn, PlaceClaim). The row names a numbered or keyed claim only where it is not the
-	// role's own (claimNamed). Multi-task plans use each step's stored name, including cross-role
-	// keys; one-task plans retain RunsAsAgent's role-name rule. An unstored walk leaves the row's
-	// claim as it was: it reads no planned step.
-	var token claim.Token
-	agent := claim.RoleAgentName(role)
-	if worker && recordsSteps(issue) {
-		if token, agent, err = entryClaim(issue, w, role); err != nil {
+	// The row names a numbered or keyed claim only where it is not the role's own (claimNamed).
+	// Multi-task plans use each step's stored name, including cross-role keys; one-task plans retain
+	// RunsAsAgent's role-name rule. An unstored walk leaves the row's claim as it was: it reads no
+	// planned step.
+	if worker && recordsSteps(issue) && w.Stored {
+		if row.Claim, err = claimNamed(issue, role, token); err != nil {
 			return 0, "", err
-		}
-		if w.Stored {
-			if row.Claim, err = claimNamed(issue, role, token); err != nil {
-				return 0, "", err
-			}
 		}
 	}
 	// The entry's sentence is named only while the row holds the task of that entry, as the row
@@ -1719,50 +1721,79 @@ func (e *Engine) enter(ctx context.Context, tx pgx.Tx, s *TaskScope, role claim.
 }
 
 // stepRunRow is the row an entry of role raises on issue, among rows, w being the walk of issue's
-// run and now the role's row now (record.PhaseRowOf): the row every read of role where w's task
-// stands reads (roleRowIn), as it was found. The row the role's step there wrote in its earlier
-// runs (record.RowOfTheStep) takes from now the record the role named last, since a return to an
-// earlier step of the role comes after the role named a record at a later one, and the next
-// completion must name one written anew (HANDOFF_NOT_NEW), and the commit the role's reviews read
-// (record.PhaseRow.ReviewedHead), so a role at two review steps reads across both the newest commit
-// it read, which the task of its entry names. The role's row of no step (record.RowOfNoStep), which
-// stands for the step's row until the step's own row stands, is moved to the step
-// (record.Store.MovePhaseToStep), so the role keeps one row. For a step's first run
-// (record.NoRowOfTheStep) it is now with no handoff (phaseHandoff), stamped with the step, so the
-// new row carries the record the role named last and the counts of its rounds, and the row of the
-// role's other step keeps its report. The role's row now (record.RowNow) is raised as it stands,
-// on the step it names.
+// run, now the role's row now (record.PhaseRowOf) and worker the claim that runs the step, as the
+// entry reads it (entryClaim): the row every read of role where w's task stands reads (roleRowIn),
+// as it was found. The row the role's step there wrote in its earlier runs (record.RowOfTheStep)
+// is raised as it stands. The role's row of no step (record.RowOfNoStep), which stands for the
+// step's row until the step's own row stands, is moved to the step (record.Store.MovePhaseToStep),
+// so the role keeps one row. For a step's first run (record.NoRowOfTheStep) it is now with no
+// handoff (phaseHandoff), stamped with the step, so the new row carries the counts of the role's
+// rounds, and the row of the role's other step keeps its report. The role's row now
+// (record.RowNow) is raised as it stands, on the step it names.
 //
-// Where claims go by task (Walk.ClaimsByTask: a plan of several tasks), the reviewer's row it
-// raises, for the step's first run or a later one, holds the commit the newest deciding review of
-// the task read (record.PhaseRow.ReviewedHead), at whichever place of the task: the commit of the
-// task's reviewer row raised last (record.PhaseRowOf over the task's rows, record.RowsOfTask).
-// Each such raise writes it, and the reviewer's own review of the entry that stands moves it on the
-// row raised (Engine.review), so that row always holds it, and every reader of the round reads it
-// there, on the reviewer's row where the task stands (namingTheReviewRound). A review of another
-// task never changes it, though now, which a step's first run takes the rest of its row from, can
-// be another task's row. A row of no step moved to the step keeps what it holds, none after a new
-// generation's clear (record.Store.ClearGeneration). A plan of one task and a run with no plan
-// rows take now's for a step's first run and a later one alike: the commit of the row of their one
-// task's reviewer raised last.
+// Each of those three rows of a step then takes from worker's own runs of the role alone
+// (record.RowsOfWorker), from the newest of them (record.PhaseRowOf), the commit worker's newest
+// deciding review read (record.PhaseRow.ReviewedHead), which the task of its entry names
+// (namingTheReviewRound), so one agent at two review steps (`implementer:a reviewer:r
+// implementer:a reviewer:r`) reads across both the newest commit it read. A row of another agent of
+// the role never sets it, and an agent with no run of the role carries none: in `implementer
+// reviewer implementer reviewer`, whose step 4 a second agent of the role runs (`reviewer-2`), step
+// 4's first entry names no commit, so that agent reviews the whole change, and the first agent's
+// next round at step 2 names the commit it read itself.
+//
+// A row worker's runs wrote keeps the record it last named (record.PhaseRow.LastHandoff): a
+// completion is refused any record a row of its agent holds (record.HandoffNamedBefore), so the
+// record stays where its run left it, the one a late report spent on a stopped step among them.
+// Every other row of the step, a step's first run and a row of another agent, takes the record
+// worker named last from the same newest row, so the row a step's entry raises, the role's row now,
+// which a new generation's fold keeps (record.Store.ClearGeneration), holds a record its agent
+// named. A row of no step reads as the role's own claim's (record.WorkerClaimOfRow): a step of that
+// claim moved onto it keeps its record, and its commit where it is that claim's newest row, none
+// after a new generation's clear, and a step of another agent moved onto it keeps neither, taking
+// both from worker's runs. worker is "" for an issue whose key names no claim (recordsSteps): each
+// of its roles has one worker, so every row of the role is that worker's.
+//
+// Where claims go by task (Walk.ClaimsByTask: a plan of several tasks), the reviewer's commit is
+// read from worker's rows of the step's task alone (record.RowsOfTask): the commit the newest
+// deciding review of the task by worker read, at whichever place of the task. It differs from
+// worker's newest commit only where one agent works the review steps of two tasks, as the agent of
+// a key the plan names in both does (a key's steps are one agent in every task, record.NameAgents,
+// and plan.Supported refuses a key only on two roles of one task). Each such raise writes it, and
+// the reviewer's own review of the entry that stands moves it on the row raised (Engine.review),
+// so that row always holds it, and every reader of the round reads it there, on the reviewer's row
+// where the task stands (namingTheReviewRound). A review of another task never changes it, though
+// now, which a step's first run takes the rest of its row from, can be another task's row.
 func (e *Engine) stepRunRow(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk, rows []record.PhaseRow, now record.PhaseRow,
-	role claim.Role,
+	role claim.Role, worker claim.Token,
 ) (record.PhaseRow, error) {
 	row, place, found := roleRowIn(rows, issue, w, role)
+	if found == record.RowNow {
+		return row, nil
+	}
+	runs, err := record.RowsOfWorker(rows, issue, role, worker)
+	if err != nil {
+		return record.PhaseRow{}, err
+	}
+	keeps := found != record.NoRowOfTheStep && slices.ContainsFunc(runs, func(run record.PhaseRow) bool {
+		return run.StepTask == row.StepTask && run.StepPlace == row.StepPlace
+	})
 	switch found {
-	case record.RowOfTheStep:
-		row.LastHandoff, row.ReviewedHead = now.LastHandoff, now.ReviewedHead
 	case record.RowOfNoStep:
+		if err := e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place.Position); err != nil {
+			return record.PhaseRow{}, err
+		}
 		row.StepTask, row.StepPlace = w.Task, place.Position
-		return row, e.store.MovePhaseToStep(ctx, tx, issue.Key, role, w.Task, place.Position)
 	case record.NoRowOfTheStep:
 		row = phaseHandoff{}.onto(now)
 		row.StepTask, row.StepPlace = w.Task, place.Position
-	case record.RowNow:
-		return row, nil
 	}
+	carried := record.PhaseRowOf(runs, role)
+	if !keeps {
+		row.LastHandoff = carried.LastHandoff
+	}
+	row.ReviewedHead = carried.ReviewedHead
 	if role == claim.RoleReviewer && w.ClaimsByTask {
-		row.ReviewedHead = record.PhaseRowOf(record.RowsOfTask(rows, w.Task), role).ReviewedHead
+		row.ReviewedHead = record.PhaseRowOf(record.RowsOfTask(runs, w.Task), role).ReviewedHead
 	}
 	return row, nil
 }

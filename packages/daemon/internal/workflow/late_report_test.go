@@ -278,6 +278,66 @@ func TestALateReportIsTakenAfterAnEventAndRefusedAfterAStop(t *testing.T) {
 	})
 }
 
+// A completion is refused a record a row of its agent holds, the record a late report spent on a
+// stopped step among them, whatever step of another task the agent ran since
+// (record.HandoffNamedBefore). Tasks x, `implementer:k reviewer implementer:k`, and y, `planner
+// implementer:k`, run beside each other, and z needs both. Agent k completes x's step 1, the review
+// approves, and k runs x's step 3, where the owner stops x; k's late report of step 3, naming
+// implement-late, is refused TASK_STOPPED, and its record counts as used on step 3's row
+// (spendLateHandoff). y's planner completes, and k runs y's step 2 and completes it naming
+// implement-2. x starts again at step 1 (startAtFirstStep), whose row keeps implement-1, and k's
+// completion of it naming implement-late is refused HANDOFF_NOT_NEW; one naming a record written
+// anew is taken.
+//
+// Its control is the completion's own row alone (the workflow's refusal comparing
+// row.LastHandoff in place of record.HandoffNamedBefore), under which implement-late is taken.
+func TestALateRecordOfAStoppedStepIsRefusedAfterItsAgentRanAnotherTask(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	seedSlot(t, pool, record.Slot{Issue: root.Key, Index: 0})
+	seedKeyed(t, pool, root.Key, root.Generation,
+		keyedTask{id: "x", steps: []string{"implementer:k", "reviewer", "implementer:k"}, state: record.TaskWaiting},
+		keyedTask{id: "y", steps: []string{"planner", "implementer:k"}, state: record.TaskWaiting},
+		keyedTask{id: "z", steps: []string{"tester"}, needs: []string{"x", "y"}, state: record.TaskWaiting})
+	k := agentToken(t, "k")
+	firstStep(t, pool, engine, root.Key)
+	seedTaskPRs(t, pool, root.Key, "y")
+	completesAs(t, pool, engine, claim.RoleImplementer, k, "implement", 1, "head")
+	taskMoves(t, pool, engine, root.Key, "x", TriggerReviewApproved, "")
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "x", record.TaskRunning, stepPlace(3))
+	apply := applyFacts(t, pool, engine)
+	if result := apply("stop", ownersStop(t, root, "x")); result.Refusal != nil {
+		t.Fatalf("the owner's stop of x was refused: %+v", result.Refusal)
+	}
+	if result := apply("late", reportOf(claim.RoleImplementer, k, "implement-late")); result.Refusal == nil || result.Refusal.Code != "TASK_STOPPED" {
+		t.Fatalf("k's late report of x's step 3 = %+v, want TASK_STOPPED", result.Refusal)
+	}
+	if three := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"x", 3}]; three.LastHandoff != "implement-late" {
+		t.Fatalf("x's step 3 row after the late report = %+v, want implement-late counted as used", three)
+	}
+	taskMoves(t, pool, engine, root.Key, "y", TriggerPlannerCompleted, "")
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "y", record.TaskRunning, stepPlace(2))
+	completesAs(t, pool, engine, claim.RoleImplementer, k, "implement", 2, "head-y")
+	onTask(t, pool, engine, root.Key, "x", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+		return engine.startAtFirstStep(ctx, tx, s, "the test starts x again")
+	})
+	assertTask(t, tasksOf(t, pool, engine, root.Key), "x", record.TaskRunning, stepPlace(1))
+
+	late := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleImplementer, Claim: k, Summary: "done", Commit: "head",
+		HandoffRecord: "implement-late", HandoffVersion: 9}
+	if result := apply("x-step-1-names-the-late-record", late); result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_NEW" {
+		t.Fatalf("k's completion of x's step 1 naming implement-late = %+v, want HANDOFF_NOT_NEW; x's step 1 row is %+v",
+			result.Refusal, rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"x", 1}])
+	}
+	fresh := late
+	fresh.HandoffRecord, fresh.HandoffVersion = "implement-anew", 10
+	if result := apply("x-step-1-anew", fresh); result.Refusal != nil {
+		t.Fatalf("k's completion of x's step 1 naming a record written anew = %+v, want it taken", result.Refusal)
+	}
+}
+
 // A task stopped in its retro or in its merge stands at no step of its plan: the retro and the
 // merge are the acts of its line after its steps (record.PlaceRetro, record.PlaceMerge). The late
 // report of the role that worked it, the implementer's of the retro and the merger's of the merge,

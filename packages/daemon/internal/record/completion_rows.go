@@ -49,6 +49,58 @@ func RowsOfTask(rows []PhaseRow, task string) []PhaseRow {
 	return slices.DeleteFunc(slices.Clone(rows), func(row PhaseRow) bool { return row.StepTask != "" && row.StepTask != task })
 }
 
+// RowsOfWorker is the phases rows of role among rows, issue's, whose worker (WorkerClaimOfRow) is
+// worker, one claim of role on issue: the runs of one agent of the role, the rows of another agent
+// of it, two of which an issue can hold (WorkerClaim), left out, by the comparison OtherStepsEntry
+// makes, which reads both spellings of the role's own claim as its token. worker is "" for an issue
+// whose key names no claim (claim.IsIssueKey), whose role has one worker, so every row of the role
+// is its. The workflow's stepRunRow says what a step's row carries from these rows, and
+// HandoffNamedBefore which records they hold back from a completion.
+func RowsOfWorker(rows []PhaseRow, issue Issue, role claim.Role, worker claim.Token) ([]PhaseRow, error) {
+	var project string
+	if worker != "" {
+		var err error
+		if project, err = claim.ProjectToken(issue.Project); err != nil {
+			return nil, err
+		}
+	}
+	var of []PhaseRow
+	for _, row := range rows {
+		if row.Role != role {
+			continue
+		}
+		if worker != "" {
+			rowWorker, err := WorkerClaimOfRow(project, issue.Key, role, row)
+			if err != nil {
+				return nil, err
+			}
+			if rowWorker != worker {
+				continue
+			}
+		}
+		of = append(of, row)
+	}
+	return of, nil
+}
+
+// HandoffNamedBefore says whether handoff, the record a completion of role on issue by worker
+// names, is a record that worker named before: the last record of any row of its runs
+// (PhaseRow.LastHandoff over RowsOfWorker), at whichever step or task of the issue, not only the
+// row of the run the completion reports. Such a completion carries no handoff written since, which
+// the workflow refuses (HANDOFF_NOT_NEW) and the completion route reads no pull request for. Each
+// run of a step ends with a record its agent writes for it, so a record a row of the same agent
+// holds is the report of another run: one of a later step a return went back from, or one a late
+// report spent on a stopped step (the workflow's spendLateHandoff), whatever step of another task
+// the agent ran since. A record of another agent of the role is no record of worker's, and a new
+// record is in no row. worker is as RowsOfWorker takes it.
+func HandoffNamedBefore(rows []PhaseRow, issue Issue, role claim.Role, worker claim.Token, handoff string) (bool, error) {
+	runs, err := RowsOfWorker(rows, issue, role, worker)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(runs, func(run PhaseRow) bool { return run.LastHandoff == handoff }), nil
+}
+
 // rowOnEntry is role's row among rows that stands on entry, and whether one does: none for entry 0,
 // and at most one otherwise, since no two rows of a role stand on one entry (workflow's enter): the
 // run a completion serving that entry reports.

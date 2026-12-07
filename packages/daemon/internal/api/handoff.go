@@ -434,16 +434,24 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		returnTo = *req.ReturnTo
 		eventID += fmt.Sprintf(":%d", returnTo)
 	}
-	// The phase's last handoff is stored text, so what this completion reports is compared as the
-	// store would keep it (storetext.Text). The implementer's row is run.row, read above. A
-	// completion the route could not read GitHub for says so on its fact
-	// (intake.HandoffComplete.GitHubUnread), which the workflow holds to the record.
+	// A completion naming a record its claim named before, on any row of that claim's runs
+	// (record.HandoffNamedBefore), is refused by the workflow (HANDOFF_NOT_NEW), so no pull request
+	// is read for it. The phase's last handoff is stored text, so what this completion reports is
+	// compared as the store would keep it (storetext.Text). A completion the route could not read
+	// GitHub for says so on its fact (intake.HandoffComplete.GitHubUnread), which the workflow holds
+	// to the record.
 	githubUnread := false
-	if role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers &&
-		storetext.Text(reported) != run.row.LastHandoff {
-		var goesOn bool
-		if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
+	if role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers {
+		named, err := record.HandoffNamedBefore(position.rows, *issue, role, grant.Claim, storetext.Text(reported))
+		if err != nil {
+			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 			return
+		}
+		if !named {
+			var goesOn bool
+			if goesOn, githubUnread = s.implementationPullRequest(w, r, position, req.Commit, eventID); !goesOn {
+				return
+			}
 		}
 	}
 	// The rating rides the fact as the completion named it, beside whether the claim must rate,

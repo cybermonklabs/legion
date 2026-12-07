@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -158,10 +159,10 @@ func TestAMoveBackToAPhaseThatRunsTwiceReachesTheNearest(t *testing.T) {
 	assertWalksAt(t, pool, engine, root.Key, phase.Implementing, stepPlace(3))
 }
 
-// A return to a role's earlier step carries the record the role named last, as the first run of a
-// later step does. In `implementer:a reviewer implementer:a tester`, the tester fails naming step 1,
-// and agent a's completion of step 1 then names the record it wrote for step 3: it is refused
-// HANDOFF_NOT_NEW, and a record written anew is taken.
+// A return to a role's earlier step refuses the record its agent wrote for a later step, which
+// stands on that step's row (record.HandoffNamedBefore). In `implementer:a reviewer implementer:a
+// tester`, the tester fails naming step 1, and agent a's completion of step 1 then names the record
+// it wrote for step 3: it is refused HANDOFF_NOT_NEW, and a record written anew is taken.
 func TestAReturnToARolesEarlierStepRefusesTheRecordOfItsLaterStep(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -197,6 +198,57 @@ func TestAReturnToARolesEarlierStepRefusesTheRecordOfItsLaterStep(t *testing.T) 
 	}
 	if first := rolesRows(t, pool, root.Key, claim.RoleImplementer)[rowStep{"a", 1}]; first.HandoffRecord != "implement-4" {
 		t.Fatalf("step 1's row after the completion = %+v, want implement-4 recorded", first)
+	}
+}
+
+// A completion is refused a record its agent named before, whatever another agent of its role named
+// since (record.HandoffNamedBefore). In `implementer reviewer implementer reviewer`, its agents
+// named as register_plan names them (record.NameAgents), so step 4 runs as reviewer-2: reviewer-1
+// completes step 2 naming review-1 and the review approves; implementer-2 completes step 3,
+// reviewer-2 completes step 4 naming review-2, and its review's request for changes returns the
+// task to step 1. The implementer completes, and reviewer-1's completion of step 2 naming review-1
+// again is refused HANDOFF_NOT_NEW, and one naming review-3, written anew, is taken.
+//
+// Its control is the role-wide carry (stepRunRow's record read as record.PhaseRowOf(rows,
+// role).LastHandoff onto every row of a step, as before the carry went by worker), under which
+// step 2's row takes reviewer-2's review-2 over its own review-1, and review-1 is taken.
+func TestAnAgentIsRefusedARecordItNamedThoughAnotherAgentOfItsRoleNamedOneSince(t *testing.T) {
+	t.Parallel()
+	pool := migratedPool(t)
+	engine := returnEngine()
+	root := stepRoot(t, pool, phase.Admitted)
+	words, err := plan.ParseSteps("implementer reviewer implementer reviewer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedPlanSteps(t, pool, root.Key, root.Generation,
+		record.NameAgents(nil, nil, nil, planSteps(plan.Deployment{Roles: plan.BuiltinRoles()}, root.Key, root.Generation, "a", words)))
+	implementer, reviewer := agentToken(t, "implementer"), agentToken(t, "reviewer")
+	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
+	completesAs(t, pool, engine, claim.RoleImplementer, implementer, "implement", 1, "head")
+	completesAs(t, pool, engine, claim.RoleReviewer, reviewer, "review", 1, "head")
+	move(t, pool, engine, root.Key, TriggerReviewApproved, record.TaskPlace{}, record.PhaseRow{})
+	completesAs(t, pool, engine, claim.RoleImplementer, agentToken(t, "implementer-2"), "implement", 3, "head")
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(4))
+	completesAs(t, pool, engine, claim.RoleReviewer, agentToken(t, "reviewer-2"), "review", 2, "head")
+	move(t, pool, engine, root.Key, TriggerReviewRejected, stepPlace(1), record.PhaseRow{})
+	completesAs(t, pool, engine, claim.RoleImplementer, implementer, "implement", 4, "head")
+	assertWalksAt(t, pool, engine, root.Key, phase.Reviewing, stepPlace(2))
+
+	apply := applyFacts(t, pool, engine)
+	again := intake.HandoffComplete{Generation: 1, Issue: root.Key, Role: claim.RoleReviewer, Claim: reviewer, Summary: "done", Commit: "head",
+		HandoffRecord: "review-1", HandoffVersion: 1}
+	if result := apply("reviewer-1-names-review-1-again", again); result.Refusal == nil || result.Refusal.Code != "HANDOFF_NOT_NEW" {
+		t.Fatalf("reviewer-1's completion of step 2 naming its own review-1 again = %+v, want HANDOFF_NOT_NEW; step 2's row is %+v",
+			result.Refusal, rolesRows(t, pool, root.Key, claim.RoleReviewer)[rowStep{"a", 2}])
+	}
+	fresh := again
+	fresh.HandoffRecord, fresh.HandoffVersion = "review-3", 3
+	if result := apply("reviewer-1-anew", fresh); result.Refusal != nil {
+		t.Fatalf("reviewer-1's completion of step 2 naming a record written anew = %+v, want it taken", result.Refusal)
+	}
+	if two := rolesRows(t, pool, root.Key, claim.RoleReviewer)[rowStep{"a", 2}]; two.HandoffRecord != "review-3" {
+		t.Fatalf("step 2's row after the completion = %+v, want review-3 recorded", two)
 	}
 }
 

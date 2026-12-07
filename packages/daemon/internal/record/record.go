@@ -1639,10 +1639,12 @@ type PhaseRow struct {
 	// Summary is what the role reported with its completion, which the architect is told when the
 	// phase ends.
 	Summary string
-	// LastHandoff is the handoff record the role last named for a file-backed phase (a commit, on a
-	// row a daemon before the records last wrote, which no record id equals). Unlike HandoffRecord
-	// it survives the next phase's start, so a completion naming it again is known to carry no
-	// handoff written since.
+	// LastHandoff is the handoff record the row's agent last named for a file-backed phase (a
+	// commit, on a row a daemon before the records last wrote, which no record id equals): the
+	// row's own runs' record, or the one the entry that raised the row took from the agent's other
+	// rows, by the rule workflow's stepRunRow states. Unlike HandoffRecord it survives the next
+	// phase's start, so a completion naming the record any row of its agent holds is known to carry
+	// no handoff written since (HandoffNamedBefore).
 	LastHandoff string
 	// Decision is the review round's decision, on the reviewer's row: the newest review the
 	// reviewer's own review-App session (told from any other review-App session's by its Legion
@@ -1670,10 +1672,8 @@ type PhaseRow struct {
 	// an entry, so the first review of a re-admitted root, of a child run again and of an adopted
 	// member reads the whole change, and a review of an entry before the clear moves nothing,
 	// however late it is applied; a carried hand-over keeps its rows, and the commit with them.
-	// Where claims go by task (ClaimsByTask), the entry of a review step writes on the row it
-	// raises the commit the task's reviewer row raised last holds (workflow's stepRunRow), so a
-	// review step, at any place of its task, names the commit the newest deciding review of that
-	// task read, and no review of another task changes it.
+	// Each entry of a review step writes on the row it raises the commit it carries from the runs
+	// of the step's own agent, by the rule workflow's stepRunRow states.
 	// Empty until such a review, and on every row the release before the column wrote.
 	ReviewedHead string
 	// CompletedAt is when the workflow applied the role's completion of its current phase, zero until

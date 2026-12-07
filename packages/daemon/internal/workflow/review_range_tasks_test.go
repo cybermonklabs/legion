@@ -85,19 +85,29 @@ func (s *rangeRecords) Enqueue(context.Context, pgx.Tx, record.OutboxRow) error 
 	return nil
 }
 
-// rangeSteps is task's steps, one of each of roles in their order from place 1, each worked by its
-// role's n-th agent, named as roundSteps names them.
+// rangeReviewer is the key of the one agent that works the review steps of every task of the rig's
+// plan. A key's steps are one agent in every task (record.NameAgents), and plan.Supported refuses a
+// key only on two roles of one task (plan's stepReasons), so a plan can name one key in two tasks.
+const rangeReviewer = "r"
+
+// rangeSteps is task's steps, one of each of roles in their order from place 1: each review step
+// worked by the agent of the key rangeReviewer, which takes the role's own name as the first agent
+// of the role (record.NameAgents), and each other step by its role's n-th agent, named as
+// roundSteps names them.
 func rangeSteps(task string, n int, roles ...string) []record.PlanStep {
 	steps := make([]record.PlanStep, len(roles))
 	for i, role := range roles {
-		agent, typ := claim.Agent(role), plan.TypeReview
-		if n > 1 {
+		agent, key, typ := claim.Agent(role), "", plan.TypeReview
+		switch {
+		case role == "reviewer":
+			key = rangeReviewer
+		case n > 1:
 			agent = claim.Agent(fmt.Sprintf("%s-%d", role, n))
 		}
 		if role == "implementer" {
 			typ = plan.TypeImplementation
 		}
-		steps[i] = record.PlanStep{Task: task, Position: i + 1, Role: role, Type: typ, Agent: agent}
+		steps[i] = record.PlanStep{Task: task, Position: i + 1, Role: role, Type: typ, AgentKey: key, Agent: agent}
 	}
 	return steps
 }
@@ -111,9 +121,10 @@ type rangeRig struct {
 }
 
 // newRangeRig is roundKey running a plan of three tasks, so claims go by task
-// (record.ClaimsByTask): a, whose steps are aSteps, worked by each role's first agent, and b, whose
-// steps are `implementer reviewer`, worked by each role's second agent, each on a branch of its
-// own and standing at its first step, and c, which needs both and waits.
+// (record.ClaimsByTask): a, whose steps are aSteps, and b, whose steps are `implementer reviewer`,
+// b's implementer the role's second agent and the review steps of both the one agent of the key
+// rangeReviewer (rangeSteps), each task on a branch of its own and standing at its first step, and
+// c, which needs both and waits.
 func newRangeRig(t *testing.T, aSteps []record.PlanStep) *rangeRig {
 	t.Helper()
 	records := &rangeRecords{
@@ -232,33 +243,35 @@ func (r *rangeRig) decides(task, state, head string) {
 }
 
 // A review step is given the commit the newest deciding review of its own task read, among every
-// review step of that task, at any place, and a review of another task never changes it
-// (record.PhaseRow.ReviewedHead, which the raise of a review step's entry writes on the row it
-// raises where claims go by task, Engine.stepRunRow, and which the task the start stores names,
-// namingTheReviewRound). On roundKey's plan of several tasks, each start of a review step raises
-// its entry (Engine.enter) and each deciding review is the reviewer's own review of the entry that
-// stands, recorded on its row as the engine's review records it.
+// review step of that task, at any place, and a review of another task never changes it, though
+// one agent works the review steps of both tasks (record.PhaseRow.ReviewedHead, which the raise of
+// a review step's entry writes on the row it raises, Engine.stepRunRow, and which the task the
+// start stores names, namingTheReviewRound). On roundKey's plan of several tasks, whose review
+// steps are all the agent of one key (rangeReviewer), each start of a review step raises its entry
+// (Engine.enter) and each deciding review is the reviewer's own review of the entry that stands,
+// recorded on its row as the engine's review records it.
 //
-//   - (a) Tasks a and b are each `implementer reviewer`. a's reviewer requests changes at Xa, then
-//     b's reviewer, entered after that, at Xb, pushed after Xa. Each implementer pushes, and each
+//   - (a) Tasks a and b are each `implementer reviewer`. The reviewer requests changes on a at Xa,
+//     then on b, entered after that, at Xb, pushed after Xa. Each implementer pushes, and each
 //     review step starts again: the second review of a names Xa and the second review of b names
 //     Xb, and the first review of each names none.
 //   - (b) Task a is `implementer reviewer implementer reviewer`, the steps the phases rows key at
-//     places 2 and 4 (StepTask, StepPlace). a's review at place 2 approves X, b's review at Xb comes
-//     between, and the first run of a's review at place 4 names X.
-//   - (c) Then a's review at place 4 requests changes at Y, b's review at Z comes between, and the
-//     next run of a's review at place 4 names Y.
+//     places 2 and 4 (StepTask, StepPlace). a's review at place 2 approves X, the review of b at Xb
+//     comes between, and the first run of a's review at place 4 names X.
+//   - (c) Then a's review at place 4 requests changes at Y, the review of b at Z comes between, and
+//     the next run of a's review at place 4 names Y.
 //
 // A start for news of the reviewer of each task names the round its start's task names
 // (ReviewerTask), as every reader of the round reads the reviewer's row where the task stands.
 //
-// The faults it catches are the commit of the last review read and written for the issue, not for
-// the task (its control: stepRunRow's
-// `row.ReviewedHead = record.PhaseRowOf(record.RowsOfTask(rows, w.Task), role).ReviewedHead` with
-// `rows` in place of `record.RowsOfTask(rows, w.Task)`, under which the second review of a in (a)
-// names Xb); and the commit read for the place of the step, not for the task (its control: that
-// line's right side read as `phaseRowIn(rows, issue, w, role).ReviewedHead`, under which the first
-// run of the review of a at place 4 in (b) names none).
+// The faults it catches are the commit of the agent's newest review read across its tasks, not for
+// the step's task (its control: stepRunRow's override of the reviewer's commit where claims go by
+// task dropped, under which the first review of b in (a) names Xa and the second review of a names
+// Xb, the agent's newest commit, read on the other task); and the commit read for the place of the
+// step, not for the task (its control: that override's right side read as
+// `phaseRowIn(rows, issue, w, role).ReviewedHead`, under which the first run of the review of a at
+// place 4 in (b) names none). That the commit is the step's own agent's, never another agent's of
+// the role, is the rule TestEachAgentOfTheReviewerIsNamedOnlyTheCommitItsOwnReviewsRead holds.
 func TestEachTasksReviewGetsTheCommitOfItsOwnLastReview(t *testing.T) {
 	t.Parallel()
 	xa, xb, x, y, z := strings.Repeat("a", 40), strings.Repeat("b", 40), strings.Repeat("c", 40), strings.Repeat("d", 40),

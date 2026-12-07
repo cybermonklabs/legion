@@ -95,9 +95,9 @@ type completingRun struct {
 
 // run is the run that role's completion serving entry reports (completingRun), which the
 // completion route's entry fence and key read. The route reads from its row the phase entry the
-// row stands on (record.PhaseRow.Entry), whether the start that raised it moved the issue back
-// (record.PhaseRow.EntryMovedBack), and, of the implementer's row, the handoff record it last
-// named for a file-backed phase (record.PhaseRow.LastHandoff). Its other steps' entry is 0 for a
+// row stands on (record.PhaseRow.Entry) and whether the start that raised it moved the issue back
+// (record.PhaseRow.EntryMovedBack); whether the record a completion names is new is read from
+// every row of the completing claim (record.HandoffNamedBefore). Its other steps' entry is 0 for a
 // completion of no entry. p holds an issue.
 func (p completionPosition) run(role claim.Role, entry int64) (completingRun, error) {
 	row := record.CompletionRow(p.rows, *p.issue, role, entry, p.task, p.at, p.steps, p.merges)

@@ -528,12 +528,12 @@ func (e *Engine) lateReport(s TaskScope, row record.PhaseRow, fact intake.Handof
 	return intake.LateReportOfStoppedTask(issue.Key, w.Task, w.StoppedReason, at.Position, w.Steps[at.Position-1].Role, fact.HandoffRecord != "")
 }
 
-// spendLateHandoff keeps the handoff record fact names, a late report lateReport refused, as its
-// role's last one (record.PhaseRow.LastHandoff), and writes nothing else: the issue, its task and
-// the rest of the row stand as they were, and no movement is marked. The record counts as used, so
-// the step's next run is refused it (HANDOFF_NOT_NEW) and writes a handoff of its own, as the
-// refusal tells the agent. A report that names no record writes nothing. row is the role's phases
-// row as handoff read it in this transaction, which nothing has written since.
+// spendLateHandoff keeps the handoff record fact names, a late report lateReport refused, as the
+// last one of the row's agent (record.PhaseRow.LastHandoff), and writes nothing else: the issue,
+// its task and the rest of the row stand as they were, and no movement is marked. The record
+// counts as used, so the step's next run is refused it (HANDOFF_NOT_NEW) and writes a handoff of
+// its own, as the refusal tells the agent. A report that names no record writes nothing. row is
+// the role's phases row as handoff read it in this transaction, which nothing has written since.
 func (e *Engine) spendLateHandoff(ctx context.Context, tx pgx.Tx, fact intake.HandoffComplete, row record.PhaseRow) error {
 	if fact.HandoffRecord == "" || row.LastHandoff == fact.HandoffRecord {
 		return nil
