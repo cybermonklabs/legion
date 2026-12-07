@@ -146,7 +146,7 @@ func requireBaseAttributes(t *testing.T, database *store.Store, written []graphs
 		case schemanodes.KindAttribute:
 			read, found, err = graphstore.ReadNode[schemanodes.AttributeAttributes](ctx, database.Pool, node.Kind, node.ID)
 		default:
-			read, found, err = graphstore.ReadNode[graphstore.NoAttributes](ctx, database.Pool, node.Kind, node.ID)
+			read, found, err = graphstore.ReadNode[graphstore.AnyAttributes](ctx, database.Pool, node.Kind, node.ID)
 		}
 		if err != nil || !found {
 			t.Fatalf("read the %s node %s: found %t, %v", node.Kind, node.ID, found, err)

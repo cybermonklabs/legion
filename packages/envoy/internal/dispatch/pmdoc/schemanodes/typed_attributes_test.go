@@ -18,7 +18,10 @@ const futureAttributeKey = "future_attribute_key"
 func TestEverySupertagHasATypedStruct(t *testing.T) {
 	ctx := context.Background()
 	pool := storetest.Open(t).Pool
-	shapes := [...]graphstore.Attributes{graphstore.NoAttributes{}, SupertagAttributes{}, AttributeAttributes{}}
+	shapes := [...]graphstore.Attributes{
+		graphstore.NoAttributes{}, graphstore.LensAttributes{}, graphstore.RiskAttributes{}, graphstore.ConstraintAttributes{},
+		graphstore.LensKindAttributes{}, graphstore.InteractionAttributes{}, SupertagAttributes{}, AttributeAttributes{},
+	}
 	rows, err := pool.Query(ctx, `
 		select name from (
 			select id as name from graph_nodes where kind = 'supertag'
@@ -62,7 +65,8 @@ func TestEverySupertagHasATypedStruct(t *testing.T) {
 		case KindAttribute:
 			_, held, err = graphstore.ReadNode[AttributeAttributes](ctx, pool, node.Kind, node.ID)
 		default:
-			_, held, err = graphstore.ReadNode[graphstore.NoAttributes](ctx, pool, node.Kind, node.ID)
+			// Every other node is read into the struct graphstore holds for its supertag.
+			_, held, err = graphstore.ReadNode[graphstore.AnyAttributes](ctx, pool, node.Kind, node.ID)
 		}
 		if err != nil || !held {
 			t.Errorf("read %s/%s (supertag %s): held %t, %v", node.Kind, node.ID, node.Supertag, held, err)

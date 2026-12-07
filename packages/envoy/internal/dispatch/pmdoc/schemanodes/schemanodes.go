@@ -97,14 +97,14 @@ type AttributeAttributes struct {
 
 func (AttributeAttributes) HasSupertag(name string) bool { return name == KindAttribute }
 
-// Read builds the block schema from the store's nodes: every live supertag node that declares
-// itself a block type, with the attributes its `attribute_of` tuples name, in the order each
-// node records. The version is the highest its types carry, so a type added at a new version
-// raises the schema's own. Each attribute is declared under the name its node carries, the name
-// a document writes it under, and never under its store name: the node ask/answer_state is
-// ask's `state`, as blocks.json declares it. It names no node and no mark of the Proof schema:
-// the store holds the typed blocks alone, and pmdoc.Install takes the nodes and marks from the
-// build's own manifest.
+// Read builds the block schema from the store's nodes: every supertag node the store holds at
+// any state but gone that declares itself a block type, with the attributes its `attribute_of`
+// tuples name, in the order each node records. The version is the highest its types carry, so a
+// type added at a new version raises the schema's own. Each attribute is declared under the
+// name its node carries, the name a document writes it under, and never under its store name:
+// the node ask/answer_state is ask's `state`, as blocks.json declares it. It names no node and
+// no mark of the Proof schema: the store holds the typed blocks alone, and pmdoc.Install takes
+// the nodes and marks from the build's own manifest.
 //
 // It refuses a store holding no block type, since installing that would leave the server
 // unable to read a single typed block, and a node it cannot decode. Everything else it cannot
@@ -124,8 +124,8 @@ func Read(ctx context.Context, db Beginner) (pmdoc.BlockSchema, error) {
 	if err := tx.QueryRow(ctx, `
 		select max((attributes->>'version')::int)
 		from graph_nodes
-		where kind = $1 and state = $2 and coalesce((attributes->>'block_type')::boolean, false)
-	`, KindSupertag, graphstore.StateLive).Scan(&highest); err != nil {
+		where kind = $1 and state <> $2 and coalesce((attributes->>'block_type')::boolean, false)
+	`, KindSupertag, graphstore.StateGone).Scan(&highest); err != nil {
 		return pmdoc.BlockSchema{}, fmt.Errorf("read the block schema version: %w", err)
 	}
 	var version int
@@ -166,7 +166,7 @@ func read(ctx context.Context, q store.Queryer, version int, options []graphstor
 	var types []placed
 	value := pmdoc.BlockSchema{Version: version}
 	for _, node := range supertags {
-		if node.State != graphstore.StateLive {
+		if node.State == graphstore.StateGone {
 			continue
 		}
 		carried := node.Attributes.(SupertagAttributes)
@@ -203,58 +203,68 @@ func read(ctx context.Context, q store.Queryer, version int, options []graphstor
 	return value, nil
 }
 
-// readAttributeNodes answers every live attribute node by its address, so the tuples out of one
-// supertag are resolved without a read per attribute.
+// readAttributeNodes answers every attribute node the store holds (any state but gone) by its
+// address, so the tuples out of one supertag are resolved without a read per attribute.
 func readAttributeNodes(ctx context.Context, q store.Queryer, options []graphstore.AttributeReadOption) (map[string]AttributeAttributes, error) {
 	nodes, err := graphstore.NodesOfKind[AttributeAttributes](ctx, q, KindAttribute, options...)
 	if err != nil {
 		return nil, err
 	}
+	return heldAttributes(nodes), nil
+}
+
+// heldAttributes is what each of nodes, the attribute nodes of the store read as
+// AttributeAttributes, carries, by its address, leaving out a node the store holds gone.
+func heldAttributes(nodes []graphstore.Node) map[string]AttributeAttributes {
 	held := make(map[string]AttributeAttributes, len(nodes))
 	for _, node := range nodes {
-		if node.State != graphstore.StateLive {
+		if node.State == graphstore.StateGone {
 			continue
 		}
 		held[node.ID] = node.Attributes.(AttributeAttributes)
 	}
-	return held, nil
+	return held
 }
 
 // typeAttributes is one type's attributes, in the order the nodes record, read through the
 // `attribute_of` tuples pointing at its supertag. An attribute node the tuple names and the
-// store no longer holds live is left out, as the current set of a retracted tuple would be.
+// store holds gone, or no longer holds, is left out, as the current set of a retracted tuple
+// would be.
 func typeAttributes(ctx context.Context, q store.Queryer, name string, held map[string]AttributeAttributes) (pmdoc.BlockAttributes, error) {
 	tuples, err := graphstore.CurrentIn(ctx, q, KindSupertag, name, []string{TupleAttributeOf})
 	if err != nil {
 		return nil, err
 	}
-	type placed struct {
-		position  int
-		attribute pmdoc.BlockAttribute
-	}
-	var attributes []placed
+	var tied []string
 	for _, tuple := range tuples {
-		if tuple.FromKind != KindAttribute {
-			continue
+		if tuple.FromKind == KindAttribute {
+			tied = append(tied, tuple.FromID)
 		}
-		carried, live := held[tuple.FromID]
-		if !live {
-			continue
-		}
-		attributes = append(attributes, placed{position: carried.Position, attribute: pmdoc.BlockAttribute{
-			Name:                 carried.Name,
-			BlockAttributeSchema: carried.BlockAttributeSchema,
-		}})
 	}
-	sort.SliceStable(attributes, func(left, right int) bool {
-		if attributes[left].position != attributes[right].position {
-			return attributes[left].position < attributes[right].position
-		}
-		return attributes[left].attribute.Name < attributes[right].attribute.Name
-	})
-	declared := make(pmdoc.BlockAttributes, len(attributes))
-	for index, held := range attributes {
-		declared[index] = held.attribute
+	ordered := orderedAttributes(tied, held)
+	declared := make(pmdoc.BlockAttributes, len(ordered))
+	for index, attribute := range ordered {
+		declared[index] = pmdoc.BlockAttribute{Name: attribute.Name, BlockAttributeSchema: attribute.BlockAttributeSchema}
 	}
 	return declared, nil
+}
+
+// orderedAttributes is the attribute nodes of one type, the ids its `attribute_of` tuples come
+// from, in the order the nodes record - by position, then by name - leaving out an id held does
+// not hold: the order of a type's attributes in the block schema (typeAttributes) and among the
+// store's own types (StoreTypesIn) alike.
+func orderedAttributes(ids []string, held map[string]AttributeAttributes) []AttributeAttributes {
+	ordered := make([]AttributeAttributes, 0, len(ids))
+	for _, id := range ids {
+		if attribute, present := held[id]; present {
+			ordered = append(ordered, attribute)
+		}
+	}
+	sort.SliceStable(ordered, func(left, right int) bool {
+		if ordered[left].Position != ordered[right].Position {
+			return ordered[left].Position < ordered[right].Position
+		}
+		return ordered[left].Name < ordered[right].Name
+	})
+	return ordered
 }

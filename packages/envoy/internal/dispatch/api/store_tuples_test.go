@@ -335,7 +335,7 @@ func writtenNodes(t *testing.T, database *store.Store) []graphstore.Node {
 		case schemanodes.KindAttribute:
 			held, err = graphstore.NodesOfKind[schemanodes.AttributeAttributes](ctx, database.Pool, kind)
 		default:
-			held, err = graphstore.NodesOfKind[graphstore.NoAttributes](ctx, database.Pool, kind)
+			held, err = graphstore.NodesOfKind[graphstore.AnyAttributes](ctx, database.Pool, kind)
 		}
 		if err != nil {
 			t.Fatalf("read the %s nodes: %v", kind, err)
