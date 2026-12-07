@@ -17795,7 +17795,7 @@ console.log(JSON.stringify(args));
         );
 
         agent.push(directDispatchEnvelope("steer", "shell-command-copy-written"));
-        await replied(1);
+        await settled("the reply to the command", replied(1));
         const copy = fixture.deliveries.at(-1);
         if (copy === undefined) throw new Error("the agent was handed no copy of the report");
 
@@ -17811,7 +17811,7 @@ console.log(JSON.stringify(args));
           ...LOCAL_ENVOY_NOTICE,
           dispatchMessageId: DIRECT_MESSAGE_ID,
         });
-      }, 20_000);
+      });
 
       test("runs it in the directory the session's context names", async () => {
         const { agent, delivered, replied, replies, work } = await bootShellSession(
@@ -18767,7 +18767,7 @@ console.log(JSON.stringify(args));
           await until("the command to be running", () => existsSync(started));
           await moveHost(fixture, other);
           writeFileSync(go, "");
-          await replied(1);
+          await settled("the reply to the command", replied(1));
 
           // The reply names the session the person wrote to and is signed as it.
           expect(replies.map((reply) => reply.body.actor)).toEqual([
@@ -18787,7 +18787,7 @@ console.log(JSON.stringify(args));
           // afresh. The hold ends with the command's work, in the same run of microtasks as that
           // log line and with no I/O between, so one turn of the event loop after it runs that
           // end, and then one pass.
-          await ended.promise;
+          await settled("the log line of the delivery's end", ended.promise);
           await new Promise<void>((resolve) => setImmediate(resolve));
           await fixture.handlers.get("session_switch")?.(
             { reason: "new" },
@@ -18799,7 +18799,7 @@ console.log(JSON.stringify(args));
           stopSink();
           broker.stop();
         }
-      }, 30_000);
+      });
 
       // The same credential, on an accept Dispatch answers twice. The row above moves the host
       // after its one accept attempt has gone out, so that attempt traded before the move
