@@ -890,6 +890,7 @@
   - TestTheFirstPassOfAJustStartedProcessStartsAtTheNewestEvent  # 0.6 s
   - TestTheFixWritesEventsTheDaemonReads  # 0.4 s
   - TestTheFourCorrectionEventsCarryTheirBodiesAndTheirMarks  # 1.0 s
+  - TestTheGateAnswerAtAHead  # 1.5 s
   - TestTheGoingSweepEndsARunPastItsWindowOnce  # 0.3 s
   - TestTheIssueChildrenAnswerWhatMainsStatementDid  # 2.6 s
   - TestTheKeywordFillPausesWhileTheAnswersReadIsSlow  # 44.2 s
