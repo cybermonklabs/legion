@@ -3162,19 +3162,6 @@ What the operator does:
 
 - A file renamed, or edited on purpose in a way that changes no schema (a comment, say), whose schema the database already holds, takes the line the refusal names, alone on a line of its own and outside every literal; in a `-- pgmigrate:non-transactional` file it goes after the marker, which stays the first line, and the loader refuses a file whose marker stands on any other line, naming it, since such a file would run in a transaction.
   A replaces line accepts the database as it is.
-  An edit that changes the schema can take a replaces line only if every later release supports both schema histories.
-  In one history the database ran the earlier text, and in the other it ran the edit.
-  The edited file's header says how a release supports both, and its tests cover both histories.
-  Without that support, a database that ran the earlier text can lack the edit's tables or columns, so reset it as above.
-  `20261204090404_message_send_request_key` is such an edit.
-  Its new text creates `message_send_request_keys`, which holds a direct Send's request key.
-  Its first text added the column `messages.send_request_key` instead.
-  A database that ran the first text gets that table, and each key its column holds, from `20261206082611_message_send_request_keys_carry`, and keeps the column, which nothing reads.
-  `20261203165018_question_map_revisions` is such an edit too.
-  Its new text moves a message's revisions through the body of `messages_search_items_queue()`.
-  Its first text created two triggers on `messages` instead.
-  A database that ran the first text keeps those two triggers, and they move the same revisions.
-  The first text also created the triggers of nine other tables, in its one transaction; the new text creates none, and nine migrations after it, `20261203165019` to `20261203165027`, create those triggers, one table each, and on a database that ran the first text replace each with the same definition.
   The first replaces line names the identity the version first shipped with, and a later line goes after the ones there, in their order; the next boot accepts the row as it is.
   The line names a `<version>_<name>.up.sql` of the file's own version and 64 lower-case hex digits, and the loader refuses the whole set, naming the file and line, for a line that begins `-- replaces:` and is written any other way, and for one that Postgres reads as part of a string literal, a dollar-quoted body or a continued string, where it would declare nothing.
   A line ending in a carriage return, as a file with CRLF line endings has, is read without it.
@@ -3184,11 +3171,24 @@ What the operator does:
   It fails a head file whose first replaces line is not the base's first identity, a head file whose replaces lines do not begin with the base's, in the base's order, then one naming the base's file itself, name and checksum, since each of those is an identity or a text a database the base accepts may record, and a base file whose version the head no longer has a file of, each naming the lines to begin with, so the pull request that edits an applied migration, a comment included, meets the refusal before any database does.
   A revert of an edit is refused there too, since a database the edited release created applied the edit's text: the revert keeps the replaces lines.
 
-- `20261201141645_project_rank_order` is another edit that changes the schema and takes a replaces line, as the item above says.
+- An edit that changes the schema can take a replaces line only if every later release supports both schema histories.
+  In one history the database ran the earlier text, and in the other it ran the edit.
+  The edited file's header says how a release supports both, and its tests cover both histories.
+  Without that support, a database that ran the earlier text can lack the edit's tables or columns, so reset it as above.
+  `20261201141645_project_rank_order` is such an edit.
   Its new text creates `project_rank_orders`, the table of a project's delivery-rank setting, and each project that a create route makes gets its row there in the create's transaction, naming only the key, so the row holds the column's default.
   No read of this release takes the table, since Dispatch ranks every project by one board order, and the delivery-rank cutover stores `one_board_order` in every row for the release before ("Two builds at once", above, and `20261207062052`, below).
   Its first text added the column `projects.rank_order` instead.
   A database that ran the first text gets that table, and each value its column holds, from `20261206233626_project_rank_orders_carry`, and keeps the column, which no build of this release reads or writes, as the carry migration's header says.
+  `20261204090404_message_send_request_key` is such an edit too.
+  Its new text creates `message_send_request_keys`, which holds a direct Send's request key.
+  Its first text added the column `messages.send_request_key` instead.
+  A database that ran the first text gets that table, and each key its column holds, from `20261206082611_message_send_request_keys_carry`, and keeps the column, which nothing reads.
+  `20261203165018_question_map_revisions` is such an edit too.
+  Its new text moves a message's revisions through the body of `messages_search_items_queue()`.
+  Its first text created two triggers on `messages` instead.
+  A database that ran the first text keeps those two triggers, and they move the same revisions.
+  The first text also created the triggers of nine other tables, in its one transaction; the new text creates none, and nine migrations after it, `20261203165019` to `20261203165027`, create those triggers, one table each, and on a database that ran the first text replace each with the same definition.
 
 **The limit.**
 A release cannot accept a text it has never seen, so it refuses a database whose migration a later release applied from an edited text: a database that a later release created from empty when that release had edited a migration, and a production database that skipped the release which first shipped a migration, rolled back by hand to that release.
