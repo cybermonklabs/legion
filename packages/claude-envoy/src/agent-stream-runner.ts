@@ -1,14 +1,15 @@
-// The Agents page's live view of one Claude Code session (INFRA-1026): the mod's events as the
-// conversation, the two header frames read off the mod's own `$` calls, and the control subject a
-// viewer takes this session on. It is driven by the channel server (`./envoy-channel-server`),
-// which gives it the link and the session's NATS connection, and it reaches nothing of that
-// server's: a subject is a string, and every collaborator arrives as an option.
+// The Agents page's live Claude conversation, turn state and Stop control.
+// The channel server supplies the mod link, turn controller and NATS connection.
 import {
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_WATCH_INTERVAL_MS,
   type AgentStreamCommand,
   type AgentStreamControlMessage,
+  type AgentStreamInterrupt,
+  type AgentStreamInterruptAnswer,
   agentStreamFramesSubject,
+  parseAgentStreamInterruptAnswer,
 } from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
@@ -24,13 +25,14 @@ import {
 } from "./agent-stream-claude"
 import { rememberBounded, rememberBoundedEntry } from "./bounded-set"
 import type { ChannelConnection } from "./channel-topics"
+import { type ClaudeStop, NO_CLAUDE_STOP_PATH } from "./claude-stop"
 import {
   type ClaudeTranscriptFollower,
   followClaudeTranscriptEvents,
 } from "./claude-transcript-events"
 import { controlSubscription } from "./control-subscription"
 import type { waitForTranscript } from "./legion-claim"
-import type { PaneCardInbox } from "./legion-inbox"
+import type { BridgeTurn, PaneCardInbox } from "./legion-inbox"
 import type { ModLink } from "./mod-link"
 
 interface StepAnchor {
@@ -64,6 +66,25 @@ export const LIVE_VIEW_READ_FAILED = "the live view could not read this session'
  * rather than kept for the session's life.
  */
 const AGENT_STREAM_SEEN_ROWS_MAX = 512
+
+const INVALID_STOP_ANSWER = "Claude Code did not report a valid Stop outcome"
+
+function stopReason(reason: unknown): string {
+  if (typeof reason !== "string") return INVALID_STOP_ANSWER
+  const limit = AGENT_STREAM_LIMITS.stopReasonChars
+  let bounded = reason
+  if (reason.length > limit) {
+    let end = 0
+    let chars = 0
+    for (const char of reason) {
+      if (chars === limit) break
+      end += char.length
+      chars += 1
+    }
+    bounded = reason.slice(0, end)
+  }
+  return bounded.trim() === "" ? INVALID_STOP_ANSWER : bounded
+}
 
 export interface AgentStreamOptions {
   readonly link: ModLink
@@ -103,9 +124,12 @@ export interface AgentStreamOptions {
    *  rather than a person (`./agent-stream-claude`, `PANE_SEEDED_COMMAND`). */
   readonly isPane?: boolean
   readonly paneCards?: Pick<PaneCardInbox, "take" | "move">
+  /** The bridge or verified tmux controller; without one Stop is unavailable. */
+  readonly turnStop?: ClaudeStop
   readonly now?: () => number
-  /** Where a failure that must not stop the session is written: the server's stderr, through its
-   *  tell gate (`./stop-gates`), so a read the link's close at the stop ends says nothing. */
+  /** Where a line of the session's own is written: a failure that must not stop the session, and
+   *  the stop line of a press this stream answers without a stop. The server's stderr, through
+   *  its tell gate (`./stop-gates`), so a read the link's close at the stop ends says nothing. */
   readonly warn: (text: string) => void
   /**
    * Takes every event this stream reads, before the stream records it. The link's events have one
@@ -161,10 +185,9 @@ export interface AgentStreamRunner {
  *
  * The mod's events become messages on the shared publisher (`./agent-stream-claude`), and this
  * answers the viewer's control subject the way every Oh My Pi session does (`packages/pi-envoy`,
- * `pumpAgentStreamControl`): a message that is neither `replay` nor `watch` is ignored, the
- * replay answer is taken before the message arms anything, so a bare replay from a client that
- * never attached a viewer gets an empty history, and every message runs inside a guard, since
- * one throw out of the iterator would leave the session deaf until the resubscribe.
+ * `pumpAgentStreamControl`): replay is answered before it arms a viewer, so a bare replay from
+ * a client that never attached gets empty history. An interrupt uses the turn controller and
+ * arms no viewer.
  *
  * What differs from an Oh My Pi session is where the header's values come from. That host reads
  * its model, its levels and its commands out of its own memory; here they are three calls on the
@@ -174,7 +197,8 @@ export interface AgentStreamRunner {
  * publishes no settings and no commands, and its conversation stays empty.
  */
 export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner {
-  const { link, warn } = options
+  const { link, turnStop, warn } = options
+  const isPane = options.isPane === true
   const now = options.now ?? Date.now
   let session = options.sessionId
   let runtimeSession = options.followsSessionId
@@ -195,6 +219,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   const awaitingPosition = new Map<string, (string | StepAnchor)[]>()
   let order = 0
   const nextOrder = (): number => ++order
+  // The link can announce /clear before delivering the queued events that preceded it.
+  let observedSession = session
+  let turn: BridgeTurn | undefined
+  let lastTurnId: string | undefined
+  let discardedTurnId: string | undefined
   const control = controlSubscription({
     connection: options.connection,
     session: () => session,
@@ -202,6 +231,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     ...(options.liveView === undefined ? {} : { liveView: options.liveView }),
     warn,
     answer: answerControl,
+    interrupt: answerInterrupt,
   })
   const publisher = new AgentStreamPublisher({
     now,
@@ -247,7 +277,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     }
   }
   const stream = createClaudeAgentStream({
-    isPane: options.isPane === true,
+    isPane,
     now,
     record: (subject, message, streaming, dispatchId, source) => {
       let anchor: string | StepAnchor | undefined
@@ -380,6 +410,126 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       })
   }
 
+  function unavailableReason(): string | undefined {
+    const capability = turnStop?.capability
+    if (!isPane && !link.connected()) {
+      turn = undefined
+      if (capability?.stoppable === true) return "this session has no reachable Claude Code mod"
+    }
+    if (capability === undefined) return NO_CLAUDE_STOP_PATH
+    if (!capability.stoppable) return stopReason(capability.reason)
+    if (turn !== undefined) return undefined
+    return isPane
+      ? "this session has no current turn state from the Legion bridge"
+      : "this session has no current turn state from the Claude Code mod"
+  }
+
+  function publishTurn(): void {
+    if (control.stopped || options.liveView === false) return
+    const reason = unavailableReason()
+    const running =
+      turn?.running === true
+        ? { running: true as const, turnId: turn.turn }
+        : { running: false as const }
+    publisher.setTurn(
+      framesSubject(),
+      reason === undefined
+        ? { ...running, stoppable: true }
+        : { ...running, stoppable: false, reason },
+    )
+  }
+
+  function reportTurn(next: BridgeTurn | undefined): void {
+    if (!isPane && options.followsSessionId && observedSession !== session) return
+    if (next?.running === true) {
+      if (next.turn === discardedTurnId) return
+      lastTurnId = next.turn
+    }
+    turn = next
+    publishTurn()
+  }
+
+  function resetTurn(): void {
+    discardedTurnId = lastTurnId
+    if (turn?.running === true) turn = { running: false }
+    publishTurn()
+  }
+
+  function observeTurnEvent(event: ModEvent): void {
+    switch (event.kind) {
+      case "hello":
+        observedSession = event.sessionId
+        break
+      case "session-id":
+        observedSession = event.sessionId
+        if (!options.followsSessionId) resetTurn()
+        break
+      case "session-end":
+        if (!options.followsSessionId || observedSession === session) resetTurn()
+        break
+      case "turn-start":
+        if (options.followsSessionId && observedSession !== session) {
+          // A pane verification can repeat this event's id later.
+          discardedTurnId = event.turnId
+        } else if (turnStop?.watchTurns === undefined) {
+          reportTurn({ running: true, turn: event.turnId })
+        }
+        break
+      case "turn-complete":
+        if (turnStop?.watchTurns === undefined && turn?.running && turn.turn === event.turnId) {
+          reportTurn({ running: false })
+        }
+        break
+    }
+  }
+
+  async function answerInterrupt(
+    request: AgentStreamInterrupt,
+  ): Promise<AgentStreamInterruptAnswer> {
+    const v = AGENT_STREAM_PROTOCOL
+    const began = performance.now()
+    // A press answered here reaches no stop path, so its stop line is written here, in the
+    // shape `./claude-stop` writes the others in.
+    const logPress = (outcome: "cannot_stop" | "nothing"): void => {
+      const capability = turnStop?.capability
+      const path = capability?.stoppable === true ? capability.path : "none"
+      const ms = Math.round(performance.now() - began)
+      warn(
+        `stop ${JSON.stringify({ session, path, turn: request.turnId, outcome, withdrawn: [], ms })}`,
+      )
+    }
+    const reason = unavailableReason()
+    if (reason !== undefined) {
+      logPress("cannot_stop")
+      return { v, outcome: "cannot_stop", reason }
+    }
+    if (turnStop === undefined || turn?.running !== true || turn.turn !== request.turnId) {
+      logPress("nothing")
+      return { v, outcome: "nothing_to_stop" }
+    }
+    try {
+      const result = await turnStop.stopTurn(request.turnId)
+      switch (result.outcome) {
+        case "nothing":
+          return { v, outcome: "nothing_to_stop" }
+        case "cannot_stop":
+          return { v, outcome: "cannot_stop", reason: stopReason(result.reason) }
+        case "stopped": {
+          const answer = parseAgentStreamInterruptAnswer({
+            v,
+            outcome: "stopped",
+            withdrawn: result.withdrawn,
+          })
+          if (answer !== null) return answer
+          break
+        }
+      }
+    } catch (error) {
+      return { v, outcome: "cannot_stop", reason: stopReason(messageFor(error)) }
+    }
+    return { v, outcome: "cannot_stop", reason: INVALID_STOP_ANSWER }
+  }
+
   const publishSettings = (): void => {
     publisher.setSettings(framesSubject(), stream.settings(model, configRows))
   }
@@ -436,6 +586,8 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     replying: boolean,
     forSession: string,
   ): string | undefined {
+    // The mod link has no disconnect event; the viewer's watch also checks liveness.
+    publishTurn()
     refreshSettings()
     if (
       request.type === "replay" ||
@@ -482,9 +634,11 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       publishSettings()
     } else {
       publisher.reset()
+      resetTurn()
       viewerAttached = false
       reannounce = false
       commandsRefreshedOnWatchAt = Number.NEGATIVE_INFINITY
+      // Settings and commands still hold after the conversation resets.
       publishSettings()
       publishCommands()
     }
@@ -500,6 +654,14 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     moveTo(next)
   })
   follow()
+  if (!isPane && options.liveView !== false) {
+    link.onConnected(() => {
+      turn = undefined
+      publishTurn()
+    })
+  }
+  const unwatchTurn = options.liveView === false ? undefined : turnStop?.watchTurns?.(reportTurn)
+  publishTurn()
 
   const reading = (async (): Promise<void> => {
     for await (const event of link.events) {
@@ -510,6 +672,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       }
       if (event.kind === "append" && readTwice(event.uuid)) continue
       if (event.kind === "model") model = event.model
+      // Every event, before the gates below: the turn state follows the mod's own order,
+      // including the events a `/clear` keeps out of the new conversation.
+      if (!isPane && options.liveView !== false) observeTurnEvent(event)
       const paneCard =
         control.stopped || awaitsSessionEvent ? undefined : options.paneCards?.take(event)
       // The router tags ordinary rows before the stream records them, including a person's
@@ -565,6 +730,10 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
         }
       } finally {
         stopTranscript()
+        if (!isPane) {
+          turn = undefined
+          publishTurn()
+        }
       }
     })
     .catch((error: unknown) => {
@@ -588,11 +757,13 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
       control.stop()
       stopTranscript()
       options.paneCards?.move(undefined)
+      unwatchTurn?.()
     },
     useConnection(next: ChannelConnection): void {
       // A NATS reconnection changes where a frame goes, not which Claude transcript owns it.
       reannounce = true
       control.useConnection(next)
+      publisher.publishState(framesSubject())
     },
     sessionAdopted(previous: string, next: string): void {
       if (options.followsSessionId && session === previous) {
