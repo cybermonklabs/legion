@@ -22,8 +22,8 @@ import (
 const testSettingsTaken = true
 
 // testSettingRows are dispatchd-test's own rows of the settings table, the end-to-end tests'
-// settings, which init appends after the rows every build reads: `dispatchd-test settings` prints
-// them last, in this order, and the production build prints none of them. testSettingNames lists
+// settings, a group of their own ordered after every other group (Order 130): `dispatchd-test
+// settings` prints them last, in this order, and the production build prints none of them. testSettingNames lists
 // the same names, in the same order, for the production build's refusal
 // (TestTheTestSettingRowsAreTheRefusedNames).
 var testSettingRows = []setting{
@@ -98,9 +98,7 @@ var testSettingRows = []setting{
 		Description: "Loopback HTTP origin of a local test's RUM capture. Do not include credentials, a path other than `/`, a query or a fragment. Dispatch accepts this setting only with a loopback listener and either trusted-header identity or fenced dev sign-in. A valid override applies only when all four RUM settings are present and the site is supported. The browser never receives the override."},
 }
 
-func init() {
-	settings = append(settings, testSettingRows...)
-}
+var _ = declareSettingGroup(settingGroup{Order: 130, Settings: testSettingRows})
 
 // oidcDiscoveryRetryBound is the most DISPATCH_TEST_OIDC_DISCOVERY_RETRY may set: oidc's first
 // background wait after a failed discovery (1 s), the shorter of the two waits the setting
