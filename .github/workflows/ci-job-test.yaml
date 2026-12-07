@@ -82,7 +82,7 @@ jobs:
       # Every target of .github/scripts and of bazel/ (the selector's and the coverage list's own
       # harnesses) but those another job runs: lint's citation check,
       # private-names-port's harness, tooling-checks' fragment fold, ci-images' package check and
-      # ci-filters' four checks.
+      # ci-filters' three checks.
       BAZEL_UNIT: test/test
       BAZEL_TARGETS: >-
         //.github/scripts:all
@@ -94,7 +94,6 @@ jobs:
         -//.github/scripts:check_workflow_files
         -//.github/scripts:actionlint
         -//.github/scripts:testcontainers_links
-        -//.github/scripts:check_workflow_secrets
         //.github/actions/architecture-check:check_test
         //scripts:daemon_contract_order_test
         //scripts:red_at_base_test

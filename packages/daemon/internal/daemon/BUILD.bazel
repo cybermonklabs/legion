@@ -486,6 +486,8 @@ go_test(
         "notice_routing_test.go",
         "observed_state_test.go",
         "older_launcher_test.go",
+        "omphome_linux_test.go",
+        "omphome_other_test.go",
         "open_issue_never_suspended_test.go",
         "outbox_branch_pod_wait_test.go",
         "outbox_check_backoff_test.go",
@@ -685,6 +687,7 @@ go_test(
         "rig_smoke_live_test.go",
         "role_holder_publish_test.go",
         "role_holders_queued_again_test.go",
+        "role_holders_real_sessions_live_test.go",
         "role_prompt_rule_live_test.go",
         "roleconfig_test.go",
         "root_hears_main_paths_test.go",
@@ -941,7 +944,15 @@ go_test(
         "@io_k8s_client_go//kubernetes",
         "@io_k8s_client_go//kubernetes/typed/core/v1:core",
         "@io_k8s_client_go//rest",
-    ],
+    ] + select({
+        "@rules_go//go/platform:android": [
+            "@org_golang_x_sys//unix",
+        ],
+        "@rules_go//go/platform:linux": [
+            "@org_golang_x_sys//unix",
+        ],
+        "//conditions:default": [],
+    }),
 )
 
 # The race legs' first two groups of the package's tests (test_groups.bzl); daemon_test runs the rest.

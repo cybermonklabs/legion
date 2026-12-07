@@ -34,6 +34,18 @@ exports_files(
     ],
 )
 
+# The captured runs, shapes and GitHub answers under bazelci/testdata that the tests of
+# //tools/bazelci's packages read beside their own directory (`../testdata` or
+# `../../testdata`), each named in the data of that test. The glob stops at capture-ws and
+# capture-ext, the capture workspaces, which hold a BUILD.bazel and a MODULE.bazel of their own
+# and which no test reads.
+# keep
+filegroup(
+    name = "bazelci_testdata",
+    srcs = glob(["bazelci/testdata/**"]),
+    visibility = ["//tools/bazelci:__subpackages__"],
+)
+
 # The all_files of every package under this directory, for the tests that read the whole tree:
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
 # .github/scripts/ci-bazel-jobs.test.sh holds it to the packages under this directory.
@@ -42,6 +54,19 @@ filegroup(
     name = "tree",
     srcs = [
         ":all_files",
+        "//tools/bazelci/bep:all_files",
+        "//tools/bazelci/bucket:all_files",
+        "//tools/bazelci/bucket/bucketfake:all_files",
+        "//tools/bazelci/bytehours:all_files",
+        "//tools/bazelci/cmd/bazel-cache:all_files",
+        "//tools/bazelci/cmd/bazel-capture:all_files",
+        "//tools/bazelci/cmd/bazel-replay:all_files",
+        "//tools/bazelci/cmd/bazel-s3proxy:all_files",
+        "//tools/bazelci/cmd/bazel-sweep:all_files",
+        "//tools/bazelci/execlog:all_files",
+        "//tools/bazelci/github:all_files",
+        "//tools/bazelci/internal/shell:all_files",
+        "//tools/bazelci/s3record:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",
         "//tools/models/internal/checker:all_files",

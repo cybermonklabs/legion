@@ -253,6 +253,17 @@ exports_files(
 # keep
 exports_files(
     [
+        ".github/workflows/cache-upload.yaml",
+    ],
+    visibility = [
+        "//tools/bazelci/cmd/bazel-sweep:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
         ".gitignore",
     ],
     visibility = [
@@ -507,8 +518,9 @@ filegroup(
     visibility = ["//.github/scripts:__pkg__"],
 )
 
-# Every workflow, for the harnesses that read each of them (ci-ok's and the workflow secret
-# check's) and envoy-go-build's spec-check guard step (//.github/ci/jobs:envoy-go-build_steps).
+# Every workflow, for the harnesses that read each of them (ci-ok's, the router's, the workflow
+# file check's and actionlint's) and envoy-go-build's spec-check guard step
+# (//.github/ci/jobs:envoy-go-build_steps).
 # keep
 filegroup(
     name = "github_workflows",
@@ -1084,6 +1096,19 @@ filegroup(
         "//skills:all_files",
         "//tests/models:all_files",
         "//tools:all_files",
+        "//tools/bazelci/bep:all_files",
+        "//tools/bazelci/bucket:all_files",
+        "//tools/bazelci/bucket/bucketfake:all_files",
+        "//tools/bazelci/bytehours:all_files",
+        "//tools/bazelci/cmd/bazel-cache:all_files",
+        "//tools/bazelci/cmd/bazel-capture:all_files",
+        "//tools/bazelci/cmd/bazel-replay:all_files",
+        "//tools/bazelci/cmd/bazel-s3proxy:all_files",
+        "//tools/bazelci/cmd/bazel-sweep:all_files",
+        "//tools/bazelci/execlog:all_files",
+        "//tools/bazelci/github:all_files",
+        "//tools/bazelci/internal/shell:all_files",
+        "//tools/bazelci/s3record:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",
         "//tools/models/internal/checker:all_files",

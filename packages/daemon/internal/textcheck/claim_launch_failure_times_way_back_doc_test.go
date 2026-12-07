@@ -1,10 +1,6 @@
 package textcheck
 
-// This test reads the claim-launch-failure-times migration through migrations.WayBack, as the
-// other ways back of this package do, and the guide and the rollback files under ../../../.., so
-// those are its rows.
-//ci:reads docs/kubernetes.md `packages/daemon/internal/textcheck/waiting_line_texts_test.go#shippedText` reads it under ../../../.. for TestTheClaimLaunchFailureTimesWayBackIsOneTextInTheHeaderAndTheRollbackFile (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
-//ci:reads docs/rollbacks/*.md `packages/daemon/internal/textcheck/way_back_doc_test.go#shippedPages` reads them under ../../../.. (shippedText) for TestTheClaimLaunchFailureTimesWayBackIsOneTextInTheHeaderAndTheRollbackFile (through `packages/daemon/internal/textcheck/way_back_doc_test.go#wayBackBlockOfTheGuide`)
+// Reads docs/kubernetes.md and docs/rollbacks/*.md.
 
 import "testing"
 

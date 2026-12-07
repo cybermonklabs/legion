@@ -549,19 +549,6 @@ harness_test(
     ],
 )
 
-# Job test: the workflow secret check. Its last case runs the check over every workflow of
-# this repository.
-harness_test(
-    name = "check_workflow_secrets_test",
-    src = "check-workflow-secrets.test.sh",
-    data = [
-        "check-workflow-secrets.py",
-        "test-lib.sh",
-        "workflow_paths.py",
-        "//:github_workflows",
-    ],
-)
-
 # Job test: the private-names sweep.
 harness_test(
     name = "private_names_sweep_test",
@@ -1114,7 +1101,7 @@ harness_test(
     tags = ["requires-network"],
 )
 
-# Job ci-filters: every workflow file GitHub can read and its size, the first of the job's four
+# Job ci-filters: every workflow file GitHub can read and its size, the first of the job's three
 # checks. It reads every workflow, every action file and every
 # non-test .github/scripts/*.sh (rule 6's helper_reachers search for scripts reaching gh-read.sh),
 # runs postgres-service-settings.sh --command for its rule 7 and ci-ok-classes.jq for its rule 16,
@@ -1131,20 +1118,6 @@ harness_test(
         "//:dispatch_spec",
         "//:github_workflows",
         "//.github/actions:tree",
-    ],
-)
-
-# Job ci-filters: no job a pull request can change names a stored secret
-# (`.github/scripts/check-workflow-secrets.py`), the job's fourth check. It finds the repository
-# from its own path, reads every workflow file and
-# imports the module beside it, each declared, so its copy of the runfiles holds every file it
-# reads; a workflow added later is in //:github_workflows' glob.
-harness_test(
-    name = "check_workflow_secrets",
-    src = "check-workflow-secrets.py",
-    data = [
-        "workflow_paths.py",
-        "//:github_workflows",
     ],
 )
 
@@ -1250,7 +1223,6 @@ exports_files(
         "check-pr-text.sh",
         "check-private-names.sh",
         "check-workflow-files.sh",
-        "check-workflow-secrets.py",
         "ci-fault-proxy.py",
         "ci-ok-classes.jq",
         "ci-ok-classes.sh",

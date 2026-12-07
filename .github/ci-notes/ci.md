@@ -1058,9 +1058,9 @@ the others are, with its own label `lane:dispatch_browser`. The two lanes are tw
 each with an output of its own, and their checks carry the caller's id: `dispatch-browser-pr / shard (1)`
 on an ordinary pull request; `dispatch-browser / shard (1)` when the full lane is selected, on a
 labelled pull request or in the merge queue.
-`.github/ci-notes/ci.md#what-the-lane-input-reads` says what each lane runs. The reference rows are
+.github/ci-notes/ci.md#what-the-lane-input-reads says what each lane runs. The reference rows are
 the pull-request caller's second selection, run by its own shard legs and read by a merge job that
-gates nothing (`.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs`).
+gates nothing (.github/ci-notes/ci.md#the-reference-rows-run-on-the-pull-request-lanes-legs).
 If an issue names browser checks in its `ci_check` blocks, use only one browser lane.
 For `@pr` rows, use `dispatch-browser-pr / <job>` unless another check of the issue already needs the full lane.
 In that case, use `dispatch-browser / <job>` for those rows and keep `lane:dispatch_browser` on.
@@ -1866,6 +1866,12 @@ Biome and no install moves it. These facts set the pin, and a move of it reads e
   .github/scripts/check-biome-tree.test.sh copies the script into its fixtures rather than linking
   it. 2.6.9 is not the pin yet: on this tree it checks 6,740 files in place of 3,155 and reports
   2,787 errors.
+- 2.5.15's launcher, the `bin/biome` script that `bunx biome` runs and that starts the native
+  binary, exits 0 when a signal kills that binary: it takes its exit code from the child's exit
+  status, which is null then, so a crash reads as a pass (biomejs/biome#12233, fixed by #12251 in
+  2.6.0, though Biome's changelog lists it under 2.6.2). The repository patches the launcher with
+  that fix (`patches/@biomejs%2Fbiome@2.5.15.patch`) until the pin moves; a move to 2.6.0 or later
+  deletes the patch.
 - From 2.4.12 the diagnostic for a file over `files.maxSize` is a warning (`!`), not an info
   (`i`) (biomejs/biome#9980), which .github/scripts/check-biome-tree.sh reads
   (.github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error).
@@ -2825,7 +2831,7 @@ no row.
 The rows go to `$RUNNER_TEMP/go-test-events/cpu/` through `GO_CPU_DIR`, which a
 sandboxed test may write (`--sandbox_writable_path`), and "Upload the go test events" carries
 them.
-The same action reads each Go test target's `test.log` (`-test.v=test2json`) back into test2json
+The same action reads each Go test target's `test.log`, written under `-test.v=test2json`, back into test2json
 events beside them, one `*.jsonl` per target, so `go_cpu_record.py coverage` reads a Bazel run's
 events.
 A leg whose share of a unit holds no Go test target keeps no `*.jsonl`, and passes.
@@ -3360,9 +3366,9 @@ bucket again, and refuses its two list routes, with no active-sessions sample, w
 stand behind that copy. The job runs every scenario of the script: reread, interrupt (stop
 and restart), recreate-live (both shapes) and refuse.
 
-## The four checks the ci-filters job runs
+## The checks the ci-filters job runs
 
-Runs four workflow and repository checks as Bazel targets of the `ci-filters/ci-filters` unit
+Runs three workflow and repository checks as Bazel targets of the `ci-filters/ci-filters` unit
 (`.github/workflows/ci-job-ci-filters.yaml`):
 
 - `.github/scripts/check-workflow-files.sh` (rules 1 to 19, including `.github/scripts/ci_workflow_rules.py`),
@@ -3372,8 +3378,7 @@ Runs four workflow and repository checks as Bazel targets of the `ci-filters/ci-
 - `actionlint` 1.7.12 (with `.github/actionlint.yaml` and ShellCheck at warning severity).
 - `.github/scripts/testcontainers_links.py`, listing the commands and self-starting test binaries
   of the daemon and envoy modules so none links `testcontainers-go`.
-- `.github/scripts/check-workflow-secrets.py`, holding every workflow a pull request can change to
-  naming no stored secret.
+
 ## What the proof editor's offline proof shows
 
 The proof that no install of this repository fetches the proof editor's upstream sources over
@@ -3938,14 +3943,9 @@ at deep (32 min 21 s) and 10 at ci (4 min 5 s), the
 runs named in the comment above it. The last line of its step summary names the minutes and
 seconds the job had run, its timeout and the depth, so each run shows how near its limit it came.
 
-No job of the pair holds a private input: with Dispatch reading the run, the private input stays
-on Dispatch's side, where no branch's code reaches, and the jobs need no secret, no ID token, no
-tailnet and no broker. A push run runs the pushed branch's workflow files and code, and the log of
-a run of this public repository is public, so .github/scripts/check-workflow-secrets.py refuses a
-repository secret: each stored secret lives in an Environment that admits main alone, which a push
-run of a branch cannot read. Rule 19 (q) refuses in either file a read
-of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the
-results action, and check-workflow-secrets.py passes over both files with no exemption.
+No job of the pair holds a private input: with Dispatch reading the run, the private input stays on Dispatch's side, where no branch's code reaches, and the jobs need no secret, no ID token, no tailnet and no broker.
+A push run runs the pushed branch's workflow files and code, and the log of a run of this public repository is public, so each stored secret lives in an Environment that admits main alone, which a push run of a branch cannot read.
+Rule 19 (q) refuses in either file a read of the secrets context, a grant of id-token: write, and a step of the Tailscale action or of the results action.
 
 What stays the same: a branch's test code still runs in the job that writes the report, and can
 still print a false verdict, as it could when the job wrote its results through the broker. The

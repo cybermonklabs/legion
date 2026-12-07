@@ -364,7 +364,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
-      # merge-group-entries.sh#base_seconds bounds the base fetch, as the base step is bounded.
+      # `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base fetch, as the base step is bounded.
       - name: Check this change against every approved or queued priority pull request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -955,7 +955,7 @@ jobs:
       job: envoy-refill
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#the-four-checks-the-ci-filters-job-runs
+  # why: .github/ci-notes/ci.md#the-checks-the-ci-filters-job-runs
   ci-filters:
     needs: changes
     if: needs.changes.outputs.ci_filters == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
