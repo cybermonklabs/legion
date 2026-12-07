@@ -110,12 +110,16 @@ type Inputs struct {
 	Limits     capacity.LimitManifest
 }
 
-// Report is the comparison of one stream: its mode, each group of rows, and the mode's verdict:
-// fail where any group fails, else incomplete where any group could not compare, else pass.
+// Report is the comparison of one stream: its mode, each group of rows, the mode's verdict (fail
+// where any group fails, else incomplete where any group could not compare, else pass), the
+// recorded-run counts of each repository's recorded evidence the mode evaluated or used, and, in
+// simulated historical mode, the job report.
 type Report struct {
-	Mode    string
-	Groups  []Group
-	Verdict string
+	Mode      string
+	Groups    []Group
+	Verdict   string
+	Revisions []RevisionCounts
+	Jobs      *JobReport
 }
 
 // Group is one group of a report's rows, with its verdict: fail where any row fails, else
@@ -190,27 +194,39 @@ func (g *Group) settle() {
 	g.Verdict = verdictOf(verdicts...)
 }
 
-// Compare is the comparison of stream s with the raw record in: in recorded-schedule mode its
-// scheduling (RecordedScheduling), and in every mode its API use (API). It refuses a stream of no
-// known mode and a raw reference line whose inventory origin is not the collected start of its job.
+// Compare is the comparison of stream s with the raw record in: its scheduling, in recorded-schedule
+// mode (RecordedScheduling) and in simulated historical mode (HistoricalScheduling, beside its job
+// report, JobReportOf); its intrinsic work in both simulated modes (Intrinsic); in every mode its
+// API use (API); and the recorded-run counts of the evidence its mode evaluated or used
+// (RevisionCountsOf). It refuses a stream of no known mode and a raw reference line whose inventory
+// origin is not the collected start of its job.
 func Compare(in Inputs, s Stream) (Report, error) {
 	if s.Mode != modeRecordedSchedule && s.Mode != modeSimulatedHistorical && s.Mode != modeCandidate {
 		return Report{}, fmt.Errorf("the stream's mode %q is none of %s, %s and %s", s.Mode, modeRecordedSchedule, modeSimulatedHistorical, modeCandidate)
 	}
-	var groups []Group
-	if s.Mode == modeRecordedSchedule {
-		groups = append(groups, RecordedScheduling(in, s))
+	report := Report{Mode: s.Mode}
+	switch s.Mode {
+	case modeRecordedSchedule:
+		report.Groups = append(report.Groups, RecordedScheduling(in, s))
+	case modeSimulatedHistorical:
+		jobs := JobReportOf(in, s)
+		report.Groups = append(report.Groups, HistoricalScheduling(in, s))
+		report.Jobs = &jobs
+	}
+	if s.Mode != modeRecordedSchedule {
+		report.Groups = append(report.Groups, Intrinsic(in, s))
 	}
 	api, err := API(in, s)
 	if err != nil {
 		return Report{}, err
 	}
-	groups = append(groups, api)
-	verdicts := make([]string, len(groups))
-	for i, g := range groups {
+	report.Groups = append(report.Groups, api)
+	verdicts := make([]string, len(report.Groups))
+	for i, g := range report.Groups {
 		verdicts[i] = g.Verdict
 	}
-	return Report{Mode: s.Mode, Groups: groups, Verdict: verdictOf(verdicts...)}, nil
+	report.Verdict, report.Revisions = verdictOf(verdicts...), RevisionCountsOf(in, s)
+	return report, nil
 }
 
 // runClass is a (workflow, event) class of one repository's runs.
@@ -239,15 +255,7 @@ type jobKey struct {
 // so does an instance the record holds no job of.
 func RecordedScheduling(in Inputs, s Stream) Group {
 	g := Group{Name: GroupScheduling}
-	checked := map[string]map[int64]selection.RunSelection{}
-	for _, event := range in.Selection.Events {
-		if checked[event.Repository] == nil {
-			checked[event.Repository] = map[int64]selection.RunSelection{}
-		}
-		for _, run := range event.Runs {
-			checked[event.Repository][run.Run] = run
-		}
-	}
+	checked := checksOf(in.Selection)
 	within := func(t time.Time) bool { return !t.Before(s.From) && t.Before(s.End) }
 	recorded, replayed := map[runClass]int64{}, map[runClass]int64{}
 	var triggers []Row
@@ -359,7 +367,7 @@ func triggerRow(repository string, run raw.Run, checked map[int64]selection.RunS
 	case check.Status == selection.StatusFault:
 		row.Verdict, row.Reason = VerdictFail, "the workflow at its proven revision would not start it: "+check.Reason
 	default:
-		row.Verdict, row.Reason = VerdictIncomplete, fmt.Sprintf("its check is %s: %s", check.Status, check.Reason)
+		row.Verdict, row.Reason = VerdictIncomplete, checkReason(check)
 	}
 	return row
 }

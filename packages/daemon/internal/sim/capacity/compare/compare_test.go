@@ -1,11 +1,16 @@
 package compare_test
 
+//ci:reads packages/daemon/internal/sim/capacity/selection/testdata/provenance/* the historical-mode tests read cr-select's captured runs, jobs, workflow files and bounds
+//ci:reads packages/daemon/internal/sim/raw/testdata/captured/github/timeline-6097.json TestARunWhoseWorkflowIsAbsentAtItsHeadPassesBothHistoricalModes reads the review that started run 46195915320
+
 import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -532,27 +537,46 @@ func shifted(after time.Duration) []play {
 }
 
 // simulatedStream is the product's simulated-historical play of the fixture's two traced jobs: one
-// instance of job 71001 and one of job 72001, each started after its source's recorded start, each
-// placed from templates on its own simulated clock (capacity.TraceSet.Place under simulated
-// historical mode, its requests' parts from their steps), with the run's accounting under bg and
-// limits.
-func simulatedStream(t *testing.T, in capacity.Inputs, templates *export, after time.Duration, bg capacity.BackgroundManifest, limits capacity.LimitManifest) compare.Stream {
+// instance of job 71001 and one of job 72001, each ready and started after its source's recorded
+// start and run for its source's recorded time (neither has a wait step), each placed from
+// templates on its own simulated clock (capacity.TraceSet.Place under simulated historical mode,
+// its requests' parts from their steps), with the run's accounting under bg and limits, and each
+// record of extra after them, which a repository other than acme/widgets is the subject of where it
+// names a job.
+func simulatedStream(t *testing.T, in capacity.Inputs, templates *export, after time.Duration, bg capacity.BackgroundManifest, limits capacity.LimitManifest,
+	extra ...sim.CapacityEvent) compare.Stream {
 	t.Helper()
 	report := &sim.CapacityReport{Mode: sim.ModeSimulatedHistorical}
 	for _, source := range []struct {
 		run, job      int64
 		event         string
 		revision      string
+		name          string
+		matrix        []sim.MatrixValue
 		recordedStart time.Time
-	}{{7001, 71001, "pull_request", revisionA, startA}, {7002, 72001, "merge_group", revisionB, startB}} {
+		recorded      time.Duration
+	}{
+		{7001, 71001, "pull_request", revisionA, "build", nil, startA, 5 * time.Minute},
+		{7002, 72001, "merge_group", revisionB, "build (ubuntu-24.04)", []sim.MatrixValue{{Key: "os", Value: "ubuntu-24.04"}}, startB, 10 * time.Minute},
+	} {
 		id := "copy-1/run-" + strconv.FormatInt(source.run, 10)
 		start := source.recordedStart.Add(after)
+		job := func(ended time.Time) *sim.JobRecord {
+			record := &sim.JobRecord{Instance: id + "/build", Attempt: id + "/1", Workflow: ciWorkflow, Key: "build", Name: source.name, Matrix: source.matrix,
+				ReadyAt: start, StartedAt: start, EndedAt: ended, Source: &sim.JobSource{RunID: source.run, RunAttempt: 1, JobID: source.job}}
+			if !ended.IsZero() {
+				record.Outcome = "success"
+			}
+			return record
+		}
 		report.Events = append(report.Events,
 			sim.CapacityEvent{Kind: sim.EventWorkflowCreated, At: start.Add(-time.Minute), Repo: repo, Run: &sim.RunRecord{Run: id, Attempt: id + "/1", Number: 1,
 				Event: source.event, Workflow: ciWorkflow, Revision: source.revision, SourceRun: source.run}},
-			sim.CapacityEvent{Kind: sim.EventJobStarted, At: start, Repo: repo, Job: &sim.JobRecord{Instance: id + "/build", Attempt: id + "/1", Workflow: ciWorkflow,
-				Key: "build", StartedAt: start, Source: &sim.JobSource{RunID: source.run, RunAttempt: 1, JobID: source.job}}})
+			sim.CapacityEvent{Kind: sim.EventJobReady, At: start, Repo: repo, Job: job(time.Time{})},
+			sim.CapacityEvent{Kind: sim.EventJobStarted, At: start, Repo: repo, Job: job(time.Time{})},
+			sim.CapacityEvent{Kind: sim.EventJobEnded, At: start.Add(source.recorded), Repo: repo, Job: job(start.Add(source.recorded))})
 	}
+	report.Events = append(report.Events, extra...)
 	o, manifestDigest, bindingsDigest := templates.read(t)
 	set, err := capacity.BindTraces(in, o.Manifest, manifestDigest, o.Bindings, bindingsDigest, selection.WorkloadHistorical)
 	if err != nil {
@@ -1713,5 +1737,1282 @@ func TestReaderWindowsStayOutOfRecordedComparisons(t *testing.T) {
 		if plain.Verdict != compare.VerdictPass {
 			t.Errorf("%s: the stream is %s", row.name, plain.Verdict)
 		}
+	}
+}
+
+// The historical modes' fixtures. legionRepo is the repository of cr-select's captured provenance
+// fixtures (../selection/testdata/provenance/CAPTURED.md), whose runs, jobs, workflow files and
+// bounds these tests read as the capacity input holds them.
+const legionRepo = "cybermonklabs/legion"
+
+func provenanceFile(t *testing.T, name string) []byte {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "selection", "testdata", "provenance", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return data
+}
+
+func capturedRun(t *testing.T, id int64) raw.Run {
+	t.Helper()
+	run, err := raw.ParseRun(provenanceFile(t, fmt.Sprintf("run-%d.json", id)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+// capturedJobs is every job of run id's captured jobs listing: one page, or `--paginate --slurp`'s
+// array of pages.
+func capturedJobs(t *testing.T, id int64) []raw.Job {
+	t.Helper()
+	data := bytes.TrimSpace(provenanceFile(t, fmt.Sprintf("jobs-%d.json", id)))
+	pages := []json.RawMessage{data}
+	if data[0] == '[' {
+		pages = nil
+		if err := json.Unmarshal(data, &pages); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out []raw.Job
+	for _, page := range pages {
+		_, jobs, err := raw.ParseJobs(page)
+		if err != nil {
+			t.Fatalf("the jobs of run %d: %v", id, err)
+		}
+		out = append(out, jobs...)
+	}
+	return out
+}
+
+// capturedRepository is legionRepo, a project repository, holding each captured run named with its
+// captured jobs.
+func capturedRepository(t *testing.T, runs ...int64) *raw.CapacityRepository {
+	t.Helper()
+	r := &raw.CapacityRepository{Coverage: &raw.CapacityCoverage{Repository: legionRepo}, DefaultBranch: "main", Jobs: map[int64][]raw.Job{}}
+	for _, id := range runs {
+		r.Runs = append(r.Runs, capturedRun(t, id))
+		r.Jobs[id] = capturedJobs(t, id)
+	}
+	return r
+}
+
+// withRepository is in with one more repository, its runs' provenance as given.
+func withRepository(in capacity.Inputs, name string, r *raw.CapacityRepository, provenance ...selection.Provenance) capacity.Inputs {
+	out := in
+	out.Repositories, out.Selection = maps.Clone(in.Repositories), maps.Clone(in.Selection)
+	out.Repositories[name] = r
+	out.Selection[name] = &selection.Facts{Provenance: provenance, Paths: []selection.RunPaths{}}
+	return out
+}
+
+// exactAt is the provenance of a run of repository whose workflow revision is proven exact.
+func exactAt(repository string, run raw.Run, revision string) selection.Provenance {
+	return selection.Provenance{Repository: repository, Run: run.ID, Attempt: run.Attempt, Event: run.Event, Workflow: run.Path, Status: selection.Exact,
+		WorkflowRevision: &selection.Revision{Commit: revision, Source: "controlled"}}
+}
+
+// boundFixture is a real source-(4) row of cr-select's, written from a clone with CAPTURED.md's
+// commands: the run, its event, the activity entries of its base and head branches, each candidate
+// tip's merged tree, the blob of each input there and each blob's bytes.
+type boundFixture struct {
+	Run        int64          `json:"run"`
+	Workflow   string         `json:"workflow"`
+	Event      string         `json:"event"`
+	Action     string         `json:"action"`
+	Label      *string        `json:"label"`
+	Number     int            `json:"number"`
+	Head       string         `json:"head"`
+	HeadBranch string         `json:"head_branch"`
+	Branch     string         `json:"branch"`
+	CreatedAt  time.Time      `json:"created_at"`
+	Activity   []raw.Activity `json:"activity"`
+	ForkPoint  *struct {
+		MergeBase    string   `json:"merge_base"`
+		FirstParents []string `json:"first_parents"`
+	} `json:"fork_point"`
+	Candidates []struct {
+		Tip        string `json:"tip"`
+		MergedTree string `json:"merged_tree"`
+		Clean      bool   `json:"clean"`
+	} `json:"candidates"`
+	Files      map[string]map[string]string `json:"files"`
+	Blobs      map[string]string            `json:"blobs"`
+	Controlled bool                         `json:"controlled"`
+}
+
+func readBound(t *testing.T, name string) boundFixture {
+	t.Helper()
+	var f boundFixture
+	if err := json.Unmarshal(provenanceFile(t, name), &f); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	return f
+}
+
+// boundRepository answers a proof's git questions from a bound fixture's captured answers alone.
+type boundRepository struct{ f boundFixture }
+
+var errNotCaptured = errors.New("the captured bound holds no answer to this")
+
+func (b boundRepository) HasCommit(string) (bool, error)              { return false, errNotCaptured }
+func (b boundRepository) Parents(string) ([]string, error)            { return nil, errNotCaptured }
+func (b boundRepository) OnFirstParents(string, string) (bool, error) { return false, errNotCaptured }
+func (b boundRepository) Tree(string) (string, error)                 { return "", errNotCaptured }
+func (b boundRepository) ChangedPaths(string, string) ([]string, error) {
+	return nil, errNotCaptured
+}
+func (b boundRepository) CommitTree(string, []string, string, time.Time) (string, error) {
+	return "", errNotCaptured
+}
+func (b boundRepository) ReverseApply(string, string, string, string, time.Time) (string, bool, error) {
+	return "", false, errNotCaptured
+}
+func (b boundRepository) ListTree(string, string) (map[string]string, bool, error) {
+	return nil, false, errNotCaptured
+}
+
+func (b boundRepository) MergeBase(head, _ string) (string, bool, error) {
+	if b.f.ForkPoint == nil || head != b.f.Head {
+		return "", false, errNotCaptured
+	}
+	return b.f.ForkPoint.MergeBase, true, nil
+}
+
+func (b boundRepository) FirstParents(string, string, time.Time) ([]string, error) {
+	if b.f.ForkPoint == nil {
+		return nil, errNotCaptured
+	}
+	return b.f.ForkPoint.FirstParents, nil
+}
+
+func (b boundRepository) MergeTree(base, head string) (string, bool, error) {
+	for _, c := range b.f.Candidates {
+		if c.Tip == base && head == b.f.Head {
+			return c.MergedTree, c.Clean, nil
+		}
+	}
+	return "", false, errNotCaptured
+}
+
+func (b boundRepository) Blob(tree, path string) (string, bool, error) {
+	files, held := b.f.Files[tree]
+	if !held {
+		return "", false, errNotCaptured
+	}
+	blob, held := files[path]
+	return blob, held, nil
+}
+
+func (b boundRepository) Contents(blob string) ([]byte, error) {
+	content, held := b.f.Blobs[blob]
+	if !held {
+		return nil, errNotCaptured
+	}
+	return []byte(content), nil
+}
+
+// provenOver is the provenance cr-select's source-(4) proof gives run from the bound fixture f, its
+// captured answers alone: each candidate's selection is the workflow's for the run's labeled pull
+// request event, and the bound opens at the head's push.
+func provenOver(t *testing.T, run raw.Run, f boundFixture) selection.Provenance {
+	t.Helper()
+	ev := selection.Event{Repository: legionRepo, Name: f.Event, Action: f.Action, Ref: fmt.Sprintf("refs/pull/%d/merge", f.Number), SHA: f.Head,
+		RunID: strconv.FormatInt(f.Run, 10), Attempt: 1, Branch: f.Branch, BranchRead: true,
+		Payload: map[string]any{"action": f.Action, "repository": map[string]any{"default_branch": "main"},
+			"pull_request": map[string]any{"number": float64(f.Number), "draft": false, "labels": []any{},
+				"head": map[string]any{"repo": map[string]any{"id": float64(1)}}, "base": map[string]any{"repo": map[string]any{"id": float64(1)}},
+				"changed_files": float64(1), "additions": float64(1), "deletions": float64(0)}}}
+	if f.Label != nil {
+		ev.Payload["label"] = map[string]any{"name": *f.Label}
+	}
+	req := selection.BoundRequest{Repository: legionRepo, Run: run, Workflow: f.Workflow, Kind: selection.BoundMergeRef, Branch: f.Branch, Head: f.Head,
+		Closes: f.CreatedAt, Activity: f.Activity, Git: boundRepository{f}, Controlled: f.Controlled,
+		Evaluate: func(files selection.Files, set selection.InputSet) selection.Selection {
+			return selection.Select(selection.Request{Workflow: f.Workflow, Revision: set.Tree, Event: ev, Files: files})
+		}}
+	for i := range f.Activity {
+		a := &f.Activity[i]
+		if a.Ref == "refs/heads/"+f.HeadBranch && a.After == f.Head && !a.At.After(f.CreatedAt) {
+			req.Opens, req.OpensBy, req.OpenedBy = a.At, selection.OpensAtHeadPush, a
+		}
+	}
+	if req.OpenedBy == nil {
+		req.OpensBy = selection.OpensAtForkPoint
+	}
+	proof := selection.ProveBound(req)
+	p := selection.Provenance{Repository: legionRepo, Run: run.ID, Attempt: run.Attempt, Event: run.Event, Workflow: run.Path, Status: proof.Status,
+		PullRequest: f.Number, PullRequestHead: &selection.Revision{Commit: run.HeadSHA, Source: selection.SourceHeadSHA}, Proof: &proof}
+	if proof.Status == selection.Incomplete {
+		p.Reason, p.Detail = proof.Reason, proof.Detail
+	}
+	return p
+}
+
+// controlledPositive is a controlled input built from captured raw inputs: the controlled bound of
+// run 45766172009 (bound-controlled.json: its captured run and activity, with one controlled main
+// tip at 06:05:00), whose controlled candidate's e2e.yaml is the real blob 61cc673f with one comment
+// line added, a second, explicitly distinct input set whose selection is the real one's.
+func controlledPositive(t *testing.T) boundFixture {
+	t.Helper()
+	f := readBound(t, "bound-controlled.json")
+	observed := readBound(t, "bound-45766172009.json").Candidates[0].MergedTree
+	real := f.Blobs[f.Files[observed][f.Workflow]]
+	content := real + "# A controlled comment: this input set is distinct from the observed one and selects the same jobs.\n"
+	blob := raw.BlobSHA([]byte(content))
+	for _, c := range f.Candidates {
+		if c.MergedTree != observed {
+			delete(f.Blobs, f.Files[c.MergedTree][f.Workflow])
+			f.Files[c.MergedTree][f.Workflow] = blob
+		}
+	}
+	f.Blobs[blob] = content
+	return f
+}
+
+// historicalStream is the simulated-historical stream of in, simulatedStream's instances 1 s after
+// their sources with each record of extra.
+func historicalStream(t *testing.T, in capacity.Inputs, extra ...sim.CapacityEvent) compare.Stream {
+	t.Helper()
+	return simulatedStream(t, in, fixtureExport(t), time.Second, background(t), fixtureLimits(t), extra...)
+}
+
+// historicalReport and scheduleReport are the comparisons of in's simulated-historical stream
+// (historicalStream) and of its recorded-schedule stream (recordedStream) with in's raw record.
+func historicalReport(t *testing.T, in capacity.Inputs, extra ...sim.CapacityEvent) compare.Report {
+	t.Helper()
+	return compared(t, inputsOf(t, in, fixtureExport(t), fixtureExport(t), background(t), fixtureLimits(t)), historicalStream(t, in, extra...))
+}
+
+func scheduleReport(t *testing.T, in capacity.Inputs) compare.Report {
+	t.Helper()
+	return compared(t, inputsOf(t, in, fixtureExport(t), fixtureExport(t), background(t), fixtureLimits(t)),
+		recordedStream(t, in, fixtureExport(t), background(t), fixtureLimits(t)))
+}
+
+// arrivalOf is a copy's ready arrival of repository's pull request.
+func arrivalOf(repository string, pull int, copyID string, at time.Time) sim.CapacityEvent {
+	return sim.CapacityEvent{Kind: sim.EventReadyArrival, At: at, Repo: repository, Copy: copyID,
+		Arrival: &sim.ArrivalRecord{SourcePR: repository + "#" + strconv.Itoa(pull), ReadyAt: at}}
+}
+
+// runOf is the creation of a stream run of repository, identity id, of copyID and group ("" for
+// none), of workflow on event, following the recorded run source.
+func runOf(repository, copyID, id, group, workflow, event string, source int64, at time.Time) sim.CapacityEvent {
+	return sim.CapacityEvent{Kind: sim.EventWorkflowCreated, At: at, Repo: repository, Copy: copyID,
+		Run: &sim.RunRecord{Run: id, Attempt: id + "|1", Number: 1, Group: group, Event: event, Workflow: workflow, SourceRun: source}}
+}
+
+func requireMode(t *testing.T, r compare.Report, verdict string) {
+	t.Helper()
+	if r.Verdict == verdict {
+		return
+	}
+	var b strings.Builder
+	for _, g := range r.Groups {
+		fmt.Fprintf(&b, "%s [%s]:\n%s", g.Name, g.Verdict, rowsText(g.Rows))
+	}
+	t.Fatalf("the mode is %s, want %s:\n%s", r.Verdict, verdict, b.String())
+}
+
+// groupRow is the row of class in g.
+func groupRow(t *testing.T, g compare.Group, class string) compare.Row {
+	t.Helper()
+	for _, row := range g.Rows {
+		if row.Class == class {
+			return row
+		}
+	}
+	t.Fatalf("the %s group has no row %q; its rows:\n%s", g.Name, class, rowsText(g.Rows))
+	return compare.Row{}
+}
+
+// revisionsOf is the report's recorded-run counts of repository.
+func revisionsOf(t *testing.T, r compare.Report, repository string) compare.RevisionCounts {
+	t.Helper()
+	i := slices.IndexFunc(r.Revisions, func(c compare.RevisionCounts) bool { return c.Repository == repository })
+	if i < 0 {
+		t.Fatalf("the report counts no recorded run of %s: %+v", repository, r.Revisions)
+	}
+	return r.Revisions[i]
+}
+
+// requireCounts fails unless c counts exact, content_proven, selection_determined and unproven runs
+// as given, in mode.
+func requireCounts(t *testing.T, c compare.RevisionCounts, mode sim.CapacityMode, exact, contentProven, selectionDetermined, unproven int) {
+	t.Helper()
+	if c.Mode != string(mode) || c.Exact != exact || c.ContentProven != contentProven || c.SelectionDetermined != selectionDetermined || c.Unproven != unproven {
+		t.Fatalf("the counts of %s are %+v; want %s %d/%d/%d/%d", c.Repository, c, mode, exact, contentProven, selectionDetermined, unproven)
+	}
+}
+
+// mergeGroupRun is a recorded merge group's run of acme/widgets' ci.yaml for pull request pull, on the
+// queue branch over base, created at created.
+func mergeGroupRun(id int64, pull int, base, head, created string) raw.Run {
+	return raw.Run{ID: id, Name: "CI", Event: "merge_group", Path: ciWorkflow, HeadBranch: fmt.Sprintf("gh-readonly-queue/main/pr-%d-%s", pull, base), HeadSHA: head,
+		Status: "completed", Conclusion: "success", Attempt: 1, Created: utc(created), Started: utc(created), Updated: utc(created),
+		Group: &raw.QueueGroup{Base: "main", PullRequest: pull, BaseSHA: base}}
+}
+
+func TestTheHistoricalModeFailsBelowTheRecord(t *testing.T) {
+	t.Parallel()
+	// Two more recorded merge groups of pull request 5, runs 7003 at 09:49:30 and 7004 at 10:09:30 on
+	// 2026-11-24, beside run 7002's 09:29:30: the busiest hour of the class's run starts,
+	// [09:29:30, 10:29:30), holds 3.
+	in := fixtureInput()
+	for i, created := range []string{"2026-11-24T09:49:30Z", "2026-11-24T10:09:30Z"} {
+		run := mergeGroupRun(int64(7003+i), 5, strings.Repeat(strconv.Itoa(3+i), 40), strings.Repeat(strconv.Itoa(5+i), 40), created)
+		in.Repositories[repo].Runs = append(in.Repositories[repo].Runs, run)
+		in.Selection[repo].Provenance = append(in.Selection[repo].Provenance, exactAt(repo, run, revisionB))
+	}
+	inputs := compare.Inputs{Capacity: in, Selection: selectionOf(t, in)}
+	// stream starts a run of copy-1's n-th group at each moment given, following run 7002, 7003 and
+	// 7004 in turn and 7004 after them, beside the run of 7001's pull request event.
+	stream := func(starts ...string) compare.Stream {
+		s := compare.Stream{Mode: string(sim.ModeSimulatedHistorical), From: spanFrom, End: spanEnd, Runs: []compare.StreamRun{{Repository: repo, Run: "copy-1/run-7001",
+			Attempt: "copy-1/run-7001/1", Number: 1, Workflow: ciWorkflow, Event: "pull_request", At: utc("2026-11-23T09:59:30Z"), SourceRun: 7001}}}
+		for i, start := range starts {
+			id := fmt.Sprintf("copy-1/s1/g%d|%s", i+1, ciWorkflow)
+			s.Runs = append(s.Runs, compare.StreamRun{Repository: repo, Run: id, Attempt: id + "|1", Number: 1, Copy: "copy-1", Group: fmt.Sprintf("copy-1/s1/g%d", i+1),
+				Workflow: ciWorkflow, Event: "merge_group", At: utc(start), SourceRun: min(7002+int64(i), 7004)})
+		}
+		return s
+	}
+	class := "runs of acme/widgets .github/workflows/ci.yaml on merge_group (queue-created)"
+	// The third run starts at 10:30:00: no hour holds more than 2 of the stream's starts, 1 below the
+	// record, which fails, though the count is the record's.
+	below := compare.HistoricalScheduling(inputs, stream("2026-11-24T09:29:30Z", "2026-11-24T09:49:30Z", "2026-11-24T10:30:00Z"))
+	requireRow(t, groupRow(t, below, class+" busiest 60 minutes of run starts"), compare.VerdictFail, new(int64(3)), new(int64(2)), "below the record's 3")
+	requireRow(t, groupRow(t, below, class), compare.VerdictPass, new(int64(3)), new(int64(3)))
+	if below.Verdict != compare.VerdictFail {
+		t.Fatalf("the group is %s:\n%s", below.Verdict, rowsText(below.Rows))
+	}
+	// A fourth run at 10:19:30 puts 4 starts in one hour, 1 above the record: a reported row, which
+	// fails nothing, and so is the queue-created class's count.
+	above := compare.HistoricalScheduling(inputs, stream("2026-11-24T09:29:30Z", "2026-11-24T09:49:30Z", "2026-11-24T10:09:30Z", "2026-11-24T10:19:30Z"))
+	requireRow(t, groupRow(t, above, class+" busiest 60 minutes of run starts"), compare.VerdictReported, new(int64(3)), new(int64(4)), "1 above the record's 3")
+	requireRow(t, groupRow(t, above, class), compare.VerdictReported, new(int64(3)), new(int64(4)), "reported, not held to the record")
+	if row := groupRow(t, above, class+" busiest 60 minutes of run starts"); *row.Difference != 1 || row.Sign != "+" || row.Unit != compare.UnitRuns {
+		t.Errorf("the excess row is %d (%s) %s", *row.Difference, row.Sign, row.Unit)
+	}
+	if above.Verdict != compare.VerdictPass {
+		t.Fatalf("the group is %s:\n%s", above.Verdict, rowsText(above.Rows))
+	}
+}
+
+func TestTheHistoricalModeFailsBelowTheRecordedAPIPeak(t *testing.T) {
+	t.Parallel()
+	in, limits, bg := fixtureInput(), fixtureLimits(t), background(t)
+	m := fixtureExport(t).observations(t).Manifest
+	inputs := inputsOf(t, in, fixtureExport(t), fixtureExport(t), bg, limits)
+	played := func(plays []play) compare.Report {
+		return compared(t, inputs, playedStream(t, sim.ModeSimulatedHistorical, m, plays, bg, limits, nil, capacity.CancellationPolicy{}))
+	}
+	// Job 71001's first read played 2 h late: no hour holds more than its other two reads, 2, below
+	// the raw 3, on the trace part and on the combined use alike.
+	spread := shifted(time.Second)
+	spread[0].at, spread[0].response = spread[0].at.Add(2*time.Hour), new(spread[0].response.Add(2*time.Hour))
+	r := played(spread)
+	for _, what := range []string{"trace part busiest 60 minutes", "combined busiest 60 minutes"} {
+		requireRow(t, rowOf(t, r, compare.GroupAPI, budgetRow(coreBudget, what)), compare.VerdictFail, new(int64(3)), new(int64(2)), "below the raw 3")
+	}
+	// Every request played 5 s late: job 71001's third read, at 09:59:59.25 in the record, falls at
+	// 10:00:04.25, after the reset at 10:00:03, so the reset window [09:00:03, 10:00:03) holds none of
+	// its raw 1 and fails, on the trace part and combined; the next window's 3, above the raw 2, is
+	// reported; and the busiest hour keeps the raw 3.
+	r = played(shifted(5 * time.Second))
+	requireRow(t, rowOf(t, r, compare.GroupAPI, budgetRow(coreBudget, "trace part "+firstReset)), compare.VerdictFail, new(int64(1)), new(int64(0)), "below the raw 1")
+	if row := rowOf(t, r, compare.GroupAPI, budgetRow(coreBudget, "combined "+firstReset)); row.Verdict != compare.VerdictFail || *row.Recorded != 1 {
+		t.Errorf("the combined first reset window is %s with the raw %s: %s", row.Verdict, int64Text(row.Recorded), row.Reason)
+	}
+	requireRow(t, rowOf(t, r, compare.GroupAPI, budgetRow(coreBudget, "trace part "+secondReset)), compare.VerdictReported, new(int64(2)), new(int64(3)), "above the raw 2")
+	requireRow(t, rowOf(t, r, compare.GroupAPI, budgetRow(coreBudget, "trace part busiest 60 minutes")), compare.VerdictPass, new(int64(3)), new(int64(3)))
+
+	// With no recorded observations no budget's use is compared, which the API group says, and the
+	// mode is incomplete, never pass.
+	stream := simulatedStream(t, in, fixtureExport(t), time.Second, bg, limits)
+	none := compared(t, inputsOf(t, in, nil, fixtureExport(t), bg, limits), stream)
+	requireRow(t, rowOf(t, none, compare.GroupAPI, "api use against the recorded observations"), compare.VerdictIncomplete, nil, nil, "no recorded observations")
+	requireMode(t, none, compare.VerdictIncomplete)
+	// A recorded reference whose line of job 71001's first read is unmapped: that job's raw timing is
+	// incomplete, so each row of the core budget compares nothing and says why, the GraphQL budget's
+	// compare as usual, and the mode is incomplete.
+	unmapped := fixtureExport(t)
+	line := unmapped.line(t, traceA, 1, compare.EventRequest)
+	line["basis"], line["reason"], line["utc_ns"], line["mono_ns"], line["offset_origin_mono_ns"] = compare.BasisUnmapped, "no anchor", nil, nil, nil
+	partial := compared(t, inputsOf(t, in, unmapped, fixtureExport(t), bg, limits), stream)
+	for _, what := range []string{"trace part busiest 60 minutes", "combined busiest 60 minutes", "trace part " + firstReset, "combined " + secondReset} {
+		row := rowOf(t, partial, compare.GroupAPI, budgetRow(coreBudget, what))
+		requireRow(t, row, compare.VerdictIncomplete, row.Recorded, row.Replayed, "reference line 2 (request 1 of trace trace-7001-build) is unmapped: no anchor")
+	}
+	requireRow(t, rowOf(t, partial, compare.GroupAPI, budgetRow(graphQLBudget, "combined busiest 60 minutes")), compare.VerdictPass, new(int64(3)), new(int64(3)))
+	requireNoRow(t, partial, compare.GroupAPI, compare.VerdictFail)
+	requireMode(t, partial, compare.VerdictIncomplete)
+}
+
+// The two holds of the recorded workflows (capacity.WaitSteps), as the jobs' steps name them: ci.yaml
+// ci-ok's, at holdRevision, a hand-written ci.yaml whose ci-ok job runs ci-ok-hold.sh; and
+// large-pr-lanes.yaml ci-ok's at 2c439512, the captured file.
+const (
+	ciOkHold      = "Hold a failing verdict until this group is the front of the queue"
+	largePRHold   = "Wait for the approval-time run's verdict and conclude as it did"
+	lanesWorkflow = ".github/workflows/large-pr-lanes.yaml"
+	lanesRevision = "2c439512d765dd64a910bdf2e45408e6a3942a1b"
+)
+
+var holdRevision = strings.Repeat("9", 40)
+
+// holdInput is the fixture input with, for each hold, three recorded ci-ok jobs of runs at its
+// workflow's revision, each its run's one job: one whose hold ran, one whose hold step was skipped,
+// and one whose steps were not read. ci.yaml's (merge_group runs 9001 to 9003): job 91001 ran from
+// 10:00:00 to 10:30:00 on 2026-11-25, 1800 s, its hold from 10:00:05 to 10:20:05, 1200 s, so its
+// intrinsic time is 600 s; job 91002 ran 600 s with its hold skipped. large-pr-lanes.yaml's
+// (pull_request_review runs 9101 to 9103): job 91101 ran from 12:00:00 to 12:50:00, 3000 s, its hold
+// from 12:00:05 to 12:45:05, 2700 s, so its intrinsic time is 300 s; job 91102 ran 300 s with its
+// hold skipped.
+func holdInput(t *testing.T) capacity.Inputs {
+	t.Helper()
+	in := fixtureInput()
+	r := in.Repositories[repo]
+	ci := "on: [merge_group]\njobs:\n  ci-ok:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: " + ciOkHold + "\n        run: .github/scripts/ci-ok-hold.sh\n"
+	lanes := string(provenanceFile(t, "large-pr-lanes-2c439512.yaml"))
+	r.Sources = append(r.Sources, raw.SourceFile{Repository: repo, Revision: holdRevision, Path: ciWorkflow, Content: &ci},
+		raw.SourceFile{Repository: repo, Revision: lanesRevision, Path: lanesWorkflow, Content: &lanes})
+	success, skipped, runner := "success", "skipped", "runner-1"
+	step := func(name, conclusion string, times ...string) raw.Step {
+		s := raw.Step{Name: name, Status: "completed", Conclusion: &conclusion}
+		if len(times) == 2 {
+			s.Started, s.Completed = new(utc(times[0])), new(utc(times[1]))
+		}
+		return s
+	}
+	for _, row := range []struct {
+		run, job        int64
+		workflow, event string
+		revision        string
+		started, ended  string
+		steps           []raw.Step
+	}{
+		{9001, 91001, ciWorkflow, "merge_group", holdRevision, "2026-11-25T10:00:00Z", "2026-11-25T10:30:00Z", []raw.Step{
+			step("Set up job", success, "2026-11-25T10:00:00Z", "2026-11-25T10:00:05Z"), step(ciOkHold, success, "2026-11-25T10:00:05Z", "2026-11-25T10:20:05Z"),
+			step("Complete job", success, "2026-11-25T10:20:05Z", "2026-11-25T10:30:00Z")}},
+		{9002, 91002, ciWorkflow, "merge_group", holdRevision, "2026-11-25T11:00:00Z", "2026-11-25T11:10:00Z", []raw.Step{
+			step("Set up job", success, "2026-11-25T11:00:00Z", "2026-11-25T11:00:05Z"), step(ciOkHold, skipped),
+			step("Complete job", success, "2026-11-25T11:00:05Z", "2026-11-25T11:10:00Z")}},
+		{9003, 91003, ciWorkflow, "merge_group", holdRevision, "2026-11-25T11:30:00Z", "2026-11-25T12:00:00Z", nil},
+		{9101, 91101, lanesWorkflow, "pull_request_review", lanesRevision, "2026-11-25T12:00:00Z", "2026-11-25T12:50:00Z", []raw.Step{
+			step("Set up job", success, "2026-11-25T12:00:00Z", "2026-11-25T12:00:05Z"), step(largePRHold, success, "2026-11-25T12:00:05Z", "2026-11-25T12:45:05Z"),
+			step("Complete job", success, "2026-11-25T12:45:05Z", "2026-11-25T12:50:00Z")}},
+		{9102, 91102, lanesWorkflow, "pull_request_review", lanesRevision, "2026-11-25T13:00:00Z", "2026-11-25T13:05:00Z", []raw.Step{
+			step("Set up job", success, "2026-11-25T13:00:00Z", "2026-11-25T13:00:05Z"), step(largePRHold, skipped),
+			step("Complete job", success, "2026-11-25T13:00:05Z", "2026-11-25T13:05:00Z")}},
+		{9103, 91103, lanesWorkflow, "pull_request_review", lanesRevision, "2026-11-25T14:00:00Z", "2026-11-25T14:50:00Z", nil},
+	} {
+		started, ended := utc(row.started), utc(row.ended)
+		run := raw.Run{ID: row.run, Name: "hold", Event: row.event, Path: row.workflow, HeadBranch: "main", HeadSHA: row.revision, Status: "completed", Conclusion: "success",
+			Attempt: 1, Created: started, Started: started, Updated: ended}
+		r.Runs = append(r.Runs, run)
+		r.Jobs[row.run] = []raw.Job{{ID: row.job, Name: "ci-ok", RunID: row.run, Attempt: 1, Created: &started, Started: &started, Completed: &ended, Status: "completed",
+			Conclusion: &success, RunnerName: &runner, Labels: []string{"ubuntu-24.04"}, Steps: row.steps}}
+		in.Selection[repo].Provenance = append(in.Selection[repo].Provenance, exactAt(repo, run, row.revision))
+	}
+	return in
+}
+
+// heldInstance is a simulated job instance of source job id of run that starts at start and ends end
+// later, outcome its conclusion, its hold reason waiting from each wait's first moment to its second,
+// with a read every minute between them.
+func heldInstance(id string, run, job int64, start time.Time, end time.Duration, outcome, reason string, waits ...[2]time.Duration) compare.StreamJob {
+	ended := start.Add(end)
+	in := compare.StreamJob{Repository: repo, Instance: id, Attempt: id + "|attempt", Name: "ci-ok", Source: &sim.JobSource{RunID: run, RunAttempt: 1, JobID: job},
+		Ready: &start, Started: &start, Ended: &ended, Outcome: outcome}
+	for _, w := range waits {
+		for at := w[0]; at < w[1]; at += time.Minute {
+			in.Waits = append(in.Waits, compare.StreamWait{Reason: reason, State: "behind_front", Waiting: true, At: start.Add(at)})
+		}
+		in.Waits = append(in.Waits, compare.StreamWait{Reason: reason, State: "at_front", Waiting: false, At: start.Add(w[1])})
+	}
+	return in
+}
+
+func TestIntrinsicWorkEqualsTheRecordedJobLessItsWaitSteps(t *testing.T) {
+	t.Parallel()
+	inputs := compare.Inputs{Capacity: holdInput(t)}
+	for _, hold := range []struct {
+		name          string
+		runs, jobs    [3]int64
+		step          string
+		recorded, raw time.Duration
+		wait          time.Duration
+	}{
+		{"ci.yaml ci-ok's hold", [3]int64{9001, 9002, 9003}, [3]int64{91001, 91002, 91003}, ciOkHold, 30 * time.Minute, 10 * time.Minute, 15 * time.Minute},
+		{"large-pr-lanes.yaml ci-ok's hold", [3]int64{9101, 9102, 9103}, [3]int64{91101, 91102, 91103}, largePRHold, 50 * time.Minute, 5 * time.Minute, 20 * time.Minute},
+	} {
+		t.Run(hold.name, func(t *testing.T) {
+			t.Parallel()
+			start := utc("2026-11-26T10:00:00Z")
+			wait := [2]time.Duration{5 * time.Second, 5*time.Second + hold.wait}
+			// Each instance starts at 10:00:00 on 2026-11-26 and begins its hold 5 s in, as its source
+			// did; one that waits does so for hold.wait, another length than the recorded hold.
+			rows := []struct {
+				name     string
+				job      compare.StreamJob
+				verdict  string
+				replayed time.Duration
+			}{
+				{"its source's time less its hold, its wait modeled", heldInstance("modeled", hold.runs[0], hold.jobs[0], start, hold.raw+hold.wait, "success", hold.step, wait),
+					compare.VerdictPass, hold.raw},
+				{"the hold kept inside its intrinsic time and modeled again", heldInstance("twice", hold.runs[0], hold.jobs[0], start, hold.recorded+hold.wait, "success",
+					hold.step, wait), compare.VerdictFail, hold.recorded},
+				{"the hold taken as intrinsic work with no wait modeled", heldInstance("whole", hold.runs[0], hold.jobs[0], start, hold.recorded, "success", hold.step),
+					compare.VerdictFail, hold.recorded},
+				{"a source whose hold step was skipped, at its whole recorded time", heldInstance("skipped", hold.runs[1], hold.jobs[1], start, hold.raw, "success", hold.step),
+					compare.VerdictPass, hold.raw},
+				{"a cancelled instance within its source's time", heldInstance("cancelled", hold.runs[0], hold.jobs[0], start, hold.raw/2+hold.wait, "cancelled", hold.step, wait),
+					compare.VerdictPass, hold.raw / 2},
+				{"a cancelled instance past its source's time", heldInstance("overrun", hold.runs[0], hold.jobs[0], start, hold.raw+time.Minute, "cancelled", hold.step),
+					compare.VerdictFail, hold.raw + time.Minute},
+			}
+			s := compare.Stream{Mode: string(sim.ModeSimulatedHistorical), From: spanFrom, End: spanEnd}
+			for _, row := range rows {
+				s.Jobs = append(s.Jobs, row.job)
+			}
+			g := compare.Intrinsic(inputs, s)
+			for i, row := range rows {
+				class := fmt.Sprintf("intrinsic work of job instance %s of %s (source job %d of run %d attempt 1)", row.job.Instance, repo, row.job.Source.JobID, row.job.Source.RunID)
+				got := groupRow(t, g, class)
+				requireRow(t, got, row.verdict, new(int64(hold.raw)), new(int64(row.replayed)))
+				if i == 0 && got.Unit != compare.UnitNanoseconds {
+					t.Errorf("%s: the row's unit is %s", row.name, got.Unit)
+				}
+			}
+			if g.Verdict != compare.VerdictFail {
+				t.Fatalf("the group is %s:\n%s", g.Verdict, rowsText(g.Rows))
+			}
+			// The passing rows alone pass.
+			s.Jobs = []compare.StreamJob{rows[0].job, rows[3].job, rows[4].job}
+			if g := compare.Intrinsic(inputs, s); g.Verdict != compare.VerdictPass {
+				t.Fatalf("the passing rows' group is %s:\n%s", g.Verdict, rowsText(g.Rows))
+			}
+			// One whose source job's steps were not read makes the group incomplete, naming it.
+			s.Jobs = append(s.Jobs, heldInstance("unread", hold.runs[2], hold.jobs[2], start, hold.raw, "success", hold.step))
+			g = compare.Intrinsic(inputs, s)
+			class := fmt.Sprintf("intrinsic work of job instance unread of %s (source job %d of run %d attempt 1)", repo, hold.jobs[2], hold.runs[2])
+			requireRow(t, groupRow(t, g, class), compare.VerdictIncomplete, nil, new(int64(hold.raw)), fmt.Sprintf("job %d", hold.jobs[2]), "its steps were not read")
+			if g.Verdict != compare.VerdictIncomplete {
+				t.Fatalf("the group is %s:\n%s", g.Verdict, rowsText(g.Rows))
+			}
+		})
+	}
+}
+
+// pairedInput is acme/widgets with pull_request run 9201 of ci.yaml created 09:55:00 on 2026-11-24
+// and its three jobs, each with a runner and one step: A (`alpha`) created 10:00:00, started
+// 10:01:30 and completed 10:06:30; B (`beta`) 11:00:00, 11:02:00 and 11:10:00; C (`gamma`) 12:00:00,
+// 12:01:00 and 12:05:00.
+func pairedInput() capacity.Inputs {
+	success, runner := "success", "runner-1"
+	job := func(id int64, name, created, started, completed string) raw.Job {
+		c, s, e := utc(created), utc(started), utc(completed)
+		return raw.Job{ID: id, Name: name, RunID: 9201, Attempt: 1, Created: &c, Started: &s, Completed: &e, Status: "completed", Conclusion: &success,
+			RunnerName: &runner, Labels: []string{"ubuntu-24.04"}, Steps: []raw.Step{{Number: 1, Name: "Run " + name, Status: "completed", Conclusion: &success, Started: &s, Completed: &e}}}
+	}
+	r := &raw.CapacityRepository{Coverage: &raw.CapacityCoverage{Repository: repo}, DefaultBranch: "main",
+		Runs: []raw.Run{{ID: 9201, Name: "CI", Event: "pull_request", Path: ciWorkflow, HeadBranch: "feature", HeadSHA: strings.Repeat("a", 40), Status: "completed",
+			Conclusion: "success", Attempt: 1, Created: utc("2026-11-24T09:55:00Z"), Started: utc("2026-11-24T09:55:00Z"), Updated: utc("2026-11-24T12:05:00Z")}},
+		Jobs: map[int64][]raw.Job{9201: {
+			job(92011, "alpha", "2026-11-24T10:00:00Z", "2026-11-24T10:01:30Z", "2026-11-24T10:06:30Z"),
+			job(92012, "beta", "2026-11-24T11:00:00Z", "2026-11-24T11:02:00Z", "2026-11-24T11:10:00Z"),
+			job(92013, "gamma", "2026-11-24T12:00:00Z", "2026-11-24T12:01:00Z", "2026-11-24T12:05:00Z"),
+		}}}
+	return capacity.Inputs{Repositories: map[string]*raw.CapacityRepository{repo: r}}
+}
+
+// instanceOf is a simulated job instance named name of the stream run whose attempt is attempt, ready,
+// started and ended at the moments given ("" for none), its intrinsic work from job 71001.
+func instanceOf(attempt, name, ready, started, ended string) compare.StreamJob {
+	moment := func(s string) *time.Time {
+		if s == "" {
+			return nil
+		}
+		return new(utc(s))
+	}
+	return compare.StreamJob{Repository: repo, Instance: attempt + "|" + name, Attempt: attempt, Workflow: ciWorkflow, Key: name, Name: name,
+		Source: &sim.JobSource{RunID: 7001, RunAttempt: 1, JobID: 71001}, Ready: moment(ready), Started: moment(started), Ended: moment(ended), Outcome: "success"}
+}
+
+func TestTheJobReportPairsEachInstanceWithItsRawJob(t *testing.T) {
+	t.Parallel()
+	const attempt = "pr_event:copy-1/9201|.github/workflows/ci.yaml|1"
+	s := compare.Stream{Mode: string(sim.ModeSimulatedHistorical), From: spanFrom, End: spanEnd,
+		Runs: []compare.StreamRun{{Repository: repo, Run: strings.TrimSuffix(attempt, "|1"), Attempt: attempt, Number: 1, Copy: "copy-1", Workflow: ciWorkflow,
+			Event: "pull_request", At: utc("2026-11-24T09:55:00Z"), SourceRun: 9201}},
+		// The instances of A, B and C, each sharing one template, which is no counterpart.
+		Jobs: []compare.StreamJob{
+			instanceOf(attempt, "alpha", "2026-11-24T10:00:30Z", "2026-11-24T10:03:30Z", "2026-11-24T10:08:00Z"),
+			instanceOf(attempt, "beta", "2026-11-24T10:59:45Z", "2026-11-24T11:01:00Z", "2026-11-24T11:09:15Z"),
+			instanceOf(attempt, "gamma", "2026-11-24T12:00:00Z", "2026-11-24T12:01:00Z", "2026-11-24T12:05:00Z"),
+		}}
+	report := compare.JobReportOf(compare.Inputs{Capacity: pairedInput()}, s)
+	if len(report.Unmatched) != 0 || len(report.Pairs) != 3 {
+		t.Fatalf("the report pairs %d instances and leaves %+v unmatched", len(report.Pairs), report.Unmatched)
+	}
+	type want struct {
+		difference, raw, simulated time.Duration
+		sign                       string
+	}
+	second := time.Second
+	for i, row := range []struct {
+		job      int64
+		measures map[string]want
+	}{
+		// A: ready +30 s, start +120 s, effective end +90 s, wait +90 s (180 s against 90 s),
+		// duration -30 s (270 s against 300 s).
+		{92011, map[string]want{compare.MeasureReady: {30 * second, 0, 0, "+"}, compare.MeasureStart: {120 * second, 0, 0, "+"}, compare.MeasureEnd: {90 * second, 0, 0, "+"},
+			compare.MeasureWait: {90 * second, 90 * second, 180 * second, "+"}, compare.MeasureDuration: {-30 * second, 300 * second, 270 * second, "-"}}},
+		// B: ready -15 s, start -60 s, effective end -45 s, wait -45 s (75 s against 120 s),
+		// duration +15 s (495 s against 480 s).
+		{92012, map[string]want{compare.MeasureReady: {-15 * second, 0, 0, "-"}, compare.MeasureStart: {-60 * second, 0, 0, "-"}, compare.MeasureEnd: {-45 * second, 0, 0, "-"},
+			compare.MeasureWait: {-45 * second, 120 * second, 75 * second, "-"}, compare.MeasureDuration: {15 * second, 480 * second, 495 * second, "+"}}},
+		// C: every difference 0 s.
+		{92013, map[string]want{compare.MeasureReady: {0, 0, 0, "0"}, compare.MeasureStart: {0, 0, 0, "0"}, compare.MeasureEnd: {0, 0, 0, "0"},
+			compare.MeasureWait: {0, 60 * second, 60 * second, "0"}, compare.MeasureDuration: {0, 240 * second, 240 * second, "0"}}},
+	} {
+		pair := report.Pairs[i]
+		if pair.Raw != (compare.RecordedJob{Repository: repo, Run: 9201, Attempt: 1, Job: row.job, Name: s.Jobs[i].Name}) || pair.Instance.Instance != s.Jobs[i].Instance ||
+			pair.Instance.Event != "the pull_request event of recorded run 9201" || len(pair.Missing) != 0 {
+			t.Fatalf("pair %d is %+v", i, pair)
+		}
+		for measure, w := range row.measures {
+			d, held := pair.Difference(measure)
+			if !held || d.Difference != w.difference || d.Sign != w.sign || d.Unit != compare.UnitSeconds {
+				t.Errorf("job %d's %s difference is %+v; want %s %s s", row.job, measure, d, w.sign, w.difference)
+			}
+			if (measure == compare.MeasureWait || measure == compare.MeasureDuration) && (d.Raw != int64(w.raw) || d.Simulated != int64(w.simulated)) {
+				t.Errorf("job %d's %s is %d ns against %d ns; want %s against %s", row.job, measure, d.Simulated, d.Raw, w.simulated, w.raw)
+			}
+		}
+		// wait difference = start difference - ready difference, and duration difference = end
+		// difference - start difference.
+		ready, _ := pair.Difference(compare.MeasureReady)
+		start, _ := pair.Difference(compare.MeasureStart)
+		end, _ := pair.Difference(compare.MeasureEnd)
+		wait, _ := pair.Difference(compare.MeasureWait)
+		duration, _ := pair.Difference(compare.MeasureDuration)
+		if wait.Difference != start.Difference-ready.Difference || duration.Difference != end.Difference-start.Difference {
+			t.Errorf("job %d's differences do not add up: %+v", row.job, pair.Differences)
+		}
+	}
+}
+
+func TestTwoCopiesOfOneTemplateAreNotCollapsed(t *testing.T) {
+	t.Parallel()
+	in, limits, bg := fixtureInput(), fixtureLimits(t), background(t)
+	// A candidate stream at the manifest multiplicity: copy-1 and copy-2 of pull request 5 each run
+	// `build`, both drawn from job 71001's template, from 12:00:00 and 12:02:00 on 2026-11-25 for its
+	// 300 s.
+	report := &sim.CapacityReport{Mode: sim.ModeCandidate}
+	for i, copyID := range []string{"copy-1", "copy-2"} {
+		id := "pr_event:" + copyID + "/7001|" + ciWorkflow
+		start := utc("2026-11-25T12:00:00Z").Add(time.Duration(i) * 2 * time.Minute)
+		job := func(ended time.Time) *sim.JobRecord {
+			return &sim.JobRecord{Instance: id + "|1|build", Attempt: id + "|1", Workflow: ciWorkflow, Key: "build", Name: "build", ReadyAt: start, StartedAt: start,
+				EndedAt: ended, Source: &sim.JobSource{RunID: 7001, RunAttempt: 1, JobID: 71001}}
+		}
+		report.Events = append(report.Events, runOf(repo, copyID, id, "", ciWorkflow, "pull_request", 0, start),
+			sim.CapacityEvent{Kind: sim.EventJobStarted, At: start, Repo: repo, Copy: copyID, Job: job(time.Time{})},
+			sim.CapacityEvent{Kind: sim.EventJobEnded, At: start.Add(5 * time.Minute), Repo: repo, Copy: copyID, Job: job(start.Add(5 * time.Minute))})
+	}
+	candidate := compare.StreamOf(report, spanFrom, spanEnd, nil, capacity.Accounting{})
+	if len(candidate.Jobs) != 2 || candidate.Jobs[0].Instance == candidate.Jobs[1].Instance {
+		t.Fatalf("the stream holds %+v", candidate.Jobs)
+	}
+	// Each stays its own row of the intrinsic-work comparison, at job 71001's 300 s.
+	g := compare.Intrinsic(compare.Inputs{Capacity: in}, candidate)
+	for _, job := range candidate.Jobs {
+		requireRow(t, groupRow(t, g, fmt.Sprintf("intrinsic work of job instance %s of %s (source job 71001 of run 7001 attempt 1)", job.Instance, repo)),
+			compare.VerdictPass, new(int64(5*time.Minute)), new(int64(5*time.Minute)))
+	}
+	// Each holds a slot of the occupancy: both from 12:02:00 to 12:05:00.
+	intervals, _ := compare.Occupancy(compare.Inputs{Capacity: in}, candidate)
+	i := slices.IndexFunc(intervals, func(o compare.OccupancyInterval) bool { return o.From.Equal(utc("2026-11-25T12:02:00Z")) })
+	if i < 0 || intervals[i].Simulated != 2 || intervals[i].Raw != 0 || !intervals[i].To.Equal(utc("2026-11-25T12:05:00Z")) {
+		t.Fatalf("the occupancy is %+v", intervals)
+	}
+	// The job report pairs at multiplicity one alone: a candidate's comparison has none.
+	if r := compared(t, inputsOf(t, in, fixtureExport(t), fixtureExport(t), bg, limits), candidate); r.Jobs != nil {
+		t.Fatalf("the candidate stream's comparison has a job report: %+v", r.Jobs)
+	}
+
+	// At multiplicity one: copy-1 of pull request 5 builds two groups, the first taking its source's
+	// one recorded group (run 7002), and an instance of each group's ci.yaml run runs `build
+	// (ubuntu-24.04)` from job 72001's template. The first pairs with job 72001; the second's identity
+	// matches no recorded event, so it is unmatched rather than paired by its template, and job 72001
+	// pairs with one instance alone.
+	s := compare.Stream{Mode: string(sim.ModeSimulatedHistorical), From: spanFrom, End: spanEnd,
+		Arrivals: []compare.StreamArrival{{Copy: "copy-1", Repository: repo, PullRequest: 5}}}
+	for n, at := range []string{"2026-11-24T09:29:30Z", "2026-11-24T11:00:00Z"} {
+		group := fmt.Sprintf("copy-1/s%d/g%d", n+1, n+1)
+		id := group + "|" + ciWorkflow
+		s.Groups = append(s.Groups, compare.StreamGroup{Group: group, Repository: repo, Copy: "copy-1", At: utc(at), ChecksVersion: "ruleset-1@1", ChecksDigest: "digest"})
+		s.Runs = append(s.Runs, compare.StreamRun{Repository: repo, Run: id, Attempt: id + "|1", Number: 1, Copy: "copy-1", Group: group, Workflow: ciWorkflow,
+			Event: "merge_group", At: utc(at), SourceRun: 7002})
+		job := instanceOf(id+"|1", "build (ubuntu-24.04)", at, at, "")
+		job.Source = &sim.JobSource{RunID: 7002, RunAttempt: 1, JobID: 72001}
+		s.Jobs = append(s.Jobs, job)
+	}
+	jobs := compare.JobReportOf(compare.Inputs{Capacity: in}, s)
+	if len(jobs.Pairs) != 1 || jobs.Pairs[0].Raw.Job != 72001 || jobs.Pairs[0].Instance.Instance != s.Jobs[0].Instance {
+		t.Fatalf("the pairs are %+v", jobs.Pairs)
+	}
+	i = slices.IndexFunc(jobs.Unmatched, func(u compare.UnmatchedJob) bool {
+		return u.Instance != nil && u.Instance.Instance == s.Jobs[1].Instance
+	})
+	if i < 0 || !strings.Contains(jobs.Unmatched[i].Reason, "the copy's group 2") || !strings.Contains(jobs.Unmatched[i].Reason, "had 1 recorded merge groups") {
+		t.Fatalf("the second group's instance is not unmatched by its identity: %+v", jobs.Unmatched)
+	}
+	if slices.ContainsFunc(jobs.Unmatched, func(u compare.UnmatchedJob) bool { return u.Raw != nil && u.Raw.Job == 72001 }) {
+		t.Fatal("job 72001 is both paired and unmatched")
+	}
+}
+
+// lanesRepository is legionRepo holding run 46195915320, the pull_request_review run of
+// large-pr-lanes.yaml created at 22:17:39 on 2026-11-28, with its jobs page; pull request 6097's
+// captured timeline, whose review at 22:17:35 is the run's event, and the pull request as a record
+// of it (open, its head the run's head branch, there since its timeline's first event, a review
+// request at 21:02:06); and large-pr-lanes.yaml at 2c439512, captured, beside the contents read at
+// the pull request head 0fd24ce0, which answered 404 because the file is absent there.
+func lanesRepository(t *testing.T) *raw.CapacityRepository {
+	t.Helper()
+	r := capturedRepository(t, 46195915320)
+	run := r.Runs[0]
+	page, err := os.ReadFile(filepath.Join("..", "..", "raw", "testdata", "captured", "github", "timeline-6097.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	timeline, err := raw.ParseTimeline(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var first []struct {
+		CreatedAt time.Time `json:"created_at"`
+	}
+	if err := json.Unmarshal(page, &first); err != nil || len(first) == 0 || !first[0].CreatedAt.Before(run.Created.Add(-time.Hour)) {
+		t.Fatalf("the timeline's first event %+v: %v", first, err)
+	}
+	r.Pulls = map[int]raw.PullRequest{6097: {Number: 6097, State: "open", HeadRef: run.HeadBranch, HeadSHA: run.HeadSHA, BaseRef: "main", BaseRepo: legionRepo,
+		HeadRepo: legionRepo, DefaultBranch: "main", Created: first[0].CreatedAt.UTC(), Updated: run.Created}}
+	r.Timelines = map[int][]raw.TimelineEvent{6097: timeline}
+	lanes := string(provenanceFile(t, "large-pr-lanes-2c439512.yaml"))
+	status, _, _ := strings.Cut(string(provenanceFile(t, "large-pr-lanes-at-0fd24ce0.http")), "\n")
+	r.Sources = []raw.SourceFile{{Repository: legionRepo, Revision: lanesRevision, Path: lanesWorkflow, Content: &lanes},
+		{Repository: legionRepo, Revision: run.HeadSHA, Path: lanesWorkflow, Unavailable: "the contents read answered " + strings.TrimSpace(status)}}
+	return r
+}
+
+func TestARunWhoseWorkflowIsAbsentAtItsHeadPassesBothHistoricalModes(t *testing.T) {
+	t.Parallel()
+	r := lanesRepository(t)
+	run := r.Runs[0]
+	merge, err := selection.ParseCommit(provenanceFile(t, "commit-2c439512.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	proven := selection.Prove(run, selection.Record{Repository: legionRepo, DefaultBranch: "main", Commits: map[string]selection.Commit{merge.SHA: merge}})
+	if proven.Status != selection.Exact || proven.WorkflowRevision.Commit != lanesRevision {
+		t.Fatalf("run 46195915320's provenance %+v", proven)
+	}
+	class := "runs of cybermonklabs/legion .github/workflows/large-pr-lanes.yaml on pull_request_review"
+	trigger := "run 46195915320 of cybermonklabs/legion (.github/workflows/large-pr-lanes.yaml on pull_request_review) against its proven workflow revision"
+	revision := "recorded run 46195915320 of cybermonklabs/legion (.github/workflows/large-pr-lanes.yaml on pull_request_review) at its proven workflow revision"
+	// copyEvents are copy-6097's, of pull request 6097: its arrival, and its review event played at
+	// its recorded offset, the run's creation, which starts the recorded run, its three jobs skipped.
+	copyEvents := func() []sim.CapacityEvent {
+		id := "pr_event:copy-6097/46195915320|" + lanesWorkflow
+		events := []sim.CapacityEvent{arrivalOf(legionRepo, 6097, "copy-6097", utc("2026-11-28T22:00:00Z")),
+			runOf(legionRepo, "copy-6097", id, "", lanesWorkflow, "pull_request_review", run.ID, run.Created)}
+		for _, job := range r.Jobs[run.ID] {
+			events = append(events, sim.CapacityEvent{Kind: sim.EventJobEnded, At: *job.Completed, Repo: legionRepo, Copy: "copy-6097", Job: &sim.JobRecord{
+				Instance: id + "|1|" + job.Name, Attempt: id + "|1", Workflow: lanesWorkflow, Key: job.Name, Name: job.Name, EndedAt: *job.Completed, Outcome: "skipped"}})
+		}
+		return events
+	}
+	// Recorded-schedule mode plays the run, its trigger check passes at 2c439512, and its (workflow,
+	// event) class counts it with no difference.
+	in := withRepository(fixtureInput(), legionRepo, r, proven)
+	rs := scheduleReport(t, in)
+	requireRow(t, rowOf(t, rs, compare.GroupScheduling, class), compare.VerdictPass, new(int64(1)), new(int64(1)))
+	requireRow(t, rowOf(t, rs, compare.GroupScheduling, trigger), compare.VerdictPass, nil, nil)
+	requireMode(t, rs, compare.VerdictPass)
+	requireCounts(t, revisionsOf(t, rs, legionRepo), sim.ModeRecordedSchedule, 1, 0, 0, 0)
+	// Simulated historical mode keeps it as a recorded run of its source's copy and counts it.
+	sh := historicalReport(t, in, copyEvents()...)
+	requireRow(t, rowOf(t, sh, compare.GroupScheduling, class+" (a copy's event)"), compare.VerdictPass, new(int64(1)), new(int64(1)))
+	requireRow(t, rowOf(t, sh, compare.GroupScheduling, revision), compare.VerdictPass, nil, nil)
+	requireMode(t, sh, compare.VerdictPass)
+	requireCounts(t, revisionsOf(t, sh, legionRepo), sim.ModeSimulatedHistorical, 1, 0, 0, 0)
+
+	// Read at the pull request head 0fd24ce0 instead, the fixture's 404 leaves the trigger check
+	// incomplete in both modes: never a pass, and never a fault.
+	atHead := proven
+	atHead.WorkflowRevision = &selection.Revision{Commit: run.HeadSHA, Source: selection.SourceHeadSHA}
+	in = withRepository(fixtureInput(), legionRepo, lanesRepository(t), atHead)
+	for mode, row := range map[string]struct {
+		report compare.Report
+		class  string
+	}{"recorded-schedule": {scheduleReport(t, in), trigger}, "simulated historical": {historicalReport(t, in, copyEvents()...), revision}} {
+		requireRow(t, rowOf(t, row.report, compare.GroupScheduling, row.class), compare.VerdictIncomplete, nil, nil, "workflow_file_unreadable", "404")
+		requireNoRow(t, row.report, compare.GroupScheduling, compare.VerdictFail)
+		if row.report.Verdict != compare.VerdictIncomplete {
+			t.Errorf("%s mode is %s", mode, row.report.Verdict)
+		}
+	}
+}
+
+func TestASelectionDeterminedRunCountsInBothHistoricalModes(t *testing.T) {
+	t.Parallel()
+	const e2e = ".github/workflows/e2e.yaml"
+	r := capturedRepository(t, 45724786186, 45766172009)
+	first, second := r.Runs[0], r.Runs[1]
+	// Each real run's proof over its captured bound, as cr-select measured it: content_proven.
+	firstProof, secondProof := provenOver(t, first, readBound(t, "bound-45724786186.json")), provenOver(t, second, readBound(t, "bound-45766172009.json"))
+	for _, p := range []selection.Provenance{firstProof, secondProof} {
+		if p.Status != selection.ContentProven || p.Proof.Controlled {
+			t.Fatalf("run %d's proof is %s %s: %s", p.Run, p.Status, p.Reason, p.Detail)
+		}
+	}
+	// follow is a simulated-historical stream's runs of the two pull request events, each its own
+	// event source's, at its recorded time.
+	follow := []sim.CapacityEvent{runOf(legionRepo, "", "source:45724786186#1|"+e2e, "", e2e, "pull_request", first.ID, first.Created),
+		runOf(legionRepo, "", "source:45766172009#1|"+e2e, "", e2e, "pull_request", second.ID, second.Created)}
+	class := "runs of cybermonklabs/legion .github/workflows/e2e.yaml on pull_request"
+	measured := withRepository(fixtureInput(), legionRepo, r, firstProof, secondProof)
+	rs := scheduleReport(t, measured)
+	requireRow(t, rowOf(t, rs, compare.GroupScheduling, class), compare.VerdictPass, new(int64(2)), new(int64(2)))
+	for _, run := range []raw.Run{first, second} {
+		row := rowOf(t, rs, compare.GroupScheduling, fmt.Sprintf("run %d of cybermonklabs/legion (%s on pull_request) against its proven workflow revision", run.ID, e2e))
+		requireRow(t, row, compare.VerdictPass, nil, nil)
+	}
+	requireMode(t, rs, compare.VerdictPass)
+	requireCounts(t, revisionsOf(t, rs, legionRepo), sim.ModeRecordedSchedule, 0, 2, 0, 0)
+	sh := historicalReport(t, measured, follow...)
+	requireRow(t, rowOf(t, sh, compare.GroupScheduling, class+" (queue-independent)"), compare.VerdictPass, new(int64(2)), new(int64(2)))
+	requireMode(t, sh, compare.VerdictPass)
+	requireCounts(t, revisionsOf(t, sh, legionRepo), sim.ModeSimulatedHistorical, 0, 2, 0, 0)
+
+	// The controlled positive: two explicitly distinct input sets with equal selections make run
+	// 45766172009's proof selection_determined, counted so in both modes and named as controlled.
+	positive := provenOver(t, second, controlledPositive(t))
+	if positive.Status != selection.SelectionDetermined || !positive.Proof.Controlled || !positive.Proof.SameSelection || len(positive.Proof.InputSets) != 2 {
+		t.Fatalf("the controlled positive's proof is %s %s (controlled %t, %d input sets): %s", positive.Status, positive.Reason, positive.Proof.Controlled,
+			len(positive.Proof.InputSets), positive.Detail)
+	}
+	controlled := withRepository(fixtureInput(), legionRepo, capturedRepository(t, 45724786186, 45766172009), firstProof, positive)
+	for mode, report := range map[sim.CapacityMode]compare.Report{sim.ModeRecordedSchedule: scheduleReport(t, controlled),
+		sim.ModeSimulatedHistorical: historicalReport(t, controlled, follow...)} {
+		requireMode(t, report, compare.VerdictPass)
+		c := revisionsOf(t, report, legionRepo)
+		requireCounts(t, c, mode, 0, 1, 1, 0)
+		if len(c.Controlled) != 1 || c.Controlled[0] != "run 45766172009 attempt 1 (selection_determined): a controlled input, not an observed run" {
+			t.Errorf("%s: the controlled runs are %q", mode, c.Controlled)
+		}
+	}
+	// The controlled differing-selection case stays incomplete and names the ambiguity.
+	negative := provenOver(t, second, readBound(t, "bound-controlled.json"))
+	differing := withRepository(fixtureInput(), legionRepo, capturedRepository(t, 45724786186, 45766172009), firstProof, negative)
+	for mode, report := range map[sim.CapacityMode]compare.Report{sim.ModeRecordedSchedule: scheduleReport(t, differing),
+		sim.ModeSimulatedHistorical: historicalReport(t, differing, follow...)} {
+		requireMode(t, report, compare.VerdictIncomplete)
+		c := revisionsOf(t, report, legionRepo)
+		requireCounts(t, c, mode, 0, 1, 0, 1)
+		if !strings.Contains(c.UnprovenRuns[0], "run 45766172009 attempt 1: workflow_revision_ambiguous; the candidates give different selections") {
+			t.Errorf("%s: the unproven runs are %q", mode, c.UnprovenRuns)
+		}
+	}
+}
+
+func TestUnmatchedJobsStayExplicit(t *testing.T) {
+	t.Parallel()
+	// Pull request 6's one recorded merge group: run 7005, created 13:00:00 on 2026-11-24, ran job
+	// 75001 `build (ubuntu-24.04)`.
+	in := fixtureInput()
+	r := in.Repositories[repo]
+	r.Runs = append(r.Runs, mergeGroupRun(7005, 6, strings.Repeat("6", 40), strings.Repeat("7", 40), "2026-11-24T13:00:00Z"))
+	success, runner := "success", "runner-1"
+	c, s, e := utc("2026-11-24T13:00:15Z"), utc("2026-11-24T13:00:30Z"), utc("2026-11-24T13:10:00Z")
+	r.Jobs[7005] = []raw.Job{{ID: 75001, Name: "build (ubuntu-24.04)", RunID: 7005, Attempt: 1, Created: &c, Started: &s, Completed: &e, Status: "completed",
+		Conclusion: &success, RunnerName: &runner, Labels: []string{"ubuntu-24.04"}, Steps: []raw.Step{{Number: 1, Name: "Run build", Status: "completed", Conclusion: &success, Started: &s, Completed: &e}}}}
+	// copy-1 of pull request 5, whose source had one recorded group, builds two; copy-2 of pull
+	// request 6 arrives, and the simulation builds none of its groups.
+	stream := compare.Stream{Mode: string(sim.ModeSimulatedHistorical), From: spanFrom, End: spanEnd,
+		Arrivals: []compare.StreamArrival{{Copy: "copy-1", Repository: repo, PullRequest: 5}, {Copy: "copy-2", Repository: repo, PullRequest: 6}}}
+	for n, at := range []string{"2026-11-24T09:29:30Z", "2026-11-24T11:00:00Z"} {
+		group := fmt.Sprintf("copy-1/s%d/g%d", n+1, n+1)
+		id := group + "|" + ciWorkflow
+		stream.Groups = append(stream.Groups, compare.StreamGroup{Group: group, Repository: repo, Copy: "copy-1", At: utc(at), ChecksVersion: "ruleset-1@1", ChecksDigest: "digest"})
+		stream.Runs = append(stream.Runs, compare.StreamRun{Repository: repo, Run: id, Attempt: id + "|1", Number: 1, Copy: "copy-1", Group: group, Workflow: ciWorkflow,
+			Event: "merge_group", At: utc(at), SourceRun: 7002})
+		job := instanceOf(id+"|1", "build (ubuntu-24.04)", at, at, utc(at).Add(10*time.Minute).Format(time.RFC3339))
+		job.Copy, job.Source = "copy-1", &sim.JobSource{RunID: 7002, RunAttempt: 1, JobID: 72001}
+		stream.Jobs = append(stream.Jobs, job)
+	}
+	report := compare.JobReportOf(compare.Inputs{Capacity: in}, stream)
+	// The instance of the group beyond its source's recorded groups is unmatched, by its identity.
+	i := slices.IndexFunc(report.Unmatched, func(u compare.UnmatchedJob) bool {
+		return u.Instance != nil && u.Instance.Instance == stream.Jobs[1].Instance
+	})
+	if i < 0 {
+		t.Fatalf("the second group's instance is not unmatched: %+v", report.Unmatched)
+	}
+	if u := report.Unmatched[i]; !reflect.DeepEqual(*u.Instance, compare.InstanceIdentity{Repository: repo, Instance: stream.Jobs[1].Instance, Copy: "copy-1",
+		Event: "the copy's group 2 (copy-1/s2/g2)", Workflow: ciWorkflow, Name: "build (ubuntu-24.04)", Attempt: 1}) ||
+		!strings.Contains(u.Reason, "its source acme/widgets#5 had 1 recorded merge groups: no recorded event is its counterpart") {
+		t.Errorf("the unmatched instance is %+v: %s", *u.Instance, u.Reason)
+	}
+	// The raw job of the recorded group the simulation never built is unmatched, by its identity.
+	i = slices.IndexFunc(report.Unmatched, func(u compare.UnmatchedJob) bool { return u.Raw != nil && u.Raw.Job == 75001 })
+	if i < 0 || *report.Unmatched[i].Raw != (compare.RecordedJob{Repository: repo, Run: 7005, Attempt: 1, Job: 75001, Name: "build (ubuntu-24.04)"}) ||
+		!strings.Contains(report.Unmatched[i].Reason, "no simulated instance stands for it") {
+		t.Fatalf("job 75001 is not unmatched: %+v", report.Unmatched)
+	}
+	// Neither enters a difference: the one pair is the first group's instance and job 72001.
+	if len(report.Pairs) != 1 || report.Pairs[0].Raw.Job != 72001 || report.Pairs[0].Instance.Instance != stream.Jobs[0].Instance {
+		t.Fatalf("the pairs are %+v", report.Pairs)
+	}
+}
+
+func TestCombinedOccupancyOverCommonIntervals(t *testing.T) {
+	t.Parallel()
+	const ohMyPi = "cybermonklabs/oh-my-pi"
+	at := func(clock string) time.Time { return utc("2026-11-24T" + clock + ":00Z") }
+	success, cancelled, runner := "success", "cancelled", "runner-1"
+	job := func(id int64, started, completed string, ran bool) raw.Job {
+		s, e := at(started), at(completed)
+		j := raw.Job{ID: id, Name: "build", RunID: id / 10, Attempt: 1, Created: &s, Started: &s, Completed: &e, Status: "completed", Conclusion: &cancelled,
+			Labels: []string{"ubuntu-24.04"}}
+		if ran {
+			j.Conclusion, j.RunnerName = &success, &runner
+			j.Steps = []raw.Step{{Number: 1, Name: "Run build", Status: "completed", Conclusion: &success, Started: &s, Completed: &e}}
+		}
+		return j
+	}
+	// A raw legion job over [10:00, 10:10), a legion job cancelled while queued at 10:03, which took
+	// no runner, and a raw oh-my-pi job over [10:05, 10:15).
+	in := compare.Inputs{Capacity: capacity.Inputs{Repositories: map[string]*raw.CapacityRepository{
+		legionRepo: {Coverage: &raw.CapacityCoverage{Repository: legionRepo}, Jobs: map[int64][]raw.Job{1: {job(11, "10:00", "10:10", true), job(12, "10:01", "10:03", false)}}},
+		ohMyPi:     {Coverage: &raw.CapacityCoverage{Repository: ohMyPi, OccupancyOnly: true}, Jobs: map[int64][]raw.Job{2: {job(21, "10:05", "10:15", true)}}},
+	}}}
+	// The simulated legion job over [10:02, 10:12), and the same oh-my-pi job.
+	s := compare.Stream{Mode: string(sim.ModeSimulatedHistorical), From: spanFrom, End: spanEnd, Jobs: []compare.StreamJob{
+		{Repository: legionRepo, Instance: "copy-1/s1/g1|ci|1|build", Attempt: "copy-1/s1/g1|ci|1", Started: new(at("10:02")), Ended: new(at("10:12"))},
+		{Repository: ohMyPi, Instance: "occupancy|cybermonklabs/oh-my-pi|21", Recorded: true, Source: &sim.JobSource{RunID: 2, RunAttempt: 1, JobID: 21},
+			Started: new(at("10:05")), Ended: new(at("10:15"))},
+	}}
+	intervals, total := compare.Occupancy(in, s)
+	want := []struct {
+		from, to             string
+		raw, simulated, diff int
+		sign                 string
+	}{
+		{"10:00", "10:02", 1, 0, -1, "-"}, {"10:02", "10:05", 1, 1, 0, "0"}, {"10:05", "10:10", 2, 2, 0, "0"}, {"10:10", "10:12", 1, 2, 1, "+"}, {"10:12", "10:15", 1, 1, 0, "0"},
+	}
+	if len(intervals) != len(want) {
+		t.Fatalf("the occupancy is %+v", intervals)
+	}
+	for i, w := range want {
+		got := intervals[i]
+		if !got.From.Equal(at(w.from)) || !got.To.Equal(at(w.to)) || got.Raw != w.raw || got.Simulated != w.simulated || got.Difference != w.diff || got.Sign != w.sign ||
+			got.Unit != compare.UnitSlots {
+			t.Errorf("interval %d is %+v; want [%s, %s) %d and %d (%s%d slots)", i, got, w.from, w.to, w.raw, w.simulated, w.sign, w.diff)
+		}
+	}
+	if total != (compare.SlotSeconds{Difference: 0, Sign: "0", Unit: compare.UnitSlotSeconds}) {
+		t.Errorf("the span's difference is %+v, want 0 slot-seconds", total)
+	}
+}
+
+func TestControlledCandidateDisagreementMakesModeIncomplete(t *testing.T) {
+	t.Parallel()
+	const e2e = ".github/workflows/e2e.yaml"
+	r := capturedRepository(t, 45766172009)
+	run := r.Runs[0]
+	// The controlled fixture from cr-select, labelled controlled: its two candidates give two
+	// selections, and no representative is chosen.
+	f := readBound(t, "bound-controlled.json")
+	p := provenOver(t, run, f)
+	if !f.Controlled || p.Status != selection.Incomplete || p.Reason != selection.ReasonAmbiguous || !p.Proof.Controlled || p.Proof.SameSelection || len(p.Proof.InputSets) != 2 {
+		t.Fatalf("the controlled fixture's proof is %s %s (controlled %t): %s", p.Status, p.Reason, p.Proof.Controlled, p.Detail)
+	}
+	in := withRepository(fixtureInput(), legionRepo, r, p)
+	phrases := []string{"workflow_revision_ambiguous", "the candidates give different selections", "tips " + f.Candidates[0].Tip, "tips " + f.Candidates[1].Tip,
+		"its proof is a controlled input, not an observed run"}
+	rs := scheduleReport(t, in)
+	requireRow(t, rowOf(t, rs, compare.GroupScheduling, fmt.Sprintf("run %d of cybermonklabs/legion (%s on pull_request) against its proven workflow revision", run.ID, e2e)),
+		compare.VerdictIncomplete, nil, nil, phrases...)
+	sh := historicalReport(t, in, runOf(legionRepo, "", "source:45766172009#1|"+e2e, "", e2e, "pull_request", run.ID, run.Created))
+	requireRow(t, rowOf(t, sh, compare.GroupScheduling, fmt.Sprintf("recorded run %d of cybermonklabs/legion (%s on pull_request) at its proven workflow revision", run.ID, e2e)),
+		compare.VerdictIncomplete, nil, nil, phrases...)
+	for mode, report := range map[sim.CapacityMode]compare.Report{sim.ModeRecordedSchedule: rs, sim.ModeSimulatedHistorical: sh} {
+		requireNoRow(t, report, compare.GroupScheduling, compare.VerdictFail)
+		requireMode(t, report, compare.VerdictIncomplete)
+		c := revisionsOf(t, report, legionRepo)
+		requireCounts(t, c, mode, 0, 0, 0, 1)
+		if len(c.Controlled) != 1 {
+			t.Errorf("%s: the controlled runs are %q", mode, c.Controlled)
+		}
+	}
+}
+
+func TestRecordedRevisionStatusCountsArePerModeAndPerRun(t *testing.T) {
+	t.Parallel()
+	const gadgets, workflow = "acme/gadgets", ".github/workflows/gadgets.yaml"
+	revision := strings.Repeat("1", 40)
+	content := "on: [push, pull_request]\njobs:\n  check:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo check\n"
+	run := func(id int64, event, created string, pulls ...int) raw.Run {
+		return raw.Run{ID: id, Name: "Gadgets", Event: event, Path: workflow, HeadBranch: "feature-x", HeadSHA: revision, Status: "completed", Conclusion: "success",
+			Attempt: 1, Created: utc(created), Started: utc(created), Updated: utc(created), PullRequests: pulls}
+	}
+	// A fixture inventory of acme/gadgets: push run 6101 at an exact revision, and three pull_request
+	// runs of pull request 7, content_proven 6102, selection_determined 6103 and ambiguous 6104.
+	runs := []raw.Run{run(6101, "push", "2026-11-25T08:00:00Z"), run(6102, "pull_request", "2026-11-25T09:00:00Z", 7),
+		run(6103, "pull_request", "2026-11-25T10:00:00Z", 7), run(6104, "pull_request", "2026-11-25T11:00:00Z", 7)}
+	bounded := func(run raw.Run, status, reason, detail string) selection.Provenance {
+		return selection.Provenance{Repository: gadgets, Run: run.ID, Attempt: 1, Event: run.Event, Workflow: workflow, Status: status, Reason: reason, Detail: detail,
+			PullRequest: 7, Proof: &selection.Proof{Status: status, Reason: reason, Detail: detail}}
+	}
+	in := withRepository(fixtureInput(), gadgets, &raw.CapacityRepository{Coverage: &raw.CapacityCoverage{Repository: gadgets}, DefaultBranch: "main", Runs: runs,
+		Jobs: map[int64][]raw.Job{}, Sources: []raw.SourceFile{{Repository: gadgets, Revision: revision, Path: workflow, Content: &content}}},
+		exactAt(gadgets, runs[0], revision), bounded(runs[1], selection.ContentProven, "", ""), bounded(runs[2], selection.SelectionDetermined, "", ""),
+		bounded(runs[3], selection.Incomplete, selection.ReasonAmbiguous, "the candidates give different selections: tips "+strings.Repeat("2", 40)+" (no run); tips "+
+			strings.Repeat("3", 40)+" (jobs check)"))
+	// Recorded-schedule mode evaluates each run of the span once: 1/1/1/1 in its mode and scope, each
+	// repository apart, the ambiguous run named with its reason, and the mode incomplete.
+	rs := scheduleReport(t, in)
+	c := revisionsOf(t, rs, gadgets)
+	requireCounts(t, c, sim.ModeRecordedSchedule, 1, 1, 1, 1)
+	if c.Scope != "each recorded run of acme/gadgets that the span [2026-11-23T00:00:00Z, 2026-11-30T00:00:00Z) plays" || len(c.UnprovenRuns) != 1 ||
+		!strings.HasPrefix(c.UnprovenRuns[0], "run 6104 attempt 1: workflow_revision_ambiguous; the candidates give different selections") {
+		t.Errorf("the recorded-schedule counts are %+v", c)
+	}
+	requireCounts(t, revisionsOf(t, rs, repo), sim.ModeRecordedSchedule, 2, 0, 0, 0)
+	requireMode(t, rs, compare.VerdictIncomplete)
+	// Simulated historical mode: copy-1 and copy-2 of pull request 7 arrive; copy-1 plays each of
+	// its source's three events and copy-2 the first again; the push plays once. Run 6102, used by
+	// both copies, counts once, and both generated runs of it remain: four runs of the class.
+	pr := func(copyID string, source raw.Run) sim.CapacityEvent {
+		return runOf(gadgets, copyID, fmt.Sprintf("pr_event:%s/%d|%s", copyID, source.ID, workflow), "", workflow, "pull_request", source.ID, source.Created)
+	}
+	events := []sim.CapacityEvent{arrivalOf(gadgets, 7, "copy-1", utc("2026-11-25T08:30:00Z")), arrivalOf(gadgets, 7, "copy-2", utc("2026-11-25T08:30:00Z")),
+		runOf(gadgets, "", "source:6101#1|"+workflow, "", workflow, "push", 6101, runs[0].Created), pr("copy-1", runs[1]), pr("copy-1", runs[2]), pr("copy-1", runs[3]),
+		pr("copy-2", runs[1])}
+	sh := historicalReport(t, in, events...)
+	c = revisionsOf(t, sh, gadgets)
+	requireCounts(t, c, sim.ModeSimulatedHistorical, 1, 1, 1, 1)
+	if !strings.HasPrefix(c.Scope, "each recorded run of acme/gadgets that a run of the stream created in [2026-11-23T00:00:00Z, 2026-11-30T00:00:00Z) follows") {
+		t.Errorf("the simulated-historical scope is %q", c.Scope)
+	}
+	requireRow(t, rowOf(t, sh, compare.GroupScheduling, "runs of acme/gadgets .github/workflows/gadgets.yaml on pull_request (a copy's event)"), compare.VerdictReported,
+		new(int64(3)), new(int64(4)))
+	requireRow(t, rowOf(t, sh, compare.GroupScheduling, "runs of acme/gadgets .github/workflows/gadgets.yaml on push (queue-independent)"), compare.VerdictPass,
+		new(int64(1)), new(int64(1)))
+	requireMode(t, sh, compare.VerdictIncomplete)
+}
+
+func TestTheModeVerdictIsIncompleteWhenAGroupCannotCompare(t *testing.T) {
+	t.Parallel()
+	in := fixtureInput()
+	inputs := inputsOf(t, in, fixtureExport(t), fixtureExport(t), background(t), fixtureLimits(t))
+	requireMode(t, compared(t, inputs, historicalStream(t, in)), compare.VerdictPass)
+	group := func(version, digest string, checks ...sim.RequiredCheckState) sim.CapacityEvent {
+		return sim.CapacityEvent{Kind: sim.EventGroupCreated, At: utc("2026-11-25T10:00:00Z"), Repo: repo, Copy: "copy-9",
+			Group: &sim.GroupRecord{Group: "copy-9/s1/g1", Stay: "copy-9/s1", Members: []string{"copy-9"}, ChecksVersion: version, ChecksDigest: digest, Checks: checks}}
+	}
+	runOut := sim.Contribution{Competitor: "cybermonklabs/oh-my-pi in pool-1", Kind: sim.CompetitorOccupancy, Status: sim.ContributionUnknown, From: utc("2026-11-29T17:00:00Z"), To: spanEnd}
+	for _, row := range []struct {
+		name    string
+		event   sim.CapacityEvent
+		class   string
+		phrases []string
+	}{
+		{"an uncovered run-out", sim.CapacityEvent{Kind: sim.EventBoundarySnapshot, At: spanEnd, Boundary: &sim.BoundaryRecord{Contributions: []sim.Contribution{runOut}}},
+			"competing occupancy cybermonklabs/oh-my-pi in pool-1 over [2026-11-29T17:00:00Z, 2026-11-30T00:00:00Z)",
+			[]string{"competing coverage is missing inside the span", "leaves [2026-11-29T17:00:00Z, 2026-11-30T00:00:00Z) uncovered"}},
+		{"an ambiguous required-check mapping", group("ruleset-1@1", "sha256:"+strings.Repeat("5", 64), sim.RequiredCheckState{Context: "build", AppID: 15368,
+			Jobs: []string{"copy-9/s1/g1|ci|1|build", "copy-9/s1/g1|ci|1|build#2"}, Ambiguous: true, State: sim.CheckMissing, Report: -1}),
+			`required context "build" of group copy-9/s1/g1 of acme/widgets`, []string{"an ambiguous required-check mapping", "copy-9/s1/g1|ci|1|build and copy-9/s1/g1|ci|1|build#2"}},
+		{"a course not collected", group("", ""), "required checks of group copy-9/s1/g1 of acme/widgets", []string{capacity.RequiredChecksNotCollected}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			s := historicalStream(t, in, row.event)
+			r := compared(t, inputs, s)
+			requireRow(t, rowOf(t, r, compare.GroupScheduling, row.class), compare.VerdictIncomplete, nil, nil, row.phrases...)
+			requireMode(t, r, compare.VerdictIncomplete)
+			// A failing row beside it: the stream plays no run of run 7001's pull request event, a
+			// queue-independent class's.
+			s.Runs = slices.DeleteFunc(slices.Clone(s.Runs), func(run compare.StreamRun) bool { return run.SourceRun == 7001 })
+			r = compared(t, inputs, s)
+			requireRow(t, rowOf(t, r, compare.GroupScheduling, "runs of acme/widgets .github/workflows/ci.yaml on pull_request (queue-independent)"), compare.VerdictFail,
+				new(int64(1)), new(int64(0)))
+			requireMode(t, r, compare.VerdictFail)
+		})
+	}
+}
+
+// nightly.yaml, a schedule of 03:00 each day at nightlyRevision, and withoutSchedule, a scratch copy
+// of it with schedule removed from its triggers.
+const (
+	nightlyWorkflow = ".github/workflows/nightly.yaml"
+	nightly         = "on:\n  schedule:\n    - cron: \"0 3 * * *\"\n  workflow_dispatch:\njobs:\n  sweep:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo sweep\n"
+	withoutSchedule = "on:\n  workflow_dispatch:\njobs:\n  sweep:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo sweep\n"
+)
+
+var nightlyRevision = strings.Repeat("8", 40)
+
+// nightlyInput is the fixture input with nightly.yaml's content at nightlyRevision, and its two
+// scheduled runs of the week, 8001 at 03:00:07 on 2026-11-24 and 8002 at 03:00:05 on 2026-11-25,
+// each proven exact at its head.
+func nightlyInput(content string) capacity.Inputs {
+	in := fixtureInput()
+	r := in.Repositories[repo]
+	r.Sources = append(r.Sources, raw.SourceFile{Repository: repo, Revision: nightlyRevision, Path: nightlyWorkflow, Content: &content})
+	for i, created := range []string{"2026-11-24T03:00:07Z", "2026-11-25T03:00:05Z"} {
+		run := raw.Run{ID: int64(8001 + i), Name: "Nightly", Event: "schedule", Path: nightlyWorkflow, HeadBranch: "main", HeadSHA: nightlyRevision, Status: "completed",
+			Conclusion: "success", Attempt: 1, Created: utc(created), Started: utc(created), Updated: utc(created)}
+		r.Runs = append(r.Runs, run)
+		in.Selection[repo].Provenance = append(in.Selection[repo].Provenance, exactAt(repo, run, nightlyRevision))
+	}
+	return in
+}
+
+// scheduled is a simulated-historical stream's runs of the scheduled runs named, each its event
+// source's, at its recorded time.
+func scheduled(in capacity.Inputs, runs ...int64) []sim.CapacityEvent {
+	var events []sim.CapacityEvent
+	for _, run := range in.Repositories[repo].Runs {
+		if slices.Contains(runs, run.ID) {
+			events = append(events, runOf(repo, "", fmt.Sprintf("source:%d#1|%s", run.ID, nightlyWorkflow), "", nightlyWorkflow, "schedule", run.ID, run.Created))
+		}
+	}
+	return events
+}
+
+func TestAQueueIndependentClassMustKeepItsCount(t *testing.T) {
+	t.Parallel()
+	in := nightlyInput(nightly)
+	class := "runs of acme/widgets .github/workflows/nightly.yaml on schedule (queue-independent)"
+	r := historicalReport(t, in, scheduled(in, 8001, 8002)...)
+	requireRow(t, rowOf(t, r, compare.GroupScheduling, class), compare.VerdictPass, new(int64(2)), new(int64(2)))
+	requireMode(t, r, compare.VerdictPass)
+	// One schedule run fewer fails.
+	r = historicalReport(t, in, scheduled(in, 8001)...)
+	requireRow(t, rowOf(t, r, compare.GroupScheduling, class), compare.VerdictFail, new(int64(2)), new(int64(1)), "a queue-independent class keeps its recorded count")
+	requireMode(t, r, compare.VerdictFail)
+}
+
+func TestARemovedHistoricalTriggerFailsBothHistoricalModes(t *testing.T) {
+	t.Parallel()
+	bg, limits := background(t), fixtureLimits(t)
+	historical, scratch := nightlyInput(nightly), nightlyInput(withoutSchedule)
+	// Recorded-schedule mode against the scratch copy of the historical workflows: the product
+	// refuses the play, naming each of the schedule's runs, and the comparison of the record's play
+	// names each and fails.
+	if _, err := capacity.RecordedSchedule(scratch, selectionOf(t, scratch), spanFrom, spanEnd); err == nil || !strings.Contains(err.Error(), "run 8001") ||
+		!strings.Contains(err.Error(), "run 8002") {
+		t.Fatalf("the recorded play of the scratch workflows is refused with %v", err)
+	}
+	r := compared(t, inputsOf(t, scratch, fixtureExport(t), fixtureExport(t), bg, limits), recordedStream(t, historical, fixtureExport(t), bg, limits))
+	for _, id := range []int64{8001, 8002} {
+		requireRow(t, rowOf(t, r, compare.GroupScheduling, fmt.Sprintf("run %d of acme/widgets (%s on schedule) against its proven workflow revision", id, nightlyWorkflow)),
+			compare.VerdictFail, nil, nil, "would not start it", "has no schedule trigger")
+	}
+	requireMode(t, r, compare.VerdictFail)
+
+	// Simulated historical mode: play is the stream of the product's binding of in (jobs.Binding)
+	// over its schedule's event source and copy-1 of pull request 5: each run a trigger of the
+	// source starts, at its moment, and each run copy-1's first group, created at 09:29:30 on
+	// 2026-11-24 as its counterpart was, starts.
+	sources := capacity.EventSources{Sources: []capacity.EventSource{{SourceID: "acme/widgets nightly.yaml schedule", EventName: "schedule",
+		SourceKind: new(capacity.SourceSchedule), ScalingRule: capacity.ScaleOnceAtRecordedTime, RuleParameters: capacity.RuleParameters{Repository: repo},
+		SourceEventIDs: []string{"8001", "8002"}, RecordedCount: 2}}}
+	play := func(in capacity.Inputs) (compare.Stream, jobs.Bound, []jobs.Run) {
+		doc := selectionOf(t, in)
+		b, err := jobs.Binding{Mode: sim.ModeSimulatedHistorical, Inputs: in, Sources: sources, Document: doc, From: spanFrom, End: spanEnd,
+			Arrivals: []sim.CapacityArrival{{ID: "copy-1", Repo: repo, PullRequest: 5, Head: strings.Repeat("a", 40), ReadyAt: utc("2026-11-23T09:59:25Z")}}}.Bind()
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := compare.Stream{Mode: string(sim.ModeSimulatedHistorical), From: spanFrom, End: spanEnd, Arrivals: []compare.StreamArrival{{Copy: "copy-1", Repository: repo, PullRequest: 5}}}
+		for _, trigger := range b.Triggered {
+			for _, plan := range trigger.Runs {
+				id := trigger.ID + "|" + plan.Workflow
+				s.Runs = append(s.Runs, compare.StreamRun{Repository: trigger.Repo, Run: id, Attempt: id + "|1", Number: 1, Copy: trigger.Copy, Workflow: plan.Workflow,
+					Event: plan.Event, At: trigger.At, SourceRun: plan.SourceRun})
+			}
+		}
+		g := sim.JobGroup{ID: "copy-1/s1/g1", Repo: repo, Copy: "copy-1", Created: utc("2026-11-24T09:29:30Z")}
+		s.Groups = append(s.Groups, compare.StreamGroup{Group: g.ID, Repository: repo, Copy: g.Copy, At: g.Created, ChecksVersion: "ruleset-1@1", ChecksDigest: "digest"})
+		plans, err := b.Runs(g)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, plan := range plans {
+			id := g.ID + "|" + plan.Workflow
+			s.Runs = append(s.Runs, compare.StreamRun{Repository: repo, Run: id, Attempt: id + "|1", Number: 1, Copy: g.Copy, Group: g.ID, Workflow: plan.Workflow,
+				Event: plan.Event, At: g.Created, SourceRun: plan.SourceRun})
+		}
+		return s, b, plans
+	}
+	scheduling := func(in capacity.Inputs, s compare.Stream) compare.Group {
+		return compare.HistoricalScheduling(compare.Inputs{Capacity: in, Selection: selectionOf(t, in)}, s)
+	}
+	// With schedule removed from nightly.yaml the binding starts no run of the schedule's two
+	// events, naming why, and the class's count falls below the record and fails.
+	schedule := "runs of acme/widgets .github/workflows/nightly.yaml on schedule (queue-independent)"
+	played, _, _ := play(historical)
+	requireRow(t, groupRow(t, scheduling(historical, played), schedule), compare.VerdictPass, new(int64(2)), new(int64(2)))
+	s, b, _ := play(scratch)
+	if len(b.Triggered) != 2 || len(b.Triggered[0].Runs)+len(b.Triggered[1].Runs) != 0 ||
+		!slices.ContainsFunc(b.Gaps, func(gap string) bool { return strings.Contains(gap, "would not start it") }) {
+		t.Fatalf("the scratch workflows' binding triggers %+v with the gaps %q", b.Triggered, b.Gaps)
+	}
+	g := scheduling(scratch, s)
+	requireRow(t, groupRow(t, g, schedule), compare.VerdictFail, new(int64(2)), new(int64(0)), "a queue-independent class keeps its recorded count")
+	if g.Verdict != compare.VerdictFail {
+		t.Fatalf("the group is %s", g.Verdict)
+	}
+	// A stream that starts both runs all the same is held to the scratch workflows too: neither
+	// counts, and each start fails, named.
+	g = scheduling(scratch, played)
+	requireRow(t, groupRow(t, g, schedule), compare.VerdictFail, new(int64(2)), new(int64(0)))
+	for _, id := range []int64{8001, 8002} {
+		requireRow(t, groupRow(t, g, fmt.Sprintf("recorded run %d of acme/widgets (%s on schedule) at its proven workflow revision", id, nightlyWorkflow)),
+			compare.VerdictFail, nil, nil, fmt.Sprintf("the stream starts source:%d#1|%s following it", id, nightlyWorkflow), "has no schedule trigger")
+	}
+	// With merge_group removed from ci.yaml at d…, the proven revision of run 7002, the counterpart
+	// of copy-1's first group, the group starts no ci.yaml run, and the busiest hour of ci.yaml's
+	// merge_group run starts falls below the record's 1 and fails.
+	merge := "runs of acme/widgets .github/workflows/ci.yaml on merge_group (queue-created) busiest 60 minutes of run starts"
+	s, _, plans := play(fixtureInput())
+	if len(plans) != 1 || plans[0].SourceRun != 7002 {
+		t.Fatalf("copy-1's first group starts %+v", plans)
+	}
+	requireRow(t, groupRow(t, scheduling(fixtureInput(), s), merge), compare.VerdictPass, new(int64(1)), new(int64(1)))
+	queued := fixtureInput()
+	for i, file := range queued.Repositories[repo].Sources {
+		if file.Revision == revisionB {
+			removed := strings.Replace(*file.Content, "on: [pull_request, merge_group]", "on: [pull_request]", 1)
+			queued.Repositories[repo].Sources[i].Content = &removed
+		}
+	}
+	s, _, plans = play(queued)
+	g = scheduling(queued, s)
+	if len(plans) != 0 {
+		t.Fatalf("without merge_group copy-1's first group starts %+v", plans)
+	}
+	requireRow(t, groupRow(t, g, merge), compare.VerdictFail, new(int64(1)), new(int64(0)), "below the record's 1")
+	if g.Verdict != compare.VerdictFail {
+		t.Fatalf("the group is %s", g.Verdict)
 	}
 }

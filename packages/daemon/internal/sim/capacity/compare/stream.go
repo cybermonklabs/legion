@@ -1,6 +1,9 @@
 package compare
 
 import (
+	"cmp"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/sim"
@@ -8,39 +11,96 @@ import (
 )
 
 // Stream is one capacity run's stream as the comparison reads it: its mode, its span [From, End),
-// each workflow run it created, each job instance it ran, each traced request and response it
-// played at its instant (`simulation_from` plus the event's `sim_at_ns`), each background caller's
-// activity it played, and each budget's combined use as the run's own accounting gives it.
+// each copy that arrived, each group the queue created, each workflow run it created, each job
+// instance it ran, each traced request and response it played at its instant (`simulation_from`
+// plus the event's `sim_at_ns`), each background caller's activity it played, each budget's
+// combined use as the run's own accounting gives it, and each competitor's contribution its
+// boundary snapshot names over a part of the span the competitor's record leaves uncovered.
 type Stream struct {
-	Mode       string
-	From, End  time.Time
-	Runs       []StreamRun
-	Jobs       []StreamJob
-	Requests   []StreamRequest
-	Background []StreamActivity
-	Budgets    []StreamBudget
+	Mode          string
+	From, End     time.Time
+	Arrivals      []StreamArrival
+	Groups        []StreamGroup
+	Runs          []StreamRun
+	Jobs          []StreamJob
+	Requests      []StreamRequest
+	Background    []StreamActivity
+	Budgets       []StreamBudget
+	Contributions []sim.Contribution
 }
 
-// StreamRun is one workflow run the stream created (workflow_created): its repository, workflow
-// path and event, its moment, and the recorded run it plays or follows as its template (0 for none).
+// StreamArrival is one copy's ready arrival (ready_arrival): the copy, and the repository and number
+// of the pull request it copies.
+type StreamArrival struct {
+	Copy        string
+	Repository  string
+	PullRequest int
+}
+
+// StreamGroup is one group the queue created (group_created): its identity, its repository and the
+// copy it was built for, its moment, and the required checks the job model froze for it, with the
+// course's version and digest ("" where none was in force, or none was collected).
+type StreamGroup struct {
+	Group         string
+	Repository    string
+	Copy          string
+	At            time.Time
+	ChecksVersion string
+	ChecksDigest  string
+	Checks        []sim.RequiredCheckState
+}
+
+// StreamRun is one workflow run the stream created (workflow_created): its repository, its identity
+// and its attempt's with the attempt's number, the copy and the group whose event started it ("" for
+// none), its workflow path and event, its moment, and the recorded run it plays or follows as its
+// template (0 for none).
 type StreamRun struct {
 	Repository string
+	Run        string
+	Attempt    string
+	Number     int
+	Copy       string
+	Group      string
 	Workflow   string
 	Event      string
 	At         time.Time
 	SourceRun  int64
 }
 
-// StreamJob is one job instance the stream ran: its repository and identity, its recorded source
-// job (nil where it names none), and the moments it became ready (job_ready), took a runner
-// (job_started) and reached its effective end (job_ended), each nil where the stream gives none.
+// StreamJob is one job instance the stream ran: its repository and identity, the copy and the
+// workflow attempt it is of ("" for a competing repository's recorded job, which plays no attempt of
+// the run's own, Recorded), its workflow, job key, check name and matrix leg, its recorded source
+// job (nil where it names none), the moments it became ready (job_ready), took a runner
+// (job_started) and reached its effective end (job_ended), each nil where the stream gives none,
+// the outcome and cancel class its end gives, and each change of its state-dependent wait
+// (job_wait_changed).
 type StreamJob struct {
-	Repository string
-	Instance   string
-	Source     *sim.JobSource
-	Ready      *time.Time
-	Started    *time.Time
-	Ended      *time.Time
+	Repository  string
+	Instance    string
+	Copy        string
+	Attempt     string
+	Recorded    bool
+	Workflow    string
+	Key         string
+	Name        string
+	Matrix      []sim.MatrixValue
+	Source      *sim.JobSource
+	Ready       *time.Time
+	Started     *time.Time
+	Ended       *time.Time
+	Outcome     string
+	CancelClass string
+	Waits       []StreamWait
+}
+
+// StreamWait is one change of a job instance's state-dependent wait (job_wait_changed): the step
+// that waits, the state that controls the wait then, whether the wait goes on after it, and its
+// moment.
+type StreamWait struct {
+	Reason  string
+	State   string
+	Waiting bool
+	At      time.Time
 }
 
 // StreamRequest is one traced request or response the stream played (request_started,
@@ -80,37 +140,58 @@ type StreamBudget struct {
 }
 
 // StreamOf is the stream of one capacity run over [from, end) as the comparison reads it: report's
-// workflow runs and job instances, each request and response of contributions (the run's trace
-// placement, capacity.TraceSet.Place) at its placed instant, each background caller's events the
-// accounting played (capacity.Accounting.Played), and each budget's combined use the accounting
-// gives.
+// copies, groups, workflow runs, job instances with their waits and boundary contributions, each
+// request and response of contributions (the run's trace placement, capacity.TraceSet.Place) at its
+// placed instant, each background caller's events the accounting played
+// (capacity.Accounting.Played), and each budget's combined use the accounting gives.
 func StreamOf(report *sim.CapacityReport, from, end time.Time, contributions []capacity.TraceContribution, accounting capacity.Accounting) Stream {
 	s := Stream{Mode: string(report.Mode), From: from, End: end}
 	jobs := map[[2]string]int{}
+	job := func(repo, instance string) *StreamJob {
+		key := [2]string{repo, instance}
+		i, held := jobs[key]
+		if !held {
+			i = len(s.Jobs)
+			jobs[key] = i
+			s.Jobs = append(s.Jobs, StreamJob{Repository: repo, Instance: instance})
+		}
+		return &s.Jobs[i]
+	}
 	for _, ev := range report.Events {
 		switch {
+		case ev.Kind == sim.EventReadyArrival && ev.Arrival != nil:
+			_, number, _ := strings.Cut(ev.Arrival.SourcePR, "#")
+			pull, _ := strconv.Atoi(number)
+			s.Arrivals = append(s.Arrivals, StreamArrival{Copy: ev.Copy, Repository: ev.Repo, PullRequest: pull})
+		case ev.Kind == sim.EventGroupCreated && ev.Group != nil:
+			s.Groups = append(s.Groups, StreamGroup{Group: ev.Group.Group, Repository: ev.Repo, Copy: ev.Copy, At: ev.At, ChecksVersion: ev.Group.ChecksVersion,
+				ChecksDigest: ev.Group.ChecksDigest, Checks: ev.Group.Checks})
 		case ev.Kind == sim.EventWorkflowCreated && ev.Run != nil:
-			s.Runs = append(s.Runs, StreamRun{Repository: ev.Repo, Workflow: ev.Run.Workflow, Event: ev.Run.Event, At: ev.At, SourceRun: ev.Run.SourceRun})
+			s.Runs = append(s.Runs, StreamRun{Repository: ev.Repo, Run: ev.Run.Run, Attempt: ev.Run.Attempt, Number: ev.Run.Number, Copy: ev.Copy,
+				Group: ev.Run.Group, Workflow: ev.Run.Workflow, Event: ev.Run.Event, At: ev.At, SourceRun: ev.Run.SourceRun})
+		case ev.Kind == sim.EventJobWaitChanged && ev.Wait != nil:
+			j := job(ev.Repo, ev.Wait.Instance)
+			j.Waits = append(j.Waits, StreamWait{Reason: ev.Wait.Reason, State: ev.Wait.State, Waiting: ev.Wait.Waiting, At: ev.At})
+		case ev.Kind == sim.EventBoundarySnapshot && ev.Boundary != nil:
+			s.Contributions = append(s.Contributions, ev.Boundary.Contributions...)
 		case ev.Job != nil && (ev.Kind == sim.EventJobReady || ev.Kind == sim.EventJobStarted || ev.Kind == sim.EventJobEnded):
-			key := [2]string{ev.Repo, ev.Job.Instance}
-			i, held := jobs[key]
-			if !held {
-				i = len(s.Jobs)
-				jobs[key] = i
-				s.Jobs = append(s.Jobs, StreamJob{Repository: ev.Repo, Instance: ev.Job.Instance})
+			j := job(ev.Repo, ev.Job.Instance)
+			if j.Source == nil {
+				j.Source = ev.Job.Source
 			}
-			job := &s.Jobs[i]
-			if job.Source == nil {
-				job.Source = ev.Job.Source
+			j.Copy, j.Attempt, j.Recorded = cmp.Or(j.Copy, ev.Copy), cmp.Or(j.Attempt, ev.Job.Attempt), j.Recorded || ev.Provenance == sim.ProvenanceRecorded
+			j.Workflow, j.Key, j.Name = cmp.Or(j.Workflow, ev.Job.Workflow), cmp.Or(j.Key, ev.Job.Key), cmp.Or(j.Name, ev.Job.Name)
+			if j.Matrix == nil {
+				j.Matrix = ev.Job.Matrix
 			}
 			at := ev.At
 			switch ev.Kind {
 			case sim.EventJobReady:
-				job.Ready = &at
+				j.Ready = &at
 			case sim.EventJobStarted:
-				job.Started = &at
+				j.Started = &at
 			default:
-				job.Ended = &at
+				j.Ended, j.Outcome, j.CancelClass = &at, ev.Job.Outcome, ev.Job.CancelClass
 			}
 		}
 	}
