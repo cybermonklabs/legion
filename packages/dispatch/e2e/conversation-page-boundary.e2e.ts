@@ -51,6 +51,7 @@ test("an open thread keeps its reply's field and focus while a new root pushes i
     const field = card.getByRole("textbox", { name: "Reply" });
     await field.fill("Do not move this reply while I type");
     await expect(field).toBeFocused();
+    // The field is focused and holds the typed words, so this handle is the node the reader uses.
     const typedInto = await field.elementHandle();
     expect(typedInto, "the reply's field the reader typed into").not.toBeNull();
 
