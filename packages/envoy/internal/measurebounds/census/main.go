@@ -33,7 +33,8 @@
 // `UNKNOWN: scanned no non-test file` when it type-checks none, and `UNKNOWN: <import path>:
 // <error>` for each error go list reports for a package or one of its dependencies, and each
 // error of a package it type-checks; then it exits 2. It exits 2 on a usage error too, and 0
-// otherwise.
+// otherwise. On Linux it ends by writing `census: peak RSS <n> MiB` to its standard error
+// (rssWatch): its own process's peak, not that of the go commands it starts.
 //
 // The flags:
 //
@@ -46,14 +47,17 @@
 //     then on another GOOS/GOARCH for each file none of those builds, and type-checks each
 //     package's test variant (its files with its _test.go files) and its external test package,
 //     each with its own imports, for every package of the module, left-out ones included. It
-//     prints the union of the runs' lines of the _test.go files, each once, with TEST as an extra
-//     first field (TEST REQ …, TEST LOCAL …, TEST VALUE …), then `READ <file> <run>` for each test
-//     file a run read, naming the first, and `UNREAD <file> <build line>` for each one no run
-//     read, with the error each run that builds it met on its package; an UNREAD line does not
-//     change the exit code. Its first run, CI's own build, is the listing of the rest of its
-//     lines. -base-tags gives the module's base tags, the tags its CI joins to every go test,
-//     which each run with a feature tag and the -race run then hold; a run with no feature tag is
-//     made both with no tag and with the base tags alone.
+//     writes, after the rest of its lines, the union of the runs' lines of the _test.go files as
+//     the runs make them, each once, with TEST as an extra first field (TEST REQ …, TEST LOCAL …,
+//     TEST VALUE …), and `READ <file> <run>` for each test file when the first run reads it; then
+//     `UNREAD <file> <build line>` for each one no run read, with the error each run that builds
+//     it met on its package; an UNREAD line does not change the exit code. Its first run, CI's own
+//     build, is the listing of the rest of its lines. Each run's listing, and each package's test
+//     binary within it, is read and dropped in turn (testInventory, readTests), so its memory is
+//     that of one test binary's world, not of the module's. -base-tags gives the module's base
+//     tags, the tags its CI joins to every go test, which each run with a feature tag and the
+//     -race run then hold; a run with no feature tag is made both with no tag and with the base
+//     tags alone.
 //   - -requests prints only the REQ set, one callee a line, sorted.
 //   - -callers prints only `CALL <file>:<line> <function> <helper>` for each call of a request
 //     helper (requestHelpers) in a non-test file of any package of the module, left-out ones
@@ -271,8 +275,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	c := &census{root: filepath.Clean(root), fset: token.NewFileSet(), seen: map[string]bool{}}
 	out := bufio.NewWriter(stdout)
+	rss := watchRSS()
 	code := c.report(o, out, stderr)
-	if err := out.Flush(); err != nil {
+	err := out.Flush()
+	if mib, ok := rss.peak(); ok {
+		fmt.Fprintf(stderr, "census: peak RSS %d MiB\n", mib)
+	}
+	if err != nil {
 		fmt.Fprintf(stderr, "census: %v\n", err)
 		return 2
 	}
@@ -381,9 +390,9 @@ func (c *census) callers(stdout, stderr io.Writer) {
 	scanned := 0
 	found := map[*helper]bool{}
 	foundWrappers := map[string]bool{}
-	world := c.newWorld(nil)
+	world := c.newWorld(c.fset, nil)
 	for _, p := range c.packages {
-		checked := c.typeCheck(p, p.ImportPath, nonTestFiles(p), world.importer(p.ImportMap, nil))
+		checked := c.typeCheck(world.fset, p, p.ImportPath, nonTestFiles(p), world.importer(p.ImportMap, nil))
 		if checked == nil {
 			continue
 		}
@@ -421,10 +430,9 @@ func (c *census) sites(o options, stdout, stderr io.Writer) {
 	requests := c.requestSet()
 
 	var skipped []string
-	var sites, leftOutSites, testSites []site
-	var testFiles []string
+	var sites, leftOutSites []site
 	scanned, packages := 0, 0
-	world := c.newWorld(nil)
+	world := c.newWorld(c.fset, nil)
 	for _, p := range c.packages {
 		if leftOut[p.ImportPath] {
 			skipped = append(skipped, p.ImportPath)
@@ -432,7 +440,7 @@ func (c *census) sites(o options, stdout, stderr io.Writer) {
 				continue
 			}
 		}
-		checked := c.typeCheck(p, p.ImportPath, nonTestFiles(p), world.importer(p.ImportMap, nil))
+		checked := c.typeCheck(world.fset, p, p.ImportPath, nonTestFiles(p), world.importer(p.ImportMap, nil))
 		if checked == nil {
 			continue
 		}
@@ -447,25 +455,24 @@ func (c *census) sites(o options, stdout, stderr io.Writer) {
 	if scanned == 0 {
 		c.unknownf("scanned no non-test file")
 	}
-	if o.tests {
-		testSites, testFiles = c.testInventory(o.baseTags, requests, stderr)
-	}
 	slices.Sort(skipped)
 	for _, path := range skipped {
 		fmt.Fprintf(stdout, "SKIP %s\n", path)
 	}
 	writeSites(stdout, sites)
 	writeSites(stdout, leftOutSites)
-	writeSites(stdout, testSites)
-	for _, line := range testFiles {
-		fmt.Fprintln(stdout, line)
-	}
 	counts := map[string]int{}
 	for _, s := range sites {
 		counts[strings.Fields(s.text)[0]]++
 	}
 	fmt.Fprintf(stderr, "census: %d REQ, %d LOCAL and %d VALUE lines in %d non-test files of %d packages scanned of %d of %s, %d left out\n",
 		counts["REQ"], counts["LOCAL"], counts["VALUE"], scanned, packages, len(c.packages), c.module, len(skipped))
+	if o.tests {
+		// The plain build's world and its importer's cache are no longer reachable, and its file
+		// set goes with c.fset's: the test runs each make worlds of their own.
+		c.fset = token.NewFileSet()
+		c.testInventory(o.baseTags, requests, stdout, stderr)
+	}
 }
 
 // finish writes the UNKNOWN lines and returns the exit code.
@@ -619,16 +626,21 @@ func nonTestFiles(p *listedPackage) []string {
 // world is one build's packages, each imported from the export data go list wrote for it: the
 // plain build, or a test binary's, in which the packages go list built again for the test take the
 // place of their plain builds. Each world has an importer of its own, whose packages are keyed by
-// their path without go list's " [p.test]" suffix, as the compiler wrote them into export data.
+// their path without go list's " [p.test]" suffix, as the compiler wrote them into export data,
+// and the file set that importer and the sources checked in the world share: the importer adds a
+// file to it for each source file its export data names, so a world, its cache and its file set go
+// together, and a test binary's are dropped with it (readTests).
 type world struct {
+	fset    *token.FileSet
 	overlay map[string]string
 	gc      types.Importer
 }
 
-// newWorld is the plain build, with overlay's export data, by path, in place of the plain one's.
-func (c *census) newWorld(overlay map[string]string) *world {
-	w := &world{overlay: overlay}
-	w.gc = importer.ForCompiler(c.fset, "gc", func(path string) (io.ReadCloser, error) {
+// newWorld is the plain build, with overlay's export data, by path, in place of the plain one's,
+// over fset.
+func (c *census) newWorld(fset *token.FileSet, overlay map[string]string) *world {
+	w := &world{fset: fset, overlay: overlay}
+	w.gc = importer.ForCompiler(fset, "gc", func(path string) (io.ReadCloser, error) {
 		file, ok := w.overlay[path]
 		if !ok {
 			file = c.exports[path]
@@ -673,32 +685,33 @@ func withoutVariant(path string) string {
 	return path
 }
 
-// checked is one package parsed and type-checked from its source.
+// checked is one package parsed and type-checked from its source, over fset.
 type checked struct {
+	fset  *token.FileSet
 	files []*ast.File
 	info  *types.Info
 	pkg   *types.Package
 }
 
 // typeCheck is check, with its error recorded as UNKNOWN.
-func (c *census) typeCheck(p *listedPackage, path string, names []string, imports types.Importer) *checked {
-	checked, err := c.check(p, path, names, imports)
+func (c *census) typeCheck(fset *token.FileSet, p *listedPackage, path string, names []string, imports types.Importer) *checked {
+	checked, err := c.check(fset, p, path, names, imports)
 	if err != nil {
 		c.unknownf("%s: %v", p.ImportPath, err)
 	}
 	return checked
 }
 
-// check parses the files of p that names lists and type-checks them as package path, for the
-// census's GOARCH, and returns its first error, with how many more there are. It returns no
-// package when a file does not parse.
-func (c *census) check(p *listedPackage, path string, names []string, imports types.Importer) (*checked, error) {
+// check parses the files of p that names lists into fset, the file set of the world imports
+// belongs to, and type-checks them as package path, for the census's GOARCH, and returns its first
+// error, with how many more there are. It returns no package when a file does not parse.
+func (c *census) check(fset *token.FileSet, p *listedPackage, path string, names []string, imports types.Importer) (*checked, error) {
 	var files []*ast.File
 	for _, name := range names {
 		if !filepath.IsAbs(name) {
 			name = filepath.Join(p.Dir, name)
 		}
-		file, err := parser.ParseFile(c.fset, name, nil, parser.SkipObjectResolution)
+		file, err := parser.ParseFile(fset, name, nil, parser.SkipObjectResolution)
 		if err != nil {
 			return nil, err
 		}
@@ -716,8 +729,8 @@ func (c *census) check(p *listedPackage, path string, names []string, imports ty
 		Sizes:       types.SizesFor("gc", cmp.Or(c.goarch, runtime.GOARCH)),
 		Error:       func(err error) { errs = append(errs, err) },
 	}
-	pkg, _ := config.Check(path, c.fset, files, info)
-	result := &checked{files: files, info: info, pkg: pkg}
+	pkg, _ := config.Check(path, fset, files, info)
+	result := &checked{fset: fset, files: files, info: info, pkg: pkg}
 	switch len(errs) {
 	case 0:
 		return result, nil
@@ -739,7 +752,7 @@ func (c *census) requestSet() map[string]string {
 	if len(c.nats) == 0 {
 		return nil
 	}
-	world := c.newWorld(nil)
+	world := c.newWorld(token.NewFileSet(), nil)
 	sources := map[string]*types.Package{}
 	// joins holds, for each function or method of the module, the members that make it one.
 	joins := map[string][]string{}
@@ -748,7 +761,7 @@ func (c *census) requestSet() map[string]string {
 	var declaredTypes []*types.Named
 	for _, p := range c.nats {
 		c.listErrors(p)
-		checked := c.typeCheck(p, p.ImportPath, nonTestFiles(p), world.importer(p.ImportMap, sources))
+		checked := c.typeCheck(world.fset, p, p.ImportPath, nonTestFiles(p), world.importer(p.ImportMap, sources))
 		if checked == nil || checked.pkg == nil {
 			continue
 		}
@@ -842,11 +855,11 @@ func (c *census) requestSet() map[string]string {
 func (c *census) natsSites(checked *checked, requests map[string]string, prefix string, keep func(file string) bool) []site {
 	var sites []site
 	add := func(pos token.Pos, kind, callee string) {
-		file, line := c.position(pos)
+		file, line := c.position(checked.fset, pos)
 		sites = append(sites, site{file: file, line: line, text: fmt.Sprintf("%s%s %s:%d %s", prefix, kind, file, line, callee)})
 	}
 	for _, file := range checked.files {
-		if keep != nil && !keep(c.fset.File(file.Pos()).Name()) {
+		if keep != nil && !keep(checked.fset.File(file.Pos()).Name()) {
 			continue
 		}
 		called := map[ast.Expr]bool{}
@@ -1179,61 +1192,67 @@ func testRuns(files []testFile, t *targets, baseTags []string, cgo bool) []testR
 	return runs
 }
 
-// testInventory reads the module's test files under each of testRuns' builds. It returns the
-// union of their TEST lines, each once, and for each test file a run reads, `READ <file> <run>`,
-// naming the first run that read it, and for each the walk finds that no run reads, `UNREAD
-// <file> <build line>`, with each error a run that builds the file met on its package. A run
-// decides only for the test files of the packages it builds: another package's error in it reads
-// or leaves unread no file of the rest.
-func (c *census) testInventory(baseTags []string, requests map[string]string, stderr io.Writer) ([]site, []string) {
+// testInventory reads the module's test files under each of testRuns' builds, one run after
+// another, each run's listing its own and dropped before the next, and writes its lines as it
+// goes: the union of the runs' TEST lines, each once; `READ <file> <run>` for each test file a run
+// reads, when the first run reads it; and at the end, for each test file the walk finds that no
+// run reads, `UNREAD <file> <build line>`, with each error a run that builds the file met on its
+// package. A run decides only for the test files of the packages it builds: another package's
+// error in it reads or leaves unread no file of the rest. It keeps, across the runs, only the text
+// of each TEST line written, which keeps each written once, and each file's first run and errors.
+func (c *census) testInventory(baseTags []string, requests map[string]string, stdout, stderr io.Writer) {
 	files, err := testFilesOf(c.dir)
 	if err != nil {
 		c.unknownf("find the test files of %s: %v", c.dir, err)
-		return nil, nil
+		return
 	}
 	t, err := distList()
 	if err != nil {
 		c.unknownf("go tool dist list: %v", err)
-		return nil, nil
+		return
 	}
 	cgoEnabled := exec.Command("go", "env", "CGO_ENABLED")
 	cgoEnabled.Dir = c.root
 	cgo, err := cgoEnabled.Output()
 	if err != nil {
 		c.unknownf("go env CGO_ENABLED: %v", err)
-		return nil, nil
+		return
 	}
 	defaultCgo := strings.TrimSpace(string(cgo)) == "1"
 	runs := testRuns(files, t, baseTags, defaultCgo)
 
-	var sites []site
 	printed := map[string]bool{}
 	readBy := map[string]string{}
 	failures := map[string][]string{}
 	for i, r := range runs {
 		listing := c
 		if i > 0 {
-			listing = &census{root: c.root, module: c.module, dir: c.dir, fset: c.fset, goarch: r.goarch, seen: map[string]bool{}}
+			listing = &census{root: c.root, module: c.module, dir: c.dir, fset: token.NewFileSet(), goarch: r.goarch, seen: map[string]bool{}}
 			listing.list(r.listArgs(), r.environ())
 		}
 		read, failed := map[string]bool{}, map[string]bool{}
-		runSites := listing.readTests(requests, func(file string) { read[file] = true }, func(file string, err error) {
+		listing.readTests(requests, func(tests []string, sites []site) {
+			var fresh []site
+			for _, s := range sites {
+				if !printed[s.text] {
+					printed[s.text] = true
+					fresh = append(fresh, s)
+				}
+			}
+			writeSites(stdout, fresh)
+			for _, file := range tests {
+				read[file] = true
+				if readBy[file] == "" {
+					readBy[file] = r.String()
+					fmt.Fprintf(stdout, "READ %s %s\n", file, r.String())
+				}
+			}
+		}, func(file string, err error) {
 			failed[file] = true
 			failures[file] = append(failures[file], r.String()+": "+oneLine(err.Error()))
 		})
-		for _, s := range runSites {
-			if !printed[s.text] {
-				printed[s.text] = true
-				sites = append(sites, s)
-			}
-		}
 		for _, f := range files {
-			switch {
-			case read[f.file]:
-				if readBy[f.file] == "" {
-					readBy[f.file] = r.String()
-				}
-			case !failed[f.file] && r.builds(f.dir, f.name, defaultCgo):
+			if !read[f.file] && !failed[f.file] && r.builds(f.dir, f.name, defaultCgo) {
 				why := "go list built no test package of it"
 				if i > 0 && len(listing.unknown) > 0 {
 					why = strings.Join(listing.unknown, "; ")
@@ -1241,13 +1260,15 @@ func (c *census) testInventory(baseTags []string, requests map[string]string, st
 				failures[f.file] = append(failures[f.file], r.String()+": "+why)
 			}
 		}
+		if i == 0 {
+			// The first run's listing is the census's own, whose test variants no later run reads.
+			c.variants = nil
+		}
 	}
 
-	var lines []string
 	unread := 0
 	for _, f := range files {
-		if run := readBy[f.file]; run != "" {
-			lines = append(lines, fmt.Sprintf("READ %s %s", f.file, run))
+		if readBy[f.file] != "" {
 			continue
 		}
 		unread++
@@ -1255,25 +1276,22 @@ func (c *census) testInventory(baseTags []string, requests map[string]string, st
 		if why := failures[f.file]; len(why) > 0 {
 			line += " (" + strings.Join(why, "; ") + ")"
 		}
-		lines = append(lines, line)
+		fmt.Fprintln(stdout, line)
 	}
-	slices.SortFunc(lines, func(a, b string) int {
-		return cmp.Or(cmp.Compare(strings.Fields(a)[1], strings.Fields(b)[1]), cmp.Compare(a, b))
-	})
 	names := make([]string, len(runs))
 	for i, r := range runs {
 		names[i] = r.String()
 	}
 	fmt.Fprintf(stderr, "census: %d test runs (%s) read %d of %d test files, %d unread\n", len(runs), strings.Join(names, "; "), len(files)-unread, len(files), unread)
-	return sites, lines
 }
 
-// readTests are the TEST lines of the _test.go files of every package of c's listing, its test
-// variant and its external test package each type-checked in the world of its test binary. read
-// is called with each test file of a variant that type-checks clean, and failed with each test
-// file of a variant that go list or the type check finds an error in, and the error.
-func (c *census) readTests(requests map[string]string, read func(file string), failed func(file string, err error)) []site {
-	var sites []site
+// readTests type-checks the test variant and the external test package of every package of c's
+// listing, one test binary's world at a time: each package's world, its importer's cache and its
+// file set serve its two variants alone, and nothing of them is kept once their lines are out.
+// read is called with the test files of each variant that type-checks clean and the TEST lines
+// of their calls; failed with each test file of a variant that go list or the type check finds an
+// error in, and the error.
+func (c *census) readTests(requests map[string]string, read func(tests []string, sites []site), failed func(file string, err error)) {
 	isTest := func(file string) bool { return strings.HasSuffix(file, "_test.go") }
 	for _, p := range c.packages {
 		var own, external *listedPackage
@@ -1305,27 +1323,23 @@ func (c *census) readTests(requests map[string]string, read func(file string), f
 			var result *checked
 			if err == nil {
 				if world == nil {
-					world = c.newWorld(overlay)
+					world = c.newWorld(token.NewFileSet(), overlay)
 				}
 				files := v.GoFiles
 				if v == own {
 					files = nonTestFiles(v)
 				}
-				result, err = c.check(v, withoutVariant(v.ImportPath), files, world.importer(v.ImportMap, nil))
+				result, err = c.check(world.fset, v, withoutVariant(v.ImportPath), files, world.importer(v.ImportMap, nil))
 			}
-			for _, file := range tests {
-				if err != nil {
+			if err != nil {
+				for _, file := range tests {
 					failed(file, fmt.Errorf("%s: %w", v.ImportPath, err))
-				} else {
-					read(file)
 				}
+				continue
 			}
-			if err == nil {
-				sites = append(sites, c.natsSites(result, requests, "TEST ", isTest)...)
-			}
+			read(tests, c.natsSites(result, requests, "TEST ", isTest))
 		}
 	}
-	return sites
 }
 
 // variantError is the first error go list reports for v or for one of its dependencies, with how
@@ -1387,7 +1401,7 @@ func (c *census) helperCalls(checked *checked, requests map[string]string, kept 
 				} else {
 					return true
 				}
-				file, line := c.position(name.Pos())
+				file, line := c.position(checked.fset, name.Pos())
 				text := fmt.Sprintf("CALL %s:%d %s %s", file, line, function, label)
 				if reason, ok := leftAloneReason(path.Dir(file), function); place && ok {
 					text = fmt.Sprintf("LEFT %s:%d %s %s", file, line, function, reason)
@@ -1654,10 +1668,10 @@ func methodValueName(fn *types.Func) string {
 	return fmt.Sprintf("(%s%s.%s).%s", star, fn.Pkg().Name(), recv, fn.Name())
 }
 
-// position is pos's file, relative to the module's directory, and line, as the file reads before
-// any //line directive.
-func (c *census) position(pos token.Pos) (string, int) {
-	position := c.fset.PositionFor(pos, false)
+// position is pos's file, relative to the module's directory, and line, in fset, as the file
+// reads before any //line directive.
+func (c *census) position(fset *token.FileSet, pos token.Pos) (string, int) {
+	position := fset.PositionFor(pos, false)
 	file := position.Filename
 	if relative, err := filepath.Rel(c.dir, file); err == nil && filepath.IsLocal(relative) {
 		file = relative
