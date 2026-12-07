@@ -66,6 +66,78 @@ func appendSessionEvent(ctx context.Context, broker *events.Broker, tx pgx.Tx, i
 	})
 }
 
+type issueSessionKey struct {
+	issue   string
+	session string
+}
+
+// readIssueSessions reads every row of issue_sessions into a map keyed by (issue_key, session_id).
+func readIssueSessions(t *testing.T, ctx context.Context, s *store.Store) map[issueSessionKey]time.Time {
+	t.Helper()
+	return readPairs(t, ctx, s, `select issue_key, session_id, first_at from issue_sessions`)
+}
+
+// readMainIssueSessions reads main's group-by answer directly from events under legion's
+// `sessionWrote` predicate (legion.sessionWrote).
+func readMainIssueSessions(t *testing.T, ctx context.Context, s *store.Store) map[issueSessionKey]time.Time {
+	t.Helper()
+	return readPairs(t, ctx, s, `
+		select issue_key, actor->>'id', min(created_at)
+		  from events
+		 where issue_key is not null and actor->>'kind' = 'session' and actor->>'id' is not null
+		 group by 1, 2
+	`)
+}
+
+// readPairs reads the (issue_key, session_id, first_at) rows query answers into a map keyed by
+// (issue_key, session_id).
+func readPairs(t *testing.T, ctx context.Context, s *store.Store, query string) map[issueSessionKey]time.Time {
+	t.Helper()
+	rows, err := s.Pool.Query(ctx, query)
+	if err != nil {
+		t.Fatalf("read (issue_key, session_id, first_at) pairs: %v\n%s", err, query)
+	}
+	defer rows.Close()
+	pairs := map[issueSessionKey]time.Time{}
+	for rows.Next() {
+		var key issueSessionKey
+		var firstAt time.Time
+		if err := rows.Scan(&key.issue, &key.session, &firstAt); err != nil {
+			t.Fatalf("scan a (issue_key, session_id, first_at) pair: %v\n%s", err, query)
+		}
+		pairs[key] = firstAt
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate (issue_key, session_id, first_at) pairs: %v\n%s", err, query)
+	}
+	return pairs
+}
+
+func requireSameIssueSessions(t *testing.T, what string, got, want map[issueSessionKey]time.Time) {
+	t.Helper()
+	if ok, diff := sameIssueSessions(got, want); !ok {
+		t.Fatalf("%s: %s", what, diff)
+	}
+}
+
+// sameIssueSessions reports whether got and want hold the exact same (issue_key, session_id)
+// pairs and first_at instants, and describes the first difference when they do not.
+func sameIssueSessions(got, want map[issueSessionKey]time.Time) (bool, string) {
+	if len(got) != len(want) {
+		return false, fmt.Sprintf("got %d pairs %v, want %d pairs %v", len(got), got, len(want), want)
+	}
+	for k, wantAt := range want {
+		gotAt, ok := got[k]
+		if !ok {
+			return false, fmt.Sprintf("missing pair %+v (want %s)", k, wantAt)
+		}
+		if !gotAt.Equal(wantAt) {
+			return false, fmt.Sprintf("pair %+v first_at = %s, want %s", k, gotAt, wantAt)
+		}
+	}
+	return true, ""
+}
+
 // TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime verifies the six concurrent pair-write
 // cases against recompute_issue_session and events_issue_sessions_inserted/updated/deleted,
 // checking issue_sessions against main's group by once both writes have committed. Cases with an
@@ -87,7 +159,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 	t1130 := base.Add(2*time.Hour + 30*time.Minute)
 	t1200 := base.Add(3 * time.Hour)
 
-	pair := store.NewIssueSessionKeyForTest("CONC-1", "ses_1")
+	pair := issueSessionKey{issue: "CONC-1", session: "ses_1"}
 
 	// Case (i): an existing pair's only event moves from 11:00 to 12:00 while an 11:30 event of
 	// the pair is inserted -> 11:30.
@@ -173,9 +245,9 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("commit tx2: %v", err)
 			}
 
-			got := store.ReadIssueSessionsForTest(t, ctx, db)
-			want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-			store.RequireSameIssueSessionsForTest(t, "case (i)", got, want)
+			got := readIssueSessions(t, ctx, db)
+			want := readMainIssueSessions(t, ctx, db)
+			requireSameIssueSessions(t, "case (i)", got, want)
 			if !got[pair].Equal(wantInsertAt) {
 				t.Fatalf("case (i) (%s): first_at = %s, want %s", mode, got[pair], wantInsertAt)
 			}
@@ -285,9 +357,9 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("commit tx2: %v", err)
 			}
 
-			got := store.ReadIssueSessionsForTest(t, ctx, db)
-			want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-			store.RequireSameIssueSessionsForTest(t, tc.name, got, want)
+			got := readIssueSessions(t, ctx, db)
+			want := readMainIssueSessions(t, ctx, db)
+			requireSameIssueSessions(t, tc.name, got, want)
 			if !got[pair].Equal(insertAt) {
 				t.Fatalf("%s: first_at = %s, want %s", tc.name, got[pair], insertAt)
 			}
@@ -308,7 +380,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 		}
 
 		// Pair has no row before the concurrent deletes.
-		if got := store.ReadIssueSessionsForTest(t, ctx, db); len(got) != 0 {
+		if got := readIssueSessions(t, ctx, db); len(got) != 0 {
 			t.Fatalf("issue_sessions before deletes = %v, want empty", got)
 		}
 
@@ -353,9 +425,9 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("commit tx2: %v", err)
 		}
 
-		got := store.ReadIssueSessionsForTest(t, ctx, db)
-		want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-		store.RequireSameIssueSessionsForTest(t, "case (iv)", got, want)
+		got := readIssueSessions(t, ctx, db)
+		want := readMainIssueSessions(t, ctx, db)
+		requireSameIssueSessions(t, "case (iv)", got, want)
 		if len(got) != 0 {
 			t.Fatalf("case (iv): got %v, want empty", got)
 		}
@@ -439,9 +511,9 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("commit tx2: %v", err)
 			}
 
-			got := store.ReadIssueSessionsForTest(t, ctx, db)
-			want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-			store.RequireSameIssueSessionsForTest(t, "case (v) "+order, got, want)
+			got := readIssueSessions(t, ctx, db)
+			want := readMainIssueSessions(t, ctx, db)
+			requireSameIssueSessions(t, "case (v) "+order, got, want)
 			if !got[pair].Equal(t1100) {
 				t.Fatalf("case (v) (%s): first_at = %s, want %s", order, got[pair], t1100)
 			}
@@ -470,7 +542,7 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			}
 
 			// Confirm the 09:00 derived row is committed in issue_sessions.
-			if before := store.ReadIssueSessionsForTest(t, ctx, db); !before[pair].Equal(t0900) {
+			if before := readIssueSessions(t, ctx, db); !before[pair].Equal(t0900) {
 				t.Fatalf("initial derived row = %v, want 09:00", before)
 			}
 
@@ -528,9 +600,9 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 				t.Fatalf("commit tx2: %v", err)
 			}
 
-			got := store.ReadIssueSessionsForTest(t, ctx, db)
-			want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-			store.RequireSameIssueSessionsForTest(t, "case (vi) "+order, got, want)
+			got := readIssueSessions(t, ctx, db)
+			want := readMainIssueSessions(t, ctx, db)
+			requireSameIssueSessions(t, "case (vi) "+order, got, want)
 			if !got[pair].Equal(t1100) {
 				t.Fatalf("case (vi) (%s): first_at = %s, want %s", order, got[pair], t1100)
 			}
@@ -614,9 +686,9 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("commit tx1: %v", err)
 		}
 
-		got := store.ReadIssueSessionsForTest(t, ctx, db)
-		want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-		ok, diff := store.SameIssueSessionsForTest(got, want)
+		got := readIssueSessions(t, ctx, db)
+		want := readMainIssueSessions(t, ctx, db)
+		ok, diff := sameIssueSessions(got, want)
 		if ok {
 			t.Fatalf("control 1 unexpectedly matched main's group by (%v); want 12:00 against main's 11:30", got)
 		}
@@ -733,9 +805,9 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("commit tx2: %v", err)
 		}
 
-		got := store.ReadIssueSessionsForTest(t, ctx, db)
-		want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-		ok, diff := store.SameIssueSessionsForTest(got, want)
+		got := readIssueSessions(t, ctx, db)
+		want := readMainIssueSessions(t, ctx, db)
+		ok, diff := sameIssueSessions(got, want)
 		if ok {
 			t.Fatalf("control 2 unexpectedly matched main's group by (%v); expected stale 09:00 row", got)
 		}
@@ -860,9 +932,9 @@ func TestAnEventUpdateAndAnAppendOfItsPairKeepMainsFirstTime(t *testing.T) {
 			t.Fatalf("commit tx2: %v", err)
 		}
 
-		got := store.ReadIssueSessionsForTest(t, ctx, db)
-		want := store.ReadMainIssueSessionsForTest(t, ctx, db)
-		ok, diff := store.SameIssueSessionsForTest(got, want)
+		got := readIssueSessions(t, ctx, db)
+		want := readMainIssueSessions(t, ctx, db)
+		ok, diff := sameIssueSessions(got, want)
 		if ok {
 			t.Fatalf("control 3 unexpectedly matched main's group by (%v); expected missing row", got)
 		}

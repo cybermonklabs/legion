@@ -253,17 +253,6 @@ const scopedTables = [...storeDeletes, ...rewrites].map((entry) => entry.table);
 // lists above.
 const keptBuildAssets =
   "every server process publishes its build's assets here once, at boot (migration 0136), and in two-process mode each answers the other build's chunks from here: a reset must not delete what the processes published when they started";
-// The records that a one-time fill is done or still owed. A migration inserts each of
-// search_items_fill, priority_members_fill, priority_members_fields_fill and issue_resolved_fill,
-// and without it the fill stops for good and its readers stay on their slow path
-// (internal/dispatch/api/leased_fill.go). session_projects_filled marks a fill done;
-// parent_status_fix and text_tree_rebuild record a boot fix and the hourly display-tree fill of
-// each version; access_events_scrubbed is a marker no code reads yet (migration
-// 20261116085957_project_access_changes). embeddings_project_key_backfill,
-// document_search_backfill, session_titles_backfill, search_coverage_filled and
-// issue_sessions_fill record fills that left the server (dispatch://INFRA-7373): no server
-// process reads them (cmd/dispatch-seed alone marks document_search_backfill done), and the
-// reset leaves them as the migrations wrote them.
 const keptFillRecord =
   "the record that a one-time fill is done or still owed, which its migration inserts: without it the fill stops for good and its readers stay on their slow path (internal/dispatch/api/leased_fill.go)";
 const keptRetiredFillRecord =

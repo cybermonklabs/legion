@@ -576,6 +576,22 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 				`owner "`+row.other+`" cannot `+ownedBy(row.change, row.owner)+row.suffix)
 		})
 	}
+	// An index has the owner of the relation that the shipped history builds it on, read by the kind of
+	// the statement that created that relation. Here the history holds graph's materialized view
+	// graph_edges and its index graph_edges_idx, and the head records a table graph_edges of issues:
+	// the index keeps the view's owner, which only the base's view list names.
+	viewIndexHistory := loadTestMigrations(t, map[string]string{"0001_listed.up.sql": `create table issues (key text); create materialized view graph_edges as select key from issues; create index graph_edges_idx on graph_edges (key);`})
+	for _, row := range []ownedRow{
+		{"comment on the index of a materialized view the head converts to another owner's table", `comment on index graph_edges_idx is 'x';`, "graph", "issues", `comment on index "graph_edges_idx"`, ` (on materialized view "graph_edges")`},
+	} {
+		t.Run(row.name+" under "+row.owner, func(t *testing.T) {
+			checkTestMigrationWithBase(t, viewIndexHistory, &fixture, &handOver, "-- owner: "+row.owner+"\n"+row.sql, "")
+		})
+		t.Run(row.name+" under "+row.other, func(t *testing.T) {
+			checkTestMigrationWithBase(t, viewIndexHistory, &fixture, &handOver, "-- owner: "+row.other+"\n"+row.sql,
+				`owner "`+row.other+`" cannot `+ownedBy(row.change, row.owner)+row.suffix)
+		})
+	}
 	// The other way round: the base records graph_edges as a table of issues, which the base history
 	// holds, and the head lists graph's view of that name, which the head history holds. ALTER VIEW
 	// names a view, which only the head's view list names; ALTER TABLE does not say, and reads the

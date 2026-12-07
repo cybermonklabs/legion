@@ -273,13 +273,15 @@ func (w migrationJudge) objectChange(action string, kind pg.ObjectType, object r
 		action, kindName, object, before.name, oldOwner.owner, after.name, newOwner.owner)
 }
 
-// historyOwner reads the owner of a relation that a history holds as the relation of a member: the
-// owner of its name, else of the public name that a move out of public kept.
+// historyOwner reads the owner of a relation that a history holds as the relation of a member, by
+// the kind of the statement that created it, as relationOwnerAs reads it; a relation whose creation
+// the history does not hold is read as relationOwner reads it. It reads the owner of the relation's
+// name, else of the public name that a move out of public kept.
 func (w migrationJudge) historyOwner(table historyTable) relationOwnership {
-	if owner := w.relationOwner(table.name); owner.owner != "" {
+	if owner := w.relationOwnerAs(table.kind, table.name); owner.owner != "" {
 		return owner
 	}
-	return w.relationOwner(table.publicName)
+	return w.relationOwnerAs(table.kind, table.publicName)
 }
 
 func (w migrationJudge) liveObject(kind pg.ObjectType, name relation) bool {
@@ -291,7 +293,7 @@ func (w migrationJudge) liveObject(kind pg.ObjectType, name relation) bool {
 func (w migrationJudge) checkChildren(action, kind string, object, parent relation, partitionsOnly bool) error {
 	for _, history := range [2]*objectHistory{w.history.base, w.history.head} {
 		root := history.names[parent]
-		if !history.tables[root].known {
+		if !history.tables[root].known() {
 			return fmt.Errorf("cannot attribute %s %s %q: cannot read partitions of table %q", action, kind, object, parent)
 		}
 		if len(history.edges) == 0 {
@@ -306,7 +308,7 @@ func (w migrationJudge) checkChildren(action, kind string, object, parent relati
 				}
 				seen[edge.child] = true
 				child := history.tables[edge.child]
-				if !child.known {
+				if !child.known() {
 					return fmt.Errorf("cannot attribute %s %s %q: cannot read partition %q of table %q", action, kind, object, child.name, parent)
 				}
 				owner := w.historyOwner(child)

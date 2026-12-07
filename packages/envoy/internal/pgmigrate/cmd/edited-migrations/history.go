@@ -29,12 +29,17 @@ type objectBinding struct {
 	constraint bool
 }
 
-// historyTable is a relation that the history holds. publicName is the last name it had in public,
-// which a move out of public keeps: the owner of that name owns the relation's members there too.
+// historyTable is a relation that the history holds. kind is the kind of the statement that created
+// it, a table, a view or a materialized view, which a rename or a move keeps; it is zero where the
+// history holds no statement that created it. publicName is the last name it had in public, which a
+// move out of public keeps: the owner of that name owns the relation's members there too.
 type historyTable struct {
 	name, publicName relation
-	known            bool
+	kind             pg.ObjectType
 }
+
+// known reports whether the history holds the statement that created the relation.
+func (t historyTable) known() bool { return t.kind != 0 }
 
 type tableEdge struct {
 	parent, child int
@@ -189,13 +194,14 @@ func (h *objectHistory) apply(stmt *pg.Node) {
 	case *pg.Node_CreateForeignTableStmt:
 		h.createTable(stmt.CreateForeignTableStmt.BaseStmt)
 	case *pg.Node_CreateTableAsStmt:
-		h.tables[h.table(relationOf(stmt.CreateTableAsStmt.Into.GetRel()))].known = true
+		n := stmt.CreateTableAsStmt
+		h.create(relationOf(n.Into.GetRel()), n.Objtype, n.IfNotExists)
 	case *pg.Node_SelectStmt:
 		if into := stmt.SelectStmt.IntoClause; into != nil {
-			h.tables[h.table(relationOf(into.Rel))].known = true
+			h.create(relationOf(into.Rel), pg.ObjectType_OBJECT_TABLE, false)
 		}
 	case *pg.Node_ViewStmt:
-		h.tables[h.table(relationOf(stmt.ViewStmt.View))].known = true
+		h.create(relationOf(stmt.ViewStmt.View), pg.ObjectType_OBJECT_VIEW, false)
 	case *pg.Node_AlterTableStmt:
 		if n := stmt.AlterTableStmt; tableObject(n.Objtype) {
 			h.alterTable(n)
@@ -254,6 +260,18 @@ func (h *objectHistory) table(name relation) int {
 		h.tables = append(h.tables, entry)
 	}
 	return id
+}
+
+// create records a statement that creates the relation name, of kind: a table, a view or a
+// materialized view. With IF NOT EXISTS, a relation that the history holds keeps its kind, and create
+// reports that the statement created nothing.
+func (h *objectHistory) create(name relation, kind pg.ObjectType, ifNotExists bool) (int, bool) {
+	id := h.table(name)
+	if ifNotExists && h.tables[id].known() {
+		return id, false
+	}
+	h.tables[id].kind = kind
+	return id, true
 }
 
 func (h *objectHistory) bind(key tableObjectName, binding objectBinding, ifNotExists bool) {
@@ -348,11 +366,10 @@ func (h *objectHistory) retireTable(id int) {
 
 func (h *objectHistory) createTable(n *pg.CreateStmt) {
 	name := relationOf(n.Relation)
-	id := h.table(name)
-	if h.tables[id].known && n.IfNotExists {
+	id, created := h.create(name, pg.ObjectType_OBJECT_TABLE, n.IfNotExists)
+	if !created {
 		return
 	}
-	h.tables[id].known = true
 	for _, parent := range n.InhRelations {
 		h.addEdge(h.table(relationOf(parent.GetRangeVar())), id, n.Partbound != nil)
 	}

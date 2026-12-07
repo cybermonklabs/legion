@@ -388,11 +388,9 @@ func applyHeadMigrations(t *testing.T, ctx context.Context, database *store.Stor
 
 // writeIssueSessions writes issue_sessions in one statement, as main's group by answers it over
 // events, and logs how many pairs it wrote. The statement stands in for the retired fill of
-// issue_sessions, which the server ran at boot until the fill finished in production and which
-// left the server with it: the seed wrote its events before 20261204124951's triggers existed, so
-// the triggers wrote no pair of them, and the after side reads issue_sessions. It is not timed,
-// since no deployment runs it. A run that writes no pair fails: the seed holds about 1.25 million
-// events.
+// issue_sessions: the seed wrote its events before 20261204124951's triggers existed, so the
+// triggers wrote no pair of them, and the after side reads issue_sessions. It is not timed, since
+// no deployment runs it. A run that writes no pair fails: the seed holds about 1.25 million events.
 func writeIssueSessions(t *testing.T, ctx context.Context, database *store.Store) {
 	t.Helper()
 	written, err := database.Pool.Exec(ctx, `insert into issue_sessions (issue_key, session_id, first_at) `+mainIssueSessionsSQL)
