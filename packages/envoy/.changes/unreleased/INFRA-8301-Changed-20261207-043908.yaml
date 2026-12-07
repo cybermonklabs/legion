@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  The listener's edge mode admits only a Dispatch agent token that Dispatch accepts at that
+  moment, no longer a broker token, and serves only the projects that token sees now, with no
+  project list anywhere. An edge listener is set by `ENVOY_EDGE_UPSTREAM_URL`,
+  `ENVOY_EDGE_UPSTREAM_TOKEN_FILE`, `ENVOY_AGENT_TOKEN_DISPATCH_URL`, `NATS_URLS` and
+  `NATS_SERVICE_TOKEN_FILE`, and forwards each `/v1` session request to the shared listener at
+  `ENVOY_EDGE_UPSTREAM_URL`, which holds the session to the projects of the token that registered
+  it.
+time: 2026-12-07T04:39:08Z
+custom:
+  Issue: INFRA-8301

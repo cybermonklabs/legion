@@ -471,8 +471,9 @@ one follows every open. A repeated
 failure is logged once until its words change. Each reopen takes every live subscription again and
 reports `reconnect`, so the host registers a new epoch and the listener redelivers what it never
 acknowledged. A session on the socket is relayed no task frame (`TaskHeader`,
-`@legion/envoy-client/relay-frame`): only an edge listener serves the socket, and an edge listener
-runs no task relay. Each reopen still begins a new epoch, and `answered` reports the first answer
+`@legion/envoy-client/relay-frame`): the edge's socket forwards only a frame whose reply is a
+receipt of its own token and session, and a task frame carries none. Each reopen still begins a
+new epoch, and `answered` reports the first answer
 of each. `follow()` opens the socket again for the session the name reads now, which a host runs
 when it moves to another session.
 

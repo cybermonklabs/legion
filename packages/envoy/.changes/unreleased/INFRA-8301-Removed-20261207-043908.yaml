@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  `ENVOY_EDGE_PROJECTS` is gone: an edge listener reads each token's projects from Dispatch, and
+  refuses to start when the setting is set. The broker no longer serves
+  `GET /v1/project-repositories`, whose one caller was the edge listener of broker tokens, and the
+  NATS auth service refuses the connection of an `edge-listener` entry of `BROKER_NATS_SERVICES`,
+  which still parses, so a broker starts under a setting that lists one.
+time: 2026-12-07T04:39:08Z
+custom:
+  Issue: INFRA-8301

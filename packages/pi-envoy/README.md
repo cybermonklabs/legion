@@ -137,8 +137,8 @@ carries the same variable. `envoy_unsubscribe` of a subject the held role wants 
 it lasts while the session holds the role, and drops only the session's own want of it;
 `envoy_subscribe` of one makes it the session's own too, so the role's end leaves it.
 `envoy_role_set` says which it now follows. They are not one plugin's: a move to another role
-with `envoy_role_set` closes them and follows the new role's. A topic an edge listener refuses
-leaves the role's and is not followed again for it until the role ends.
+with `envoy_role_set` closes them and follows the new role's. A topic the listener refuses for a
+held session leaves the role's and is not followed again for it until the role ends.
 
 A process that ends closes nothing, so the listener's row still holds the role's topics when that
 session id resumes. The resumed session follows as its own only what its transcript remembers as
@@ -238,9 +238,10 @@ recorded for certain, since the retry may have landed, and, when one is accepted
 listener recorded one. A retry the listener refuses with a reason, such as `consumer_limit`, is
 told at once as Envoy inbound unavailable. A refusal or a lost relay subject after that
 notice is told once more, as Envoy inbound unavailable, and the accepted registration after it
-says that Envoy inbound is restored. An edge listener's 503 `repositories_unknown` (it could not
-read the repositories of the session's projects) is told at once as Envoy GitHub topics withheld:
-the listener withholds the messages of the session's GitHub topics. If the listener already held
+says that Envoy inbound is restored. A 503 `repositories_unknown`, which only an edge listener of an
+earlier release answers (it could not read the repositories of the session's projects), is told at
+once as Envoy GitHub topics withheld: the listener withholds the messages of the session's GitHub
+topics. If the listener already held
 the session's registration, it kept that registration and the session's consumer, so the session
 receives its other messages; if it held none, the session receives nothing until a registration
 is accepted. The notice, the pane note and the log line say both. The accepted registration after
@@ -629,8 +630,8 @@ would cross the network unencrypted; a conflict with a NATS server is named firs
 own listener may be plain http, and a session not set to `listener` keeps plain http); the
 socket carries no live view, so the session opens none and the start notice says so (the
 `@legion/envoy-client` README, "The listener's relay socket"). A session on the socket is relayed
-no Legion task value: only an edge listener serves the socket, and an edge listener runs no task
-relay. Each reopen of the socket still begins a new epoch, which the client's `answered` reports
+no Legion task value: the edge's socket forwards only a frame whose reply is a receipt of its own
+token and session, and a task frame carries none. Each reopen of the socket still begins a new epoch, which the client's `answered` reports
 and the plugin passes on to the Legion entry's taker, if one is set
 (`@legion/pi-shared/task-values`). `DISPATCH_TOKEN_FILE` (a path whose trimmed contents are the
 token — how the Legion daemon delivers it to a pane) never falls back when unreadable. Omitting

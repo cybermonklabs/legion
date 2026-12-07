@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `GET /api/v1/whoami` and `GET /api/v2/me` answer `token_id` (the agent token's id) and
+  `projects` (the projects the caller sees at that moment), which the new package
+  `internal/agenttoken` reads to admit a Dispatch agent token: a shared listener admits one that an
+  edge listener forwards once `ENVOY_EDGE_ACCOUNTS`, `ENVOY_EDGE_HOP_OIDC_ISSUER`,
+  `ENVOY_EDGE_HOP_OIDC_AUDIENCE` and `ENVOY_AGENT_TOKEN_DISPATCH_URL` are set. `BROKER_NATS_SERVICES`
+  takes the new kind `edge-session/<machine id>/*=<account>`, which needs
+  `BROKER_PROJECT_ACCESS_URL`, and under which the NATS auth service admits an edge listener's
+  connection for one session, granting it that session's delivery subject and nothing of any
+  project.
+time: 2026-12-07T04:39:08Z
+custom:
+  Issue: INFRA-8301
