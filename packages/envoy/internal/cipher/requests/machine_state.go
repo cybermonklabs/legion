@@ -3022,18 +3022,21 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// its names: currentPolicyAdmits passes over a name the policy no longer serves, so a request
 	// whose every name left the policy has no name for Evaluate to deny, and would otherwise be
 	// granted. currentPolicyAdmits still runs, so its refusals (the judge's own two, a withheld
-	// name no one may approve now) leave the request pending, and a name it denies is the one the
-	// denial names.
+	// name no one may approve now) leave the request pending unless the judge's final check
+	// finds a Deny other than an unread requesters group; a name it denies is the one the denial
+	// names.
 	//
 	// The judge's refusal is held to the checks its approval is, under set: currentPolicyAdmits
 	// here, and record.MayJudge below, once the hold has let the judge write at all, as for its
 	// approval above. A refusal they refuse the judge writes nothing, one they deny commits as
 	// set's own denial, whatever the judge's run checked or its model answered, and one they let
 	// the judge decide commits as the judge's when it is the model's verdict, which the scope
-	// digest binds (DeniedByVerdict). A final check of the run is set's own denial wherever set
-	// denies one of the request's names, a withheld name's among them, with that Deny's reason;
-	// where set denies none of them it is no refusal of set's, and with no verdict of the model's
-	// behind it, it writes nothing and the request goes to its person
+	// digest binds (DeniedByVerdict). A final check of the run first reads every name for set's
+	// own Deny, except an unread requesters group. Such a Deny answers the request with its reason
+	// however its other names read, including a withheld name a person may approve or a secret
+	// a person approves every release of. Where set denies none of them it is no refusal of
+	// set's, and with no verdict of the model's behind it, it writes nothing and the request goes
+	// to its person
 	// (ErrJudgeCheckNoLongerDenies). A revision that changes none of these answers changes nothing
 	// of the decision.
 	var denied *policyDenial
@@ -3306,13 +3309,12 @@ const PolicyDeniedActor = "broker:policy"
 // lifetime, or that now has one the request names none for, is no one's to approve now, as with a
 // withheld name: the session asks again within it.
 //
-// The model judge is held to two rules of its own, ahead of all of this: it settles no withheld
-// name and no secret a person approves every release of (an administrator's, or an Anthropic
-// federation secret: policy.Secret.PersonApprovesEveryRelease), however the policy reads that name
-// now. Its refusal that a final check of its run made settles one withheld name all the same: one
-// set denies, which no person may approve either (a service's own secret asked for outside its
-// service, among others), and which the pass over set's denies answers as any other.
-// The run made both
+// The model judge settles no withheld name and no secret a person approves every release of (an
+// administrator's, or an Anthropic federation secret: policy.Secret.PersonApprovesEveryRelease).
+// Its refusal that a final check of its run made first reads every name for set's Deny, except an
+// unread requesters group: a request holding a name set denies is answered however its other names
+// read, so neither guard nor an earlier unread group may leave it pending. Only where that pass
+// finds no such Deny do the judge's two guards run before the rules below. The run made both
 // checks itself before it asked a model anything (judge's withheld and admin checks), and then
 // spent up to 20 seconds on the model call, so what either of them read could have changed in
 // those seconds, and this transaction is the boundary where it is read again — every other check
@@ -3334,12 +3336,26 @@ const PolicyDeniedActor = "broker:policy"
 // the request then records as what it was decided under (decidedUnder), and requested the
 // request's names, read once by the approve path that calls this.
 func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester policy.Requester, who decider, recordApprover string, lifetime *int) error {
-	// checkDenial is the judge's refusal that a final check of its run made: set's every Deny of a
-	// name answers it as set's own denial.
+	// A final check's refusal reads every name's Deny first: one denied name answers the request
+	// however its other names read. An unread requesters group alone leaves it to its person.
 	checkDenial := who.isJudge() && who.denial == DeniedByCheck
+	if checkDenial {
+		for _, g := range requested {
+			d, err := set.Evaluate(g.name, requester)
+			if errors.Is(err, policy.ErrUnknownSecret) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if d.Outcome == policy.Deny && d.Reason != policy.ReasonRequesterGroupUnread {
+				return &policyDenial{name: g.name, reason: policy.CallerReason(d.Reason)}
+			}
+		}
+	}
 	if who.isJudge() {
 		for _, g := range requested {
-			if set.Withholds(requester, g.name) && !(checkDenial && denies(set, g.name, requester)) {
+			if set.Withholds(requester, g.name) {
 				return fmt.Errorf("%w: %s is withheld from this session, and the judge settles no withheld name", record.ErrNotApprover, g.name)
 			}
 			if set.Secrets[g.name].PersonApprovesEveryRelease() {
@@ -3361,7 +3377,7 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 			// as the request's own denial, which a fresh read could prove wrong.
 			return fmt.Errorf("%w: %w: %s; it stays pending until the group is read", record.ErrNotApprover, ErrRequestersGroupUnread, g.name)
 		}
-		if d.Outcome == policy.Deny && (checkDenial || d.Reason == policy.ReasonRequesterNotListed || d.Reason == policy.ReasonRestrictedMember || projectDeny(d)) {
+		if d.Outcome == policy.Deny && (d.Reason == policy.ReasonRequesterNotListed || d.Reason == policy.ReasonRestrictedMember || projectDeny(d)) {
 			return &policyDenial{name: g.name, reason: policy.CallerReason(d.Reason)}
 		}
 	}
@@ -3389,13 +3405,6 @@ func currentPolicyAdmits(requested []requestedSecret, set *policy.Set, requester
 		}
 	}
 	return nil
-}
-
-// denies reports whether set denies name to requester (policy.Set.Evaluate's Deny); a name set
-// does not serve, or cannot evaluate, is no Deny.
-func denies(set *policy.Set, name string, requester policy.Requester) bool {
-	d, err := set.Evaluate(name, requester)
-	return err == nil && d.Outcome == policy.Deny
 }
 
 // verifyRecordBody re-parses a credential_requests row's stored body and confirms it still hashes

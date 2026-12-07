@@ -2623,7 +2623,9 @@ Every run ends the request one of three ways:
   whatever the reason that policy denies a key for, withheld or not: those three, a service's own
   secret asked for by any other session, which the agent reads as `the current policy no longer
   allows <NAME>`, and a project-channels secret outside the airlock asked for by a session that
-  names a private project (`project-channels-need-airlock`). A refusal reads no project rule, so
+  names a private project (`project-channels-need-airlock`). One such key denies the request
+  whatever its other keys are, so the refusals the broker writes nothing for, below, are of a
+  request no key of which is denied so. A refusal reads no project rule, so
   it stands whatever project the request belongs to; it asks Dispatch only the states of the
   projects its keys are tagged with, and of the projects the session names for a project-channels
   key, and, for a refusal a check of the run made, what kind of member the session's person is.

@@ -753,14 +753,17 @@ func TestAJudgeCheckDenialOfAWithheldNameLeavesTheRequestToItsPerson(t *testing.
 // whose Deny names no reason and is told as a release of a grant of it is; the same secret
 // withheld from that pod, which no person may approve either; and a project-channels secret
 // outside the airlock asked for by a session naming a private project
-// (policy.ReasonProjectChannelsNeedAirlock). A requesters group not read in the last two hours is
-// the one Deny a fresh read could prove wrong: the refusal writes nothing and the request stays
+// (policy.ReasonProjectChannelsNeedAirlock). A denied name also answers a request whose other
+// name a person approves every release of, whose other name is withheld but approvable, or whose
+// earlier name's requesters group is unread. A requesters group not read in the last two hours is
+// the one Deny a fresh read could prove wrong: alone, it writes nothing and leaves the request
 // pending for its person.
 //
 // Controls: let currentPolicyAdmits take only the requesters list's, a restricted member's and a
 // project's denies as set's own, and the first three rows write nothing; answer every withheld
 // name for the judge with record.ErrNotApprover before Evaluate is read, and the withheld row
-// writes nothing.
+// writes nothing. Read the judge's guards and the first matching Deny before every name's Deny,
+// and each two-name row writes nothing.
 func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 	t.Parallel()
 	// askingService is a service the broker binds askingSubject's pods to beside fixtureService:
@@ -827,6 +830,42 @@ func TestAJudgeCheckDenialCommitsAsEveryDenyOfTheFencedSet(t *testing.T) {
 			f.staleUnderTheSamePolicy(t)
 			return f.m, f.member, req
 		}, ""},
+		{"person_approves_every_release_beside_denied_name", "Z_DENIED_KEY", func(t *testing.T) (*Machine, string, Request) {
+			m, enr, key := newJudgeFixture(t)
+			retag(t, m, policytest.Judged(policytest.Secret("Z_DENIED_KEY", fixtureOperator, policy.TierHuman, "denied-v1"), 900, ""))
+			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "Z_DENIED_KEY")
+			retag(t, m, deelAsAdmin(), retagged(t, fixtureStore(m), "Z_DENIED_KEY", policy.TagRequesters, otherPerson))
+			if d, _, person, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY"); err != nil || d.Outcome != policy.Approval || !person {
+				t.Fatalf("the judge's check of DEEL_API_KEY = %+v, person approves every release %t, %v; want an approval only a person makes", d, person, err)
+			}
+			return m, enr, req
+		}, "Z_DENIED_KEY: " + policy.ReasonRequesterNotListed},
+		{"withheld_approvable_name_beside_denied_name", "Z_DENIED_KEY", func(t *testing.T) (*Machine, string, Request) {
+			m, enr, key := newJudgeFixture(t)
+			retag(t, m, policytest.Judged(policytest.Secret("Z_DENIED_KEY", fixtureOperator, policy.TierHuman, "denied-v1"), 900, ""))
+			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, "DEEL_API_KEY", "Z_DENIED_KEY")
+			if _, err := m.Store.Pool.Exec(t.Context(), `insert into withheld_secrets (enrollment_id, name) values ($1,'DEEL_API_KEY')`, enr); err != nil {
+				t.Fatalf("withhold the name: %v", err)
+			}
+			retag(t, m, retagged(t, fixtureStore(m), "Z_DENIED_KEY", policy.TagRequesters, otherPerson))
+			if d, withheld, _, err := m.JudgePolicy(t.Context(), enr, "DEEL_API_KEY"); err != nil || d.Outcome != policy.Approval || d.Approver != fixtureOperator || !withheld {
+				t.Fatalf("the judge's check of DEEL_API_KEY = %+v, withheld %t, %v; want a withheld name its owner may approve", d, withheld, err)
+			}
+			return m, enr, req
+		}, "Z_DENIED_KEY: " + policy.ReasonRequesterNotListed},
+		{"requesters_group_unread_before_denied_name", "Z_DENIED_KEY", func(t *testing.T) (*Machine, string, Request) {
+			f := newGroupFixture(t)
+			retag(t, f.m, policytest.Judged(policytest.Secret("Z_DENIED_KEY", groupOwner, policy.TierHuman, "denied-v1"), 900, ""))
+			policytest.JudgeTags(t, f.local, f.m.Policy, "OWNER_KEY", 900, "")
+			f.m.Judge = func(PendingRequest) {}
+			req := pendingJudgeable(t, f.m, f.member, f.memberKey, "post the release notes", 600, "OWNER_KEY", "Z_DENIED_KEY")
+			retag(t, f.m, retagged(t, f.local, "Z_DENIED_KEY", policy.TagRequesters, secondMember))
+			f.staleUnderTheSamePolicy(t)
+			if d, _, _, err := f.m.JudgePolicy(t.Context(), f.member, "OWNER_KEY"); err != nil || d.Outcome != policy.Deny || d.Reason != policy.ReasonRequesterGroupUnread {
+				t.Fatalf("the judge's check of OWNER_KEY = %+v, %v; want an unread requesters group before the denied name", d, err)
+			}
+			return f.m, f.member, req
+		}, "Z_DENIED_KEY: " + policy.ReasonRequesterNotListed},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
