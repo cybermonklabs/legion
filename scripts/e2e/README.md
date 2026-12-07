@@ -5046,6 +5046,14 @@ The fifteenth, [`merger-queued-conflict.sh`](#merger-queued-conflictsh), has it 
 Every helper here turns the shell's xtrace off for itself (`local -`), so a run under `bash -x` traces no DSN and no connection string from inside one.
 A caller whose DSN is the value of NAME itself passes NAME alone, to `require_loopback_env`, `run_database_url_env` or `psql_env`; a caller that keeps the DSN or a connection string in a variable of its own traces it wherever it expands that variable with xtrace on, which is why [`envoy-session-delivery.sh`](#envoy-session-deliverysh) and [`dispatch-session-settings.sh`](#dispatch-session-settingssh) start Dispatch on theirs from a subshell that turns xtrace off first.
 
+## fork-drill/trace-metadata.py
+
+Reads the stream `curl --trace-time --trace-ascii <fifo>` writes into a private FIFO, and writes one JSON line for each HTTP exchange with its time, method, route without the query string, status, `x-github-request-id` and the five `x-ratelimit-*` headers, and nothing else.
+Every other header, `authorization`, `cookie` and `set-cookie` among them, and every body is discarded as it is read, so no raw byte of the trace reaches a regular file.
+`--input FIFO` takes a FIFO of the caller's with mode 0600, `--fifo PATH` makes one and removes it on exit, and `--output FILE` is created with mode 0600; the file's header says what each field holds and when it exits non-zero.
+Python 3.9 or later, standard library only.
+`python3 scripts/e2e/fork-drill/trace-metadata.test.py` (TR1 and its companion cases; it needs `curl` and `openssl`) passes authorization, cookie, set-cookie, body and query string canaries through real curl and a loopback server, and proves that none reaches the output or any regular file of its temporary directory.
+
 ## lib/held-port.py
 
 Starts a server on a TCP port the kernel chose, and holds that port from the choice until the server serves on it, so nothing else can take it in between.
