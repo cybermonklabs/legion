@@ -614,8 +614,8 @@ func utc(at *time.Time) *time.Time {
 }
 
 // mainStoredBlockNode reads the state and the visibility `graph_nodes` holds for the block node
-// $1, as main's RemovedBlockNode has read them beside its statement since main's #4193 (its
-// storedNode join). It reads no block text, so the oracle reads it with main's current code.
+// $1, as main's RemovedBlockNode reads them beside its statement (its storedNode join). It reads no
+// block text, so the oracle reads it with main's current code.
 var mainStoredBlockNode = func() string {
 	join, columns := refs.StoredNodeJoin(`'`+refs.StoredKindOf(refs.BlockNodeKind)+`'`, "$1")
 	return `select ` + columns + ` from (select 1) one ` + join

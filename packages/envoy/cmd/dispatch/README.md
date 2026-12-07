@@ -3510,7 +3510,9 @@ The first, C1 (`block_texts_contract_1_drained.sql`), adds three validated const
 
 - `document_block_spans_copy_every_process_registered`, `check (block_texts_contract_unregistered_processes() = 0)` on the copy's one row, refuses while any row of `server_processes`, live or not yet pruned, has no `server_process_block_spans` row: a process of an earlier release.
   C1 creates that function, which counts those rows, sets no setting and reads no catalog.
-  Postgres checks the constraint as C1 adds it, and again only when the copy row is written, which the copy no longer does once it has ended, so the constraint holds the precondition when C1 commits and no fence stands on `server_processes` after it.
+  This guard runs once, as C1 commits: C1 adds the constraint, which Postgres checks as it adds it, and then drops it again with its function in the same migration.
+  Postgres checks a row's constraint again only when the row is written, which the copy no longer does once it has ended, so the standing constraint gave nothing more, and no fence stands on `server_processes` after C1.
+  Nothing C1 leaves reads another table, so a dump taken between C1 and C2 restores, under `pg_restore --jobs`, whatever order the restore loads the tables in (`TestADumpTakenBetweenC1AndC2RestoresInParallel`).
 
 C1 alters no table that every page reads.
 A process of a release before this one can therefore still register between C1's commit and C2's.
@@ -3520,8 +3522,8 @@ The second release removes the old table once no process serves it, and the guar
 
 Its census (`block_texts_contract_1_drained.census.sql`) counts the owed documents, plus `1` unless the copy row has `copied_at` and `verified_at` set, plus the rows of `server_processes`, live or not, with no `server_process_block_spans` row, which it counts itself since the function does not exist before C1; so the pre-deploy census refuses the deploy until all three hold.
 Boot applies a migration without its census, so on a database restored from a backup taken before the copy ended, C1 fails the boot, naming its constraint, until this release has run the copy there.
-The second, C2 (`block_texts_contract_2_drop.sql`), replaces `write_legacy_block_texts` with an empty body and `document_block_history` with a view over `document_block_spans` alone with the same columns, drops `document_block_texts` with its triggers, `owe_block_texts_copy()`, `document_block_spans_owed` and `document_block_spans_copy`, and then drops C1's function `block_texts_contract_unregistered_processes()`; each of its statements is catalog-only, so the census exempts it from the table limit however large `document_block_texts` is, run alone or after C1 (`TestTheBlockSpansMigrationsAreExemptFromTheTableLimit`).
-C2 checks no process: the guard is C1's alone.
+The second, C2 (`block_texts_contract_2_drop.sql`), replaces `write_legacy_block_texts` with an empty body and `document_block_history` with a view over `document_block_spans` alone with the same columns, and drops `document_block_texts` with its triggers, `owe_block_texts_copy()`, `document_block_spans_owed` and `document_block_spans_copy`; each of its statements is catalog-only, so the census exempts it from the table limit however large `document_block_texts` is, run alone or after C1 (`TestTheBlockSpansMigrationsAreExemptFromTheTableLimit`).
+C2 checks no process and drops neither the guard nor its function, which C1 dropped.
 
 A process of an earlier release reads `document_block_texts` by name, so the pull request that carries C1 and C2 merges only once three reads, made after this release serves, hold:
 

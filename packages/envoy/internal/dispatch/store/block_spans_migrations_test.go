@@ -4,9 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -63,7 +67,12 @@ const thisBuildProcessRegisterInsert = `
 	select instance from registered
 	on conflict (instance) do nothing`
 
-// guardFunction is C1's guard function, which C2 drops, as to_regprocedure names it.
+// guardConstraint is C1's guard: the check on the copy's one row that refuses C1 while a
+// server_processes row has no server_process_block_spans row, which C1 adds and drops again.
+const guardConstraint = "document_block_spans_copy_every_process_registered"
+
+// guardFunction is the function C1's guard calls, which C1 creates and drops again, as
+// to_regprocedure names it.
 const guardFunction = "block_texts_contract_unregistered_processes()"
 
 func readBlockSpansTestdata(t *testing.T, name string) string {
@@ -176,32 +185,120 @@ func requireConstraintError(t *testing.T, err error, wantConstraint string) {
 	}
 }
 
-// requireSQLState fails t unless err is a Postgres error of SQLSTATE code, naming what failed.
-func requireSQLState(t *testing.T, err error, code, what string) {
+// requireC1LeftNoGuard fails t where s's catalog still holds C1's guard once C1 has committed: its
+// check, guardConstraint, or its function, guardFunction, both of which C1 drops again in the same
+// migration, so that nothing C1 leaves reads another table.
+func requireC1LeftNoGuard(t *testing.T, s *Store) {
 	t.Helper()
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != code {
-		t.Fatalf("%s: error = %v, want SQLSTATE %s", what, err, code)
+	var constraint, function bool
+	if err := s.Pool.QueryRow(context.Background(), `
+		select exists (select from pg_constraint where conname = $1),
+		       to_regprocedure($2) is not null
+	`, guardConstraint, guardFunction).Scan(&constraint, &function); err != nil {
+		t.Fatalf("read whether C1's guard remains: %v", err)
+	}
+	if constraint {
+		t.Errorf("the check %s is still there after C1 committed", guardConstraint)
+	}
+	if function {
+		t.Errorf("the function %s is still there after C1 committed", guardFunction)
 	}
 }
 
-// requireContractDropped fails t for each of document_block_texts, document_block_spans_copy and
-// C1's guard function that s's catalog still holds after C2.
+// requireContractDropped fails t for each object C2 drops that s's catalog still holds after C2,
+// document_block_texts, owe_block_texts_copy(), document_block_spans_owed and
+// document_block_spans_copy, and for C1's guard function, which C1 dropped again.
 func requireContractDropped(t *testing.T, s *Store) {
 	t.Helper()
-	var texts, copyRow, guard bool
+	var texts, owe, owed, copyRow, guard bool
 	if err := s.Pool.QueryRow(context.Background(), `
 		select to_regclass('public.document_block_texts') is not null,
+		       to_regprocedure('public.owe_block_texts_copy()') is not null,
+		       to_regclass('public.document_block_spans_owed') is not null,
 		       to_regclass('public.document_block_spans_copy') is not null,
 		       to_regprocedure($1) is not null
-	`, guardFunction).Scan(&texts, &copyRow, &guard); err != nil {
-		t.Fatalf("read whether the contract's tables and guard remain: %v", err)
+	`, guardFunction).Scan(&texts, &owe, &owed, &copyRow, &guard); err != nil {
+		t.Fatalf("read whether what the contract drops remains: %v", err)
 	}
-	for name, remains := range map[string]bool{"document_block_texts": texts, "document_block_spans_copy": copyRow, guardFunction: guard} {
-		if remains {
-			t.Errorf("%s is still there after C2", name)
+	for _, object := range []struct {
+		name    string
+		remains bool
+	}{
+		{"document_block_texts", texts},
+		{"owe_block_texts_copy()", owe},
+		{"document_block_spans_owed", owed},
+		{"document_block_spans_copy", copyRow},
+		{guardFunction, guard},
+	} {
+		if object.remains {
+			t.Errorf("%s is still there after C2", object.name)
 		}
 	}
+}
+
+// pgClientsDirEnv names the directory of the pg_dump and pg_restore a test of this package runs,
+// where it is set: storetest.PGBinEnv, which this package cannot import, since storetest imports
+// it.
+const pgClientsDirEnv = "DISPATCH_TEST_PG_BIN"
+
+// pgClientMajor reads the major version that a PostgreSQL client's --version prints.
+var pgClientMajor = regexp.MustCompile(`\(PostgreSQL\)\s+(\d+)`)
+
+// pgClient answers the path of the PostgreSQL client name, pg_dump or pg_restore, found as
+// storetest.Restore finds it: in the directory pgClientsDirEnv names where that is set, else on
+// PATH. It fails t, never skipping, where the client is missing or its major version is below that
+// of s's server.
+func pgClient(t *testing.T, s *Store, name string) string {
+	t.Helper()
+	where, candidate := "PATH", name
+	if dir := os.Getenv(pgClientsDirEnv); dir != "" {
+		where, candidate = pgClientsDirEnv+"="+dir, filepath.Join(dir, name)
+	}
+	path, err := exec.LookPath(candidate)
+	if err != nil {
+		t.Fatalf("%s is not in %s: %v", name, where, err)
+	}
+	var serverVersion int
+	if err := s.Pool.QueryRow(context.Background(), `select current_setting('server_version_num')::int`).Scan(&serverVersion); err != nil {
+		t.Fatalf("read the server's version: %v", err)
+	}
+	out, err := exec.Command(path, "--version").CombinedOutput()
+	if err != nil {
+		t.Fatalf("%s --version: %v (%s)", path, err, strings.TrimSpace(string(out)))
+	}
+	found := pgClientMajor.FindSubmatch(out)
+	if found == nil {
+		t.Fatalf("%s --version printed %q, which names no major version", path, strings.TrimSpace(string(out)))
+	}
+	major, err := strconv.Atoi(string(found[1]))
+	if err != nil {
+		t.Fatalf("%s --version printed the major version %q: %v", path, found[1], err)
+	}
+	if serverMajor := serverVersion / 10000; major < serverMajor {
+		t.Fatalf("%s (%s) is of major version %d, below the server's %d: set %s to the directory of clients of the server's version",
+			name, path, major, serverMajor, pgClientsDirEnv)
+	}
+	return path
+}
+
+// registryRows is what a restore of a dump taken between C1 and C2 must hold of the dumped
+// database: the copy's one row, each server_processes row and each server_process_block_spans
+// row, each table's rows as one JSON array in key order.
+type registryRows struct {
+	copyRow, processes, registrations string
+}
+
+func readRegistryRows(t *testing.T, s *Store) registryRows {
+	t.Helper()
+	var rows registryRows
+	if err := s.Pool.QueryRow(context.Background(), `
+		select (select coalesce(jsonb_agg(to_jsonb(c)), '[]') from document_block_spans_copy c)::text,
+		       (select coalesce(jsonb_agg(to_jsonb(p) order by p.instance), '[]') from server_processes p)::text,
+		       (select coalesce(jsonb_agg(to_jsonb(b) order by b.instance), '[]') from server_process_block_spans b)::text
+	`).Scan(&rows.copyRow, &rows.processes, &rows.registrations); err != nil {
+		t.Fatalf("read the copy's row and the process registry: %v", err)
+	}
+	return rows
 }
 
 func TestTheBlockSpansMigrationsAreExemptFromTheTableLimit(t *testing.T) {
@@ -368,6 +465,7 @@ func TestTheBlockSpansMigrationsAreExemptFromTheTableLimit(t *testing.T) {
 		if err := execSQLTx(ctx, s, c1.SQL); err != nil {
 			t.Fatalf("apply C1: %v", err)
 		}
+		requireC1LeftNoGuard(t, s)
 		if err := execSQLTx(ctx, s, c2.SQL); err != nil {
 			t.Fatalf("apply C2: %v", err)
 		}
@@ -617,6 +715,7 @@ func TestTheContractAppliesToAFreshDatabase(t *testing.T) {
 		if err := execSQLTx(ctx, s, c1SQL); err != nil {
 			t.Fatalf("apply C1 on fresh DB: %v", err)
 		}
+		requireC1LeftNoGuard(t, s)
 		if err := execSQLTx(ctx, s, c2SQL); err != nil {
 			t.Fatalf("apply C2 on fresh DB: %v", err)
 		}
@@ -649,6 +748,7 @@ func TestTheContractAppliesToAFreshDatabase(t *testing.T) {
 		if err := execSQLTx(ctx, s, c1SQL); err != nil {
 			t.Fatalf("apply C1 once the copy has ended: %v", err)
 		}
+		requireC1LeftNoGuard(t, s)
 		if err := execSQLTx(ctx, s, c2SQL); err != nil {
 			t.Fatalf("apply C2 once the copy has ended: %v", err)
 		}
@@ -725,6 +825,7 @@ func TestARemovedDocumentLeavesNothingOwed(t *testing.T) {
 			if err := execSQLTx(ctx, s, c1SQL); err != nil {
 				t.Fatalf("apply C1 after removal: %v", err)
 			}
+			requireC1LeftNoGuard(t, s)
 			if err := execSQLTx(ctx, s, c2SQL); err != nil {
 				t.Fatalf("apply C2 after removal: %v", err)
 			}
@@ -824,6 +925,7 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 		if err := execSQLTx(ctx, sWrite, c1SQL); err != nil {
 			t.Fatalf("commit C1: %v", err)
 		}
+		requireC1LeftNoGuard(t, sWrite)
 		// Main's statement fails with the drained constraint.
 		_, err := sWrite.Pool.Exec(ctx, mainBlockTextsUpsert, doc, 2, []string{"b-legacy"}, []string{"blocked"})
 		requireConstraintError(t, err, "document_block_spans_owed_drained")
@@ -845,15 +947,7 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 		if err := execSQLTx(ctx, sWrite, c2SQL); err != nil {
 			t.Fatalf("commit C2: %v", err)
 		}
-		for _, dropped := range []string{"public.document_block_texts", "public.document_block_spans_owed", "public.document_block_spans_copy"} {
-			var exists bool
-			if err := sWrite.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, dropped).Scan(&exists); err != nil {
-				t.Fatalf("check %s dropped: %v", dropped, err)
-			}
-			if exists {
-				t.Errorf("%s still exists after C2", dropped)
-			}
-		}
+		requireContractDropped(t, sWrite)
 		// write_legacy_block_texts is now a no-op so this build's writer keeps committing.
 		if _, err := sWrite.Pool.Exec(ctx, `select write_legacy_block_texts($1::uuid, 3, array['b-noop'], array['noop'])`, doc); err != nil {
 			t.Fatalf("write_legacy_block_texts after C2: %v", err)
@@ -895,7 +989,7 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 			t.Fatalf("census with earlier build = %d, want 1", got)
 		}
 		err := execSQLTx(ctx, sProc, c1SQL)
-		requireConstraintError(t, err, "document_block_spans_copy_every_process_registered")
+		requireConstraintError(t, err, guardConstraint)
 
 		var kept string
 		if err := sProc.Pool.QueryRow(ctx, `select text from document_block_texts where artifact_id = $1::uuid and block_id = 'b1' and version = 1`, docProc).Scan(&kept); err != nil {
@@ -914,7 +1008,7 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 			t.Fatalf("census with the earlier build's stale row = %d, want 1", got)
 		}
 		err := execSQLTx(ctx, sProc, c1SQL)
-		requireConstraintError(t, err, "document_block_spans_copy_every_process_registered")
+		requireConstraintError(t, err, guardConstraint)
 	})
 
 	t.Run("once the earlier build's row is gone, C1 commits beside a registered process of this build", func(t *testing.T) {
@@ -931,6 +1025,7 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 		if err := execSQLTx(ctx, sProc, c1SQL); err != nil {
 			t.Fatalf("commit C1: %v", err)
 		}
+		requireC1LeftNoGuard(t, sProc)
 	})
 
 	t.Run("after C1 an earlier build registers, reads the old table's text, and its legacy write fails at the owed table's constraint", func(t *testing.T) {
@@ -950,9 +1045,9 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 
 	t.Run("C2 commits beside the earlier build's row, and after it an earlier build registers and its block-text read and write fail with undefined_table", func(t *testing.T) {
 		if err := execSQLTx(ctx, sProc, c2SQL); err != nil {
-			t.Fatalf("commit C2 beside the earlier build's row: %v, want it to commit, since the guard is checked at C1 alone", err)
+			t.Fatalf("commit C2 beside the earlier build's row: %v, want it to commit, since the guard ran once, as C1 committed", err)
 		}
-		t.Log("C2 commits beside the earlier build's unregistered row: the guard is checked at C1 alone")
+		t.Log("C2 commits beside the earlier build's unregistered row: the guard ran once, as C1 committed, and C1 dropped it")
 		requireContractDropped(t, sProc)
 		if err := earlierBuildRegisters(t, "88888888-8888-4888-8888-888888888888"); err != nil {
 			t.Fatalf("an earlier build's registration after C2: %v, want it to succeed", err)
@@ -960,10 +1055,153 @@ func TestNoLegacyWriteFallsBetweenTheContractsCensusAndItsDrop(t *testing.T) {
 		t.Log("after C2: an earlier build's registration succeeds")
 		var text string
 		err := sProc.Pool.QueryRow(ctx, mainBlockTextRead, docProc, "b1", 1).Scan(&text)
-		requireSQLState(t, err, "42P01", "the earlier build's read of b1 after C2")
+		if !isSQLState(err, "42P01") {
+			t.Fatalf("after C2 the earlier build's read of b1 answers %q (%v), want undefined_table (SQLSTATE 42P01)", text, err)
+		}
 		t.Logf("after C2: the earlier build's read of a block text fails: %v", err)
 		_, err = sProc.Pool.Exec(ctx, mainBlockTextsUpsert, docProc, 2, []string{"b-legacy"}, []string{"gone"})
-		requireSQLState(t, err, "42P01", "the earlier build's write after C2")
+		if !isSQLState(err, "42P01") {
+			t.Fatalf("after C2 the earlier build's write of a block text answers %v, want undefined_table (SQLSTATE 42P01)", err)
+		}
 		t.Logf("after C2: the earlier build's write of a block text fails: %v", err)
 	})
+}
+
+// No migration of this change takes a lock on server_processes, which every page reads, above
+// ACCESS SHARE: migrations 20261202155452 and 20261202155453 and the contract migrations C1 and
+// C2, each applied in a transaction of its own over a store migrated to just before the first,
+// hold no other mode on server_processes before each commits, as their backend's rows of pg_locks
+// read. C1's guard, which reads server_processes, holds ACCESS SHARE on it until C1 commits.
+func TestNoBlockSpansMigrationLocksServerProcesses(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	s := openMigratedTestStore(t, blockSpansMigration-1)
+	migration := func(name string) string {
+		t.Helper()
+		body, err := fs.ReadFile(migrationFiles, "migrations/"+name)
+		if err != nil {
+			t.Fatalf("read migration %s: %v", name, err)
+		}
+		return string(body)
+	}
+	steps := []struct{ name, sql string }{
+		{"20261202155452_document_block_spans", migration("20261202155452_document_block_spans.up.sql")},
+		{"20261202155453_document_block_spans_copy", migration("20261202155453_document_block_spans_copy.up.sql")},
+		{"C1", readBlockSpansTestdata(t, "block_texts_contract_1_drained.sql")},
+		{"C2", readBlockSpansTestdata(t, "block_texts_contract_2_drop.sql")},
+	}
+	for _, step := range steps {
+		func() {
+			tx, err := s.Pool.Begin(ctx)
+			if err != nil {
+				t.Fatalf("begin %s: %v", step.name, err)
+			}
+			defer func() { _ = tx.Rollback(context.Background()) }()
+			if _, err := tx.Exec(ctx, step.sql); err != nil {
+				t.Fatalf("apply %s: %v", step.name, err)
+			}
+			var modes []string
+			if err := tx.QueryRow(ctx, `
+				select coalesce(array_agg(l.mode order by l.mode), '{}')
+				from pg_locks l
+				where l.pid = pg_backend_pid() and l.locktype = 'relation'
+					and l.relation = 'public.server_processes'::regclass
+			`).Scan(&modes); err != nil {
+				t.Fatalf("read the locks %s holds on server_processes: %v", step.name, err)
+			}
+			t.Logf("%s holds %v on server_processes before it commits", step.name, modes)
+			if above := slices.DeleteFunc(modes, func(mode string) bool { return mode == "AccessShareLock" }); len(above) > 0 {
+				t.Errorf("%s holds %s on server_processes before it commits, want no mode but AccessShareLock",
+					step.name, strings.Join(above, ", "))
+			}
+			if err := tx.Commit(ctx); err != nil {
+				t.Fatalf("commit %s: %v", step.name, err)
+			}
+		}()
+	}
+}
+
+// A dump taken between C1 and C2 restores with pg_restore --jobs=4, whose jobs load the tables'
+// rows in no fixed order: C1 drops its guard again, so no check C1 leaves reads another table, and
+// each of ten restores into a new empty database exits 0 and holds the copy's row and every row of
+// server_processes and server_process_block_spans that the dumped database holds. It does so with
+// a process of an earlier build registered after C1, whose server_processes row has no
+// registration row, and with only a process of this build registered.
+func TestADumpTakenBetweenC1AndC2RestoresInParallel(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c1SQL := readBlockSpansTestdata(t, "block_texts_contract_1_drained.sql")
+	const restores = 10
+
+	for _, variant := range []struct {
+		name         string
+		earlierBuild bool
+	}{
+		{name: "with a process of an earlier build registered after C1", earlierBuild: true},
+		{name: "with only a process of this build registered", earlierBuild: false},
+	} {
+		t.Run(variant.name, func(t *testing.T) {
+			t.Parallel()
+			s := openMigratedTestStore(t, blockSpansCopyMigration)
+			doc := seedBlockSpansDocument(t, s, "spec")
+			if _, err := s.Pool.Exec(ctx, mainBlockTextsUpsert, doc, 1, []string{"b-outer", "b-inner"}, []string{"alpha beta", "beta"}); err != nil {
+				t.Fatalf("write block texts as an earlier build does: %v", err)
+			}
+			if CopyBlockTextsToTheEnd == nil {
+				t.Fatal("no copy arm to run: block_spans_copy_tick_test.go, which sets CopyBlockTextsToTheEnd, is not in this test binary")
+			}
+			CopyBlockTextsToTheEnd(t, s)
+			if _, err := s.Pool.Exec(ctx, thisBuildProcessRegisterInsert,
+				"99999999-9999-4999-8999-999999999999", "c1", "b1", []string{"k0"}, 1, 1, "", false, OwnerLockProtocol, 1); err != nil {
+				t.Fatalf("register a process of this build: %v", err)
+			}
+			if err := execSQLTx(ctx, s, c1SQL); err != nil {
+				t.Fatalf("commit C1 once the copy has ended: %v", err)
+			}
+			requireC1LeftNoGuard(t, s)
+			wantProcesses := 1
+			if variant.earlierBuild {
+				if _, err := s.Pool.Exec(ctx, mainProcessRegisterInsert,
+					"aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "c0", "b0", []string{"k0"}, 1, 1, "", false, OwnerLockProtocol, 1); err != nil {
+					t.Fatalf("register a process of an earlier build after C1: %v", err)
+				}
+				wantProcesses = 2
+			}
+			var copies, processes, registrations int
+			if err := s.Pool.QueryRow(ctx, `
+				select (select count(*) from document_block_spans_copy),
+				       (select count(*) from server_processes),
+				       (select count(*) from server_process_block_spans)
+			`).Scan(&copies, &processes, &registrations); err != nil {
+				t.Fatalf("count the copy's row and the process registry: %v", err)
+			}
+			if copies != 1 || processes != wantProcesses || registrations != 1 {
+				t.Fatalf("the dumped database holds %d copy rows, %d server_processes rows and %d server_process_block_spans rows, want 1, %d and 1",
+					copies, processes, registrations, wantProcesses)
+			}
+			source := readRegistryRows(t, s)
+
+			dump := filepath.Join(t.TempDir(), "between-c1-and-c2.dump")
+			if out, err := exec.CommandContext(ctx, pgClient(t, s, "pg_dump"), "--format=custom", "--no-owner", "--no-privileges",
+				"--file", dump, s.Pool.Config().ConnString()).CombinedOutput(); err != nil {
+				t.Fatalf("pg_dump the database between C1 and C2: %v (%s)", err, strings.TrimSpace(string(out)))
+			}
+			restore := pgClient(t, s, "pg_restore")
+			// The restores run one after another, each into a database its subtest drops as it
+			// ends, so a variant holds one restored database and one restore's four jobs at a time.
+			for i := range restores {
+				t.Run(fmt.Sprintf("restore %d of %d", i+1, restores), func(t *testing.T) {
+					restored := openEmptyTestStore(t)
+					out, err := exec.CommandContext(ctx, restore, "--no-owner", "--no-privileges", "--no-comments", "--exit-on-error", "--jobs=4",
+						"--dbname", restored.Pool.Config().ConnString(), dump).CombinedOutput()
+					if err != nil {
+						t.Fatalf("pg_restore --jobs=4 of the dump taken between C1 and C2: %v\n%s", err, strings.TrimSpace(string(out)))
+					}
+					if got := readRegistryRows(t, restored); got != source {
+						t.Errorf("the restored database holds\n  %+v\nwant the dumped database's\n  %+v", got, source)
+					}
+				})
+			}
+		})
+	}
 }

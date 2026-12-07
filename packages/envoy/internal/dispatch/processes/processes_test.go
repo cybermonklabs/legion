@@ -778,12 +778,12 @@ func lapse(t *testing.T, tx pgx.Tx, id string) {
 	}
 }
 
-// prunedRow deletes both rows of id with Deregister's statement, as prune does once its
-// heartbeat is PruneAge old. The outer delete is of the server_process_block_spans row, through
-// the removed server_processes row, so it affects one row where that registration was present.
+// prunedRow deletes both rows of id with DeregisterStatement, as prune does once its heartbeat is
+// PruneAge old. The outer delete is of the server_process_block_spans row, through the removed
+// server_processes row, so it affects one row where that registration was present.
 func prunedRow(t *testing.T, tx pgx.Tx, id string) {
 	t.Helper()
-	tag, err := tx.Exec(context.Background(), deregisterStatement, id)
+	tag, err := tx.Exec(context.Background(), DeregisterStatement, id)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("delete process %s's rows: %v (%d rows)", id, err, tag.RowsAffected())
 	}
