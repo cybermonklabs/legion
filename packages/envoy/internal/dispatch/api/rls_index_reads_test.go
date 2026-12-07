@@ -1174,7 +1174,7 @@ var (
 	// groupADuplicateArguments bind duplicateScoreQuery as the near-copy gate binds it for a new
 	// issue of GINX titled with groupAWord.
 	groupADuplicateArguments = []any{groupAProject, []string{groupAWord}, []float64{2.5}, []string{}, 0.5,
-		duplicateHeadlineOptions, "The " + groupAWord + " survey"}
+		"The " + groupAWord + " survey"}
 )
 
 // sessionAnswersDestinationArm is sessionanswers' destination arm as its query writes it
