@@ -21,16 +21,23 @@ Each provider is two things, and nothing else in the module names it:
 ## Reading a verified token's claims
 
 Each provider reads the claims it consumes through one typed reader in its own package:
-`kubernetes.ReadPodToken` (the registered fields and the bound pod's uid), `google.ReadIdentity`
-(a machine's account, `email_verified` and its Compute Engine instance, for a machine's trade and
-for a sign-in's delegation actor), `google.ReadPerson` (a person's `sub`, `email`, `hd` and
-`email_verified`), and `github.ReadWorkflowClaims` and `github.ReadResultClaims` (the four workflow
-strings and the seven result-entry strings; a result token with no check run is refused). Each
-reads the claim map the exchange's verifier already checked (`oidc.Verifier.VerifyClaims`) and
-parses no token. `boot/typed_claims_test.go`'s `TestEveryIdentityProviderHasATypedClaimsFixture`
-holds every consumed shape to its reader: the four captures in `boot/testdata/verified-claims.json`,
-with neutral values and the captured JSON types, and the GitHub corpus read in place. A new consumed
-shape needs a captured row there, and a derived control is named as derived.
+`kubernetes.ReadPodToken` (the account `sub`, which it refuses absent or as no non-empty string,
+the other registered fields and the bound pod's uid; the pod decision reads its account and its
+pod from that one reading), `google.ReadIdentity` (a machine's account, `email_verified` and its
+Compute Engine instance, for a machine's trade and for a sign-in's delegation actor),
+`google.ReadPerson` (a person's `sub`, `email`, `hd` and `email_verified`), and
+`github.ReadWorkflowClaims` and `github.ReadResultClaims` (the four workflow strings and the seven
+result-entry strings; a result token with no check run is refused). Each reads a claim map a
+verifier has already checked and parses no token. On the token exchange, where every one of them
+runs, that verifier is the library's `rfc8693.CustomJWTTypeHandler`: it checks a JWT subject or
+actor token's signature with the key its token type's `oauth.keyFunc` looks up on the issuer's
+key set, its issuer, its lifetime, and its `jti` where the type is single use. `google.ReadIdentity`
+also reads the payload `oidc.Verifier.VerifyClaims` verified for a Google caller of the broker's
+API or of its NATS auth service (`google/verify.go`). `boot/typed_claims_test.go`'s
+`TestEveryIdentityProviderHasATypedClaimsFixture` holds every consumed shape to its reader: the
+four captures in `boot/testdata/verified-claims.json`, with neutral values and the captured JSON
+types, and the GitHub corpus read in place. A new consumed shape needs a captured row there, and a
+derived control is named as derived.
 
 ## Adding a provider
 

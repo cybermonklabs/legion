@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -86,11 +87,6 @@ func introspectAt(t *testing.T, client *http.Client, base, bearer, token string)
 // holderOrigin is the origin the revocation bound's holder is reached at, which its callers sign
 // their proofs for.
 const holderOrigin = "https://holder.example.test"
-
-// staticAccount is a holder's own bearer at the broker: a listed caller's projected token.
-type staticAccount string
-
-func (a staticAccount) Read() (string, error) { return string(a), nil }
 
 // memoryProofs is one holder process's replay store, in the test's memory.
 type memoryProofs struct {
@@ -174,7 +170,7 @@ func TestARevokedTokenIsLastAcceptedWithinTenSecondsWithCipherOneSecondAhead(t *
 			transport := &delayedAnswers{base: base, delay: delay, answered: make(chan struct{}), release: release}
 			holder, err := ciphertoken.New(ciphertoken.Options{
 				BrokerURL: second,
-				Account:   staticAccount(b.uiToken),
+				Account:   projectaccesstest.StaticAccount(b.uiToken),
 				Origins:   []string{holderOrigin},
 				Replay:    &memoryProofs{spent: map[string]bool{}},
 				Address:   func(*http.Request) string { return "203.0.113.9" },

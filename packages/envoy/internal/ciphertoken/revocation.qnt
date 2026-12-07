@@ -216,6 +216,12 @@ module revocationRules {
   // tokenLate is whether a holder admitted the revoked token more than BOUND after the commit.
   val tokenLate = afterCommit and now - revokedAt > BOUND and HOLDERS.exists(h => holders.get(h).accepted)
   // grantLate is whether the airlock admitted a request of the revoked grant after the commit.
+  // It is false in every state by construction, so the airlock's half of withinBound holds by
+  // construction and no simulation can break it: step sets airlockAccepted' to grantLive as the
+  // second began and grantLive' to grantLive and not(commitNow), so the commit's own second is not
+  // after the commit and every later second reads the grant revoked. The conjunct stays so that
+  // withinBound states the whole bound; the evidence that the airlock refuses a revoked grant is
+  // the live test, cmd/cipherd's TestARevocationStopsEveryHolderWithinTenSeconds, not this model.
   val grantLate = afterCommit and airlockAccepted
   // withinBound is the independent-holder invariant. It reads no reconciler state.
   val withinBound = not(tokenLate) and not(grantLate)

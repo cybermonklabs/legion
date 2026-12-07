@@ -1,10 +1,6 @@
 package api
 
-import (
-	"slices"
-
-	"github.com/sjawhar/envoy/internal/cipher/answer"
-)
+import "github.com/sjawhar/envoy/internal/cipher/answer"
 
 // Principal is who an authenticated request comes from, normalized once from the credential its
 // route's adapter proved (caller.principal): its kind, the answer record's caller class
@@ -15,9 +11,10 @@ import (
 //
 // The answer's record names the caller from it (record), and a session's request is decided and
 // audited under the same normalization (requests.Machine.ProvedSession, from the enrollment row
-// the session's proof verification read, and principalOf, which requests.Machine.Create reads
-// again from the enrollment's locked row), so the policy's requester and the request.created
-// audit row name the person and service this Principal does.
+// the session's proof verification read, and principalOf, which requests.Machine.Create applies to
+// the enrollment row it read before its transaction, whose row it then holds locked for share,
+// lockLiveEnrollment), so the policy's requester and the request.created audit row name the person
+// and service this Principal does.
 type Principal struct {
 	// Kind is the caller class the answer's record names (answer.Caller*).
 	Kind string
@@ -59,7 +56,7 @@ func (c caller) principal(auth routeAuth) Principal {
 	case authProof, authRenewProof:
 		return Principal{Kind: answer.CallerSession, Subject: c.enrollment, Enrollment: c.enrollment,
 			Service: c.session.Service, Person: c.session.Person, Session: c.session.Session,
-			Projects: slices.Clone(c.session.Projects), recorded: c.enrollment}
+			Projects: c.session.Projects, recorded: c.enrollment}
 	case authAccount:
 		return Principal{Kind: answer.CallerAccount, Subject: c.verified.Address, Service: c.account.Name, recorded: c.account.Name}
 	case authService:
@@ -68,7 +65,7 @@ func (c caller) principal(auth routeAuth) Principal {
 	case authOperator:
 		return Principal{Kind: answer.CallerService, Subject: c.operator, Service: "operator", recorded: "operator@" + c.operator}
 	case authEdgeListener:
-		return Principal{Kind: answer.CallerEdgeListener, Subject: c.edge.Account.Address, Projects: slices.Clone(c.edge.Projects),
+		return Principal{Kind: answer.CallerEdgeListener, Subject: c.edge.Account.Address, Projects: c.edge.Projects,
 			recorded: c.edge.Account.Address}
 	case authSignIn:
 		if c.signIn.Login == "" {

@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -450,14 +451,19 @@ func TestEveryEdgeRouteTakesNoCredential(t *testing.T) {
 // TestTheEdgesTokenHooksServeAPersonOutsideTheWorkspaceAlone holds edgeTokenHooks to what it
 // lets through, on the claims the library hands it. A refresh or device code grant runs the
 // broker's own Before only for a login whose operator is an address outside the Workspace, and is
-// refused invalid_grant EDGE_WORKSPACE_LOGIN for any other operator, no operator included. A trade
-// takes only a token the device login's client was issued, and of such a token only one whose
-// person is outside the Workspace: a Google machine's token and a person sign-in's token, which
-// their own trades mint with a credential id, are another client's and refused
-// EDGE_GRANT_REFUSED, wherever their principal points.
+// refused invalid_grant EDGE_WORKSPACE_LOGIN for any other operator, no operator included. A
+// login whose claims do not read is answered as the edge answered it when it read the operator
+// on its own, over the broker's own Before (machine.Service.TokenHooks): an operator that is no
+// string is refused invalid_grant EDGE_WORKSPACE_LOGIN, and a credential_id that is no string
+// ends the login (oauth.ErrLoginEnded, which the provider answers invalid_grant), as on the
+// broker's own address. A trade takes only a token the device login's client was issued, and of
+// such a token only one whose person is outside the Workspace: a Google machine's token and a
+// person sign-in's token, which their own trades mint with a credential id, are another client's
+// and refused EDGE_GRANT_REFUSED, wherever their principal points.
 //
 // The named reverts: drop the client check, and the Google machine's and the person sign-in's
-// tokens pass; drop the person check, and the Workspace person's token passes.
+// tokens pass; drop the person check, and the Workspace person's token passes; return every
+// error of the claims' reader as it is, and both claims rows are a server error.
 func TestTheEdgesTokenHooksServeAPersonOutsideTheWorkspaceAlone(t *testing.T) {
 	t.Parallel()
 	var ran int
@@ -483,6 +489,15 @@ func TestTheEdgesTokenHooksServeAPersonOutsideTheWorkspaceAlone(t *testing.T) {
 	}
 	if err := hooks.Before(context.Background(), oauth2.GrantTypeRefreshToken, map[string]any{"operator": "outside@outside.example"}); err != nil || ran != 1 {
 		t.Fatalf("a refresh of an outside person's login = %v with the broker's own Before run %d times, want it run once", err, ran)
+	}
+	broker := edgeTokenHooks((&machine.Service{}).TokenHooks(), []string{"example.com", "second.example"})
+	for _, grant := range []oauth2.GrantType{oauth2.GrantTypeRefreshToken, oauth2.GrantTypeDeviceCode} {
+		err := broker.Before(context.Background(), grant, map[string]any{oauthwire.ClaimOperator: "outside@outside.example", oauthwire.ClaimCredentialID: 42.0})
+		if !errors.Is(err, oauth.ErrLoginEnded) {
+			t.Errorf("%s of an outside person's login whose credential_id is a number = %v, want oauth.ErrLoginEnded, which the provider answers invalid_grant", grant, err)
+		}
+		refusedAs(t, fmt.Sprintf("%s of a login whose operator is a number", grant),
+			broker.Before(context.Background(), grant, map[string]any{oauthwire.ClaimOperator: 42.0, oauthwire.ClaimCredentialID: "c1"}), "invalid_grant", "EDGE_WORKSPACE_LOGIN")
 	}
 	for _, row := range []struct {
 		what    string

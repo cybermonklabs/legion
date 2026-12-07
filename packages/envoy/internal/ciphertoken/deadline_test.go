@@ -698,8 +698,8 @@ func (l liveForEveryToken) RoundTrip(request *http.Request) (*http.Response, err
 // the next time, and one token more is answered every time and retained never, while still
 // counting among the live tokens.
 //
-// Control: a capacity of 4,096, the cache's size before R1, retains that many, and the second pass
-// costs an introspection for each token past it.
+// Control: a capacity of 4,096 retains that many, and the second pass costs an introspection for
+// each token past it.
 func TestTheCacheHoldsFortyFourThousandAnswers(t *testing.T) {
 	if ciphertoken.CacheCapacity != 44_000 {
 		t.Fatalf("CacheCapacity = %d, want 44,000", ciphertoken.CacheCapacity)

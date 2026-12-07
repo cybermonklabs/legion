@@ -289,20 +289,26 @@ func outsidePerson(login string, domains []string) bool {
 // whose operator, the person who approved it, is no person outside the Workspace (outsidePerson)
 // is refused 400 invalid_grant EDGE_WORKSPACE_LOGIN before hooks.Before runs, so it moves no
 // credential's expiry and issues nothing: a person of the Workspace opens and uses machine logins
-// on the broker's own address alone, wherever the login was opened. A trade of one of the broker's
-// own access tokens (hooks.Trade) is refused 400 invalid_request: EDGE_WORKSPACE_LOGIN for a device
+// on the broker's own address alone, wherever the login was opened. An operator claim that is no
+// string names no person, and is refused so too. A trade of one of the broker's own access tokens
+// (hooks.Trade) is refused 400 invalid_request: EDGE_WORKSPACE_LOGIN for a device
 // login's token whose person is no person outside the Workspace, and EDGE_GRANT_REFUSED for a
 // token the device login's client was not issued. The library already refuses the exchange's
 // client a trade of a token its own trades minted (a Google machine's, a person sign-in's, a
 // session's); the client check holds the edge to the device login's tokens without resting on
-// that rule. Every other request runs hooks as the broker's own address runs them.
+// that rule. Every other request runs hooks as the broker's own address runs them, a login
+// whose other claims do not read among them: hooks.Before answers it (machine.loginOf), so a
+// malformed credential_id ends the login invalid_grant here as there.
 func edgeTokenHooks(hooks oauth.TokenHooks, domains []string) oauth.TokenHooks {
 	before := hooks.Before
 	hooks.Before = func(ctx context.Context, grant oauth2.GrantType, extra map[string]any) error {
-		// The login's operator (oauthwire.Claims.Operator), read through the one reader; a session
-		// whose claims do not read is the broker's own failure, and refused as one.
+		// The login's operator (oauthwire.Claims.Operator), read through the one reader. A claim
+		// that does not read is named in a *oauthwire.ClaimsError, and every claim that does is
+		// read: an operator that does not read is none, which the check below refuses, and any
+		// other is before's to answer. An error of another kind is answered as it is.
 		login, err := oauthwire.ReadClaims(extra)
-		if err != nil {
+		var malformed *oauthwire.ClaimsError
+		if err != nil && !errors.As(err, &malformed) {
 			return err
 		}
 		if !outsidePerson(login.Operator, domains) {

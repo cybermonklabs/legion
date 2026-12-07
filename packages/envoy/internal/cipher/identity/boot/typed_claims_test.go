@@ -6,6 +6,7 @@ import (
 	"maps"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -39,8 +40,9 @@ type typedClaimsRow struct {
 // registered fields, Compute's project, zone, instance and id strings, a non-Compute identity's
 // email with no instance, a person's sub, email and hd, email_verified a JSON boolean, and the
 // four workflow strings and seven result strings of the GitHub corpus. The derived controls are
-// labelled so: email_verified as the string "true", which Google writes on some endpoints, and a
-// result token with no check run, or one whose check run is a number, which is refused.
+// labelled so: email_verified as the string "true", which Google writes on some endpoints, a pod
+// token with no sub, or one whose sub is a number, which is refused, and a result token with no
+// check run, or one whose check run is a number, which is refused.
 //
 // Control: drop a field from a provider's typed reader (say the pod uid); its observed row fails.
 func TestEveryIdentityProviderHasATypedClaimsFixture(t *testing.T) {
@@ -75,13 +77,17 @@ func TestEveryIdentityProviderHasATypedClaimsFixture(t *testing.T) {
 	delete(withoutCheckRun, "check_run_id")
 	numericCheckRun := maps.Clone(corpus.JWT.Claims)
 	numericCheckRun["check_run_id"] = 97.0
+	withoutSubject := maps.Clone(fixture.Shapes["kubernetes-pod"])
+	delete(withoutSubject, "sub")
+	numericSubject := maps.Clone(fixture.Shapes["kubernetes-pod"])
+	numericSubject["sub"] = 7.0
 	rows := []typedClaimsRow{
 		{shape: "kubernetes-pod", observed: true, claims: fixture.Shapes["kubernetes-pod"], check: func(t *testing.T, claims map[string]any) {
-			pod := kubernetes.ReadPodToken(claims)
-			if pod.PodUID != "00000000-0000-4000-8000-000000000003" || pod.Subject != "system:serviceaccount:example-ns:example-worker" ||
+			pod, err := kubernetes.ReadPodToken(claims)
+			if err != nil || pod.PodUID != "00000000-0000-4000-8000-000000000003" || pod.Subject != "system:serviceaccount:example-ns:example-worker" ||
 				pod.Issuer != "https://kubernetes.example/cluster" || !slices.Equal(pod.Audience, []string{"https://broker.example"}) ||
 				pod.Expiry != 1794903600 || pod.IssuedAt != 1794900000 || pod.NotBefore != 1794900000 {
-				t.Errorf("the pod token reads as %+v, want its uid and registered fields", pod)
+				t.Errorf("the pod token reads as %+v, %v; want its uid and registered fields", pod, err)
 			}
 		}},
 		{shape: "google-compute", observed: true, claims: fixture.Shapes["google-compute"], check: func(t *testing.T, claims map[string]any) {
@@ -127,6 +133,16 @@ func TestEveryIdentityProviderHasATypedClaimsFixture(t *testing.T) {
 		{shape: "google-compute, email_verified as a string (derived)", claims: stringVerified("google-compute"), check: func(t *testing.T, claims map[string]any) {
 			if !google.ReadIdentity(claims).EmailVerified {
 				t.Error("a machine's email_verified \"true\" reads as not verified")
+			}
+		}},
+		{shape: "kubernetes-pod with no sub (derived)", claims: withoutSubject, check: func(t *testing.T, claims map[string]any) {
+			if _, err := kubernetes.ReadPodToken(claims); !errors.Is(err, exchange.ErrClaimMissing) || !strings.Contains(err.Error(), "sub") {
+				t.Errorf("a pod token with no sub reads with %v, want it refused naming sub, exchange.ErrClaimMissing", err)
+			}
+		}},
+		{shape: "kubernetes-pod with a numeric sub (derived)", claims: numericSubject, check: func(t *testing.T, claims map[string]any) {
+			if _, err := kubernetes.ReadPodToken(claims); !errors.Is(err, exchange.ErrClaimMissing) || !strings.Contains(err.Error(), "sub") {
+				t.Errorf("a pod token whose sub is a number reads with %v, want it refused naming sub, exchange.ErrClaimMissing", err)
 			}
 		}},
 		{shape: "github-workflow with no check run (derived)", claims: withoutCheckRun, check: func(t *testing.T, claims map[string]any) {

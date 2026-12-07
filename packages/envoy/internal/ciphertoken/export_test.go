@@ -14,8 +14,13 @@ func SetElapsed(v *Verifier, elapsed func() time.Duration) { v.elapsed = elapsed
 // anything.
 func SetCacheCapacity(v *Verifier, capacity int) { v.cache = newAnswerCache(capacity) }
 
-// RetainedAnswers is how many answers v's cache retains now.
-func RetainedAnswers(v *Verifier) int { return v.cache.retainedAnswers() }
+// RetainedAnswers is how many answers v's cache retains now, ended ones it has not dropped yet
+// included.
+func RetainedAnswers(v *Verifier) int {
+	v.cache.mu.Lock()
+	defer v.cache.mu.Unlock()
+	return v.cache.retained
+}
 
 // LockCache holds v's cache's lock until the unlock it returns is called, for a test whose request
 // has to wait on that lock in its cache lookup, as a lookup does among many at once.

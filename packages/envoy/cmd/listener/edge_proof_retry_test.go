@@ -443,19 +443,7 @@ func TestAnEdgeGivesAProofBackWhenItsRanOutAnswerCannotBeAskedForAgain(t *testin
 			broker := edgeLBBroker(t, caller)
 			clock := &relaySocketClock{}
 			slow := &slowSpentProofs{store: spentProofs{kv: kv}, clock: clock}
-			tokens := newBrokerTokens(listenerBrokerConfig{BrokerURL: broker.Server.URL, AccountTokenFile: "/var/run/secrets/broker/token", Origin: listenerBrokerOrigin})
-			verifier, err := ciphertoken.New(ciphertoken.Options{
-				BrokerURL: broker.Server.URL,
-				Account:   listenerBrokerAccount("listener-account-token"),
-				Origins:   []string{listenerBrokerOrigin},
-				Replay:    slow,
-				Address:   listenerSourceAddress,
-				Now:       clock.now,
-			})
-			if err != nil {
-				t.Fatalf("build the broker-token verifier: %v", err)
-			}
-			tokens.verifier.Store(verifier)
+			tokens := listenerBrokerTokensOver(t, broker.Server.URL, slow, func(o *ciphertoken.Options) { o.Now = clock.now })
 			logger := logging.NewWithWriter("test-machine", io.Discard)
 			auth := listenerAPIAuth{brokers: tokens, logger: logger}
 			if tc.edge {

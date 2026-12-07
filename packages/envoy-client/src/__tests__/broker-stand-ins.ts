@@ -205,7 +205,8 @@ export function natsBrokerStandIns(prefix: string) {
         const form = new URLSearchParams(await request.text());
         if (new URL(request.url).pathname === "/v1/oauth/introspect") {
           const held = minted.find((one) => one.value === form.get("token"));
-          if (held === undefined || held.expiresAt <= Date.now() || state.revoked.has(held.value))
+          const now = Date.now();
+          if (held === undefined || held.expiresAt <= now || state.revoked.has(held.value))
             return Response.json({ active: false });
           return Response.json({
             active: true,
@@ -215,7 +216,7 @@ export function natsBrokerStandIns(prefix: string) {
             project_scope: "person",
             jkt: held.jkt,
             exp: Math.floor(held.expiresAt / 1000),
-            valid_for: Math.min(8, Math.floor((held.expiresAt - Date.now()) / 1000)),
+            valid_for: Math.min(8, Math.floor((held.expiresAt - now) / 1000)),
           });
         }
         state.trades += 1;

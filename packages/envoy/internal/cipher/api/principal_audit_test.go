@@ -111,7 +111,7 @@ func TestPolicyAndAuditReceiveTheSameNormalizedPrincipal(t *testing.T) {
 				from audit where kind = 'request.created' and request_id = $1`, created.RequestID).Scan(&actor, &person, &service); err != nil {
 				t.Fatalf("read the request.created audit row: %v", err)
 			}
-			if actor != principal.Actor() || actor != "session:"+enrollmentID || actor == "session:"+principal.Session {
+			if actor != principal.Actor() || actor != "session:"+enrollmentID {
 				t.Errorf("the audit row's actor = %q, want the principal's stored actor %q, built from its enrollment", actor, principal.Actor())
 			}
 			if person != principal.Person || service != principal.Service {

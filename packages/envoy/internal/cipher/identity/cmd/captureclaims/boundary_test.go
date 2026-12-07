@@ -97,7 +97,7 @@ func TestCaptureRefusesCredentialArguments(t *testing.T) {
 		{"google-iam", "--stdin-token", "--issuer", "https://user:" + credential + "@issuer.example",
 			"--audience", captureAudience},
 	} {
-		t.Run(strings.Join(args[:1], " "), func(t *testing.T) {
+		t.Run(args[0], func(t *testing.T) {
 			t.Parallel()
 			out := filepath.Join(t.TempDir(), "claims.json")
 			var stderr bytes.Buffer

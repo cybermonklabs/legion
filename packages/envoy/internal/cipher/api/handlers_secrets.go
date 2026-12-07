@@ -204,11 +204,12 @@ const RereadAcceptedReason = "the reread was taken; this broker says what it ser
 // A caller that sends a Proof header must be a session the broker authenticates, as on every
 // session route (sessionCaller: 401 PROOF_INVALID, or 503 when the proof cannot be checked), and
 // one whose enrollment names a person Dispatch holds is refused as on every session route
-// (refuseHeldSession: 403 MEMBERSHIP_HELD, or 503 HOLD_UNCHECKABLE). Any other is answered as
-// before, once the reread is done: whether the broker serves the name, why not, and as which
-// type. That is more than a request for the secret tells a session, which is refused
-// UNKNOWN_SECRET alike for a name no secret carries and for a secret the broker refuses. A
-// session's reread whose caller went away first (context.Canceled) is the caller's leaving, not
+// (refuseHeld of the operator its proof's verification read: 403 MEMBERSHIP_HELD, or 503
+// HOLD_UNCHECKABLE). Any other is answered as before, once the reread is done: whether the broker
+// serves the name, why not, and as which type. That is more than a request for the secret tells a
+// session, which is refused UNKNOWN_SECRET alike for a name no secret carries and for a secret
+// the broker refuses.
+// A session's reread whose caller went away first (context.Canceled) is the caller's leaving, not
 // the broker's failure, so it logs nothing, as the miss path logs nothing for one, and its 503
 // REQUEST_ENDED is counted cancelled (answer.Recorder.NoteCallerEnded), not failed: anyone can
 // end a request, and the "broker: reread secret failed" line must report only the broker's own
@@ -244,7 +245,7 @@ func (s *server) rereadSecret(w http.ResponseWriter, r *http.Request) {
 	}
 	// The session's proof holds: the record names its normalized principal from here on.
 	recorder.NoteCaller(who.principal(authProof).record())
-	if s.refuseHeldSession(w, r, who.enrollment) {
+	if s.refuseHeld(w, r, who.enrollmentOperator) {
 		return
 	}
 	lk, err := s.refreshAndTell(r.Context(), name, nil)

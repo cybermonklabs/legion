@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -595,9 +596,7 @@ var personPrivate = []string{"109876543210987654321", "capture.person@capture-do
 func personClaims(issuer *oidctest.Issuer) map[string]any {
 	claims := issuer.Claims("109876543210987654321", captureAudience)
 	claims["aud"] = captureAudience
-	for name, value := range personSignIn() {
-		claims[name] = value
-	}
+	maps.Copy(claims, personSignIn())
 	return claims
 }
 

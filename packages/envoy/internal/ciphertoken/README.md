@@ -33,6 +33,8 @@ It is a bounded Quint simulation, not an exhaustive proof.
   It may stop in any second, and then it stays stopped.
 - `bounded`, the invariant: no holder admits the revoked token more than `BOUND` = 10 seconds after the commit, and the airlock admits no request of the revoked grant after it.
   It reads no state of the reconciler.
+  Its airlock half holds by construction: the airlock reads the grant as it stood when the second began, the commit revokes the grant in the second it lands, and that second is not after the commit, so no state the simulation reaches can break it.
+  The conjunct stays so that `bounded` states the whole bound, and `TestARevocationStopsEveryHolderWithinTenSeconds` in `cmd/cipherd`, a live test, is the evidence that the airlock refuses a revoked grant.
 - The module `revocation` counts each answer's validity from the holder's send, as the holders do.
   The module `countFromAnswer` is the mutant that counts it from the answer's arrival.
 

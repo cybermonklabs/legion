@@ -994,8 +994,7 @@ func TestOneTokenCostsOneIntrospectionInsideTheCachesLife(t *testing.T) {
 	rig := newRig(t)
 	caller := newSigner(t)
 	const token = "a-token-presented-again-and-again"
-	answer := liveToken(caller.jkt, time.Hour)
-	answer.ValidFor = new(int64(2))
+	answer := answerFor(caller.jkt, 2)
 	rig.broker.Says(token, answer)
 
 	for request := range 8 {

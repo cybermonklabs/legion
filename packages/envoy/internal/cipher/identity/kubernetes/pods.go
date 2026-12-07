@@ -153,11 +153,11 @@ func (v callerVerifier) VerifyCaller(ctx context.Context, raw string) (identity.
 //
 // It answers LegionStatus for a Legion daemon's own entry alone (isLegionDaemon).
 func (p *Provider) pod(token map[string]any, session string, projects []string) (exchange.Claims, error) {
-	account, err := exchange.ClaimString(token, "sub")
+	read, err := ReadPodToken(token)
 	if err != nil {
 		return exchange.Claims{}, err
 	}
-	uid := podUID(token)
+	account, uid := read.Subject, read.PodUID
 	listing, err := p.podEntry(account, uid)
 	if err != nil {
 		return exchange.Claims{}, err
@@ -253,14 +253,17 @@ func (p *Provider) Registration(account, podUID, session string) error {
 	return nil
 }
 
-// PodToken is a verified projected service-account token's claims as this provider consumes them:
-// the registered issuer, subject, audience and times, numbers as the verified claim map holds
-// them (a JSON number), and the pod it is bound to (kubernetes.io → pod → uid, a non-empty string
-// on a pod-bound mounted projection, "" for a token bound to no pod, such as one kubectl create
-// token mints). ReadPodToken reads it out of the claim map of a token the exchange's verifier has
-// already checked (oidc.Verifier.VerifyClaims, through the library's custom JWT handler); it parses
-// no token. A claim that is absent or of another JSON type reads as empty, which each reader's own
-// rule refuses.
+// PodToken is a verified projected service-account token's claims, read once: the subject and the
+// pod it is bound to, which the pod decision reads (pod), and the registered issuer, audience and
+// times, which the library's handler already judged and the typed-claims fixture holds to the
+// capture (boot's TestEveryIdentityProviderHasATypedClaimsFixture). Numbers are as the verified
+// claim map holds them (a JSON number). The pod is kubernetes.io → pod → uid, a non-empty string on
+// a pod-bound mounted projection and "" for a token bound to no pod, such as one kubectl create
+// token mints. ReadPodToken reads it out of the claim map of a token the exchange's verifier has
+// already checked (rfc8693.CustomJWTTypeHandler, the library's handler of a JWT subject token, with
+// the key the token type's oauth.keyFunc looks up on the issuer's key set); it parses no token. A
+// subject that is absent or no non-empty string is refused; any other claim that is absent or of
+// another JSON type reads as empty, which the decision's own rule refuses.
 type PodToken struct {
 	// Issuer is the `iss` claim.
 	Issuer string
@@ -274,11 +277,16 @@ type PodToken struct {
 	PodUID string
 }
 
-// ReadPodToken is token, a verified claim map, as a PodToken.
-func ReadPodToken(token map[string]any) PodToken {
-	read := PodToken{Expiry: unixClaim(token["exp"]), IssuedAt: unixClaim(token["iat"]), NotBefore: unixClaim(token["nbf"])}
+// ReadPodToken is token, a verified claim map, as a PodToken. A token whose `sub` is absent, null,
+// or no non-empty string is refused exchange.ErrClaimMissing (exchange.ClaimString), naming the
+// claim.
+func ReadPodToken(token map[string]any) (PodToken, error) {
+	subject, err := exchange.ClaimString(token, "sub")
+	if err != nil {
+		return PodToken{}, err
+	}
+	read := PodToken{Subject: subject, Expiry: unixClaim(token["exp"]), IssuedAt: unixClaim(token["iat"]), NotBefore: unixClaim(token["nbf"])}
 	read.Issuer, _ = token["iss"].(string)
-	read.Subject, _ = token["sub"].(string)
 	switch audience := token["aud"].(type) {
 	case string:
 		read.Audience = []string{audience}
@@ -294,7 +302,7 @@ func ReadPodToken(token map[string]any) PodToken {
 	kubernetes, _ := token["kubernetes.io"].(map[string]any)
 	pod, _ := kubernetes["pod"].(map[string]any)
 	read.PodUID, _ = pod["uid"].(string)
-	return read
+	return read, nil
 }
 
 // unixClaim is a registered time claim as a verified claim map holds it: a float64 from JSON, an
@@ -308,6 +316,3 @@ func unixClaim(claim any) int64 {
 	}
 	return 0
 }
-
-// podUID is the uid of the pod a projected service-account token is bound to (PodToken.PodUID).
-func podUID(token map[string]any) string { return ReadPodToken(token).PodUID }

@@ -177,7 +177,9 @@ func (s modelState) brokerLive() bool { return s.revokedAt < 0 || s.revokedAt >=
 
 // withinBound is revocation.qnt's invariant, checked here on the state itself: no holder admits the
 // revoked token more than modelBound seconds after the commit, and the airlock admits no request
-// of the revoked grant after it.
+// of the revoked grant after it. That airlock half holds by construction of the model's step, as
+// revocation.qnt's grantLate says, so no trace can fail it; cmd/cipherd's live
+// TestARevocationStopsEveryHolderWithinTenSeconds is the evidence for the airlock.
 func (s modelState) withinBound() error {
 	afterCommit := s.revokedAt >= 0 && s.now > s.revokedAt
 	for name, h := range s.holders {

@@ -182,8 +182,9 @@ func (p *Provider) noResultEntry(repository, workflow, workflowRef, jobRef, ref 
 // repository, the workflow the run entered through, the workflow file the job is written in and
 // the ref, each the non-empty string the captured corpus holds
 // (internal/cipherclient/testdata/github-actions-token.json, run 45247120378). They are read out of
-// the claim map of a token the exchange's verifier has already checked (oidc.Verifier.VerifyClaims,
-// through the library's custom JWT handler); nothing here parses a token.
+// the claim map of a token the exchange's verifier has already checked
+// (rfc8693.CustomJWTTypeHandler, the library's handler of a JWT subject token, with the key the
+// token type's oauth.keyFunc looks up on the issuer's key set); nothing here parses a token.
 type WorkflowClaims struct {
 	Repository, WorkflowRef, JobWorkflowRef, Ref string
 }
@@ -192,17 +193,10 @@ type WorkflowClaims struct {
 // non-empty string (exchange.ErrClaimMissing, exchange.ClaimString).
 func ReadWorkflowClaims(token map[string]any) (WorkflowClaims, error) {
 	var read WorkflowClaims
-	for _, claim := range []struct {
-		name string
-		into *string
-	}{
+	if err := readClaimStrings(token, []claimString{
 		{"repository", &read.Repository}, {"workflow_ref", &read.WorkflowRef}, {"job_workflow_ref", &read.JobWorkflowRef}, {"ref", &read.Ref},
-	} {
-		value, err := exchange.ClaimString(token, claim.name)
-		if err != nil {
-			return WorkflowClaims{}, err
-		}
-		*claim.into = value
+	}); err != nil {
+		return WorkflowClaims{}, err
 	}
 	return read, nil
 }
@@ -219,21 +213,35 @@ type ResultClaims struct {
 // result grant is minted for it.
 func ReadResultClaims(token map[string]any) (ResultClaims, error) {
 	var read ResultClaims
-	for _, claim := range []struct {
-		name string
-		into *string
-	}{
+	if err := readClaimStrings(token, []claimString{
 		{"job_workflow_sha", &read.JobWorkflowSHA}, {"sha", &read.SHA}, {"event_name", &read.EventName}, {"run_id", &read.RunID},
 		{"run_attempt", &read.RunAttempt}, {"runner_environment", &read.RunnerEnvironment},
 		{"check_run_id", &read.CheckRunID},
-	} {
+	}); err != nil {
+		return ResultClaims{}, err
+	}
+	return read, nil
+}
+
+// claimString is one claim a typed reader reads as a non-empty string, and the field it reads
+// into.
+type claimString struct {
+	name string
+	into *string
+}
+
+// readClaimStrings reads each of claims out of token in order, refusing at the first that token
+// carries as no non-empty string (exchange.ClaimString). The one loop of ReadWorkflowClaims and
+// ReadResultClaims.
+func readClaimStrings(token map[string]any, claims []claimString) error {
+	for _, claim := range claims {
 		value, err := exchange.ClaimString(token, claim.name)
 		if err != nil {
-			return ResultClaims{}, err
+			return err
 		}
 		*claim.into = value
 	}
-	return read, nil
+	return nil
 }
 
 // readCIRun reads the run's repository and ref, the matched job_workflow_ref, and its

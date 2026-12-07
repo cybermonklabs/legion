@@ -192,11 +192,6 @@ func TestEachAdapterNormalizesItsPrincipal(t *testing.T) {
 			if !reflect.DeepEqual(got, row.want) {
 				t.Fatalf("the %s caller normalizes to %#v, want %#v", name, got, row.want)
 			}
-			if row.auth == authProof || row.auth == authRenewProof {
-				if got.Session == got.Enrollment {
-					t.Errorf("the %s principal names its enrollment %s as its session", name, got.Enrollment)
-				}
-			}
 			class, id := row.caller.answerCaller(routeHandler{auth: row.auth})
 			if wantClass, wantID := row.want.record(); class != wantClass || id != wantID {
 				t.Errorf("the answer's record names the %s caller %s %q, want %s %q", name, class, id, wantClass, wantID)

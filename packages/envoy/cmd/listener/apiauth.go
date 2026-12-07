@@ -460,20 +460,19 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		if auth.brokers != nil && presented {
 			// An edge listener gives a body-less request its proof back on a 503
 			// (proofReleasingWriter), so the one retry Google's load balancer sends of it is not
-			// refused as a replay. No other listener has that balancer in front of it.
-			var spend *proofSpend
+			// refused as a replay. No other listener has that balancer in front of it. The writer
+			// answers the whole request from here on: the broker-token check's refusals, among
+			// them those after the proof was spent, which come from the second answer Verify asks
+			// for when the first ran out while the proof was recorded, and the route the request
+			// is admitted to. Only a first status of 503 gives a spent proof back: the held
+			// refusal (401) and the edge's refusal (403) keep it spent.
 			if r.ContentLength == 0 && len(auth.edgeProjects) > 0 {
-				spend = &proofSpend{}
+				spend := &proofSpend{}
 				r = r.WithContext(withProofSpend(r.Context(), spend))
+				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 			}
 			caller, err := auth.brokers.verify(r)
 			if err != nil {
-				if spend != nil {
-					// The refusals that come after the proof was spent are those of the second
-					// answer Verify asks for when the first ran out while the proof was recorded;
-					// of them a 503 has its proof given back as a route's 503 gives it back.
-					w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
-				}
 				refuseBrokerToken(w, auth.logger, r, auth.brokers, err)
 				return
 			}
@@ -493,9 +492,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 					return
 				}
 				ctx = withEdgeHold(ctx, auth.logger)
-			}
-			if spend != nil {
-				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
 			}
 			admit(w, r.WithContext(ctx), credentialBroker)
 			return

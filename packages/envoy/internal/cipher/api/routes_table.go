@@ -34,6 +34,11 @@ const (
 type caller struct {
 	launcher   enroll.Credential
 	enrollment string
+	// enrollmentOperator is the operator column of the session proof's enrollment row, as the
+	// proof's verification read it (proof.Subject.Enrollment.Operator), "" for none: the person the
+	// hold step asks about (refuseHeldProof). It is the column as written, not session.Person,
+	// which BROKER_POD_OPERATORS can remap for a pod (requests.Machine.operatorOf).
+	enrollmentOperator string
 	// session is the session a session proof's enrollment is, normalized as the policy reads it
 	// from the row the proof's verification read (requests.Machine.ProvedSession): its actual
 	// session, person, service and projects.

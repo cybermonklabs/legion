@@ -88,8 +88,9 @@ func (p *Provider) person(token, actor map[string]any, session string, projects 
 // oidc.WorkspaceLogin judges: string sub, email and hd, and email_verified, observed as a JSON
 // boolean on the consented capture and read as the string "true" too (isVerified), since Google
 // writes it so on some of its tokens. It reads the claim map of a token the exchange's own verifier
-// has already checked (oidc.Verifier.VerifyClaims, through the library's custom JWT handler) and
-// parses no token. It is the one place those claim names are spelled for a person, as
+// has already checked (rfc8693.CustomJWTTypeHandler, the library's handler of a JWT subject token,
+// with the key the token type's oauth.keyFunc looks up on the issuer's key set) and parses no
+// token. It is the one place those claim names are spelled for a person, as
 // ReadIdentity is for a machine and for a sign-in's delegation actor; a claim that is absent or of
 // another JSON type reads as empty, which WorkspaceLogin refuses.
 func ReadPerson(token map[string]any) oidc.Claims {

@@ -81,7 +81,7 @@ var DefaultTokenLimit = ratelimit.Limit{Every: 500 * time.Millisecond, Burst: 60
 // The spend precedes token verification or a page's first read, so refused requests cause
 // neither verification nor issuer-key fetches.
 //
-// Each caller retains its refusal shape: RATE_LIMITED JSON for bearer traffic, the page's
+// Each caller refuses in its own shape: RATE_LIMITED JSON for bearer traffic, the page's
 // own HTML for browser traffic, and RATE_LIMITED JSON naming the address on /signin/status.
 // The trusted proxy header selects the source address for this bucket and introspection's.
 var DefaultAccountLimit = ratelimit.Limit{Every: 20 * time.Millisecond, Burst: 200}
@@ -515,7 +515,7 @@ func (s *server) accountAddressAllows(r *http.Request) bool {
 
 // refuseAccountAddress spends the pre-verification bucket selected by the route's declared
 // power. Token-reading routes share introspection's bucket, not the approval bucket.
-// All bearer classes retain the same JSON refusal. Browser routes use accountAddressAllows
+// Every bearer class answers the same JSON refusal. Browser routes use accountAddressAllows
 // and write their own HTML refusal, while public sign-in status writes address-only JSON.
 func (s *server) refuseAccountAddress(w http.ResponseWriter, r *http.Request, needs power) bool {
 	limiter := s.accountLimiter

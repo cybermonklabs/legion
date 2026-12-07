@@ -12,9 +12,10 @@ import (
 // for and the service it asks as, both as the policy reads them (operatorOf, serviceOf), and the
 // projects it named. The API's session routes normalize a session's verified proof into one from
 // the row that proof's verification read (Machine.ProvedSession), and Create decides a request
-// under the one it reads from the locked row: the policy's requester and the request.created
-// audit row are made from that one value (requesterFor, Actor), so the person and service the
-// audit row names are the ones the policy decided under.
+// under the one it normalizes from the enrollment row it read before its transaction, whose row it
+// then holds locked for share (lockLiveEnrollment): the policy's requester and the
+// request.created audit row are made from that one value (requesterFor, Actor), so the person and
+// service the audit row names are the ones the policy decided under.
 type SessionPrincipal struct {
 	// Enrollment is the enrollment the session's proof names.
 	Enrollment string
@@ -38,22 +39,23 @@ func (p SessionPrincipal) Actor() string { return sessionActor(p.Enrollment) }
 func sessionActor(enrollmentID string) string { return "session:" + enrollmentID }
 
 // principalOf is e normalized as the policy reads it: the one place a session's person, service,
-// session and projects are read off its enrollment row.
+// session and projects are read off its enrollment row. Its Projects are e's own, which no
+// caller writes; ProvedSession, whose value leaves the package, hands out a copy.
 func (m *Machine) principalOf(e enrollmentRow) SessionPrincipal {
 	return SessionPrincipal{
 		Enrollment: e.ID, Session: e.SessionID, Person: deref(m.operatorOf(e)), Service: m.serviceOf(e),
-		Projects: slices.Clone(e.Projects),
+		Projects: e.Projects,
 	}
 }
 
 // ProvedSession is the session a verified session proof authenticates, normalized as the policy
 // reads it (principalOf) from the enrollment row that proof's own verification read
-// (proof.Subject.Enrollment, enroll.Service.Lookup). It reads nothing itself: the person and the
-// service come from the settings the broker booted with, applied at each call (operatorOf,
-// serviceOf), so a broker started again with another BROKER_POD_OPERATORS or service setting
-// applies it to the session's next request.
+// (proof.Subject.Enrollment, enroll.Service.Lookup), with a copy of its projects. It reads nothing
+// itself: the person and the service come from the settings the broker booted with, applied at
+// each call (operatorOf, serviceOf), so a broker started again with another BROKER_POD_OPERATORS
+// or service setting applies it to the session's next request.
 func (m *Machine) ProvedSession(subject proof.Subject) SessionPrincipal {
 	row := subject.Enrollment
 	return m.principalOf(enrollmentRow{ID: subject.EnrollmentID, Kind: row.Kind, Operator: row.Operator, Service: row.Service,
-		Subject: row.Subject, SessionID: row.Session, Projects: row.Projects})
+		Subject: row.Subject, SessionID: row.Session, Projects: slices.Clone(row.Projects)})
 }

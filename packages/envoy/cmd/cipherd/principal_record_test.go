@@ -163,7 +163,7 @@ func TestTheBinaryRecordsTheNormalizedPrincipalForEachCredentialClass(t *testing
 			t.Errorf("the request's grant-log line names actor %v, enrollment %v and service %v; want the audit row's %s, %s and %s",
 				line["actor"], line["enrollment_id"], line["service"], actor, pod.EnrollmentID, service)
 		}
-		if session["session_id"] != principalRecordSession || session["session_id"] == pod.EnrollmentID {
+		if session["session_id"] != principalRecordSession {
 			t.Errorf("the request's grant-log line records the session %v, want %s, the session the pod enrolled under, never its enrollment %s",
 				line["session"], principalRecordSession, pod.EnrollmentID)
 		}

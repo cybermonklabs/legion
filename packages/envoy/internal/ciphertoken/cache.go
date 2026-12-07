@@ -5,6 +5,8 @@ import (
 	"crypto/sha256"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/metrics"
 )
 
 // answerCache keeps the broker's live answers until their deadlines, so a caller sending many
@@ -114,12 +116,26 @@ func (c *answerCache) livePeak() int {
 	return c.peak
 }
 
-// retainedAnswers is how many answers the cache retains now, ended ones it has not dropped yet
-// included.
-func (c *answerCache) retainedAnswers() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.retained
+// RegisterGauges registers a broker-token verifier's two gauges on met, named for the binary that
+// holds it by prefix: <prefix>_broker_token_live_peak, the most distinct tokens whose broker
+// answers were live at once (Verifier.LivePeak), which no capacity caps, and
+// <prefix>_broker_token_cache_capacity, the answers a verifier retains at most (CacheCapacity),
+// so a reader holds the one to at most half the other. holder names the peak's span in its help,
+// "this process" or "this listener". verifier answers the verifier the gauges read, nil while
+// there is none, and neither gauge writes a sample then.
+func RegisterGauges(met *metrics.Registry, prefix, holder string, verifier func() *Verifier) {
+	met.NewOptionalGaugeFunc(prefix+"_broker_token_live_peak",
+		"Most distinct broker tokens with a live introspection answer at one time since "+holder+" started, counted whether or not the answer cache had room for them",
+		func() (int64, bool) {
+			v := verifier()
+			if v == nil {
+				return 0, false
+			}
+			return int64(v.LivePeak()), true
+		})
+	met.NewOptionalGaugeFunc(prefix+"_broker_token_cache_capacity",
+		"Introspection answers the broker-token verifier retains at most",
+		func() (int64, bool) { return CacheCapacity, verifier() != nil })
 }
 
 // expiryIndex is a min-heap of the cache's entries by deadline, earliest first (container/heap).

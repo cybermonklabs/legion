@@ -431,7 +431,7 @@ const (
 // listed caller's token does (accountAuth), one a service's own login token does (serviceAuth)
 // and one an edge listener's token does (edgeListenerAuth) — first spends its source address's
 // bucket. A route declaring readsTokensBack spends DefaultIntrospectionLimit, and the other
-// classes spend DefaultAccountLimit. Refusals remain 429 RATE_LIMITED with Retry-After.
+// classes spend DefaultAccountLimit. Either bucket's refusal is 429 RATE_LIMITED with Retry-After.
 // Forged tokens past the bucket cost no verification and no fetch of the issuer's keys.
 // A listed caller must then hold the power its row declares, a service's token must name an
 // account BROKER_SERVICE_LOGINS lists and BROKER_POD_OPERATORS does not map (serviceCaller), and
@@ -600,12 +600,13 @@ func (s *server) sessionCaller(w http.ResponseWriter, r *http.Request, notLiveCo
 	}
 	// The session the proof's enrollment is, normalized as the policy reads it from the row the
 	// proof's own verification read (requests.Machine.ProvedSession): its actual Envoy session,
-	// person, service and projects, with no second read of the enrollment.
+	// person, service and projects, with no second read of the enrollment. The hold step asks
+	// about that row's operator column as it stands (refuseHeldProof), from the same read.
 	session := requests.SessionPrincipal{Enrollment: subject.EnrollmentID}
 	if s.deps.Machine != nil {
 		session = s.deps.Machine.ProvedSession(subject)
 	}
-	return caller{enrollment: subject.EnrollmentID, session: session}, true
+	return caller{enrollment: subject.EnrollmentID, enrollmentOperator: derefOr(subject.Enrollment.Operator, ""), session: session}, true
 }
 
 // refuseHeldLauncher is launcherAuth's hold step: refuseHeld of the person the machine login's
@@ -614,32 +615,15 @@ func (s *server) refuseHeldLauncher(w http.ResponseWriter, r *http.Request, who 
 	return s.refuseHeld(w, r, derefOr(who.launcher.Operator, ""))
 }
 
-// refuseHeldProof is sessionAuth's hold step: refuseHeldSession of the session's enrollment.
+// refuseHeldProof is sessionAuth's hold step: refuseHeld of the person the session's enrollment
+// names as its operator, read off the row its proof's verification read (sessionCaller), so a
+// session request reads its enrollment once. A pod's enrollment names the person
+// BROKER_POD_OPERATORS mapped its account to when its login was made, and is asked about that
+// person, as a person's session is; any other pod's names none, and is asked nothing.
+// It runs on every session route but those that only end access or renew, and rereadSecret runs it
+// on a reread a session signs.
 func (s *server) refuseHeldProof(w http.ResponseWriter, r *http.Request, who caller) bool {
-	return s.refuseHeldSession(w, r, who.enrollment)
-}
-
-// refuseHeldSession is refuseHeld for a session proof, whose proof row names no operator: it reads
-// the enrollment's own (enroll.Service.EnrollmentOperator), and only when the broker has a gate to
-// ask. An enrollment gone since its proof verified is refused as a proof that is not live. A pod's
-// enrollment names the person BROKER_POD_OPERATORS mapped its account to when its login was made,
-// and is asked about that person, as a person's session is; any other pod's names none, and is
-// asked nothing. sessionAuth's hold step calls it on every session route but those that only end
-// access or renew, and rereadSecret on a reread a session signs.
-func (s *server) refuseHeldSession(w http.ResponseWriter, r *http.Request, enrollmentID string) bool {
-	if s.deps.Hold == nil {
-		return false
-	}
-	operator, err := s.deps.Enroll.EnrollmentOperator(r.Context(), enrollmentID)
-	switch {
-	case errors.Is(err, enroll.ErrNoEnrollment):
-		writeError(w, http.StatusUnauthorized, "PROOF_INVALID", "proof invalid: not live")
-		return true
-	case err != nil:
-		writeUnavailable(w, "DATABASE_UNAVAILABLE", "read the enrollment's operator", err)
-		return true
-	}
-	return s.refuseHeld(w, r, operator)
+	return s.refuseHeld(w, r, who.enrollmentOperator)
 }
 
 // refuseHeld asks the hold gate (Deps.Hold) whether Dispatch holds person, the operator a
