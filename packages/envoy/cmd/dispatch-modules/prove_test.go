@@ -984,8 +984,9 @@ func startLoads(t *testing.T, p *proof) func() [2][]string {
 		wg.Go(func() { problems[i], errs[i] = p.loadCheck(run) })
 	}
 	// A test that ends before it waits, on a t.Fatal of its own, still waits here for each go list,
-	// which reads a run's tree, before the tree is removed: the cleanup of the t.TempDir that
-	// mustProve made was registered before this one, so it runs after it.
+	// which reads a run's tree, before the tree is removed: p's trees are in a t.TempDir, and the
+	// cleanup that removes a test's t.TempDir directories is registered at its first t.TempDir call
+	// (Go 1.27.3's testing (*common).makeTempDir), before p was made, so it runs after this one.
 	t.Cleanup(wg.Wait)
 	return func() [2][]string {
 		t.Helper()
