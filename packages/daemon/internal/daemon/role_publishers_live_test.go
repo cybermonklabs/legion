@@ -31,6 +31,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -459,24 +460,37 @@ func (c *rpControl) begin(input rpBegin) (rpStarted, error) {
 	return started, nil
 }
 
-func (c *rpControl) api(method, path string, body any) (int, []byte, error) {
+// rpAnswer is one answer of the listener to the control: its status, its Retry-After header and
+// its body.
+type rpAnswer struct {
+	status     int
+	retryAfter string
+	body       []byte
+}
+
+func (c *rpControl) call(method, path string, body any) (rpAnswer, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
-		return 0, nil, err
+		return rpAnswer{}, err
 	}
 	req, err := http.NewRequestWithContext(testwait.Context(c.t), method, c.listener+path, bytes.NewReader(data))
 	if err != nil {
-		return 0, nil, err
+		return rpAnswer{}, err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+c.bearer)
 	response, err := c.client.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return rpAnswer{}, err
 	}
 	defer response.Body.Close()
 	answer, err := io.ReadAll(response.Body)
-	return response.StatusCode, answer, err
+	return rpAnswer{status: response.StatusCode, retryAfter: response.Header.Get("Retry-After"), body: answer}, err
+}
+
+func (c *rpControl) api(method, path string, body any) (int, []byte, error) {
+	answer, err := c.call(method, path, body)
+	return answer.status, answer.body, err
 }
 
 func (c *rpControl) requireAPI(method, path string, body any) ([]byte, error) {
@@ -487,23 +501,76 @@ func (c *rpControl) requireAPI(method, path string, body any) ([]byte, error) {
 	return answer, err
 }
 
+// rpRegistrationRetried names the reasons of the 503s the listener refuses a registration with
+// for a cause that may pass of itself (deliveryRefusal's status in
+// packages/envoy/cmd/listener/session_delivery.go, and its refused): a consumer call that failed,
+// a NATS user that may not manage session consumers, and a stream at its consumer cap.
+var rpRegistrationRetried = []string{"consumer_error", "no_grant", "consumer_limit"}
+
+// rpRegistrationTryAgain reports whether answer is one the listener means a registration to be
+// sent again on, and names it: a 503 whose reason is in rpRegistrationRetried, or a 503 that
+// carries Retry-After, which the listener writes on a registration whose store work or consumer
+// call the bus did not answer, or whose write another writer beat (writeBusUnavailable and
+// writeNATSError in packages/envoy/cmd/listener/api.go). Every other answer is final.
+func rpRegistrationTryAgain(answer rpAnswer) (string, bool) {
+	if answer.status != http.StatusServiceUnavailable {
+		return "", false
+	}
+	var refusal struct {
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(answer.body, &refusal) == nil && slices.Contains(rpRegistrationRetried, refusal.Reason) {
+		return refusal.Reason, true
+	}
+	if answer.retryAfter != "" {
+		return "Retry-After " + answer.retryAfter, true
+	}
+	return "", false
+}
+
+// register registers session for run's case, as a real client registers: an answer the listener
+// means to be sent again on (rpRegistrationTryAgain) is sent again after envoy-client's own pause
+// between two attempts (sessiontiming.CallRetryDelay), each such answer logged on the control's
+// output with the case's id. It gives up, returning the last answer, once the next attempt would
+// start after one live window from the first (sessiontiming.LiveWindow, the longest a real session
+// goes between two registrations that land and stays live), or later than the control's own
+// deadline allows (testwait.Bounded, keeping one attempt's time, sessiontiming.CallTimeout).
+// Every other answer that is not 2xx fails at once.
 func (c *rpControl) register(run *rpRun, session string, relay bool) error {
-	answer, err := c.requireAPI(http.MethodPost, "/v1/interests/subscribe", map[string]any{
+	request := map[string]any{
 		"session_id": session, "title": "role publisher live holder", "topics": []string{}, "self_subscribed": true,
 		"capabilities": []string{"prompt", "steer", "btw"}, "delivery": map[string]any{"consumer": true, "epoch": run.ID + session},
-	})
-	if err != nil {
-		return err
+	}
+	const path = "/v1/interests/subscribe"
+	giveUp := time.Now().Add(testwait.Bounded(c.t, sessiontiming.LiveWindow, sessiontiming.CallTimeout))
+	var answer rpAnswer
+	for attempt := 1; ; attempt++ {
+		var err error
+		if answer, err = c.call(http.MethodPost, path, request); err != nil {
+			return err
+		}
+		if answer.status/100 == 2 {
+			break
+		}
+		why, again := rpRegistrationTryAgain(answer)
+		if !again {
+			return fmt.Errorf("POST %s answered %d: %s", path, answer.status, answer.body)
+		}
+		if !time.Now().Add(sessiontiming.CallRetryDelay).Before(giveUp) {
+			return fmt.Errorf("%s: gave up registering %s again after %d attempts: POST %s answered %d: %s", run.ID, session, attempt, path, answer.status, answer.body)
+		}
+		c.t.Logf("%s: POST %s of %s answered %d %s at attempt %d; registering it again in %s", run.ID, path, session, answer.status, why, attempt, sessiontiming.CallRetryDelay)
+		time.Sleep(sessiontiming.CallRetryDelay)
 	}
 	if !relay {
 		return nil
 	}
 	var response listenerwire.SubscribeResponse
-	if err := json.Unmarshal(answer, &response); err != nil {
+	if err := json.Unmarshal(answer.body, &response); err != nil {
 		return err
 	}
 	if response.Delivery == nil || response.Delivery.Subject == "" {
-		return fmt.Errorf("registration of %s named no consumer relay: %s", session, answer)
+		return fmt.Errorf("registration of %s named no consumer relay: %s", session, answer.body)
 	}
 	sub, err := c.conn.Subscribe(response.Delivery.Subject, func(msg *nats.Msg) {
 		if msg.Header.Get("Envoy-Probe") == "1" {

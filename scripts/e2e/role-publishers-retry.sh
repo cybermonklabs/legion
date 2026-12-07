@@ -431,18 +431,66 @@ start_held listener listener_port ENVOY_LISTEN_FD -- env -i PATH="$PATH" HOME="$
   ENVOY_AGENT_SECRETS_URL="$control_url" ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="$work/account-token" \
   ENVOY_PUBLIC_URL=http://127.0.0.1 LEGION_E2E_RUN="$work" "$work/bin/listener"
 keep_pid listener
-start_held open_listener open_port ENVOY_LISTEN_FD -- env -i PATH="$PATH" HOME="$work/home" ENVOY_LISTEN_FD=3 \
-  ENVOY_LISTEN_HOST=127.0.0.1 NATS_URLS="$proxy_url" ENVOY_MACHINE_ID=role-publishers-open \
-  ENVOY_NATS_REPLICAS=3 LEGION_E2E_RUN="$work" "$work/bin/listener"
-keep_pid open_listener
 listener_url=http://127.0.0.1:$listener_port
-open_url=http://127.0.0.1:$open_port
 listener_ready() {
   local status
   status=$(curl --max-time 5 -s -o /dev/null -w '%{http_code}' -H @"$work/bearer.header" "$listener_url/v1/sessions")
   [ "$status" = 200 ]
 }
 until_true 180 "the listener to serve its publish routes" listener_ready
+
+# The open listener starts only once every NATS member shows each stream the listener's start
+# made. A start finds or creates each of them: the stream its connect reconciles (openListenerBus),
+# the spent-proof bucket (brokerTokenAuth.open), the registry's interest and role-claim buckets
+# (store.Open) and the session bucket (session.OpenSessionRegistry), each of which ends the start
+# when it fails (packages/envoy/cmd/listener/main.go), and the Legion agent registry and the
+# known-session store, whose failed open is logged and retried. A start whose create meets the
+# other start's reads the stream again, and a member that has not yet applied that create answers
+# "stream not found", which ends the start (internal/bus/stream.go, ensureStreamWithConfig): run
+# live-ab7526's open listener started beside the listener and ended so.
+listener_streams=(ENVOY_NOTIFICATIONS KV_envoy_dpop_proofs KV_envoy_interests KV_envoy_roles KV_envoy_sessions KV_legion_agents KV_envoy_known_sessions)
+# cluster_assets_stand: each member's /jsz?streams=true lists every stream of listener_streams with
+# a leader and three members in all. A member lists only a stream it holds a copy of, once it has
+# applied the stream's create, and names the leader and every copy but its own, so the members are
+# the member itself (role-publishers-N), the leader and those copies. Each member's last read is
+# written to $evidence/listener-streams.txt, which report_cluster_assets prints when the wait runs
+# out.
+cluster_assets_stand() {
+  local i body seen stands=0
+  : >"$evidence/listener-streams.txt"
+  for i in 1 2 3; do
+    if ! body=$(curl -fsS --max-time 5 "http://127.0.0.1:${nats_http_ports[$((i - 1))]}/jsz?streams=true" 2>&1); then
+      printf 'nats%s %s\n' "$i" "$body" >>"$evidence/listener-streams.txt"
+      stands=1
+      continue
+    fi
+    seen=$(jq -c --arg names "${listener_streams[*]}" --arg self "role-publishers-$i" '
+      [.account_details[]?.stream_detail[]?] as $streams
+      | [$names | split(" ")[] as $name
+        | ([$streams[] | select(.name == $name)][0]) as $stream
+        | {name: $name, leader: ($stream.cluster.leader // ""),
+           members: (if $stream == null then []
+             else [$self, $stream.cluster.leader // empty, $stream.cluster.replicas[]?.name] | unique end)}]' <<<"$body" 2>&1) ||
+      stands=1
+    printf 'nats%s %s\n' "$i" "$seen" >>"$evidence/listener-streams.txt"
+    jq -e 'all(.[]; .leader != "" and (.members | length) == 3)' <<<"$seen" >/dev/null 2>&1 || stands=1
+  done
+  return "$stands"
+}
+report_cluster_assets() {
+  local line
+  note "the NATS members' last read of the listener's streams:"
+  while IFS= read -r line; do note "  $line"; done <"$evidence/listener-streams.txt"
+}
+timeout_hook=report_cluster_assets
+until_true 60 "every NATS member to show each stream the listener made, with its leader and both copies" cluster_assets_stand
+timeout_hook=
+
+start_held open_listener open_port ENVOY_LISTEN_FD -- env -i PATH="$PATH" HOME="$work/home" ENVOY_LISTEN_FD=3 \
+  ENVOY_LISTEN_HOST=127.0.0.1 NATS_URLS="$proxy_url" ENVOY_MACHINE_ID=role-publishers-open \
+  ENVOY_NATS_REPLICAS=3 LEGION_E2E_RUN="$work" "$work/bin/listener"
+keep_pid open_listener
+open_url=http://127.0.0.1:$open_port
 until_true 180 "the open listener to serve its routes" curl --max-time 5 -fsS "$open_url/v1/sessions"
 curl --max-time 10 -fsS -X POST -H 'Content-Type: application/json' \
   --data "$(jq -nc --arg url "$listener_url" --arg open "$open_url" '{url:$url,openUrl:$open}')" \
