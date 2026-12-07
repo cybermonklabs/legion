@@ -263,8 +263,10 @@ export interface FixtureSuite {
   /** The generated, committed tree, which exists once the suite's `beforeAll` has run. */
   readonly base: string;
   /** What the command and git run with: the suite's home and nothing of the host's git or jj
-   * configuration, this host's Go caches and `TMPDIR`, and git, go and this Bun first on PATH.
-   * It is set by the suite's `beforeAll`. */
+   * configuration, this host's Go caches and `TMPDIR`, and go, this Bun and git first on PATH, go
+   * before the others: with git's directory first, a CI runner's steps ran another go than the one
+   * its job set up (go 1.26.11 under a go.mod that needs 1.27.3). It is set by the suite's
+   * `beforeAll`. */
   readonly environment: Record<string, string>;
   /** A copy of the base tree, with file modes and times kept, under a directory of the row's own,
    * so a path a row plants that leads out of the tree (`..`) still lands in that directory. Call
@@ -349,7 +351,7 @@ export function fixtureSuite(prefix: string, extra: Record<string, string> = {})
   };
   beforeAll(() => {
     Object.assign(environment, {
-      PATH: [dirname(git), dirname(go), dirname(bun), process.env.PATH ?? ""].join(delimiter),
+      PATH: [dirname(go), dirname(bun), dirname(git), process.env.PATH ?? ""].join(delimiter),
       TMPDIR: tmpdir(),
       ...goCaches,
       ...versionControlEnvironment(home),
