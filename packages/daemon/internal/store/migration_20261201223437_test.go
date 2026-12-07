@@ -366,6 +366,8 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // starts and notices and drops its columns of claims, issues and plan_tasks,
 // 20261205174728_release_cyber_policy_holds', which deletes only its version row,
 // 20261205154717_claim_starting_since's, which drops claims.starting_since,
+// 20261204100329_tentative_confirmation's, which drops the column tentative_confirmed_at of
+// pending_task_deliveries,
 // 20261204085751_cap_prompt's, which deletes that kind's row of outbox_kinds before the outbox
 // kinds' way back drops the table, 20261204000500_stacked_merge_snapshots', which deletes
 // only its version row, 20261204000400_tree_run's, which gives each pod row of the outbox
@@ -414,6 +416,9 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	runTheReleaseHoldsWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", claimStartingSinceRelease, err)
+	}
+	if _, err := conn.run(t, wayBackOf(t, tentativeConfirmationVersion, tentativeConfirmationRelease), ""); err != nil {
+		t.Fatalf("run the way back of %s, which runs before this one: %v", tentativeConfirmationRelease, err)
 	}
 	if _, err := conn.run(t, wayBackOf(t, capPromptVersion, capPromptRelease), ""); err != nil {
 		t.Fatalf("run the way back of %s, which runs before this one: %v", capPromptRelease, err)

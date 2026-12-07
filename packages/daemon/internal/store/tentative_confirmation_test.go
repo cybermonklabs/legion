@@ -8,6 +8,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
+// tentativeConfirmationVersion is the version of 20261204100329_tentative_confirmation, so a test
+// that runs the ways back across it names its step.
+const tentativeConfirmationVersion = 20261204100329
+
+// tentativeConfirmationRelease names the release whose way back the migration's header carries, as
+// a failure to read that block names it.
+const tentativeConfirmationRelease = "the release that marks a tentative confirmation"
+
 // A delivery's mark of a tentative confirmation (supervise.Delivery.ConfirmedTentatively) is
 // pending_task_deliveries.tentative_confirmed_at (20261204100329_tentative_confirmation), the
 // confirmation it marks, and both reads of a claim a machine is built from read it as a mark only
