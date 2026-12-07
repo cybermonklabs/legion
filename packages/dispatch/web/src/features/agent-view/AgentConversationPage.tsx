@@ -386,7 +386,7 @@ export function AgentConversationPage({
     request: ({ request, session }) => agentMessageRequest(session, switchMessageInput(request)),
   });
   // MountedLiveViews keys the page by session. A replay can replace the thread, but not this
-  // press or its outcome. An undefined result is still pending; null means no session answer.
+  // press or its outcome. An undefined result is still pending; null means an uncertain stop.
   const [stopPress, setStopPress] = useState<{
     turnId: string;
     ended: boolean;
@@ -438,7 +438,9 @@ export function AgentConversationPage({
     } catch (error) {
       result =
         error instanceof ApiError && error.status === 409 && error.code === "AGENT_NO_ANSWER"
-          ? null
+          ? error.stopNoAnswerCause === "no_responder"
+            ? "The stop reached no session. Nothing stopped."
+            : null
           : apiErrorMessage(error, "Could not stop the turn.");
     } finally {
       stopping.current = false;

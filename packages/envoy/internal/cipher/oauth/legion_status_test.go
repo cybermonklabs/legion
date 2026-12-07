@@ -70,6 +70,7 @@ const (
 // reads that answer as Verify does, without the proof check. The Caller it answers has
 // LegionStatus set for the daemon's token alone.
 func TestTheBrokerGivesLegionStatusToTheDaemonAlone(t *testing.T) {
+	t.Parallel()
 	legion := func(claims map[string]any) {
 		claims["workflow_ref"] = repository + "/" + legionWorkflow + "@" + ref
 		claims["job_workflow_ref"] = claims["workflow_ref"]
