@@ -68,6 +68,8 @@ go packages/daemon/internal/api ^TestARepeatOfAnAcceptedBehindCompletionIsAnswer
 go packages/daemon/internal/api ^TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsNoLongerTheRolesPhase$ packages/daemon/internal/api/handoff_entry_test.go
 go packages/daemon/internal/api ^TestACompletionCarriesTheEntryItsClaimServes$ packages/daemon/internal/api/handoff_entry_test.go
 go packages/daemon/internal/api ^TestARatingOutsideTheRetroIsRefused$ packages/daemon/internal/api/handoff_rating_test.go
+go packages/daemon/internal/api ^TestACompletionRecordedBeforeTheReleaseIsAnsweredAlreadyRecordedWhereverItsVerdictMovedTheIssue$ packages/daemon/internal/api/handoff_recorded_before_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
+go packages/daemon/internal/api ^TestAResentCompletionTakesNoOtherCompletionsKeyOfTheReleaseBefore$ packages/daemon/internal/api/handoff_recorded_before_test.go packages/daemon/internal/api/check_states_test.go packages/daemon/internal/checkstatetest/checkstatetest.go packages/contracts/fixtures/dispatch-events/check-state-changed.json
 go packages/daemon/internal/api ^TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed$ packages/daemon/internal/api/handoff_return_late_test.go
 go packages/daemon/internal/api ^TestATesterNamesTheStepItReturnsToIfChecksFail$ packages/daemon/internal/api/handoff_return_test.go
 go packages/daemon/internal/api ^TestATesterOnTheContractBeforeNamesAReturnStepWhateverItsVerdict$ packages/daemon/internal/api/handoff_return_test.go
@@ -243,9 +245,6 @@ bun packages/pi-legion ^the\splanner,\sthe\stester\sand\sthe\sreviewer\spost\sth
 bun packages/pi-legion ^a\scompletion\sonce\sthe\sissue\smoved\son\sposts\sthe\srole's\sown\snewest\srecord\sof\sthe\sphase\sit\sleft,\sand\s@-\swhere\sthat\sphase\swrites\snone$ packages/pi-legion/src/tools.test.ts
 bun packages/pi-legion ^a\stester\swith\sno\srecord\son\sa\sheld\sissue\sposts\s@-,\sand\sthe\sdaemon's\sanswer\sreaches\sthe\sagent$ packages/pi-legion/src/tools.test.ts
 bun packages/pi-shared ^a\sproduction\scheck\sreport\snaming\sreturnTo\sis\srefused\sbefore\sit\sgoes$ packages/pi-shared/src/daemon-client.test.ts
-bun packages/pi-shared ^an\sunreadable\shead\sleaves\sthe\splanner,\sreviewer\sand\stester\sof\sa\sleft\sphase\swithout\sa\scommit$ packages/pi-shared/src/handoff-record.test.ts
-bun packages/pi-shared ^a\stester\swhose\srecord\snames\sno\sreadable\shead\sis\srefused\snaming\swhat\sto\swrite$ packages/pi-shared/src/handoff-record.test.ts
-bun packages/pi-shared ^a\stester\swhose\srecord\scarries\sno\scheck\sstates\sserial\sis\srefused\snaming\swhat\sto\swrite$ packages/pi-shared/src/handoff-record.test.ts
 bun packages/pi-shared ^a\scall\swithout\scheck_opened_at\sis\sa\sstep's\scompletion\son\severy\sphase$ packages/pi-shared/src/legion-phase-ops.test.ts
 bun packages/pi-shared ^a\stester's\sstep\scompletion\sbeside\san\sopen\scheck\sof\sits\srole\ssends\sits\sreport\sand\sreturn_to$ packages/pi-shared/src/legion-phase-ops.test.ts
 bun packages/pi-shared ^each\sop\srefuses\sits\sarguments\swhole\sbefore\sany\sdaemon\srequest,\snaming\severy\sproblem$ packages/pi-shared/src/legion-phase-ops.test.ts

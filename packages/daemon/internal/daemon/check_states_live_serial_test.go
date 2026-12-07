@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -22,34 +23,53 @@ import (
 
 // The case group serial-less-completion: a tester's completion of testing whose test record
 // carries no check states serial, as a record Dispatch wrote before it stored one, a completion
-// the release before recorded, and the way back of this release's migrations. Each row runs on an
-// issue of its own, in this order:
+// the release before recorded, sent again where it left the issue, and the way back of this
+// release's migrations. Each row runs on an issue of its own, in this order:
 //
 //   - refusal: on its first issue, the tester is the driver, registered over the daemon's routes on
-//     this release's plugin contract (statesPlayedTester), since the shipped `legion` tool refuses a
-//     test record with no serial before it sends anything and so never shows the daemon's refusal.
-//     Its pull request is not opened yet, so the issue has no state event. It records a pass of k1
-//     and of k2 and writes its test record, whose serial is set to null in Dispatch's database, as a
-//     record written before Dispatch stored one holds it (null-serial). Its completion is answered
-//     409 CHECK_STATES_SERIAL_REQUIRED, naming the test handoff's write again and then a completion
+//     this release's plugin contract (statesPlayedTester), which posts the completion to the
+//     daemon's own route as a client of the route's own builds it. Its pull request is not opened
+//     yet, so the issue has no state event. It records a pass of k1 and of k2 and writes its test
+//     record, whose serial is set to null in Dispatch's database, as a record written before
+//     Dispatch stored one holds it (null-serial). Its completion is answered 409
+//     CHECK_STATES_SERIAL_REQUIRED, naming the test handoff's write again and then a completion
 //     (refused), and records nothing (records-nothing): the daemon's row of the tester holds no
 //     completion, no key of it is processed, and the architect is told nothing. The tester writes
 //     its test record again, and Dispatch stores the serial 0, the issue having no state event
 //     (serial-zero). The completion that follows is taken (taken), and the move waits for the head's
 //     set, which the daemon does not hold (waits-for-set); once the pull request opens at Dispatch,
 //     the states decide and the issue goes to reviewing (moves). On its second issue the tester is a
-//     real pane, and the same test record with no serial is refused by the pane's own `legion` tool
-//     before it sends anything, CHECK_STATES_SERIAL_REQUIRED with its remedy, the handoff's write
-//     again and then a completion, and the daemon answers no completion of it (tool-refused) and
-//     records nothing (records-nothing); then the same rewrite, completion, wait and move follow.
-//   - resend: the tester is a real pane. The daemon's processed events hold the keys the release
-//     before's route gave the tester's completion of the issue, its pass and its fail (that route's
-//     spelling, whose verdict segment holds the verdict the tester sent), as that release's intake
-//     writes them, by plain SQL. The same completion through this release's route, from the pane's
-//     real `legion` tool, is answered 409 HANDOFF_ALREADY_RECORDED (already-recorded), and records
-//     nothing: the issue stays in testing, the tester's row holds no completion, the processed
-//     events hold those two keys of the issue's completions and no other, and the architect is told
-//     nothing (records-nothing).
+//     real pane, and its `legion` tool sends the same new completion naming the test record with no
+//     serial: the daemon answers it 409 CHECK_STATES_SERIAL_REQUIRED, naming that record, and the
+//     tool relays that refusal with its remedy, the handoff's write again and then a completion
+//     (pane-refused); it records nothing (records-nothing); then the same rewrite, completion, wait
+//     and move follow.
+//   - resend: the tester is a real pane, its issue in testing. Its test record's serial is set to
+//     null (null-serial). The daemon's processed events hold the keys the release before's route
+//     gave the tester's completion of the issue naming that record, its pass and its fail (that
+//     route's spelling, whose verdict segment holds the verdict the tester sent), as that release's
+//     intake writes them, by plain SQL. Dispatch's newest test record of the issue is still that
+//     record, at its version, with no serial (unchanged); the same completion through this
+//     release's route, from the pane's real `legion` tool, is answered 409 HANDOFF_ALREADY_RECORDED
+//     by the daemon, naming that record at that version, and the tool relays it (already-recorded).
+//     It records nothing: the issue stays in testing, the tester's row holds no completion, the
+//     processed events hold those two keys of the issue's completions and no other, the newest test
+//     record is the same one, and the architect is told nothing (records-nothing).
+//   - resend-after-pass and resend-after-fail: the tester is a real pane. It records a pass of k1
+//     and of k2 (resend-after-pass) or a pass of k1 and a fail of k2 (resend-after-fail), writes
+//     its test record and completes, and the states move the issue: to reviewing, or back to
+//     implementing with its pass raised (moved), as the release before's pass or fail moved it at
+//     the completion. The tester's row holds that completion of the record at its version. Then the
+//     run leaves the completion as the release before left it: the processed events hold the key
+//     that release's route gave it where the issue stood when the tester completed (testing, the
+//     pass before the move, the verdict pass or fail) in place of this release's, and the record's
+//     serial and the row's are what that release's records hold: none, set to null in Dispatch's
+//     database (null-serial), and 0 on the row, beside the verdict that release wrote there. The
+//     newest test record is still that record (unchanged), and the completion sent again from the
+//     pane's real tool is answered 409 HANDOFF_ALREADY_RECORDED naming it (already-recorded), and
+//     records nothing: the issue stays where the move put it, the tester's row is as it stood, the
+//     processed events hold that one key of the issue's completions, the newest test record is the
+//     same one, and the architect is told no notice beyond the move's (records-nothing).
 //   - rollback: the tester is a real pane, started when the row starts, and k3's CI run is in
 //     progress at its head, so the move waits after the tester's completion with the completion
 //     standing in testing (waits).
@@ -65,13 +85,15 @@ import (
 const statesSerialGroup = "serial-less-completion"
 
 // statesSerialRows is the rows of the group, in the order a run makes them.
-var statesSerialRows = []string{"refusal", "resend", "rollback"}
+var statesSerialRows = []string{"refusal", "resend", "resend-after-pass", "resend-after-fail", "rollback"}
 
 // statesSerialIssues is each issue of the group, by its row.
 var statesSerialIssues = []statesIssueSpec{
 	{row: "refusal", title: "A test record with no serial is refused and written again", document: statesVerification, tester: statesPlayedTester},
-	{row: "refusal", title: "The tester's tool refuses a test record with no serial before it sends", document: statesVerification, tester: statesPaneTester},
+	{row: "refusal", title: "The daemon refuses the tester's tool a test record with no serial", document: statesVerification, tester: statesPaneTester},
 	{row: "resend", title: "A completion the release before recorded is not recorded again", document: statesVerification, tester: statesLatePaneTester},
+	{row: "resend-after-pass", title: "A completion the release before passed is not recorded again in reviewing", document: statesVerification, tester: statesLatePaneTester},
+	{row: "resend-after-fail", title: "A completion the release before failed is not recorded again in implementing", document: statesVerification, tester: statesLatePaneTester},
 	{row: "rollback", title: "The way back reopens a tester whose completion waits in testing", document: statesVerificationCI, tester: statesLatePaneTester},
 }
 
@@ -85,7 +107,9 @@ func (r *statesProof) serialLessCompletion() {
 	started := time.Now()
 	fmt.Printf("== %s\n", statesSerialGroup)
 	failed := len(r.failed)
-	rows := map[string]func(){"refusal": r.serialRefusal, "resend": r.serialResend, "rollback": r.serialRollback}
+	rows := map[string]func(){"refusal": r.serialRefusal, "resend": r.serialResend,
+		"resend-after-pass": func() { r.serialResendAfter("pass") }, "resend-after-fail": func() { r.serialResendAfter("fail") },
+		"rollback": r.serialRollback}
 	// Each row's real pane runs only while the row does: the refusal row's from the boot, each later
 	// row's from its start (startPane), and each is stopped when its row ends (stopPane), so no more
 	// than two panes are alive at once.
@@ -109,9 +133,9 @@ func (r *statesProof) serialLessCompletion() {
 	fmt.Printf("ok %s (%ds)\n", statesSerialGroup, int(time.Since(started).Seconds()))
 }
 
-// serialRefusal is the row refusal (the group's comment): the daemon's refusal, shown by the
-// driver's own tester on the row's first issue, then the shipped tool's, shown by a real pane on
-// its second.
+// serialRefusal is the row refusal (the group's comment): the daemon's refusal of a new completion
+// naming a test record with no serial, shown to the driver's own tester on the row's first issue,
+// then to a real pane's `legion` tool on its second, which sends the completion and relays it.
 func (r *statesProof) serialRefusal() {
 	played, pane := r.issues["refusal"][0], r.issues["refusal"][1]
 	r.playTester(played)
@@ -148,19 +172,40 @@ func (r *statesProof) serialRefusal() {
 	result, _ := r.completeAnswer(pane, "Every check passes.")
 	for _, said := range []string{"CHECK_STATES_SERIAL_REQUIRED", "write the test handoff again", "dispatch handoff-write --issue " + pane.key + " --phase test", "then complete again"} {
 		if !result.isError || !strings.Contains(result.text, said) {
-			r.fail("tool-refused", "the tester's legion tool answered the completion of %s naming the test record with no serial (error %t): %q, want its refusal saying %q",
+			r.fail("pane-refused", "the tester's legion tool answered the completion of %s naming the test record with no serial (error %t): %q, want the daemon's refusal saying %q",
 				pane.key, result.isError, result.text, said)
 		}
 	}
-	time.Sleep(liveSettle)
-	if line := r.daemon.firstAfter(from, func(l loggedRecord) bool {
-		return l.Message == lateCompletionAnswered && l.Attrs["claim"] == string(token)
-	}); line != nil {
-		r.fail("tool-refused", "the daemon answered a completion of %s after the tool's refusal, which sends nothing: %s", token, answeredLine(*line))
+	line := r.answered(token, from, "pane-refused")
+	if !answeredAs(line, http.StatusConflict, "CHECK_STATES_SERIAL_REQUIRED", pane.testRecord) {
+		r.fail("pane-refused", "the daemon answered the pane's completion of %s %s, want 409 CHECK_STATES_SERIAL_REQUIRED naming %s", pane.key, answeredLine(line), pane.testRecord)
 	}
-	r.note("read back: the tool refused before it sent anything, and the daemon answered no completion of %s", token)
+	r.note("read back: the tool sent the completion, the daemon refused it (%s), and the tool relayed that refusal", answeredLine(line))
+	time.Sleep(liveSettle)
 	r.recordsNothing(pane)
 	r.writtenAgainAndDecided(pane, func() time.Time { return r.complete(pane, "Every check passes.") })
+}
+
+// answered is the completion route's line answering a completion of the claim token after the
+// daemon log's line from (lateCompletionAnswered), which the daemon writes once it has answered:
+// it waits up to statesWithin for it, and fails the row at assertion where the daemon answered
+// none, as where the tool sent nothing.
+func (r *statesProof) answered(token claim.Token, from int, assertion string) loggedRecord {
+	r.t.Helper()
+	var line *loggedRecord
+	r.until(assertion, "the daemon's answer of a completion of "+string(token), statesWithin, func() bool {
+		line = r.daemon.firstAfter(from, func(l loggedRecord) bool {
+			return l.Message == lateCompletionAnswered && l.Attrs["claim"] == string(token)
+		})
+		return line != nil
+	})
+	return *line
+}
+
+// answeredAs says whether line, a line of the completion route's (answered), is its answer with
+// status and code to a completion naming the handoff record id.
+func answeredAs(line loggedRecord, status int, code, id string) bool {
+	return fmt.Sprint(line.Attrs["status"]) == strconv.Itoa(status) && line.Attrs["code"] == code && line.Attrs["handoffId"] == id
 }
 
 // nullSerial sets the check states serial of issue's newest test record to null in Dispatch's
@@ -271,11 +316,11 @@ func (r *statesProof) completionKeys(issue *statesIssue) []string {
 }
 
 // releaseBeforeKey is the key the release before's completion route gave the tester's completion of
-// testing of issue naming its test record with verdict: the issue, its tree's run and its own
-// generation, the serving run (the issue's generation, the one a completion the route takes
-// serves), the role, the issue's phase, its pass, the handoff record and the verdict, pass or fail,
-// which that route required of a tester. This release's route leaves the verdict's segment empty
-// (api's answerCompletion).
+// testing of issue naming its test record with verdict, while the issue stands where it stands at
+// this read: the issue, its tree's run and its own generation, the serving run (the issue's
+// generation, the one a completion the route takes serves), the role, the issue's phase, its pass,
+// the handoff record and the verdict, pass or fail, which that route required of a tester. This
+// release's route leaves the verdict's segment empty (api's answerCompletion).
 func (r *statesProof) releaseBeforeKey(issue *statesIssue, verdict string) string {
 	r.t.Helper()
 	var key string
@@ -304,6 +349,8 @@ func (r *statesProof) serialResend() {
 	r.opened(issue)
 	r.record(issue, issue.session, "tester", statesResult{"k1", "pass"}, statesResult{"k2", "pass"})
 	r.writeTestRecord(issue)
+	r.nullSerial(issue)
+	original := r.dispatch.latest(issue.key, "test")
 	// A tester of the release before could send a pass and then a fail naming one test record, each
 	// a completion of its own key, so its processed events may hold both.
 	before := []string{r.releaseBeforeKey(issue, "fail"), r.releaseBeforeKey(issue, "pass")}
@@ -313,12 +360,7 @@ func (r *statesProof) serialResend() {
 		}
 	}
 	r.note("recorded the release before's completions of %s in the daemon's processed events under its keys %q", issue.key, before)
-	result, done := r.completeAnswer(issue, "Every check passes.")
-	if !strings.Contains(result.text, "HANDOFF_ALREADY_RECORDED") {
-		r.fail("already-recorded", "the tester's legion tool answered the resent completion of %s (error %t): %q, want the daemon's 409 HANDOFF_ALREADY_RECORDED",
-			issue.key, result.isError, result.text)
-	}
-	r.note("read back: the resent completion is answered HANDOFF_ALREADY_RECORDED (the tool's answer is an error: %t)", result.isError)
+	done := r.resent(issue, original)
 	time.Sleep(liveSettle)
 	if got := r.phaseOf(issue, "records-nothing"); got != phase.Testing {
 		r.fail("records-nothing", "GET /legion/v1/state shows %s in %s %s after the resent completion, want %s", issue.key, got, time.Since(done).Round(time.Millisecond), phase.Testing)
@@ -329,12 +371,135 @@ func (r *statesProof) serialResend() {
 	if keys := r.completionKeys(issue); !slices.Equal(keys, before) {
 		r.fail("records-nothing", "the daemon's processed events hold the completion keys %q of %s, want only the release before's %q", keys, issue.key, before)
 	}
+	r.sameNewestRecord(issue, original)
 	if notices := r.testerNotices(issue.key); len(notices) != 0 {
 		r.fail("records-nothing", "%s's architect was told %+v after the resent completion, want nothing", issue.key, notices)
 	}
-	r.note("read back: %s stays in %s, its tester's row holds no handoff, the processed events hold only the release before's keys, and its architect was told nothing",
+	r.note("read back: %s stays in %s, its tester's row holds no handoff, the processed events hold only the release before's keys, its newest test record is the one resent, and its architect was told nothing",
 		issue.key, phase.Testing)
 	r.noVerdictKey(issue)
+}
+
+// serialResendAfter is the row resend-after-pass (verdict pass) or resend-after-fail (verdict fail)
+// (the group's comment): the completion the release before's verdict would have moved the issue
+// at, moved here by the states its results make, sent again once the run has left it as that
+// release left it.
+func (r *statesProof) serialResendAfter(verdict string) {
+	issue := r.issues["resend-after-"+verdict][0]
+	results, moved := []statesResult{{"k1", "pass"}, {"k2", "pass"}}, phase.Reviewing
+	if verdict == "fail" {
+		results, moved = []statesResult{{"k1", "pass"}, {"k2", "fail"}}, phase.Implementing
+	}
+	r.readyTester(issue)
+	r.opened(issue)
+	r.record(issue, issue.session, "tester", results...)
+	r.writeTestRecord(issue)
+	original := r.dispatch.latest(issue.key, "test")
+	// Where the issue stands as the tester completes: testing, at the pass before the move.
+	before := r.releaseBeforeKey(issue, verdict)
+	done := r.complete(issue, "Every check passes.")
+	r.movesWithin(issue, moved, "moved", done, statesCompletion)
+	r.until("moved", "the tester's phase-finished notice of "+issue.key+" on its architect's topic", statesWithin, func() bool {
+		return len(r.testerNotices(issue.key)) > 0
+	})
+	// This release keyed the completion where the release before did, with no verdict.
+	ours := strings.TrimSuffix(before, verdict)
+	if keys := r.completionKeys(issue); !slices.Equal(keys, []string{ours}) {
+		r.fail("moved", "the daemon's processed events hold the completion keys %q of %s after its completion, want [%q]", keys, issue.key, ours)
+	}
+	took := r.testerRow(issue)
+	if took.record != original.ID || took.version != original.Version || took.commit != issue.h1() || took.open {
+		r.fail("moved", "the daemon's row of %s's tester holds %+v after the move, want the completion of %s version %d at %s", issue.key, took, original.ID, original.Version, issue.h1())
+	}
+	r.note("read back: %s moved to %s, its tester's row holding the completion of %s version %d (%+v)", issue.key, moved, original.ID, original.Version, took)
+	r.leaveAsBefore(issue, ours, before, verdict)
+	r.nullSerial(issue)
+	told := len(r.testerNotices(issue.key))
+	r.resent(issue, original)
+	time.Sleep(liveSettle)
+	if got := r.phaseOf(issue, "records-nothing"); got != moved {
+		r.fail("records-nothing", "GET /legion/v1/state shows %s in %s after the resent completion, want %s", issue.key, got, moved)
+	}
+	if row := r.testerRow(issue); row != took {
+		r.fail("records-nothing", "the daemon's row of %s's tester holds %+v after the resent completion, want it as it stood, %+v", issue.key, row, took)
+	}
+	if keys := r.completionKeys(issue); !slices.Equal(keys, []string{before}) {
+		r.fail("records-nothing", "the daemon's processed events hold the completion keys %q of %s, want only the release before's [%q]", keys, issue.key, before)
+	}
+	r.sameNewestRecord(issue, original)
+	if notices := r.testerNotices(issue.key); len(notices) != told {
+		r.fail("records-nothing", "%s's architect was told %+v after the resent completion, want the %d notices of the move alone", issue.key, notices, told)
+	}
+	r.note("read back: %s stays in %s, its tester's row is as it stood, the processed events hold only the release before's key, its newest test record is the one resent, and its architect was told nothing more",
+		issue.key, moved)
+	r.noVerdictKey(issue)
+}
+
+// leaveAsBefore leaves issue's tester's completion as the release before left it, in one
+// transaction of the daemon's store: the processed events hold that release's key of it, before,
+// in place of this release's, ours, and the tester's row holds the serial 0 this release's migration
+// gave every row that release wrote, and the verdict that release wrote there.
+func (r *statesProof) leaveAsBefore(issue *statesIssue, ours, before, verdict string) {
+	r.t.Helper()
+	if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		gone, err := tx.Exec(ctx, `delete from processed_events where source = 'api' and event_id = $1`, ours)
+		if err != nil {
+			return err
+		}
+		if gone.RowsAffected() != 1 {
+			return fmt.Errorf("the processed events held %d rows of %q", gone.RowsAffected(), ours)
+		}
+		if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id) values ('api', $1)`, before); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `update phases set states_serial = 0, verdict = $2 where issue = $1 and role = 'tester'`, issue.key, verdict)
+		return err
+	}); err != nil {
+		r.t.Fatalf("leave the tester's completion of %s as the release before left it: %v", issue.key, err)
+	}
+	r.note("left the tester's completion of %s as the release before left it: the processed events hold %q in place of %q, and the tester's row the serial 0 and the verdict %s",
+		issue.key, before, ours, verdict)
+}
+
+// resent has issue's tester send its completion again through its pane's real `legion` tool, and
+// answers the moment of the completion (completeAnswer). Before it sends, Dispatch's newest test
+// record of issue must still be original, at its version and with no serial, which the tool names
+// (unchanged). The tool must answer HANDOFF_ALREADY_RECORDED, and the daemon must have answered
+// the claim's completion 409 HANDOFF_ALREADY_RECORDED naming original at its version
+// (already-recorded).
+func (r *statesProof) resent(issue *statesIssue, original handoffRecord) time.Time {
+	r.t.Helper()
+	latest := r.dispatch.latest(issue.key, "test")
+	if latest.ID != issue.testRecord || latest.ID != original.ID || latest.Version != original.Version {
+		r.fail("unchanged", "Dispatch's newest test record of %s is %s version %d, want the original %s version %d", issue.key, latest.ID, latest.Version, original.ID, original.Version)
+	}
+	if serial := r.recordSerial(original.ID); serial != nil {
+		r.fail("unchanged", "Dispatch answers %s's test record %s with the check states serial %d, want none", issue.key, original.ID, *serial)
+	}
+	r.note("read back: Dispatch's newest test record of %s is still %s version %d, with no serial", issue.key, original.ID, original.Version)
+	token := r.token(issue.key, claim.RoleTester)
+	from := r.daemon.count()
+	result, done := r.completeAnswer(issue, "Every check passes.")
+	if !strings.Contains(result.text, "HANDOFF_ALREADY_RECORDED") {
+		r.fail("already-recorded", "the tester's legion tool answered the resent completion of %s (error %t): %q, want the daemon's 409 HANDOFF_ALREADY_RECORDED",
+			issue.key, result.isError, result.text)
+	}
+	line := r.answered(token, from, "already-recorded")
+	if !answeredAs(line, http.StatusConflict, "HANDOFF_ALREADY_RECORDED", original.ID) || fmt.Sprint(line.Attrs["handoffVersion"]) != strconv.Itoa(original.Version) {
+		r.fail("already-recorded", "the daemon answered the resent completion of %s %s, want 409 HANDOFF_ALREADY_RECORDED naming %s version %d",
+			issue.key, answeredLine(line), original.ID, original.Version)
+	}
+	r.note("read back: the daemon answered the resent completion %s, and the tool relayed it (error %t): %s", answeredLine(line), result.isError, result.text)
+	return done
+}
+
+// sameNewestRecord holds that Dispatch's newest test record of issue is still original, by id and
+// version, after the resent completion: nothing wrote the test handoff again (records-nothing).
+func (r *statesProof) sameNewestRecord(issue *statesIssue, original handoffRecord) {
+	r.t.Helper()
+	if latest := r.dispatch.latest(issue.key, "test"); latest.ID != original.ID || latest.Version != original.Version {
+		r.fail("records-nothing", "Dispatch's newest test record of %s is %s version %d after the resent completion, want %s version %d", issue.key, latest.ID, latest.Version, original.ID, original.Version)
+	}
 }
 
 // serialRollback is the row rollback (the group's comment).

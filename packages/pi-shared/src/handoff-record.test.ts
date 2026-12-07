@@ -37,14 +37,7 @@ const REMOTE = 'remote_bookmarks(exact:"legion/LEGION-208", exact:"origin")';
  * against, which `head` may be left out of or given any shape. */
 const body = (head?: unknown) =>
   JSON.stringify({ schemaVersion: 1, issue: ISSUE, ...(head === undefined ? {} : { head }) });
-/** A newest record of any phase. Read as a `test` record it carries the check states serial
- * Dispatch stores on one, which the tester's report in testing requires and no other report reads. */
-const RECORD = {
-  id: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
-  version: 3,
-  body: body(HEAD),
-  check_states_serial: 4,
-};
+const RECORD = { id: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13", version: 3, body: body(HEAD) };
 
 const env = { LEGION_WORKSPACE: "/workspaces/LEGION-208", LEGION_ISSUE: ISSUE };
 
@@ -120,8 +113,9 @@ test("every file-backed role reports the head its phase's record names", async (
   }
 });
 
-test("an unreadable head leaves the planner, reviewer and tester of a left phase without a commit", async () => {
-  // These completions go without a commit, and the daemon refuses one of an earlier entry.
+test("a record naming no head, or one of another shape, leaves those three without a commit", async () => {
+  // The record is the worker's own text, so a body this cannot read is no exception: the
+  // completion goes without a commit, and the daemon refuses a behind-entry one of theirs.
   const unreadable = [
     body(),
     body(HEAD.slice(0, 39)),
@@ -137,7 +131,7 @@ test("an unreadable head leaves the planner, reviewer and tester of a left phase
   for (const text of unreadable) {
     for (const [phase, role] of [
       ["planning", "planner"],
-      ["reviewing", "tester"],
+      ["testing", "tester"],
       ["reviewing", "reviewer"],
     ] as const) {
       const { jj, calls } = fakeJj();
@@ -148,19 +142,6 @@ test("an unreadable head leaves the planner, reviewer and tester of a left phase
       });
       expect(calls).toEqual([]);
     }
-    // A tester whose issue still stands in testing, the phase it works, is refused instead: the
-    // daemon decides that move by the states at the head its record names.
-    const tester = fakeJj();
-    await expect(
-      findHandoffReport({
-        phase: "testing",
-        role: "tester",
-        env,
-        jj: tester.jj,
-        latestHandoff: recordingDispatch({ ...RECORD, body: text }).latestHandoff,
-      })
-    ).rejects.toThrow("TESTED_HEAD_REQUIRED");
-    expect(tester.calls).toEqual([]);
   }
 });
 
@@ -218,14 +199,11 @@ const SIBLING = "c0de".repeat(10);
 
 type HandoffWord = "plan" | "implement" | "test" | "review";
 
-/** The newest record of every file-backed phase's word, each naming a head that is not `SIBLING`,
- * and the test record carrying the check states serial Dispatch stores on it. */
-const RECORDS: Readonly<
-  Record<HandoffWord, { id: string; version: number; head: string; serial?: number }>
-> = {
+/** The newest record of every file-backed phase's word, each naming a head that is not `SIBLING`. */
+const RECORDS: Readonly<Record<HandoffWord, { id: string; version: number; head: string }>> = {
   plan: { id: "plan-record", version: 1, head: "a1".repeat(20) },
   implement: { id: "implement-record", version: 4, head: "b2".repeat(20) },
-  test: { id: "test-record", version: 2, head: "c3".repeat(20), serial: 6 },
+  test: { id: "test-record", version: 2, head: "c3".repeat(20) },
   review: { id: "review-record", version: 3, head: "d4".repeat(20) },
 };
 
@@ -435,13 +413,8 @@ function everyRecord(): { latestHandoff: LatestHandoff; reads: string[] } {
   const reads: string[] = [];
   const latestHandoff: LatestHandoff = async (issue, word) => {
     reads.push(`${issue} ${word}`);
-    const { id, version, head, serial } = RECORDS[word as HandoffWord];
-    return {
-      id,
-      version,
-      body: body(head),
-      ...(serial === undefined ? {} : { check_states_serial: serial }),
-    };
+    const { id, version, head } = RECORDS[word as HandoffWord];
+    return { id, version, body: body(head) };
   };
   return { latestHandoff, reads };
 }
@@ -763,64 +736,6 @@ test("an implementer whose record names no readable head is refused naming what 
     // Nothing of the workspace is read: the record is what has to change.
     expect(calls).toEqual([]);
   }
-});
-
-test("a tester whose record names no readable head is refused naming what to write", async () => {
-  for (const text of [
-    body(),
-    body(HEAD.slice(0, 39)),
-    body(HEAD.toUpperCase()),
-    "not json at all",
-  ]) {
-    const { jj, calls } = fakeJj();
-    const { latestHandoff, reads } = recordingDispatch({ ...RECORD, body: text });
-    await expect(
-      findHandoffReport({ phase: "testing", role: "tester", env, jj, latestHandoff })
-    ).rejects.toThrow(
-      new Error(
-        "TESTED_HEAD_REQUIRED: the newest test handoff of LEGION-208 (version 3) names no head: write the test handoff again with `head` set to the 40-character lower-case commit you tested (`dispatch handoff-write --issue LEGION-208 --phase test --body-file <file>`), then complete again"
-      )
-    );
-    expect(reads).toEqual(["LEGION-208 test"]);
-    expect(calls).toEqual([]);
-  }
-});
-
-test("a tester whose record carries no check states serial is refused naming what to write", async () => {
-  // A record written before Dispatch stored a serial carries none. The serial is read before the
-  // head, as the daemon reads it, so a record that names no head either is refused for its serial.
-  const noSerial = { id: RECORD.id, version: RECORD.version, body: RECORD.body };
-  for (const record of [noSerial, { ...noSerial, body: body() }]) {
-    const { jj, calls } = fakeJj();
-    const { latestHandoff, reads } = fakeLatestHandoff(async () => record);
-    await expect(
-      findHandoffReport({ phase: "testing", role: "tester", env, jj, latestHandoff })
-    ).rejects.toThrow(
-      new Error(
-        "CHECK_STATES_SERIAL_REQUIRED: the newest test handoff of LEGION-208 (version 3) carries no check states serial, as a record written before Dispatch stored one does: write the test handoff again (`dispatch handoff-write --issue LEGION-208 --phase test --body-file <file>`), then complete again"
-      )
-    );
-    expect(reads).toEqual(["LEGION-208 test"]);
-    expect(calls).toEqual([]);
-  }
-  // A serial of 0, an issue with no state event yet when the record was written, is a serial.
-  const { jj, calls } = fakeJj();
-  const { latestHandoff } = recordingDispatch({ ...RECORD, check_states_serial: 0 });
-  await expect(
-    findHandoffReport({ phase: "testing", role: "tester", env, jj, latestHandoff })
-  ).resolves.toEqual({ commit: HEAD, handoffId: RECORD.id, handoffVersion: RECORD.version });
-  expect(calls).toEqual([]);
-  // A phase the tester left sends its record as it stands, and the daemon decides it.
-  const left = fakeLatestHandoff(async () => noSerial);
-  await expect(
-    findHandoffReport({
-      phase: "reviewing",
-      role: "tester",
-      env,
-      jj: fakeJj().jj,
-      latestHandoff: left.latestHandoff,
-    })
-  ).resolves.toEqual({ commit: HEAD, handoffId: RECORD.id, handoffVersion: RECORD.version });
 });
 
 /** The issue's pull request as the daemon's record holds it once it merged at the commit the

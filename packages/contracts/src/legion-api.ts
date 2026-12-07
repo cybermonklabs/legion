@@ -3013,19 +3013,20 @@ export function legionPlanRatingLoneField(
  * the implementer's completion before it goes when its `implement` record names no head, when the
  * commit its workspace stands on (`@-`) is not on `legion/<issue>@origin`, and when the record's
  * head is not that pushed `@-`. In testing the tester's `test` record must carry the check states
- * serial Dispatch stores on it and name the tested head. The daemon refuses a tester's completion
- * whose `test` record carries no serial, such as one written before Dispatch stored one
+ * serial Dispatch stores on it and name the tested head. The daemon refuses a tester's new
+ * completion whose `test` record carries no serial, such as one written before Dispatch stored one
  * (`409 CHECK_STATES_SERIAL_REQUIRED`: write the test handoff again, then complete), and, while
  * the issue stands in testing, one that names no commit (`400 TESTED_HEAD_REQUIRED`). Each records
- * nothing on any contract. A record naming no head leaves the
- * planner's and the reviewer's completion without one. A tester's record of a phase it left still
- * goes as it stands for the daemon to decide, even if it names no head. Retro, a phase the role
- * left with no record or with an `implement` record naming no head, and a phase that writes no
- * record report the commit the workspace stands on instead; the merger's reports the head the
- * merger merged. A check report or a report of the retro after a close carries neither commit nor
- * record (nothing was pushed), so all three are optional here, and the daemon requires each where
- * it applies. A named check report with any of these phase fields is refused
- * (`CHECK_PHASE_FIELDS_UNEXPECTED`).
+ * nothing on any contract. A completion the release before recorded, sent again naming the same
+ * record, is answered `409 HANDOFF_ALREADY_RECORDED` instead. A record naming no head leaves the
+ * planner's, the tester's and the reviewer's completion without one: the plugin sends the
+ * tester's record as it stands, in testing as in a phase it left, for the daemon to decide.
+ * Retro, a phase the role left with no record or with an `implement` record naming no head, and a
+ * phase that writes no record report the commit the workspace stands on instead; the merger's
+ * reports the head the merger merged. A check report or a report of the retro after a close
+ * carries neither commit nor record (nothing was pushed), so all three are optional here, and the
+ * daemon requires each where it applies. A named check report with any of these phase fields is
+ * refused (`CHECK_PHASE_FIELDS_UNEXPECTED`).
  * A production check report names a `verdict` of `pass`, `pending` or `fail`.
  * A phase completion sends the empty string. The daemon ignores a tester's verdict from a plugin
  * below the testing-completion contract. `wakeAt` is the check report's alone (contract 54): when the

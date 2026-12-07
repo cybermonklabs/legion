@@ -52,8 +52,10 @@ export interface LegionToolRuntime {
    * remedy when the phase the role works has no handoff record or Dispatch does not answer.
    * In implementing it throws if the implementer's record names no head or its workspace's
    * commit is not pushed (save at the merged head of a branch GitHub deleted, `HandoffReporter`)
-   * or does not match the record. In testing it throws if the tester's `test` record carries no
-   * check states serial (CHECK_STATES_SERIAL_REQUIRED) or names no head (TESTED_HEAD_REQUIRED). */
+   * or does not match the record. A tester's `test` record goes as it stands, in testing too:
+   * the daemon refuses a new completion whose record carries no check states serial
+   * (CHECK_STATES_SERIAL_REQUIRED) or, in testing, names no head (TESTED_HEAD_REQUIRED), and
+   * answers a completion the release before recorded, sent again, HANDOFF_ALREADY_RECORDED. */
   readonly handoffReport: HandoffReporter
   /** The head of `legion/<issue>@origin` a `ready_for_update` signal reports
    * (`findPushedBranchHead` with the pane's environment): `""` when the branch is not there. */

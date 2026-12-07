@@ -36,14 +36,14 @@ import (
 // `@sjawhar/pi-legion` in an Oh My Pi profile of the run's own. Its model is
 // late_completion_live_test.go's completionStandin, which answers the turn a case arms with one
 // `tool_use` block calling the `legion` tool's handoff_complete, so the completion the daemon
-// answers is the request the shipped plugin builds. One row (serial-less-completion's refusal) has
-// the driver itself register as the tester instead, over the daemon's own routes, as
-// step_models_live_test.go's architect is (statesPlayedTester): the shipped plugin refuses a test
-// record that carries no serial before it sends anything, so only a client of the route's own can
-// show the daemon's refusal. Every other claim of the run, the implementer, the reviewer and the
-// architect among them, runs a placeholder process the runtime observes, stops and reaps as it
-// does a pane's (standsIn), so the daemon's start of a worker is its launch of that process, and a
-// task the daemon queues for one stays pending, where a case reads it.
+// answers is the request the shipped plugin builds. One issue of serial-less-completion's refusal
+// has the driver itself register as the tester instead, over the daemon's own routes, as
+// step_models_live_test.go's architect is (statesPlayedTester), and post the completion a client of
+// the route's own builds, beside the same refusal shown to a real pane on the row's other issue.
+// Every other claim of the run, the implementer, the reviewer and the architect among them, runs a
+// placeholder process the runtime observes, stops and reaps as it does a pane's (standsIn), so the
+// daemon's start of a worker is its launch of that process, and a task the daemon queues for one
+// stays pending, where a case reads it.
 //
 // The daemon reaches Dispatch through a proxy the driver runs (statesDaemonProxy), which logs the
 // method and the route of each request it forwards, and each pane and the driver's `dispatch`

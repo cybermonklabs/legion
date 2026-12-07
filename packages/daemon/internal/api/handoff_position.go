@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
 // completionPosition is where issue key stands as the completion route reads it, in one repeatable-read
@@ -72,6 +73,24 @@ type completionPosition struct {
 // (record.PhaseRow.LastHandoff). p holds an issue.
 func (p completionPosition) roleRow(role claim.Role) record.PhaseRow {
 	return record.PhaseRowAt(p.rows, role, p.task, p.at, p.steps, p.merges, record.StandsAt(*p.issue))
+}
+
+// completed says whether role's row of the completing task holds the completion the claim token
+// made naming handoff record id at version: the durable part of a completion the workflow took,
+// which its handoff writes on that row (the claim, the record and its version) and which stands
+// through every move after it until the role's next start of that step clears it (workflow's
+// clearHandoff) or a new generation does (record.Postgres.ClearGeneration). A row of another task
+// or of another claim holds no completion of this one, and the record is compared as the store
+// keeps it (storetext.Text). The completion route reads it for a tester's completion sent again
+// (answerCompletion, keyedBefore).
+func (p completionPosition) completed(role claim.Role, token claim.Token, id string, version int) bool {
+	if id == "" || version < 1 {
+		return false
+	}
+	stored := storetext.Text(id)
+	return slices.ContainsFunc(p.rows, func(row record.PhaseRow) bool {
+		return row.Role == role && row.StepTask == p.task && row.Claim == token && row.HandoffRecord == stored && row.HandoffVersion == version
+	})
 }
 
 // handoffPosition reads the completing claim's task and, if named, the production check

@@ -910,9 +910,10 @@ export function createLegionTool(deps: {
    * the commit the workspace stands on, alone. Throws naming the remedy when the phase the role
    * works has no record or Dispatch does not answer. In implementing it throws if the
    * implementer's record names no head or its workspace's commit is not pushed (save at that
-   * merged head) or does not match the record. In testing it throws if the tester's `test` record
-   * carries no check states serial (CHECK_STATES_SERIAL_REQUIRED) or names no head
-   * (TESTED_HEAD_REQUIRED). */
+   * merged head) or does not match the record. A tester's `test` record goes as it stands, in
+   * testing too: the daemon refuses a new completion whose record carries no check states serial
+   * (CHECK_STATES_SERIAL_REQUIRED) or, in testing, names no head (TESTED_HEAD_REQUIRED), and
+   * answers a completion the release before recorded, sent again, HANDOFF_ALREADY_RECORDED. */
   readonly handoffReport: HandoffReporter;
   /** The head of `legion/<issue>@origin` an update signal reports, read with the pane's jj
    * (`findPushedBranchHead`), and `""` when the branch is not on the remote. */

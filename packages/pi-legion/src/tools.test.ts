@@ -1987,13 +1987,11 @@ const TIP = "210d53a9d1b109df97fbb5dd5041d659dbab1323";
 const STANDING = "c0de0000000000000000000000000000000000ff";
 /** The newest handoff record the pane's Dispatch holds for the phase: its body names the head the
  * phase's work was done against, which the completion reports, and the implementer's is the tip
- * it pushed. Read as a `test` record it carries the check states serial Dispatch stores on one,
- * which the tester's report in testing requires and no other report reads. */
+ * it pushed. */
 const RECORD = {
   id: "5b1f0c2e-9d7a-4c3b-8e61-2f4a9d0c7b13",
   version: 2,
   body: JSON.stringify({ schemaVersion: 1, issue: "LEGION-208", head: TIP }),
-  check_states_serial: 0,
 };
 
 /** A jj whose workspace stands on `standing` and whose `legion/LEGION-208@origin`, whose tip is

@@ -57,11 +57,15 @@
 #       completion-before-event: with the run's nats-server stopped (SIGSTOP), the completion waits
 #         for the fence 10 seconds and starts no worker, and the issue goes to reviewing within 10
 #         seconds of the SIGCONT;
-#       serial-less-completion: a group of three rows (check_states_live_serial_test.go): refusal, a
-#         test record with no serial refused CHECK_STATES_SERIAL_REQUIRED, recording nothing, its
-#         rewrite taken; resend, a completion the release before recorded answered
-#         HANDOFF_ALREADY_RECORDED; rollback, the way back of this release's migrations reopening a
-#         tester whose completion waits in testing. Its last row stops the daemon, so it runs last.
+#       serial-less-completion: a group of five rows (check_states_live_serial_test.go): refusal, a
+#         new completion naming a test record with no serial refused CHECK_STATES_SERIAL_REQUIRED by
+#         the daemon, to the driver's own tester and through a real pane's tool, recording nothing,
+#         its rewrite taken; resend, resend-after-pass and resend-after-fail, a completion the
+#         release before recorded, sent again from a real pane naming its record unchanged and with
+#         no serial, answered HANDOFF_ALREADY_RECORDED while the issue is in testing, after the pass
+#         moved it to reviewing and after the fail moved it back a pass on; rollback, the way back
+#         of this release's migrations reopening a tester whose completion waits in testing. Its
+#         last row stops the daemon, so it runs last.
 # Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <case>: <why>`;
 # each row of a group prints `== <row>`, what it drove and read, and `ok <row>` or
 # `FAIL <row> at <assertion>: ...`, and every row runs whatever an earlier one did. Any FAIL ends
