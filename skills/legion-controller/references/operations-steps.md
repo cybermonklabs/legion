@@ -1,6 +1,6 @@
 # The steps of the operations of your own work
 
-Read this when `skill://legion-controller/references/operations.md` sends you here for a section's steps; that file states the rule each section here carries out.
+Read this when `skill://legion-controller/references/operations.md` or another reference of this skill sends you here for a section's steps; that reference states the rule each section here carries out.
 
 ## A `wakes waiting unknown:` line
 
@@ -50,3 +50,11 @@ Read this when `skill://legion-controller/references/operations.md` sends you he
 Post the reply to a mention (`skill://legion-controller/references/wakes.md#github-mentions`) with your own `gh`: `gh issue comment <n> --repo <owner>/<repo> --body '<the link>'`, where `<n>` is the number of the issue or pull request the mention is on.
 
 That reply is your one GitHub write for a mention. A refusal for a permission is a missing grant of the auth shim, as step 4 of [A re-run of a CI run](#a-re-run-of-a-ci-run) says. Name a refusal in your daily report, and do not post the reply again.
+
+## A root architect's stuck tool call
+
+`suspend` the root's architect, then `resume_agent` it once `read_state` shows its claim suspended, so it starts again in its own session with the task it owes (`skill://legion-controller/references/operations.md`).
+
+## A reply to a parked decision
+
+Post on the issue where the decision was made: under its ask, `dispatch comment --issue <KEY> --reply-to-ask <ask id> --turn human --body-file -`; under a reply, `--reply-to <comment id>`; for a change request, a plain comment on that issue. When that issue is not the root, post a short copy on the root as well. For several decisions on one tree, use one comment. Say what each decision decides before its link.

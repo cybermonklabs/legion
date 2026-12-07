@@ -2,6 +2,21 @@
 
 Read this when `skill://legion-worker/references/findings.md` sends you here for a route's steps. That file states the rule that each section here carries out.
 
+## Write by a mention
+
+1. Find the issue: the issue of an open pull request on a `legion/<KEY>` branch that changes that code.
+   Or take the open issue that `dispatch search` finds for it.
+   Read the open pull requests' files as `skill://legion-worker/references/github-reads.md` says, never one `gh` call each.
+2. Walk its `child_of` links up to the top of the tree that holds it.
+   Stop before the first parent of another project.
+   `dispatch read` names each parent under `Links:`.
+3. Post the evidence on that issue, and mention the architect of that tree.
+   Its role is `role:legion-<project>-<key of that tree, lower case>-architect`.
+   The tree's key is the last issue that the walk reached.
+   `<project>` is the Legion project that runs the tree.
+   For your own project, it is the word after `legion-` in your role token.
+   The comment's form is in `skill://legion-worker/references/findings.md#write-by-a-mention`.
+
 ## Another agent that needs an action
 
 `<project>` is the word after `legion-` in your role token. Name the agent by its issue and role, the action in plain words, and why, with what you observed:

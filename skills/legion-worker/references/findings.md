@@ -65,25 +65,14 @@ Dispatch delivers the mention and retries it, so check no liveness first.
 The controller forwards no message from one agent to another.
 For another project's controller, use the Dispatch issue or ask of step 2 instead.
 
-Where a rule sends the defect to another tree, write to that tree's root architect:
+Where a rule sends the defect to another tree, write to that tree's root architect.
+Find the issue to post on and that architect's role as `skill://legion-worker/references/findings-steps.md#write-by-a-mention` says.
+The comment says:
 
-1. Find the issue: the issue of an open pull request on a `legion/<KEY>` branch that changes that code.
-   Or take the open issue that `dispatch search` finds for it.
-   Read the open pull requests' files as `skill://legion-worker/references/github-reads.md` says, never one `gh` call each.
-2. Walk its `child_of` links up to the top of the tree that holds it.
-   Stop before the first parent of another project.
-   `dispatch read` names each parent under `Links:`.
-3. Post the evidence on that issue, and mention the architect of that tree.
-   Its role is `role:legion-<project>-<key of that tree, lower case>-architect`.
-   The tree's key is the last issue that the walk reached.
-   `<project>` is the Legion project that runs the tree.
-   For your own project, it is the word after `legion-` in your role token.
-   The comment says:
-
-   ```text
-   Clear defect from <your role token>
-   <what went wrong, where and to whom, with the numbers; the issue it came from, in plain words, with its dispatch://<KEY> link after them; the repository and component; the fix; why you do not make it yourself>
-   ```
+```text
+Clear defect from <your role token>
+<what went wrong, where and to whom, with the numbers; the issue it came from, in plain words, with its dispatch://<KEY> link after them; the repository and component; the fix; why you do not make it yourself>
+```
 
 To write to your own controller, post the same comment on your project's report issue, and mention `role:legion-<project>-controller`.
 The report issue is the one that the deployment instructions name for Legion's reports, else the project's `Legion daily report`.
