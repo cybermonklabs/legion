@@ -37,7 +37,7 @@ func TestTheCopysLargestAreCopiesOfTheClonesLargest(t *testing.T) {
 	}
 	rec := &copyRecord{Multiple: 3, ProjectSpans: spans, Largest: copyLargest{Clone: clone, Copy: good}}
 	for _, issue := range good {
-		source, _, err := copySourceOf(issue.Key, rec.projectSpans())
+		source, err := copySourceOf(issue.Key, rec.projectSpans())
 		if err != nil || source != issue.Source {
 			t.Fatalf("copySourceOf(%s) = %s, %v; want %s", issue.Key, source, err, issue.Source)
 		}
@@ -150,11 +150,12 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 	)
 
 	// Seed 200 issues in project RANK:
-	//   1..10:   large by stored text (~30 KiB primary spec each, 0 comments, 0 refs).
+	//   1..10:   large by stored text (~12 KiB primary spec each, 0 comments, 0 refs).
 	//   11..20:  large by comments & references (25 short comments + 25 refs = 50 each; ~18 KiB
-	//            GET /api/v1/issues/{key} answer via 25 open asks with short questions and options;
-	//            stored text ~1.5 KiB, well below the stored-text decoys).
-	//   21..50:  30 stored-text decoys (8 KiB message body each — counted in stored text so they
+	//            GET /api/v1/issues/{key} answer, large thanks to 2 open asks with short questions
+	//            and a long option description each; stored text ~20 B, well below the
+	//            stored-text decoys).
+	//   21..50:  30 stored-text decoys (a ~4 KiB message body each — counted in stored text so they
 	//            push 11..20 out of StoredText's top 20, while GET /api/v1/issues/{key} omits
 	//            messages so their answer stays small).
 	//   51..80:  30 talk decoys (20 short comments/refs each — push 1..10 out of Talk's top 20,
@@ -232,7 +233,7 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 				t.Fatalf("insert refs for %s: %v", key, err)
 			}
 		case n >= 21 && n <= 50:
-			// Stored-text decoy: 8 KiB message body (not returned by GET /api/v1/issues/{key}).
+			// Stored-text decoy: a ~4 KiB message body (not returned by GET /api/v1/issues/{key}).
 			if _, err := tx.Exec(ctx, `
 				insert into messages (issue_key, author, body)
 				values ($1, '{"kind":"user","id":"alice"}'::jsonb, $2)
@@ -387,5 +388,44 @@ func TestTheCandidatesHoldTheLargestAnswers(t *testing.T) {
 	}
 	if !defaultOpts.Rank || defaultOpts.Candidates != 500 || defaultOpts.ServerURL != srv.URL {
 		t.Fatalf("parseCopyCLI -rank opts = %+v, want Rank=true Candidates=500 ServerURL=%s", defaultOpts, srv.URL)
+	}
+}
+
+// TestCopyJSONCarriesTheCopyVerdict proves the copy's ranking writes the c-copy largest verdict into
+// copy.json for c-copy to read: a copy that holds the rule records a pass that survives a write and
+// read of copy.json, and a flawed copy records a fail naming the reason. Before loadgen copy computed
+// the verdict, copy.json held no such result.
+func TestCopyJSONCarriesTheCopyVerdict(t *testing.T) {
+	clone := make([]copyLargeIssue, 20)
+	for i := range clone {
+		clone[i] = copyLargeIssue{Key: fmt.Sprintf("ACME-%d", i+1), AnswerBytes: int64(100000 - i*1000)}
+	}
+	spans := []copyProjectSpan{{Project: "ACME", Issues: 200}}
+	var good []copyLargeIssue
+	for i := range 7 {
+		for r := 0; r < 3 && len(good) < 20; r++ {
+			good = append(good, copyLargeIssue{Key: fmt.Sprintf("ACME-%d", i+1+r*200), AnswerBytes: clone[i].AnswerBytes, Source: clone[i].Key})
+		}
+	}
+	rec := &copyRecord{Multiple: 3, ProjectSpans: spans, Largest: copyLargest{Clone: clone, Copy: good}}
+	rec.Checks = &copyChecks{Largest: copyCheckResultOf(checkCopyLargest(rec))}
+	outDir := t.TempDir()
+	if err := writeCopyRecordFile(outDir, rec); err != nil {
+		t.Fatal(err)
+	}
+	back, err := readCopyRecordFile(outDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if back.Checks == nil || !back.Checks.Largest.Pass {
+		t.Fatalf("copy.json largest verdict = %+v, want a recorded pass", back.Checks)
+	}
+
+	smaller := append([]copyLargeIssue(nil), good...)
+	smaller[0].AnswerBytes = clone[0].AnswerBytes * 8 / 10
+	rec.Largest.Copy = smaller
+	verdict := copyCheckResultOf(checkCopyLargest(rec))
+	if verdict.Pass || !strings.Contains(verdict.Detail, smaller[0].Key+" answers") {
+		t.Fatalf("a flawed copy's largest verdict = %+v, want a fail naming %s", verdict, smaller[0].Key)
 	}
 }

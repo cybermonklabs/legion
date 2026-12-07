@@ -12,11 +12,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -55,6 +59,14 @@ type mentionListener struct {
 	// place it in one order with copies that reach the recipient some other way.
 	landed  func(mentionListenerSend)
 	arrived chan string
+	// lookupsHeld counts the lookups the listener is holding (holdLookups), and lookupsAnswered the
+	// lookups it has answered - every GET it wrote an answer to, a held one once released - both
+	// under mu and read together (lookupCounts), for a test whose server runs on a fake clock: it
+	// moves that clock to the bound of the lookups the listener holds only once each of them has
+	// reached it and every other lookup the comment started has been answered
+	// (awaitLookupsHeldAtTheirBound).
+	lookupsHeld     int
+	lookupsAnswered int
 }
 
 // mentionStall is one held-back send: reached is closed when that send arrives at the listener,
@@ -79,6 +91,11 @@ func (s mentionListenerSend) is(session, body string) bool {
 
 func newMentionListener(t *testing.T) (*httptest.Server, *mentionListener) {
 	t.Helper()
+	return newMentionListenerOn(t, time.Now)
+}
+
+func newMentionListenerOn(t *testing.T, now func() time.Time) (*httptest.Server, *mentionListener) {
+	t.Helper()
 	state := &mentionListener{
 		held: map[string]chan struct{}{}, heldLookups: map[string]chan struct{}{},
 		refused:   map[string]struct{}{},
@@ -91,18 +108,34 @@ func newMentionListener(t *testing.T) (*httptest.Server, *mentionListener) {
 		if r.Method == http.MethodGet {
 			state.mu.Lock()
 			gate := state.heldLookups[r.URL.Path]
+			if gate != nil {
+				state.lookupsHeld++
+			}
 			state.mu.Unlock()
 			if gate != nil {
+				heldDone := func() {
+					state.mu.Lock()
+					defer state.mu.Unlock()
+					state.lookupsHeld--
+				}
 				select {
 				case <-gate:
 				case <-r.Context().Done():
+					heldDone()
 					return
 				}
+				heldDone()
 			}
+			// Counted once the switch below has written the lookup's answer.
+			defer func() {
+				state.mu.Lock()
+				defer state.mu.Unlock()
+				state.lookupsAnswered++
+			}()
 		}
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
-			writeSessionRecord(t, w, senderTestSessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"))
+			writeSessionRecordAt(t, w, senderTestSessions, strings.TrimPrefix(r.URL.Path, "/v1/registry/"), now())
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/reviewer":
 			_, _ = w.Write([]byte(`{"role":"reviewer","holder":"s1","title":"planner","capabilities":["steer"]}`))
 		case r.Method == http.MethodGet && r.URL.Path == "/v1/roles/unheld":
@@ -284,13 +317,50 @@ func listenerLookupPath(target string) string {
 	return "/v1/registry/" + strings.TrimPrefix(target, "session:")
 }
 
+// lookupCounts is how many lookups the listener is holding and how many it has answered so far,
+// both as of one moment.
+func (l *mentionListener) lookupCounts() (held, answered int) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.lookupsHeld, l.lookupsAnswered
+}
+
+// awaitLookupsHeldAtTheirBound waits until the listener holds held lookups and has answered
+// answered in all, and the deadlines pending on fake, the server's clock, at bound - the moment
+// every lookup started while the fake stood still is bounded at (mentionLookupTimeout) - are the
+// held lookups' alone: every other lookup a comment started has been answered and its answer
+// taken, which stopped its bound. A lookup arms its bound, then the listener client's window,
+// before its request leaves, so a lookup the listener holds or has answered has its bound armed.
+// One it has neither held nor answered may not have started, its bound not armed yet, which the
+// deadlines alone cannot tell from one whose answer was taken: the count of answered lookups
+// does. answered is the listener's count once the comment's lookups it does not hold are answered:
+// its count before the comment was posted (lookupCounts) and one for each such lookup. The counts
+// are read together, before the deadlines, so a lookup answered by that read has its bound pending
+// in the later one until its answer is taken. A move of fake to bound once this returns ends the
+// held lookups and no other. Its one bound is the test binary's deadline (testwait.Until), and
+// its failure prints what it last read.
+func awaitLookupsHeldAtTheirBound(t *testing.T, fake *clocktest.Fake, state *mentionListener, bound time.Time, held, answered int) {
+	t.Helper()
+	what := fmt.Sprintf("the listener to hold %d lookups and to have answered %d, no other lookup's bound pending at %s",
+		held, answered, bound.Format(time.RFC3339Nano))
+	testwait.Until(t, what, func() (string, bool) {
+		holding, took := state.lookupCounts()
+		armed := fake.Armed()
+		atBound := 0
+		for _, at := range armed {
+			if at.Equal(bound) {
+				atBound++
+			}
+		}
+		reading := fmt.Sprintf("the listener holds %d lookups and has answered %d; %d deadlines pending at the bound, of %v",
+			holding, took, atBound, armed)
+		return reading, holding == held && took == answered && atBound == held
+	})
+}
+
 // pastAnyRun is a lookup bound or a listener client window no test run reaches: a server built
 // with it leaves the end of each such call to the listener's answer, never to the machine's speed.
 const pastAnyRun = 24 * time.Hour
-
-// lookupBoundPastAnyRun is a comment's lookup bound (testServerOptions.mentionLookupBound) that
-// no run reaches for any target, so every lookup the listener answers counts as answered.
-func lookupBoundPastAnyRun(string) time.Duration { return pastAnyRun }
 
 // postMentionedCommentInBackground posts the comment as postMentionedComment does, on a goroutine
 // of its own, and answers the channel its response arrives on, for a test that waits for that
@@ -395,13 +465,14 @@ func allSent(attempts []model.CommentDelivery) bool {
 // The listener calls a mention's send makes - the recheck and the send itself, each up to the
 // listener client's window - run after the comment's response. A comment mentioning three
 // sessions whose sends are all held answers while they are held, with its attempts pending, and
-// they settle once the sends are released. The client's window here is past any run, so a held
-// send ends only when the test releases it: a comment that waited for its sends would not answer
-// at all, and no clock decides the verdict.
+// they settle once the sends are released. The server's clock is held (clocktest.Held), so no
+// window of the listener client's ends a held send: it ends only when the test releases it, a
+// comment that waited for its sends would not answer at all, and no clock decides the verdict.
 func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
-	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, envoyTimeout: pastAnyRun})
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	release := state.hold("s1", "s2", "s3")
 	defer release()
 	issue := createInteractionIssue(t, handler, "TEST", "Mentions after the answer", "before")
@@ -434,11 +505,15 @@ func TestMentionSendsRunAfterTheCommentHasAnswered(t *testing.T) {
 // One recipient gets the comments it is mentioned in in the order they were accepted, also when
 // one names it by role and the next by session: both resolve to the same session, and so to the
 // same lane. While the first comment's send is held, the second's attempt waits on that lane
-// under this process's claim, with its send not started.
+// under this process's claim, with its send not started: queued on s1's lane behind the first.
+// The server's clock is held (clocktest.Held), so the first comment's lookup of the role counts as
+// answered however late the listener's answer reaches it: a lookup its bound (mentionLookupTimeout)
+// cut short would key that send by the role's string, on a lane of its own.
 func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	release := state.hold("s1")
 	defer release()
 	issue := createInteractionIssue(t, handler, "TEST", "Mentions in order", "before")
@@ -458,6 +533,15 @@ func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testi
 	if sent := state.sent(); len(sent) != 1 {
 		t.Fatalf("sends while the first was still held = %#v, want the first alone", sent)
 	}
+	// The second comment's send was queued before its response (createCommentFor), and the
+	// goroutine serving s1's lane takes nothing more while the first send is held: so the send is
+	// on that lane, not started. A send queued on a lane of its own would have been taken by a
+	// goroutine of its own and started beside the first.
+	s1 := laneKey{recipient: "session:s1"}
+	lane, queued := queuedLane(served.mentions, second.ID)
+	if !queued || lane != s1 {
+		t.Fatalf("the second comment's send is queued %t, on lane %+v, want it queued on %+v behind the first", queued, lane, s1)
+	}
 
 	release()
 	settledCommentDeliveries(t, database, first.ID)
@@ -468,12 +552,29 @@ func TestMentionSendsReachOneRecipientInTheOrderItsCommentsWereAccepted(t *testi
 	}
 }
 
+// queuedLane is the lane sender holds the send of commentID on, not started, and whether it holds
+// one there.
+func queuedLane(sender *mentionSender, commentID string) (laneKey, bool) {
+	sender.mu.Lock()
+	defer sender.mu.Unlock()
+	for lane, sends := range sender.lanes {
+		for _, send := range sends {
+			if send.comment.ID == commentID {
+				return lane, true
+			}
+		}
+	}
+	return laneKey{}, false
+}
+
 // A recipient whose send is held - a slow or unanswering session - does not hold back the
-// sends to anyone else.
+// sends to anyone else. The server's clock is held (clocktest.Held), so no window of the listener
+// client's ends the held send before the test releases it.
 func TestABlockedMentionRecipientDoesNotHoldBackAnother(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
-	handler, database := newTargetedMessageHandler(t, listener.URL)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	handler, database := newTargetedMessageHandlerOn(t, listener.URL, clock)
 	release := state.hold("s1")
 	defer release()
 	issue := createInteractionIssue(t, handler, "TEST", "A slow recipient", "before")
@@ -503,14 +604,16 @@ func TestABlockedMentionRecipientDoesNotHoldBackAnother(t *testing.T) {
 
 // A comment's mention lookups all run at once, so its mentions cost the comment one listener
 // round trip rather than one each. The listener holds each session's first lookup until all three
-// have reached it, and the server's lookup bound and client window are past any run, so a comment
-// that looked its mentions up one after another would wait on its first lookup for good: the
-// comment answers only when the three lookups were in flight together, however loaded the machine.
+// have reached it, and the server's clock is held (clocktest.Held), so neither a lookup's bound
+// (mentionLookupTimeout) nor the listener client's window ever ends one: a comment that looked its
+// mentions up one after another would wait on its first lookup for good, and the comment answers
+// only when the three lookups were in flight together, however loaded the machine.
 func TestMentionLookupsOfOneCommentRunAtOnce(t *testing.T) {
 	t.Parallel()
 	var mu sync.Mutex
 	looked := map[string]bool{}
 	together := make(chan struct{})
+	clock := clocktest.Held()
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/"):
@@ -534,7 +637,7 @@ func TestMentionLookupsOfOneCommentRunAtOnce(t *testing.T) {
 					return
 				}
 			}
-			writeSessionRecord(t, w, senderTestSessions, session)
+			writeSessionRecordAt(t, w, senderTestSessions, session, clock.Now())
 		case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
 			_, _ = w.Write([]byte(`{"event_id":"mention-envelope","recipient":"s1"}`))
 		default:
@@ -543,9 +646,7 @@ func TestMentionLookupsOfOneCommentRunAtOnce(t *testing.T) {
 	}))
 	// A cleanup, not a defer: it runs once the test's context has ended, which lets a held lookup go.
 	t.Cleanup(listener.Close)
-	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastAnyRun, mentionLookupBound: lookupBoundPastAnyRun,
-	})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	issue := createInteractionIssue(t, handler, "TEST", "Concurrent lookups", "before")
 
 	answered := postMentionedCommentInBackground(t, handler, issue.Key, map[string]any{
@@ -582,32 +683,28 @@ type unansweredLookup struct {
 }
 
 // commentWithAnUnansweredLookup posts the comment lookup describes. It checks that the comment
-// answers while the listener still holds the lookup of lookup.hungPath - the listener answers it
-// only once letAnswer runs, after the response - with its attempt pending: with the mention
-// unresolved, or pinned to s1 when lookup.pinned. Then it lets the listener answer, waits for the
-// mention sender to send the attempt to s1, and runs the outbox until it has published
-// comment.created. The listener resolves every session of senderTestSessions, and role:reviewer
-// to s1.
+// answers once the bound of its lookup of lookup.hungPath (mentionLookupTimeout) has run out
+// while the listener still holds that lookup - the listener answers it only once letAnswer runs,
+// after the response - with its attempt pending: with the mention unresolved, or pinned to s1
+// when lookup.pinned. Then it lets the listener answer, waits for the mention sender to send the
+// attempt to s1, and runs the outbox until it has published comment.created. The listener
+// resolves every session of senderTestSessions, and role:reviewer to s1.
 //
-// Only the held lookup runs on production's bound (mentionLookupTimeout), which is what ends it
-// and lets the comment answer. Every other lookup of the comment, and the listener client's
-// window, are past any run: a lookup the listener answers always counts as answered, so whether
-// the mention is pinned is never the machine's speed, and a comment that waited for the held
-// lookup instead of its bound would not answer at all.
+// The server runs on a fake clock that stands still until the row moves it, so every lookup of
+// the comment arms production's bound for one moment, mentionLookupTimeout past the fake's, and
+// the listener client's window (envoy.CallWindow) further off. The row moves the fake to that
+// bound, and no further, once the listener holds the comment's lookups of lookup.hungPath and has
+// answered its other lookups, no bound of theirs pending, each answer taken
+// (awaitLookupsHeldAtTheirBound): the move ends the held lookups alone. So a lookup the listener
+// answers always counts as answered, whether the mention is pinned is never the machine's speed,
+// and a comment that waited for the held lookup instead of its bound would not answer at all.
 func commentWithAnUnansweredLookup(t *testing.T, lookup unansweredLookup) unansweredLookupComment {
 	t.Helper()
-	listener, state := newMentionListener(t)
+	clock := clocktest.New(time.Now())
+	listener, state := newMentionListenerOn(t, clock.Now)
 	letAnswer := state.holdLookups(lookup.hungPath)
 	defer letAnswer()
-	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastAnyRun,
-		mentionLookupBound: func(target string) time.Duration {
-			if listenerLookupPath(target) == lookup.hungPath {
-				return mentionLookupTimeout
-			}
-			return pastAnyRun
-		},
-	})
+	handler, database, _ := newTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	issue := createInteractionIssue(t, handler, "TEST", "An unanswered lookup", "before")
 	if lookup.route != "" {
 		if patched := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{
@@ -624,9 +721,30 @@ func commentWithAnUnansweredLookup(t *testing.T, lookup unansweredLookup) unansw
 		input["reply_to"] = decodeMentionedComment(t, root).ID
 	}
 
+	// The comment looks its mention up, and its route when the route is not that mention, all at
+	// once (resolveCommentDeliveries); held is how many of those lookups the listener holds, and
+	// lookupsAnswered its count of answered lookups once it has answered the others.
+	targets := []string{lookup.mention}
+	if lookup.route != "" && lookup.route != lookup.mention {
+		targets = append(targets, lookup.route)
+	}
+	held := 0
+	for _, target := range targets {
+		if listenerLookupPath(target) == lookup.hungPath {
+			held++
+		}
+	}
+	if held == 0 {
+		t.Fatalf("none of the comment's lookups %v is of %s, the path the listener holds", targets, lookup.hungPath)
+	}
+	bound := clock.Now().Add(mentionLookupTimeout)
+	_, lookupsAnswered := state.lookupCounts()
+	lookupsAnswered += len(targets) - held
 	answered := postMentionedCommentInBackground(t, handler, issue.Key, input)
+	awaitLookupsHeldAtTheirBound(t, clock, state, bound, held, lookupsAnswered)
+	clock.Set(bound)
 	created := decodeMentionedComment(t, testwait.Receive(t,
-		"the comment to answer while the listener holds its lookup of "+lookup.hungPath, answered))
+		"the comment to answer once the bound of its lookup of "+lookup.hungPath+" ran out, the listener still holding it", answered))
 	pinnedTo := func(sessionID *string) bool {
 		if lookup.pinned {
 			return sessionID != nil && *sessionID == "s1"
@@ -783,15 +901,17 @@ func TestARouteWhoseOwnLookupGoesUnansweredIsSuppressedForTheSessionItNames(t *t
 // A listener that answers no lookup at all delays a mentioned comment by one lookup bound
 // (mentionLookupTimeout), also on an issue whose route is not one of the comment's mentions: the
 // route's own lookup runs beside the mentions' lookups, not after them, so the two bounds do not
-// add up. A lookup takes its bound as it starts (commentLookupBound), and here that read waits
-// until both the mention's and the route's lookups have started, so both bounds run from the same
-// moment. A comment that looked the route up only after the mention's lookup ended would never
-// start the route's lookup while the mention's waits, and so would never answer, however fast or
-// slow the machine. The listener holds both lookups until after the response, so the comment
-// answered with neither answered.
+// add up. A lookup takes its bound as it starts (commentLookupBound), on the server's clock, a
+// fake that stands still until the row moves it: both bounds stand at one moment,
+// mentionLookupTimeout past the fake's, and the row moves the fake there only once the listener
+// holds both the mention's lookup and the route's (awaitLookupsHeldAtTheirBound). A comment that
+// looked the route up only after the mention's lookup ended would never have both held at once,
+// and so would never answer, however fast or slow the machine. The listener holds both lookups
+// until after the response, so the comment answered with neither answered.
 func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.New(time.Now())
+	listener, state := newMentionListenerOn(t, clock.Now)
 	letMentionAnswer := state.holdLookups("/v1/registry/s1")
 	defer letMentionAnswer()
 	letRouteAnswer := state.holdLookups("/v1/registry/s2")
@@ -799,23 +919,14 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 	var mu sync.Mutex
 	started := map[string]bool{}
 	reads := 0
-	together := make(chan struct{})
-	meet := sync.OnceFunc(func() { close(together) })
 	handler, database, _ := newTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: pastAnyRun,
+		envoyURL: listener.URL, clock: clock,
+		// Production's bound, counted as each lookup reads it.
 		mentionLookupBound: func(target string) time.Duration {
 			mu.Lock()
+			defer mu.Unlock()
 			started[target] = true
 			reads++
-			if reads == 2 {
-				meet()
-			}
-			mu.Unlock()
-			// A test that has ended lets the lookup go, so its cleanups do not wait on it.
-			select {
-			case <-together:
-			case <-t.Context().Done():
-			}
 			return mentionLookupTimeout
 		},
 	})
@@ -826,11 +937,16 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 		t.Fatalf("set the route: status=%d body=%s", patched.Code, patched.Body.String())
 	}
 
+	bound := clock.Now().Add(mentionLookupTimeout)
+	// The listener holds both of the comment's lookups and answers neither.
+	_, lookupsAnswered := state.lookupCounts()
 	answered := postMentionedCommentInBackground(t, handler, issue.Key, map[string]any{
 		"body": "Is anyone there?", "mentions": []map[string]any{{"target": "session:s1"}},
 	})
+	awaitLookupsHeldAtTheirBound(t, clock, state, bound, 2, lookupsAnswered)
+	clock.Set(bound)
 	created := decodeMentionedComment(t, testwait.Receive(t,
-		"the comment to answer, which it does only once the route's lookup started beside the mention's", answered))
+		"the comment to answer once the one bound its mention's and its route's held lookups share ran out", answered))
 	mu.Lock()
 	bounds, targets := reads, len(started)
 	mu.Unlock()
@@ -845,8 +961,90 @@ func TestAListenerThatAnswersNoLookupDelaysARoutedCommentByOneTimeoutAtMost(t *t
 	settledCommentDeliveries(t, database, created.ID)
 }
 
+// lapsedStore is a store on a database of the row's own (storetest.Open) whose every connection
+// judges a delivery claim on lapse, the lease it answers, rather than on model.DeliveryClaimLapse:
+// its pool (storetest.Reopened, closed after the row ends) opens each connection with
+// dispatch.delivery_claim_lapse as a startup parameter, which model.DeliveryClaimLapseInterval
+// reads. The separate pools store.Pool opens - the listener, lease and outbox pools among them -
+// copy that pool's configuration, so their connections carry it too. The row hands the store to its
+// server (testServerOptions.store), so the server, its mention sender, its delivery sweep and the
+// row's own reads all judge claims on the window the row sets. The lease is read back on the pool,
+// as the setting and through the predicates' own interval, before anything runs on the store.
+//
+// lapse is claimLapseSpans claimRunSpans, whole seconds as the span is, so no claim written in the
+// row lapses before the row ends, not even one the row moved back by claimAgeLiveThroughTheRun. It
+// is the window the row's claims are judged in: a claim the product wrote in the past is live
+// through it, an attempt aged past it is owed (ageAttempts), and a defect that judged a claim
+// lapsed as soon as it was written shows in the row.
+//
+// The setting is a startup parameter of a pool of the row's own rather than `alter database ...
+// set` on the clone: the pod's test role may not write a placeholder setting on a database, even
+// one it owns (`ERROR:  permission denied to set parameter "dispatch.delivery_claim_lapse"`). Nor
+// is it a session SET on a pooled connection, which a connection the pool opens later would not
+// carry.
+func lapsedStore(t *testing.T) (*store.Store, time.Duration) {
+	t.Helper()
+	lapse := claimLapseSpans * claimRunSpan(t)
+	seconds := int64(lapse / time.Second)
+	want := fmt.Sprintf("%d seconds", seconds)
+	lapsed := storetest.Reopened(t, storetest.Open(t), func(config *pgxpool.Config) {
+		config.ConnConfig.RuntimeParams[model.DeliveryClaimLapseSetting] = want
+	})
+	var setting string
+	var judged float64
+	if err := lapsed.Pool.QueryRow(context.Background(), `
+		select coalesce(current_setting('`+model.DeliveryClaimLapseSetting+`', true), ''),
+		       extract(epoch from `+model.DeliveryClaimLapseInterval+`)::float8
+	`).Scan(&setting, &judged); err != nil {
+		t.Fatalf("read the claim lease back on the row's own pool: %v", err)
+	}
+	if setting != want || judged != float64(seconds) {
+		t.Fatalf("the row's own pool reads %s = %q and judges claims on a lease of %v s, want %q and %d s",
+			model.DeliveryClaimLapseSetting, setting, judged, want, seconds)
+	}
+	return lapsed, lapse
+}
+
+// claimAgeLiveThroughTheRun is how far a row moves a claim back, on the database's clock, before a
+// refresh must judge it live on lapse, the lease lapsedStore answered: claimAgeSpans of the
+// claimLapseSpans claimRunSpans lapse is. The claim is then one span short of the lease, and a span
+// is no less than the time left in the row, so the refresh finds it live however long the row
+// takes. It is also older than half the lease, so a refresh that judged claims on half the lease or
+// a quarter of it reads this one lapsed, writes nothing, and the row fails. It is whole seconds, as
+// the span is, so a record moved back by it in Go (ageClaimAndRecord) still equals its row, which
+// Postgres moved back by the same seconds.
+func claimAgeLiveThroughTheRun(lapse time.Duration) time.Duration {
+	return lapse / claimLapseSpans * claimAgeSpans
+}
+
+// claimLapseSpans and claimAgeSpans are how many claimRunSpans a row's claim lease (lapsedStore)
+// and the age it moves a claim back by (claimAgeLiveThroughTheRun) are. The lease less the age is
+// one span, the row's whole run, and the age is more than half the lease.
+const claimLapseSpans, claimAgeSpans = 4, 3
+
+// claimRunSpan is the span a row's claim lease and claim ages are multiples of: the time left
+// until every wait of the row gives up (testwait.GiveUpAt), or pastAnyRun under -timeout 0, which
+// sets no such moment, rounded up to whole seconds. Nothing in the row is judged past that moment,
+// so a claim that is still live a span after the row began is live whenever the row judges it.
+// The span is at most an eighth of model.MentionSweepWindow (9 h, which no run takes), so every
+// lease and age a row writes stays inside the delivery sweep's window under any -timeout: the
+// oldest a row makes anything is an attempt aged a lease and a second (ageAttempts), four spans
+// and a second, and the sweep takes only an attempt created within model.MentionSweepWindow
+// (OwedMentionAttemptSQL). An eighth leaves that attempt half the window, more than a span, for
+// the row to run in; pastAnyRun (24 h) would age it 96 h back, out of the 72 h window, and the
+// sweep would send nothing.
+func claimRunSpan(t *testing.T) time.Duration {
+	t.Helper()
+	left := pastAnyRun
+	if end, bounded := testwait.GiveUpAt(t); bounded {
+		left = time.Until(end)
+	}
+	return min((left+time.Second-1)/time.Second*time.Second, model.MentionSweepWindow/8)
+}
+
 // ageAttempts moves the creation of the comments' attempts a claim lease and a second into the
-// past: the delivery sweep takes an attempt only once it has waited that long.
+// past - the lease the database judges claims on, the row's own on a lapsedStore: the delivery
+// sweep takes an attempt only once it has waited that long.
 func ageAttempts(t *testing.T, database *store.Store, commentIDs ...string) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
@@ -859,12 +1057,18 @@ func ageAttempts(t *testing.T, database *store.Store, commentIDs ...string) {
 
 // A process that stops with mention sends still queued leaves their attempts pending with no
 // claim. The next process's delivery sweep sends such an attempt once it has waited a claim
-// lease, and leaves alone one whose claim is live, which another process's sender holds.
+// lease, and leaves alone one whose claim is live, which another process's sender holds. That
+// claim is the database's now() when the row writes it, so it is in the past when the sweep judges
+// it, on a claim lease that outlasts the row (lapsedStore): the sweep reads it live however long
+// the row takes, and a sweep that read a claim lapsed as soon as it was written would send it.
 func TestTheSweepSendsAMentionAStoppedProcessLeftAndLeavesALiveClaimAlone(t *testing.T) {
 	t.Parallel()
 	listener, state := newMentionListener(t)
 	stopping, stop := context.WithCancel(t.Context())
-	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, lifetime: stopping})
+	lapsed, _ := lapsedStore(t)
+	handler, database, deps, _ := newRegisteredTestServer(t, testServerOptions{
+		store: lapsed, envoyURL: listener.URL, lifetime: stopping,
+	})
 	issue := createInteractionIssue(t, handler, "TEST", "Recovered mentions", "before")
 
 	// The process is stopping: the comments commit, and no send of theirs starts.
@@ -891,7 +1095,8 @@ func TestTheSweepSendsAMentionAStoppedProcessLeftAndLeavesALiveClaimAlone(t *tes
 	}
 	settled := waitForCommentDeliveries(t, database, stranded.ID, "the owed attempt sent", allSent)
 	stopNext()
-	restarted.waitBackground()
+	testwait.Returns(t, "the restarted process's background work (its sweep's send, its mention sender) to end once its lifetime ended",
+		restarted.waitBackground)
 
 	if settled[0].SessionID == nil || *settled[0].SessionID != "s1" {
 		t.Fatalf("the recovered attempt = %#v, want it sent to s1", settled)
@@ -922,7 +1127,8 @@ func TestARollingUpdatesSuccessorSendsTheMentionTheOldProcessAcceptedWhileDraini
 	successor := register(http.NewServeMux(), successorLifetime, deps)
 	defer func() {
 		stopSuccessor()
-		successor.waitBackground()
+		testwait.Returns(t, "the successor's background work (its sweep's send, its mention sender) to end once its lifetime ended",
+			successor.waitBackground)
 	}()
 
 	// SIGTERM: the old process's lifetime ends, and then its HTTP drain answers a comment.
@@ -951,11 +1157,25 @@ func TestARollingUpdatesSuccessorSendsTheMentionTheOldProcessAcceptedWhileDraini
 
 // A busy sender holds the claim of every send waiting on its lanes, so a sweep pass running
 // meanwhile leaves each of them to it and each reaches its recipient once, in the order its
-// comment was accepted.
+// comment was accepted. Every attempt of the lane, the send in flight's among them, is aged a claim
+// lease, so only their claims keep them from the sweep: the sweep's read of what is owed leaves
+// them out, and its pass takes none. Those claims are the ones the product wrote - the send in
+// flight's try's, and the queued sends' as their comments committed - and its refresh loop runs on
+// a fake no one moves (withMentionClaimRefreshOn), so nothing writes them again: each is in the past
+// when the sweep judges it, on a claim lease that outlasts the row (lapsedStore), so it is live
+// however long the row takes, and a sweep that read a claim lapsed as soon as it was written would
+// take it. The server's clock is held (clocktest.Held), so no window of the listener client's ends
+// the held send before the row releases it; a sweep pass that took one of the lane's sends would
+// wait on the held listener, which the shared wait ends by name.
 func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	lapsed, _ := lapsedStore(t)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
+		store: lapsed, envoyURL: listener.URL, clock: clock,
+	})
+	withMentionClaimRefreshOn(t, served, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A busy sender", "before")
 	release := state.hold("s1")
 	defer release()
@@ -973,12 +1193,27 @@ func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 			t.Fatalf("the attempt of %s behind the held send is not held by the sender", comment)
 		}
 	}
-	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
-		t.Fatalf("resume the owed deliveries: %v", err)
+	comments := append([]string{sending}, queued...)
+	ageAttempts(t, database, comments...)
+	owed, err := served.owedDeliveries(context.Background())
+	if err != nil {
+		t.Fatalf("read the owed deliveries: %v", err)
+	}
+	for _, delivery := range owed {
+		if slices.Contains(comments, delivery.commentID) {
+			t.Fatalf("the delivery sweep reads the attempt of %s owed while the busy sender holds it under a live claim (row %v)",
+				delivery.commentID, attemptClaimedAt(t, database, delivery.commentID, "session:s1"))
+		}
+	}
+	var resumed error
+	testwait.Returns(t, "the sweep pass to return while the lane's first send is held: it takes none of the busy sender's sends, so it waits on none of them",
+		func() { resumed = served.resumeOwedDeliveries(context.Background()) })
+	if resumed != nil {
+		t.Fatalf("resume the owed deliveries: %v", resumed)
 	}
 
 	release()
-	for _, comment := range append([]string{sending}, queued...) {
+	for _, comment := range comments {
 		if settled := settledCommentDeliveries(t, database, comment); !allSent(settled) {
 			t.Fatalf("comment %s attempts = %#v, want it sent", comment, settled)
 		}
@@ -992,11 +1227,14 @@ func TestTheSweepLeavesABusySendersUnstartedSendsToIt(t *testing.T) {
 // A mention past the sender's queue bound is not queued: the claim its attempt committed with is
 // given back, so the attempt is pending and unclaimed, and the delivery sweep, once the queue has
 // room and the attempt has waited a claim lease, sends it, once. The bound counts the send in
-// flight as well as the queued one (mentionSender.held), so a capacity of two holds both.
+// flight as well as the queued one (mentionSender.held), so a capacity of two holds both. The
+// server's clock is held (clocktest.Held), so no window of the listener client's ends the held
+// send before the row releases it.
 func TestAMentionPastTheQueueBoundIsSentOnceTheQueueDrains(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	served.mentions.mu.Lock()
 	served.mentions.capacity = 2
 	served.mentions.mu.Unlock()
@@ -1046,11 +1284,13 @@ func TestAMentionPastTheQueueBoundIsSentOnceTheQueueDrains(t *testing.T) {
 // (mentionSender.held), so a second mention, accepted while the first is in flight, is not
 // queued. The claim its attempt committed with is given back, so the attempt is pending and
 // unclaimed, and the delivery sweep sends it once it has waited a claim lease: once, after the
-// first.
+// first. The server's clock is held (clocktest.Held), so no window of the listener client's ends
+// the held send before the row releases it.
 func TestAQueueOfOneRefusesASecondSendWhileTheFirstIsInFlight(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
-	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL})
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{envoyURL: listener.URL, clock: clock})
 	served.mentions.mu.Lock()
 	served.mentions.capacity = 1
 	served.mentions.mu.Unlock()
@@ -1109,24 +1349,79 @@ func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 	}()
 	t.Cleanup(func() {
 		cancel()
-		<-stopped
+		testwait.Receive(t, "the outbox beside the test to return once cancelled", stopped)
 	})
 }
 
 // withMentionClaimRefresh gives served a mention sender that writes the claims of its queued sends
-// again every period, in place of the one register built, which uses mentionClaimRefresh (a third
-// of a claim lease). A test calls it before its first comment, while the sender it replaces holds
-// nothing, and the server's background wait waits the replacement out.
+// again every period on the real clock, in place of the one register built, which uses
+// mentionClaimRefresh (a third of a claim lease). A test calls it before its first comment, while
+// the sender it replaces holds nothing (joinRegisteredMentions), and the server's background wait
+// waits the replacement out.
 func withMentionClaimRefresh(t *testing.T, served *server, period time.Duration) {
 	t.Helper()
-	served.mentions.wait()
+	joinRegisteredMentions(t, served)
 	served.mentions = newMentionSender(served.lifetime, period, served.sendCommentMention,
 		served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
+}
+
+// withMentionClaimRefreshOn gives served a mention sender whose claim refreshes (keepClaims) run
+// every mentionClaimRefresh, production's, on refreshes, a fake the test holds, in place of the
+// one register built: a refresh comes only once the test moves refreshes to the one the loop
+// armed (clocktest.Fake.AwaitArmed), and on a fake the test never moves - clocktest.Held() - none
+// comes, so the only refreshes that run are the ones the test makes itself (refreshHeldClaims). A
+// test calls it before its first comment, as it calls withMentionClaimRefresh.
+func withMentionClaimRefreshOn(t *testing.T, served *server, refreshes *clocktest.Fake) {
+	t.Helper()
+	joinRegisteredMentions(t, served)
+	served.mentions = newMentionSenderOn(served.lifetime, mentionClaimRefresh, refreshes, served.sendCommentMention,
+		served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
+}
+
+// joinRegisteredMentions stops the mention sender served runs and waits for its lanes and its
+// claim refresh to return, so a test can put a sender of its own in its place. A test calls it
+// before its first comment, while that sender holds nothing; its one bound is the test binary's
+// deadline (testwait.Returns).
+func joinRegisteredMentions(t *testing.T, served *server) {
+	t.Helper()
+	testwait.Returns(t, "the mention sender register built to stop, its lanes and its claim refresh returned, before it is replaced",
+		served.mentions.wait)
 }
 
 // rereadNone is the reread of a fake mention sender whose refresh never fails, so the sender never
 // asks it: it answers no row's claim as the sender's.
 func rereadNone(context.Context, []mentionClaim) ([]mentionClaim, error) { return nil, nil }
+
+// fakeMentionClock is a fake for a mention sender's own clocks - its parks (mentionSender.clock)
+// or its claim refreshes (withMentionClaimRefreshOn): its timers fire, and what it stamps ages,
+// only as the test moves it.
+func fakeMentionClock() *clocktest.Fake {
+	return clocktest.New(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC))
+}
+
+// newMentionSenderOnHeld is a mention sender with the test's stand-ins for its four statements,
+// whose claim refreshes tick every mentionClaimRefresh on a held fake no test moves
+// (newMentionSenderOn, clocktest.Held): none runs but the ones a test makes itself
+// (refreshHeldClaims), and none arms a timer on a fake the test moves the sender's parks on.
+func newMentionSenderOnHeld(
+	lifetime context.Context,
+	send func(context.Context, mentionSend) (mentionSend, bool),
+	refresh func(context.Context, []mentionClaim) ([]mentionClaim, error),
+	reread func(context.Context, []mentionClaim) ([]mentionClaim, error),
+	release func(context.Context, []mentionClaim) error,
+) *mentionSender {
+	return newMentionSenderOn(lifetime, mentionClaimRefresh, clocktest.Held(), send, refresh, reread, release)
+}
+
+// stopMentionSender ends sender's lifetime with stop and waits, through the shared wait, for its
+// lanes - each logging its late WARNs as its sends leave - and its claim refresh to return
+// (mentionSender.wait): a send the test holds in flight would hold that wait. A second call stops
+// nothing more and returns at once.
+func stopMentionSender(t testing.TB, stop context.CancelFunc, sender *mentionSender) {
+	t.Helper()
+	stop()
+	testwait.Returns(t, "the mention sender's lanes and its claim refresh to return once its lifetime ended", sender.wait)
+}
 
 // queuedAndInFlight is how many sends sender holds on its lanes, not started yet, and how many it
 // holds in flight.
@@ -1175,24 +1470,36 @@ func ageQueuedClaims(t *testing.T, database *store.Store, sender *mentionSender,
 	}
 }
 
-// awaitRefreshedClaims waits until every comment's attempt for target is under a claim written in
-// the last 5 s: the sender's refresh loop has written the claims it holds again. Its one bound is
-// the test binary's deadline (testwait.UntilPolling), and its failure prints how many of the
-// attempts were under a claim written again when it last read them.
-func awaitRefreshedClaims(t *testing.T, database *store.Store, commentIDs []string, target string) {
+// awaitRefreshedClaims waits until every comment's attempt for target is under a claim a statement
+// wrote at or after since, a moment read off the database's clock (databaseNow) before the
+// refresh the caller waits for: the sender's refresh loop has written the claims it holds again
+// (refreshedClaims). Its one bound is the test binary's deadline (testwait.Until), and its
+// failure prints how many of the attempts were under a claim written again when it last read them.
+func awaitRefreshedClaims(t *testing.T, database *store.Store, commentIDs []string, target string, since time.Time) {
 	t.Helper()
-	what := fmt.Sprintf("the sender's refresh loop to write the claims of the %d queued attempts again (the attempts under a claim written again)", len(commentIDs))
-	testwait.UntilPolling(t, 10*time.Millisecond, what, func() (int, bool) {
-		var refreshed int
-		if err := database.Pool.QueryRow(context.Background(), `
-			select count(*) from comment_deliveries
-			where comment_id = any($1::uuid[]) and target = $2 and attempt = 1 and state = 'pending'
-			  and claimed_at > now() - interval '5 seconds'
-		`, commentIDs, target).Scan(&refreshed); err != nil {
-			t.Fatalf("read the claims on the queued attempts: %v", err)
-		}
-		return refreshed, refreshed == len(commentIDs)
+	what := fmt.Sprintf("the sender's refresh loop to write the claims of the %d queued attempts again, at or after %s on the database's clock",
+		len(commentIDs), since.Format(time.RFC3339Nano))
+	testwait.Until(t, what, func() (string, bool) {
+		refreshed := refreshedClaims(t, database, commentIDs, target, since)
+		return fmt.Sprintf("%d of the %d attempts under a claim written again", refreshed, len(commentIDs)),
+			refreshed == len(commentIDs)
 	})
+}
+
+// refreshedClaims is how many of the comments' attempts for target are pending under a claim a
+// statement wrote at or after since: written since then. A statement stamps the claims it writes
+// with its transaction's now(), so no time that passes after the write moves one out.
+func refreshedClaims(t *testing.T, database *store.Store, commentIDs []string, target string, since time.Time) int {
+	t.Helper()
+	var refreshed int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select count(*) from comment_deliveries
+		where comment_id = any($1::uuid[]) and target = $2 and attempt = 1 and state = 'pending'
+		  and claimed_at >= $3
+	`, commentIDs, target, since).Scan(&refreshed); err != nil {
+		t.Fatalf("read the claims on the queued attempts: %v", err)
+	}
+	return refreshed
 }
 
 // postMentionOfS1 posts a comment on the issue mentioning s1 and answers its id.
@@ -1205,28 +1512,44 @@ func postMentionOfS1(t *testing.T, handler http.Handler, issueKey, body string) 
 
 // A recipient's comments reach it in the order they were accepted however long its first send is
 // held. The comments behind that send wait on the recipient's lane under the claim their attempts
-// committed with, and the sender's refresh loop (keepClaims) writes each of those claims again
-// before it lapses, so a lane held longer than a claim lease keeps them: a delivery sweep pass
-// that runs while every attempt is old enough to be owed takes none of them and sends nothing
-// past the send in flight. The claims age to fifteen seconds short of a lease, which leaves the
-// refresh loop, ticking every 20 ms here, fifteen seconds to write them again, so a refresh a
-// loaded machine runs late still lands: one a lease old with no refresh committed has lapsed, and
-// the refresh no longer writes it (refreshMentionClaims), which
-// TestALostRefreshNeverRevivesALapsedClaim covers.
+// committed with, and the sender's refresh loop (keepClaims) writes each of those claims again, so
+// a lane held longer than a claim lease keeps them: a delivery sweep pass that runs while every
+// queued attempt is old enough to be owed takes none of them and sends nothing past the send in
+// flight. The refresh loop runs every mentionClaimRefresh on a fake the row holds
+// (withMentionClaimRefreshOn), which the row moves to the refresh the loop armed: no claim is
+// written again before that move, and each is after it, by a statement the row reads as written at
+// or after a moment of the database's clock read before the move (awaitRefreshedClaims).
+//
+// Every claim the refresh and the sweep judge is one the product wrote: the queued sends' as their
+// comments committed, the ones the refresh writes again, and the send in flight's, which its try
+// took. Before the refresh the row moves the queued sends' claims back on the database's clock
+// (ageQueuedClaims), by three of the four spans of the row's time left that its own lease is
+// (lapsedStore, claimAgeLiveThroughTheRun): each is then a span short of the lease, so the refresh
+// finds it live however long the row takes, and a refresh that judged claims on half the lease or a
+// quarter of it reads them lapsed, writes none, and fails the row. Every claim the sweep judges is
+// in the past when it judges it, on that same lease, so a sweep that judged a claim lapsed as soon
+// as it was written fails the row too. That a lapsed claim is not written again is
+// TestALostRefreshNeverRevivesALapsedClaim's, and that a sweep takes the queued sends of a lane
+// whose claims lapsed is the row below's. The server's clock is held (clocktest.Held), so no window
+// of the listener client's ends the stalled send before the row releases it.
 func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
+	lapsed, lapse := lapsedStore(t)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: 30 * time.Second,
+		store: lapsed, envoyURL: listener.URL, clock: clock,
 	})
-	withMentionClaimRefresh(t, served, 20*time.Millisecond)
+	refreshes := fakeMentionClock()
+	began := refreshes.Now()
+	withMentionClaimRefreshOn(t, served, refreshes)
 	issue := createInteractionIssue(t, handler, "TEST", "A held lane", "before")
 	reached, release := state.stall("s1")
 	defer release()
 
 	// The first comment's send is at the listener, which has not taken it: s1 holds no copy yet.
 	sending := postMentionOfS1(t, handler, issue.Key, "first")
-	<-reached
+	testwait.Receive(t, "the first comment's send to reach the listener, which stalls it", reached)
 	queued := []string{
 		postMentionOfS1(t, handler, issue.Key, "second"),
 		postMentionOfS1(t, handler, issue.Key, "third"),
@@ -1237,12 +1560,24 @@ func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 		}
 	}
 	// The lane has now been held longer than a claim lease: every attempt was opened that long
-	// ago, and the claims the sender took on the sends waiting on it were last written all but a
-	// lease ago, so they lapse within fifteen seconds unless the refresh writes them again.
+	// ago, the send in flight's among them, and the claims on the queued sends were last written
+	// all but a span of the lease ago: a refresh that judges them on the whole lease writes them
+	// again, and one that judged them on half of it or less would not. They were written before
+	// since, so only the claims the refresh writes at or after since decide the sweep.
 	comments := append([]string{sending}, queued...)
 	ageAttempts(t, database, comments...)
-	ageQueuedClaims(t, database, served.mentions, model.DeliveryClaimLapse-15*time.Second)
-	awaitRefreshedClaims(t, database, queued, "session:s1")
+	ageQueuedClaims(t, database, served.mentions, claimAgeLiveThroughTheRun(lapse))
+	since := databaseNow(t, database.Pool)
+	refresh := refreshes.AwaitArmed(t, "the sender's first claim refresh", 1)
+	if want := began.Add(mentionClaimRefresh); len(refresh) != 1 || !refresh[0].Equal(want) {
+		t.Fatalf("the sender's refresh loop armed %v, want its first refresh alone, at %v", refresh, want)
+	}
+	if refreshed := refreshedClaims(t, database, queued, "session:s1", since); refreshed != 0 {
+		t.Fatalf("%d of the %d queued claims were written again before the refresh loop's clock reached its refresh",
+			refreshed, len(queued))
+	}
+	refreshes.Set(refresh[0])
+	awaitRefreshedClaims(t, database, queued, "session:s1", since)
 	if err := served.resumeOwedDeliveries(context.Background()); err != nil {
 		t.Fatalf("resume the owed deliveries: %v", err)
 	}
@@ -1265,18 +1600,20 @@ func TestAHeldLaneKeepsItsQueuedCommentsInOrderThroughASweep(t *testing.T) {
 // the send still in flight, out of the order the comments were accepted.
 func TestASweepTakesTheQueuedMentionsOfALaneWhoseClaimsLapsed(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: 30 * time.Second,
+		envoyURL: listener.URL, clock: clock,
 	})
-	// A sender whose refresh cannot tick while the test runs: nothing writes its claims again.
-	withMentionClaimRefresh(t, served, time.Hour)
+	// A sender whose refresh never comes: its loop runs on a fake no one moves, so nothing writes
+	// its claims again.
+	withMentionClaimRefreshOn(t, served, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A lapsed lane", "before")
 	reached, release := state.stall("s1")
 	defer release()
 
 	sending := postMentionOfS1(t, handler, issue.Key, "first")
-	<-reached
+	testwait.Receive(t, "the first comment's send to reach the listener, which stalls it", reached)
 	queued := []string{
 		postMentionOfS1(t, handler, issue.Key, "second"),
 		postMentionOfS1(t, handler, issue.Key, "third"),
@@ -1319,18 +1656,20 @@ func TestASweepTakesTheQueuedMentionsOfALaneWhoseClaimsLapsed(t *testing.T) {
 // and the delivery sweep leaves it alone. The repeat queues no second send.
 func TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: 30 * time.Second,
+		envoyURL: listener.URL, clock: clock,
 	})
-	// Only the refreshes this test makes itself run.
-	withMentionClaimRefresh(t, served, time.Hour)
+	// Only the refreshes this test makes itself run: the sender's own loop runs on a fake no one
+	// moves.
+	withMentionClaimRefreshOn(t, served, clocktest.Held())
 	issue := createInteractionIssue(t, handler, "TEST", "A repeated comment", "before")
 	reached, release := state.stall("s1")
 	defer release()
 
 	postMentionOfS1(t, handler, issue.Key, "first")
-	<-reached
+	testwait.Receive(t, "the first comment's send to reach the listener, which stalls it", reached)
 	keyed := map[string]any{"body": "second", "mentions": []map[string]any{{"target": "session:s1"}}}
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	queued := decodeMentionedComment(t,
@@ -1373,16 +1712,17 @@ func TestAKeyedRepeatOfAQueuedMentionLeavesTheSenderHoldingTheNewClaim(t *testin
 // the recipient is handed one copy, the Retry's.
 func TestARetryWhileTheFirstAttemptIsQueuedLeavesTheRecipientOneCopy(t *testing.T) {
 	t.Parallel()
-	listener, state := newMentionListener(t)
+	clock := clocktest.Held()
+	listener, state := newMentionListenerOn(t, clock.Now)
 	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
-		envoyURL: listener.URL, envoyTimeout: 30 * time.Second,
+		envoyURL: listener.URL, clock: clock,
 	})
 	issue := createInteractionIssue(t, handler, "TEST", "A retried mention", "before")
 	reached, release := state.stall("s1")
 	defer release()
 
 	postMentionOfS1(t, handler, issue.Key, "first")
-	<-reached
+	testwait.Receive(t, "the first comment's send to reach the listener, which stalls it", reached)
 	retried := postMentionOfS1(t, handler, issue.Key, "retried")
 	if !claimedPending(t, database, retried, "session:s1") {
 		t.Fatal("the attempt waiting on the held lane is not held by the sender")
@@ -1440,7 +1780,8 @@ func TestTheMentionDrainGivesBackItsClaimsAfterItsSendContextIsCancelled(t *test
 	started, finish := make(chan struct{}), make(chan struct{})
 	var released []mentionClaim
 	var releaseErr error
-	sender := newMentionSender(lifetime, time.Hour,
+	// The sender's claim refresh runs on a fake no one moves, so none runs beside the drain.
+	sender := newMentionSenderOnHeld(lifetime,
 		func(context.Context, mentionSend) (mentionSend, bool) {
 			close(started)
 			<-finish
@@ -1462,7 +1803,7 @@ func TestTheMentionDrainGivesBackItsClaimsAfterItsSendContextIsCancelled(t *test
 		comment: model.Comment{ID: "in flight"}, mention: ResolvedMention{Target: "session:s1"},
 		attempt: 1, claimed: time.Now(),
 	})
-	<-started
+	testwait.Receive(t, "the send in flight to reach the stand-in send", started)
 	sender.enqueue(context.Background(), queued)
 
 	// SIGTERM, then a stop that takes longer than the drain: the sends' context is cancelled
@@ -1470,7 +1811,8 @@ func TestTheMentionDrainGivesBackItsClaimsAfterItsSendContextIsCancelled(t *test
 	stop()
 	sender.cancel()
 	close(finish)
-	sender.wait()
+	testwait.Returns(t, "the mention sender to drain once its send in flight finished: its lane and its claim refresh returned, "+
+		"the claim of the send it never started given back", sender.wait)
 
 	if releaseErr != nil {
 		t.Fatalf("the drain released the claims on a context that was already %v, want a live one", releaseErr)

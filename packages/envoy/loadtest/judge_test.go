@@ -31,30 +31,29 @@ func histObs(delta map[string]float64, metric string, labels map[string]string, 
 		}
 		return m
 	}
+	// The series keys do not depend on the latency, so build them once, not per observation.
+	bucketKeys := make([]string, len(metrics.LimitBuckets))
+	for i, b := range metrics.LimitBuckets {
+		bucketKeys[i] = metricKey(metric+"_bucket", withLE(leStr(b)))
+	}
+	infKey := metricKey(metric+"_bucket", withLE("+Inf"))
+	countKey := metricKey(metric+"_count", labels)
+	sumKey := metricKey(metric+"_sum", labels)
 	for _, lat := range latencies {
-		for _, b := range metrics.LimitBuckets {
+		for i, b := range metrics.LimitBuckets {
 			if lat <= b {
-				delta[metricKey(metric+"_bucket", withLE(leStr(b)))]++
+				delta[bucketKeys[i]]++
 			}
 		}
-		delta[metricKey(metric+"_bucket", withLE("+Inf"))]++
-		delta[metricKey(metric+"_count", labels)]++
-		delta[metricKey(metric+"_sum", labels)] += lat
+		delta[infKey]++
+		delta[countKey]++
+		delta[sumKey] += lat
 	}
 }
 
 // httpObs adds HTTP request observations of one (method, route, code).
 func httpObs(delta map[string]float64, method, route, code string, latencies ...float64) {
 	histObs(delta, httpDurationMetric, map[string]string{"method": method, "route": route, "code": code}, latencies...)
-}
-
-// repeat is n copies of v.
-func repeat(v float64, n int) []float64 {
-	s := make([]float64, n)
-	for i := range s {
-		s[i] = v
-	}
-	return s
 }
 
 // subMaps is a minus b over every key.
@@ -71,24 +70,16 @@ func subMaps(a, b map[string]float64) map[string]float64 {
 	return out
 }
 
-// snapshotScrape is a scrape at at carrying the cumulative series an absolute snapshot built from
-// zero gives.
-func snapshotScrape(at time.Time, build func(delta map[string]float64)) processScrape {
-	series := map[string]float64{}
-	build(series)
-	return processScrape{At: at, Series: series}
-}
-
 var winStart = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 
 // Two processes, each pre-existing at the window's start, sum per bucket: the window's delta is the
 // sum over the two of each process's last scrape minus its first.
 func TestTwoUnequalProcessesSumPerBucket(t *testing.T) {
 	labelsA := func(d map[string]float64, count int, lat float64) {
-		httpObs(d, "GET", "/api/v1/issues/{key}", "2xx", repeat(lat, count)...)
+		httpObs(d, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{lat}, count)...)
 	}
 	labelsB := func(d map[string]float64, count int, lat float64) {
-		httpObs(d, "GET", "/api/v1/search", "2xx", repeat(lat, count)...)
+		httpObs(d, "GET", "/api/v1/search", "2xx", slices.Repeat([]float64{lat}, count)...)
 	}
 	aFirst := map[string]float64{}
 	labelsA(aFirst, 10, 0.1)
@@ -133,7 +124,7 @@ func TestTwoUnequalProcessesSumPerBucket(t *testing.T) {
 func TestACounterResetStartsANewProcess(t *testing.T) {
 	scrape := func(count int) processScrape {
 		d := map[string]float64{}
-		httpObs(d, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, count)...)
+		httpObs(d, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, count)...)
 		return processScrape{Series: d}
 	}
 	procs := groupByProcess("10.0.0.1:8080", []processScrape{scrape(10), scrape(20), scrape(5), scrape(8)})
@@ -149,9 +140,9 @@ func TestACounterResetStartsANewProcess(t *testing.T) {
 // still computed, but the measures it feeds are unmeasured.
 func TestALostScrapeIsUnmeasuredNotZero(t *testing.T) {
 	first := map[string]float64{}
-	httpObs(first, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 10)...)
+	httpObs(first, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 10)...)
 	last := map[string]float64{}
-	httpObs(last, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 30)...)
+	httpObs(last, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 30)...)
 	procs := []dispatchProcess{{
 		Address: "10.0.0.1:8080",
 		Scrapes: []processScrape{
@@ -173,11 +164,11 @@ func TestALostScrapeIsUnmeasuredNotZero(t *testing.T) {
 // incoming one scraped from its start sum to a measured window whose counts equal what was sent.
 func TestAFullyObservedRolloutGivesAVerdict(t *testing.T) {
 	outFirst := map[string]float64{}
-	httpObs(outFirst, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 100)...)
+	httpObs(outFirst, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	outFinal := map[string]float64{}
-	httpObs(outFinal, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 150)...) // 50 more in the window
+	httpObs(outFinal, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 150)...) // 50 more in the window
 	inLast := map[string]float64{}
-	httpObs(inLast, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 40)...) // 40 from its start
+	httpObs(inLast, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 40)...) // 40 from its start
 
 	procs := []dispatchProcess{
 		{Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: outFinal, Complete: true},
@@ -203,7 +194,7 @@ func TestAFullyObservedRolloutGivesAVerdict(t *testing.T) {
 // request measures are unmeasured.
 func TestARolloutWithAMissingIntervalIsUnmeasured(t *testing.T) {
 	outFirst := map[string]float64{}
-	httpObs(outFirst, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 100)...)
+	httpObs(outFirst, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	procs := []dispatchProcess{{
 		Address: "10.0.0.1:8080", Ended: true, // ended with no Final
 		Scrapes: []processScrape{{At: winStart, Series: outFirst}},
@@ -211,6 +202,25 @@ func TestARolloutWithAMissingIntervalIsUnmeasured(t *testing.T) {
 	got := sampleWindow(winStart, procs, judgeScrapeInterval)
 	if !got.Unmeasured {
 		t.Fatal("an outgoing process with no final line must be unmeasured")
+	}
+}
+
+// A process up before the window with a complete final metrics log but no good scrape must mark the
+// window unmeasured, not panic indexing good[0].
+func TestAPreexistingProcessWithNoScrapeIsUnmeasured(t *testing.T) {
+	outFinal := map[string]float64{}
+	httpObs(outFinal, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 50)...)
+	procs := []dispatchProcess{{
+		Address: "10.0.0.1:8080", Ended: true, Final: &finalMetrics{Series: outFinal, Complete: true},
+		// up before the window (StartTime zero), and every scrape failed (nil Series).
+		Scrapes: []processScrape{{At: winStart}},
+	}}
+	got := sampleWindow(winStart, procs, judgeScrapeInterval)
+	if !got.Unmeasured {
+		t.Fatal("a pre-existing process with no good scrape must be unmeasured")
+	}
+	if got.Reason != "a process at 10.0.0.1:8080 had no scrape" {
+		t.Errorf("reason = %q, want the had-no-scrape reason", got.Reason)
 	}
 }
 
@@ -223,11 +233,11 @@ func TestFramesWithLostStampsAtTheWindowsEndFailTheLine(t *testing.T) {
 	// After the drain the last scrape holds the window's last frames observed at +Inf (lost
 	// stamps): 60 of them, so more than 1% are above 1 s.
 	afterDrain := map[string]float64{}
-	histObs(afterDrain, liveDeliveryMetric, socket, repeat(0.1, 1000)...)
-	histObs(afterDrain, liveDeliveryMetric, socket, repeat(unstampedSecondsTest, 60)...)
+	histObs(afterDrain, liveDeliveryMetric, socket, slices.Repeat([]float64{0.1}, 1000)...)
+	histObs(afterDrain, liveDeliveryMetric, socket, slices.Repeat([]float64{unstampedSecondsTest}, 60)...)
 	// At the window's end, without the drain, those frames are not yet observed.
 	atEnd := map[string]float64{}
-	histObs(atEnd, liveDeliveryMetric, socket, repeat(0.1, 1000)...)
+	histObs(atEnd, liveDeliveryMetric, socket, slices.Repeat([]float64{0.1}, 1000)...)
 
 	drained := sampleWindow(winStart, []dispatchProcess{{
 		Address: "10.0.0.1:8080", Unstamped: 60,
@@ -262,14 +272,14 @@ func TestEveryLimitIsABucketBound(t *testing.T) {
 		for _, kind := range []routeKind{kindRead, kindWrite} {
 			p95, p99 := percentileLimitsFor(family, kind)
 			for _, limit := range []float64{p95, p99} {
-				if !slices.Contains(judgeLimitBuckets, limit) {
+				if !slices.Contains(metrics.LimitBuckets, limit) {
 					t.Errorf("family %s %s limit %g is not a bucket bound", family, kind, limit)
 				}
 			}
 		}
 	}
 	for _, limit := range []float64{liveDeliveryLimit} {
-		if !slices.Contains(judgeLimitBuckets, limit) {
+		if !slices.Contains(metrics.LimitBuckets, limit) {
 			t.Errorf("live delivery limit %g is not a bucket bound", limit)
 		}
 	}
@@ -307,11 +317,11 @@ func TestJudgeVerdictTable(t *testing.T) {
 	// A read family's p95 at its 0.3 s limit: 95 of 100 at 0.1 s pass; 94 of 100 with 6 at 0.4 s
 	// (one bucket over 0.3) fail; an empty window is unmeasured.
 	passDelta := map[string]float64{}
-	httpObs(passDelta, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 95)...)
-	httpObs(passDelta, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.5, 5)...)
+	httpObs(passDelta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 95)...)
+	httpObs(passDelta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.5}, 5)...)
 	failDelta := map[string]float64{}
-	httpObs(failDelta, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 94)...)
-	httpObs(failDelta, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.4, 6)...)
+	httpObs(failDelta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 94)...)
+	httpObs(failDelta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.4}, 6)...)
 
 	id95 := "family.issue-read.read.p95"
 	pass := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: passDelta}, Families: []routeClass{readClass}})
@@ -395,7 +405,7 @@ func TestJudgePrioritiesForms(t *testing.T) {
 			delta := map[string]float64{}
 			observe := func(api, form, code string, n int, latency float64) {
 				histObs(delta, accesslog.PrioritiesRequestDurationMetric,
-					map[string]string{"api": api, "form": form, "code": code}, repeat(latency, n)...)
+					map[string]string{"api": api, "form": form, "code": code}, slices.Repeat([]float64{latency}, n)...)
 			}
 			for _, labels := range forms {
 				if labels != [2]string{row.api, row.form} {
@@ -464,8 +474,8 @@ func TestOnlyTheGlobalErrorLimitFails(t *testing.T) {
 		{"GET", "/api/v1/issues/{key}"},          // issue-read
 		{"GET", "/api/v1/issues/{key}/comments"}, // comments
 	} {
-		httpObs(delta, route.method, route.route, "2xx", repeat(0.1, 9991)...)
-		httpObs(delta, route.method, route.route, "5xx", repeat(0.1, 9)...)
+		httpObs(delta, route.method, route.route, "2xx", slices.Repeat([]float64{0.1}, 9991)...)
+		httpObs(delta, route.method, route.route, "5xx", slices.Repeat([]float64{0.1}, 9)...)
 	}
 	measures := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, Families: []routeClass{
 		{familyIssueRead, kindRead}, {familyComments, kindRead},
@@ -484,7 +494,7 @@ func TestOnlyTheGlobalErrorLimitFails(t *testing.T) {
 // A route of exactly 1,000 a day is not judged on its own; one of 1,001 is.
 func TestARouteOf1000ADayIsNotJudgedAloneAndOf1001Is(t *testing.T) {
 	delta := map[string]float64{}
-	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 100)...)
+	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	just1000 := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, RouteDaily: map[string]int64{"GET /api/v1/issues/{key}": 1000}})
 	if hasMeasure(just1000, "route.GET /api/v1/issues/{key}.p95") {
 		t.Error("a route of 1,000 a day is not judged on its own")
@@ -559,9 +569,9 @@ func measureByID(t *testing.T, measures []measure, id string) measure {
 // replay's offered/sent/answered/dropped per entry.
 func TestJudgeReportsTheR3DiagnosticsUngated(t *testing.T) {
 	delta := map[string]float64{}
-	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 998)...)
-	httpObs(delta, "GET", "/api/v1/issues/{key}", "5xx", repeat(0.1, 2)...)
-	histObs(delta, poolAcquireMetric, map[string]string{"pool": "requests"}, repeat(0.01, 50)...)
+	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 998)...)
+	httpObs(delta, "GET", "/api/v1/issues/{key}", "5xx", slices.Repeat([]float64{0.1}, 2)...)
+	histObs(delta, poolAcquireMetric, map[string]string{"pool": "requests"}, slices.Repeat([]float64{0.01}, 50)...)
 	outbox := 3.5
 	readOps, writeOps := 1200.0, 800.0
 	in := judgeInput{
@@ -612,7 +622,7 @@ func TestJudgeReportsTheR3DiagnosticsUngated(t *testing.T) {
 }
 
 // series.agreement gives the series' p95 beside the exact p95 of the copy's own request lines of
-// the window for the family, read from the step's dispatch-requests.log.
+// the window for the family, read from the Dispatch pods' request lines (slog text).
 func TestSeriesAgreementReadsTheCopysRequestLines(t *testing.T) {
 	// Two request lines of the issue read, at 100 ms and 300 ms: the nearest-rank p95 of the two
 	// is the 300 ms line, 0.3 s.
@@ -626,7 +636,7 @@ func TestSeriesAgreementReadsTheCopysRequestLines(t *testing.T) {
 		t.Fatalf("the request-line p95 of issue-read is %g s, want 0.3 (the 300 ms line)", got)
 	}
 	delta := map[string]float64{}
-	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", repeat(0.1, 100)...)
+	httpObs(delta, "GET", "/api/v1/issues/{key}", "2xx", slices.Repeat([]float64{0.1}, 100)...)
 	ms := runJudgeMeasures(judgeInput{Window: windowSeries{Delta: delta}, RequestLineP95: byFamily})
 	m := measureByID(t, ms, "series.agreement.issue-read.p95")
 	if m.Gated || m.Value == nil {

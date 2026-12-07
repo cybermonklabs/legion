@@ -536,7 +536,7 @@ func runPGStatements(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := writePGJSON(*out, f); err != nil {
+	if err := writeIndentedJSON(*out, f); err != nil {
 		return err
 	}
 	lg.Printf("wrote %s: %d statements and %d lock waits of %s over %.0f s, from %d samples (%d failed)",
@@ -608,7 +608,7 @@ func runPGSize(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := writePGJSON(*out, f); err != nil {
+	if err := writeIndentedJSON(*out, f); err != nil {
 		return err
 	}
 	fmt.Fprintf(os.Stderr, "loadgen pg-size: wrote %s: %s of %s is %d bytes (%.0f MiB)\n",
@@ -640,16 +640,6 @@ func pgSizeRecord(path, phase, database string, size int64, at time.Time) (pgSiz
 	return f, nil
 }
 
-// writePGJSON writes one of these files: indented JSON with a final newline, as every other file
-// of a step directory is written.
-func writePGJSON(path string, v any) error {
-	b, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(path, append(b, '\n'), 0o644)
-}
-
 // --- the window read of pg_stat_statements (Part D of dispatch://INFRA-7159's plan) -------------
 //
 // The judge's statements diagnostic is a window read: every row of pg_stat_statements for the
@@ -677,11 +667,14 @@ type pgStatementReading struct {
 var pgStatementColumnsCSV = []string{"queryid", "calls", "total_exec_time", "rows", "shared_blks_read", "shared_blks_hit", "query"}
 
 // pgStatementsWindowQuery is the read of every row of pg_stat_statements for the current database,
-// with no limit, so both edges of the window read the same population.
+// with no limit, so both edges of the window read the same population. pg_stat_statements holds one
+// row per (userid, dbid, queryid, toplevel), so the read sums by queryid to a single row per
+// statement; a statement run by two roles or at both levels is one row, not several.
 func pgStatementsWindowQuery() string {
-	return "select queryid, calls, total_exec_time, rows, shared_blks_read, shared_blks_hit, left(query, " +
+	return "select queryid, sum(calls) as calls, sum(total_exec_time) as total_exec_time, sum(rows) as rows, " +
+		"sum(shared_blks_read) as shared_blks_read, sum(shared_blks_hit) as shared_blks_hit, left(min(query), " +
 		strconv.Itoa(pgStatementTextMax) + ") as query\nfrom " + pgStatementsExtension +
-		"\nwhere dbid = (select oid from pg_database where datname = current_database())"
+		"\nwhere dbid = (select oid from pg_database where datname = current_database())\ngroup by queryid"
 }
 
 // parsePGStatementCSV reads the rows of one window read from psql's --csv output: a header row of
@@ -737,11 +730,8 @@ type rankedStatement struct {
 // pg_stat_statements_info.dealloc rose between the reads, marks the list partial: a statement the
 // server evicted lost its start figures. Only statements whose total time grew are kept.
 func topStatementsByIncrease(start, end []pgStatementReading, deallocRose bool, top int) (ranked []rankedStatement, partial bool) {
-	startByID := map[int64]pgStatementReading{}
-	for _, s := range start {
-		startByID[s.QueryID] = s
-	}
-	for _, e := range end {
+	startByID := sumStatementsByQueryID(start)
+	for _, e := range sumStatementsByQueryID(end) {
 		base := startByID[e.QueryID] // zero value when the statement is new in the window
 		increase := e.TotalExecTime - base.TotalExecTime
 		if increase <= 0 {
@@ -767,4 +757,25 @@ func topStatementsByIncrease(start, end []pgStatementReading, deallocRose bool, 
 		ranked = ranked[:top]
 	}
 	return ranked, deallocRose
+}
+
+// sumStatementsByQueryID sums each read's rows by queryid, so a statement pg_stat_statements holds
+// several rows for (one per userid or toplevel) is one reading. The query text is the same for a
+// queryid, so the first non-empty one is kept.
+func sumStatementsByQueryID(rows []pgStatementReading) map[int64]pgStatementReading {
+	out := map[int64]pgStatementReading{}
+	for _, s := range rows {
+		agg := out[s.QueryID]
+		agg.QueryID = s.QueryID
+		agg.Calls += s.Calls
+		agg.TotalExecTime += s.TotalExecTime
+		agg.Rows += s.Rows
+		agg.SharedBlksRead += s.SharedBlksRead
+		agg.SharedBlksHit += s.SharedBlksHit
+		if agg.Query == "" {
+			agg.Query = s.Query
+		}
+		out[s.QueryID] = agg
+	}
+	return out
 }

@@ -18,13 +18,27 @@ const usage = `usage: loadgen <command> [flags]
 
 commands:
   proxy            TCP latency proxy (toward Postgres, or toward the listener for --envoy-rtt)
+  copy             copy a point-in-time clone's data in place at -multiple, replacing -private-projects'
+                   text, and (with -probe-projects, -rank) add the probe projects and rank the largest
+                   issues; writes copy.json (-target cloudsql|incluster, -dsn-file, -instance, -out)
+  mix-fetch        read the day from -from to -to from the request-log view as this process's Google
+                   identity and write the mix document mix-<day>.json and MIX-<day>.md
+                   (-view, -project, -sessions-query, -prometheus-api)
+  mix-redact       reduce a captured page of request lines to one -entry, or with -answer a captured
+                   HTTP answer, and redact it to a fixture (-in, -out)
+  route-census     for each mounted workload route, read whether the request-log view held a line of it
+                   over -days and write ROUTE-CENSUS-<date>.md with the mix's requests a day
+                   (-view, -mix, -out)
   seed             seed 4 projects, 1,000 issues and 8,000 comments through Dispatch; writes seed.json
   seed-refs        add production-shaped dispatch:// references to that seed: 1,000 cited documents
+  seed-polls       add the polls run's fixtures to that seed (question blocks, copies, reply chains,
+                   asks, messages, session answer windows) through Dispatch; writes polls-seed.json
   refs-shape       check the references answers of the LGA issues against production's shape
   refs-fetch       write a TSV of every seeded issue's references answer (status, ETag, sha256, bytes)
   run              one load step against the stack in stack.json; writes summary.json and profiles
                    (-source mix replays a saved mix of loadgen mix-fetch on the copy of loadgen copy:
-                   -mix, -copy, -rate-multiple, -session-multiple, -mix-hour, -mix-change, -mix-only)
+                   -mix, -copy, -rate-multiple, -session-multiple, -mix-hour, -mix-change, -mix-only;
+                   -probe one|both runs Part E's access probe of the window and writes probe.json)
   loop-seed-plan   plan the Verified Linux spec loop's own seed, without a stack; writes loopseed.plan.json
   loop-seed-write  write that plan to a Dispatch through its API, resumably
                    (public.loadtest_loop_ids maps each planned object to the one it created);
@@ -48,24 +62,51 @@ commands:
                    a cgroup.jsonl, the file cgroup-merge reads
   cloudsql-cpu     a Cloud SQL instance's CPU over a step's window, from Cloud Monitoring; writes
                    the step's cloudsql-cpu.json, with the p95 and highest of its 1-minute means
-  judge            read a run's four series from each Dispatch process, the clone's CPU and the
+  scrape-processes resolve the Dispatch pods' headless Service each interval and scrape each one's
+                   /metrics; on SIGTERM write the step's envoy-processes.jsonl; runs in the Job
+  fleet-peers      read the copy's public.server_processes and write one fleet.json entry per Dispatch
+                   process (build, schema, owner-lock protocol, file store, embedder, heartbeats, image
+                   digest from -images); runs in the Job before judge-input
+  judge-input      assemble a step's files (per-process scrapes and final metrics logs, summary.json,
+                   the mix, pg-statements.json, restarts, probe lines, effects.json) into judge-input.json; runs in the Job
+  job-files        write named step files to stdout as framed lines Cloud Logging keeps whole
+                   (loadtest-file <run> <name> begin/<i>/<n>/end); runs in the Job
+  job-files-fetch  read a Job pod's framed file lines back from Cloud Logging and reassemble each file,
+                   refusing a file with a missing chunk, a wrong byte count or a wrong sha256; runs in the issue pod
+  judge            read a run's four series from each Dispatch process, the scratch copy's CPU and the
                    probe report, and write report.json and REPORT.md; exit 0 pass, 1 fail, 2 unmeasured
+                   (-job reads the Job's files from its log and the scratch copy's CPU, the run's second step)
   effects          judge a run's six effects from the step's effects.json (no lost or doubled write,
                    dense issue numbers, no cross-project cycle, every owed frame in owner order)
   prod-latency     a route family's p95 from production's latency histogram (Managed Prometheus) and
                    from the same hour's request lines (the request-log view), side by side, for c-metrics
-  pg-statements    reset pg_stat_statements at a step's start, sample the lock waits of pg_locks
-                   over it, and write the step's pg-statements.json when the step ends (SIGTERM)
+  pg-statements    read every row of pg_stat_statements at the step's start, sample the lock waits of
+                   pg_locks over it, and on SIGTERM read every row again and write the ranked increases
+                   and those waits as the step's pg-statements.json
   pg-size          the database's size into the step's pg-size.json: -phase start, then -phase end
   curves           CURVES.md, curves.csv, KNEES.md, refine.txt and TREND.md from cluster step directories
   step-check       one step directory judged against acceptance A3 of dispatch://INFRA-988: every
                    offered rate of R5 and the unit sessions within 5% of the step's own targets,
                    no proposal past 30 unit sessions at once, every measurement of R6 present and
                    a pass or a fail for each criterion of R8; exit 1 on a failed clause
+  server-latency   the server's time per route from a step's dispatch.log request lines (count,
+                   p50, p95, p99, max, 5xx, mean db_ms) and a verdict per route; exit 1 on a fail
   codepaths        CODEPATHS.md and codepaths.json: a replay step's CPU and memory by code path beside the outage
   backlog          publish envelopes to the sessions' agent subjects (restart-step.sh); writes a JSON summary
   restart-report   the backlog and duplicate report of one restart run (restart-step.sh)
   series-sessions  print the session count of the series step at a load factor
+  open-docs-day    a production day's document-socket lines (Cloud Logging) and pod memory (Cloud
+                   Monitoring) as series.json and peak.json, and with -dispatch-url the reading file
+  open-docs        hold a whole-number multiple of the reading file's documents open on a Dispatch,
+                   each of its row's size with its row's sockets, typing, for a warm-up and a
+                   measured time; writes open-docs.json
+  open-docs-series one run of open-docs as series.json: each 15 s, each Dispatch process's working set
+                   and memory.max (cgroup.jsonl), and the documents open by the run's access lines,
+                   every one and the drive's own; checks each socket of open-docs.json has its line
+  open-docs-judge  judge one series.json, a run's or a day's, and exit 1 naming each miss: a Dispatch
+                   process that ended, a limit or a reading missing, a working set at 80% of its
+                   limit, a drive socket with no line, documents below 95% of the target; with -out
+                   writes judge.txt and open-docs-judge.json
   trigger-sql      print the commit-time trigger SQL (commit-trigger.sql)
   box-busy         print the box's busy fraction over the next 5 s, from /proc/stat
   replay-fetch     read a project's state at -at and its writes to -until from a Dispatch, read-only;
@@ -109,6 +150,8 @@ func main() {
 		err = runSeed(os.Args[2:])
 	case "seed-refs":
 		err = runSeedRefs(os.Args[2:])
+	case "seed-polls":
+		err = runSeedPolls(os.Args[2:])
 	case "refs-shape":
 		err = runRefsShape(os.Args[2:])
 	case "refs-fetch":
@@ -139,6 +182,16 @@ func main() {
 		err = runVMSample(os.Args[2:])
 	case "cloudsql-cpu":
 		err = runCloudSQLCPU(os.Args[2:])
+	case "scrape-processes":
+		err = runScrapeProcesses(os.Args[2:])
+	case "fleet-peers":
+		err = runFleetPeers(os.Args[2:])
+	case "judge-input":
+		err = runJudgeInput(os.Args[2:])
+	case "job-files":
+		err = runJobFiles(os.Args[2:])
+	case "job-files-fetch":
+		err = runJobFilesFetch(os.Args[2:])
 	case "judge":
 		err = runJudge(os.Args[2:])
 	case "effects":
@@ -153,6 +206,8 @@ func main() {
 		err = runCurves(os.Args[2:])
 	case "step-check":
 		err = runStepCheck(os.Args[2:])
+	case "server-latency":
+		err = runServerLatency(os.Args[2:])
 	case "codepaths":
 		err = runCodepaths(os.Args[2:])
 	case "backlog":
@@ -161,6 +216,14 @@ func main() {
 		err = runRestartReport(os.Args[2:])
 	case "series-sessions":
 		err = runSeriesSessions(os.Args[2:])
+	case "open-docs-day":
+		err = openDocsDayRun(os.Args[2:])
+	case "open-docs":
+		err = openDocsDriveRun(os.Args[2:])
+	case "open-docs-series":
+		err = openDocsSeriesRun(os.Args[2:])
+	case "open-docs-judge":
+		err = openDocsJudgeRun(os.Args[2:])
 	case "replay-fetch":
 		err = runReplayFetch(os.Args[2:])
 	case "replay-pack":

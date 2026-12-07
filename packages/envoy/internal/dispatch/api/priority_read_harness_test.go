@@ -19,10 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The priorities read harness holds a single connection under a forced plan with JIT off.
-// It traces the statements a request sends, explains them on that connection and checks
-// their plans in pg_prepared_statements. The corpus timing test also reads each statement's
-// database time from pg_stat_statements.
+// The harness the two readings of the priorities read share (dispatch://INFRA-5791, R1 and R3):
+// a server whose pool holds one connection, which runs every statement under a forced plan with
+// JIT off, the statements one request sent, each statement's plan on that connection under
+// EXPLAIN (ANALYZE, BUFFERS), the plans the connection ran each statement under
+// (pg_prepared_statements), and the database's own time for each (pg_stat_statements). Its
+// readers are TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan and
+// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed.
 
 // prioritiesReadForm is one of the read's two forms: the full read, which the priorities page,
 // a priority's own page and the issue page send, and the summary, which the sidebar sends.
@@ -82,7 +85,12 @@ type prioritiesReadServer struct {
 }
 
 // newPrioritiesReadServer opens that server over database, whose connections run with JIT off
-// (withJITOff), and stops the test unless its connection does and runs plan's mode.
+// (withJITOff), and stops the test unless its connection does and runs plan's mode. The corpus ran
+// the fill of priority_members (buildPrioritiesReadCorpus), so the server reads the stored
+// membership: it reads the fill's record once and keeps the answer (priorityMembersFilled), which
+// a deployment's first read after it starts pays, and this reads it here, before the first counted
+// read, so every read counted and timed is the steady state's. It stops the test unless the server
+// reads the fill done.
 func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritiesReadPlan) prioritiesReadServer {
 	t.Helper()
 	held := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -94,7 +102,7 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		config.ConnConfig.RuntimeParams["pg_stat_statements.track_planning"] = "on"
 	})
 	trace := &speedTrace{}
-	handler, served, _, _ := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
+	handler, served, _, server := newRegisteredTestServer(t, testServerOptions{store: held, tracer: trace, identity: headerIdentity(database)})
 	requireReadCorpusJITOff(t, served, "the one connection the reads under "+plan.called+" run on")
 	var mode string
 	if err := served.Pool.QueryRow(context.Background(), "show plan_cache_mode").Scan(&mode); err != nil {
@@ -103,6 +111,7 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 	if mode != plan.mode {
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
+	requirePriorityMembersRead(t, server, true, true, "the corpus under "+plan.called)
 	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace}
 }
 
@@ -202,7 +211,16 @@ func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []priorit
 
 // prioritiesStatementPlan is one statement run under EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) on
 // a forced plan's connection: its execution and planning times, the shared buffers its top node
-// read, hit and read, and the analyzed plan.
+// read, hit and read, which count every node below it, the walk's share of both, each part's,
+// and the plan.
+//
+// The walk is priorityMemberTerms' descent from the relations down the parent links: the plan
+// of the CTE members_spread, which each form's walking statement holds (priorityReadWalkQuery,
+// prioritySummaryWalkQuery) and the statement over the stored membership does not, so a reading
+// of the latter says it holds no walk. Its node's time and buffers count every node below it; the
+// children term the walk steps through (priorityMemberChildrenCTE) is a CTE beside it, so its one
+// scan of issues is counted in the walk's share only where the walk's own scan of the term ran it
+// first.
 //
 // The parts are every subplan of the statement, each CTE and each subquery the select list runs
 // once (InitPlan), with its time and shared buffers. A node's counts take in every node below it,
@@ -211,14 +229,18 @@ func (s prioritiesReadServer) requirePlansRun(t *testing.T, statements []priorit
 //
 // The event probes are the runs of each scan of events_issue_key_seq_key (newestEventIndex), the
 // Actual Loops of every node that names it: the newest event's reads of an event of last_seq.
+// The index-only scans are every Index Only Scan node of the plan, each with the part it runs in
+// and its heap fetches.
 type prioritiesStatementPlan struct {
 	milliseconds, planning float64
 	hit, read              float64
+	walks                  int
+	walkMilliseconds       float64
+	walkBuffers            float64
 	eventProbes            float64
 	parts                  []prioritiesPlanPart
 	indexOnlyScans         []prioritiesIndexOnlyScan
 	text                   string
-	raw                    json.RawMessage
 }
 
 // prioritiesPlanPart is one subplan of a statement's plan: its name, the node it begins with, how
@@ -249,8 +271,25 @@ func (p prioritiesStatementPlan) partsRead() string {
 	return strings.Join(described, "; ")
 }
 
-// buffers is the total of hits and reads at the plan's top node.
 func (p prioritiesStatementPlan) buffers() float64 { return p.hit + p.read }
+
+// walk says what the walk took of the statement.
+func (p prioritiesStatementPlan) walk() string {
+	if p.walks == 0 {
+		return "the statement holds no walk"
+	}
+	return fmt.Sprintf("%d walk of %.1f ms (%.0f%% of %.1f) and %.0f shared buffers (%.0f%% of %.0f)",
+		p.walks, p.walkMilliseconds, percentOf(p.walkMilliseconds, p.milliseconds), p.milliseconds,
+		p.walkBuffers, percentOf(p.walkBuffers, p.buffers()), p.buffers())
+}
+
+// percentOf is part as a percentage of whole, 0 of nothing.
+func percentOf(part, whole float64) float64 {
+	if whole == 0 {
+		return 0
+	}
+	return 100 * part / whole
+}
 
 // explain runs statement on the forced plan's connection under EXPLAIN (ANALYZE, BUFFERS), with
 // the arguments it was sent with, prepared so the plan is the one the connection's mode forces,
@@ -276,23 +315,25 @@ func (s prioritiesReadServer) explain(t *testing.T, statement prioritiesReadStat
 		t.Fatalf("explain %s under %s: %v", statement.name, s.plan.called, err)
 	}
 	var plans []struct {
-		Plan          json.RawMessage `json:"Plan"`
-		Planning      float64         `json:"Planning Time"`
-		ExecutionTime float64         `json:"Execution Time"`
+		Plan          prioritiesPlanNode `json:"Plan"`
+		Planning      float64            `json:"Planning Time"`
+		ExecutionTime float64            `json:"Execution Time"`
 	}
 	if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
 		t.Fatalf("read the plan of %s under %s: %d plans, %v", statement.name, s.plan.called, len(plans), err)
 	}
-	var top prioritiesPlanNode
-	if err := json.Unmarshal(plans[0].Plan, &top); err != nil {
-		t.Fatalf("read the top node of %s under %s: %v", statement.name, s.plan.called, err)
-	}
+	top := plans[0].Plan
 	reading := prioritiesStatementPlan{
 		milliseconds: plans[0].ExecutionTime, planning: plans[0].Planning,
-		hit: top.SharedHitBlocks, read: top.SharedReadBlocks, raw: plans[0].Plan,
+		hit: top.SharedHitBlocks, read: top.SharedReadBlocks,
 	}
 	var visit func(node prioritiesPlanNode, part string)
 	visit = func(node prioritiesPlanNode, part string) {
+		if node.SubplanName == newestEventWalkCTE {
+			reading.walks++
+			reading.walkMilliseconds += node.TotalTime * node.Loops
+			reading.walkBuffers += node.SharedHitBlocks + node.SharedReadBlocks
+		}
 		if node.SubplanName != "" {
 			part = node.SubplanName
 			reading.parts = append(reading.parts, prioritiesPlanPart{

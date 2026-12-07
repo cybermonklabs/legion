@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  Merge window passes and refreshes log GitHub request counts by endpoint, repository,
+  App installation, and HTTP status, including retries and conditional reads.
+time: 2026-12-01T13:53:15Z
+custom:
+    Issue: pr6695

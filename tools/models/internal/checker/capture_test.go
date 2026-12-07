@@ -48,7 +48,7 @@ func TestCaptureStopsACommandAtItsDeadline(t *testing.T) {
 	defer tick.Stop()
 	for {
 		if _, err := os.Stat(marker); err == nil {
-			break // The child runs; only its deadline can end it.
+			break
 		}
 		select {
 		case out := <-result:

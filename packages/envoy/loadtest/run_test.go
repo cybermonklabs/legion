@@ -11,12 +11,15 @@ import (
 	"maps"
 	"math"
 	"math/rand/v2"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -625,7 +628,7 @@ func TestSummarizeRequestsCodesAndTolerated(t *testing.T) {
 		{route: edit, status: 404, code: "TARGET_NOT_FOUND"},
 		{route: edit, status: 502},
 		{route: edit, transport: true},
-	}, 0, 0, 1)
+	}, 0, nil, 0, 1)
 	r, e := s.Routes[read], s.Routes[edit]
 	if r.Failures != 0 || r.Tolerated != 1 || r.Codes["404 NOT_FOUND"] != 1 {
 		t.Fatalf("tolerated read: %+v", r)
@@ -652,9 +655,11 @@ func TestLoopStepPlansTheSameWritesAndReadsTwice(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// The step names its mix with -event-mix, as a loop step always has, so runLoad gives the
+	// loop population that same mix (loopMix).
 	cfg := runConfig{
 		sessions: 3, events: 60, requests: 90, warmup: 10 * time.Second, duration: 30 * time.Second,
-		mix: mix, routes: routes, human: 0.1, rngSeed: 5, loop: ls, loopSeedPath: "loopseed.seed.json",
+		mix: mix, loopMix: mix, routes: routes, human: 0.1, rngSeed: 5, loop: ls, loopSeedPath: "loopseed.seed.json",
 	}
 	plan := func(c runConfig) ([]eventPlan, []string) {
 		st := newStep(c, ls.seedFile(), log.New(io.Discard, "", 0), 0)
@@ -913,8 +918,10 @@ func TestBothSeedsPlanEachPopulationFromItsOwnSeed(t *testing.T) {
 }
 
 // TestOneSeedDrivesOnePopulation: a step given one seed drives one population at the whole of
-// -events and -requests, on streams 1 and 2, whichever seed it is, and its summary carries no
-// populations key: the two-population split changes nothing for it.
+// -events and -requests, on streams 1 and 2, whichever seed it is, with the mix runLoad checked
+// against that seed: -event-mix for seed.json, and for the loop seed the -loop-event-mix the step
+// names (loopMix). Its summary carries no populations key: the two-population split changes
+// nothing for it.
 func TestOneSeedDrivesOnePopulation(t *testing.T) {
 	sf, ls := planFixtureSeed(8), loopTestSeed(t)
 	mix, err := parseEventMix(defaultEventMix)
@@ -929,18 +936,22 @@ func TestOneSeedDrivesOnePopulation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Each config is runLoad's: a step of seed.json alone has loopMix equal to mix, and a step of
+	// the loop seed alone that names -loop-event-mix, with -event-mix at its default, has loopMix
+	// from that flag.
 	for _, c := range []struct {
-		name string
-		cfg  runConfig
-		sf   seedFile
-		want string
+		name    string
+		cfg     runConfig
+		sf      seedFile
+		want    string
+		wantMix string
 	}{
-		{name: "seed.json alone", sf: sf, want: populationBaseline,
+		{name: "seed.json alone", sf: sf, want: populationBaseline, wantMix: mix.Name,
 			cfg: runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 10 * time.Second,
-				mix: mix, routes: routes, rngSeed: 1, seedPath: "/loadtest/seed.json"}},
-		{name: "the loop seed alone", sf: ls.seedFile(), want: populationLoop,
+				mix: mix, loopMix: mix, routes: routes, rngSeed: 1, seedPath: "/loadtest/seed.json"}},
+		{name: "the loop seed alone", sf: ls.seedFile(), want: populationLoop, wantMix: loopMix.Name,
 			cfg: runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 10 * time.Second,
-				mix: loopMix, routes: routes, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"}},
+				mix: mix, loopMix: loopMix, routes: routes, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"}},
 	} {
 		st := newStep(c.cfg, c.sf, log.New(io.Discard, "", 0), 0)
 		if len(st.pops) != 1 {
@@ -954,8 +965,8 @@ func TestOneSeedDrivesOnePopulation(t *testing.T) {
 		if p.eventStream != eventStream || p.requestStream != requestStream {
 			t.Fatalf("%s: the population draws on streams %d and %d, want 1 and 2", c.name, p.eventStream, p.requestStream)
 		}
-		if p.mix.Name != c.cfg.mix.Name || p.routes.Source != c.cfg.routes.Source {
-			t.Fatalf("%s: the population draws with mix %q and routes %q", c.name, p.mix.Name, p.routes.Source)
+		if p.mix.Name != c.wantMix || p.routes.Source != c.cfg.routes.Source {
+			t.Fatalf("%s: the population draws with mix %q and routes %q, want mix %q", c.name, p.mix.Name, p.routes.Source, c.wantMix)
 		}
 	}
 	b, err := json.Marshal(summary{})
@@ -964,6 +975,100 @@ func TestOneSeedDrivesOnePopulation(t *testing.T) {
 	}
 	if strings.Contains(string(b), "populations") {
 		t.Fatalf("a step that drove one population records populations:\n%s", b)
+	}
+}
+
+// TestLoopOnlyStepDrawsLoopEventMix: a step whose only population is the loop's, and which names
+// -loop-event-mix, sends the writes of that mix, the one runLoad checked against the loop seed,
+// and none of -event-mix's: every write it plans is a kind -loop-event-mix draws, and it plans
+// each of them.
+func TestLoopOnlyStepDrawsLoopEventMix(t *testing.T) {
+	ls := loopTestSeed(t)
+	mix, err := parseEventMix(defaultEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopMix, err := parseEventMix(loopEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteMix(specLoopRouteMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// runLoad's config for -loop-seed with -loop-event-mix, -event-mix left at its default.
+	cfg := runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 30 * time.Second,
+		mix: mix, loopMix: loopMix, routes: routes, human: 0.1, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"}
+	st := newStep(cfg, ls.seedFile(), log.New(io.Discard, "", 0), 0)
+	st.openWindow(time.Time{})
+	if len(st.pops) != 1 || st.pops[0].loop == nil {
+		t.Fatalf("the step drives %d populations, want the loop's alone", len(st.pops))
+	}
+	kinds := map[string]int{}
+	st.planWrites(st.pops[0], func(p eventPlan, in bool) {
+		if in {
+			kinds[p.kind]++
+		}
+	})
+	for kind, n := range kinds {
+		if loopMix.Weights[kind] <= 0 {
+			t.Fatalf("the loop-only step planned %d %s writes: it drew -event-mix %s, not -loop-event-mix %s (planned %v)",
+				n, kind, mix.Name, loopMix.Name, kinds)
+		}
+	}
+	for kind, w := range loopMix.Weights {
+		if w > 0 && kinds[kind] == 0 {
+			t.Fatalf("the loop-only step planned no %s write of -loop-event-mix %s (planned %v)", kind, loopMix.Name, kinds)
+		}
+	}
+}
+
+// TestSummaryConfigRecordsTheMixTheStepDrew: summary.json's config.event_mix is the mix the step's
+// writes were drawn with. A step whose only population is the loop's, and which names
+// -loop-event-mix, records that mix, not -event-mix; a step of seed.json alone records
+// -event-mix; and a step that drives both records the baseline's, -event-mix, each population's
+// own being under populations.
+func TestSummaryConfigRecordsTheMixTheStepDrew(t *testing.T) {
+	sf, ls := planFixtureSeed(8), loopTestSeed(t)
+	mix, err := parseEventMix(defaultEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	loopMix, err := parseEventMix(loopEventMix)
+	if err != nil {
+		t.Fatal(err)
+	}
+	routes, err := loadRouteMix(specLoopRouteMixName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	both, _ := twoPopulationStep(t, sf, ls)
+	// Each config is runLoad's: the loop seed alone with -loop-event-mix and -event-mix left at
+	// its default, and seed.json alone, where loopMix is mix.
+	for _, c := range []struct {
+		name string
+		st   *step
+		want string
+	}{
+		{name: "the loop seed alone, naming -loop-event-mix", want: loopEventMix,
+			st: newStep(runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 10 * time.Second,
+				mix: mix, loopMix: loopMix, routes: routes, human: 0.1, rngSeed: 1, loop: ls, loopSeedPath: "/loadtest/loopseed.seed.json"},
+				ls.seedFile(), log.New(io.Discard, "", 0), 0)},
+		{name: "seed.json alone", want: defaultEventMix,
+			st: newStep(runConfig{sessions: 4, events: 40, requests: 100, warmup: time.Second, duration: 10 * time.Second,
+				mix: mix, loopMix: mix, routes: routes, human: 0.1, rngSeed: 1, seedPath: "/loadtest/seed.json"},
+				sf, log.New(io.Discard, "", 0), 0)},
+		{name: "both seeds", want: defaultEventMix, st: both},
+	} {
+		// summary.json's config is this object as it is marshalled.
+		b, err := json.Marshal(c.st.summaryConfig())
+		if err != nil {
+			t.Fatal(err)
+		}
+		recorded := `"event_mix":{"name":"` + c.want + `"`
+		if drew := c.st.pops[0].mix.Name; drew != c.want || !strings.Contains(string(b), recorded) {
+			t.Errorf("%s: the step's first population drew %q and its config is %s; want both to name %q", c.name, drew, b, c.want)
+		}
 	}
 }
 
@@ -1118,7 +1223,7 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 		t.Fatalf("the step sent %d writes and %d requests, %d dropped: want both populations' together", len(ws), len(reqs), dropped)
 	}
 	both := joinDelivery(ws, commits, receipts, watchers, durS)
-	bothReqs := summarizeRequests(reqs, dropped, st.cfg.requests, durS)
+	bothReqs := summarizeRequests(reqs, dropped, nil, st.cfg.requests, durS)
 	pops := st.populationSummaries(commits, receipts, watchers, nil, durS)
 	if len(pops) != 2 || pops[0].Name != populationBaseline || pops[1].Name != populationLoop {
 		t.Fatalf("the step recorded %d populations", len(pops))
@@ -1170,4 +1275,179 @@ func TestSummaryCountsEachPopulationAndBoth(t *testing.T) {
 	if !strings.Contains(string(b), `"populations":[{"name":"baseline"`) || !strings.Contains(string(b), `"name":"loop"`) {
 		t.Fatalf("summary.json does not carry each population:\n%s", b)
 	}
+}
+
+// TestStartAccessProbeGivesTheProbeATimeout: the access probe is built with a nil client, so it has
+// newProbe's own timeout rather than a client that never times out and could hold the step open on
+// one unanswered read. Seen failing first: the hook passed &http.Client{}, with no timeout.
+func TestStartAccessProbeGivesTheProbeATimeout(t *testing.T) {
+	st := &step{
+		cfg: runConfig{probe: string(probeModeOne), ep: endpoints{dispatch: "http://127.0.0.1:0"}, out: t.TempDir()},
+		lg:  newLogger("test"),
+		mix: &mixRun{setup: &mixSetup{}},
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel() // the probe does no real work; only its client is under test
+	p := st.startAccessProbe(ctx)
+	if p == nil {
+		t.Fatal("startAccessProbe returned no probe for a -probe run")
+	}
+	if p.client.Timeout != 30*time.Second {
+		t.Errorf("the probe's client timeout is %s, want newProbe's 30s default (a nil client)", p.client.Timeout)
+	}
+}
+
+// TestAnArrivalTheCapDropsStaysInItsRoutesSchedule: with the in-flight count held at the cap for
+// the first half of a short window and let go for the second, each route's scheduled count in the
+// summary equals every arrival drawn for it in the window, its dropped_inflight_cap equals the
+// drops of the first half, and its sent plus its dropped equals its scheduled. A route whose every
+// arrival was dropped still appears in summary.Requests.Routes with its scheduled and dropped
+// counts.
+func TestAnArrivalTheCapDropsStaysInItsRoutesSchedule(t *testing.T) {
+	routes, err := parseRouteMix("cap-test", strings.Join([]string{
+		"1 browser person GET /api/v1/issues/{key}",
+		"3 pod agent GET /api/v1/artifacts/{artifact_id}/text",
+	}, "\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	type routeJSON struct {
+		Count              int `json:"count"`
+		Scheduled          int `json:"scheduled"`
+		DroppedInflightCap int `json:"dropped_inflight_cap"`
+	}
+	type requestsJSON struct {
+		Sent               int                  `json:"sent"`
+		DroppedInflightCap int                  `json:"dropped_inflight_cap"`
+		Routes             map[string]routeJSON `json:"routes"`
+	}
+
+	runCase := func(t *testing.T, holdWholeWindow bool, dur time.Duration) (planned []string, hits int64, got requestsJSON) {
+		t.Helper()
+		var srvHits atomic.Int64
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			srvHits.Add(1)
+			_, _ = fmt.Fprint(w, `{}`)
+		}))
+		defer srv.Close()
+
+		cfg := runConfig{
+			sessions: 8,
+			requests: 200,
+			duration: dur,
+			routes:   routes,
+			rngSeed:  7,
+		}
+		lg := log.New(io.Discard, "", 0)
+		st := newStep(cfg, planFixtureSeed(8), lg, 1)
+		p := st.pops[0]
+		p.writes = newCollector[writeRec](1)
+		a := newAPI(srv.URL, "token", 64)
+
+		st.inflight.Store(maxRequestsInFlight)
+		st.openWindow(time.Now())
+
+		// Recompute the exact ordered in-window route draws from the same RNG stream.
+		openLoopPlan(cfg.rngSeed, p.requestStream, st.ratePlan(p.requests), st.winStart, st.winEnd, func(r *rand.Rand, _ time.Time, in bool) bool {
+			rt, _ := st.requestPath(p, r)
+			if rt.Person {
+				_ = r.IntN(7)
+			}
+			if in {
+				planned = append(planned, rt.Name)
+			}
+			return true
+		})
+
+		ctx := context.Background()
+		var done <-chan struct{}
+		p.reqs, done = st.runRequests(ctx, a, p)
+		if !holdWholeWindow {
+			go func() {
+				if sleepUntil(ctx, st.winStart.Add(dur/2)) {
+					st.inflight.Add(-maxRequestsInFlight)
+				}
+			}()
+		}
+		<-done
+
+		st.sent()
+		popReq := st.populationSummaries(nil, nil, nil, nil, dur.Seconds())[0].Requests
+		raw, err := json.Marshal(popReq)
+		if err != nil {
+			t.Fatalf("marshal requests summary: %v", err)
+		}
+		if err := json.Unmarshal(raw, &got); err != nil {
+			t.Fatalf("unmarshal requests summary: %v", err)
+		}
+		return planned, srvHits.Load(), got
+	}
+
+	t.Run("held for first half then released", func(t *testing.T) {
+		planned, hits, got := runCase(t, false, 600*time.Millisecond)
+		if len(planned) < 40 {
+			t.Fatalf("planned only %d arrivals, want enough to exercise both halves", len(planned))
+		}
+		if got.DroppedInflightCap == 0 || got.Sent == 0 {
+			t.Fatalf("expected both drops in the first half and sends in the second: sent=%d dropped=%d hits=%d", got.Sent, got.DroppedInflightCap, hits)
+		}
+		if int64(got.Sent) != hits {
+			t.Fatalf("summary sent=%d, test server received %d", got.Sent, hits)
+		}
+		if got.Sent+got.DroppedInflightCap != len(planned) {
+			t.Fatalf("sent (%d) + dropped (%d) != planned (%d)", got.Sent, got.DroppedInflightCap, len(planned))
+		}
+
+		wantScheduled := map[string]int{}
+		wantDropped := map[string]int{}
+		wantSent := map[string]int{}
+		for i, name := range planned {
+			wantScheduled[name]++
+			if i < got.DroppedInflightCap {
+				wantDropped[name]++
+			} else {
+				wantSent[name]++
+			}
+		}
+
+		for _, rt := range routes.Routes {
+			rs, ok := got.Routes[rt.Name]
+			if !ok {
+				t.Fatalf("route %q missing from summary.requests.routes", rt.Name)
+			}
+			if rs.Scheduled != wantScheduled[rt.Name] {
+				t.Errorf("%s: scheduled = %d, want %d", rt.Name, rs.Scheduled, wantScheduled[rt.Name])
+			}
+			if rs.DroppedInflightCap != wantDropped[rt.Name] {
+				t.Errorf("%s: dropped_inflight_cap = %d, want %d", rt.Name, rs.DroppedInflightCap, wantDropped[rt.Name])
+			}
+			if rs.Count != wantSent[rt.Name] {
+				t.Errorf("%s: count = %d, want %d", rt.Name, rs.Count, wantSent[rt.Name])
+			}
+			if rs.Count+rs.DroppedInflightCap != rs.Scheduled {
+				t.Errorf("%s: sent (%d) + dropped (%d) != scheduled (%d)", rt.Name, rs.Count, rs.DroppedInflightCap, rs.Scheduled)
+			}
+		}
+	})
+
+	t.Run("all arrivals dropped still recorded per route", func(t *testing.T) {
+		planned, hits, got := runCase(t, true, 250*time.Millisecond)
+		if len(planned) == 0 || hits != 0 || got.Sent != 0 || got.DroppedInflightCap != len(planned) {
+			t.Fatalf("unexpected all-dropped run: planned=%d hits=%d sent=%d dropped=%d", len(planned), hits, got.Sent, got.DroppedInflightCap)
+		}
+		wantScheduled := map[string]int{}
+		for _, name := range planned {
+			wantScheduled[name]++
+		}
+		for name, want := range wantScheduled {
+			rs, ok := got.Routes[name]
+			if !ok {
+				t.Fatalf("route %q with %d dropped arrivals missing from summary.requests.routes", name, want)
+			}
+			if rs.Count != 0 || rs.Scheduled != want || rs.DroppedInflightCap != want {
+				t.Errorf("%s: got %+v, want count=0 scheduled=%d dropped_inflight_cap=%d", name, rs, want, want)
+			}
+		}
+	})
 }

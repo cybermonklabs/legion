@@ -64,7 +64,7 @@ const itemOwnerLockRule = "Every writer of a comment, a message, an ask or one o
 // tells the next why their write is safe, and whoever adds an entry writes the reason the entry
 // above theirs is written in - the lock named, and the caller or helper that takes it.
 //
-// Eighteen entries take no owner lock - seven exceptions, since cmd/dispatch-seed's three loaders
+// Nineteen entries take no owner lock - eight exceptions, since cmd/dispatch-seed's three loaders
 // share one, the boot rename pass's three statement builders share another, the migration
 // runners' four writers of their version tables share a third and the broker's hold store's five
 // writers share a fourth - and each says why. Everything else on the list holds the item's owner,
@@ -177,6 +177,10 @@ var itemRowWriters = map[string]map[string]string{
 			"it (errDecidedWordingsMoved). Settlement's own call holds the document's owner lock " +
 			"(restoreDocumentDecidedWordings, lockArtifactOwner)",
 	},
+	"internal/dispatch/docs/decision_restore.go": {
+		"moveRows": "the issue's owner lock, which the decisions step's restore takes first in the " +
+			"transaction it opens (restoreIssueDecisions, lockArtifactOwner)",
+	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "the owner locks of the batch's asks, taken first in the transaction it " +
 			"opens (lockAskOwners, events.LockOwnerRows)",
@@ -217,10 +221,13 @@ var itemRowWriters = map[string]map[string]string{
 		"queueStamp": "the source's owner lock, which every caller holds before its write phase; " +
 			"its tables are refs and the item block-ref tables, no item row",
 	},
+	"internal/dispatch/store/cursor_fill.go": {
+		"batch": cursorFillException,
+	},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisions": repoRenamePassException,
-		"nameWrite":  repoRenamePassException,
-		"urlWrite":   repoRenamePassException,
+		"collisionsOn": repoRenamePassException,
+		"nameWrite":    repoRenamePassException,
+		"urlWrite":     repoRenamePassException,
 	},
 	"internal/pgmigrate/identity.go": {
 		"Record":     versionTableException,
@@ -229,6 +236,14 @@ var itemRowWriters = map[string]map[string]string{
 	"internal/pgmigrate/pgmigratetest/identity.go": {
 		"CheckVersionsOfAnEarlierRunner": versionTableException,
 		"RunIdentityChecks":              versionTableException,
+	},
+	"loadtest/copy_multiply.go": {
+		"replicaInsertSQL": copyScratchException,
+		"shiftTableTimes":  copyScratchException,
+		"writeDeferred":    copyScratchException,
+	},
+	"loadtest/copy_scrub.go": {
+		"scrubTableTextCols": copyScratchException,
 	},
 }
 
@@ -257,6 +272,24 @@ const repoRenamePassException = "none, and none to take: these build the stateme
 	"repository fields repoRenameLines lists, no item row. It runs once at boot, before " +
 	"the process serves (cmd/dispatch's renameRepositories boot task)"
 
+// cursorFillException is why a boot fill's batch (store's CursorFill.batch) is on the census with
+// no lock. It advances the fill's cursor and done flag in the fill's progress row, whose table
+// the fill names at run time (CursorFill.table), which is the shape this scan cannot read
+// (unspelledTableWrites), and that table is priority_members_fill, priority_members_fields_fill or
+// issue_resolved_fill, no item row. The batch's other writes are the fill's own statements over its
+// issues: the recompute (priority_members_recompute, issue_resolved_recompute), or the fields
+// fill's update of priority_members' rows and, in its last batch, its delete of the rows whose
+// issue is gone, which write priority_members or issue_resolved, no item row either, so there is
+// no owner lock for the batch to take. The locks it takes are priority_members_lock held
+// exclusive, the advisory lock the projections' triggers take shared or exclusive, and its
+// progress row's, for the length of the batch.
+const cursorFillException = "none, and none to take: its table is a boot fill's progress row " +
+	"(priority_members_fill, priority_members_fields_fill or issue_resolved_fill), no item row, and " +
+	"the batch's other writes are the fill's own statements (priority_members_recompute, " +
+	"issue_resolved_recompute, or the fields fill's update of priority_members' rows and its last " +
+	"batch's delete of the rows whose issue is gone), which write priority_members or " +
+	"issue_resolved, no item row either"
+
 // versionTableException is why the migration runners' writers of their version tables are on the
 // census with no lock. The table is the one each store's runner names at run time, Dispatch's
 // schema_migrations or the broker's broker_schema_migrations, which this scan cannot read
@@ -279,6 +312,23 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 	"nats_cutover), which natshold.Store names at run time with its schema, never an item row, " +
 	"in the broker's database, which no item's owner lock reaches"
 
+// copyScratchException is why the load test's copy writers are on the census with no lock. The
+// copy writes item rows - a replica's comment, ask and message, their shifted times, the
+// foreign keys deferred past a cycle, and the scrubbed text of private and author-visibility
+// rows - into a scratch database no Dispatch process serves, so there is no second writer for an
+// owner lock to serialise them against. cluster.sh copy keeps the copy's Dispatch at 0 replicas
+// through the multiply (loadgen copy -multiple -private-projects, cmd_copy's step 3) and scales
+// it up only afterwards (step 4); loadgen copy's own order migrates with no server loop, scrubs,
+// then multiplies (copy_cmd.go's copyDatabase), so every one of these writers runs before any
+// server does, and the rows they write are the scratch copy's own.
+const copyScratchException = "none, and none to take: the load test's copy writes these item " +
+	"rows into a scratch database no Dispatch process serves. cluster.sh copy keeps the copy's " +
+	"Dispatch at 0 replicas through the multiply (loadgen copy -multiple -private-projects, " +
+	"cmd_copy step 3) and scales it up only after (step 4), and loadgen copy migrates with no " +
+	"server loop, scrubs, then multiplies (copy_cmd.go copyDatabase), so no second writer exists " +
+	"for an owner lock to serialise these against; run against a database a server serves, they " +
+	"would take the owner lock like every serving writer"
+
 // TestEveryWriterOfAnItemRowIsOnTheOwnerLockCensus holds the names half of the invariant the
 // advisory owner lock rests on: every writer of a comment, a message, an ask or one of their
 // block-state rows takes that item's owner lock (itemOwnerLockRule), and this half is that every
@@ -291,7 +341,7 @@ const holdTableException = "none, and none to take: the tables are the broker's 
 // without taking its owner. No writer a server runs is one: the lock table holds those that open
 // their own transaction behind a held owner lock (item_row_owner_lock_test.go), those that write
 // inside a transaction their caller opened rest on the lock that caller took, which that table
-// does not drive (itemRowLockNoRow names each with why), and the eighteen entries here that take
+// does not drive (itemRowLockNoRow names each with why), and the nineteen entries here that take
 // no owner lock each say why they take none. What this test keeps out is a writer arriving unnamed:
 // a `delete from comments` added tomorrow (dispatch://INFRA-1523) reds here until its function is
 // on the census with the lock it takes.
@@ -431,6 +481,11 @@ var itemRowLockNoRow = map[string]map[string]string{
 		"createAskBlock":     itemRowCallersTransaction,
 		"reconcileAskBlocks": itemRowCallersTransaction,
 	},
+	"internal/dispatch/docs/decision_restore.go": {
+		"moveRows": "runs in the decisions step's restore of one issue, a background pass no " +
+			"request makes; its lock-step driver holds the restore behind the issue's owner lock " +
+			"(docs' TestTheDecisionsStepsWritersTakeTheStoreLockOrder)",
+	},
 	"internal/dispatch/graphcensus/backfill_asks.go": {
 		"writeAskBatch": "a boot pass of graphcensus.Backfill, no request's; its lock-step test " +
 			"holds it behind both owners' locks (graphcensus' " +
@@ -476,10 +531,19 @@ var itemRowLockNoRow = map[string]map[string]string{
 		// The drain's settle runs under the owner lock the drain took for the row it settles.
 		"settleOwedStatement": itemRowCallersTransaction,
 	},
+	"internal/dispatch/store/cursor_fill.go": {"batch": itemRowNoOwnerLock},
 	"internal/dispatch/store/repo_rename_pass.go": {
-		"collisions": itemRowNoOwnerLock,
-		"nameWrite":  itemRowNoOwnerLock,
-		"urlWrite":   itemRowNoOwnerLock,
+		"collisionsOn": itemRowNoOwnerLock,
+		"nameWrite":    itemRowNoOwnerLock,
+		"urlWrite":     itemRowNoOwnerLock,
+	},
+	"loadtest/copy_multiply.go": {
+		"replicaInsertSQL": itemRowNoOwnerLock,
+		"shiftTableTimes":  itemRowNoOwnerLock,
+		"writeDeferred":    itemRowNoOwnerLock,
+	},
+	"loadtest/copy_scrub.go": {
+		"scrubTableTextCols": itemRowNoOwnerLock,
 	},
 }
 

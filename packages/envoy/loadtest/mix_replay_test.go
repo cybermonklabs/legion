@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
@@ -144,7 +143,7 @@ func TestTheReplayOffersEachRouteAtItsRateTimesTheMultiple(t *testing.T) {
 			s := mixTestSetup(t, mixReplayOptions{rate: r, sessions: 0.001})
 			p := planMix(s, duration, requestStream)
 			for name, n := range perDay {
-				want := n / mixDaySeconds * r
+				want := n / mixDay.Seconds() * r
 				e := planEntry(t, p, name)
 				if !within(e.PerSecond, want, 1e-9*want) {
 					t.Errorf("%s at r %g: %g/s, want %g/s", name, r, e.PerSecond, want)
@@ -194,7 +193,7 @@ func TestKeysFollowTheMixsSpread(t *testing.T) {
 	r := rand.New(rand.NewPCG(1, 2))
 	seen := map[string]bool{}
 	for range 200 {
-		key, _, remapped := s.replicaKey("FIXT-1", r)
+		key, remapped := s.replicaKey("FIXT-1", r)
 		if remapped {
 			t.Fatalf("FIXT-1 is held by the copy and was remapped")
 		}
@@ -390,6 +389,64 @@ func TestMixOnlyRunsOneEntry(t *testing.T) {
 	}
 }
 
+// TestMixOnlyOnAPollRouteUsesThatRoutesRate: with two answer-poll routes, -mix-only on one sets the
+// poll rate to that route's own rate, not the aggregate the answers poll shares across both, so the
+// open-loop rate (totalPerSecond - pollsPerSecond) is not negative. Seen failing first: pollsPerSecond
+// kept the aggregate, so it exceeded the one entry's total and the open-loop rate went negative.
+func TestMixOnlyOnAPollRouteUsesThatRoutesRate(t *testing.T) {
+	doc, mixSHA, err := readMixFile(mixFixtureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The real mix has two answer-poll routes; the fixture has one. Add a second like it.
+	var poll mixRoute
+	for _, r := range doc.Routes {
+		if r.Family == familyAnswersPoll {
+			poll = r
+		}
+	}
+	if poll.Route == "" {
+		t.Fatal("the fixture has no answers-poll route")
+	}
+	v2 := poll
+	v2.Route = "/api/v2/agents/{session_id}/answers"
+	doc.Routes = append(doc.Routes, v2)
+	rec, copySHA, err := readCopyRecordPath(copyFixtureFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	only := mixEntryName(poll.Method, poll.Route, "")
+	s, err := planMixSetup(mixReplayOptions{rate: 1, sessions: 10, hour: mixHourDay, only: only, rngSeed: 1}, doc, mixSHA, rec, copySHA, dryMixPools(16))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(s.entries) != 1 || !s.entries[0].poll {
+		t.Fatalf("-mix-only kept %d entries; want the one poll route", len(s.entries))
+	}
+	if s.pollsPerSecond != s.entries[0].total {
+		t.Errorf("pollsPerSecond = %g, want the one route's rate %g, not the aggregate across both poll routes", s.pollsPerSecond, s.entries[0].total)
+	}
+	if diff := s.totalPerSecond() - s.pollsPerSecond; diff < 0 {
+		t.Errorf("totalPerSecond - pollsPerSecond = %g, want >= 0", diff)
+	}
+}
+
+// TestDryMixPoolsGivesEachTableDistinctIDs: a dry plan's made-up ids name their table by its index,
+// so no two tables share an id. Seen failing first: the id named the table by len(table), and
+// len("comments") == len("messages"), so those two pools held identical ids.
+func TestDryMixPoolsGivesEachTableDistinctIDs(t *testing.T) {
+	p := dryMixPools(4)
+	seen := map[string]string{}
+	for _, table := range mixIDTables {
+		for _, id := range p.ids[table] {
+			if other, dup := seen[id]; dup {
+				t.Errorf("dry id %s is in both %s and %s", id, other, table)
+			}
+			seen[id] = table
+		}
+	}
+}
+
 // answerFixture reads testdata/answers/<name> as the answer it is.
 func answerFixture(t *testing.T, name string) (int, http.Header, []byte) {
 	t.Helper()
@@ -397,7 +454,7 @@ func answerFixture(t *testing.T, name string) (int, http.Header, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	resp, err := http.ReadResponse(bufio.NewReader(f), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -524,52 +581,6 @@ func TestAnOverloadedGeneratorIsUnmeasured(t *testing.T) {
 	fine := run(0, maxRequestsInFlight)
 	if f := fine.Entries[0]; fine.Unmeasured || f.Dropped != 0 || f.Offered == 0 || f.Answered != f.Sent {
 		t.Errorf("a generator that kept up: offered %d, sent %d, answered %d, dropped %d, unmeasured %t", f.Offered, f.Sent, f.Answered, f.Dropped, fine.Unmeasured)
-	}
-}
-
-// TestReplayPriorityMembersPreflight checks an intact projection, discrepancies in each direction,
-// and an older copy that has no projection.
-func TestReplayPriorityMembersPreflight(t *testing.T) {
-	database := storetest.Open(t)
-	ctx := t.Context()
-	t.Run("write a member issue", func(t *testing.T) {
-		handler := newCopyTestServer(t, database)
-		copyTestPost(t, handler, "/api/v1/projects", `{"key":"ACME","name":"Acme"}`)
-		copyTestPost(t, handler, "/api/v1/priorities", `{"id":"ship","title":"Ship"}`)
-		copyTestPost(t, handler, "/api/v1/issues", `{"project":"ACME","title":"Member issue","spec":"A member issue.","advances":["ship"]}`)
-	})
-	conn, err := database.Pool.Acquire(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Release()
-	if err := checkMixPriorityMembers(ctx, conn.Conn()); err != nil {
-		t.Fatalf("intact priority_members: %v", err)
-	}
-	for _, row := range []struct {
-		name, change, discrepancy string
-	}{
-		{"different-status", `update public.priority_members set status = 'backlog'`, "1 unexpected rows and 1 missing rows"},
-		{"missing-member", `delete from public.priority_members`, "0 unexpected rows and 1 missing rows"},
-		{"older-copy", `drop table public.priority_members cascade`, ""},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			if _, err := conn.Exec(ctx, row.change); err != nil {
-				t.Fatal(err)
-			}
-			err := checkMixPriorityMembers(ctx, conn.Conn())
-			if row.discrepancy == "" {
-				if err != nil {
-					t.Fatalf("copy without priority_members: %v", err)
-				}
-				return
-			}
-			if err == nil || !strings.Contains(err.Error(), "priority_members has "+row.discrepancy) ||
-				!strings.Contains(err.Error(), "select public.priority_members_rebuild();") ||
-				!strings.Contains(err.Error(), "with no writers") {
-				t.Fatalf("preflight error = %v, want priority_members discrepancy counts and rebuild instructions", err)
-			}
-		})
 	}
 }
 
@@ -741,12 +752,11 @@ func TestEveryFixtureWriteDrawsABodyAndResolvesItsHoles(t *testing.T) {
 	r := rand.New(rand.NewPCG(7, 0x6669))
 	for range 300000 {
 		req := d.draw(r)
-		for _, seg := range strings.Split(strings.SplitN(req.path, "?", 2)[0], "/") {
+		reqPath := strings.SplitN(req.path, "?", 2)[0]
+		for i, seg := range strings.Split(strings.TrimPrefix(reqPath, "/"), "/") {
 			if strings.ContainsAny(seg, "{}") {
 				t.Fatalf("%s left a hole unresolved: %s", req.entry.Name, req.path)
 			}
-		}
-		for i, seg := range strings.Split(strings.TrimPrefix(strings.SplitN(req.path, "?", 2)[0], "/"), "/") {
 			if seg == "" {
 				t.Fatalf("%s resolved a hole to an empty segment (%d): %s", req.entry.Name, i, req.path)
 			}
@@ -757,12 +767,8 @@ func TestEveryFixtureWriteDrawsABodyAndResolvesItsHoles(t *testing.T) {
 		if req.body == nil {
 			t.Fatalf("%s is a write but drew no body", req.entry.Name)
 		}
-		b, err := json.Marshal(req.body)
-		if err != nil {
+		if _, err := json.Marshal(req.body); err != nil {
 			t.Fatalf("%s drew a body that does not marshal: %v", req.entry.Name, err)
-		}
-		if !json.Valid(b) {
-			t.Fatalf("%s drew invalid JSON: %s", req.entry.Name, b)
 		}
 		bodied[req.entry.Name] = true
 	}
@@ -904,12 +910,7 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := pgx.Connect(ctx, isolatedTestDatabaseURL(t, ctx, database))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(context.Background())
-	pools, err := loadMixPools(ctx, conn, s)
+	pools, err := loadMixPools(ctx, isolatedTestDatabaseURL(t, ctx, database), s)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -917,12 +918,39 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	count := func(q string, args ...any) int {
-		var n int
-		if err := database.Pool.QueryRow(ctx, q, args...).Scan(&n); err != nil {
+	held := map[string]bool{}
+	loadKeys := func(route, q string, cols int) {
+		rows, err := database.Pool.Query(ctx, q)
+		if err != nil {
 			t.Fatal(err)
 		}
-		return n
+		defer rows.Close()
+		for rows.Next() {
+			vals := make([]string, cols)
+			ptrs := make([]any, cols)
+			for i := range vals {
+				ptrs[i] = &vals[i]
+			}
+			if err := rows.Scan(ptrs...); err != nil {
+				t.Fatal(err)
+			}
+			held[route+"\x1f"+strings.Join(vals, "\x1f")] = true
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Read every item each route can name once, so the draw loop checks membership in a map
+	// instead of a count(*) per draw.
+	loadKeys("doc", `select issue_key, slug from artifacts where issue_key is not null and kind = 'doc'`, 2)
+	loadKeys("ver", `select a.issue_key, a.slug, av.number::text from artifact_versions av join artifacts a on a.id = av.artifact_id where a.issue_key is not null`, 3)
+	loadKeys("pdoc", `select project_key, slug from artifacts where issue_key is null and kind = 'doc'`, 2)
+	loadKeys("handoff", `select issue_key, phase from handoffs`, 2)
+	loadKeys("block", `select artifact_id::text, block_id from document_block_texts`, 2)
+	loadKeys("repo", `select repo from spec_sources`, 1)
+	loadKeys("aver", `select artifact_id::text, number::text from artifact_versions`, 2)
+	holds := func(route string, parts ...string) bool {
+		return held[route+"\x1f"+strings.Join(parts, "\x1f")]
 	}
 	seg := func(path string, i int) string {
 		parts := strings.Split(strings.SplitN(path, "?", 2)[0], "/")
@@ -940,31 +968,31 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 		seen[name]++
 		switch name {
 		case "/api/v1/issues/{key}/artifacts/{slug}":
-			if count(`select count(*) from artifacts where issue_key = $1 and slug = $2 and kind = 'doc'`, seg(p, 4), seg(p, 6)) == 0 {
+			if !holds("doc", seg(p, 4), seg(p, 6)) {
 				t.Fatalf("issue document path %s names no held document", p)
 			}
 		case "/api/v1/issues/{key}/artifacts/{slug}/versions/{number}":
-			if count(`select count(*) from artifact_versions av join artifacts a on a.id = av.artifact_id where a.issue_key = $1 and a.slug = $2 and av.number = $3`, seg(p, 4), seg(p, 6), seg(p, 8)) == 0 {
+			if !holds("ver", seg(p, 4), seg(p, 6), seg(p, 8)) {
 				t.Fatalf("issue version path %s names no held version", p)
 			}
 		case "/api/v1/projects/{key}/artifacts/{slug}":
-			if count(`select count(*) from artifacts where project_key = $1 and issue_key is null and slug = $2 and kind = 'doc'`, seg(p, 4), seg(p, 6)) == 0 {
+			if !holds("pdoc", seg(p, 4), seg(p, 6)) {
 				t.Fatalf("project document path %s names no held document", p)
 			}
 		case "/api/v1/issues/{key}/handoffs/{phase}/latest":
-			if count(`select count(*) from handoffs where issue_key = $1 and phase = $2`, seg(p, 4), seg(p, 6)) == 0 {
+			if !holds("handoff", seg(p, 4), seg(p, 6)) {
 				t.Fatalf("handoff path %s names no held handoff", p)
 			}
 		case "/api/v1/artifacts/{id}/blocks/{block_id}":
-			if count(`select count(*) from document_block_texts where artifact_id = $1 and block_id = $2`, seg(p, 4), seg(p, 6)) == 0 {
+			if !holds("block", seg(p, 4), seg(p, 6)) {
 				t.Fatalf("block path %s names no held block", p)
 			}
 		case "/api/v1/github/app-installation/{owner}/{repo}":
-			if count(`select count(*) from spec_sources where repo = $1`, seg(p, 5)+"/"+seg(p, 6)) == 0 {
+			if !holds("repo", seg(p, 5)+"/"+seg(p, 6)) {
 				t.Fatalf("github path %s names no held repository", p)
 			}
 		case "/api/v2/artifacts/{id}/versions/{number}":
-			if count(`select count(*) from artifact_versions where artifact_id = $1 and number = $2`, seg(p, 4), seg(p, 6)) == 0 {
+			if !holds("aver", seg(p, 4), seg(p, 6)) {
 				t.Fatalf("version path %s names no held version", p)
 			}
 		}
@@ -972,6 +1000,172 @@ func TestCorrelatedHolesNameItemsTheCopyHolds(t *testing.T) {
 	for _, rt := range doc.Routes {
 		if seen[rt.Route] == 0 {
 			t.Errorf("the draw never sent %s", rt.Route)
+		}
+	}
+}
+
+// effectsMeasuresByID reads the effects.json a run's effects record writes into a step directory
+// back through the judge's reader (readStepEffects), the path loadgen judge takes, and returns its
+// measures by id.
+func effectsMeasuresByID(t *testing.T, eff effectsInput) map[string]measure {
+	t.Helper()
+	dir := t.TempDir()
+	writeJSONFile(filepath.Join(dir, effectsInputFile), eff, 0o644, newLogger("test", io.Discard))
+	measures, err := readStepEffects(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]measure{}
+	for _, m := range measures {
+		by[m.ID] = m
+	}
+	return by
+}
+
+// wantEffect fails unless the measure id is a gated measure in the given state at the given value.
+func wantEffect(t *testing.T, by map[string]measure, id string, state measureState, value float64) {
+	t.Helper()
+	m, ok := by[id]
+	if !ok || !m.Gated || m.State != state || m.Value == nil || *m.Value != value {
+		t.Errorf("%s = %+v, want a gated %s at %g", id, m, state, value)
+	}
+}
+
+// TestAMixRunsLostAndDoubledWritesReachTheJudge: a mix run records its acknowledged in-window
+// writes, reads back how many commit rows the database holds of each marker, and writes effects.json
+// (effects), which the judge reads (readStepEffects) into Part D's gated measures. A write the
+// database lost is effects.lost; one it committed twice is effects.doubled; a write committed once
+// is neither. Seen failing first: before this change the run wrote no effects.json, effects() and
+// readStepEffects did not exist, and the run's effects reached no report.
+func TestAMixRunsLostAndDoubledWritesReachTheJudge(t *testing.T) {
+	database := storetest.Open(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, commitTriggerSQL); err != nil {
+		t.Fatal(err)
+	}
+	const nonce = 7159
+	url := isolatedTestDatabaseURL(t, ctx, database)
+	// Three acknowledged in-window writes: marker 1 committed once (held), marker 2 never
+	// committed (lost), marker 3 committed twice (doubled).
+	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+	for _, m := range []int64{1, 2, 3} {
+		mr.writes.add(mixWrite{marker: m, entry: "POST /api/v1/issues/{key}/comments", status: 201, inWindow: true, project: "ACME", eventType: evCommentCreated})
+	}
+	if _, err := database.Pool.Exec(ctx, `insert into public.loadtest_event_commits (event_id, type, marker) values
+		(201, 'comment.created', $1), (203, 'comment.created', $2), (204, 'comment.created', $2)`,
+		markerTag(nonce, 1), markerTag(nonce, 3)); err != nil {
+		t.Fatal(err)
+	}
+	commits, err := readCommits(ctx, url, nonce, mr.markers())
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := effectsMeasuresByID(t, mr.effects(nonce, commits, mixFrames{}))
+	wantEffect(t, by, measureEffectsLost, measureFail, 1)
+	wantEffect(t, by, measureEffectsDoubled, measureFail, 1)
+	// This run drove only writes, so the measures with no evidence are unmeasured, not a false pass.
+	wantEffectState(t, by, measureEffectsGaps, measureUnmeasured)
+	wantEffectState(t, by, measureEffectsCycles, measureUnmeasured)
+	wantEffectState(t, by, measureEffectsOrder, measureUnmeasured)
+	wantEffectState(t, by, measureEffectsMissed, measureUnmeasured)
+}
+
+// TestAMixRunsFramesReachTheEffectsMeasures: a run re-expresses its live-frame tally (mixFrames) as
+// effects.json's subscribers, which the judge reads back into effects.missed_frames and
+// effects.out_of_order. A run owed frames that missed and reordered none passes them. Seen failing
+// first: before this change the run wrote no effects.json and effects() did not exist.
+func TestAMixRunsFramesReachTheEffectsMeasures(t *testing.T) {
+	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+	// One held write, so lost and doubled stay 0 whatever the frames.
+	mr.writes.add(mixWrite{marker: 1, entry: "POST /api/v1/issues/{key}/comments", status: 201, inWindow: true, eventType: evCommentCreated})
+	commits := []commitRow{{EventID: 10, Type: "comment.created", Marker: 1}}
+
+	missed := effectsMeasuresByID(t, mr.effects(42, commits, mixFrames{Events: 1, Expected: 2, Got: 1, Missed: 1}))
+	wantEffect(t, missed, measureEffectsMissed, measureFail, 1)
+	wantEffect(t, missed, measureEffectsOrder, measurePass, 0)
+	wantEffect(t, missed, measureEffectsLost, measurePass, 0)
+
+	reordered := effectsMeasuresByID(t, mr.effects(42, commits, mixFrames{Events: 1, Expected: 2, Got: 2, OutOfOrder: 1}))
+	wantEffect(t, reordered, measureEffectsOrder, measureFail, 1)
+	wantEffect(t, reordered, measureEffectsMissed, measurePass, 0)
+
+	clean := effectsMeasuresByID(t, mr.effects(42, commits, mixFrames{Events: 1, Expected: 2, Got: 2}))
+	// The write and the frames are judged; the run drove no issue or link, so gaps and cycles are
+	// unmeasured (TestEffectsWithNoEvidenceAreUnmeasured covers that).
+	for _, id := range []string{measureEffectsLost, measureEffectsDoubled, measureEffectsOrder, measureEffectsMissed} {
+		wantEffect(t, clean, id, measurePass, 0)
+	}
+}
+
+// TestCreatedIssueReadsTheProjectAndNumber reads the project and issue number of a created key.
+func TestCreatedIssueReadsTheProjectAndNumber(t *testing.T) {
+	if p, n, ok := createdIssue([]byte(`{"key":"ACME-11","title":"x"}`)); !ok || p != "ACME" || n != 11 {
+		t.Errorf("createdIssue = %q, %d, %t; want ACME, 11, true", p, n, ok)
+	}
+	for _, body := range []string{`{"key":""}`, `{"key":"ACME-"}`, `{"key":"ACME"}`, `{"key":"ACME-x"}`, `not json`} {
+		if p, n, ok := createdIssue([]byte(body)); ok {
+			t.Errorf("createdIssue(%s) = %q, %d, true; want no key", body, p, n)
+		}
+	}
+}
+
+// wantEffectState fails unless the measure id is a gated measure in the given state; an unmeasured
+// measure's value may be absent.
+func wantEffectState(t *testing.T, by map[string]measure, id string, state measureState) {
+	t.Helper()
+	m, ok := by[id]
+	if !ok || !m.Gated || m.State != state {
+		t.Errorf("%s = %+v, want a gated %s", id, m, state)
+	}
+}
+
+// TestEffectsCountsOnlyTheWritesOwnPrimaryEvent: one write can append several events that all carry
+// its marker (an issue create's issue.created and its spec artifact event), so effects() counts only
+// the commit rows of the write's own primary event type. An issue create with an issue.created row
+// and an artifact.created row of one marker is neither lost nor doubled; two issue.created rows of
+// one marker are doubled. A write whose route appends no marker-carrying event (a claim) is left
+// out of lost and doubled. Seen failing first: effects() counted every row of the marker, so the
+// ordinary issue create read as doubled.
+func TestEffectsCountsOnlyTheWritesOwnPrimaryEvent(t *testing.T) {
+	const nonce = 7159
+	mr := newMixRun(&mixSetup{}, newLogger("test", io.Discard))
+	mr.writes.add(mixWrite{marker: 1, entry: "POST /api/v1/issues", status: 201, inWindow: true, eventType: evIssueCreated})
+	mr.writes.add(mixWrite{marker: 2, entry: "POST /api/v1/issues", status: 201, inWindow: true, eventType: evIssueCreated})
+	mr.writes.add(mixWrite{marker: 3, entry: "POST /api/v1/issues/{key}/claim", status: 200, inWindow: true})
+	commits := []commitRow{
+		{EventID: 10, Type: evIssueCreated, Marker: 1},
+		{EventID: 11, Type: evArtifactCreated, Marker: 1}, // the spec artifact of the same create
+		{EventID: 20, Type: evIssueCreated, Marker: 2},
+		{EventID: 21, Type: evIssueCreated, Marker: 2}, // the create committed twice
+	}
+	eff := mr.effects(nonce, commits, mixFrames{})
+	if len(eff.Writes) != 2 {
+		t.Errorf("effects.writes holds %d writes, want 2 (the claim is left out: it appends no marker-carrying event)", len(eff.Writes))
+	}
+	db := map[string]int{}
+	for _, w := range eff.Writes {
+		db[w.Ref] = w.DBCount
+	}
+	if db[markerTag(nonce, 1)] != 1 {
+		t.Errorf("the ordinary create holds %d rows, want 1 (only its issue.created)", db[markerTag(nonce, 1)])
+	}
+	if db[markerTag(nonce, 2)] != 2 {
+		t.Errorf("the doubled create holds %d rows, want 2 issue.created rows", db[markerTag(nonce, 2)])
+	}
+	m := effectsMeasuresByID(t, eff)
+	wantEffect(t, m, measureEffectsLost, measurePass, 0)
+	wantEffect(t, m, measureEffectsDoubled, measureFail, 1)
+}
+
+// TestEveryMixWriteRouteHasAnEventTypeEntry: every write route the replay's body generators serve
+// (mixBodyGens) has an entry in mixWriteEventType (an event type, or "" for a route that appends no
+// marker-carrying event), so a route added to mixBodyGens later without one fails here rather than
+// being silently left out of effects.lost and effects.doubled. Seen failing first against the partial
+// map, which named only eight of the thirty routes.
+func TestEveryMixWriteRouteHasAnEventTypeEntry(t *testing.T) {
+	for route := range mixBodyGens {
+		if _, ok := mixWriteEventType[route]; !ok {
+			t.Errorf("mix write route %q has no mixWriteEventType entry; map it to its primary event, or to %q with the reason it appends none", route, "")
 		}
 	}
 }

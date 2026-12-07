@@ -56,7 +56,7 @@
  * published as `@legion/contracts/dispatch-api-constants`, beside other constants, header names,
  * limits and small rules a reader may need without the schemas, and this file re-exports that
  * module whole: a reader that needs one of them must not be given the zod schemas of the area
- * modules with it, which is what any import of this module costs. The five others it reads are
+ * modules with it, which is what any import of this module costs. Other dashboard constants are
  * in `dispatch-api-limits.ts`, which builds no schema either and is published as
  * `@legion/contracts/dispatch-api-limits`.
  * Some constants the dashboard does not read stay in their area modules, most of them in

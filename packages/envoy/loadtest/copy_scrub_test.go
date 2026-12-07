@@ -7,16 +7,14 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
 	"unicode/utf8"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -27,7 +25,40 @@ import (
 
 var pgDumpHexByteaRE = regexp.MustCompile(`\\x([0-9a-fA-F]{2,})`)
 
-// isolatedTestDatabaseURL builds a pg_dump-ready connection URL for database's current_database()
+// dumpDataAsCopy is the data of every ordinary table of the database's own schemas, as pg_dump
+// --data-only writes it: a "COPY <table> ..." line, then the table's rows in COPY's text format,
+// which the server writes (COPY ... TO STDOUT), so no client tool whose version must match the
+// server's is run. A bytea value is written as \x and its hex, as pg_dump writes it.
+func dumpDataAsCopy(t *testing.T, ctx context.Context, database *store.Store) string {
+	t.Helper()
+	tables, err := database.Pool.Query(ctx, `select quote_ident(n.nspname) || '.' || quote_ident(c.relname)
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where c.relkind in ('r', 'p') and n.nspname not in ('pg_catalog', 'information_schema') and n.nspname not like 'pg\_%'
+		order by 1`)
+	if err != nil {
+		t.Fatalf("list the tables to dump: %v", err)
+	}
+	names, err := pgx.CollectRows(tables, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("list the tables to dump: %v", err)
+	}
+	conn, err := database.Pool.Acquire(ctx)
+	if err != nil {
+		t.Fatalf("acquire a connection to dump: %v", err)
+	}
+	defer conn.Release()
+	var out bytes.Buffer
+	for _, name := range names {
+		fmt.Fprintf(&out, "COPY %s FROM stdin;\n", name)
+		if _, err := conn.Conn().PgConn().CopyTo(ctx, &out, "copy "+name+" to stdout"); err != nil {
+			t.Fatalf("copy %s to stdout: %v", name, err)
+		}
+		out.WriteString("\\.\n")
+	}
+	return out.String()
+}
+
+// isolatedTestDatabaseURL builds a connection URL for database's current_database()
 // from DISPATCH_TEST_DATABASE_URL.
 func isolatedTestDatabaseURL(t *testing.T, ctx context.Context, database *store.Store) string {
 	t.Helper()
@@ -51,7 +82,7 @@ func isolatedTestDatabaseURL(t *testing.T, ctx context.Context, database *store.
 // plants a marker in every text-bearing column (discovered via information_schema.columns by type,
 // arrays included) of private projects (both projects.visibility = 'private' and -private-projects)
 // and author-visibility graph nodes, plus Yjs state, embeddings, search rows, and text_trees;
-// copies at multiple 3; then verifies pg_dump --data-only (with every hex bytea literal decoded)
+// copies at multiple 3; then verifies a data-only dump of every table (with every hex bytea literal decoded)
 // and direct SQL reads (including convert_from(..., 'UTF8') on every bytea column) hold zero
 // occurrences of the marker, while public non-author text survives and length/line/link counts
 // are preserved.
@@ -66,35 +97,22 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		publicKeep  = "PublicKeep7159Bravo"
 	)
 
-	doPost := func(path, body string) []byte {
-		t.Helper()
-		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Dispatch-User", "alice")
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
-			t.Fatalf("POST %s -> %d: %s", path, rec.Code, rec.Body.String())
-		}
-		return rec.Body.Bytes()
-	}
-
 	// Create three projects:
 	//  - PUB: public (holds both normal public text that must survive, and one author-visibility row)
 	//  - PRIVDB: marked projects.visibility = 'private'
 	//  - PRIVFLG: projects.visibility = 'public' in DB, passed via -private-projects
-	doPost("/api/v1/projects", `{"key":"PUB","name":"Public Project `+publicKeep+`"}`)
-	doPost("/api/v1/projects", `{"key":"PRIVDB","name":"Secret DB Project `+marker+`"}`)
-	doPost("/api/v1/projects", `{"key":"PRIVFLG","name":"Secret Flag Project `+marker+`"}`)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"PUB","name":"Public Project `+publicKeep+`"}`)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"PRIVDB","name":"Secret DB Project `+marker+`"}`)
+	copyTestPost(t, handler, "/api/v1/projects", `{"key":"PRIVFLG","name":"Secret Flag Project `+marker+`"}`)
 	if _, err := database.Pool.Exec(ctx, `update projects set visibility = 'private' where key = 'PRIVDB'`); err != nil {
 		t.Fatalf("mark PRIVDB private: %v", err)
 	}
 
 	// Public issue (must survive untouched).
-	doPost("/api/v1/issues", fmt.Sprintf(`{"project":"PUB","title":"Public issue %s","spec":"Public spec %s."}`, publicKeep, publicKeep))
+	copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"PUB","title":"Public issue %s","spec":"Public spec %s."}`, publicKeep, publicKeep))
 
 	// Author-visibility issue in PUB (must be scrubbed just like a private project!).
-	rawAuthor := doPost("/api/v1/issues", fmt.Sprintf(`{"project":"PUB","title":"Author only %s","spec":"Author spec %s."}`, marker, marker))
+	rawAuthor := copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"PUB","title":"Author only %s","spec":"Author spec %s."}`, marker, marker))
 	var authorIssue struct {
 		Key string `json:"key"`
 	}
@@ -113,7 +131,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	origTitle := "Confidential title " + marker + " ref dispatch://PRIVDB-1"
 	origComment := "Private comment line one " + marker + " dispatch://PRIVDB-1\nLine two " + marker
 
-	rawPrivDB := doPost("/api/v1/issues", fmt.Sprintf(`{"project":"PRIVDB","title":%q,"spec":%q,"labels":["lbl-%s-a","lbl-%s-b"]}`, origTitle, origSpec, marker, marker))
+	rawPrivDB := copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"PRIVDB","title":%q,"spec":%q,"labels":["lbl-%s-a","lbl-%s-b"]}`, origTitle, origSpec, marker, marker))
 	var privDBIssue struct {
 		Key string `json:"key"`
 	}
@@ -121,7 +139,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rawPrivFlg := doPost("/api/v1/issues", fmt.Sprintf(`{"project":"PRIVFLG","title":"Flagged private %s","spec":"Flagged private spec %s.\n"}`, marker, marker))
+	rawPrivFlg := copyTestPost(t, handler, "/api/v1/issues", fmt.Sprintf(`{"project":"PRIVFLG","title":"Flagged private %s","spec":"Flagged private spec %s.\n"}`, marker, marker))
 	var privFlgIssue struct {
 		Key string `json:"key"`
 	}
@@ -136,7 +154,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 	}
 
 	// Add comment, ask, verification doc + check result on PRIVDB-1.
-	rawComment := doPost("/api/v1/issues/"+privDBIssue.Key+"/comments", fmt.Sprintf(`{"body":%q}`, origComment))
+	rawComment := copyTestPost(t, handler, "/api/v1/issues/"+privDBIssue.Key+"/comments", fmt.Sprintf(`{"body":%q}`, origComment))
 	var commentResp struct {
 		ID string `json:"id"`
 	}
@@ -144,7 +162,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rawAsk := doPost("/api/v1/issues/"+privDBIssue.Key+"/asks", fmt.Sprintf(`{
+	rawAsk := copyTestPost(t, handler, "/api/v1/issues/"+privDBIssue.Key+"/asks", fmt.Sprintf(`{
 		"question":"Private question %s?",
 		"urgency":"med",
 		"options":[{"label":"Opt %s","description":"Desc %s"}]
@@ -156,11 +174,11 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	doPost("/api/v1/issues/"+privDBIssue.Key+"/artifacts", fmt.Sprintf(`{
+	copyTestPost(t, handler, "/api/v1/issues/"+privDBIssue.Key+"/artifacts", fmt.Sprintf(`{
 		"name":"verification.md",
 		"content":":::check{#k1 surface=\"cli\" run=\"check %s\" negative_control=\"neg %s\"}\nPrivate check %s.\n:::\n"
 	}`, marker, marker, marker))
-	rawRes := doPost("/api/v1/issues/"+privDBIssue.Key+"/results", fmt.Sprintf(`{
+	rawRes := copyTestPost(t, handler, "/api/v1/issues/"+privDBIssue.Key+"/results", fmt.Sprintf(`{
 		"check":"k1","surface":"cli","run":"run %s","observed":"obs %s",
 		"commit":"0123456789abcdef0123456789abcdef01234567",
 		"negative_control":"neg %s","verdict":"pass"
@@ -394,14 +412,9 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 		t.Errorf("reseeded Yjs room still contains marker: %q", rendered)
 	}
 
-	// 5. Run pg_dump --data-only and scan BOTH raw dump text AND every hex-decoded bytea literal.
-	dbURL := isolatedTestDatabaseURL(t, ctx, database)
-	dumpCmd := exec.CommandContext(ctx, "pg_dump", "--data-only", dbURL)
-	dumpOut, err := dumpCmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("pg_dump --data-only failed: %v\n%s", err, string(dumpOut))
-	}
-	dumpText := string(dumpOut)
+	// 5. Dump every table's data as pg_dump --data-only does, and scan BOTH the raw dump text AND
+	// every hex-decoded bytea literal.
+	dumpText := dumpDataAsCopy(t, ctx, database)
 	if strings.Contains(strings.ToLower(dumpText), markerLower) {
 		var curCopy string
 		var hits []string
@@ -413,7 +426,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 				hits = append(hits, curCopy+" => "+line)
 			}
 		}
-		t.Fatalf("pg_dump --data-only still contains private marker (%d lines):\n%s", len(hits), strings.Join(hits, "\n"))
+		t.Fatalf("the data-only dump still contains private marker (%d lines):\n%s", len(hits), strings.Join(hits, "\n"))
 	}
 	for _, m := range pgDumpHexByteaRE.FindAllStringSubmatch(dumpText, -1) {
 		decoded, decErr := hex.DecodeString(m[1])
@@ -421,7 +434,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 			continue
 		}
 		if bytes.Contains(bytes.ToLower(decoded), []byte(markerLower)) {
-			t.Fatalf("decoded bytea literal in pg_dump --data-only still contains private marker")
+			t.Fatalf("decoded bytea literal in the data-only dump still contains private marker")
 		}
 	}
 
@@ -457,7 +470,7 @@ func TestNoTextOfAPrivateProjectSurvivesTheCopy(t *testing.T) {
 
 	// 7. Confirm public non-author text survived untouched.
 	if !strings.Contains(dumpText, publicKeep) {
-		t.Errorf("pg_dump --data-only lost public text marker %q", publicKeep)
+		t.Errorf("the data-only dump lost public text marker %q", publicKeep)
 	}
 }
 

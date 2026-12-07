@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -127,11 +128,14 @@ func newCountedRelay(t *testing.T, deps Deps) (*eventStreamRelay, chan struct{},
 // armed on it, so a test moves it only to the deadline it means:
 //
 //   - The relay's own waits are its coalescing window and its read's retry, the two the relay's
-//     run sleeps (Sleep); the helpers move to those alone, never to the first deadline armed.
-//   - The listener's waits are its contexts (WithTimeout): a statement (its LISTEN, its ping and
-//     the close of a connection it gives up) runs under a deadline of the ping timeout, and its
-//     wait for a notification under what is left of its idle period. Before every move the test
-//     waits until no statement is in flight, so no move ends a LISTEN, a ping or a close.
+//     run sleeps (Sleep); the helpers move to those alone, never to the first deadline armed. A
+//     context that code other than the listener arms on this clock is a wait of the relay's own
+//     too (WithTimeout), so nothing the relay arms passes for one of the listener's.
+//   - The listener's waits are its contexts (WithTimeout, called from internal/pglisten): a
+//     statement (its LISTEN, its ping and the close of a connection it gives up) runs under a
+//     deadline of the ping timeout, and its wait for a notification under what is left of its idle
+//     period. Before every move the test waits until no statement is in flight, so no move ends a
+//     LISTEN, a ping or a close.
 //   - What NewTimer arms is either the gap's fallback re-read or the listener's redial backoff,
 //     which a row that means one reads with awaitOneTimer.
 //
@@ -166,15 +170,23 @@ func newRelayClock(relay *eventStreamRelay) *relayClock {
 	return c
 }
 
-// WithTimeout is the fake's, at the moment d after the present the call reads, recorded as a
-// statement of the listener's when d is its ping timeout (pglisten.DefaultPingTimeout, which the
-// relay's listener runs) and as its wait for a notification otherwise, from before the deadline is
-// armed until the context's cancel returns: the relay's own code arms no context on its clock.
+// WithTimeout is the fake's, at the moment d after the present the call reads, counted from before
+// the deadline is armed until the context's cancel returns. A call from internal/pglisten is the
+// listener's: a statement when d is its ping timeout (pglisten.DefaultPingTimeout, which the
+// relay's listener runs), and its wait for a notification otherwise. A call from anywhere else is
+// a wait of the relay's own, which the relay's code arms none of today: a context it came to arm
+// is held as its sleeps are (requireCadenceRelayAtRest), and is never taken for the listener's.
+// The caller is read from the stack (runtime.Caller), since the span alone cannot tell a wait of
+// the relay's from the listener's wait for a notification, whose span is whatever its idle period
+// has left.
 func (c *relayClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
 	at := c.Now().Add(d)
-	waits := c.idle
-	if d == pglisten.DefaultPingTimeout {
-		waits = c.statements
+	waits := c.own
+	if _, file, _, ok := runtime.Caller(1); ok && strings.Contains(file, "/internal/pglisten/") {
+		waits = c.idle
+		if d == pglisten.DefaultPingTimeout {
+			waits = c.statements
+		}
 	}
 	release := c.hold(waits, at)
 	waitCtx, cancel := c.Fake.WithDeadline(ctx, at)

@@ -1,16 +1,24 @@
-import { closeSync, mkdirSync, openSync, readFileSync } from "node:fs";
+import { closeSync, mkdirSync, openSync, readFileSync, statSync } from "node:fs";
 import * as path from "node:path";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { until } from "@legion/test-fixtures/wait";
 import type { Subprocess } from "bun";
 import { z } from "zod";
 
 // Destructured: claude-envoy's typecheck, which compiles this file, forbids `process.env.X`.
-const { LEGION_E2E_ENVOY_STACK } = process.env;
+// LEGION_ENVOY_STACK_BIN, when set and not empty, names an absolute directory holding natsd and
+// listener built from this checkout (`go build -o <dir>/ ./internal/testnats/cmd/natsd
+// ./cmd/listener` in packages/envoy): each stack starts those two and builds nothing. The
+// envoy-session-stall job links them once there before its harness pool starts and names the
+// directory on each step whose suite starts a stack of this file, so none of those suites links
+// them beside rows that read real clocks.
+const { LEGION_E2E_ENVOY_STACK, LEGION_ENVOY_STACK_BIN } = process.env;
 
 /**
  * Whether the tests that run a real natsd and Envoy listener run: they build both with Go, which
- * a Bun-only job lacks, so they run only where `LEGION_E2E_ENVOY_STACK=1` says Go is there. With
+ * a Bun-only job lacks, or start them from the directory `LEGION_ENVOY_STACK_BIN` names and need
+ * no `go`, so they run only where `LEGION_E2E_ENVOY_STACK=1` says one of the two is there. With
  * it set, a missing `go` or a failed build fails the test instead of skipping it.
  */
 export const envoyStackEnabled = LEGION_E2E_ENVOY_STACK === "1";
@@ -25,16 +33,22 @@ export interface EnvoyStack {
   readonly natsHostPort: string;
   /** natsd's monitoring base URL, `http://127.0.0.1:<port>` (`/connz`, `/jsz`). */
   readonly monitorUrl: string;
+  /**
+   * Names the first of natsd and the listener found ended, with its exit code or signal and the
+   * last lines of its log, or undefined while both run. A live row's wait checks it on each poll,
+   * so a process that exits mid-row fails the wait by name rather than at the row's deadline.
+   */
+  exited(): string | undefined;
   /** Stops the listener and natsd. Their scratch directory is the caller's, and goes with it. */
   stop(): Promise<void>;
 }
 
 /**
- * Reserves the directory one stack works in — its Go binaries, natsd's store, both homes and
- * both logs — and returns its path.
+ * Reserves the directory one stack keeps natsd's store, both homes and both logs in, and
+ * returns its path. If the stack builds its binaries, it puts them here too.
  *
  * Every test file that starts a stack calls this once per stack, at its own module scope, as
- * `const stackDirectory = useEnvoyStackDirectory()`, and hands the path to `startEnvoyStack`.
+ * `const stackDirectory = useEnvoyStackDirectory()`, and hands the path to the stack's start.
  * Two calls reserve two directories, which is what a file that starts two stacks needs.
  *
  * The call cannot live in this module's body: `temporaryDirectory` registers the `beforeAll`
@@ -42,7 +56,7 @@ export interface EnvoyStack {
  * process, so a hook here would take the scope of whichever test file imported this one first.
  *
  * The `afterAll` hands the directory to a removal in a process of its own and does not wait for it
- * (`removeInBackground`): the directory holds the stack's built binaries, and on a slow disk their
+ * (`removeInBackground`): the directory can hold the stack's built binaries, and on a slow disk their
  * removal can outlast Bun's default hook limit of 5 s, which Bun reports as a hook that timed out
  * and a failed file. So no removal of it runs under a time limit of the runner. The hook is
  * registered at module scope so that it runs after every `describe` of the file has stopped the
@@ -82,11 +96,17 @@ export interface EnvoyStackOptions {
   readonly listenerEnv?: Readonly<Record<string, string>>;
   /** Called with each port the stack chooses, before the server it is for starts. */
   readonly portChosen?: PortChosen;
+  /**
+   * Aborted to stop a start still in progress: the start ends the build or the wait it is in,
+   * stops each process it started, and rejects. A live describe's `afterAll` aborts it through
+   * {@link startStoppableEnvoyStack}, so a `beforeAll` that failed while the start ran, or that
+   * its guard cut off, leaves no natsd or listener running.
+   */
+  readonly signal?: AbortSignal;
 }
 
 /** The Go module both rigs build their binaries from. */
 export const ENVOY_MODULE = path.resolve(import.meta.dir, "../../envoy");
-const READY_TIMEOUT_MS = 60_000;
 const TAIL_LINES = 10;
 /** How long `stopProcess` gives a process to stop on its signal before it kills it. */
 export const STOP_GRACE_MS = 10_000;
@@ -101,6 +121,8 @@ export interface GoBuild {
   readonly stack: string;
   /** What that same error says the rig would have built ("natsd and the listener"). */
   readonly binaries: string;
+  /** Aborted to stop the build: `go` is sent SIGINT, and the build throws. */
+  readonly signal?: AbortSignal;
 }
 
 /** Builds `build.packages` from this checkout into `build.bin`, a binary each. */
@@ -114,8 +136,14 @@ export async function buildGoBinaries(build: GoBuild): Promise<void> {
     cwd: ENVOY_MODULE,
     stdout: "pipe",
     stderr: "pipe",
+    // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
+    // SIGINT, not SIGTERM: cmd/go handles it, waiting for its compile and link and removing $WORK.
+    ...(build.signal === undefined ? {} : { signal: build.signal, killSignal: "SIGINT" }),
   });
   const [stderr, code] = await Promise.all([new Response(spawned.stderr).text(), spawned.exited]);
+  if (build.signal?.aborted === true) {
+    throw new Error(`go build ${build.packages.join(" ")} was stopped: its start was stopped`);
+  }
   if (code !== 0) {
     throw new Error(
       `go build ${build.packages.join(" ")} in ${ENVOY_MODULE} exited ${code}: ${stderr}`
@@ -202,13 +230,79 @@ export function tail(file: string, lines: number): string {
   }
 }
 
+/** That `what` exited, with its exit code or the signal that ended it and the last `lines` lines
+ *  of `log`; undefined while `child` runs. */
+function exitOf(what: string, child: Subprocess, log: string, lines: number): string | undefined {
+  if (child.exitCode === null && child.signalCode === null) return undefined;
+  return `${what} exited (${child.exitCode ?? child.signalCode}): ${tail(log, lines)}`;
+}
+
+/** Throws `${doing}: <the exit>` once `stack.exited()` names natsd or the listener as exited. */
+export function throwIfExited(stack: EnvoyStack, doing: string): void {
+  const exited = stack.exited();
+  if (exited !== undefined) throw new Error(`${doing}: ${exited}`);
+}
+
+/** Throws `stopped ${doing}: the row ended` once `ended`, the signal of the row that is `doing`
+ *  it, has aborted. A live describe's `afterEach` aborts each row's signal, so a wait of a row
+ *  that ended, at its guard included, stops at its next poll rather than poll on into the row
+ *  after it. */
+export function throwIfRowEnded(ended: AbortSignal, doing: string): void {
+  if (ended.aborted) throw new Error(`stopped ${doing}: the row ended`);
+}
+
+/**
+ * Answers `read` inside the row whose signal is `ended`: throws once that row has ended, before
+ * the read and in place of its answer, so a wait of a row that ended stops there. A read that
+ * fails while `exited` names an exit throws naming that exit, with the read's error as its
+ * cause: with the listener gone, a fetch fails on a refused connection, which names neither the
+ * exit nor its log tail.
+ */
+export async function readInRow<T>(
+  ended: AbortSignal,
+  doing: string,
+  exited: () => string | undefined,
+  read: () => T | Promise<T>
+): Promise<T> {
+  throwIfRowEnded(ended, doing);
+  let value: T;
+  try {
+    value = await read();
+  } catch (error) {
+    throwIfRowEnded(ended, doing);
+    const exit = exited();
+    if (exit === undefined) throw error;
+    throw new Error(`${doing}: ${exit}`, { cause: error });
+  }
+  throwIfRowEnded(ended, doing);
+  return value;
+}
+
+/**
+ * Runs each of `releases`, the last added first, until none is left, one added while this runs
+ * included. Every release runs even when one fails; this then throws that failure, or an
+ * `AggregateError` of them all, named `<n> of <what> failed`, where several failed.
+ */
+export async function releaseAll(releases: (() => Promise<void>)[], what: string): Promise<void> {
+  const failures: unknown[] = [];
+  for (let release = releases.pop(); release !== undefined; release = releases.pop()) {
+    try {
+      await release();
+    } catch (error) {
+      failures.push(error);
+    }
+  }
+  if (failures.length === 1) throw failures[0];
+  if (failures.length > 1) {
+    throw new AggregateError(failures, `${failures.length} of ${what} failed`);
+  }
+}
+
 /** How long a rig gives a process to come up, and how much of its log an error quotes. */
 export interface ReadyBudget {
   readonly timeoutMs: number;
   readonly tailLines: number;
 }
-
-const ENVOY_READY: ReadyBudget = { timeoutMs: READY_TIMEOUT_MS, tailLines: TAIL_LINES };
 
 /**
  * Polls `ready` until it holds, throwing when `child` exits first or the budget passes. The budget
@@ -230,11 +324,8 @@ export async function awaitReady(
   const passed = Promise.withResolvers<false>();
   spent.addEventListener("abort", () => passed.resolve(false), { once: true });
   for (;;) {
-    if (child.exitCode !== null || child.signalCode !== null) {
-      throw new Error(
-        `${what} exited (${child.exitCode ?? child.signalCode}): ${tail(log, budget.tailLines)}`
-      );
-    }
+    const exited = exitOf(what, child, log, budget.tailLines);
+    if (exited !== undefined) throw new Error(exited);
     if (await Promise.race([ready(spent).catch(() => false), passed.promise])) return;
     if (spent.aborted) {
       const why =
@@ -245,6 +336,29 @@ export async function awaitReady(
     }
     await Bun.sleep(100);
   }
+}
+
+/**
+ * The probe of a stack's wait (`until`, `@legion/test-fixtures/wait`) for `what` to come up:
+ * whether `ready` holds. It throws, which ends the wait at once, once `child` has exited, naming
+ * the exit and the last lines of `log`, and once `stopped`, the start's stop, has aborted. `ready`
+ * is handed `stopped`, or a signal that never aborts, for a check that waits on a server's answer:
+ * a stopped start aborts the check pending then. A check that fails counts as not ready.
+ */
+function serving(
+  what: string,
+  child: Subprocess,
+  log: string,
+  stopped: AbortSignal | undefined,
+  ready: (signal: AbortSignal) => Promise<boolean>
+): () => Promise<boolean> {
+  const checks = stopped ?? new AbortController().signal;
+  return async () => {
+    const ended = exitOf(what, child, log, TAIL_LINES);
+    if (ended !== undefined) throw new Error(ended);
+    if (checks.aborted) throw new Error(`${what} was not ready: its wait was stopped`);
+    return await ready(checks).catch(() => false);
+  };
 }
 
 const StatusSchema = z.object({ status: z.string() });
@@ -283,10 +397,11 @@ export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT
 /**
  * Starts natsd (JetStream on) and the listener on loopback ports, and resolves once the
  * listener's /healthz answers healthy and natsd holds the `ENVOY_NOTIFICATIONS` stream. Throws,
- * naming why, when `go` is missing, a build fails or either process does not come up. The NATS
- * server runs with no authorization at all, so every client may do anything, and the listener
- * holds the grant this checkout's `infra/core.ListenerPermissions` renders, which answers every
- * registration `consumer`.
+ * naming why, when `LEGION_ENVOY_STACK_BIN` is nonempty but does not name an absolute directory
+ * with both binaries as regular files, `go` is missing for a local build, a build fails or
+ * either process does not come up. The NATS server runs with no authorization at all, so every
+ * client may do anything, and the listener holds the grant this checkout's
+ * `infra/core.ListenerPermissions` renders, which answers every registration `consumer`.
  *
  * `options.listenerEnv` is merged over the listener's own environment, which is how a caller
  * shortens the session windows the session states are judged by.
@@ -294,6 +409,9 @@ export async function stopProcess(child: Subprocess, signal: "SIGTERM" | "SIGINT
  * The stack works in `options.work`, which the caller reserved with
  * {@link useEnvoyStackDirectory}: `stop` leaves it, and the fixture removes it once the file
  * that reserved it is done, whether or not the stack ever reached `stop`.
+ *
+ * `options.signal`, aborted while the start runs, stops it: the build or the wait it is in ends,
+ * each process it started is stopped, and it rejects. An abort after it resolved changes nothing.
  *
  * No port is free between its choice and its server's bind. natsd takes no socket, so it binds
  * ports the kernel chooses (`-p -1 -m -1`, nats-server's RANDOM_PORT) and the stack reads them
@@ -306,14 +424,30 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
   const stop = async () => {
     for (const child of processes.reverse()) await stopProcess(child, "SIGTERM");
   };
+  // Left out when unset: claude-envoy compiles this file with exactOptionalPropertyTypes.
+  const stopping = options.signal === undefined ? {} : { signal: options.signal };
   try {
-    const bin = path.join(work, "bin");
-    await buildGoBinaries({
-      bin,
-      packages: ["./internal/testnats/cmd/natsd", "./cmd/listener"],
-      stack: "Envoy",
-      binaries: "natsd and the listener",
-    });
+    let bin: string;
+    if (LEGION_ENVOY_STACK_BIN) {
+      bin = LEGION_ENVOY_STACK_BIN;
+      const setting = `LEGION_ENVOY_STACK_BIN=${JSON.stringify(bin)}`;
+      if (!path.isAbsolute(bin)) throw new Error(`${setting} names no absolute directory`);
+      const missing = ["natsd", "listener"].filter(
+        (binary) => statSync(path.join(bin, binary), { throwIfNoEntry: false })?.isFile() !== true
+      );
+      if (missing.length > 0) {
+        throw new Error(`${setting} holds no ${missing.join(" and no ")} as a regular file`);
+      }
+    } else {
+      bin = path.join(work, "bin");
+      await buildGoBinaries({
+        bin,
+        packages: ["./internal/testnats/cmd/natsd", "./cmd/listener"],
+        stack: "Envoy",
+        binaries: "natsd and the listener",
+        ...stopping,
+      });
+    }
     const natsHome = path.join(work, "nats-home");
     const listenerHome = path.join(work, "listener-home");
     mkdirSync(natsHome);
@@ -329,13 +463,23 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
       log: natsLog,
     });
     processes.push(natsd);
-    await awaitReady("natsd", natsd, natsLog, ENVOY_READY, async (signal) => {
-      const reported = natsdAddresses(natsLog);
-      if (reported === undefined) return false;
-      return (
-        (await getJson(`http://${reported.monitor}/healthz`, StatusSchema, signal))?.status === "ok"
-      );
-    });
+    // natsd, the listener and natsd's ENVOY_NOTIFICATIONS stream are given no deadline of their
+    // own: the time from spawn to serving is the host's speed. Under 131 busy loops (the 96 rung)
+    // on two CPUs, over 20 starts in the Job infra-1580-krows-st-vbknv of the cluster's `builds`
+    // namespace (row A at 35.0 s against the calibration's 31.2 s), natsd took up to 2 699.19 ms,
+    // the stream 394.97 ms and the listener 10 101.91 ms. Each waits through `until`, which ends
+    // at its row's deadline, the one the command's `--timeout` sets.
+    await until(
+      "natsd to answer healthy",
+      serving("natsd", natsd, natsLog, options.signal, async (signal) => {
+        const reported = natsdAddresses(natsLog);
+        if (reported === undefined) return false;
+        return (
+          (await getJson(`http://${reported.monitor}/healthz`, StatusSchema, signal))?.status ===
+          "ok"
+        );
+      })
+    );
     // Ready means natsd reported both addresses, and its log only grows.
     const addresses = natsdAddresses(natsLog);
     if (addresses === undefined) throw new Error(`natsd reported no ports: ${tail(natsLog, 10)}`);
@@ -366,31 +510,60 @@ export async function startEnvoyStack(options: EnvoyStackOptions): Promise<Envoy
     );
     processes.push(listener);
     const envoyUrl = `http://127.0.0.1:${listenerPort}`;
-    await awaitReady(
-      "the listener",
-      listener,
-      listenerLog,
-      ENVOY_READY,
-      async (signal) =>
-        (await getJson(`${envoyUrl}/healthz`, StatusSchema, signal))?.status === "healthy"
+    await until(
+      "the listener to answer healthy",
+      serving(
+        "the listener",
+        listener,
+        listenerLog,
+        options.signal,
+        async (signal) =>
+          (await getJson(`${envoyUrl}/healthz`, StatusSchema, signal))?.status === "healthy"
+      )
     );
-    await awaitReady(
-      "natsd's ENVOY_NOTIFICATIONS stream",
-      natsd,
-      natsLog,
-      ENVOY_READY,
-      async (signal) => {
+    await until(
+      "natsd to hold the ENVOY_NOTIFICATIONS stream",
+      serving("natsd", natsd, natsLog, options.signal, async (signal) => {
         const jsz = await getJson(`${monitor}/jsz?streams=true`, JszSchema, signal);
         return (jsz?.account_details ?? []).some((account) =>
           (account.stream_detail ?? []).some((stream) => stream.name === "ENVOY_NOTIFICATIONS")
         );
-      }
+      })
     );
-    return { envoyUrl, natsUrl, natsHostPort, monitorUrl: monitor, stop };
+    const exited = () =>
+      exitOf("natsd", natsd, natsLog, TAIL_LINES) ??
+      exitOf("the listener", listener, listenerLog, TAIL_LINES);
+    // A stop that came as the last wait answered: what started is stopped all the same.
+    if (options.signal?.aborted === true) throw new Error("the Envoy stack's start was stopped");
+    return { envoyUrl, natsUrl, natsHostPort, monitorUrl: monitor, exited, stop };
   } catch (error) {
     await stop();
     throw error;
   }
+}
+
+/**
+ * Starts a stack ({@link startEnvoyStack}) and keeps the start with its stop, for a live
+ * describe: its `beforeAll` starts the stack and awaits `started`, and its `afterAll` calls
+ * `stop`. A `beforeAll` that gave up on the start, or that its guard cut off, leaves the start
+ * running and the stack unset, and `stop` aborts the start, which ends the build or the wait it
+ * is in, stops what it started and rejects. A start that resolved is stopped. So nothing the
+ * start began runs on past the describe.
+ */
+export function startStoppableEnvoyStack(options: Omit<EnvoyStackOptions, "signal">): {
+  readonly started: Promise<EnvoyStack>;
+  stop(): Promise<void>;
+} {
+  const stopStart = new AbortController();
+  const started = startEnvoyStack({ ...options, signal: stopStart.signal });
+  return {
+    started,
+    stop: async () => {
+      stopStart.abort();
+      const stack = await started.catch(() => undefined);
+      await stack?.stop();
+    },
+  };
 }
 
 /**

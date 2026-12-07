@@ -586,9 +586,8 @@ func ghReadEnv(slug string) []string {
 // through it (Guard.run).
 // The guard calls the end Output answers once gh has run, before it reads what gh printed, with
 // the status gh ran to: its exit code, 128+<signal> where a signal ended it, -1 where it never
-// started. cmd/legion's `legion gh` and `legion leak-check`
-// answer one that counts the read's requests from the lines GH_DEBUG adds, and takes those lines
-// out (their ghGuardRead).
+// started. A caller can use it for the read's reporting and cleanup. Requests are counted at
+// the request boundary, not from either output stream.
 type GhReadChild struct {
 	Program string
 	Env     []string

@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -66,7 +67,7 @@ func deliverySeriesOf(t *testing.T, registry *metrics.Registry, path DeliveryPat
 // it from the commit: a frame written 100 ms after a commit whose stamp reaches the framing
 // process 2 s after that commit is observed at 0.1 s, neither at the 2 s the stamp took nor at
 // nothing. The committing process and the framing process are two timers of live deliveries on
-// one database, the stamp going through Postgres on CommitsChannel as between two servers; one
+// one database, the stamp going through Postgres on store.CommitsChannel as between two servers; one
 // fake clock is both processes' clock, and the stamp's send is held until the fake reaches 2 s.
 func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 	t.Parallel()
@@ -78,15 +79,14 @@ func TestALateStampStillTimesFromTheCommit(t *testing.T) {
 	listened := make(chan struct{})
 	go func() {
 		defer close(listened)
-		(&pglisten.Listener{Owner: "dispatch", Dial: database.Pool.Listener, Channels: []string{CommitsChannel}, OnNotify: framing.Heard}).Run(listening)
+		(&pglisten.Listener{Owner: "dispatch", Dial: database.Pool.Listener, Channels: []string{store.CommitsChannel}, OnNotify: framing.Heard}).Run(listening)
 	}()
 	t.Cleanup(func() {
 		stopListening()
 		<-listened
 	})
 	send := func(ctx context.Context, payloads []string) error {
-		_, err := database.Pool.Exec(ctx, NotifyCommits, payloads)
-		return err
+		return store.NotifyCommits(ctx, database.Pool, payloads)
 	}
 	// A probe stamp from a third process says the framing process's LISTEN is up.
 	probe := NewLiveDelivery(metrics.New(), fake)
@@ -226,7 +226,7 @@ func TestEveryStampOfABigCommitIsSentWithinTheNotificationBound(t *testing.T) {
 		if len(payload) > stampPayloadBytes {
 			t.Fatalf("a notification of %d bytes, past the %d bound", len(payload), stampPayloadBytes)
 		}
-		d.Heard(CommitsChannel, payload)
+		d.Heard(store.CommitsChannel, payload)
 	}
 	for _, stamp := range []commitStamp{big, small} {
 		for _, id := range stamp.ids {

@@ -46,17 +46,18 @@ of runs that have already built and pushed an image, and none of them is dropped
 ## Why the workflow level permissions are empty, and the three kinds of job
 
 Every job declares its own permissions (ref, targets, build, docker, docker_push,
-merge_window_docker, merge_window_push, image_index, merge_window_index, attest,
-merge_window_attest, release_build, release_names, release_publish); nothing runs under this
+merge_window_docker, merge_window_push, loadtest_docker, loadtest_push, image_index,
+merge_window_index, loadtest_index, attest, merge_window_attest, loadtest_attest, release_build,
+release_names, release_publish); nothing runs under this
 workflow-level default, so it stays empty rather than becoming an unreviewed grant to a job added
 later with no block of its own.
 
-The release is split into build jobs and credentialed jobs. build, docker, merge_window_docker and
+The release is split into build jobs and credentialed jobs. build, docker, merge_window_docker, loadtest_docker and
 release_build run the module's code and every third-party module its builds link, so they hold no
 secret and no write scope (contents: read alone), and each ends in a tripwire
 (`release-push.sh no-credential`) that fails when a credential is reachable from it anyway. The
 image legs hand their images over as OCI archives instead of pushing them.
-docker_push, merge_window_push, image_index, merge_window_index, attest, merge_window_attest and
+docker_push, merge_window_push, loadtest_push, image_index, merge_window_index, loadtest_index, attest, merge_window_attest, loadtest_attest and
 release_publish hold the credentials and run no dependency code: the push jobs run skopeo over the
 archives the image legs hand over; the index jobs run `docker buildx imagetools` over the digests
 those legs hand over; each attestation job runs one pinned action; release_publish only
@@ -111,11 +112,36 @@ stamp back from the binary and fails without it.
 Each leg runs on a runner of its own architecture, so no build runs under emulation.
 `docker` builds and smoke-tests Envoy.
 `merge_window_docker` builds the conflict worker from the same revision with the same builder
-settings. Neither pushes: each leg writes its image as an OCI archive and hands it over with its
-digest, two artifacts per leg, and docker_push or merge_window_push pushes it on main. Each leg
-hands its digest over as a file of its own because a matrix job output would retain only one
-leg's value. The worker build, push, index and attestation are independent of Envoy's release, so
-a worker build failure neither publishes a worker index nor stops Envoy publication.
+settings. `loadtest_docker` builds and smoke-tests the loadtest image (the Dockerfile's loadtest
+stage; "The loadtest image, and its smoke test" below). None pushes: each leg writes its image as
+an OCI archive and hands it over with its digest, two artifacts per leg, and docker_push,
+merge_window_push or loadtest_push pushes it on main. Each leg hands its digest over as a file of
+its own because a matrix job output would retain only one leg's value. The worker and loadtest
+build, push, index and attestation are independent of Envoy's release, so a failure of one neither
+publishes that image's index nor stops Envoy publication.
+
+## The loadtest image, and its smoke test
+
+The loadtest image (dispatch://INFRA-7159) is the Dispatch load test's own image, which the run's
+Job in `dispatch-scratch` runs. The command `cluster.sh run-job`
+(`packages/envoy/loadtest/cluster/cluster.sh`) prints that Job, whose container runs
+`/usr/local/bin/cluster.sh` from this image in in-cluster mode. The image is the stage named
+loadtest of `packages/envoy/docker/Dockerfile`, on the same pinned Debian base as the listener
+image, carrying `cluster.sh` and its manifests, `kubectl` and `jq` (each by a pinned version and a
+checked sha256, per platform, as the worker image pins its tools), the static `loadgen` the build
+stage builds, and a non-root user. A stage of the listener Dockerfile, not a file of its own, so it
+shares that build stage's `loadgen` and the `packages/envoy/**` push paths already cover it.
+
+`loadtest_docker` builds it one leg per platform exactly as `docker` builds Envoy: a `load: true`
+smoke image in a step of its own, then the smoke step, then the OCI archive `loadtest_push` pushes
+on main. The smoke step runs `loadgen --help`, `cluster.sh --help`, `kubectl version --client` and
+`jq --version` in the built image. `loadgen --help` and `cluster.sh --help` each print their usage
+and exit 2 (an unknown command of loadgen, and the usage function of the loadtest's common.sh), so
+the step requires exit status 2 of each and checks that its output names the command
+(`usage: loadgen`, `cluster.sh run-job`), which proves the binary is present and loads (cluster.sh
+also sources `/usr/local/common.sh`). On a branch dispatch `loadtest_push` is skipped and
+image-candidate.yaml pushes the archive as `loadtest:<sha>` once the run has ended, as it does the
+two listener images.
 
 ## Why the builder sets provenance-add-gha to false, and its image
 
@@ -184,15 +210,17 @@ the ref job says the run is on main: a workflow_dispatch from another branch bui
 and pushes nothing, and .github/workflows/image-candidate.yaml pushes that branch's image once the
 run has ended green (.github/ci-notes/image-candidate.md).
 
-The push is `skopeo copy --all --preserve-digests` from the oci-archive to `<image>@<digest>`,
-by digest and with no tag, as each leg pushed before, and image_index adds the tag. skopeo is the
-runner image's own (Skopeo 1.13.3 on ubuntu-24.04), which the credentials check does not count as
-dependency code; crane would need `./.github/actions/install-crane`, which it does. `--all` copies
-the archive's index, its platform manifest and its attestation manifest; `--preserve-digests`
-refuses any conversion, so the bytes pushed are the bytes the leg built. A destination by digest
-makes skopeo refuse an archive whose manifest has another digest ("Digest of source image's manifest
-would not match destination reference"), and the job then reads the manifest back from the
-registry and hashes it, failing by name when the registry holds other bytes at that digest.
+The job uses the runner's Skopeo to copy the archive to `<image>@<digest>` without a tag.
+The credential check permits the runner's Skopeo but does not allow `./.github/actions/install-crane` in a job that holds credentials.
+`--all --preserve-digests` copies the platform and attestation manifests and their index without changing their bytes.
+Skopeo refuses an archive whose manifest does not match the destination digest.
+The job tries the copy at most three times, waiting one second after the first failure and two seconds after the second.
+The shell retries the whole copy because Skopeo 1.13.3 can replace a manifest-list upload error with a format-conversion error that its copy retry does not recognize.
+Skopeo can report `manifest unknown` immediately after a successful copy, so the shell retries the read separately without copying again.
+The job then reads the manifest back with up to two retries and refuses bytes whose hash differs from the expected digest.
+On a digest mismatch, the log says `the registry holds sha256:<actual hash> at <image>@sha256:<expected hash>`.
+Both operations remain within the ten-minute job limit.
+The index job adds the tag only after the push and the digest check succeed.
 
 ## Why the digest artifact is not named legion-envoy
 

@@ -213,7 +213,7 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.WriteHeader(http.StatusOK)
 				rig.clock.Advance(10 * time.Millisecond)
-				http.NewResponseController(w).Flush()
+				_ = http.NewResponseController(w).Flush()
 				close(flushed)
 				<-release
 				rig.clock.Advance(60 * time.Second)
@@ -239,7 +239,7 @@ func TestEachAnsweredRequestIsObservedOnceAtItsBoundary(t *testing.T) {
 					close(upgraded)
 					return
 				}
-				defer conn.Close()
+				defer func() { _ = conn.Close() }()
 				close(upgraded)
 				<-release
 				rig.clock.Advance(time.Hour)

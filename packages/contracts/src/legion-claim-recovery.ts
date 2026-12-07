@@ -16,7 +16,8 @@ const nonEmptyString = z.string().min(1);
 
 /** The role of a claim of an issue: one of Legion's six or a role of the deployment (the deployment
  * roles' contract entry), a name of the step grammar but the controller's and the names an issue
- * pod uses for itself (`isStepRole`). */
+ * pod uses for itself (`isStepRole`). `legion-api.ts` reads its claims' roles through this one
+ * schema too. */
 export const legionStepRole = z.string().refine(isStepRole, {
   message:
     "a role of the step grammar, ^[a-z][a-z0-9-]{0,31}$, and not the controller or a name an issue pod uses for itself",

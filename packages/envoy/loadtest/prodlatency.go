@@ -5,13 +5,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
-
-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 )
 
 // loadgen prod-latency reads production's own latency of one route family two ways and prints them
@@ -25,10 +24,6 @@ import (
 // prodLatencyDefaultQuantile is the percentile prod-latency reports: the p95 the judge holds a
 // read family to.
 const prodLatencyDefaultQuantile = 0.95
-
-// prodLatencyMetric is the histogram the family's p95 is read from: the server's HTTP request
-// duration, whose bucket series carries the route and the pod.
-const prodLatencyMetric = accesslog.RequestDurationMetric
 
 // routesOfFamily are the family's routes as familyTable spells each, "<METHOD> <pattern>" or the
 // path alone for a mount that takes every method, sorted so the query is the same from one run to
@@ -52,11 +47,11 @@ func routesOfFamily(family routeFamily) []string {
 // family that shares its pattern. A path-only mount names its route label alone (every method).
 func prodLatencyRouteSelector(route string, rateWindow time.Duration) string {
 	method, pattern, hasMethod := strings.Cut(route, " ")
-	labels := fmt.Sprintf(`route=%q`, pattern)
+	labels := fmt.Sprintf(`route=%q`, route)
 	if hasMethod {
 		labels = fmt.Sprintf(`method=%q,route=%q`, method, pattern)
 	}
-	return fmt.Sprintf(`rate(%s_bucket{%s}[%s])`, prodLatencyMetric, labels, promDuration(rateWindow))
+	return fmt.Sprintf(`rate(%s_bucket{%s}[%s])`, httpDurationMetric, labels, promDuration(rateWindow))
 }
 
 // prodLatencyQuery is the PromQL that reads the family's p95 from the server's duration histogram:
@@ -77,16 +72,38 @@ func prodLatencyQuery(family routeFamily, quantile float64, rateWindow time.Dura
 // promDuration is a PromQL range duration in whole seconds.
 func promDuration(d time.Duration) string { return fmt.Sprintf("%ds", int(d.Seconds())) }
 
+// prodLatencyRequestFilter restricts the request-line read to the family's routes: the request
+// filter, the family's routes ORed as routeFilter clauses, and the time clause, so the view returns
+// only the family's lines. classifyRoute still gates each line, since two families can share a
+// pattern under different methods.
+func prodLatencyRequestFilter(family routeFamily, from, to time.Time) string {
+	routes := routesOfFamily(family)
+	clauses := make([]string, len(routes))
+	for i, route := range routes {
+		method, pattern, hasMethod := strings.Cut(route, " ")
+		if !hasMethod {
+			method, pattern = "", method
+		}
+		clauses[i] = routeFilter(method, pattern)
+	}
+	return requestFilter + " (" + strings.Join(clauses, " OR ") + ") " + timeFilter(from, to)
+}
+
 // prodLatencyFamily parses the -family flag into one of the classifier's families, refusing a
 // name that classifies no route of its own (none, and other, which is a catch-all with no fixed
 // routes to read the histogram over).
 func prodLatencyFamily(name string) (routeFamily, error) {
+	var readable []string
 	for _, group := range familyTable {
-		if string(group.family) == name && group.family != familyOther {
+		if group.family == familyOther {
+			continue
+		}
+		readable = append(readable, string(group.family))
+		if string(group.family) == name {
 			return group.family, nil
 		}
 	}
-	return "", fmt.Errorf("-family %q is no readable route family; one of the baseline's families is", name)
+	return "", fmt.Errorf("-family %q is no readable route family; one of %s", name, strings.Join(readable, ", "))
 }
 
 // requestLineP95Seconds is the p95 of the request lines' elapsed times, in seconds, by the
@@ -97,14 +114,7 @@ func requestLineP95Seconds(elapsedMS []int64, quantile float64) (float64, bool) 
 	}
 	sorted := slices.Clone(elapsedMS)
 	slices.Sort(sorted)
-	rank := int(float64(len(sorted))*quantile + 0.9999999)
-	if rank < 1 {
-		rank = 1
-	}
-	if rank > len(sorted) {
-		rank = len(sorted)
-	}
-	return float64(sorted[rank-1]) / 1000, true
+	return float64(nearestRank(sorted, quantile)) / 1000, true
 }
 
 func runProdLatency(args []string) error { return prodLatencyCommand(args, googleTokenSource) }
@@ -115,14 +125,13 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 	familyFlag := fs.String("family", "", "the route family to read, one of the baseline's families (required)")
 	fromFlag := fs.String("from", "", "the window's start, RFC3339 (required)")
 	toFlag := fs.String("to", "", "the window's end, RFC3339 (required)")
-	project := fs.String("project", "", "the Google project whose Managed Prometheus and request-log view hold production's latency (required)")
 	view := fs.String("view", "", "the request-log view's resource name, projects/<p>/locations/<l>/buckets/<b>/views/<v> (required)")
 	prometheusAPI := fs.String("prometheus-api", "", "the Managed Prometheus query base, down to .../location/global/prometheus of the project (required)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen prod-latency -family <f> -from <t> -to <t+1h> -project <p> -view <view>")
-		fmt.Fprintln(fs.Output(), "Reads the family's p95 from the server's latency histogram (Managed Prometheus) and from the same")
-		fmt.Fprintln(fs.Output(), "window's request lines (the request-log view), as this process's Google identity, and prints both.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen prod-latency -family <f> -from <t> -to <t+1h> -view <view> -prometheus-api <url>")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads the family's p95 from the server's latency histogram (Managed Prometheus) and from the same")
+		_, _ = fmt.Fprintln(fs.Output(), "window's request lines (the request-log view), as this process's Google identity, and prints both.")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
@@ -133,8 +142,6 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 		return errors.New("-family is required: the route family to read")
 	case *fromFlag == "" || *toFlag == "":
 		return errors.New("-from and -to are required: the window to read")
-	case *project == "":
-		return errors.New("-project is required: the Google project holding production's latency")
 	case *view == "":
 		return errors.New("-view is required: the request-log view's resource name")
 	case *prometheusAPI == "":
@@ -163,22 +170,21 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 	}
 
 	query := prodLatencyQuery(family, prodLatencyDefaultQuantile, window)
-	points, err := readPromRange(ctx, shortClient, *prometheusAPI, tokens, query, from, to, window)
+	points, err := readPromRange(ctx, shortClient, *prometheusAPI, tokens, query, to, to.Add(window), window)
 	if err != nil {
 		return fmt.Errorf("the server's latency histogram for %s: %w", family, err)
 	}
+	if len(points) == 0 {
+		return fmt.Errorf("the server's latency histogram for %s held no point over %s to %s", family, from.Format(time.RFC3339), to.Format(time.RFC3339))
+	}
 	seriesP95 := points[len(points)-1].Value
 
-	lr := &loggingReader{client: shortClient, base: *loggingAPI, tokens: tokens, views: []string{*view}, pacing: loggingQuota}
+	lr := &loggingReader{client: &http.Client{Timeout: 2 * time.Minute}, base: *loggingAPI, tokens: tokens, views: []string{*view}, pacing: loggingQuota}
 	var elapsed []int64
-	readErr := lr.read(ctx, requestFilter+" "+timeFilter(from, to), loggingPageSize, func(entries []loggingEntry) bool {
+	readErr := lr.read(ctx, prodLatencyRequestFilter(family, from, to), loggingPageSize, func(entries []loggingEntry) bool {
 		for _, e := range entries {
-			fields, err := parseLineFields(e.TextPayload)
-			if err != nil {
-				continue
-			}
-			line, err := requestLineOf(e.Timestamp, fields)
-			if err != nil {
+			line, ok := parseRequestLine(e.Timestamp, e.TextPayload)
+			if !ok {
 				continue
 			}
 			if classifyRoute(line.Method, line.Route).Family == family {
@@ -191,13 +197,13 @@ func prodLatencyCommand(args []string, tokenSource func(context.Context) (oauth2
 		return fmt.Errorf("the request lines of %s: %w", family, readErr)
 	}
 	lineP95, ok := requestLineP95Seconds(elapsed, prodLatencyDefaultQuantile)
-	log := newLogger("prod-latency")
+	logger := newLogger("prod-latency")
 	if !ok {
-		log.Printf("family %s over %s to %s: series p95 %.3f s from the histogram; the request-log view held no line of the family in the window",
+		logger.Printf("family %s over %s to %s: series p95 %.3f s from the histogram; the request-log view held no line of the family in the window",
 			family, from.Format(time.RFC3339), to.Format(time.RFC3339), seriesP95)
 		return nil
 	}
-	log.Printf("family %s over %s to %s: series p95 %.3f s (histogram), request-line p95 %.3f s over %d lines; agreement %.1f%%",
+	logger.Printf("family %s over %s to %s: series p95 %.3f s (histogram), request-line p95 %.3f s over %d lines; agreement %.1f%%",
 		family, from.Format(time.RFC3339), to.Format(time.RFC3339), seriesP95, lineP95, len(elapsed), 100*agreement(seriesP95, lineP95))
 	return nil
 }

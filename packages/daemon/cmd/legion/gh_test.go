@@ -171,7 +171,7 @@ func runLegionCommand(t *testing.T, cmd *exec.Cmd, stdin string) (code int, stdo
 }
 
 // `legion gh` execs the real gh (LEGION_GH_PATH) as `gh`, with its arguments untouched and
-// GH_CONFIG_DIR pointed at the directory of the owner the command names — one naming one of
+// LEGION_GH_ROUTED_DIR pointed at the directory of the owner the command names — one naming one of
 // that owner's repositories, two of them, and one where a selector named the owner alone run
 // with that one directory alike — and at the issue's owner's (the GH_CONFIG_DIR it was
 // given) when the command names no owner, reading --help=false as no help. It
@@ -193,11 +193,11 @@ func TestLegionGhExecsTheRealGhWithTheOwnersDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	// The stub answers `[<command>] --help` with the saved help of that command, gh's own for none,
-	// as the real gh would, and every other run with its argv and GH_CONFIG_DIR, then the rest of
+	// as the real gh would, and every other run with its argv and routed directory, then the rest of
 	// the environment `legion gh` gives it.
 	stub := filepath.Join(t.TempDir(), "gh")
 	script := ghStandInPrefix(help) +
-		"printf '%s|%s|%s\\n' \"$0\" \"$GH_CONFIG_DIR\" \"$*\"\n" +
+		"printf '%s|%s|%s\\n' \"$0\" \"$LEGION_GH_ROUTED_DIR\" \"$*\"\n" +
 		"printf 'env %s|%s|%s=%s|%s=%s|%s=%s|%s=%s|%s=%s|%s|%s|%s|%s|%s|%s\\n' \"$GH_PATH\" \"$GIT_CONFIG_COUNT\" " +
 		"\"$GIT_CONFIG_KEY_0\" \"$GIT_CONFIG_VALUE_0\" \"$GIT_CONFIG_KEY_1\" \"$GIT_CONFIG_VALUE_1\" \"$GIT_CONFIG_KEY_2\" \"$GIT_CONFIG_VALUE_2\" " +
 		"\"$GIT_CONFIG_KEY_3\" \"$GIT_CONFIG_VALUE_3\" \"$GIT_CONFIG_KEY_4\" \"$GIT_CONFIG_VALUE_4\" " +
@@ -1179,11 +1179,11 @@ func TestLegionGhRunsTheGuardsVisibilityReadsWithTheRepositorysOrTheCallersToken
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The stub records the GH_CONFIG_DIR, the GH_TOKEN, the GITHUB_TOKEN and the argv of every
+	// The stub records the routed directory, the GH_TOKEN, the GITHUB_TOKEN and the argv of every
 	// run, then answers as the package's stand-in does: a help request with the saved help, a
 	// visibility read with public.
 	stub := filepath.Join(t.TempDir(), "gh")
-	script := "#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"$GH_CONFIG_DIR\" \"$GH_TOKEN\" \"$GITHUB_TOKEN\" \"$*\" >>\"${GH_STANDIN_RECORD:-/dev/null}\"\n" +
+	script := "#!/bin/sh\nprintf '%s|%s|%s|%s\\n' \"$LEGION_GH_ROUTED_DIR\" \"$GH_TOKEN\" \"$GITHUB_TOKEN\" \"$*\" >>\"${GH_STANDIN_RECORD:-/dev/null}\"\n" +
 		strings.TrimPrefix(ghStandInPrefix(help), "#!/bin/sh\n") + "exit 0\n"
 	if err := execfile.Write(stub, []byte(script), 0o700); err != nil {
 		t.Fatal(err)

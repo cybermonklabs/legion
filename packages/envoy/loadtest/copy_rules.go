@@ -6,7 +6,6 @@ type copyRuleKind string
 const (
 	copyRuleReplicate copyRuleKind = "replicate"
 	copyRuleGlobal    copyRuleKind = "global"
-	copyRuleDerived   copyRuleKind = "derived"
 	copyRuleCache     copyRuleKind = "cache"
 	copyRuleOmit      copyRuleKind = "omit"
 )
@@ -36,10 +35,6 @@ type copyTableRule struct {
 	// delete and reseed via docs.CopySeedUpdate). Every text-bearing column on a replicate table
 	// must appear in TextCols, KeyCols, IDCols, or MetaTextCols so no column escapes classification.
 	MetaTextCols []string
-	// OwnerJoin, required for any replicate table with TextCols that lacks both ProjectKeyCol and
-	// IssueKeyCol, is a SQL FROM/JOIN clause from alias `t` that binds `owner_project_key` (or
-	// joins to an owner table exposing `project_key` / `issue_key`).
-	OwnerJoin string
 	// PrivateScrubWhere, when non-empty, is a SQL predicate (with table alias `t` and `$1::text[]`
 	// as the private project keys) selecting rows of `t` that belong to a private project or have
 	// an author-visibility graph node.
@@ -156,17 +151,13 @@ var copyRules = map[string]copyTableRule{
 	},
 
 	// -------------------------------------------------------------------------
-	// Cache tables (emptied by the copy and rebuilt on read by the server)
+	// Cache tables (emptied by the copy and rebuilt on read by the server).
+	// Each one has a subtest of TestCacheTablesRebuildOnRead.
 	// -------------------------------------------------------------------------
 	"text_trees": {
 		Table: copyRuleCache,
 		Why:   "content-keyed display tree cache with no project/issue key; emptied by the copy and rebuilt on read from stored text",
 	},
-
-	// -------------------------------------------------------------------------
-	// Cache tables (emptied by the copy and rebuilt on read by the server).
-	// Each one has a subtest of TestCacheTablesRebuildOnRead.
-	// -------------------------------------------------------------------------
 	"search_term_stats": {
 		Table: copyRuleCache,
 		Why:   "per-project term counts of the project's stored text; GET /api/v1/projects/{key}/related rebuilds a project's rows when it finds no search_term_totals row (ensureSearchTermStats, api/related_terms.go)",
@@ -177,8 +168,10 @@ var copyRules = map[string]copyTableRule{
 	},
 
 	// -------------------------------------------------------------------------
-	// Derived tables (emptied by the copy, rebuilt by a server function the copy
-	// calls after it writes). Each one has a subtest of TestDerivedTablesRebuildAfterTheCopy.
+	// The keyword-search tables: search_text_versions is replicated with each
+	// replica's keys, ids and search vectors (FillToHorizon stops at the first
+	// unreadable event payload); search_text_versions_fill and search_items_fill
+	// are the single global fill cursor rows, moved to the copy's newest event.
 	// -------------------------------------------------------------------------
 	"search_text_versions": {
 		Table:         copyRuleReplicate,
@@ -202,6 +195,65 @@ var copyRules = map[string]copyTableRule{
 	"search_text_versions_fill": {
 		Table: copyRuleGlobal,
 		Why:   "the keyword fill's single cursor row; kept and moved to the copy's newest event after multiplying search_text_versions so the server's fill resumes past the copied log",
+	},
+	"search_items_fill": {
+		Table: copyRuleGlobal,
+		Why: "the search-items fill's single cursor row (migration 20261201082431); kept, not emptied, " +
+			"because truncating it removes the one row the fill records its place in and the server then " +
+			"reads store.ErrSearchItemsFillGone and never fills. The migration leaves it at the start of a " +
+			"pass (done false, no kind or id) whenever the clone holds a searchable item, so the server's " +
+			"background fill (store.FillSearchItems) runs again from the first item over the multiplied live " +
+			"tables; a copy whose source already recorded the pass done must reset this row to done false so " +
+			"the fill runs again (see search_items)",
+	},
+	"priority_members_fill": {
+		Table: copyRuleGlobal,
+		Why: "the priority-members fill's single progress row (migration 20261203101734); kept as the " +
+			"clone holds it, because truncating it removes the singleton row and leaves the server's " +
+			"fill with store.ErrPriorityMembersProgressGone. On a clone whose production already ran " +
+			"the fill, done stays true and every replica's rows came from the three triggers during " +
+			"replication. On a clone that the copy's own migrations brought to this release, done " +
+			"stays false and the server's boot fill (store.FillPriorityMembers) walks every issue, " +
+			"replicas included, until done is true",
+	},
+	"issue_sessions_fill": {
+		Table: copyRuleGlobal,
+		Why: "the issue-sessions fill's single progress row (migration 20261204124952), there while the " +
+			"fill is owed and deleted by its last batch; kept as the clone holds it, because an emptied " +
+			"row tells the server's fill (store.FillIssueSessions) at its first read that nothing is owed, " +
+			"so the fill would never run over the clone's events stored before the triggers. On a clone " +
+			"whose production already ran the fill, the row is gone, the server's fill returns at its " +
+			"first read, and every replica's pairs came from events_issue_sessions_inserted as the copy " +
+			"wrote each replica's events. On a clone that the copy's own migrations brought to this " +
+			"release, the migration seeded the row with a null cursor because the clone's events held " +
+			"rows, so the server's boot fill walks every event in (issue_key, seq) order from the first, " +
+			"replicas included, upserting each pair's earliest created_at under the insert trigger's " +
+			"guard, and deletes the row once done",
+	},
+	"issue_resolved_fill": {
+		Table: copyRuleGlobal,
+		Why: "the issue_resolved fill's single progress row (migration 20261205103102); kept as the clone " +
+			"holds it, because truncating it removes the singleton row and leaves the server's fill with " +
+			"store.ErrIssueResolvedProgressGone, which stops the fill for good and keeps every resolved " +
+			"listing on the walk. On a clone whose production already ran the fill, done stays true and " +
+			"every replica's row came from issues_issue_resolved_insert and issue_components_issue_resolved " +
+			"during replication. On a clone that the copy's own migrations brought to this release, done " +
+			"stays false and the server's boot fill (store.FillIssueResolved) recomputes every issue in key " +
+			"order, replicas included, until done is true; the listings read the walk until then",
+	},
+	"priority_members_fields_fill": {
+		Table: copyRuleGlobal,
+		Why: "the progress row of the fill of the issue values priority_members stores (migration " +
+			"20261206010102); kept as the clone holds it, because truncating it removes the singleton row " +
+			"and leaves the server's fill with store.ErrPriorityMembersFieldsProgressGone, which stops the " +
+			"fill for good and keeps the priorities read on the values of issues. On a clone whose " +
+			"production already ran the fill, done stays true and every replica's row came with its " +
+			"replica issue's values from priority_members_recompute, which the three triggers of " +
+			"priority_members call during replication. On a clone that the copy's own migrations brought " +
+			"to this release, done stays false and the server's boot fill " +
+			"(store.FillPriorityMembersFields) writes each issue's values onto its rows in place, replicas " +
+			"included, and deletes the rows of issues that are gone, until done is true; the priorities " +
+			"read takes the values from issues until then",
 	},
 
 	// -------------------------------------------------------------------------
@@ -337,6 +389,25 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleOmit,
 		Why:   "request keys: idempotency responses holding raw HTTP bodies",
 	},
+	"search_items": {
+		Table: copyRuleOmit,
+		Why: "one row per item today's five keyword arms search (migration 20261201082431), which no " +
+			"release reads yet; emptied by the copy and rebuilt, item by item, by the server's background " +
+			"fill (store.FillSearchItems) and queue worker (store.DrainSearchItemsQueue) when a server next " +
+			"boots. Both read each item's current row from the multiplied live tables, which the copy has " +
+			"already scrubbed of private and author-visibility text, so no stale or private text is carried " +
+			"here; the copy writes no row of it and keeps none. Its fill cursor (search_items_fill) must be " +
+			"set to run a pass again so the fill walks every multiplied item, and the copy's own replica " +
+			"inserts, made with triggers on, also queue every copied item in search_items_queue",
+	},
+	"search_items_queue": {
+		Table: copyRuleOmit,
+		Why: "queue of items owed a search_items write, filled by 20261201082432's six triggers inside " +
+			"each write; the copy writes with triggers on, so its own inserts queue every copied item here, " +
+			"and the copy empties the queue in its rebuild step as it empties every queue. The server's fill " +
+			"(store.FillSearchItems) rebuilds search_items from the first item over the multiplied live " +
+			"tables, and the triggers on later live writes fill the queue again for the worker",
+	},
 	"search_term_queue": {
 		Table: copyRuleOmit,
 		Why:   "queue of term-count updates to search_term_stats, which the copy empties; the related check's rebuild counts every item and deletes the project's queue rows",
@@ -440,6 +511,22 @@ var copyRules = map[string]copyTableRule{
 		Table: copyRuleGlobal,
 		Why:   "merge-window repository state, read by the merge window",
 	},
+	"merge_window_verdicts": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window's posted verdict by repo and head (its merge-window check run), read by its evaluator (mergewindow/evaluator.go); a replica holds no pull request of its own",
+	},
+	"merge_window_passes": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window evaluator's pass progress by repo (mergewindow/evaluator_state.go)",
+	},
+	"merge_window_post_attempts": {
+		Table: copyRuleGlobal,
+		Why:   "the merge window evaluator's check-run posts by installation, repo and head (mergewindow/evaluator_state.go)",
+	},
+	"pull_request_link_reads": {
+		Table: copyRuleGlobal,
+		Why:   "the pull request link reads due by repo and number, read by delivery's window facts and reconcile and the merge window's snapshot (delivery/window_facts.go, mergewindow/snapshot.go)",
+	},
 	"delivery_pull_requests": {
 		Table:             copyRuleGlobal,
 		IssueKeyCol:       "issue_key",
@@ -455,6 +542,13 @@ var copyRules = map[string]copyTableRule{
 		PKCols:            []string{"repo", "number"},
 		PrivateScrubWhere: `(exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[])) or exists (select 1 from graph_nodes gn where gn.kind = 'issue' and gn.id = t.issue_key and gn.visibility = 'author'))`,
 		Why:               "pull request heads keyed by repo and number, which a replica cannot hold twice; kept once, attributed to the clone's issue",
+	},
+	"pull_request_closes": {
+		Table:        copyRuleGlobal,
+		IssueKeyCol:  "issue_key",
+		MetaTextCols: []string{"rule", "status"},
+		PKCols:       []string{"id"},
+		Why:          "the pull request closer's record of each close it made or held back (internal/dispatch/prclose), keyed by repo, number and issue; a replica holds no pull request of its own, so the copy keeps each row once, attributed to the clone's issue; it holds no free text",
 	},
 	"going_requests": {
 		Table:             copyRuleGlobal,
@@ -586,7 +680,6 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		MetaTextCols: []string{"search"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id"},
 		KeptBy:       "artifact_versions_document_search",
 	},
@@ -602,22 +695,135 @@ var copyRules = map[string]copyTableRule{
 		PKCols:       []string{"key"},
 		KeptBy:       "search_coverage_issues_rows",
 	},
-	"priority_members": {
-		Table:         copyRuleReplicate,
-		ProjectKeyCol: "project_key",
-		IssueKeyCol:   "issue_key",
-		KeyCols:       []string{"issue_key", "project_key"},
-		IDCols:        []string{"priority_id"},
-		MetaTextCols:  []string{"chain_projects", "status"},
-		PKCols:        []string{"issue_key", "priority_id"},
-		KeptBy:        "priority_members_issue_insert",
-	},
 	"comment_watermarks": {
 		Table:       copyRuleReplicate,
 		IssueKeyCol: "issue_key",
 		KeyCols:     []string{"issue_key"},
 		UUIDCols:    []string{"artifact_id"},
 		KeptBy:      "comments_watermark",
+	},
+	// priority_members holds the stored advances projection, kept by the three deferred constraint
+	// triggers on issues and priority_tuples (migrations 20261203101732 and 20261203101733). The
+	// copy writes each replica with triggers on, one transaction per table and replica, so the
+	// triggers populate each replica's membership from the replica's own issues and priority_tuples
+	// while leaving the clone's own rows intact. Order check: an issue with no parent that asserts
+	// its own advances tuple gets its row only from priority_tuples_priority_members, which finds
+	// the issue only if the replica's issues committed before its priority_tuples. Because
+	// priority_tuples has no foreign key to issues, copyReplicatedTables placed issues before
+	// priority_tuples only alphabetically; copyWrittenAfter lists priority_tuples after issues so
+	// that order holds structurally too. Also, issues.parent_key is a self-referential foreign key
+	// (issues -> issues) that loadCopyTableMeta excludes (cl.oid <> rf.oid), and issues has no
+	// foreign key to any other replicate table (project_key references global projects), so
+	// parent_key is never deferred to writeDeferred: every replica's parent_key is written in the
+	// issues insert transaction itself, before priority_tuples commits and fires
+	// priority_tuples_priority_members over the full replica subtree.
+	//
+	// Each row also holds seven values of its member issue (migration 20261206010100): project_key,
+	// status, closed_at, claimed, last_seq, last_event_at and last_event_at_seq.
+	// priority_members_recompute, the function of the three triggers above, writes them with each row
+	// from the issue as it reads it at the commit, so a replica's rows take the replica issue's values
+	// as the copy wrote them: project_key is the replica issue's project, its source's (a replica issue
+	// is in its source's project), and status is a state, so both stay as the issue holds them.
+	// issues_priority_members_fields and issues_priority_members_pair (20261206010101) write the values
+	// onto an issue's rows when an update of the issue changes one, and no write of the copy does: the
+	// scrub updates an issue's title, labels and repo, and artifact_versions_issues_search its search.
+	// The time shift moves closed_at and last_event_at once, by priority_members' own update: issues'
+	// update runs with every trigger of issues off, those two included (shiftTableTimes takes them, as
+	// constraint triggers are pg_trigger user triggers enabled 'O'), so neither writes the shifted
+	// issue's times onto its rows before priority_members' update moves them again.
+	"priority_members": {
+		Table:         copyRuleReplicate,
+		ProjectKeyCol: "project_key",
+		IssueKeyCol:   "issue_key",
+		KeyCols:       []string{"issue_key", "project_key"},
+		IDCols:        []string{"priority_id"},
+		MetaTextCols:  []string{"status"},
+		PKCols:        []string{"priority_id", "issue_key"},
+		KeptBy:        "issues_priority_members_insert, issues_priority_members_parent, priority_tuples_priority_members",
+	},
+	// issue_sessions holds each (issue, session) pair a session event names, with the pair's
+	// earliest created_at, kept by the deferred constraint triggers on events (migration
+	// 20261204124951). The copy writes each replica's events with triggers on, one transaction per
+	// table and replica, so events_issue_sessions_inserted writes each replica's pairs at the commit
+	// of the replica's events, from the replica's own rows: issue_key is the replica's key (the
+	// events rule maps issue_key by loadtest_copy.key), session_id the actor's id, which the events
+	// rule keeps as the clone holds it (actor is one of its MetaTextCols), and first_at the replica
+	// event's created_at, its source's after the shift. A replica's keys are its own, so the
+	// trigger's upsert leaves the clone's own rows intact, whose first_at the shift moves once, by
+	// issue_sessions' own update, with the triggers on events off (shiftTimes). session_id is a
+	// MetaTextCols column rather than an IDCols one because a replica's pairs name the clone's
+	// sessions: written by the copy as an IDCols column, a pair would name its session <id>-r<r>
+	// (loadtest_copy.ses), which no replica event names.
+	"issue_sessions": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key"},
+		MetaTextCols: []string{"session_id"},
+		PKCols:       []string{"issue_key", "session_id"},
+		KeptBy:       "events_issue_sessions_inserted",
+	},
+	// issue_resolved holds what each issue resolves by its parent chain (its repository, its priority
+	// and that priority's source, the owner of its component attachment), kept by the deferred
+	// constraint triggers on issues and issue_components (migrations 20261205103100 and
+	// 20261205103101) through issue_resolved_recompute, the table's one writer. The copy writes each
+	// replica with triggers on, one transaction per table and replica: at the commit of a replica's
+	// issues, issues_issue_resolved_insert writes each replica issue's row from the replica's own
+	// chain, whose parent_key that insert writes (see priority_members); at the commit of the
+	// replica's issue_components, which their foreign key to issues orders after them,
+	// issue_components_issue_resolved recomputes the subtree of each issue that holds one, which
+	// writes the component owners. priority_source and component_owner are read from the replica's
+	// chain, so they are the replica's issue keys. repo is a MetaTextCols column although issues.repo
+	// is a TextCols one: the scrub's update of issues.repo fires issues_issue_resolved_update, which
+	// writes the replaced repository into the row of the issue and of each issue below it that
+	// resolves it, so the copy writes no row of this table, in the scrub as in the multiply. The
+	// table has no time column for the shift to move.
+	"issue_resolved": {
+		Table:        copyRuleReplicate,
+		IssueKeyCol:  "issue_key",
+		KeyCols:      []string{"issue_key", "priority_source", "component_owner"},
+		MetaTextCols: []string{"repo"},
+		PKCols:       []string{"issue_key"},
+		KeptBy:       "issues_issue_resolved_insert, issue_components_issue_resolved",
+	},
+	// The question-map revisions (migration 20261203165018): for each key a question map is made of,
+	// a number that rises with every write of it, the sum of the weights of the key's rows (0 where it
+	// has none), which GET /api/v1/references/questions seals into its ETag and compares to answer 304
+	// (api/question_map_etag.go, refs/question_map.go), and for each stored version the stamp the
+	// parsed-blocks cache keys on (refs/question_blocks_cache.go). Only that migration's plain row
+	// triggers write them, after the writes of artifact_versions, artifacts, asks, comments,
+	// document_blocks, graph_nodes, graph_tuples, messages, project_access and projects. The copy
+	// writes each replica with triggers on, so the insert triggers each rule's KeptBy names bump a
+	// replica document's, version's and primary spec's issue's keys as the copy writes the replica's
+	// rows, read from the replica row the trigger fires on; the copy writes none of these rows itself
+	// and keeps the clone's. A replica's revision need not equal its source's, which production's
+	// updates and deletes also moved: each is a counter compared only with itself on one database, so
+	// a replica's tag opens and answers 304 as its source's does. None of the tables has a time column.
+	"question_document_revisions": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		KeptBy: "artifact_versions_question_revisions_written, asks_question_revisions_written, " +
+			"document_blocks_question_revisions_inserted, graph_nodes_question_revisions_inserted, " +
+			"graph_tuples_question_revisions_inserted",
+	},
+	"question_owner_revisions": {
+		Table:       copyRuleReplicate,
+		IssueKeyCol: "issue_key",
+		KeyCols:     []string{"issue_key"},
+		UUIDCols:    []string{"artifact_id"},
+		KeptBy:      "artifacts_question_revisions_inserted, graph_nodes_question_revisions_inserted",
+	},
+	"question_version_revisions": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		KeptBy:   "artifact_versions_question_revisions_written",
+	},
+	"question_project_revisions": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		Why: "each project's question-map revision (migration 20261203165018), kept by the triggers on " +
+			"project_access and projects, neither of which the copy multiplies; kept once with the " +
+			"projects it is keyed by (decision 3), as project_access is",
 	},
 	"user_threads": {
 		Table:         copyRuleReplicate,
@@ -640,12 +846,7 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"owner_key"},
 		MetaTextCols: []string{"kind", "block_state"},
-		OwnerJoin: `left join artifacts a on t.kind = 'document_block' and a.id::text = t.owner_key
-			left join comments c on t.kind = 'comment_block' and 'comment/' || c.id::text = t.owner_key
-			left join messages m on t.kind = 'message_block' and 'message/' || m.id::text = t.owner_key
-			left join asks k on t.kind = 'ask_part' and 'ask/' || k.id::text = t.owner_key
-			left join issues i on i.key = coalesce(a.issue_key, c.issue_key, m.issue_key, k.issue_key)`,
-		PKCols: []string{"kind", "owner_key"},
+		PKCols:       []string{"kind", "owner_key"},
 	},
 	"session_projects": {
 		Table:         copyRuleReplicate,
@@ -668,29 +869,39 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols: []string{"artifact_id"},
 		Why:      "the copy writes each replica's row over the owed row the document_block_versions_owe trigger writes, so a replica owes no block index",
 	},
+	"reference_excerpt_freshness": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		Why:      "each document's excerpt freshness (migration 20261204150510), written with the replica's document id beside the replica's versions and refs rows, whose version numbers and excerpt_version stamps the copy keeps; a replica document with no row would have every mention stamped below its latest version owed again by the reconciliation's first refs.MarkStaleExcerpts",
+	},
+	"reference_excerpt_owed": {
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		Why: "each document owed its excerpts whole at a version (migration 20261205112557), which " +
+			"refs.OweExcerpts writes from Go and no trigger keeps; written, as reference_excerpt_freshness " +
+			"is, with the replica's document id beside the replica's versions, refs rows and freshness, " +
+			"whose numbers the copy keeps, so a replica document is owed whole while its source is " +
+			"(refs.documentOwedWhole) and the server's excerpt pass records it as it records its source",
+	},
 	"comment_block_state": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"comment_id"},
 		MetaTextCols: []string{"body_sha256"},
-		OwnerJoin:    `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
 	},
 	"ask_block_state": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"ask_id"},
 		MetaTextCols: []string{"body_sha256"},
-		OwnerJoin:    `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
 	},
 	"message_block_state": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"message_id"},
 		MetaTextCols: []string{"body_sha256"},
-		OwnerJoin:    `join messages m on m.id = t.message_id left join issues i on i.key = m.issue_key`,
 	},
 	"doc_closed_edit_sources": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		MetaTextCols: []string{"last_actor"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 	},
 
 	// -------------------------------------------------------------------------
@@ -778,7 +989,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"id", "artifact_id", "renamed_by_delete", "accepted_from"},
 		TextCols:     []string{"markdown", "content", "summary"},
 		MetaTextCols: []string{"mime", "sha256", "authors", "search", "doc_update_row", "document_token"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `exists (
 			select 1 from artifacts a left join issues i on i.key = a.issue_key
@@ -794,7 +1004,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"id", "artifact_id", "ask_id"},
 		TextCols:     []string{"reason"},
 		MetaTextCols: []string{"state", "actor", "kind", "content_sha256", "content_sha256_source"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `exists (
 			select 1 from artifacts a left join issues i on i.key = a.issue_key
@@ -809,7 +1018,6 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		MetaTextCols: []string{"update"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id", "version"},
 		Why:          "Yjs state deleted and rebuilt via docs.CopySeedUpdate for scrubbed/remapped documents",
 	},
@@ -817,7 +1025,6 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		MetaTextCols: []string{"name", "state"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id", "name"},
 		Why:          "Yjs snapshots deleted for scrubbed/remapped documents",
 	},
@@ -825,7 +1032,6 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		MetaTextCols: []string{"state"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id"},
 		Why:          "Yjs checkpoints deleted for scrubbed/remapped documents",
 	},
@@ -834,14 +1040,12 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"artifact_id"},
 		IDCols:       []string{"block_id"},
 		MetaTextCols: []string{"actor"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 	},
 	"decision_keeps": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		IDCols:       []string{"block_id"},
 		MetaTextCols: []string{"text_sha256", "kept_by"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id", "block_id"},
 	},
 	"document_blocks": {
@@ -850,7 +1054,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"block_id", "node_id", "node_address", "parent_block_id"},
 		TextCols:     []string{"excerpt"},
 		MetaTextCols: []string{"type", "text_sha256", "node_kind"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id", "block_id"},
 		PrivateScrubWhere: `(
 			exists (
@@ -865,12 +1068,11 @@ var copyRules = map[string]copyTableRule{
 		)`,
 	},
 	"document_block_texts": {
-		Table:     copyRuleReplicate,
-		UUIDCols:  []string{"artifact_id"},
-		IDCols:    []string{"block_id"},
-		TextCols:  []string{"text"},
-		OwnerJoin: `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
-		PKCols:    []string{"artifact_id", "block_id", "version"},
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"artifact_id"},
+		IDCols:   []string{"block_id"},
+		TextCols: []string{"text"},
+		PKCols:   []string{"artifact_id", "block_id", "version"},
 		PrivateScrubWhere: `exists (
 			select 1 from artifacts a left join issues i on i.key = a.issue_key
 			where a.id = t.artifact_id and (
@@ -886,7 +1088,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"artifact_id"},
 		IDCols:       []string{"block_id", "from_node", "to_id", "node_address"},
 		MetaTextCols: []string{"to_kind", "kind", "to_types", "node_kind"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"artifact_id", "block_id", "to_kind", "to_id", "kind"},
 	},
 	"comments": {
@@ -912,7 +1113,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"block_id", "node_id"},
 		TextCols:     []string{"excerpt"},
 		MetaTextCols: []string{"type", "text_sha256"},
-		OwnerJoin:    `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
 		PKCols:       []string{"comment_id", "block_id"},
 		PrivateScrubWhere: `exists (
 			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
@@ -924,12 +1124,11 @@ var copyRules = map[string]copyTableRule{
 		)`,
 	},
 	"comment_block_texts": {
-		Table:     copyRuleReplicate,
-		UUIDCols:  []string{"comment_id"},
-		IDCols:    []string{"block_id"},
-		TextCols:  []string{"text"},
-		OwnerJoin: `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
-		PKCols:    []string{"comment_id", "block_id", "revision"},
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"comment_id"},
+		IDCols:   []string{"block_id"},
+		TextCols: []string{"text"},
+		PKCols:   []string{"comment_id", "block_id", "revision"},
 		PrivateScrubWhere: `exists (
 			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
 			where c.id = t.comment_id and (
@@ -944,7 +1143,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"comment_id"},
 		IDCols:       []string{"block_id", "from_node", "to_id"},
 		MetaTextCols: []string{"to_kind", "kind"},
-		OwnerJoin:    `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
 		PKCols:       []string{"comment_id", "block_id", "to_kind", "to_id", "kind"},
 	},
 	"comment_deliveries": {
@@ -953,7 +1151,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"target", "session_id", "envelope_id"},
 		TextCols:     []string{"error", "resolve_error"},
 		MetaTextCols: []string{"delivery", "state"},
-		OwnerJoin:    `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
 		PKCols:       []string{"comment_id", "target", "attempt"},
 		PrivateScrubWhere: `exists (
 			select 1 from comments c left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id
@@ -968,7 +1165,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:    []string{"comment_id"},
 		EventIDCols: []string{"event_id"},
 		IDCols:      []string{"destination", "session_id", "target"},
-		OwnerJoin:   `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
 		PKCols:      []string{"comment_id", "destination"},
 	},
 	"comment_mentions": {
@@ -976,15 +1172,13 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"comment_id"},
 		IDCols:       []string{"target", "resolved_session_id"},
 		MetaTextCols: []string{"delivery"},
-		OwnerJoin:    `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
 		PKCols:       []string{"comment_id", "target"},
 	},
 	"comment_thread_follows": {
-		Table:     copyRuleReplicate,
-		UUIDCols:  []string{"comment_id"},
-		IDCols:    []string{"session_id"},
-		OwnerJoin: `join comments c on c.id = t.comment_id left join issues i on i.key = c.issue_key left join artifacts a on a.id = c.artifact_id`,
-		PKCols:    []string{"comment_id", "session_id"},
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"comment_id"},
+		IDCols:   []string{"session_id"},
+		PKCols:   []string{"comment_id", "session_id"},
 	},
 	"asks": {
 		Table:        copyRuleReplicate,
@@ -1009,7 +1203,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"block_id", "node_id"},
 		TextCols:     []string{"excerpt"},
 		MetaTextCols: []string{"type", "text_sha256", "made_by"},
-		OwnerJoin:    `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
 		PKCols:       []string{"ask_id", "block_id"},
 		PrivateScrubWhere: `exists (
 			select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
@@ -1021,12 +1214,11 @@ var copyRules = map[string]copyTableRule{
 		)`,
 	},
 	"ask_block_texts": {
-		Table:     copyRuleReplicate,
-		UUIDCols:  []string{"ask_id"},
-		IDCols:    []string{"block_id"},
-		TextCols:  []string{"text"},
-		OwnerJoin: `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
-		PKCols:    []string{"ask_id", "block_id", "revision"},
+		Table:    copyRuleReplicate,
+		UUIDCols: []string{"ask_id"},
+		IDCols:   []string{"block_id"},
+		TextCols: []string{"text"},
+		PKCols:   []string{"ask_id", "block_id", "revision"},
 		PrivateScrubWhere: `exists (
 			select 1 from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
 			where k.id = t.ask_id and (
@@ -1041,7 +1233,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"ask_id"},
 		IDCols:       []string{"block_id", "from_node", "to_id"},
 		MetaTextCols: []string{"to_kind", "kind"},
-		OwnerJoin:    `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
 		PKCols:       []string{"ask_id", "block_id", "to_kind", "to_id", "kind"},
 	},
 	"ask_followers": {
@@ -1049,9 +1240,14 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"ask_id"},
 		IDCols:       []string{"session_id", "node_address"},
 		MetaTextCols: []string{"node_kind"},
-		OwnerJoin:    `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
 		PKCols:       []string{"ask_id", "session_id"},
 	},
+	// send_request_key (migration 20261204090404) is the Idempotency-Key a browser's direct Send
+	// carried, a client token of contracts.IdempotencyKeyPattern rather than text a person wrote,
+	// which the server stores with the message and returns to its author alone (api/messages.go,
+	// ownsSendRequestKey) and by which it looks no message up. A replica keeps its source's, as
+	// MetaTextCols. What a retry of that key reads back is request_keys' row, which the copy empties
+	// (its omit rule), so no replica's or clone's key answers a retry on the copy.
 	"messages": {
 		Table:        copyRuleReplicate,
 		IssueKeyCol:  "issue_key",
@@ -1059,7 +1255,7 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"id", "in_reply_to", "broadcast_id"},
 		IDCols:       []string{"target", "replies_to_block"},
 		TextCols:     []string{"body", "replies_to_quote"},
-		MetaTextCols: []string{"author", "search", "deleted_by"},
+		MetaTextCols: []string{"author", "search", "deleted_by", "send_request_key"},
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from issues i where i.key = t.issue_key and i.project_key = any($1::text[]))
@@ -1073,7 +1269,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"block_id", "node_id"},
 		TextCols:     []string{"excerpt"},
 		MetaTextCols: []string{"type", "text_sha256"},
-		OwnerJoin:    `join messages m on m.id = t.message_id left join issues i on i.key = m.issue_key`,
 		PKCols:       []string{"message_id", "block_id"},
 		PrivateScrubWhere: `exists (
 			select 1 from messages m left join issues i on i.key = m.issue_key
@@ -1089,7 +1284,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"message_id"},
 		IDCols:       []string{"block_id", "from_node", "to_id"},
 		MetaTextCols: []string{"to_kind", "kind"},
-		OwnerJoin:    `join messages m on m.id = t.message_id left join issues i on i.key = m.issue_key`,
 		PKCols:       []string{"message_id", "block_id", "to_kind", "to_id", "kind"},
 	},
 	"message_deliveries": {
@@ -1098,7 +1292,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"session_id", "envelope_id"},
 		TextCols:     []string{"error"},
 		MetaTextCols: []string{"delivery", "state", "requested_by", "accepted_as", "urgency", "connected_only"},
-		OwnerJoin:    `join messages m on m.id = t.message_id left join issues i on i.key = m.issue_key`,
 		PKCols:       []string{"message_id", "attempt"},
 		PrivateScrubWhere: `exists (
 			select 1 from messages m left join issues i on i.key = m.issue_key
@@ -1113,7 +1306,6 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"comment_id", "message_id"},
 		TextCols:     []string{"body"},
 		MetaTextCols: []string{"edited_by"},
-		OwnerJoin:    `left join comments c on c.id = t.comment_id left join messages m on m.id = t.message_id left join issues i on i.key = coalesce(c.issue_key, m.issue_key) left join artifacts a on a.id = c.artifact_id`,
 		PKCols:       []string{"id"},
 		PrivateScrubWhere: `(
 			exists (
@@ -1167,7 +1359,6 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		EventIDCols:  []string{"event_id"},
 		MetaTextCols: []string{"principal", "owner", "visibility"},
-		OwnerJoin:    `join events e on e.id = t.event_id`,
 		PKCols:       []string{"event_id"},
 	},
 	"check_results": {
@@ -1190,7 +1381,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"session"},
 		TextCols:     []string{"reason"},
 		MetaTextCols: []string{"actor"},
-		OwnerJoin:    `join check_results cr on cr.id = t.result_id join issues i on i.key = cr.issue_key`,
 		PKCols:       []string{"result_id"},
 		PrivateScrubWhere: `exists (
 			select 1 from check_results cr join issues i on i.key = cr.issue_key
@@ -1210,12 +1400,20 @@ var copyRules = map[string]copyTableRule{
 		MetaTextCols:  []string{"commit_sha", "procedure_digest", "verdict"},
 		PKCols:        []string{"id"},
 	},
+	"spec_check_run_reads": {
+		Table:         copyRuleGlobal,
+		ProjectKeyCol: "project_key",
+		KeyCols:       []string{"project_key"},
+		TextCols:      []string{"repository", "workflow_path", "reason"},
+		MetaTextCols:  []string{"event", "head_sha", "outcome", "reason_code"},
+		PKCols:        []string{"repository", "run_id", "attempt"},
+		Why:           "Dispatch's record of each CI-results run attempt it read (specresults/reads.go), keyed by the run, so the copy keeps it once: a replica runs no CI of its own; a private project's repository, workflow path and refusal text scrubbed",
+	},
 	"refs": {
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"from_id", "to_id", "excerpt_block_id"},
 		TextCols:     []string{"excerpt_text"},
 		MetaTextCols: []string{"from_kind", "to_kind", "kind"},
-		OwnerJoin:    `left join issues i on (t.from_kind = 'issue' and i.key = t.from_id) left join artifacts a on (t.from_kind = 'artifact' and (a.ref_key = t.from_id or a.id::text = t.from_id))`,
 		PKCols:       []string{"from_kind", "from_id", "to_kind", "to_id"},
 		PrivateScrubWhere: `(
 			(t.from_kind = 'issue' and exists (select 1 from issues i where i.key = t.from_id and i.project_key = any($1::text[])))
@@ -1245,7 +1443,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"from_id", "to_id"},
 		EventIDCols:  []string{"source_event"},
 		MetaTextCols: []string{"from_kind", "kind", "to_kind", "who"},
-		OwnerJoin:    `left join graph_nodes gn on gn.kind = t.from_kind and gn.id = t.from_id`,
 		PKCols:       []string{"seq"},
 	},
 	"priority_tuples": {
@@ -1253,7 +1450,6 @@ var copyRules = map[string]copyTableRule{
 		IDCols:       []string{"from_id", "to_id"},
 		EventIDCols:  []string{"source_event"},
 		MetaTextCols: []string{"from_kind", "kind", "to_kind", "who"},
-		OwnerJoin:    `left join issues i on t.from_kind = 'issue' and i.key = t.from_id`,
 		PKCols:       []string{"seq"},
 	},
 	"embeddings": {
@@ -1316,11 +1512,10 @@ var copyRules = map[string]copyTableRule{
 		Why:           "facts of a project's components, kept once with them",
 	},
 	"session_titles": {
-		Table:     copyRuleReplicate,
-		IDCols:    []string{"session_id"},
-		TextCols:  []string{"title"},
-		OwnerJoin: `left join session_projects sp on sp.session_id = t.session_id`,
-		PKCols:    []string{"session_id"},
+		Table:    copyRuleReplicate,
+		IDCols:   []string{"session_id"},
+		TextCols: []string{"title"},
+		PKCols:   []string{"session_id"},
 		PrivateScrubWhere: `(
 			exists (select 1 from session_projects sp where sp.session_id = t.session_id and sp.project_key = any($1::text[]))
 			or exists (select 1 from session_reached_projects srp where srp.session_id = t.session_id and srp.project_key = any($1::text[]))
@@ -1332,20 +1527,17 @@ var copyRules = map[string]copyTableRule{
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"session_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `left join session_projects sp on sp.session_id = t.session_id`,
 	},
 	"user_agent_pin": {
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"session_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `left join session_projects sp on sp.session_id = t.session_id`,
 		PKCols:       []string{"login", "session_id"},
 	},
 	"user_agent_read": {
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"session_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `left join session_projects sp on sp.session_id = t.session_id`,
 		PKCols:       []string{"login", "session_id"},
 	},
 	"user_agent_reply_read": {
@@ -1353,35 +1545,30 @@ var copyRules = map[string]copyTableRule{
 		UUIDCols:     []string{"reply_id"},
 		IDCols:       []string{"session_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `left join session_projects sp on sp.session_id = t.session_id`,
 		PKCols:       []string{"login", "reply_id"},
 	},
 	"user_agent_state": {
 		Table:        copyRuleReplicate,
 		IDCols:       []string{"session_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `left join session_projects sp on sp.session_id = t.session_id`,
 		PKCols:       []string{"login", "session_id"},
 	},
 	"user_agent_thread_dismissed": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"message_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `join messages m on m.id = t.message_id join issues i on i.key = m.issue_key`,
 		PKCols:       []string{"login", "message_id"},
 	},
 	"user_ask_snooze": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"ask_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `join asks k on k.id = t.ask_id left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id`,
 		PKCols:       []string{"login", "ask_id"},
 	},
 	"user_document_reads": {
 		Table:        copyRuleReplicate,
 		UUIDCols:     []string{"artifact_id"},
 		MetaTextCols: []string{"login"},
-		OwnerJoin:    `join artifacts a on a.id = t.artifact_id left join issues i on i.key = a.issue_key`,
 		PKCols:       []string{"login", "artifact_id"},
 	},
 	"user_issue_state": {

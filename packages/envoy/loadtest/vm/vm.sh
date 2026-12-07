@@ -263,7 +263,7 @@
 # not RUNNING removes the step's directory, says which machine stopped, and ends the step with
 # status 3, which series reports and stops on.
 #
-# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip and loadgen. Every
+# Needs ssh, ssh-keygen, curl, jq, psql, nc (on the machines), tar, gzip, gcloud and loadgen. Every
 # subcommand needs --config; none creates, resizes or removes a machine or the instance.
 set -euo pipefail
 

@@ -16,8 +16,8 @@ import (
 const OldestUnsentMetric = "envoy_dispatch_outbox_oldest_unsent_seconds"
 
 const (
-	// oldestUnsentReadEvery is how often, at most, the holder reads its oldest owed event: on its
-	// publish loop, never on a scrape.
+	// oldestUnsentReadEvery is how often, at most, the holder reads its oldest owed event: on a
+	// ticker of its own beside its publish loop (readEvery), never on a scrape.
 	oldestUnsentReadEvery = 5 * time.Second
 	// oldestUnsentStale is how old a read may be and still be served: past it the gauge has no
 	// sample, as it has none after a read that failed.
@@ -59,8 +59,8 @@ func newOldestUnsent(c clock.Clock) *oldestUnsent {
 	return &oldestUnsent{clock: c}
 }
 
-// serve marks the holder's publish loop as running (true) or ended (false); a loop's start reads
-// at once.
+// serve marks the holder's publish loop as running (true) or ended (false); after serve(true) the
+// next read is due at once.
 func (u *oldestUnsent) serve(serving bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
@@ -68,14 +68,16 @@ func (u *oldestUnsent) serve(serving bool) {
 	u.tried = time.Time{}
 }
 
-// readIfDue reads the oldest owed event on pool once oldestUnsentReadEvery has passed since the
-// last try, or at once after serve(true).
-func (u *oldestUnsent) readIfDue(ctx context.Context, pool *store.Pool) {
+// readIfDue reads the oldest owed event on pool as of the moment at, once oldestUnsentReadEvery
+// has passed since the last try's moment, or at once after serve(true). readEvery passes each
+// tick's grid moment, so the spacing is measured on the grid: a tick its reader took late does
+// not make the next tick, taken on time, look early and skip its read. The read's moment is at
+// too, from which the reading's staleness is counted (value).
+func (u *oldestUnsent) readIfDue(ctx context.Context, pool *store.Pool, at time.Time) {
 	u.mu.Lock()
-	now := u.clock.Now()
-	due := u.serving && (u.tried.IsZero() || now.Sub(u.tried) >= oldestUnsentReadEvery)
+	due := u.serving && (u.tried.IsZero() || at.Sub(u.tried) >= oldestUnsentReadEvery)
 	if due {
-		u.tried = now
+		u.tried = at
 	}
 	u.mu.Unlock()
 	if !due {
@@ -92,7 +94,33 @@ func (u *oldestUnsent) readIfDue(ctx context.Context, pool *store.Pool) {
 		}
 		return
 	}
-	u.failed, u.read, u.oldest = false, now, oldest
+	u.failed, u.read, u.oldest = false, at, oldest
+}
+
+// readEvery reads the oldest owed event on pool at once and then at each tick of a ticker
+// oldestUnsentReadEvery apart, on the gauge's clock, until ctx ends. It runs beside the holder's
+// publish loop rather than on it, so a send waiting for its acknowledgement, which holds that
+// loop's scan, does not hold the read. The ticker is a clock.Ticker, which arms each tick only
+// once the read before it has returned, so a test on a clocktest.Fake that sees the next tick
+// armed knows the read is done. Each read goes through readIfDue with the tick's grid moment, so
+// two reads are at least oldestUnsentReadEvery apart on the grid, and a tick that came late
+// skips none.
+func (u *oldestUnsent) readEvery(ctx context.Context, pool *store.Pool) {
+	ticks := clock.NewTicker(u.clock, oldestUnsentReadEvery, true)
+	defer ticks.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case fired := <-ticks.C():
+			if ctx.Err() != nil {
+				return
+			}
+			ticks.Took()
+			u.readIfDue(ctx, pool, fired)
+			ticks.Next()
+		}
+	}
 }
 
 // value is the gauge's sample, and false for none.

@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
@@ -266,11 +267,15 @@ func mapShape(m map[string]any) shape {
 	return out
 }
 
+// renderOpenAPIOnce renders the /api/v1 OpenAPI documents once per test binary; every render
+// gives the same document, so openAPIAnswers shares one render across the routes it checks.
+var renderOpenAPIOnce = sync.OnceValues(dispatchapi.RenderOpenAPI)
+
 // openAPIAnswers is the shape of the 2xx JSON answers of routes ("<METHOD> <pattern>") in the
 // /api/v1 OpenAPI document the server renders, every key any of them carries.
 func openAPIAnswers(t *testing.T, routes ...string) shape {
 	t.Helper()
-	files, err := dispatchapi.RenderOpenAPI()
+	files, err := renderOpenAPIOnce()
 	if err != nil {
 		t.Fatalf("render the OpenAPI documents: %v", err)
 	}

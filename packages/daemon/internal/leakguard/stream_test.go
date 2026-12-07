@@ -40,6 +40,7 @@ func aPushOf(t *testing.T, files map[string]string) aPush {
 	dir := t.TempDir()
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	fixture.Run(dir, fixturegit.InitWorkTree("", "main")...)
+	noAutoMaintenance(fixture, "git", dir)
 	head := commitFiles(t, fixture, dir, files, "a commit of the test's files")
 	return aPush{t: t, req: PushRequest{
 		Dir:     dir,
@@ -93,6 +94,7 @@ func TestTheRulePassReadsTheListingAsGitWritesIt(t *testing.T) {
 	repo, files := t.TempDir(), t.TempDir()
 	fixture := fixturegit.Isolated(t, t.TempDir())
 	fixture.Run(repo, fixturegit.InitWorkTree("", "main")...)
+	noAutoMaintenance(fixture, "git", repo)
 	// entry is the stand-in's printf of the listing's entry of a file added at path, content its
 	// blob's, which the repository holds.
 	entry := func(path, content string) string {

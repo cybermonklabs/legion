@@ -44,7 +44,7 @@ const storeMigrations = "packages/envoy/internal/dispatch/store/migrations"
 func TestNoStatementDeletesANodeOrATuple(t *testing.T) {
 	requireTheScanFindsWhatItShould(t)
 
-	root := goWorkRoot(t)
+	root := repositoryRoot(t)
 	scan := newRemovalScan()
 	byDirectory := map[string][]string{}
 	err := filepath.WalkDir(filepath.Join(root, "packages"), func(path string, entry fs.DirEntry, err error) error {
@@ -967,21 +967,25 @@ func (e evaluation) line(node ast.Node) int {
 	return e.scan.files.Position(node.Pos()).Line
 }
 
-// goWorkRoot is the repository's root: the directory holding go.work, found by climbing out of
-// this package's directory, where go test runs the test.
-func goWorkRoot(t *testing.T) string {
+// repositoryRoot is the repository's root: the first directory holding .git or .jj, found by
+// climbing out of this package's directory, where go test runs the test. It reads the
+// version-control marker and not go.work: packages/envoy has a go.work of its own, so the first
+// go.work above this package is packages/envoy, not the repository's root.
+func repositoryRoot(t *testing.T) string {
 	t.Helper()
 	here, err := filepath.Abs(".")
 	if err != nil {
 		t.Fatalf("read the test's own directory: %v", err)
 	}
 	for directory := here; ; {
-		if _, err := os.Stat(filepath.Join(directory, "go.work")); err == nil {
-			return directory
+		for _, marker := range []string{".git", ".jj"} {
+			if _, err := os.Stat(filepath.Join(directory, marker)); err == nil {
+				return directory
+			}
 		}
 		parent := filepath.Dir(directory)
 		if parent == directory {
-			t.Fatalf("no directory above %s holds go.work", here)
+			t.Fatalf("no directory above %s holds .git or .jj", here)
 		}
 		directory = parent
 	}

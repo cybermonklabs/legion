@@ -378,7 +378,7 @@ func TestTimeoutRefusedWhereNoTLCRunReadsIt(t *testing.T) {
 		delete(f.depth("ci"), "exhaustive")
 		f.refused("properties[1].timeout", "no depth that checks this property runs it in TLC")
 		delete(f.prop(1), "depths")
-		f.valid(1) // deep checks it in TLC.
+		f.valid(1)
 		delete(f.depth("deep"), "exhaustive")
 		f.refused("properties[1].timeout", "no depth that checks this property runs it in TLC")
 	})
@@ -388,7 +388,7 @@ func TestTimeoutRefusedWhereNoTLCRunReadsIt(t *testing.T) {
 		delete(f.depth("ci"), "exhaustive")
 		f.refused("faults[0].timeout", "no depth that checks this fault runs it in TLC")
 		delete(f.prop(0), "depths")
-		f.valid(1) // deep checks it in TLC.
+		f.valid(1)
 		delete(f.depth("deep"), "exhaustive")
 		f.refused("faults[0].timeout", "no depth that checks this fault runs it in TLC")
 	})

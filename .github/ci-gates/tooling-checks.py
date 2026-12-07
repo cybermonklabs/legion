@@ -5,7 +5,7 @@
 # here is what a step reads outside any program.
 GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     (CONTRACTS_SRC, f"`scripts/dispatch/ask-census.ts#ArtifactReviewEventPayload` ({at(TOOLING_JOB, 'Typecheck the Dispatch census script')}); "
-                    f"`scripts/e2e/lib/envoy-bridge.ts#EnvelopeSchema` and `scripts/e2e/lib/envoy-bridge.ts#githubSubject` ({at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')})"),
+                    f"`scripts/e2e/lib/session-settings-services.ts#agentStreamControlSubject` ({at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')})"),
     (TEST_FIXTURES_SRC, f"{at(TOOLING_JOB, 'Typecheck the Dispatch census script')} and "
                         f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compile tests that import "
                         "@legion/test-fixtures"),
@@ -17,6 +17,9 @@ GATE = gate("tooling_checks", TOOLING_JOB, reads=CLAUDE_ENVOY_BUILD + reads(
     ("scripts/e2e/lib/**", f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')}: scripts/e2e/lib/tsconfig.json"),
     ("scripts/e2e/*.ts", f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')}: scripts/e2e/lib/tsconfig.json "
                          "includes the drivers beside it (../*.ts)"),
+    ("scripts/semantic-line-breaks.test.ts", at(TOOLING_JOB, "Typecheck the semantic line-break scripts")),
+    ("scripts/tsconfig.guide-layout.json", f"{at(TOOLING_JOB, 'Typecheck the semantic line-break scripts')}: the project "
+                                           "file the step's tsc -p takes"),
     ("packages/dispatch/e2e/**", "`scripts/e2e/plan-pointer-drive.ts#createHandoff` imports packages/dispatch/e2e/api.ts, and "
                                  f"{at(TOOLING_JOB, 'Typecheck the e2e scripts and their tests')} compiles it with the harness "
                                  "modules of that directory it imports"),

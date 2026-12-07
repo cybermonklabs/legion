@@ -46,6 +46,11 @@ const (
 	// probePopPrefix and the nonce.
 	probeMarkerPrefix = "probeb"
 	probePopPrefix    = "probepop"
+	// probeRankPrefix1 and probeRankPrefix2, each with the nonce, are the two words of Part E's
+	// reversed-rank search (copyProbeRank.Words): single english lexemes a search ranks three
+	// built issues by.
+	probeRankPrefix1 = "proberankone"
+	probeRankPrefix2 = "proberanktwo"
 )
 
 // copyRecord is copy.json.
@@ -77,6 +82,10 @@ type copyRecord struct {
 	// replay follows for a write whose body names its target.
 	WriteTargets copyWriteTargets `json:"write_targets"`
 	Disk         copyDisk         `json:"disk"`
+	// Checks are the verdicts loadgen copy -rank -rank-side copy computes: whether the copy's 20
+	// largest issues (checkCopyLargest) and its size distributions (checkCopySizes) hold the copy
+	// rule, so c-copy reads a result the command made rather than re-deriving the rule.
+	Checks *copyChecks `json:"checks,omitempty"`
 }
 
 // copyClone is the point-in-time clone the copy was made from.
@@ -169,6 +178,30 @@ type copyProbe struct {
 	Counts []copyProbeCount `json:"counts"`
 	// Expected is each count query's expected count for each reader.
 	Expected []copyProbeExpectation `json:"expected"`
+	// Rank is the built reversed-rank search: the two words of Part E's rank read and the order of
+	// the PROBEA results each reader should see, PROBEA alone reversing the two by the leaked
+	// PROBEB document that ranks between them.
+	Rank copyProbeRank `json:"rank"`
+	// AnswersSession is a PROBEA agent session seeded with a delivered PROBEA comment and a
+	// delivered PROBEB comment (their comment.created events' published_destinations hold the
+	// session's topic): Part E's answers-poll read names it, and the leaked PROBEB comment is the
+	// foreign item a reader of PROBEA alone should not see.
+	AnswersSession string `json:"answers_session"`
+}
+
+// copyProbeRank is the built search whose ranked results a leaked PROBEB document reverses for a
+// reader of PROBEA alone. Words are the two query words (nonce-made). Order is each reader's
+// expected result order, by item key: probe-a's the two PROBEA results alone, probe-ab's those two
+// with the PROBEB document ranked between them.
+type copyProbeRank struct {
+	Words []string             `json:"words"`
+	Order []copyProbeRankOrder `json:"order"`
+}
+
+// copyProbeRankOrder is one reader's expected ranked order of the built search, by item key.
+type copyProbeRankOrder struct {
+	Reader  string   `json:"reader"`
+	Results []string `json:"results"`
 }
 
 // copyProbeReader is one probe reader and the projects it is a full member of.
@@ -238,8 +271,36 @@ type copyWriteTarget struct {
 	Count     int64  `json:"count"`
 }
 
-// copyDisk is the copy database's size on disk and the instance's free disk once it is made.
+// copyDisk is the copy database's size on disk.
 type copyDisk struct {
-	DatabaseBytes     int64 `json:"database_bytes"`
-	InstanceFreeBytes int64 `json:"instance_free_bytes"`
+	DatabaseBytes int64 `json:"database_bytes"`
+}
+
+// copyChecks are the copy rule's verdicts the copy's ranking computes.
+type copyChecks struct {
+	Largest copyCheckResult `json:"largest"`
+	Sizes   copyCheckResult `json:"sizes"`
+}
+
+// copyCheckResult is one verdict: Pass, and the failure's text when it does not pass.
+type copyCheckResult struct {
+	Pass   bool   `json:"pass"`
+	Detail string `json:"detail,omitempty"`
+}
+
+// copyCheckResultOf turns a copy-rule check's error into a verdict: pass when nil, else the
+// failure's text.
+func copyCheckResultOf(err error) copyCheckResult {
+	if err != nil {
+		return copyCheckResult{Pass: false, Detail: err.Error()}
+	}
+	return copyCheckResult{Pass: true}
+}
+
+// verdict is the one-line form of a verdict for the copy's log.
+func (r copyCheckResult) verdict() string {
+	if r.Pass {
+		return "pass"
+	}
+	return "fail: " + r.Detail
 }

@@ -3,14 +3,11 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"maps"
-	"math"
 	"math/rand/v2"
 	"net/http"
 	"os"
@@ -21,6 +18,7 @@ import (
 
 	"golang.org/x/oauth2"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 )
 
@@ -122,7 +120,7 @@ func newMixTallies(basis mixBasis) *mixTallies {
 }
 
 // mixSocketRoutes are the websocket routes mixSocket describes.
-var mixSocketRoutes = []mixKey{{http.MethodGet, "/ws/live"}, {http.MethodGet, "/ws/doc/{room}"}}
+var mixSocketRoutes = []mixKey{{http.MethodGet, accesslog.LiveSocketRoute}, {http.MethodGet, "/ws/doc/{room}"}}
 
 // add counts one redacted line at weight.
 func (m *mixTallies) add(line requestLine, weight float64) {
@@ -158,10 +156,8 @@ func (m *mixTallies) add(line requestLine, weight float64) {
 		if i == len(t.holes) {
 			t.holes = append(t.holes, &mixHole{name: hole.Key, counts: map[string]float64{}})
 		}
-		if t.holes[i].name == hole.Key {
-			t.holes[i].counts[hole.Value] += weight
-			t.holes[i].total += weight
-		}
+		t.holes[i].counts[hole.Value] += weight
+		t.holes[i].total += weight
 	}
 	t.bytes = append(t.bytes, line.Bytes)
 	if forms := routeForms[line.Method+" "+line.Route]; forms != nil {
@@ -320,7 +316,7 @@ func (h *mixHole) spread() mixKeySpread {
 		spread.Top = append(spread.Top, mixKeyWeight{Key: key, Weight: h.counts[key] / h.total})
 		rest -= h.counts[key]
 	}
-	if h.total > 0 && rest > 0 {
+	if rest > 0 {
 		spread.RestWeight = rest / h.total
 	}
 	return spread
@@ -332,8 +328,7 @@ func quantileInt(values []int64, q float64) int64 {
 		return 0
 	}
 	slices.Sort(values)
-	i := int(math.Ceil(q*float64(len(values)))) - 1
-	return values[max(0, min(i, len(values)-1))]
+	return nearestRank(values, q)
 }
 
 // mixSockets are the websocket routes' connections over the day.
@@ -352,10 +347,10 @@ func (m *mixTallies) mixSockets() []mixSocket {
 	return sockets
 }
 
-// mixSessionsOf is the live sessions of points, the series metric names, and the answers polls
-// of routes, over the day and for each UTC hour.
-func mixSessionsOf(metric string, points []promPoint, routes []mixRoute) mixSessions {
-	s := mixSessions{Metric: metric}
+// mixSessionsOf is the live sessions of points, which the PromQL query answers, and the answers
+// polls of routes, over the day and for each UTC hour.
+func mixSessionsOf(query string, points []promPoint, routes []mixRoute) mixSessions {
+	s := mixSessions{Metric: query}
 	var daySum float64
 	var hourSum [24]float64
 	var hourN [24]int
@@ -400,8 +395,7 @@ func mixCanonicalSHA256(doc mixDocument) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	sum := sha256.Sum256(b)
-	return hex.EncodeToString(sum[:]), nil
+	return sha256Hex(b), nil
 }
 
 func runMixFetch(args []string) error {
@@ -423,11 +417,11 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	monitoringAPI := fs.String("monitoring-api", cloudsqlMonitoringBase, "Cloud Monitoring's base URL, for a test server")
 	prometheusAPI := fs.String("prometheus-api", "", "the Managed Prometheus query base, down to .../location/global/prometheus of the project, for the live-sessions read (required)")
 	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+24h> -out <dir> -view <view> -project <project> -sessions-query <PromQL>")
-		fmt.Fprintln(fs.Output(), "Reads the day's request lines from the request-log view as this process's Google identity: 96 windows")
-		fmt.Fprintln(fs.Output(), "of 60 s, one in each 15-minute slot, every page of each, and an exact count of each mounted workload")
-		fmt.Fprintf(fs.Output(), "route whose sampled estimate is under %d a day, at most %d Logging requests a minute; writes the mix\n", mixExactBelow, loggingPerMinute)
-		fmt.Fprintln(fs.Output(), "document and its markdown. A read it cannot make whole makes the document incomplete, and exits 1 naming it.")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen mix-fetch -from <t> -to <t+24h> -out <dir> -view <view> -project <project> -sessions-query <PromQL>")
+		_, _ = fmt.Fprintln(fs.Output(), "Reads the day's request lines from the request-log view as this process's Google identity: 96 windows")
+		_, _ = fmt.Fprintln(fs.Output(), "of 60 s, one in each 15-minute slot, every page of each, and an exact count of each mounted workload")
+		_, _ = fmt.Fprintf(fs.Output(), "route whose sampled estimate is under %d a day, at most %d Logging requests a minute; writes the mix\n", mixExactBelow, loggingPerMinute)
+		_, _ = fmt.Fprintln(fs.Output(), "document and its markdown. A read it cannot make whole makes the document incomplete, and exits 1 naming it.")
 		fs.PrintDefaults()
 	}
 	_ = fs.Parse(args)
@@ -529,14 +523,14 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 					unparsed++
 					continue
 				}
-				if line.Route == mount.Pattern && (mount.Method == "" || line.Method == mount.Method) {
+				if mountMatches(mount.Method, mount.Pattern, line.Method, line.Route) {
 					exact.add(line, 1)
 				}
 			}
 			return true
 		})
 		if err != nil {
-			name := strings.TrimSpace(mount.Method + " " + mount.Pattern)
+			name := mountPattern(mount)
 			incomplete = append(incomplete, fmt.Sprintf("the exact count of %s: %v", name, err))
 			logger.Printf("the exact count of %s is not read whole: %v", name, err)
 		}
@@ -595,8 +589,7 @@ func mixFetchCommand(ctx context.Context, args []string, tokenSource func(contex
 	if err := os.WriteFile(filepath.Join(*out, jsonName), b, 0o644); err != nil {
 		return err
 	}
-	fileSum := sha256.Sum256(b)
-	md := renderMixMarkdown(doc, jsonName, hex.EncodeToString(fileSum[:]), unparsed)
+	md := renderMixMarkdown(doc, jsonName, sha256Hex(b), unparsed)
 	if len(md) > mixMarkdownMax {
 		return fmt.Errorf("MIX-%s.md is %d bytes, over its bound of %d", day, len(md), mixMarkdownMax)
 	}

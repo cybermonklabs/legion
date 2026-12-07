@@ -29,12 +29,12 @@
 # NAME is the environment variable the caller read DSN from, and it starts that line. WHAT is
 # what the run does on that server, in a few words.
 #
-# Fourteen call sites read a DSN with this guard before they start anything, because the server
+# Fifteen call sites read a DSN with this guard before they start anything, because the server
 # must be this machine's. Seven are proofs of their own: plan-pointer-drive.sh,
 # verification-results.sh, dispatch-claimant-delivery.sh, clean-session-stop-tmux.sh,
 # envoy-session-states.sh, envoy-session-delivery.sh and dispatch-session-settings.sh. The
-# eighth is lib/two-builds.sh, the harness that reads DATABASE_URL once for dispatch-two-builds.sh,
-# dispatch-search-two-builds.sh and dispatch-priorities-two-builds.sh. The ninth is
+# eighth is lib/two-builds.sh, the harness the two two-builds proofs share, which reads
+# DATABASE_URL once for dispatch-two-builds.sh and dispatch-search-two-builds.sh. The ninth is
 # lib/live-daemon-proof.sh, whose prerequisites check
 # reads LEGION_TEST_PG_DSN for each proof that makes that run, which is every entry script that
 # sources it. The tenth call site is busy-relaunch-delivery.sh's negative control, which reads
@@ -49,10 +49,12 @@
 # require_loopback_env, before it takes the base commit's tree. The fourteenth is
 # left-session-claims.sh's negative control, which reads LEGION_TEST_PG_DSN with this guard before
 # it takes the base commit's tree, through the copy lib/live-daemon-proof.sh sources, as the
-# tenth does. Twelve of the fourteen call sites call this function. envoy-session-delivery.sh and
-# dispatch-session-settings.sh read their DSN with run_database_url alone, through
-# run_database_url_env, which begins with this guard's own check. Every proof that writes a server
-# its caller's DSN names reads that DSN with this guard before it starts anything.
+# tenth does. The fifteenth is merger-queued-conflict.sh's arguments check, which reads
+# LEGION_TEST_PG_DSN with this guard before it builds or extracts anything, through that same
+# copy, as the eleventh does. Thirteen of the fifteen call sites call this function.
+# envoy-session-delivery.sh and dispatch-session-settings.sh read their DSN with run_database_url
+# alone, through run_database_url_env, which begins with this guard's own check. Every proof that
+# writes a server its caller's DSN names reads that DSN with this guard before it starts anything.
 #
 # libpq's own parser answers which host the DSN names, because libpq and a URL parser read
 # different text as the host. libpq ends the user name at the first `@` and starts no query
@@ -65,29 +67,29 @@
 #
 # So the client the run connects with must be this one. A proof that reads the DSN with a second
 # parser decides the host twice, and the host it connects to is the second answer. Each of the
-# ten proofs those eight call sites serve reaches that server with psql, which is libpq. Five of
-# them give every server
+# nine proofs those eight call sites serve reaches that server with psql, which is libpq. Five
+# of them give every server
 # they start the connection string run_database_url below rebuilds, which libpq read back inside
 # the helper.
 #
-# The other five read the DSN a second time, with pgx. lib/two-builds.sh:279, which starts both
-# servers of dispatch-two-builds.sh, dispatch-search-two-builds.sh and dispatch-priorities-two-builds.sh,
+# The other four read the DSN a second time, with pgx. lib/two-builds.sh:284, which starts both
+# servers of dispatch-two-builds.sh and of dispatch-search-two-builds.sh,
 # verification-results.sh:252 and dispatch-claimant-delivery.sh:169 give Dispatch the caller's
 # raw DSN, and Dispatch opens its pool from that text with pgxpool.ParseConfig
-# (packages/envoy/internal/dispatch/store/store.go:58). Two facts keep those five safe. The
-# pinned pgx reads these shapes as libpq does, because pgx v5.13.0's own pgconn/parse_url.go is
-# written to match libpq's URI parser and says so in its first comment. And all five run
+# (packages/envoy/internal/dispatch/store/store.go:58). Two facts keep those four safe. The
+# pinned pgx reads these shapes as libpq does, because pgx v5.11.0's own pgconn/parse_url.go is
+# written to match libpq's URI parser and says so in its first comment. And all four run
 # Dispatch with DISPATCH_DEV_SIGNIN=1, whose boot reads the host again with pgx and refuses one
 # that is not loopback (loopbackDatabase, packages/envoy/cmd/dispatch/main.go:1270-1284).
 #
-# Nothing enforces that pin. The pin is `github.com/jackc/pgx/v5 v5.13.0` in
-# packages/envoy/go.mod:40 and packages/daemon/go.mod:14, with its checksum in each go.sum.
+# Nothing enforces that pin. The pin is `github.com/jackc/pgx/v5 v5.11.0` in
+# packages/envoy/go.mod:31 and packages/daemon/go.mod:13, with its checksum in each go.sum.
 # .github/dependabot.yml covers the github-actions ecosystem alone, so no automation raises pgx,
 # and no CI job runs `go mod tidy`, `go mod verify` or any other check that reads which pgx
 # version is in use. dispatch://INFRA-2338 tracks that gap. A raise is a deliberate edit of those
 # files, and this comment is the one text that says what such a raise moves:
 # scripts/e2e/README.md and packages/daemon/internal/testpg/testdb/testdb_test.go point here
-# rather than write it again. Whoever raises pgx moves the safety of those five proofs, and of
+# rather than write it again. Whoever raises pgx moves the safety of those four proofs, and of
 # the rewrite check the next paragraph names, and must drive this guard's own cases
 # (lib/loopback-dsn.test.ts) and that check's own cases
 # (packages/daemon/internal/testpg/testdb/testdb_test.go) again.
@@ -113,9 +115,9 @@ require_loopback_dsn() {
 # require_loopback_env VAR NAME WHAT is require_loopback_dsn on the DSN the variable NAME holds,
 # read here rather than at the call: a caller's `require_loopback_dsn VAR NAME "$NAME" WHAT` line
 # carries the DSN, which a run under `bash -x` writes into its transcript, while this call carries
-# the variable's name alone. lib/live-daemon-proof.sh's prerequisites, approved-version-news.sh's
-# arguments check and the negative controls of busy-relaunch-delivery.sh and
-# left-session-claims.sh read LEGION_TEST_PG_DSN through it.
+# the variable's name alone. lib/live-daemon-proof.sh's prerequisites, the arguments checks of
+# approved-version-news.sh and merger-queued-conflict.sh, and the negative controls of
+# busy-relaunch-delivery.sh and left-session-claims.sh read LEGION_TEST_PG_DSN through it.
 require_loopback_env() {
   local -
   set +x

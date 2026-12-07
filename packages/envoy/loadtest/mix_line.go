@@ -138,11 +138,21 @@ type requestLine struct {
 	Credential  string
 	SearchKey   string
 	SearchShape string
-	WebBuild    string
 }
 
 // errNotARequestLine is an entry whose message is not the request line's (accesslog.Message).
 var errNotARequestLine = errors.New("the entry is no request line")
+
+// parseRequestLine is the request line text holds, at the entry's time at, and false where text
+// does not parse or is not a request line.
+func parseRequestLine(at time.Time, text string) (requestLine, bool) {
+	fields, err := parseLineFields(text)
+	if err != nil {
+		return requestLine{}, false
+	}
+	line, err := requestLineOf(at, fields)
+	return line, err == nil
+}
 
 // requestLineOf is the request line fields name, at the entry's time at. The line's own time
 // field stands where the entry carries none.
@@ -188,8 +198,6 @@ func requestLineOf(at time.Time, fields []lineField) (requestLine, error) {
 			line.SearchKey = field.Value
 		case "search_shape":
 			line.SearchShape = field.Value
-		case "web_build":
-			line.WebBuild = field.Value
 		}
 		if err != nil {
 			return requestLine{}, fmt.Errorf("the line's %s %q: %w", field.Key, field.Value, err)

@@ -59,7 +59,7 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	flags := flag.NewFlagSet("dispatch-seed", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	databaseURL := flags.String("database-url", "", "the Postgres URL of the database to fill (required)")
-	scale := flags.Float64("scale", 1, "multiplier on every row count; 1 is ten times production, 0.01 is what the CI test runs")
+	scale := flags.Float64("scale", 1, "multiplier on every row count; 1 is ten times production, 0.01 is about 200 issues")
 	noMigrate := flags.Bool("no-migrate", false, "do not migrate the database; use it as somebody else migrated it")
 	if err := flags.Parse(args); err != nil {
 		if !errors.Is(err, flag.ErrHelp) {
@@ -211,15 +211,14 @@ var seedTables = []string{"projects", "issues"}
 //
 // It runs before this command writes anything, the migration included, so the database it reads
 // may carry no Dispatch schema at all: a table that is not there holds no row, and an empty
-// database and one carrying an empty schema both pass it. Each table's presence is asked of
-// to_regclass first because a count naming a table that does not exist fails the whole statement
-// when Postgres parses it, before any case or coalesce around it decides anything.
+// database and one carrying an empty schema both pass it. Each table's presence is asked of the
+// catalogue first (schemaCarriesTable).
 func refuseFilledDatabase(ctx context.Context, database *store.Store) error {
 	found := make([]string, 0, len(seedTables))
 	for _, table := range seedTables {
-		var present bool
-		if err := database.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, table).Scan(&present); err != nil {
-			return fmt.Errorf("look for the %s table: %w", table, err)
+		present, err := schemaCarriesTable(ctx, database, table)
+		if err != nil {
+			return err
 		}
 		if !present {
 			continue
@@ -238,4 +237,16 @@ func refuseFilledDatabase(ctx context.Context, database *store.Store) error {
 	}
 	return errors.New("the database already holds data (" + strings.Join(found, " and ") +
 		"); dispatch-seed fills an empty database, so drop it and create it again")
+}
+
+// schemaCarriesTable answers whether the database's schema carries table, read from the catalogue
+// (to_regclass). Every statement of the seed that names a table a schema may not carry asks here
+// first, since a statement naming a table that does not exist fails whole when Postgres parses it,
+// before any case or coalesce around it decides anything.
+func schemaCarriesTable(ctx context.Context, database *store.Store, table string) (bool, error) {
+	var present bool
+	if err := database.Pool.QueryRow(ctx, `select to_regclass($1) is not null`, table).Scan(&present); err != nil {
+		return false, fmt.Errorf("look for the %s table: %w", table, err)
+	}
+	return present, nil
 }

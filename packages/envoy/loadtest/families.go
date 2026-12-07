@@ -3,7 +3,24 @@ package main
 import (
 	"net/http"
 	"sync"
+
+	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
 )
+
+// mountPattern is a mounted route as its mux pattern and familyTable spell it: "<method> <path>",
+// or the path alone for a mount that takes every method.
+func mountPattern(route dispatchapi.MountedRoute) string {
+	if route.Method == "" {
+		return route.Pattern
+	}
+	return route.Method + " " + route.Pattern
+}
+
+// mountMatches is whether a request line's (or mix route's) method and route are the mount's: its
+// pattern, and its method unless the mount names every method.
+func mountMatches(mountMethod, mountPattern, method, route string) bool {
+	return route == mountPattern && (mountMethod == "" || method == mountMethod)
+}
 
 // The route families (K2 of dispatch://INFRA-7159's plan): the ten named families of the baseline
 // (dispatch://INFRA-6722/artifact/baseline-md, "Route families"), "other" for every other route of
@@ -261,6 +278,8 @@ var familyTable = []struct {
 		"GET /api/v1/agents",
 		"GET /api/v2/agents",
 		"GET /api/v1/agents/known",
+		"POST /api/v1/agents/{session_id}/interrupts",
+		"POST /api/v2/agents/{session_id}/interrupts",
 		"GET /api/v1/agents/{session_id}/messages",
 		"GET /api/v2/agents/{session_id}/messages",
 		"POST /api/v1/agents/{session_id}/messages",
@@ -411,6 +430,7 @@ var familyTable = []struct {
 		"DELETE /api/v2/me/signins/{id}",
 		"GET /api/v1/me/state",
 		"PUT /api/v1/me/threads/{id}/read",
+		"GET /api/v1/merge-window/repos/{owner}/{name}/tail",
 		"DELETE /api/v1/messages/{id}",
 		"DELETE /api/v2/messages/{id}",
 		"GET /api/v1/messages/{id}",
@@ -512,6 +532,7 @@ var familyTable = []struct {
 		"GET /api/v2/settings/text-model",
 		"GET /api/v1/signins",
 		"POST /api/v1/signins/{id}/revoke",
+		"GET /api/v2/source-maps/{file}",
 		"GET /api/v1/users",
 		"GET /api/v2/users",
 		"GET /api/v1/whoami",

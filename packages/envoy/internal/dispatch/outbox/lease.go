@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"log/slog"
@@ -158,8 +159,9 @@ type Outbox struct {
 	// the goroutine that runs the pass reads and writes it.
 	keptStream keptStreamRead
 	// unsent is the holder's read of its oldest owed event, which OldestUnsentMetric serves:
-	// read on serve's loop, at most every oldestUnsentReadEvery. A test may replace its clock
-	// before Run starts.
+	// read on a ticker of its own beside serve's loop (oldestUnsent.readEvery), at once and then
+	// at most every oldestUnsentReadEvery, so a send waiting for its acknowledgement does not stop
+	// the read. A test may replace its clock, which that ticker runs on, before Run starts.
 	unsent *oldestUnsent
 }
 
@@ -249,8 +251,7 @@ func (o *Outbox) Publishing() bool {
 // send, settles the sends still in flight as lost (sendChains), records what NATS already
 // answered and releases the rest (scanBatch), and then releases the hold (publish), which wakes
 // a standby at once. Run returns once that is done and every wake source has stopped; a graceful
-// stop of the process waits for that before it closes the pool, up to cmd/dispatch's
-// outboxStopBudget.
+// stop of Dispatch waits for that until the serving exit deadline before closing the pool.
 func (o *Outbox) Run(ctx context.Context) {
 	var wg sync.WaitGroup
 	defer wg.Wait()
@@ -418,6 +419,9 @@ func (o *Outbox) tryHold(ctx context.Context) (*duty.Hold, time.Duration) {
 	var remaining time.Duration
 	held := false
 	if err == nil {
+		if o.deps.StoodBy != nil {
+			o.deps.StoodBy()
+		}
 		remaining, held, err = duty.Expiry(ctx, pool, publisherHold)
 	}
 	if err != nil {
@@ -582,12 +586,21 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 	var disconnectedFor, retryDue <-chan time.Time
 	expiries := time.NewTicker(keptExpiryReadEvery)
 	defer expiries.Stop()
-	// The oldest owed event is read on this loop alone, at once and then at most every
-	// oldestUnsentReadEvery, its ticker waking an idle holder to read it and scan nothing.
+	// The oldest owed event is read on a goroutine of its own, at once and then at most every
+	// oldestUnsentReadEvery (oldestUnsent.readEvery), and not on this loop: a scan returns only
+	// once every batch it started has, so a send waiting for its acknowledgement would hold the
+	// read back for as long as it waits. The reader runs beside the batches' statements, not
+	// between them, so it reads on a hold mark of its own (store.ForConcurrentWorker), and through
+	// Deps.UnsentReads rather than the outbox's pool. Deferred calls run last first: the reader is
+	// stopped and waited for before serve(false), so no read of this hold ends after it, nor after
+	// the next hold's serve(true).
 	o.unsent.serve(true)
 	defer o.unsent.serve(false)
-	unsentReads := time.NewTicker(oldestUnsentReadEvery)
-	defer unsentReads.Stop()
+	var reader sync.WaitGroup
+	defer reader.Wait()
+	reads, endReads := context.WithCancel(store.ForConcurrentWorker(ctx))
+	defer endReads()
+	reader.Go(func() { o.unsent.readEvery(reads, cmp.Or(o.deps.UnsentReads, o.deps.Store.Pool)) })
 	due, expiriesDue := true, false
 	for {
 		if !o.deps.Publisher.Connected() {
@@ -657,7 +670,6 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 				continue
 			}
 		}
-		o.unsent.readIfDue(ctx, o.deps.Store.Pool)
 		if o.afterServeWait != nil {
 			o.afterServeWait()
 		}
@@ -683,7 +695,6 @@ func (o *Outbox) serve(ctx context.Context, hold *duty.Hold) holdEnd {
 			due = true
 		case <-expiries.C:
 			expiriesDue = true
-		case <-unsentReads.C:
 		}
 	}
 }

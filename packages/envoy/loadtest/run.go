@@ -46,13 +46,18 @@ type runConfig struct {
 	// without the flag, where every path is seed.json's.
 	loopSeedPath string
 	loop         *loopSeed
+	// pollsSeedPath is -polls-seed (or $LOADTEST_ROOT/polls-seed.json when the route mix names a
+	// polls placeholder) and polls what it holds.
+	pollsSeedPath string
+	polls         *pollsSeed
 	// bothSeeds says the step drives both populations: production's own load, drawn from
 	// seed.json's issues with mix and the production routes loadgen holds embedded
 	// (baselineRoutes), and the spec loop's, drawn from the loop seed with loopMix and routes.
 	// It is set by -seed and -loop-seed together. Then events and requests are the step's
 	// totals and baselineEvents and baselineRequests the portion of each the baseline sends,
 	// the loop's being the remainder; with one seed the step has one population, which sends
-	// the whole of events and requests with mix and routes, as it always has.
+	// the whole of events and requests over routes, as it always has, with mix for seed.json and
+	// loopMix for the loop seed (loopMix is mix unless the step names -loop-event-mix).
 	bothSeeds                        bool
 	loopMix                          eventMix
 	baselineRoutes                   routeMix
@@ -126,6 +131,10 @@ type runConfig struct {
 	// xactInterval is the transaction-id hold sampler's interval; 0 turns the sampler off.
 	xactInterval time.Duration
 	editors      editorConfig
+	// probe is -probe: the access probe's reader (Part E), "" for a run without the probe,
+	// probeModeOne (probe-a@probe.invalid) or probeModeBoth (probe-ab@probe.invalid). It needs
+	// -source mix, whose copy.json holds the probe projects and the expected counts.
+	probe string
 	// args are the run's flags as meta.json records them: the normalized flag list, the token
 	// values redacted and the URL passwords removed (recordedArgs).
 	args []string
@@ -165,6 +174,17 @@ func (c runConfig) loopPlanID() string {
 	return c.loop.PlanID
 }
 
+// writeMix is the event mix the step's one population draws its writes with, or the baseline's
+// in a step that drives both: loopMix for a step whose only population is the loop's, which is
+// -loop-event-mix when the step names it and -event-mix otherwise, and mix for every other step.
+// newStep draws with it, and summary.json's config and run.log's config line record it.
+func (c runConfig) writeMix() eventMix {
+	if c.loop != nil && !c.bothSeeds {
+		return c.loopMix
+	}
+	return c.mix
+}
+
 func runLoad(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	var ef endpointFlags
@@ -175,8 +195,8 @@ func runLoad(args []string) error {
 	warmup := fs.Duration("warmup", 30*time.Second, "warm-up before the measured window")
 	duration := fs.Duration("duration", 180*time.Second, "measured window")
 	grace := fs.Duration("grace", 20*time.Second, "wait for late deliveries once the generators finish")
-	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too)")
-	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed): a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
+	mixFlag := fs.String("event-mix", defaultEventMix, "event mix of the baseline population, drawn from seed.json: a preset ("+eventMixPresetNames()+") or kind=weight,... (a step whose only population is the loop's draws it with this mix too, unless it names -loop-event-mix)")
+	loopMixFlag := fs.String("loop-event-mix", loopEventMix, "event mix of the loop population, drawn from the loop seed, when the step drives both (-seed with -loop-seed), or when the step's only population is the loop's and the step names it: a preset ("+eventMixPresetNames()+") or kind=weight,...; it applies only with -loop-seed")
 	routeFlag := fs.String("route-mix", "", "route-mix file of the loop population's reads (default: the committed "+defaultRouteMixName+"); the baseline population reads the production routes loadgen holds embedded")
 	human := fs.Float64("human", 0.1, "share of writes made by a person")
 	live := fs.Int("live", -1, "dashboard live sockets (default max(1, round(requests × the highest -schedule factor / 30)))")
@@ -194,6 +214,7 @@ func runLoad(args []string) error {
 	name := fs.String("name", "", "step name (default: the -out directory's name)")
 	seedPath := fs.String("seed", "", "seed.json path (default $LOADTEST_ROOT/seed.json)")
 	loopSeedPath := fs.String("loop-seed", "", "the Verified Linux spec loop's own seed (loadgen loop-seed-export): the step's issues are its proposals, and a read or a write lands on one in proportion to its requirement ids")
+	pollsSeedPath := fs.String("polls-seed", "", "polls-seed.json path (default $LOADTEST_ROOT/polls-seed.json when -route-mix uses a polls placeholder)")
 	baselineEvents := fs.Float64("baseline-events", -1, "the portion of -events the baseline population sends, drawn from seed.json's issues with -event-mix; the remainder is the loop's. Required with -seed and -loop-seed together, and refused without them")
 	baselineRequests := fs.Float64("baseline-requests", -1, "the portion of -requests the baseline population sends, over the production routes loadgen holds embedded; the remainder is the loop's, over -route-mix. Required with -seed and -loop-seed together, and refused without them")
 	unitStarts := fs.Float64("unit-starts", 0, "unit sessions started per second: the spec loop's short-lived sessions, each following one proposal for -unit-life (0 runs the flat -sessions population alone, as a step always has)")
@@ -214,6 +235,7 @@ func runLoad(args []string) error {
 	editorDocs := fs.Int("editor-docs", 10, "documents the editors share: the first N seeded specs in key order")
 	copyMetaPath := fs.String("copy-meta", "", "JSON object file that describes the copy a foreign run measures, recorded verbatim in meta.json under copy")
 	source := fs.String("source", sourceRequests, "request source: "+sourceRequests+" (the route mix), "+sourceReplay+" (a replay bundle's logged writes, replay_plan.go) or "+sourceMix+" (a saved mix of loadgen mix-fetch on the copy of loadgen copy, mix_replay.go)")
+	probe := fs.String("probe", "", "access probe of the measured window (Part E, needs -source mix): "+string(probeModeOne)+" reads as "+probeReaderA+" (a member of "+probeProjectA+" alone), "+string(probeModeBoth)+" as "+probeReaderAB+" (of both); each foreign item, count, rank or event it sees is a leak in the step's probe.json")
 	rf := registerReplayFlags(fs)
 	mf := registerMixFlags(fs)
 	if err := parseArgs(fs, args); err != nil {
@@ -321,6 +343,10 @@ func runLoad(args []string) error {
 		return fmt.Errorf("%s applies only to -source replay", strings.Join(replayOnly, ", "))
 	case replay && *loopSeedPath != "":
 		return fmt.Errorf("-loop-seed applies only to -source %s: a replay sends the bundle's own writes", sourceRequests)
+	case replay && *pollsSeedPath != "":
+		return fmt.Errorf("-polls-seed applies only to -source %s: a replay sends the bundle's own writes", sourceRequests)
+	case *loopSeedPath != "" && !bothSeeds && *pollsSeedPath != "":
+		return fmt.Errorf("-polls-seed cannot be used with -loop-seed alone: polls placeholders read from seed.json's stack")
 	case !bothSeeds && len(baselineOnly) > 0:
 		applies := "applies"
 		if len(baselineOnly) > 1 {
@@ -368,6 +394,10 @@ func runLoad(args []string) error {
 		return fmt.Errorf("-editor-rate must be more than 0")
 	case *editorDocs < 1:
 		return fmt.Errorf("-editor-docs must be at least 1")
+	case *probe != "" && *probe != string(probeModeOne) && *probe != string(probeModeBoth):
+		return fmt.Errorf("-probe must be %s or %s, not %q", probeModeOne, probeModeBoth, *probe)
+	case *probe != "" && !fromMix:
+		return fmt.Errorf("-probe reads the probe projects of the copy: it needs -source %s, whose -copy copy.json holds them and their expected counts", sourceMix)
 	}
 	loopFlags := loopSessionFlags{unitStarts: *unitStarts, unitLife: *unitLife, listeners: *loopListeners,
 		driverTopics: *driverTopics, deadline: *receiptDeadline}
@@ -394,6 +424,7 @@ func runLoad(args []string) error {
 	}
 	var sf seedFile
 	var loop *loopSeed
+	var polls *pollsSeed
 	var rs *replaySetup
 	var ms *mixSetup
 	switch {
@@ -457,6 +488,17 @@ func runLoad(args []string) error {
 			if err := checkRouteMixSeed(baselineRoutes, nil); err != nil {
 				return err
 			}
+			if baselineRoutes.usesPolls() || *pollsSeedPath != "" {
+				if *pollsSeedPath == "" {
+					*pollsSeedPath = filepath.Join(loadtestRoot(), "polls-seed.json")
+				}
+				if polls, err = readPollsSeed(*pollsSeedPath); err != nil {
+					return err
+				}
+			}
+			if err := checkRouteMixPolls(baselineRoutes, polls); err != nil {
+				return err
+			}
 		}
 		if !bothSeeds && loop != nil {
 			// The loop is the step's one population: its proposals are the step's issues.
@@ -486,6 +528,7 @@ func runLoad(args []string) error {
 	return execute(runConfig{
 		ep: ep, allowForeign: ef.allowForeign, name: *name, out: *out, seedPath: *seedPath,
 		loopSeedPath: *loopSeedPath, loop: loop,
+		pollsSeedPath: *pollsSeedPath, polls: polls,
 		bothSeeds: bothSeeds, loopMix: loopMix, baselineRoutes: baselineRoutes,
 		baselineEvents: *baselineEvents, baselineRequests: *baselineRequests,
 		sessions: *sessions, events: *events, requests: *requests,
@@ -505,6 +548,7 @@ func runLoad(args []string) error {
 		copyMeta:  copyMeta,
 		replay:    rs,
 		mixReplay: ms,
+		probe:     *probe,
 	}, sf)
 }
 
@@ -598,8 +642,12 @@ type reqRec struct {
 }
 
 type routeSummary struct {
-	Count    int `json:"count"`
-	Failures int `json:"failures"` // non-2xx or transport error, tolerated answers apart
+	Count int `json:"count"`
+	// Scheduled counts the route's in-window arrivals the generator drew, before the in-flight
+	// cap (routeSchedule), and DroppedInflightCap those of them the cap dropped.
+	Scheduled          int `json:"scheduled"`
+	DroppedInflightCap int `json:"dropped_inflight_cap"`
+	Failures           int `json:"failures"` // non-2xx or transport error, tolerated answers apart
 	// Tolerated counts the non-2xx answers the action expected (reqRec.tolerated).
 	Tolerated int            `json:"tolerated,omitempty"`
 	LatencyMs stat           `json:"latency_ms"`
@@ -643,9 +691,11 @@ type summaryConfig struct {
 	// /ws/live) or sse (GET /api/v1/events, a build before that route was removed). The harness
 	// probes the build under test once before the window (probeDashboard).
 	Dashboard string `json:"dashboard"`
-	// EventMix is -event-mix and RouteMix the source of -route-mix. For a step that drove both
-	// populations they are the baseline's write mix and the loop's read mix, the two flags name;
-	// each population's own pair is under populations.
+	// EventMix is the event mix the step's one population drew its writes with (writeMix):
+	// -event-mix for seed.json, and for a step whose only population is the loop's,
+	// -loop-event-mix when the step named it, else -event-mix. RouteMix is the source of
+	// -route-mix. For a step that drove both populations they are the baseline's write mix and
+	// the loop's read mix, the two flags name; each population's own pair is under populations.
 	EventMix eventMix `json:"event_mix"`
 	RouteMix string   `json:"route_mix"`
 	// LoopSeed is the -loop-seed file the step's proposals and their records came from, and
@@ -653,6 +703,7 @@ type summaryConfig struct {
 	// which seed it ran against. Both are absent without the flag.
 	LoopSeed   string `json:"loop_seed,omitempty"`
 	LoopPlanID string `json:"loop_plan_id,omitempty"`
+	PollsSeed  string `json:"polls_seed,omitempty"`
 	// LoopFactor is -loop-factor, the load factor of its series' grid this step stands at: the
 	// curves draw the step at it rather than at its rates over the cluster series' baseline
 	// (configFactor). GeneratorRole is -generator-role, the cgroup.json role of the machine that
@@ -877,7 +928,7 @@ func execute(cfg runConfig, sf seedFile) error {
 		schedText = cfg.schedule.String()
 	}
 	lg.Printf("config: step=%s source=%s sessions=%d events=%g/s requests=%g/s schedule=%s event-mix=%s route-mix=%s warmup=%s duration=%s grace=%s human=%.2f live=%d live-resume=%t live-stale=%d restart-at=%s mention-frac=%.2f mentions=%d rng-seed=%d xact-interval=%s editors=%d editor-rate=%g editor-docs=%d heap-samples=%t marker-nonce=%s",
-		cfg.name, cfg.sourceName(), cfg.sessions, cfg.events, cfg.requests, schedText, cfg.mix.Name, cfg.routes.Source, cfg.warmup, cfg.duration, cfg.grace, cfg.human,
+		cfg.name, cfg.sourceName(), cfg.sessions, cfg.events, cfg.requests, schedText, cfg.writeMix().Name, cfg.routes.Source, cfg.warmup, cfg.duration, cfg.grace, cfg.human,
 		cfg.live, cfg.liveResume, cfg.liveStale, cfg.restartAt, cfg.mentionFrac, cfg.mentions, cfg.rngSeed, cfg.xactInterval,
 		cfg.editors.editors, cfg.editors.rate, cfg.editors.docs, cfg.heapSamples, formatNonce(nonce))
 	if cfg.loop != nil {
@@ -946,9 +997,9 @@ func execute(cfg runConfig, sf seedFile) error {
 	lg.Printf("window %s to %s", st.winStart.UTC().Format(time.RFC3339), st.winEnd.UTC().Format(time.RFC3339))
 
 	live := st.startDashboard(ctx, dashURL, a)
-	// Part D's samplers and Part E's probe start here, inside the measured window's run, and
-	// stop below where hooks.stop is called, once the generators and the grace are done.
-	hooks := st.startWindowHooks(ctx)
+	// Part E's access probe starts here, inside the measured window's run, and stops below once the
+	// generators and the grace are done. Part D's samplers are separate processes cluster.sh runs.
+	accessProbe := st.startAccessProbe(ctx)
 	// Each population's writes and reads are sent by generators of its own, from its own seed
 	// with its own mixes (newStep): one population under one seed, two under both. A replay
 	// sends the bundle's own writes in place of the route mix, and its step has the one
@@ -998,8 +1049,16 @@ func execute(cfg runConfig, sf seedFile) error {
 	}
 	lg.Printf("generators done at %s; grace %s", time.Since(st.start).Round(time.Second), cfg.grace)
 	time.Sleep(cfg.grace)
-	hooks.stop()
+	if accessProbe != nil {
+		accessProbe.stop()
+	}
 	pr.wait()
+	// The sockets close on cancel, so their open counts are read now, while they are still open at
+	// the window's end; buildSummary and the mix record carry them.
+	liveSocketsOpen := live.sockets.open.Load()
+	if st.mix != nil {
+		st.mix.docs.Open = st.mix.docOpen.Load()
+	}
 	cancel()
 	if ed != nil {
 		ed.wait()
@@ -1022,7 +1081,7 @@ func execute(cfg runConfig, sf seedFile) error {
 		lp.stop()
 	}
 
-	sum := st.buildSummary(ns, lp, reg, live, ed, pr)
+	sum := st.buildSummary(ns, lp, reg, live, ed, pr, liveSocketsOpen)
 	sum.BoxBusyBefore, sum.BoxBusyGate = meta.BoxBusyBefore, meta.BoxBusyGate
 	writeJSONFile(filepath.Join(cfg.out, "summary.json"), sum, 0o644, lg)
 	end := readPGClock(context.Background(), cfg.ep.pg)
@@ -1096,17 +1155,40 @@ const (
 	populationLoop     = "loop"
 )
 
-// The PRNG streams the generators draw their schedules from. A step's one population draws its
-// writes on stream 1 and its reads on stream 2, whichever seed it is, so one -rng-seed gives the
-// schedule it always has; the loop sessions' starts are stream 3 (unitStartStream); and a step
-// that drives both populations draws the loop's writes and reads on streams 4 and 5, the
-// baseline keeping 1 and 2.
+// The PRNG streams a step draws under its -rng-seed. Every generator of a step draws
+// rand.NewPCG(-rng-seed, stream) on a stream that no other generator of the step draws, so no
+// generator repeats another's draws, and a new generator takes a stream, or a range of streams,
+// that no other one draws.
+//
+// The fixed streams are 1 to 5. A step's one population draws its writes on stream 1 and its
+// reads on stream 2, whichever seed it is, so one -rng-seed gives the schedule it always has; the
+// unit sessions' starts are stream 3 (planUnitStarts); and a step that drives both populations
+// draws the loop's writes and reads on streams 4 and 5, the baseline keeping 1 and 2. -source mix
+// also draws its rest keys, its document rooms and its messages' times on streams 0x6d6978,
+// 0x646f63 and 0x6d7367 (restKeys, docRooms, startMessages), and -source replay each uploaded
+// file's bytes on the 64-bit hash of the file's logged id (fileBytes), which meets another stream
+// only by a collision of that hash.
+//
+// A generator with one instance per editor or per live socket has a range of streams of its own
+// and draws instance i on instanceStream(streams, i), streams<<32 | i: the range in the high half
+// of the stream id and the instance in the low half, as loopStream lays out a plan's streams.
+// Editor i's positions are in range 1, editor i's updates and their words in range 2, and live
+// socket i's reconnect jitter in range 3. Streams 1 to 5 and -source mix's are below 1<<32, so no
+// instance draws one of them or a stream of another range.
 const (
 	eventStream       = 1
 	requestStream     = 2
+	unitStartStream   = 3
 	loopEventStream   = 4
 	loopRequestStream = 5
+
+	editorPositionStreams = 1
+	editorUpdateStreams   = 2
+	socketJitterStreams   = 3
 )
+
+// instanceStream is instance i's stream in a per-instance generator's range of streams.
+func instanceStream(streams uint64, i int) uint64 { return streams<<32 | uint64(i) }
 
 // population is one of the step's two load populations: the seed its writes and reads are drawn
 // from, the mixes they are drawn with, the rates they are driven at, the streams their schedules
@@ -1118,6 +1200,7 @@ type population struct {
 	// loop is the exported loop seed for the spec loop's population, nil for a population drawn
 	// from seed.json: it holds the records the loop's kinds and read routes address.
 	loop   *loopSeed
+	polls  *pollsSeed
 	mix    eventMix
 	routes routeMix
 	// events and requests are this population's own rates, which with one population are the
@@ -1168,7 +1251,8 @@ func newPopulation(name, seedPath string, sf seedFile, loop *loopSeed, mix event
 // with -event-mix and the embedded production routes, and the spec loop's, drawn from the loop
 // seed at the remainder of the step's rates with -loop-event-mix and -route-mix. A step given
 // one seed drives that one population at the step's whole rates, on streams 1 and 2, exactly as
-// it always has.
+// it always has, with the mix runLoad checked against its seed: -event-mix for seed.json, and for
+// the loop seed loopMix (-loop-event-mix when the step names it, else -event-mix).
 func newStep(cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) *step {
 	switch {
 	case cfg.replay != nil:
@@ -1181,9 +1265,11 @@ func newStep(cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) *step {
 		st.ids[i] = sessionID(i)
 	}
 	if cfg.bothSeeds {
+		basePop := newPopulation(populationBaseline, cfg.seedPath, sf, nil, cfg.mix, cfg.baselineRoutes,
+			cfg.baselineEvents, cfg.baselineRequests, eventStream, requestStream, cfg.sessions)
+		basePop.polls = cfg.polls
 		st.pops = []*population{
-			newPopulation(populationBaseline, cfg.seedPath, sf, nil, cfg.mix, cfg.baselineRoutes,
-				cfg.baselineEvents, cfg.baselineRequests, eventStream, requestStream, cfg.sessions),
+			basePop,
 			newPopulation(populationLoop, cfg.loopSeedPath, cfg.loop.seedFile(), cfg.loop, cfg.loopMix, cfg.routes,
 				cfg.events-cfg.baselineEvents, cfg.requests-cfg.baselineRequests, loopEventStream, loopRequestStream, cfg.sessions),
 		}
@@ -1193,8 +1279,12 @@ func newStep(cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) *step {
 	if cfg.loop != nil {
 		name, seedPath = populationLoop, cfg.loopSeedPath
 	}
-	st.pops = []*population{newPopulation(name, seedPath, sf, cfg.loop, cfg.mix, cfg.routes,
-		cfg.events, cfg.requests, eventStream, requestStream, cfg.sessions)}
+	pop := newPopulation(name, seedPath, sf, cfg.loop, cfg.writeMix(), cfg.routes,
+		cfg.events, cfg.requests, eventStream, requestStream, cfg.sessions)
+	if cfg.loop == nil {
+		pop.polls = cfg.polls
+	}
+	st.pops = []*population{pop}
 	return st
 }
 
@@ -1246,22 +1336,18 @@ func (st *step) inWindow(t time.Time) bool { return inWindow(t, st.winStart, st.
 
 func inWindow(t, winStart, winEnd time.Time) bool { return !t.Before(winStart) && t.Before(winEnd) }
 
-// windowHooks are what runs beside the load over the measured window and stops after its grace:
-// the place Part D's samplers and Part E's access probe of dispatch://INFRA-7159's plan start, each
-// appending the function that stops it to stops. execute starts them as the generators start and
-// stops them once the generators and the grace are done, before the probes' last reads.
-type windowHooks struct {
-	stops []func()
-}
-
-// startWindowHooks starts the window's hooks; this build has none yet.
-func (st *step) startWindowHooks(ctx context.Context) *windowHooks { return &windowHooks{} }
-
-// stop stops each hook, in the order they started.
-func (h *windowHooks) stop() {
-	for _, stop := range h.stops {
-		stop()
+// startAccessProbe starts Part E's access probe when -probe is given (and the run drove a mix), and
+// returns it (nil otherwise). The probe reads copy.json's probe block from the mix setup
+// (-source mix), reads as its mode's reader through the trusted identity header, and writes the
+// step's probe.json when it stops. Part D's samplers are separate processes cluster.sh runs, not
+// started here. A nil client gives the probe newProbe's own timeout, not one that never times out.
+func (st *step) startAccessProbe(ctx context.Context) *probe {
+	if st.cfg.probe == "" || st.mix == nil {
+		return nil
 	}
+	p := newProbe(probeMode(st.cfg.probe), st.cfg.ep.dispatch, nil, st.mix.setup.copy.Probe, st.cfg.out, st.lg)
+	p.start(ctx)
+	return p
 }
 
 // dashboard is the step's dashboard streams, live sockets or SSE streams (probeDashboard), the
@@ -1405,12 +1491,23 @@ func (st *step) planWrites(p *population, fn func(plan eventPlan, in bool)) {
 	})
 }
 
+// routeSchedule counts one route's in-window arrivals and how many of them the in-flight cap
+// dropped, keyed by route.Name on requestLoad.
+type routeSchedule struct {
+	scheduled int
+	dropped   int
+}
+
 // requestLoad is what the request generator sent in the window, what the in-flight cap dropped,
-// and when the generator sent each arrival against its schedule (pace).
+// each route's in-window schedule and drops, and when the generator sent each arrival against its
+// schedule (pace).
 type requestLoad struct {
 	recs    *collector[reqRec]
 	dropped atomic.Int64
-	pace    *pacer
+	// routes is written only by runRequests's single openLoop goroutine before done closes, and
+	// read only after done closes.
+	routes map[string]routeSchedule
+	pace   *pacer
 }
 
 // runRequests starts one population's request generator at its own route mix, open-loop on its
@@ -1418,7 +1515,11 @@ type requestLoad struct {
 // step's, over both populations: it bounds the requests one loadgen holds open at once. An
 // arrival the cap drops is paced as sent when the generator reached it, as every other is.
 func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *requestLoad, done <-chan struct{}) {
-	load = &requestLoad{recs: newCollector[reqRec](1 << 16), pace: newPacer(st.start, st.winStart, st.winEnd)}
+	load = &requestLoad{
+		recs:   newCollector[reqRec](1 << 16),
+		routes: map[string]routeSchedule{},
+		pace:   newPacer(st.start, st.winStart, st.winEnd),
+	}
 	closed := make(chan struct{})
 	go func() {
 		defer close(closed)
@@ -1431,8 +1532,16 @@ func (st *step) runRequests(ctx context.Context, a *api, p *population) (load *r
 			if rt.Person {
 				id.person = fmt.Sprintf("person-%d", r.IntN(7))
 			}
+			if in {
+				rs := load.routes[rt.Name]
+				rs.scheduled++
+				load.routes[rt.Name] = rs
+			}
 			if st.inflight.Load() >= maxRequestsInFlight {
 				if in {
+					rs := load.routes[rt.Name]
+					rs.dropped++
+					load.routes[rt.Name] = rs
 					load.dropped.Add(1)
 				}
 				return
@@ -1463,7 +1572,11 @@ func (st *step) requestPath(p *population, r *rand.Rand) (*route, string) {
 	if p.loop != nil {
 		return rt, rt.renderLoop(p.loop, p.loop.pick(rt.need, r.Float64()), r)
 	}
-	return rt, rt.render(p.sf.Issues[r.IntN(p.active)], p.sf.Projects[r.IntN(len(p.sf.Projects))])
+	is, project := p.sf.Issues[r.IntN(p.active)], p.sf.Projects[r.IntN(len(p.sf.Projects))]
+	if rt.usesPolls() {
+		return rt, rt.renderPolls(is, project, p.polls, r)
+	}
+	return rt, rt.render(is, project)
 }
 
 // probes are the 5 s sampler, the lock probe (1 s), the ungranted-lock sampler (1 s), the
@@ -1597,7 +1710,7 @@ func (st *step) profile(ctx context.Context) {
 // The step's events and requests count both populations together, which is what the pass rule
 // reads (curves.go); a step that drove both also carries each population's own counts and
 // latencies under populations, joined from that population's writes alone.
-func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar, live *dashboard, ed *editorWorkload, pr *probes) summary {
+func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar, live *dashboard, ed *editorWorkload, pr *probes, liveSocketsOpen int64) summary {
 	cfg := st.cfg
 	ws, reqs, dropped := st.sent()
 	frames := live.frames.snapshot()
@@ -1631,22 +1744,9 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		watchers: watcherCount, windows: windows, deadline: cfg.receiptDeadline, durationS: durS}
 	events, lost := join.join()
 	sum := summary{
-		Config: summaryConfig{
-			Step: cfg.name, EventsPerS: cfg.events, Sessions: cfg.sessions, RequestsPerS: cfg.requests, Live: cfg.live,
-			Dashboard: cfg.dashboard,
-			EventMix:  cfg.mix, RouteMix: cfg.routes.Source, Human: cfg.human, WarmupS: cfg.warmup.Seconds(),
-			LoopSeed: cfg.loopSeedPath, LoopPlanID: cfg.loopPlanID(),
-			LoopFactor: cfg.loopFactor, GeneratorRole: cfg.generatorRole,
-			DurationS: durS, GraceS: cfg.grace.Seconds(), RNGSeed: cfg.rngSeed, NATSConns: cfg.natsConns,
-			Schedule:   cfg.schedule,
-			LiveResume: cfg.liveResume, LiveStale: cfg.liveStale, RestartAtS: cfg.restartAt.Seconds(),
-			MentionFrac: cfg.mentionFrac, Mentions: cfg.mentions,
-			Editors: cfg.editors.editors, EditorRate: cfg.editors.rate, EditorDocs: cfg.editors.docs,
-			MarkerNonce: formatNonce(st.nonce), Source: cfg.sourceName(),
-			ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
-		},
+		Config:   st.summaryConfig(),
 		Events:   events,
-		Requests: summarizeRequests(reqs, dropped, cfg.requests*cfg.schedule.meanFactor(), durS),
+		Requests: summarizeRequests(reqs, dropped, st.routeSchedules(), cfg.requests*cfg.schedule.meanFactor(), durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
 			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
@@ -1729,9 +1829,33 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		sum.Replay = st.replay.record(ss, durS)
 	}
 	if st.mix != nil {
-		sum.Mix = st.mix.record(reqs, commits, frames, mixSocketCounts{Registered: cfg.live, Open: live.sockets.open.Load(), Reconnected: live.sockets.reconnected.Load()})
+		live := mixSocketCounts{Registered: cfg.live, Open: liveSocketsOpen, Reconnected: live.sockets.reconnected.Load()}
+		sum.Mix = st.mix.record(reqs, commits, frames, live)
+		// effects.json: the run's own record of what it wrote and the counts it read back, so the
+		// Job's judge-input and loadgen effects judge Part D's six effects measures.
+		writeJSONFile(filepath.Join(cfg.out, effectsInputFile), st.mix.effects(st.nonce, commits, sum.Mix.Frames), 0o644, st.lg)
 	}
 	return sum
+}
+
+// summaryConfig is summary.json's config: what the step was asked to run, as it ran it.
+func (st *step) summaryConfig() summaryConfig {
+	cfg := st.cfg
+	return summaryConfig{
+		Step: cfg.name, EventsPerS: cfg.events, Sessions: cfg.sessions, RequestsPerS: cfg.requests, Live: cfg.live,
+		Dashboard: cfg.dashboard,
+		EventMix:  cfg.writeMix(), RouteMix: cfg.routes.Source, Human: cfg.human, WarmupS: cfg.warmup.Seconds(),
+		LoopSeed: cfg.loopSeedPath, LoopPlanID: cfg.loopPlanID(),
+		PollsSeed:  cfg.pollsSeedPath,
+		LoopFactor: cfg.loopFactor, GeneratorRole: cfg.generatorRole,
+		DurationS: cfg.duration.Seconds(), GraceS: cfg.grace.Seconds(), RNGSeed: cfg.rngSeed, NATSConns: cfg.natsConns,
+		Schedule:   cfg.schedule,
+		LiveResume: cfg.liveResume, LiveStale: cfg.liveStale, RestartAtS: cfg.restartAt.Seconds(),
+		MentionFrac: cfg.mentionFrac, Mentions: cfg.mentions,
+		Editors: cfg.editors.editors, EditorRate: cfg.editors.rate, EditorDocs: cfg.editors.docs,
+		MarkerNonce: formatNonce(st.nonce), Source: cfg.sourceName(),
+		ServerCPUs: cfg.serverCPUs, GeneratorCPUs: cfg.generatorCPUs,
+	}
 }
 
 // arrivals sums every generator's pacer, the requests' and the event writes' of each population,
@@ -1782,6 +1906,24 @@ func (st *step) sent() (writes []writeRec, reqs []reqRec, dropped int) {
 	return writes, reqs, dropped
 }
 
+// routeSchedules sums every population's per-route in-window arrival and drop counts once the
+// generators have returned.
+func (st *step) routeSchedules() map[string]routeSchedule {
+	if len(st.pops) == 1 {
+		return st.pops[0].reqs.routes
+	}
+	out := map[string]routeSchedule{}
+	for _, p := range st.pops {
+		for name, sc := range p.reqs.routes {
+			cur := out[name]
+			cur.scheduled += sc.scheduled
+			cur.dropped += sc.dropped
+			out[name] = cur
+		}
+	}
+	return out
+}
+
 // populationSummaries is each population's own share of the step, in the order the step drives
 // them: its seed, its mixes, the rates it was driven at, and the events and requests it alone
 // sent (step.sent snapshots each one's records first). Each join reads that population's writes
@@ -1804,7 +1946,7 @@ func (st *step) populationSummaries(commits []commitRow, receipts []receipt, wat
 			Name: p.name, Seed: p.seedPath, EventMix: p.mix, RouteMix: p.routes.Source,
 			EventsPerS: p.events, RequestsPerS: p.requests,
 			Events:   events,
-			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.requests*st.cfg.schedule.meanFactor(), durS),
+			Requests: summarizeRequests(p.rs, int(p.reqs.dropped.Load()), p.reqs.routes, p.requests*st.cfg.schedule.meanFactor(), durS),
 		})
 	}
 	return out
@@ -1892,9 +2034,12 @@ func errStreamConsumers(s sessionsSummary) error {
 		bus.Stream, gained, *start, *end, bound, s.Registered)
 }
 
-// summarizeRequests reduces the requests sent in the window; target is the requests per second
-// the generator aimed at over the window: the 1x rate times the schedule's mean factor.
-func summarizeRequests(reqs []reqRec, dropped int, target, durationS float64) requestsSummary {
+// summarizeRequests reduces the requests sent in the window alongside each route's in-window
+// scheduled and dropped counts, which it reads in place; target is the requests per second the
+// generator aimed at over the window: the 1x rate times the schedule's mean factor. A route whose
+// every arrival was dropped at the cap still appears in out.Routes with its scheduled and dropped
+// counts.
+func summarizeRequests(reqs []reqRec, dropped int, routes map[string]routeSchedule, target, durationS float64) requestsSummary {
 	out := requestsSummary{TargetPerS: target, Sent: len(reqs), DroppedInflightCap: dropped, Routes: map[string]routeSummary{}}
 	refusals := newRefusalTally()
 	byRoute := map[string][]float64{}
@@ -1938,6 +2083,15 @@ func summarizeRequests(reqs []reqRec, dropped int, target, durationS float64) re
 			rs.Refusals[r.code]++
 		}
 		out.Routes[r.route] = rs
+	}
+	for name, sc := range routes {
+		rs := out.Routes[name]
+		if rs.Status == nil {
+			rs.Status = map[string]int{}
+		}
+		rs.Scheduled += sc.scheduled
+		rs.DroppedInflightCap += sc.dropped
+		out.Routes[name] = rs
 	}
 	for name, rs := range out.Routes {
 		rs.LatencyMs = mkStat(byRoute[name])

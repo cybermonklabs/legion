@@ -25,8 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The read at the merge base: GET /api/v1/priorities as readPriorities answered it at
-// prioritiesReadMergeBase, the commit this branch is built on,
+// The read below this change (R2 of dispatch://INFRA-5791): GET /api/v1/priorities as
+// readPriorities answered it at prioritiesReadMergeBase, the commit this branch is built on,
 // frozen here letter for letter. It holds readPriorities, the text of both statements it sends,
 // prioritystore.List's among them, every term those texts splice (priorityMemberTerms,
 // priorityProjectFilter, priorityBacklogTerms, backlogMoveLateral, issueAdvancesTerms,
@@ -39,13 +39,11 @@ import (
 // own constants, which move with the change and would carry a break into both sides. When the
 // base of this branch moves, the copy is frozen again at the new base.
 //
-// The copy is read by TestThePrioritiesReadCostDoesNotGrowWithTheIssues,
-// TestThePrioritiesReadAnswersAsTheMergeBaseAnswersAfterEachWrite,
-// TestThePrioritiesReadAnswersAsTheMergeBaseAnswers and
-// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed.
+// The copy is read once, by TestThePrioritiesReadAnswersAsTheMergeBaseAnswers.
 
-// prioritiesReadMergeBase is the main commit the copy below is frozen at.
-const prioritiesReadMergeBase = "399b18729812e47158be750209bf04565cc97377"
+// prioritiesReadMergeBase is the commit the copy below is frozen at: main, on which this branch is
+// built.
+const prioritiesReadMergeBase = "3fdec8380aaa7dc613dc93a52e6b3e4be01b1ae5"
 
 var (
 	mergeBasePriorityInFlightStatuses = []string{"in_progress", "testing", "needs_review", "retro"}
@@ -93,11 +91,12 @@ const mergeBasePriorityListQuery = `
 		order by attributes->>'rank' collate "C", id
 	`
 
-// mergeBasePriorityMemberChildrenTerm names the materialized parent-child pairs.
-const mergeBasePriorityMemberChildrenTerm = "member_children"
-
-// mergeBasePriorityMemberTerms is the base's seed, walk and deduplication.
-var mergeBasePriorityMemberTerms = mergeBasePriorityMemberChildrenTerm + ` as materialized (
+// mergeBasePriorityMemberTerms is priorityMemberTerms at the merge base, with
+// priorityMemberChildrenTerm and priorityMemberWalk written out: the (parent, child) pairs of
+// issues read once, the relations of the live priorities ($1) read from the tuple log, and the
+// descent from each stated issue down the parent links, each step joining those pairs on
+// parent_key.
+var mergeBasePriorityMemberTerms = `member_children as materialized (
 		select parent_key collate "C" as parent_key, key from issues where parent_key is not null
 	), members_seed as (
 		select newest.from_id as key, newest.to_id as priority
@@ -105,17 +104,14 @@ var mergeBasePriorityMemberTerms = mergeBasePriorityMemberChildrenTerm + ` as ma
 			` + mergeBaseAdvancesTupleRead(`, t.asserted`, `and t.to_id = any($1::text[])`) + `
 		) newest
 		where newest.asserted
-	), ` + mergeBasePriorityMemberWalk + `, members as materialized (
-		select distinct key, priority from members_spread
-	)`
-
-// mergeBasePriorityMemberWalk is the base's descent through the materialized children.
-var mergeBasePriorityMemberWalk = `members_spread as (
+	), members_spread as (
 		select s.key, s.priority, 0 as depth from members_seed s
 		union all
 		select c.key, m.priority, m.depth + 1
-		from members_spread m join ` + mergeBasePriorityMemberChildrenTerm + ` c on c.parent_key = m.key
+		from members_spread m join member_children c on c.parent_key = m.key
 		where m.depth < ` + mergeBaseParentDepthCapSQL + `
+	), members as materialized (
+		select distinct key, priority from members_spread
 	)`
 
 const mergeBasePriorityProjectFilter = `(cardinality($2::text[]) = 0 or i.project_key = any($2::text[]))`
@@ -155,23 +151,16 @@ func mergeBasePriorityBacklogTerms(stated string) string {
 const mergeBasePriorityFaultRowColumns = `'key', i.key, 'title', i.title, 'project', i.project_key, 'status', i.status,
 			'assignee', i.assignee, 'claimed_by', i.claimed_by, 'claimed_at', i.claimed_at, 'changed_at', i.updated_at`
 
-// These constants name the base's CTEs where their definitions are spliced.
-const (
-	mergeBasePriorityMemberIssueTerm = "member_issue"
-	mergeBasePriorityNewestEventTerm = "member_event"
-	mergeBasePriorityBacklogListTerm = "backlog_listed"
-)
-
 // mergeBasePriorityReadQuery is priorityReadQuery at the merge base: the whole body of the full
 // read but the priorities themselves, as one statement over one walk, answering four jsonb
 // columns of one row.
-var mergeBasePriorityReadQuery = `with recursive ` + mergeBasePriorityMemberTerms + `, ` + mergeBasePriorityMemberIssueTerm + ` as materialized (
+var mergeBasePriorityReadQuery = `with recursive ` + mergeBasePriorityMemberTerms + `, member_issue as materialized (
 		select i.key, i.title, i.project_key, i.status, i.assignee, i.claimed_by, i.claimed_at, i.updated_at,
 		       i.closed_at, i.last_seq, i.last_event_at, i.last_event_at_seq
 		from (select distinct key collate "C" as key from members) m
 		join issues i on i.key = m.key
 		where ` + mergeBasePriorityProjectFilter + `
-	), ` + mergeBasePriorityNewestEventTerm + ` as materialized (
+	), member_event as materialized (
 		select member_issue.key,
 		       case when member_issue.last_event_at_seq = member_issue.last_seq then member_issue.last_event_at
 		            else (select last_seq_event.created_at
@@ -191,7 +180,7 @@ var mergeBasePriorityReadQuery = `with recursive ` + mergeBasePriorityMemberTerm
 		select p.key, p.title, p.project_key, p.status, p.assignee, p.claimed_by, p.claimed_at, p.updated_at
 		from member_issue p
 		where p.key in (select key from backlog_origins)
-	), ` + mergeBasePriorityBacklogListTerm + ` as (
+	), backlog_listed as (
 		select p.*, moved.created_at as moved_at, moved.actor as moved_by
 		from in_backlog p
 		` + mergeBaseBacklogMoveLateral("p", "") + `
@@ -281,8 +270,9 @@ func mergeBaseBacklogMoveLateral(issue, gate string) string {
 
 const mergeBaseIssueAdvancesColumns = `coalesce(advances.ids, '{}'), coalesce(advances.revision, 0), coalesce(advances.inherited, '{}')`
 
-// mergeBaseIssueAdvancesTerms is issueAdvancesTerms at the merge base, with KindPriority and
-// StateLive written out.
+// mergeBaseIssueAdvancesTerms is issueAdvancesTerms at the merge base, which
+// prioritystore.AdvancesTermsJoining writes over issueAdvancesWalk and AdvancesLiveJoin, with the
+// walk, the join, KindPriority and StateLive written out.
 var mergeBaseIssueAdvancesTerms = `advances_chain as (
 		select s.key as start, s.key as issue_key, 0 as depth
 		from subjects s
@@ -585,8 +575,9 @@ func (a *mergeBaseAdvancesScan) resolve() []model.IssueAdvance {
 	return entries
 }
 
-// TestThePrioritiesReadAnswersAsTheMergeBaseAnswers compares the projection with the frozen
-// read on the same database, byte for byte. On the corpus (seedPrioritiesReadCorpus) and on a
+// TestThePrioritiesReadAnswersAsTheMergeBaseAnswers holds the priorities read to R2 of
+// dispatch://INFRA-5791: it answers, byte for byte, what the read below this change answers (the
+// frozen copy above). On the corpus of production's counts (seedPrioritiesReadCorpus) and on a
 // store that holds no live priority, it makes each of the six requests a client can send - the
 // full read and the summary, each with no project, with the largest project and with the two
 // largest named - of the server, and holds the bytes it writes to the bytes the copy's answer
@@ -596,7 +587,11 @@ func (a *mergeBaseAdvancesScan) resolve() []model.IssueAdvance {
 //
 // On the corpus it compares in each of the three states of the newest-event pairs
 // (mergeBaseCorpusStates), one subtest each, in order: after the fill, every pair null, and after
-// an append of the release before. Before the first, it holds the fill (holdNewestEventFill).
+// an append of the release before. Before the first, it holds the fill (holdNewestEventFill). In
+// each state, and on the store with no live priority, it compares on the three paths of the read
+// (mergeBaseReadPaths), each against the one answer of the copy: over the stored membership and its
+// fields, both fills done; over the stored membership with the fields from issues, the fill of the
+// fields not done; and over the walk, the fill of priority_members not done.
 func TestThePrioritiesReadAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	t.Parallel()
 	corpus := seedPrioritiesReadCorpus(t)
@@ -635,14 +630,39 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswers(t *testing.T) {
 	})
 }
 
+// mergeBaseReadPaths are the three ways readPriorities reads the member issues, which
+// TestThePrioritiesReadAnswersAsTheMergeBaseAnswers compares on each store and in each state, each
+// named by what the two fills' records read for the comparison: from priority_members and the
+// fields it stores once both fills have recorded themselves done (priorityReadQuery,
+// prioritySummaryQuery); from priority_members with the fields from issues once the fill of the
+// membership has and the fill of the fields has not (priorityReadIssuesQuery,
+// prioritySummaryIssuesQuery); and by the walk before the fill of the membership has
+// (priorityReadWalkQuery, prioritySummaryWalkQuery), where the fields' record is not read.
+// compareReadsWithMergeBase opens a server for each in this order, so it writes each record not done
+// after every server that reads it done has read it: a server that reads a record not done reads it
+// again while it reads not done, and reads not done for as long as it serves.
+var mergeBaseReadPaths = []struct {
+	name            string
+	members, fields bool
+}{
+	{"over the stored membership and its fields", true, true},
+	{"over the stored membership with the fields from issues", true, false},
+	{"over the walk", false, false},
+}
+
 // mergeBaseCorpusStates are the three states of the corpus's newest-event pairs that
 // TestThePrioritiesReadAnswersAsTheMergeBaseAnswers compares the two reads in, each made by its
 // setup from the one before:
 //
-//   - after the fill, as seeded: the trigger can copy the event time from the issue row;
-//   - every pair null, as before 20261125144002: the trigger reads the event of last_seq;
-//   - after an append as written before 20261125143901: the trigger reads past the stale pair
-//     to the event the same statement appended, which the base reads from the log.
+//   - after the fill, the steady state, as the corpus is seeded: the read takes each newest event
+//     from the issue row;
+//   - every pair null, as on a store before 20261125144002 fills it: the read probes the event of
+//     last_seq of each member issue;
+//   - after an append of the release before: the fill again (fillNewestEventPairs), then, for one
+//     member issue of each live priority, what QueueAppendWithLogins of the release before
+//     20261125143901 writes (appendAsTheReleaseBefore). Its pair then names the seq before
+//     last_seq, and its event of last_seq is the newest of every priority it advances, which only
+//     the probe reads.
 var mergeBaseCorpusStates = []struct {
 	name  string
 	setup func(t *testing.T, database *store.Store)
@@ -789,33 +809,60 @@ func appendAsTheReleaseBefore(t *testing.T, database *store.Store) {
 	t.Logf("appended an event as the release before does to %d member issues, one for each of the %d live priorities: %v", len(appended), len(ids), appended)
 }
 
-// compareReadsWithMergeBase makes each form of the read with each list of projects of the
-// server over database, and holds the bytes it writes to those of the frozen copy's answer over
-// the same database, encoded as the route encodes it (WriteJSON). check is handed the copy's
-// answer of each, to hold it to what the store was built to hold.
+// compareReadsWithMergeBase makes each form of the read with each list of projects of three servers
+// over database, one for each of mergeBaseReadPaths, and holds the bytes each writes to those of
+// the frozen copy's answer over the same database, encoded as the route encodes it (WriteJSON).
+// For each path in turn it writes the two fills' records to that path's values before the server's
+// first read, opens the server, and holds that the server reads the records so
+// (priorityMembersFilled, requirePriorityMembersFieldsRead), which picks the statements it sends: a
+// server that reads a record done keeps that answer for its life, and nothing writes a record done
+// after a server reads it not done. The copy reads no path, so it answers each form and list once
+// for every server, each line names the path, and check is handed the copy's answer of each, to
+// hold it to what the store was built to hold.
 func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string, projectLists [][]string, check func(prioritiesReadForm, []string, model.Priorities)) {
 	t.Helper()
-	handler, _, _, _ := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
+	ctx := context.Background()
+	type path struct {
+		over    string
+		handler http.Handler
+	}
+	paths := make([]path, 0, len(mergeBaseReadPaths))
+	for _, read := range mergeBaseReadPaths {
+		for _, record := range []struct {
+			table string
+			done  bool
+		}{{"priority_members_fill", read.members}, {"priority_members_fields_fill", read.fields}} {
+			if _, err := database.Pool.Exec(ctx, `update `+record.table+` set done = $1`, record.done); err != nil {
+				t.Fatalf("write %s done = %t over %s: %v", record.table, record.done, over, err)
+			}
+		}
+		handler, _, _, served := newRegisteredTestServer(t, testServerOptions{store: database, identity: headerIdentity(database)})
+		requirePriorityMembersRead(t, served, read.members, read.fields, over)
+		paths = append(paths, path{over: over + ", " + read.name, handler: handler})
+	}
 	frozen := directServer(Deps{Store: database})
 	for _, form := range prioritiesReadForms {
 		for _, projects := range projectLists {
 			target := form.target(projects)
-			response := dispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-			if response.Code != http.StatusOK {
-				t.Fatalf("read %s over %s: status=%d body=%.300s", target, over, response.Code, response.Body.String())
-			}
-			want, _, err := frozen.mergeBaseReadPriorities(context.Background(), slices.Clone(projects), form.summary)
+			want, _, err := frozen.mergeBaseReadPriorities(ctx, slices.Clone(projects), form.summary)
 			if err != nil {
 				t.Fatalf("read %s with the read below this change over %s: %v", target, over, err)
 			}
 			encoded := httptest.NewRecorder()
 			WriteJSON(encoded, http.StatusOK, want)
-			got, wanted := response.Body.Bytes(), encoded.Body.Bytes()
-			t.Logf("%s with %s over %s: the server answers %d bytes, sha256 %x; the read below this change %d bytes, sha256 %x",
-				form.called, projectsNamed(projects), over, len(got), sha256.Sum256(got), len(wanted), sha256.Sum256(wanted))
-			if !bytes.Equal(got, wanted) {
-				t.Errorf("%s with %s answers %d bytes, sha256 %x, want the read below this change's %d bytes, sha256 %x; the first JSON path where they differ: %s",
-					form.called, projectsNamed(projects), len(got), sha256.Sum256(got), len(wanted), sha256.Sum256(wanted), firstJSONDifference(got, wanted))
+			wanted := encoded.Body.Bytes()
+			for _, path := range paths {
+				response := dispatchRequest(t, path.handler, http.MethodGet, target, nil, "alice")
+				if response.Code != http.StatusOK {
+					t.Fatalf("read %s over %s: status=%d body=%.300s", target, path.over, response.Code, response.Body.String())
+				}
+				got := response.Body.Bytes()
+				t.Logf("%s with %s over %s: the server answers %d bytes, sha256 %x; the read below this change %d bytes, sha256 %x",
+					form.called, projectsNamed(projects), path.over, len(got), sha256.Sum256(got), len(wanted), sha256.Sum256(wanted))
+				if !bytes.Equal(got, wanted) {
+					t.Errorf("%s with %s over %s answers %d bytes, sha256 %x, want the read below this change's %d bytes, sha256 %x; the first JSON path where they differ: %s",
+						form.called, projectsNamed(projects), path.over, len(got), sha256.Sum256(got), len(wanted), sha256.Sum256(wanted), firstJSONDifference(got, wanted))
+				}
 			}
 			check(form, projects, want)
 		}
@@ -908,7 +955,8 @@ type noLivePriority struct {
 	projects []string
 }
 
-// seedNoLivePriority writes that deployment, with JIT off on its connections as on the corpus's.
+// seedNoLivePriority writes that deployment, with JIT off on its connections as on the corpus's,
+// and runs the fill of priority_members over it (fillPriorityMembers), as a deployment's boot does.
 func seedNoLivePriority(t *testing.T) noLivePriority {
 	t.Helper()
 	database := withJITOff(t, storetest.Open(t))
@@ -944,6 +992,7 @@ func seedNoLivePriority(t *testing.T) noLivePriority {
 	copySeededRows(t, database, "events", seededEventColumns, eventRows)
 	copySeededRows(t, database, "priority_nodes", seededNodeColumns, [][]any{gone})
 	copySeededRows(t, database, "priority_tuples", seededTupleColumns, tuples)
+	fillPriorityMembers(t, database)
 	settleSpeedCorpus(t, database)
 	return noLivePriority{database: database, projects: projects}
 }

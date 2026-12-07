@@ -48,7 +48,7 @@ export interface StallLimitsLog {
 
 export const DEFAULT_STALL_LIMITS: StallLimits = {
   // 5 minutes is one model turn per stalled worker, and it leaves the 60 s idle window a Stage 3
-  // e2e measures to the single `session_stop` continuation reminder.
+  // e2e measured to the single `session_stop` continuation reminder.
   reminderMs: 300_000,
   // 15 minutes is longer than a CI run here, so a worker that said what it waits on is not woken
   // in the middle of the wait.
@@ -100,9 +100,8 @@ export function defaultCallBoundMs(role: string | undefined): number {
 }
 
 /** One variable's value: the default when it is unset, and the default with one `warn` naming the
- * variable when it is not an integer of `least` or more. The refusal cooldown's own two variables
- * are read through it too (`src/fallback-cooldown.ts`), as is the claim boot's first-turn bound
- * (`src/claim-first-turn-bound.ts`), so one wording warns about any of them. */
+ * variable when it is not an integer of `least` or more. The claim boot's first-turn bound is read
+ * through it too (`src/claim-first-turn-bound.ts`), so one wording warns about any of them. */
 export function integerSetting(
   env: Record<string, string | undefined>,
   log: StallLimitsLog,

@@ -290,15 +290,15 @@ const (
 	evAskAnswered = "ask.answered"
 	evAskResolved = "ask.resolved"
 
-	evMessageCreated  = "message.created"
-	evMessageDeleted  = "message.deleted"
-	evMessageDelivery = "message.delivery"
-	evMessageAccepted = "message.accepted"
+	evMessageCreated   = "message.created"
+	evMessageDeleted   = "message.deleted"
+	evMessageDelivery  = "message.delivery"
+	evMessageAccepted  = "message.accepted"
+	evMessageWithdrawn = "message.withdrawn"
 
 	evChildStatus = "child.status"
 
 	// The prefixes a few sites take a whole family by.
-	evPrefixIssue     = "issue."
 	evPrefixAsk       = "ask."
 	evPrefixUserState = "user_state."
 )

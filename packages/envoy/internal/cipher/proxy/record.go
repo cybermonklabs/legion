@@ -97,6 +97,8 @@ const (
 	// project-channels secret spent other than on a post to a channel its owner named
 	// (slackPostAllowed).
 	codeChannelNotAllowed = "CHANNEL_NOT_ALLOWED"
+	// serveBound: a request carrying an App token's placeholder outside its GitHub API routes.
+	codeAppTokenRefused = "APP_TOKEN_REFUSED"
 )
 
 // answerWriter is one answer of the proxy port as it is written: its id, which it sets in the

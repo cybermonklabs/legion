@@ -543,11 +543,15 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/daemon/internal/store/kept_decisions.go#store.releaseKeptDecisions: update table":   {},
 	// The repository rename pass (store.RewriteRenamedRepositories): it writes a renamed repository's
 	// name or URL into the issues, projects, check, delivery, pull request head, branch commit,
-	// architecture source and CI reconcile tables, and deletes the rows the new name would
-	// collide with in them, none of which is projected.
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.nameWrite: update table":       {},
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.urlWrite: update table":        {},
-	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisions: delete from table": {},
+	// architecture source, CI reconcile and CI-results read tables, and deletes the rows the new
+	// name would collide with in them, none of which is projected.
+	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.nameWrite: update table":         {},
+	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.urlWrite: update table":          {},
+	"packages/envoy/internal/dispatch/store/repo_rename_pass.go#store.collisionsOn: delete from table": {},
+	// The advance of a boot fill's cursor and done flag (CursorFill.batch) over its own progress
+	// row: priority_members_fill, priority_members_fields_fill or issue_resolved_fill, none of them
+	// projected.
+	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
 	// each migration it applies and fills the identity of a row an earlier runner wrote; its test
@@ -572,6 +576,21 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.DeleteCohort: delete from s.table(\"nats_hold_records\")":        {},
 	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.DeleteCohort: insert into s.table(\"nats_hold_record_deletes\")": {},
 	"packages/envoy/internal/cipher/natshold/store.go#natshold.Store.PutCutover: insert into s.table(\"nats_cutover\")":               {},
+	// The load test's copy writers, whose table is a loop variable over the clone's own tables and
+	// so can be a projected one: comments carries the times shiftTableTimes moves, the text
+	// scrubTableTextCols replaces and the ask foreign key writeDeferred sets, and is a replicate
+	// table replicaInsertSQL inserts. They write a scratch database with no graph store and no
+	// Dispatch server, outside any node-write transaction, so the projection rule this list feeds -
+	// a projection row written only beside the store write of its node - does not reach them, as
+	// the owner lock does not (item_writer_census_test.go's copyScratchException). cluster.sh copy
+	// keeps the copy's Dispatch at 0 replicas through the multiply and scales it up only afterwards
+	// (cmd_copy's steps 3 and 4), and loadgen copy migrates with no server loop, scrubs, then
+	// multiplies (copy_cmd.go's copyDatabase), so each runs before any server. They are named here
+	// as reaching no projected table because the rule is the server's and the copy is exempt from it.
+	"packages/envoy/loadtest/copy_multiply.go#main.*copyTableMeta.replicaInsertSQL: insert into quoteIdent(meta.Name)": {},
+	"packages/envoy/loadtest/copy_multiply.go#main.shiftTableTimes: update quoteIdent(table)":                          {},
+	"packages/envoy/loadtest/copy_multiply.go#main.*copyMultiplier.writeDeferred: update quoteIdent(table)":            {},
+	"packages/envoy/loadtest/copy_scrub.go#main.scrubTableTextCols: update quoteIdent(table)":                          {},
 }
 
 // runtimeTableHead matches a literal that ends where a write's table begins, the expression
@@ -1519,7 +1538,7 @@ func projectionWriters(t *testing.T, run *projectionRun) []projectionWriter {
 		write: func(ctx context.Context, tx pgx.Tx) error {
 			markdown := "# Watched\n\nA watched passage.\n"
 			blocks := []model.ArtifactBlock{{ID: "watched", Type: "paragraph", From: 11, To: len(markdown) - 1}}
-			_, won, written, err := refs.IndexBlocks(ctx, tx, run.specID, blockVersion, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{})
+			_, won, written, err := refs.IndexBlocks(ctx, tx, run.specID, blockVersion, time.Now().UTC(), markdown, blocks, nil, nil, text.Origins{}, refs.TypedFacts{})
 			if err != nil {
 				return err
 			}

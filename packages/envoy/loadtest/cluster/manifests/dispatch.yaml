@@ -27,7 +27,7 @@ spec:
   type: ClusterIP
   selector:
     dispatch-loadtest/run: __RUN_ID__
-    dispatch-loadtest/role: __DISPATCH_NAME__
+    dispatch-loadtest/role: __DISPATCH_ROLE__
   ports:
     - name: http
       port: 8766
@@ -45,7 +45,7 @@ spec:
   type: ClusterIP
   selector:
     dispatch-loadtest/run: __RUN_ID__
-    dispatch-loadtest/role: __DISPATCH_NAME__
+    dispatch-loadtest/role: __DISPATCH_ROLE__
   ports:
     - name: pprof
       port: 6061
@@ -63,7 +63,7 @@ spec:
   type: ClusterIP
   selector:
     dispatch-loadtest/run: __RUN_ID__
-    dispatch-loadtest/role: __DISPATCH_NAME__
+    dispatch-loadtest/role: __DISPATCH_ROLE__
   ports:
     - name: metrics
       port: 6062
@@ -90,13 +90,15 @@ spec:
   selector:
     matchLabels:
       dispatch-loadtest/run: __RUN_ID__
-      dispatch-loadtest/role: __DISPATCH_NAME__
+      dispatch-loadtest/role: __DISPATCH_ROLE__
+      dispatch-loadtest/build: __DISPATCH_BUILD__
   template:
     metadata:
       labels:
         app.kubernetes.io/part-of: dispatch-loadtest
         dispatch-loadtest/run: __RUN_ID__
-        dispatch-loadtest/role: __DISPATCH_NAME__
+        dispatch-loadtest/role: __DISPATCH_ROLE__
+        dispatch-loadtest/build: __DISPATCH_BUILD__
         theorem.dev/omp-session: __OMP_SESSION__
       annotations:
         cluster-autoscaler.kubernetes.io/safe-to-evict: "false"
@@ -108,14 +110,13 @@ spec:
       containers:
         - name: envoy-dispatch
           image: __ENVOY_IMAGE__
-          # @incluster
-          command: [/usr/local/bin/envoy-dispatch]
-          # @end
           # @cloudsql
           # Compose DATABASE_URL from the Secret's four parts in pgx's keyword/value form, the
           # password single-quoted as pgdsn reads it (\ -> \\, ' -> \'), then exec Dispatch. The
           # parts are the DSN secretKeyRef env below; none is an argument of this command.
-          command: [/bin/sh, -ec]
+          # @end
+          command: __DISPATCH_COMMAND__
+          # @cloudsql
           args:
             - |
               esc() { printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/'"'"'/\\'"'"'/g'; }
@@ -179,6 +180,11 @@ spec:
               value: "6060"
             - name: DISPATCH_METRICS_ADDR
               value: 0.0.0.0:6062
+            # The copy's Dispatch writes its four series to its log on a clean shutdown, which the
+            # replay-mix sampler follows and the judge reads; production sets this nowhere
+            # (cmd/dispatch/settings.go). cluster.sh runs it only on the copy.
+            - name: DISPATCH_FINAL_METRICS_LOG
+              value: "1"
             - name: NATS_URLS
               value: nats://nats.__NAMESPACE__.svc:4222
             - name: ENVOY_ALLOW_REMOTE_NATS
@@ -218,11 +224,11 @@ spec:
           resources:
             requests:
               cpu: "16"
-              memory: 32Gi
+              memory: __DISPATCH_MEMORY__
               ephemeral-storage: 2Gi
             limits:
               cpu: "16"
-              memory: 32Gi
+              memory: __DISPATCH_MEMORY__
               ephemeral-storage: 2Gi
           volumeMounts:
             - name: home

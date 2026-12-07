@@ -108,7 +108,8 @@ export async function withoutScrollAnchoring(page: Page): Promise<void> {
 }
 
 /** The document's scroll offset once it has stopped moving: unchanged over 10 frames in a row, so
- *  a smooth scroll a link or a wheel started has ended before the offset is read. */
+ *  a smooth scroll a link or a wheel started has ended before the offset is read. If it never
+ *  settles, the row times out rather than reading an offset that is still moving. */
 export function settledScrollTop(page: Page): Promise<number> {
   return page.evaluate(
     () =>

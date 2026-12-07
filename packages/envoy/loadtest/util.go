@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -10,6 +11,8 @@ import (
 	"os"
 	"sync"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/clock"
 )
 
 // finite is false for NaN and the infinities.
@@ -23,20 +26,17 @@ func envOr(name, def string) string {
 	return def
 }
 
-// sleepUntil waits for t; false when ctx ended first.
-func sleepUntil(ctx context.Context, t time.Time) bool {
-	d := time.Until(t)
+// sleepUntil waits for t on the wall clock; false when ctx ended first.
+func sleepUntil(ctx context.Context, t time.Time) bool { return sleepUntilOn(ctx, clock.Real(), t) }
+
+// sleepUntilOn waits until c reaches t; false when ctx ended first. A t that c has reached already
+// waits for nothing, and is false only when ctx has ended.
+func sleepUntilOn(ctx context.Context, c clock.Clock, t time.Time) bool {
+	d := t.Sub(c.Now())
 	if d <= 0 {
 		return ctx.Err() == nil
 	}
-	timer := time.NewTimer(d)
-	defer timer.Stop()
-	select {
-	case <-timer.C:
-		return true
-	case <-ctx.Done():
-		return false
-	}
+	return c.Sleep(ctx, d) == nil
 }
 
 // fetchTo saves the body of a GET of url to path; a failure is logged, not returned.
@@ -77,6 +77,29 @@ func writeJSONFile(path string, v any, mode os.FileMode, lg *log.Logger) {
 	if err != nil {
 		lg.Printf("write %s: %v", path, err)
 	}
+}
+
+// writeIndentedJSON writes v to path as indented JSON with a final newline, mode 0o644, the way
+// every file of a step directory is written. The error, if any, is returned.
+func writeIndentedJSON(path string, v any) error {
+	b, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(b, '\n'), 0o644)
+}
+
+// nearestRank is the nearest-rank q quantile of sorted (ascending, non-empty): the value at rank
+// ceil(q*len), clamped to [1, len]. The caller sorts; a q of 0.5 or 0.95 reads one of the values.
+func nearestRank[T cmp.Ordered](sorted []T, q float64) T {
+	rank := int(math.Ceil(q * float64(len(sorted))))
+	if rank < 1 {
+		rank = 1
+	}
+	if rank > len(sorted) {
+		rank = len(sorted)
+	}
+	return sorted[rank-1]
 }
 
 // metaMode is meta.json's mode: owner only, since it records the step's command line and the

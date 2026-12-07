@@ -2,6 +2,7 @@
 // the committed evidence for dispatch://INFRA-534.
 //
 //   bun delimiter-corpus.ts <out.jsonl> [count]
+// Use `./-name` for output paths starting with `-`. Bun consumes `--` right after the script path.
 //
 // Writes count (default 20000) distinct one-block documents as {"id", "md"} lines, each a run of
 // one to eight pieces - letters, a space, `.`, `<`, tilde runs, escaped tildes, a lone backslash,
@@ -12,10 +13,13 @@
 // bits of a linear congruential generator, since its low bits cycle with period 16. The same
 // arguments write the same file.
 import { writeFileSync } from "node:fs";
+import { parseScriptArgs } from "./args.ts";
 
-const [output, countArgument] = process.argv.slice(2);
+const usage = "usage: bun delimiter-corpus.ts <out.jsonl> [count]";
+const { positionals } = parseScriptArgs(usage, { allowPositionals: true });
+const [output, countArgument] = positionals;
 if (!output) {
-  console.error("usage: bun delimiter-corpus.ts <out.jsonl> [count]");
+  console.error(usage);
   process.exit(2);
 }
 const count = Number(countArgument ?? 20000);
