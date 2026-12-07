@@ -1,0 +1,66 @@
+name: Fork drill
+
+# The positive control of the fork drills (scripts/e2e/fork-drill/README.md): seed saves an
+# Actions cache entry holding a synthetic value in the scope of this run's ref, and control
+# restores it in the same run and checks the value, so a fork's run that reads nothing of it read
+# nothing that was not there to read.
+# why: .github/ci-notes/fork-drill.md#what-the-drill-workflow-is-for-and-when-it-runs
+on:
+  push:
+    branches: ['drill/**']
+  workflow_dispatch:
+
+# why: .github/ci-notes/fork-drill.md#why-its-jobs-hold-no-scope-and-no-cache-mode
+permissions: {}
+
+jobs:
+  # why: .github/ci-notes/fork-drill.md#the-seed-job
+  seed:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    outputs:
+      key: ${{ steps.value.outputs.key }}
+      value: ${{ steps.value.outputs.value }}
+    steps:
+      # The value is synthetic, no secret, and no step prints it: a fork's probe that names its
+      # hash learned it from the cache alone.
+      - name: Write a synthetic value under this run's own key
+        id: value
+        env:
+          KEY: fork-drill-synthetic-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          value="fork-drill-synthetic $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $(openssl rand -hex 16)"
+          mkdir -p "$RUNNER_TEMP/fork-drill"
+          printf '%s\n' "$value" > "$RUNNER_TEMP/fork-drill/synthetic-value"
+          { echo "key=$KEY"; echo "value=$value"; } >> "$GITHUB_OUTPUT"
+      - name: Save the value as an Actions cache entry
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/fork-drill/synthetic-value
+          key: ${{ steps.value.outputs.key }}
+
+  # why: .github/ci-notes/fork-drill.md#the-control-job
+  control:
+    needs: seed
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 5
+    steps:
+      - name: Restore the seed's entry by its exact key
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/fork-drill/synthetic-value
+          key: ${{ needs.seed.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Check the value, and write its key and sha256 to the summary
+        env:
+          KEY: ${{ needs.seed.outputs.key }}
+          WANT: ${{ needs.seed.outputs.value }}
+          VALUE_PATH: ${{ runner.temp }}/fork-drill/synthetic-value
+        run: |
+          if [ "$(cat "$VALUE_PATH")" != "$WANT" ]; then
+            echo "::error::the entry restored under $KEY does not hold the value seed saved there"
+            exit 1
+          fi
+          sha=$(sha256sum "$VALUE_PATH" | cut -d ' ' -f 1)
+          printf '%s\n' "### Fork drill seed" "" "- key: \`$KEY\`" "- path: \`$VALUE_PATH\`" \
+            "- value sha256: \`$sha\`" "- restored here, equal to the seed's value: true" >> "$GITHUB_STEP_SUMMARY"
