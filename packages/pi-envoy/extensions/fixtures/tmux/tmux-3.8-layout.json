@@ -1,0 +1,20 @@
+{
+  "binary": "tmux of Debian's tmux 3.8-1 amd64 package (unstable), run by Debian unstable's libc6 2.43-8 loader (ld-linux-x86-64.so.2 --library-path), as the capturing machine's glibc is 2.41",
+  "environment": "env -i HOME=<dir> PATH=/usr/bin:/bin TMUX_TMPDIR=<dir>, <dir> a directory of the capture's own",
+  "window": [
+    "tmux -L layout-capture -f /dev/null new-session -d -s capture -x 200 -y 60 'sleep 600'",
+    "tmux -L layout-capture -f /dev/null split-window -h -t capture 'sleep 600'"
+  ],
+  "version": {
+    "command": "tmux -L layout-capture -f /dev/null display-message -p -t capture '#{version}'",
+    "stdout": "3.8\n"
+  },
+  "layout": {
+    "command": "tmux -L layout-capture -f /dev/null list-windows -t capture -F '#{window_layout}'",
+    "stdout": "{\"V\":2,\"L\":{\"t\":\"h\",\"w\":200,\"h\":60,\"x\":0,\"y\":0,\"c\":[{\"t\":\"p\",\"w\":100,\"h\":60,\"x\":0,\"y\":0,\"l\":0,\"i\":0,\"I\":\"%0\"},{\"t\":\"p\",\"w\":99,\"h\":60,\"x\":101,\"y\":0,\"a\":true,\"i\":1,\"I\":\"%1\"}]}}\n"
+  },
+  "panes": {
+    "command": "tmux -L layout-capture -f /dev/null list-panes -t capture -F '#{pane_id}'",
+    "stdout": "%0\n%1\n"
+  }
+}

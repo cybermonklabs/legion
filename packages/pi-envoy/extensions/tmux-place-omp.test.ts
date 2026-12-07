@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, symlink } from "node:fs/promises";
 import * as path from "node:path";
 import {
   type Cleanup,
@@ -23,19 +23,26 @@ import { until as waitUntil } from "@legion/test-fixtures/wait";
 // answer only from the server `TMUX` names, and only for a pane whose own process is one of this
 // process's ancestors, so a set of variables with no pane behind it is refused.
 // LEGION_TEST_OMP names the binary and LEGION_TEST_NATS_URL the NATS server, as in
-// card-delivery-omp.test.ts (`ompNatsGuard`); a tmux on PATH is the third thing this file needs,
-// since the session runs the one it finds there itself, and it is guarded the same way. A run
-// without all three skips, except on GitHub Actions, where the pi-envoy job supplies them.
+// card-delivery-omp.test.ts (`ompNatsGuard`); LEGION_TEST_TMUX names the tmux, the third thing
+// this file needs, and it is guarded the same way. A run without all three skips the rows that run
+// the binary, except on GitHub Actions, where the pi-envoy job supplies them; the rows over
+// `fixtures/tmux/` need none of the three.
+// The case runs that one tmux binary for every command it sends, and the session in the pane
+// finds it as `tmux`, through a directory holding only a link to it, first on the pane's PATH. The
+// caller's PATH is never searched for one: a wrapper there (mise's shim, a dotfiles script) can run
+// another tmux in the case's environment than the one it runs for its caller, and tmux 3.8 writes
+// a window's layout in another form than tmux 3.7c and earlier, so such a run reads a form nobody
+// chose. The version the case holds the layout's form to is the case's server's own.
 // This file imports no `nats`: the session's NATS connection is the binary's own, in a process of
 // its own, which no mock in a test process reaches.
 const ompNats = ompNatsGuard();
-const tmuxBinary = Bun.which("tmux");
+const tmuxBinary = process.env.LEGION_TEST_TMUX || null;
 const skip = ompNats.skip || (tmuxBinary === null && !ompNats.onActions);
 
 /** The binary, NATS server and tmux a case runs against; throws on GitHub Actions without them. */
 function setup(): { readonly binary: string; readonly nats: string; readonly tmux: string } {
   const run = ompNats.setup();
-  if (tmuxBinary === null) throw new Error("no tmux is on PATH on GitHub Actions");
+  if (tmuxBinary === null) throw new Error("LEGION_TEST_TMUX names no tmux on GitHub Actions");
   return { ...run, tmux: tmuxBinary };
 }
 
@@ -94,19 +101,43 @@ async function tmuxCommand(
 }
 
 /** The environment the case's tmux server, and with it every pane, runs under: the harness's own
- *  HOME and PATH, with tmux's directory first, since the reading runs `tmux` from inside the pane,
- *  and Bun's transpiler cache off, as the harness's own `ompEnv` has it, since that cache would
- *  live under the case's HOME (`@legion/test-fixtures/bun-child-environment`).
- *  `LD_LIBRARY_PATH` goes with it, as a tmux outside the system directories needs its libraries
- *  named the way whatever put it on PATH named them. */
-function paneEnvironment(home: string, binary: string): Record<string, string> {
+ *  HOME, and a PATH whose first directory holds `tmux` alone, a link to the case's tmux binary,
+ *  since the reading runs `tmux` from inside the pane, and Bun's transpiler cache off, as the
+ *  harness's own `ompEnv` has it, since that cache would live under the case's HOME
+ *  (`@legion/test-fixtures/bun-child-environment`). `LD_LIBRARY_PATH` goes with it, as a tmux
+ *  outside the system directories needs its libraries named the way its caller named them. */
+function paneEnvironment(home: string, tmuxDirectory: string): Record<string, string> {
   const named = process.env.LD_LIBRARY_PATH;
   return {
     ...bunCacheOff,
     HOME: home,
-    PATH: [path.dirname(binary), "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
+    PATH: [tmuxDirectory, "/usr/local/bin", "/usr/bin", "/bin"].join(":"),
     ...(named === undefined ? {} : { LD_LIBRARY_PATH: named }),
   };
+}
+
+/** A directory under `root` holding one entry, `tmux`, a link to `binary`. */
+async function tmuxDirectoryFor(root: string, binary: string): Promise<string> {
+  const directory = path.join(root, "tmux-bin");
+  await mkdir(directory);
+  await symlink(binary, path.join(directory, "tmux"));
+  return directory;
+}
+
+/** What `binary -V` prints to its caller, in the caller's own environment: a binary that is
+ *  itself a wrapper may run another tmux there than in the case's. */
+async function versionLine(binary: string): Promise<string> {
+  const child = Bun.spawn([binary, "-V"], { stdout: "pipe", stderr: "pipe" });
+  const [out, code] = await Promise.all([new Response(child.stdout).text(), child.exited]);
+  if (code !== 0) throw new Error(`${binary} -V failed (${code})`);
+  return out.trim();
+}
+
+/** Whether a tmux of `version` (`#{version}`: `3.4`, `3.7c`, `3.8`) writes `window_layout` in
+ *  the JSON form, which tmux 3.8 and later do (tmux's CHANGES for 3.8). */
+function writesJsonLayout(version: string): boolean {
+  const [, major = "0", minor = "0"] = /(\d+)\.(\d+)/.exec(version) ?? [];
+  return Number(major) > 3 || (Number(major) === 3 && Number(minor) >= 8);
 }
 
 /**
@@ -226,11 +257,37 @@ function layoutIfAny(body: Record<string, unknown>): string | undefined {
   return typeof layout === "string" ? layout : undefined;
 }
 
-/** The panes a `window_layout` string names, in its own order: every leaf cell is
+/** The panes a `window_layout` string names, in its own order, in either form tmux writes it:
+ *  the case reports whatever its tmux wrote, and CI's tmux (3.4) and a later one (3.8) write
+ *  different forms. tmux 3.7c and earlier write version 1, where every leaf cell is
  *  `<width>x<height>,<x>,<y>,<pane id>`, the id written without its `%`, while a cell holding
- *  other cells ends in `{` or `[` instead and names no pane. */
+ *  other cells ends in `{` or `[` instead and names no pane. tmux 3.8 writes version 2, the JSON
+ *  object `{"V":2,"L":<root cell>}`, where a pane's cell has `"t":"p"` and its id, with its `%`,
+ *  as `I`, and a split's cells are its array `c`, at any depth. */
 function layoutPanes(layout: string): string[] {
-  return [...layout.matchAll(/\d+x\d+,\d+,\d+,(\d+)/g)].map(([, id]) => `%${id}`);
+  if (!layout.startsWith("{")) {
+    return [...layout.matchAll(/\d+x\d+,\d+,\d+,(\d+)/g)].map(([, id]) => `%${id}`);
+  }
+  const panes: string[] = [];
+  const visit = (cell: unknown): void => {
+    if (typeof cell !== "object" || cell === null) return;
+    if ("t" in cell && cell.t === "p" && "I" in cell && typeof cell.I === "string") {
+      panes.push(cell.I);
+    }
+    if ("c" in cell && Array.isArray(cell.c)) for (const child of cell.c) visit(child);
+  };
+  const parsed: unknown = JSON.parse(layout);
+  if (typeof parsed === "object" && parsed !== null && "L" in parsed) visit(parsed.L);
+  return panes;
+}
+
+/** What one tmux wrote for a window split once with `split-window -h`: a file of
+ *  `fixtures/tmux/`, which holds the commands that made the window and read it, and each read's
+ *  stdout whole. */
+interface LayoutCapture {
+  readonly version: { readonly stdout: string };
+  readonly layout: { readonly stdout: string };
+  readonly panes: { readonly stdout: string };
 }
 
 /** Polls `probe` until it returns a value, failing on `what` at the row's deadline with what
@@ -261,10 +318,11 @@ async function until<T>(
 // tmux, and the layout against the window the case built. A member read from the wrong field of
 // the tmux answer, or dropped on the way to the wire, shows here and nowhere else — `window_id`
 // and `zoomed` are reported by nothing else at all. The split then proves the place is read afresh
-// rather than worked out once: the window the session sits in grows a pane, and a later
-// registration draws four. Which registration carries a place is not fixed: a registration takes
-// whatever the cache holds when it is built and waits on no tmux call, so the session's first
-// goes out before its first reading has answered and a heartbeat behind it carries the answer.
+// rather than worked out once: the window the session sits in grows a pane, split beside the last
+// one so that it sits below the root's own cells, and a later registration draws four. Which
+// registration carries a place is not fixed: a registration takes whatever the cache holds when it
+// is built and waits on no tmux call, so the session's first goes out before its first reading has
+// answered and a heartbeat behind it carries the answer.
 test.skipIf(skip)(
   "a session in a tmux pane registers the pane it sits in, and the split that follows it",
   async () => {
@@ -275,7 +333,7 @@ test.skipIf(skip)(
     const socket = path.join(root, "tmux.sock");
     const environmentFile = path.join(root, "pane-environment");
     const log = path.join(root, "omp.log");
-    const environment = paneEnvironment(home, tmux);
+    const environment = paneEnvironment(home, await tmuxDirectoryFor(root, tmux));
     const run = (args: readonly string[]): Promise<string> =>
       tmuxCommand(tmux, socket, args, environment);
     const window = `${SESSION_NAME}:${WINDOW_INDEX}`;
@@ -284,6 +342,10 @@ test.skipIf(skip)(
 
     await run(["new-session", "-d", "-s", SESSION_NAME, "-x", "200", "-y", "60"]);
     try {
+      // The server is the binary the case was given, whatever wrapper that name may be: the
+      // version the binary gives its caller is the version of the server it started for the case.
+      const version = await run(["display-message", "-p", "#{version}"]);
+      expect(await versionLine(tmux)).toBe(`tmux ${version}`);
       // The window the case holds the place to, and its three panes: the binary in the middle one,
       // so neither the window's nor the pane's index is the first tmux would report for anything.
       await run(["new-window", "-d", "-t", window, "-n", WINDOW_NAME, "sleep 600"]);
@@ -330,12 +392,20 @@ test.skipIf(skip)(
         layout: threePanes,
         zoomed: false,
       });
+      // The form is the one this server's version writes, so the reader below reads the branch
+      // of `layoutPanes` that version needs, and a tmux other than the case's would show here.
+      expect({ jsonForm: layoutOf(first).startsWith("{"), version }).toEqual({
+        jsonForm: writesJsonLayout(version),
+        version,
+      });
       expect(layoutPanes(layoutOf(first))).toEqual(
         (await run(["list-panes", "-t", window, "-F", "#{pane_id}"])).split("\n")
       );
       expect(layoutPanes(layoutOf(first))).toHaveLength(3);
 
-      await run(["split-window", "-d", "-t", `${window}.2`, "sleep 600"]);
+      // Split beside the last pane: the new pane and that one are a split of their own inside the
+      // root's, so a reader that does not go below the root's cells misses both.
+      await run(["split-window", "-d", "-h", "-t", `${window}.2`, "sleep 600"]);
       // The registrations from here on carry the window after the split once the cache has read
       // it again, which it does on its own timer within `PLACE_CACHE_MS`; a registration that
       // overtakes that reading carries the three panes, so `until` waits for the first one that
@@ -398,4 +468,28 @@ test.skipIf(skip)("a session outside tmux registers no place at all", async () =
   );
   expect("tmux_place" in first).toBe(false);
   await rpc.end();
+});
+
+// The reader against what tmux itself wrote, one capture in each form: a window split once with
+// `split-window -h`, so its layout names two panes inside the root's cell, as tmux 3.5a writes it
+// (the first form) and as tmux 3.8 writes it (the JSON form). Each file of `fixtures/tmux/` holds
+// the commands that made the window and read it, with each read's stdout whole. Each capture's
+// form is the one `writesJsonLayout` gives the version that capture's server reported, as the
+// case above holds its own server's layout to. These rows run no Oh My Pi, NATS server or tmux,
+// so no run skips them.
+test.each([
+  ["tmux 3.5a", "tmux-3.5a-layout.json"],
+  ["tmux 3.8", "tmux-3.8-layout.json"],
+])("the panes of a window %s split once are read off the layout it wrote", async (_, file) => {
+  const capture: LayoutCapture = JSON.parse(
+    await readFile(path.join(import.meta.dir, "fixtures", "tmux", file), "utf8")
+  );
+  // A read's stdout ends in the newline tmux printed, which `tmuxCommand` drops.
+  const answer = (read: { readonly stdout: string }): string => read.stdout.replace(/\n$/, "");
+  const layout = answer(capture.layout);
+  expect({ jsonForm: layout.startsWith("{"), panes: layoutPanes(layout) }).toEqual({
+    jsonForm: writesJsonLayout(answer(capture.version)),
+    panes: answer(capture.panes).split("\n"),
+  });
+  expect(layoutPanes(layout)).toHaveLength(2);
 });

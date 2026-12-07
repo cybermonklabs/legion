@@ -512,11 +512,13 @@ bun run build
 ```
 
 The real-binary tests (`extensions/*-omp.test.ts`) skip unless `LEGION_TEST_OMP` names an Oh My Pi
-binary and, for those that start a session on NATS, `LEGION_TEST_NATS_URL` names a NATS server; on
+binary and, for those that start a session on NATS, `LEGION_TEST_NATS_URL` names a NATS server; the
+tmux place test (`extensions/tmux-place-omp.test.ts`) also needs `LEGION_TEST_TMUX`, the tmux it runs
+and reads the layout of (tmux 3.8 writes its layout as JSON, an older tmux in the old form). On
 GitHub Actions they never skip:
 
 ```sh
-LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> bun test ./extensions/*-omp.test.ts
+LEGION_TEST_OMP=<omp> LEGION_TEST_NATS_URL=nats://127.0.0.1:<port> LEGION_TEST_TMUX=<tmux> bun test ./extensions/*-omp.test.ts
 ```
 
 ## Published package

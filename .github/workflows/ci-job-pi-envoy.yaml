@@ -59,7 +59,7 @@ jobs:
       - uses: ./.github/actions/install-omp
       # extensions/tmux-place-omp.test.ts runs that binary in a pane of a tmux server of its own,
       # the only way the place a session registers can be read from the session itself, and refuses
-      # on GitHub Actions without a tmux.
+      # on GitHub Actions without LEGION_TEST_TMUX naming the tmux it runs (the test step below).
       - name: Install tmux
         timeout-minutes: 5
         uses: ./.github/actions/install-tmux
@@ -79,6 +79,8 @@ jobs:
         env:
           LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
           LEGION_E2E: "1"
+          # Ubuntu's tmux package puts its binary here: the runner's own, or the one Install tmux put.
+          LEGION_TEST_TMUX: /usr/bin/tmux
       # The release's pack (release.yaml's pi_envoy_build job), which is also this job's build: the
       # manifest pointed at the one bundle, then scripts/pi-plugin-prepack.sh, which bundles
       # envoy.ts, writes dist/THIRD_PARTY_NOTICES (failing the pack on a bundled package whose
