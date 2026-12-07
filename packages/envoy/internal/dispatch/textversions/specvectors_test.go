@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -16,6 +15,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -27,9 +27,9 @@ import (
 
 // specVectorsHeldSwitch is the environment variable that runs
 // TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion as its negative control: set to
-// 1, the pass is held (textversionstest.HoldSpecVectors), so the rule is off, every issue row
-// stays whole, and the test fails naming the table and the issue kind. Unset, as CI runs it, the
-// rule is on.
+// 1, the pass is held, as a process of an earlier build holds it, so sweptSizeTemplate's Fill
+// sweeps nothing, the rule is off, every issue row stays whole, and the test fails naming the table
+// and the issue kind. Unset, as CI runs it, the rule is on.
 const specVectorsHeldSwitch = "DISPATCH_SPEC_VECTORS_HELD"
 
 // sizeScale is the issues of the size test's fixture (textversionstest.WriteProductionShape): 24,
@@ -52,61 +52,55 @@ const sizeScale = 24
 // before it, with the rule on or off.
 const issueSweptShare = 0.656
 
-// TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion clones its fixture, the template
-// sizeTemplate: a fixture of production's shape (textversionstest.WriteProductionShape at
-// sizeScale) filled with every row whole (FillToHorizon). It has three leaves over the clone, each
-// starting from the state the one before it leaves, so each runs only where the one before it
-// passed.
+// TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion reads two clones of a fixture of
+// production's shape (textversionstest.WriteProductionShape at sizeScale) filled with every row
+// whole (FillToHorizon): the template sizeTemplate, before the sweep, and sweptSizeTemplate, the
+// same rows after one whole sweep of the pass (SweepToEnd), which its Fill ran. It has three
+// leaves, each run only where the one before it passed.
 //
-// The first holds the fixture to the production figures it stands for (textversionstest.Production)
-// and reads the live bytes a row and an item of each kind, with those of the issues' latest
-// versions apart from their replaced ones, and the table's sizes on disk. The second runs one whole
-// sweep of the pass (SweepToEnd). The third reads the live bytes again and fails, naming
-// search_text_versions and the kind, where the issue kind's bytes a row after the sweep pass
-// issueSweptShare of those it held whole, and where a post kind's live bytes after the sweep differ
-// from those before it. It then reads the sizes on disk after the sweep and after a plain VACUUM of
-// the table, and logs them with those before the sweep: the sizes the table's peak while the pass
-// and autovacuum run is read from. They are read here because these rows stand in production's
-// shape, and a fixture of short specs, as the pass test's is, says nothing of that peak.
+// The first, on a clone of sizeTemplate, holds the fixture to the production figures it stands for
+// (textversionstest.Production) and reads the live bytes a row and an item of each kind, with those
+// of the issues' latest versions apart from their replaced ones, and the table's sizes on disk.
+// Then the parent clones sweptSizeTemplate, and the later leaves read that clone. The second fails
+// where the sweep narrowed no issue row or the clone holds no mark. The third reads the live bytes
+// again and fails, naming search_text_versions and the kind, where the issue kind's bytes a row
+// after the sweep pass issueSweptShare of those it held whole, and where a post kind's live bytes
+// after the sweep differ from those before it. It then reads the sizes on disk after the sweep and
+// after a plain VACUUM of the table, and logs them with those before the sweep: the sizes the
+// table's peak while the pass and autovacuum run is read from. They are read here because these
+// rows stand in production's shape, and a fixture of short specs, as the pass test's is, says
+// nothing of that peak.
 //
-// With specVectorsHeldSwitch set, the test holds the pass between the first leaf and the second,
-// whose sweep then writes nothing, and the third fails the issue kind's bound. The hold is the
-// parent test's, taken in its body, whose cleanup deletes its row, so it still holds the pass
-// while the third leaf reads the table.
+// With specVectorsHeldSwitch set, sweptSizeTemplate's Fill sweeps nothing, the second leaf fails
+// where its clone holds a mark, and the third fails the issue kind's bound.
 func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T) {
 	t.Parallel()
-	database := storetest.OpenFilled(t, sizeTemplate)
-	held := os.Getenv(specVectorsHeldSwitch) == "1"
-	// What a leaf leaves for the ones after it: the live bytes and the sizes on disk before the
-	// sweep, and what the sweep answered.
+	// What the first leaf leaves for the ones after it: the live bytes and the sizes on disk before
+	// the sweep.
 	var (
 		before      map[string]kindBytes
 		sizesBefore tableSizes
-		swept       SpecVectorSweep
 	)
 
 	if !t.Run("the fixture stands in production's figures", func(t *testing.T) {
-		before = keywordBytes(t, database)
-		requireProductionShape(t, database, before)
-		sizesBefore = keywordTableSizes(t, database)
+		fixture := storetest.OpenFilled(t, sizeTemplate)
+		before = keywordBytes(t, fixture)
+		requireProductionShape(t, fixture, before)
+		sizesBefore = keywordTableSizes(t, fixture)
 	}) {
 		return
 	}
 
-	if held {
-		textversionstest.HoldSpecVectors(t, database)
-	}
+	database := storetest.OpenFilled(t, sweptSizeTemplate)
+	held, swept := sizeSwept.held, sizeSwept.swept
 
 	if !t.Run("the sweep narrows the replaced versions", func(t *testing.T) {
-		var err error
-		swept, err = SweepToEnd(t.Context(), database)
+		marks := countMarks(t, database)
 		switch {
-		case held && !errors.Is(err, ErrSpecVectorsHeld):
-			t.Fatalf("the sweep held by a process of an earlier build answered %+v, %v; want ErrSpecVectorsHeld", swept, err)
-		case !held && err != nil:
-			t.Fatalf("the sweep answered %v", err)
-		case !held && swept.Narrowed == 0:
-			t.Fatalf("the sweep narrowed no issue row: %+v", swept)
+		case held && (swept != (SpecVectorSweep{}) || marks != 0):
+			t.Fatalf("with the pass held by a process of an earlier build the template's sweep did %+v and its clone holds %d marks; want no sweep and no mark", swept, marks)
+		case !held && (swept.Narrowed == 0 || marks == 0):
+			t.Fatalf("the sweep did %+v and its clone holds %d marks; want issue rows narrowed and marked", swept, marks)
 		}
 	}) {
 		return
@@ -326,41 +320,65 @@ func requireKeptWhole(t *testing.T, rows []ruleRow, version textversionstest.Spe
 	return naming
 }
 
-// passRows is the bound on a batch of the pass TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite
-// runs it with (Config.sweepRows): 5 rows, so the first sweep over the 33 replaced issue rows of its
-// fixture of short specs (textversionstest.WriteVersionKinds) takes seven batches, each within
-// newFiller's bound on bytes (maxSweepBytes), which the test leaves as production's.
-const passRows = 5
+// passRows and passBytes are the bounds on a batch of the pass
+// TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite runs it with (Config.sweepRows,
+// Config.sweepBytes): 8 rows, and 4 kB of the vectors the batch reads, as filler.batchFull counts
+// them. The replaced issue rows of its fixture of short specs (textversionstest.WriteVersionKinds)
+// hold about 300 to 1,900 bytes each, and the long version's row 52 kB, so its first sweep over
+// them, with the row the test's retitle adds, takes seven batches: two cut by rows, four by bytes,
+// the long version's row alone among them, past the byte bound, and its last. The test requires at
+// least passSweepBatches. Production's bounds (sweepRows, sweepBytes) are not changed.
+const (
+	passRows         = 8
+	passBytes        = 4 << 10
+	passSweepBatches = 5
+)
 
 // TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite runs the fill and its pass as a
-// serving process runs them (Run), with batches of passRows rows (Config.sweepRows), over a fixture
-// of short specs that holds each kind of version the pass handles
-// (textversionstest.WriteVersionKinds). It has two leaves over one database, the second run only
-// where the first passed.
+// serving process runs them (Run), with batches within passRows rows and passBytes bytes
+// (Config.sweepRows, Config.sweepBytes), on a clone of kindsTemplate: a fixture of short specs that
+// holds each kind of version the pass handles, filled with every row whole. It has three leaves
+// over the clone and one running fill, each leaf run only where the one before it passed. The
+// fill and the two connections beside it are the parent test's, which stops the fill and closes
+// the connections once it ends, so they run through the leaves.
 //
-// The first writes the fixture, fills it with every row whole (FillToHorizon), fails where the fill
-// wrote a mark, and reads its issue rows under the rule, each kind's live bytes, and a cut at which
-// replaced versions hold.
-//
-// The second runs the fill and its pass. In each batch of the pass, once it has written and before
-// it commits (Config.sweepWritten), so while it holds every lock it takes: pg_locks shows it
-// holding no lock stronger than ROW EXCLUSIVE, on search_text_versions none but ACCESS SHARE for its
-// reads and ROW EXCLUSIVE for its update, and the cursor row's lock as ROW SHARE on
-// search_text_versions_fill; an insert into the table and a read of the relation at the cut
+// The fill runs with the process's event horizon on a fake clock that stands still
+// (Config.Clock), so a batch's rest takes no time and no timer of the fill fires: after the first,
+// each pass runs when the test wakes the fill (Fill.Wake), and the hold, renewed on no clock that
+// moves, is planted to last a day. In each batch of the pass, once it has written and before it
+// commits (Config.sweepWritten), so while it holds every lock it takes: pg_locks shows it holding
+// no lock stronger than ROW EXCLUSIVE, on search_text_versions none but ACCESS SHARE for its reads
+// and ROW EXCLUSIVE for its update, and the cursor row's lock as ROW SHARE on
+// search_text_versions_fill; and an insert into the table and a read of the relation at the cut
 // (store.TextVersions), each on a connection of its own whose lock_timeout is 1 s, both end without
-// error, which a wait on a lock the batch holds would not; and it wrote at most passRows marks and
-// rows.
+// error, which a wait on a lock the batch holds would not. The batch runs on the fill's goroutine
+// through the leaves, where a leaf that has ended can no longer fail, so it keeps what it finds
+// wrong (fail): each leaf fails with what the batches found while it ran (report), and the parent
+// with what the fill's last batches found once the fill has stopped.
 //
-// The first sweep's batches are held open, one at a time, until the sweep's cursor has passed an
-// issue whose latest version recomposes: while that batch is open, the test writes a new spec
-// version of that issue and a retitle of one the cursor has not reached, and wakes the fill. The
-// fill writes them between two batches, its cursor past them before the sweep's last batch, and
-// once the sweep has logged its end the pass narrows the version the new spec version replaced in
-// a batch over the keys the fill kept, with no further event. After the end line a new spec
-// version of a third issue is narrowed the same way, after the fill pass that wrote it. At the end
-// each replaced issue row is marked as the rule decides and holds what its mark says, each latest
-// version is whole and unmarked, the posts' live bytes are as they were, and a sweep to the end
-// finds nothing left. It logs its batches and the slowest insert and read beside one.
+// The first leaf fails where the clone holds a mark, reads the process's event horizon once
+// (Config.Horizon), as a serving process's other readers of it have before its fill takes its
+// hold, and starts the fill. While the fill takes its hold, runs its first pass and opens the first
+// batch of its first sweep, the leaf reads the clone's issue rows under the rule, each kind's live
+// bytes, and a cut at which replaced versions hold, and opens the connections beside the pass;
+// the first batch waits for them before it reads its locks. Those reads see the rows as the fill
+// wrote them: that batch is held open, uncommitted, until the second leaf.
+//
+// In the second the first sweep's batches are held open, one at a time, until the sweep's cursor
+// has passed an issue whose latest version recomposes: while that batch is open, the test writes a
+// new spec version of that issue and a retitle of one the cursor has not reached, and wakes the
+// fill. The fill writes them between two batches, its cursor past them before the sweep's last
+// batch, and the sweep logs its end. Each of the sweep's batches wrote at most passRows marks and
+// rows, and read at most passBytes bytes unless it took one row, and the sweep takes at least
+// passSweepBatches batches, one of them cut by rows and one cut by bytes before the rows bound.
+//
+// In the third the pass narrows the version the new spec version replaced in a batch over the
+// keys the fill kept, with no further event, and then a new spec version of a third issue the same
+// way, after the fill pass that wrote it; each batch over the kept keys holds the same bounds. Once
+// the fill has stopped each replaced issue row is marked as the rule decides and holds what its
+// mark says, each latest version is whole and unmarked, the posts' live bytes are as they were,
+// and a sweep to the end finds nothing left. It logs the pass's batches and the slowest insert and
+// read beside one.
 //
 // Its fixture stands in nothing of production's byte shape, so the issue rows' share after the
 // pass (issueSweptShare) and the table's sizes on disk are not read here:
@@ -368,78 +386,105 @@ const passRows = 5
 // production's shape.
 func TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
-	// What the first leaf leaves for the second: the fixture's issues by key; the latest version
+	database := storetest.OpenFilled(t, kindsTemplate)
+	kinds := kindsWritten
+	parent := t
+	// What a leaf leaves for the ones after it: the fixture's issues by key; the latest version
 	// before the pass of each issue whose latest version recomposes, so a version that replaces it
-	// leaves a row the pass narrows; the cut, the median start of the replaced versions; and each
-	// kind's live bytes before the pass.
+	// leaves a row the pass narrows; the cut, the median start of the replaced versions; each
+	// kind's live bytes before the pass; the running fill and the cursor of the first sweep's open
+	// batch; the issue the cursor had passed when the test wrote, the one it retitled and the
+	// newest event it wrote then; the ids of the events the test wrote; and the first sweep's
+	// batches, those cut by rows and those cut by bytes.
 	var (
-		issues map[string]textversionstest.ShapeIssue
-		latest map[string]ruleRow
-		cut    store.TextVersions
-		before map[string]kindBytes
+		issues                        map[string]textversionstest.ShapeIssue
+		latest                        map[string]ruleRow
+		cut                           store.TextVersions
+		before                        map[string]kindBytes
+		fill                          *fillProcess
+		next                          sweepKey
+		passedIssue, retitled         textversionstest.ShapeIssue
+		duringSweep                   int64
+		ids                           []int64
+		sweepBatches, byRows, byBytes int
 	)
-
-	if !t.Run("the fixture, filled with every row whole and unmarked", func(t *testing.T) {
-		textversionstest.SeedProject(t, database)
-		kinds := textversionstest.WriteVersionKinds(t, database, events.NewBroker())
-		if err := FillToHorizon(t.Context(), database, events.NewHorizon(database.Pool)); err != nil {
-			t.Fatalf("fill the fixture's %d issues: %v", len(kinds.Issues), err)
+	// What the batches did, read under mu: each batch of the pass as the hook read it, the slowest
+	// insert and read beside one, and what they found wrong that no test has failed with yet, in
+	// the order they found it.
+	var (
+		mu                         sync.Mutex
+		batches                    []passBatch
+		slowestInsert, slowestRead time.Duration
+		found                      []string
+	)
+	fail := func(format string, args ...any) {
+		mu.Lock()
+		defer mu.Unlock()
+		found = append(found, fmt.Sprintf(format, args...))
+	}
+	report := func(t *testing.T) {
+		t.Helper()
+		mu.Lock()
+		defer mu.Unlock()
+		for _, failure := range found {
+			t.Error(failure)
 		}
+		found = nil
+	}
+	// requireWithinBounds fails t for a batch past passRows rows examined, marks or rows updated,
+	// or past passBytes with more than one row.
+	requireWithinBounds := func(t *testing.T, index int, batch passBatch) {
+		t.Helper()
+		if batch.examined > passRows || len(batch.marked) > passRows || batch.updated > passRows {
+			t.Errorf("batch %d of the pass examined %d rows, wrote %d marks and updated %d rows; its bound is %d", index+1, batch.examined, len(batch.marked), batch.updated, passRows)
+		}
+		if batch.examined > 1 && batch.bytesRead > passBytes {
+			t.Errorf("batch %d of the pass took %d rows of %d bytes; its bound is %d bytes unless it takes one row", index+1, batch.examined, batch.bytesRead, passBytes)
+		}
+	}
+	// batchOpen carries the cursor of each batch of the first sweep, open, until the test has
+	// written its events (wrote, which the hook alone reads), and decided whether it has.
+	batchOpen, decided := make(chan sweepKey), make(chan bool)
+	wrote := false
+
+	if !t.Run("the fixture, filled with every row whole and unmarked, and the pass starts", func(t *testing.T) {
 		if marks := countMarks(t, database); marks != 0 {
 			t.Fatalf("the fill wrote %d marks; it writes every row whole and marks none", marks)
 		}
-		before = keywordBytes(t, database)
-		issues = map[string]textversionstest.ShapeIssue{}
-		for _, issue := range kinds.Issues {
-			issues[issue.Key] = issue
+		// A serving process's fill reads the process's one horizon, which its other readers
+		// have read before the fill takes its hold (cmd/dispatch's background.EventHorizon), so
+		// the fill's first pass finds it proven.
+		horizon := events.NewHorizon(database.Pool)
+		if _, err := horizon.SafeOrAwait(t.Context()); err != nil {
+			t.Fatalf("read the event log's safe horizon: %v", err)
 		}
-		latest = map[string]ruleRow{}
-		var starts []time.Time
-		for _, row := range issueRowsUnderTheRule(t, database) {
-			if row.latest && row.expected == "version" && issues[row.id].Markdown != "" {
-				latest[row.id] = row
-			}
-			if !row.latest {
-				starts = append(starts, row.startedAt)
-			}
-		}
-		slices.SortFunc(starts, time.Time.Compare)
-		cut = store.TextVersions{Cut: starts[len(starts)/2]}
-	}) {
-		return
-	}
-
-	t.Run("the pass narrows in batches and blocks no read or write", func(t *testing.T) {
-		ctx := t.Context()
-		broker := events.NewBroker()
-		writer, reader := besideThePass(t, database, "spec vector pass test writer"), besideThePass(t, database, "spec vector pass test reader")
-
-		var mu sync.Mutex
-		var batches []passBatch
-		var slowestInsert, slowestRead time.Duration
-		// batchOpen carries the cursor of each batch of the first sweep, open, until the test has
-		// written its events (wrote), and decided whether it has.
-		batchOpen, decided := make(chan sweepKey), make(chan bool)
-		wrote := false
+		// The hook reads at the cut and writes and reads on the connections beside the pass, which
+		// this leaf reads and opens once the fill has started; the first batch waits for them.
+		ready := make(chan struct{})
+		var writer, reader *pgx.Conn
 		hook := func(ctx context.Context, tx pgx.Tx, result sweepResult) {
-			batch := passBatch{first: result.keys > 0, done: result.done, examined: result.examined}
-			var pid int32
-			if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
-				t.Errorf("read the backend of a batch of the pass: %v", err)
+			select {
+			case <-ready:
+			case <-ctx.Done():
 				return
 			}
-			requireNoLockPastRowExclusive(t, database, pid, result.narrowed > 0)
+			batch := passBatch{first: result.keys > 0, done: result.done, examined: result.examined, bytesRead: result.bytesRead}
+			var pid int32
+			if err := tx.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+				fail("read the backend of a batch of the pass: %v", err)
+				return
+			}
+			requireNoLockPastRowExclusive(parent.Context(), fail, database, pid, result.narrowed > 0)
 			inserted := time.Now()
-			err := insertBesideThePass(t, writer)
+			err := insertBesideThePass(parent.Context(), writer)
 			insertTook := time.Since(inserted)
 			if err != nil {
-				t.Errorf("an insert into search_text_versions beside a batch of the pass, on a connection whose lock_timeout is 1 s, failed after %v: %v", insertTook, err)
+				fail("an insert into search_text_versions beside a batch of the pass, on a connection whose lock_timeout is 1 s, failed after %v: %v", insertTook, err)
 			}
 			read := time.Now()
 			var versions int
-			if err := reader.QueryRow(t.Context(), `select count(*) from `+cut.SQL()+` r where length(r.search) > 0`).Scan(&versions); err != nil || versions == 0 {
-				t.Errorf("a read of the keyword relation at %s beside a batch of the pass, on a connection whose lock_timeout is 1 s, answered %d versions after %v: %v",
+			if err := reader.QueryRow(parent.Context(), `select count(*) from `+cut.SQL()+` r where length(r.search) > 0`).Scan(&versions); err != nil || versions == 0 {
+				fail("a read of the keyword relation at %s beside a batch of the pass, on a connection whose lock_timeout is 1 s, answered %d versions after %v: %v",
 					cut.Cut.Format(time.RFC3339Nano), versions, time.Since(read), err)
 			}
 			readTook := time.Since(read)
@@ -448,11 +493,11 @@ func TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite(t *testing.T) {
 				       (select count(*) from search_text_versions v where v.xmin = pg_current_xact_id_if_assigned()::xid)
 				  from search_text_versions_spec s
 				 where s.xmin = pg_current_xact_id_if_assigned()::xid`).Scan(&batch.marked, &batch.updated); err != nil {
-				t.Errorf("read what a batch of the pass wrote: %v", err)
+				fail("read what a batch of the pass wrote: %v", err)
 			}
 			if batch.done {
 				if err := tx.QueryRow(ctx, `select event_id from search_text_versions_fill where id = 1`).Scan(&batch.cursor); err != nil {
-					t.Errorf("read the fill's cursor in the first sweep's last batch: %v", err)
+					fail("read the fill's cursor in the first sweep's last batch: %v", err)
 				}
 			}
 			mu.Lock()
@@ -470,15 +515,47 @@ func TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite(t *testing.T) {
 				}
 			}
 		}
-		fill := startFillWith(t, database, nil, true, func(config *Config) {
-			config.sweepRows, config.sweepWritten = passRows, hook
+		// Registered before the fill's stop, so it runs after the parent's cleanup has stopped it.
+		parent.Cleanup(func() { report(parent) })
+		fill = startFillFor(t, parent, database, nil, true, func(config *Config) {
+			config.Horizon, config.Clock = horizon, clocktest.New(fakeStart)
+			config.sweepRows, config.sweepBytes, config.sweepWritten = passRows, passBytes, hook
 		})
 
+		writer = besideThePass(t, parent, database, "spec vector pass test writer")
+		reader = besideThePass(t, parent, database, "spec vector pass test reader")
+		before = keywordBytes(t, database)
+		issues = map[string]textversionstest.ShapeIssue{}
+		for _, issue := range kinds.Issues {
+			issues[issue.Key] = issue
+		}
+		latest = map[string]ruleRow{}
+		var starts []time.Time
+		for _, row := range issueRowsUnderTheRule(t, database) {
+			if row.latest && row.expected == "version" && issues[row.id].Markdown != "" {
+				latest[row.id] = row
+			}
+			if !row.latest {
+				starts = append(starts, row.startedAt)
+			}
+		}
+		slices.SortFunc(starts, time.Time.Compare)
+		cut = store.TextVersions{Cut: starts[len(starts)/2]}
+		close(ready)
+
+		// The fake never moves to the hold's renewals, so the hold is kept live on the database's
+		// clock however long the pass takes.
+		plantHoldExpiry(t, database, awaitLiveHolder(t, database, "a fill to take the hold"), 24*time.Hour)
+		next = testwait.Receive(t, "the first batch of the first sweep", batchOpen)
+		report(t)
+	}) {
+		return
+	}
+
+	if !t.Run("the first sweep narrows in batches within its bounds and blocks no read or write", func(t *testing.T) {
 		// An issue the cursor has passed, whose latest version a new spec version replaces, and one
 		// it has not reached, which a retitle gives a new latest version.
-		var passedIssue, retitled textversionstest.ShapeIssue
 		for passedIssue.Key == "" {
-			next := testwait.Receive(t, "a batch of the first sweep", batchOpen)
 			passed, ahead := issuesAroundTheCursor(t, database, next)
 			if len(ahead) == 0 {
 				t.Fatalf("the first sweep's cursor %s/%d passed every issue, %v, before one whose latest version recomposes", next.ID, next.Seq, passed)
@@ -488,17 +565,48 @@ func TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite(t *testing.T) {
 				break
 			}
 			decided <- false
+			next = testwait.Receive(t, "a batch of the first sweep", batchOpen)
 		}
-		var ids []int64
+		broker := events.NewBroker()
 		textversionstest.Commit(t, database, func(tx pgx.Tx) {
 			ids = textversionstest.AppendEvents(t, tx, broker,
 				passedIssue.InsertVersion(t, tx, passedIssue.SpecVersions+1, passedIssue.Markdown+"\n\nThe audit confirms each rotation."),
 				retitled.Event("issue.updated", retitled.LatestTitle+", retitled beside the pass"))
 		})
-		duringSweep := slices.Max(ids)
+		duringSweep = slices.Max(ids)
 		fill.Wake()
 		decided <- true
 		fill.AwaitLine(t, sweptMessage)
+		report(t)
+
+		mu.Lock()
+		defer mu.Unlock()
+		for index, batch := range batches {
+			if !batch.first {
+				continue
+			}
+			requireWithinBounds(t, index, batch)
+			sweepBatches++
+			switch {
+			case batch.examined == passRows:
+				byRows++
+			case !batch.done:
+				byBytes++
+			}
+			if batch.done && batch.cursor < duringSweep {
+				t.Errorf("the first sweep's last batch, %d, ran with the fill's cursor at event %d, before the events up to %d written during its first", index+1, batch.cursor, duringSweep)
+			}
+		}
+		if sweepBatches < passSweepBatches || byRows == 0 || byBytes == 0 {
+			t.Errorf("the first sweep took %d batches, %d of them cut by rows and %d by bytes; with batches of at most %d rows and %d bytes it takes at least %d, and one of each",
+				sweepBatches, byRows, byBytes, passRows, passBytes, passSweepBatches)
+		}
+	}) {
+		return
+	}
+
+	t.Run("the kept keys narrow the versions replaced after the sweep, and the table ends as the rule decides", func(t *testing.T) {
+		ctx := t.Context()
 		awaitMarked(t, database, latest[passedIssue.Key], "the version the new spec version of "+passedIssue.Key+" replaced, once the sweep has ended")
 
 		// A new spec version once the sweep has ended.
@@ -512,6 +620,7 @@ func TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite(t *testing.T) {
 			t.Fatal("the fixture has no third issue whose latest version recomposes")
 		}
 		later := issues[third]
+		broker := events.NewBroker()
 		textversionstest.Commit(t, database, func(tx pgx.Tx) {
 			ids = append(ids, textversionstest.AppendEvents(t, tx, broker,
 				later.InsertVersion(t, tx, later.SpecVersions+1, later.Markdown+"\n\nThe rotation is confirmed."))...)
@@ -519,29 +628,20 @@ func TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite(t *testing.T) {
 		fill.Wake()
 		awaitMarked(t, database, latest[later.Key], "the version the new spec version of "+later.Key+" replaced, after the fill pass that wrote it")
 		fill.Stop(t)
+		report(t)
 		textversionstest.RequireRowsOf(t, database, textversionstest.OneEach(ids...))
 
 		mu.Lock()
 		defer mu.Unlock()
-		var sweepBatches int
 		keysMarked := map[string]bool{}
 		for index, batch := range batches {
-			if batch.examined > passRows || len(batch.marked) > passRows || batch.updated > passRows {
-				t.Errorf("batch %d of the pass examined %d rows, wrote %d marks and updated %d rows; its bound is %d", index+1, batch.examined, len(batch.marked), batch.updated, passRows)
-			}
 			if batch.first {
-				sweepBatches++
-			} else {
-				for _, key := range batch.marked {
-					keysMarked[key] = true
-				}
+				continue
 			}
-			if batch.done && batch.cursor < duringSweep {
-				t.Errorf("the first sweep's last batch, %d, ran with the fill's cursor at event %d, before the events up to %d written during its first", index+1, batch.cursor, duringSweep)
+			requireWithinBounds(t, index, batch)
+			for _, key := range batch.marked {
+				keysMarked[key] = true
 			}
-		}
-		if sweepBatches < 2 {
-			t.Errorf("the first sweep took %d batches; with batches of %d rows it takes at least two", sweepBatches, passRows)
 		}
 		for _, issue := range []string{passedIssue.Key, later.Key} {
 			if replaced := latest[issue]; !keysMarked[fmt.Sprintf("%s/%d", replaced.id, replaced.seq)] {
@@ -559,18 +659,20 @@ func TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite(t *testing.T) {
 		if swept, err := SweepToEnd(ctx, database); err != nil || swept != (SpecVectorSweep{}) {
 			t.Errorf("a sweep to the end after the pass did %+v, %v; want nothing left", swept, err)
 		}
-		t.Logf("the pass took %d batches, %d of the first sweep; the slowest insert beside a batch took %v and the slowest read at a cut %v",
-			len(batches), sweepBatches, slowestInsert.Round(time.Millisecond), slowestRead.Round(time.Millisecond))
+		t.Logf("the pass took %d batches, %d of the first sweep, %d of them cut by rows and %d by bytes; the slowest insert beside a batch took %v and the slowest read at a cut %v",
+			len(batches), sweepBatches, byRows, byBytes, slowestInsert.Round(time.Millisecond), slowestRead.Round(time.Millisecond))
 	})
 }
 
 // passBatch is what TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite read of a batch of
 // the pass before it committed: whether it was a batch of the first sweep, which reads keys of the
-// primary key, and the sweep's last; the rows it examined; the marks it wrote, as key/event_seq,
-// and the rows of the keyword table it updated; and in the sweep's last batch the fill's cursor.
+// primary key, and the sweep's last; the rows it examined and the bytes of their vectors that
+// count against its byte bound; the marks it wrote, as key/event_seq, and the rows of the keyword
+// table it updated; and in the sweep's last batch the fill's cursor.
 type passBatch struct {
 	first, done bool
 	examined    int
+	bytesRead   int64
 	marked      []string
 	updated     int
 	cursor      int64
@@ -579,62 +681,64 @@ type passBatch struct {
 // besideThePass opens a connection of its own on database, named name, whose statements wait 1 s
 // for a lock at most (lock_timeout), as a batch of the pass does: a statement on it that queued
 // behind a lock a batch of the pass holds, which the batch holds until the test lets it commit,
-// fails with SQLSTATE 55P03 rather than wait. It is closed once the test ends.
-func besideThePass(t *testing.T, database *store.Store, name string) *pgx.Conn {
+// fails with SQLSTATE 55P03 rather than wait. A failure to open it fails t; it is closed once
+// owner ends, such as t's parent, for a connection the later leaves use too.
+func besideThePass(t *testing.T, owner testing.TB, database *store.Store, name string) *pgx.Conn {
 	t.Helper()
 	conn, err := database.Pool.Dedicated(t.Context(), name)
 	if err != nil {
 		t.Fatalf("open the connection %s: %v", name, err)
 	}
-	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	owner.Cleanup(func() { _ = conn.Close(context.Background()) })
 	if _, err := conn.Exec(t.Context(), `select set_config('lock_timeout', '1s', false)`); err != nil {
 		t.Fatalf("bound the lock waits of %s: %v", name, err)
 	}
 	return conn
 }
 
-// insertBesideThePass inserts a comment row into the keyword table on conn, in a transaction it
-// rolls back, so the table's rows stay those the fill wrote.
-func insertBesideThePass(t *testing.T, conn *pgx.Conn) error {
-	tx, err := conn.Begin(t.Context())
+// insertBesideThePass inserts a comment row into the keyword table on conn, on ctx, in a
+// transaction it rolls back, so the table's rows stay those the fill wrote.
+func insertBesideThePass(ctx context.Context, conn *pgx.Conn) error {
+	tx, err := conn.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
-	_, err = tx.Exec(t.Context(), `
+	_, err = tx.Exec(ctx, `
 		insert into search_text_versions (kind, id, issue_key, project_key, event_id, event_seq, started_at, body, body_from, search)
 		values ('comment', gen_random_uuid()::text, 'ACME-1', 'ACME', 0, 1, now(), 'A row written beside the pass.', 'event',
 		        to_tsvector('english', 'A row written beside the pass.'))`)
 	return err
 }
 
-// requireNoLockPastRowExclusive fails the test, from any goroutine, for a relation lock that the
+// requireNoLockPastRowExclusive calls fail, from any goroutine, for a relation lock that the
 // backend pid holds in database's own database stronger than ROW EXCLUSIVE, for a lock on
 // search_text_versions but ACCESS SHARE and ROW EXCLUSIVE, the latter required where the batch
 // updated a row, and for a batch that holds no ROW SHARE lock on search_text_versions_fill, its lock
-// on the cursor row. None of those blocks a read or an insert of another transaction.
-func requireNoLockPastRowExclusive(t *testing.T, database *store.Store, pid int32, updated bool) {
-	rows, err := database.Pool.Query(t.Context(), `
+// on the cursor row. None of those blocks a read or an insert of another transaction. It reads the
+// locks on ctx.
+func requireNoLockPastRowExclusive(ctx context.Context, fail func(format string, args ...any), database *store.Store, pid int32, updated bool) {
+	rows, err := database.Pool.Query(ctx, `
 		select c.relname::text, l.mode
 		  from pg_locks l join pg_class c on c.oid = l.relation
 		 where l.pid = $1 and l.locktype = 'relation' and l.granted
 		   and l.database = (select oid from pg_database where datname = current_database())
 		 order by c.relname, l.mode`, pid)
 	if err != nil {
-		t.Errorf("read the locks of a batch of the pass: %v", err)
+		fail("read the locks of a batch of the pass: %v", err)
 		return
 	}
 	held := map[string][]string{}
 	for rows.Next() {
 		var relation, mode string
 		if err := rows.Scan(&relation, &mode); err != nil {
-			t.Errorf("read the locks of a batch of the pass: %v", err)
+			fail("read the locks of a batch of the pass: %v", err)
 			return
 		}
 		held[relation] = append(held[relation], mode)
 	}
 	if err := rows.Err(); err != nil {
-		t.Errorf("read the locks of a batch of the pass: %v", err)
+		fail("read the locks of a batch of the pass: %v", err)
 		return
 	}
 	for relation, modes := range held {
@@ -642,15 +746,15 @@ func requireNoLockPastRowExclusive(t *testing.T, database *store.Store, pid int3
 			switch {
 			case relation == "search_text_versions" && mode != "AccessShareLock" && mode != "RowExclusiveLock",
 				mode != "AccessShareLock" && mode != "RowShareLock" && mode != "RowExclusiveLock":
-				t.Errorf("a batch of the pass holds %s on %s; want no lock past ROW EXCLUSIVE, and on search_text_versions none but ACCESS SHARE and ROW EXCLUSIVE: %v", mode, relation, held)
+				fail("a batch of the pass holds %s on %s; want no lock past ROW EXCLUSIVE, and on search_text_versions none but ACCESS SHARE and ROW EXCLUSIVE: %v", mode, relation, held)
 			}
 		}
 	}
 	if updated && !slices.Contains(held["search_text_versions"], "RowExclusiveLock") {
-		t.Errorf("a batch of the pass that narrowed rows holds %v on search_text_versions, no ROW EXCLUSIVE: the read of its locks missed them", held["search_text_versions"])
+		fail("a batch of the pass that narrowed rows holds %v on search_text_versions, no ROW EXCLUSIVE: the read of its locks missed them", held["search_text_versions"])
 	}
 	if !slices.Contains(held["search_text_versions_fill"], "RowShareLock") {
-		t.Errorf("a batch of the pass holds %v on search_text_versions_fill; want the cursor row's lock, ROW SHARE", held["search_text_versions_fill"])
+		fail("a batch of the pass holds %v on search_text_versions_fill; want the cursor row's lock, ROW SHARE", held["search_text_versions_fill"])
 	}
 }
 

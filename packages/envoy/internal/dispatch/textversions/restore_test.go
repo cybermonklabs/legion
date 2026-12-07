@@ -8,135 +8,161 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 )
 
-// TestTheRestoreWritesInBatchesWithinItsBounds fills a fixture of short specs that holds each kind
-// of version (textversionstest.WriteVersionKinds) with every row whole, sweeps it (SweepToEnd), and
-// restores it (filler.restoreSpecVectors) on a filler that does not rest between batches
-// (testFiller), with bounds lower than the defaults, set from the bytes of the rows marked 'version'
-// as a batch of the restore reads them (restoreBounds), so that its batches are cut by rows, cut by
-// bytes before the rows bound, and hold the long version's row alone, past the byte bound. Before
-// the restore one spec version loses its vector: one whose rows fall inside a batch cut by rows
-// that is not the last (goneSpecVersion).
+// TestTheRestoreWritesInBatchesWithinItsBounds clones kindsTemplate, a fixture of short specs that
+// holds each kind of version (textversionstest.WriteVersionKinds) filled with every row whole,
+// sweeps it (SweepToEnd), and restores it (filler.restoreSpecVectors) on a filler that does not
+// rest between batches (testFiller), with bounds lower than the defaults, set from the bytes of the
+// rows marked 'version' as a batch of the restore reads them (restoreBounds), so that its batches
+// are cut by rows, cut by bytes before the rows bound, and hold the long version's row alone, past
+// the byte bound. Before the restore one spec version loses its vector: one whose rows fall inside
+// a batch cut by rows that is not the last (goneSpecVersion). It has three leaves over the clone,
+// each starting from the state the one before it leaves, so each runs only where the one before it
+// passed.
 //
-// The rows the restore wrote, grouped by the transaction that wrote them (xmin), are runs of
-// consecutive keys, more than one, each batch one transaction; each batch holds at most
-// maxSweepRows rows, and at most maxSweepBytes bytes unless it holds one row; and the batches hold
-// each of the three cuts (requireRestoreCuts). The rows of the gone vector keep their narrowed
-// vector and their mark 'version', the restore counts each of them once as failed and names them in
-// key order, and the batches after theirs write: every other row marked 'version' holds its vector
-// from before the sweep with its mark gone, and no 'row' mark is left. With the vector back, a
-// second restore writes those rows and fails none, and every row of the table holds its vector from
-// before the sweep.
+// The first sweeps the clone, reads its rows marked 'version', sets the bounds from them, and
+// fails where the batches it plans for those bounds lack one of the three cuts
+// (requireRestoreCuts). In the second, with the vector gone, the rows the restore wrote, grouped
+// by the transaction that wrote them (xmin), are runs of consecutive keys, more than one, each
+// batch one transaction; each batch holds at most maxSweepRows rows, and at most maxSweepBytes
+// bytes unless it holds one row; and the batches hold each of the three cuts. The rows of the gone
+// vector keep their narrowed vector and their mark 'version', the restore counts each of them once
+// as failed and names them in key order, and the batches after theirs write: every other row
+// marked 'version' holds its vector from before the sweep with its mark gone, and no 'row' mark is
+// left. In the third, with the vector back, a second restore writes those rows and fails none, and
+// every row of the table holds its vector from before the sweep.
 func TestTheRestoreWritesInBatchesWithinItsBounds(t *testing.T) {
 	t.Parallel()
-	ctx := t.Context()
-	database := storetest.Open(t)
-	textversionstest.SeedProject(t, database)
-	kinds := textversionstest.WriteVersionKinds(t, database, events.NewBroker())
-	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
-		t.Fatalf("fill the fixture: %v", err)
-	}
-	whole := textversionstest.RowVectors(t, database)
-	if swept, err := SweepToEnd(ctx, database); err != nil || swept.Narrowed == 0 {
-		t.Fatalf("the sweep did %+v, %v; want rows narrowed", swept, err)
-	}
-	narrowed := textversionstest.RowVectors(t, database)
-	marked := readMarkedRows(t, database)
-	isLong := func(row markedRow) bool { return row.spec == kinds.Long }
-	long := slices.IndexFunc(marked, isLong)
-	if long < 0 || slices.ContainsFunc(marked[long+1:], isLong) {
-		t.Fatalf("the rows marked 'version' %v name the long version %+v in other than one row", marked, kinds.Long)
-	}
-	maxRows, maxBytes := restoreBounds(t, marked, long)
-	planned := restoreBatchesOf(marked, maxRows, maxBytes)
-	requireRestoreCuts(t, t.Fatalf, marked, planned, long, maxRows, maxBytes, "planned")
-	gone := goneSpecVersion(t, marked, planned, maxRows)
-	goneRows := make([]string, len(gone))
-	for index, at := range gone {
-		goneRows[index] = marked[at].String()
+	database := storetest.OpenFilled(t, kindsTemplate)
+	kinds := kindsWritten
+	// What the first leaf leaves for the ones after it: each row's vector before and after the
+	// sweep; the rows marked 'version', the long version's among them; the bounds and the batches
+	// planned for them; the rows of the spec version whose vector goes, that version and its
+	// markdown. And the second's filler, which the third restores with again.
+	var (
+		whole, narrowed map[string]string
+		marked          []markedRow
+		long, maxRows   int
+		maxBytes        int64
+		planned         []rowSpan
+		gone            []int
+		goneRows        []string
+		spec            textversionstest.SpecVersion
+		markdown        string
+		fill            *filler
+	)
+
+	if !t.Run("the sweep narrows the fixture, and the planned batches hold each cut", func(t *testing.T) {
+		ctx := t.Context()
+		whole = textversionstest.RowVectors(t, database)
+		if swept, err := SweepToEnd(ctx, database); err != nil || swept.Narrowed == 0 {
+			t.Fatalf("the sweep did %+v, %v; want rows narrowed", swept, err)
+		}
+		narrowed = textversionstest.RowVectors(t, database)
+		marked = readMarkedRows(t, database)
+		isLong := func(row markedRow) bool { return row.spec == kinds.Long }
+		long = slices.IndexFunc(marked, isLong)
+		if long < 0 || slices.ContainsFunc(marked[long+1:], isLong) {
+			t.Fatalf("the rows marked 'version' %v name the long version %+v in other than one row", marked, kinds.Long)
+		}
+		maxRows, maxBytes = restoreBounds(t, marked, long)
+		planned = restoreBatchesOf(marked, maxRows, maxBytes)
+		requireRestoreCuts(t, t.Fatalf, marked, planned, long, maxRows, maxBytes, "planned")
+		gone = goneSpecVersion(t, marked, planned, maxRows)
+		goneRows = make([]string, len(gone))
+		for index, at := range gone {
+			goneRows[index] = marked[at].String()
+		}
+		spec = marked[gone[0]].spec
+		if err := database.Pool.QueryRow(ctx, `
+			select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`, spec.Artifact, spec.Number).Scan(&markdown); err != nil {
+			t.Fatalf("read the markdown of %+v: %v", spec, err)
+		}
+	}) {
+		return
 	}
 
-	spec := marked[gone[0]].spec
-	var markdown string
-	if err := database.Pool.QueryRow(ctx, `
-		select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`, spec.Artifact, spec.Number).Scan(&markdown); err != nil {
-		t.Fatalf("read the markdown of %+v: %v", spec, err)
-	}
-	if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, spec.Artifact, spec.Number); err != nil {
-		t.Fatalf("take away the vector of %+v: %v", spec, err)
+	if !t.Run("with one spec vector gone it writes every other row in batches within its bounds", func(t *testing.T) {
+		ctx := t.Context()
+		if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = null where artifact_id = $1::uuid and number = $2`, spec.Artifact, spec.Number); err != nil {
+			t.Fatalf("take away the vector of %+v: %v", spec, err)
+		}
+		fill = testFiller(database, nil, io.Discard)
+		fill.maxSweepRows, fill.maxSweepBytes = maxRows, maxBytes
+		restore, err := fill.restoreSpecVectors(ctx)
+		if err != nil || restore.Written != len(marked)-len(gone) || restore.Failed != len(gone) || restore.Stale != 0 ||
+			!slices.Equal(restore.FailedRows, goneRows) {
+			t.Fatalf("the restore with the vector of %+v gone did %+v, %v; want %d rows written, the %d rows %v failed, none stale",
+				spec, restore, err, len(marked)-len(gone), len(gone), goneRows)
+		}
+		written := restoredBatches(t, database, marked, gone)
+		t.Logf("the restore of %d rows marked 'version', of bytes %v, at most %d rows and %d bytes a batch, wrote the batches %v and failed %v (planned %v)",
+			len(marked), markedBytes(marked), maxRows, maxBytes, written, goneRows, planned)
+		if len(written) < 2 {
+			t.Errorf("the restore wrote %d rows in %d transactions; want more than one", restore.Written, len(written))
+		}
+		for index, batch := range written {
+			rows, bytes := batch.rows(), batch.bytes(marked)
+			if rows > maxRows {
+				t.Errorf("batch %d of the restore (%s) holds %d rows, past maxSweepRows (%d)", index+1, batch.keys(marked), rows, maxRows)
+			}
+			if rows > 1 && bytes > maxBytes {
+				t.Errorf("batch %d of the restore (%s) holds %d rows of %d bytes, past maxSweepBytes (%d) with more than one row",
+					index+1, batch.keys(marked), rows, bytes, maxBytes)
+			}
+		}
+		requireRestoreCuts(t, t.Errorf, marked, written, long, maxRows, maxBytes, "written")
+		if last := written[len(written)-1]; gone[0] > last.first {
+			t.Errorf("the rows of the gone vector %v fall in the last batch the restore wrote (%s); want batches after theirs, written", goneRows, last.keys(marked))
+		}
+
+		vectors := textversionstest.RowVectors(t, database)
+		for index, row := range marked {
+			key, want, what := "issue/"+row.String(), whole, "its vector from before the sweep"
+			if slices.Contains(gone, index) {
+				want, what = narrowed, "its narrowed vector"
+			}
+			if vectors[key] != want[key] {
+				t.Errorf("after the restore with the vector of %+v gone, %s does not hold %s", spec, row, what)
+			}
+		}
+		if versions, rows := textversionstest.MarkedKeys(t, database, "version"), textversionstest.MarkedKeys(t, database, "row"); !slices.Equal(versions, goneRows) || len(rows) != 0 {
+			t.Errorf("after the restore with the vector of %+v gone, the table holds the marks 'version' %v and 'row' %v; want the marks 'version' of %v alone",
+				spec, versions, rows, goneRows)
+		}
+	}) {
+		return
 	}
 
-	fill := testFiller(database, nil, io.Discard)
-	fill.maxSweepRows, fill.maxSweepBytes = maxRows, maxBytes
-	restore, err := fill.restoreSpecVectors(ctx)
-	if err != nil || restore.Written != len(marked)-len(gone) || restore.Failed != len(gone) || restore.Stale != 0 ||
-		!slices.Equal(restore.FailedRows, goneRows) {
-		t.Fatalf("the restore with the vector of %+v gone did %+v, %v; want %d rows written, the %d rows %v failed, none stale",
-			spec, restore, err, len(marked)-len(gone), len(gone), goneRows)
-	}
-	written := restoredBatches(t, database, marked, gone)
-	t.Logf("the restore of %d rows marked 'version', of bytes %v, at most %d rows and %d bytes a batch, wrote the batches %v and failed %v (planned %v)",
-		len(marked), markedBytes(marked), maxRows, maxBytes, written, goneRows, planned)
-	if len(written) < 2 {
-		t.Errorf("the restore wrote %d rows in %d transactions; want more than one", restore.Written, len(written))
-	}
-	for index, batch := range written {
-		rows, bytes := batch.rows(), batch.bytes(marked)
-		if rows > maxRows {
-			t.Errorf("batch %d of the restore (%s) holds %d rows, past maxSweepRows (%d)", index+1, batch.keys(marked), rows, maxRows)
+	t.Run("with the vector back a second restore writes those rows, and each row is as before the sweep", func(t *testing.T) {
+		ctx := t.Context()
+		if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`, spec.Artifact, spec.Number, markdown); err != nil {
+			t.Fatalf("give %+v its markdown back: %v", spec, err)
 		}
-		if rows > 1 && bytes > maxBytes {
-			t.Errorf("batch %d of the restore (%s) holds %d rows of %d bytes, past maxSweepBytes (%d) with more than one row",
-				index+1, batch.keys(marked), rows, bytes, maxBytes)
+		restore, err := fill.restoreSpecVectors(ctx)
+		if err != nil || restore.Written != len(gone) || restore.Failed != 0 || restore.Stale != 0 {
+			t.Errorf("the restore with the vector of %+v back did %+v, %v; want the %d rows %v written and none failed", spec, restore, err, len(gone), goneRows)
 		}
-	}
-	requireRestoreCuts(t, t.Errorf, marked, written, long, maxRows, maxBytes, "written")
-	if last := written[len(written)-1]; gone[0] > last.first {
-		t.Errorf("the rows of the gone vector %v fall in the last batch the restore wrote (%s); want batches after theirs, written", goneRows, last.keys(marked))
-	}
-
-	vectors := textversionstest.RowVectors(t, database)
-	for index, row := range marked {
-		key, want, what := "issue/"+row.String(), whole, "its vector from before the sweep"
-		if slices.Contains(gone, index) {
-			want, what = narrowed, "its narrowed vector"
+		if versions, rows := textversionstest.MarkedKeys(t, database, "version"), textversionstest.MarkedKeys(t, database, "row"); len(versions)+len(rows) != 0 {
+			t.Errorf("after the restore with the vector back the table holds the marks 'version' %v and 'row' %v; want none", versions, rows)
 		}
-		if vectors[key] != want[key] {
-			t.Errorf("after the restore with the vector of %+v gone, %s does not hold %s", spec, row, what)
+		vectors := textversionstest.RowVectors(t, database)
+		var differing []string
+		for key, vector := range whole {
+			if vectors[key] != vector {
+				differing = append(differing, key)
+			}
 		}
-	}
-	if versions, rows := textversionstest.MarkedKeys(t, database, "version"), textversionstest.MarkedKeys(t, database, "row"); !slices.Equal(versions, goneRows) || len(rows) != 0 {
-		t.Errorf("after the restore with the vector of %+v gone, the table holds the marks 'version' %v and 'row' %v; want the marks 'version' of %v alone",
-			spec, versions, rows, goneRows)
-	}
-
-	if _, err := database.Pool.Exec(ctx, `update artifact_versions set markdown = $3 where artifact_id = $1::uuid and number = $2`, spec.Artifact, spec.Number, markdown); err != nil {
-		t.Fatalf("give %+v its markdown back: %v", spec, err)
-	}
-	restore, err = fill.restoreSpecVectors(ctx)
-	if err != nil || restore.Written != len(gone) || restore.Failed != 0 || restore.Stale != 0 {
-		t.Errorf("the restore with the vector of %+v back did %+v, %v; want the %d rows %v written and none failed", spec, restore, err, len(gone), goneRows)
-	}
-	if versions, rows := textversionstest.MarkedKeys(t, database, "version"), textversionstest.MarkedKeys(t, database, "row"); len(versions)+len(rows) != 0 {
-		t.Errorf("after the restore with the vector back the table holds the marks 'version' %v and 'row' %v; want none", versions, rows)
-	}
-	vectors = textversionstest.RowVectors(t, database)
-	var differing []string
-	for key, vector := range whole {
-		if vectors[key] != vector {
-			differing = append(differing, key)
+		slices.Sort(differing)
+		if len(differing) > 0 || len(vectors) != len(whole) {
+			t.Errorf("after the restore with the vector back the table holds %d rows, of which %v hold another vector than before the sweep; want its %d rows each as it was",
+				len(vectors), differing, len(whole))
 		}
-	}
-	slices.Sort(differing)
-	if len(differing) > 0 || len(vectors) != len(whole) {
-		t.Errorf("after the restore with the vector back the table holds %d rows, of which %v hold another vector than before the sweep; want its %d rows each as it was",
-			len(vectors), differing, len(whole))
-	}
+	})
 }
 
 // markedRow is a row search_text_versions_spec marks 'version' as a batch of the restore reads it

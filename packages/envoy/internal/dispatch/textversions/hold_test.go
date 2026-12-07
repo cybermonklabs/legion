@@ -674,6 +674,15 @@ func startFill(t *testing.T, db *store.Store, released <-chan struct{}, serving 
 // state to the test.
 func startFillWith(t *testing.T, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
 	t.Helper()
+	return startFillFor(t, t, db, released, serving, configure)
+}
+
+// startFillFor is startFillWith for a fill that runs on through the leaves after the one that
+// starts it: a failure to open its lease pool fails t, the test that starts it, and owner, such as
+// t's parent, holds the fill's lifetime: owner's end stops it, and a Run that answers an error
+// fails owner.
+func startFillFor(t, owner *testing.T, db *store.Store, released <-chan struct{}, serving bool, configure func(*Config)) *fillProcess {
+	t.Helper()
 	process := &fillProcess{db: db, serving: make(chan struct{})}
 	if serving {
 		close(process.serving)
@@ -694,7 +703,7 @@ func startFillWith(t *testing.T, db *store.Store, released <-chan struct{}, serv
 		Released: released,
 	}
 	configure(&config)
-	process.Fill = textversionstest.StartFill(t, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
+	process.Fill = textversionstest.StartFill(owner, func(ctx context.Context, wake <-chan struct{}, logger *slog.Logger) error {
 		config.Events, config.Logger = wake, logger
 		return Run(ctx, config)
 	})
