@@ -50,6 +50,16 @@ A pool writes its refusals, and `Transact`'s lines about a commit over that `*Po
 each test's daemons write in a clone of the package's template (`testDSN`), so a boot there finds the schema in place, and the tests run beside each other on databases of their own.
 So do `internal/workflow`'s, each driving its engine over a clone of its own (`migratedPool`), four at a time unless the command line names a `-parallel` (`workflowTestParallelism`).
 
+A scratch Dispatch that `internal/daemon`'s tests start from this process's build (`testbuild.EnvoyBinary`'s `./cmd/dispatch`) starts on a file copy of a template database, with JIT off, and reads it at a URL of `testdb.DatabaseURL` (below); the test drops the copy at its end (`scratchDispatchClone`).
+One boot of that build's Dispatch binary migrated the template: the first test that asks for the template creates the database, boots the binary on it once with NATS off and stops it, while every other test that asks waits for that build (`scratchDispatchTemplate.build`).
+A boot on an empty database runs every one of Dispatch's migrations before it serves, 13 to 18 s in a Legion pod, and a boot on a copy of the template serves in under a second.
+The build then deletes the `duty_passes` rows the boot wrote, the only rows of a boot that time a later boot's periodic duties, so a copy's duties run at its boot as a fresh database's do.
+Last it closes the template to connections, so no session holds it while a test copies it, and writes one line to stderr: `scratch Dispatch: booted template <name> of <binary> in <d>`.
+A build that fails fails its test and every later test that asks for the template, with its error, and no test falls back to an empty database.
+A scratch Dispatch of an archived checkout's binary still gets an empty database (`testdb.PlainDatabase`) and migrates it at its first start, since that binary migrates the schema of another build.
+The package's `TestMain` drops every template once the tests have run (`scratchDispatchTemplatesMain`), and a drop that fails makes the run fail, so a template left behind is a red run.
+A killed run can leave `dispatch_scratch_template_<hex>` and `dispatch_scratch_test_<hex>` databases behind: drop each with `drop database <name> with (force)` when no run is going.
+
 Dispatch's store package cannot import `storetest`, which imports it, and its migration tests each need the schema as it stood at some earlier version.
 Its own tests take `openMigratedTestStore(t, version)` (`store_test.go`): a file copy of a template migrated through that version, and `openTestStore(t)` is the copy of the newest one.
 A run builds one template for each version its tests ask for, from the template of the nearest version below it, and an ask waits only for the build of the template it answers (`templateLadder`); the package's `TestMain` drops them all when the run ends.
