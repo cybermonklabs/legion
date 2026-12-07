@@ -27,6 +27,7 @@ go_library(
         "intake_failures.go",
         "issue_roles.go",
         "launches.go",
+        "line_before_rank.go",
         "merge_history.go",
         "news_holders.go",
         "observed.go",

@@ -1419,8 +1419,8 @@ step_test(
         # ignore lines check reads.
         "//:go_work",
         "//packages/envoy:.golangci-boundaries.yml",
-        # Every non-test Go file of the module, whatever its build constraint, which check reads,
-        # and the files those packages embed and the sources of the packages they import, which
+        # The go_files (bazel/go/defs.bzl) of the module's packages, which check reads, and the
+        # files those packages embed and the sources of the packages they import, which
         # golangci-lint loads and `go run ./cmd/dispatch-modules` builds.
         "//packages/envoy:go_tree",
         # This tree and internal/dispatch's, below, every file of Dispatch's server: where a denied

@@ -157,6 +157,10 @@ go_test(
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
         "//packages/envoy:docker/rds-global-bundle.pem",  # keep
+        # outage_test.go builds cmd/cipher with -tags cipher_test_time_unit
+        # (buildAgentSecretsWithTestTimeUnit), which takes renew_test_unit.go, a file
+        # :commands_go_srcs leaves out since Gazelle reads its tag as false.
+        "//packages/envoy/cmd/cipher:go_files",  # keep
         "//packages/envoy/internal/cipher/store:files_migrations_any",  # keep
         "//packages/envoy/scripts:lib/ca-policy.jq",  # keep
     ],
