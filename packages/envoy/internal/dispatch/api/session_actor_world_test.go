@@ -270,7 +270,9 @@ func (w *actorAnswerWorld) target(t *testing.T, route string, login string) stri
 }
 
 // targets drives both the legacy list and its declared page envelope. The actor
-// paths of one response shape cannot witness paths belonging to the other.
+// paths of one response shape cannot witness paths belonging to the other. A v2 read
+// whose members are answered only on request is read with them (include, relation),
+// and a list held to pages of 20 is read page by page.
 func (w *actorAnswerWorld) targets(t *testing.T, route, login string) []string {
 	t.Helper()
 	page, err := url.Parse(w.target(t, route, login))
@@ -284,8 +286,19 @@ func (w *actorAnswerWorld) targets(t *testing.T, route, login string) []string {
 	case "/api/v2/issues/{key}":
 		query.Set("include", "children,open_asks,design_gates,reach,legion")
 	case "/api/v2/asks":
+		// include=thread renders each listed row, so v2 takes at most 20 rows a page with it
+		// (envelope_v2.go, 400 INVALID_LIMIT), and the asks of every state of the world's
+		// project can run past one such page: the second switch reads the pages after this one,
+		// in the order the asks were asked, which no reader's sight and no read moves.
 		query.Set("state", "all")
-		query.Set("limit", "100")
+		query.Set("sort", "created_at")
+		query.Set("limit", "20")
+	case "/api/v2/issues/{key}/decisions":
+		// The spec's open asks are answered only with include=open_questions.
+		query.Set("include", "open_questions")
+	case "/api/v2/priorities":
+		// Each fault's issues are answered only with include=fault_issues.
+		query.Set("include", "fault_issues")
 	case "/api/v2/issues/{key}/asks", "/api/v2/artifacts/{id}/asks":
 		// include=thread renders each listed row, so v2 takes at most 20 rows a page with it
 		// (envelope_v2.go, 400 INVALID_LIMIT); the world's asks fit in one such page.
@@ -300,6 +313,18 @@ func (w *actorAnswerWorld) targets(t *testing.T, route, login string) []string {
 	case "/api/v1/issues/{key}/comments", "/api/v1/issues/{key}/messages", "/api/v1/issues/{key}/asks":
 		query.Set("order", "activity")
 		query.Set("limit", "100")
+	case "/api/v2/asks":
+		// The pages after the first, up to the hundredth ask; a page past the last ask is empty.
+		for _, offset := range []string{"20", "40", "60", "80"} {
+			query.Set("offset", offset)
+			page.RawQuery = query.Encode()
+			targets = append(targets, page.String())
+		}
+		return append(targets, w.getVariants[route]...)
+	case "/api/v2/issues/{key}/references":
+		// The default relation, members, lists the documents alone; links lists every node
+		// the issue's content links to, a post T deleted among them.
+		query.Set("relation", "links")
 	default:
 		return append(targets, w.getVariants[route]...)
 	}

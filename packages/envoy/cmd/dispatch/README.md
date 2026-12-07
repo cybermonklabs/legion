@@ -3140,7 +3140,7 @@ Each answers from such a read only what the viewer sees: a hidden target answers
 `store.QueueAsOwner(b, queue)` queues `queue`'s statements on a write phase's batch between a switch to the owner, `set_config('role', 'none', true)`, and a switch back to `dispatch_app` that reads `current_user`, in the same pipelined batch.
 `Send` decides as `AsOwner` does whether the transaction needs the switch (`switchesToOwner`), and sends neither switch where it does not.
 A failure between a switch to the owner it sent and the switch back it read rolls the transaction back, so no later statement of the caller's runs as the owner.
-Its callers write only the rows a write derives from its own text or from the party it is made in the name of: a source's references, their stamp and their excerpts (`refs.Replacement.Queue`, `queueStamp`, `QueueRecordExcerpts`, `OweExcerpts`, `ClearExcerpts`), a block's mention and pointer tuples (`graphstore.UncausedTuple.Cited`), and the facts of the write's actor (`graphstore.UncausedTuple.ToActor`), in statements of their own while the write's other facts stay under the request role.
+Its callers write the rows a write derives from its own text or from the party it is made in the name of: a source's references, their stamp and their excerpts (`refs.Replacement.Queue`, `queueStamp`, `QueueRecordExcerpts`, `OweExcerpts`, `ClearExcerpts`), a block's mention and pointer tuples (`graphstore.UncausedTuple.Cited`), and the facts of the write's actor (`graphstore.UncausedTuple.ToActor`), in statements of their own while the write's other facts stay under the request role.
 The facts of the write's actor are the answerer of an ask the write settles, the node of the person who answered and the `answered_by` and `decided_by` tuples to them, and the session the route's actor check accepted, its node and the `authored_by`, `alias_of` and `followed_by` its write states of it (`graphstore.PlanAuthored`, `graphstore.QueueAuthored`, the follow of an ask by its own writer).
 An answer may name a person its writer does not see: the approval carry answers an open approval request in its approver's name, inside the request of whoever uploads the approved text again.
 A session that a shared-token request names only in its body is seen by no viewer but its own while a project is private (`access.SessionClause`), so without the owner's section `graph_nodes`' policy refused its own node and its comment on a public issue answered 404.
@@ -3159,6 +3159,8 @@ A stale document's links that its version no longer holds are retracted by one s
 None of those statements returns a row, and the writer reads its references through the policies, which name nothing it does not see.
 A project's create appends its `project.created` event as the owner (`api`'s `createProjectFrom`): the viewer's list is read before the project exists, so events' policy refused a limited member the event of her own new project, whose row `projects`' policy admits by its owner (`20261202234015_limited_member_own_writes`).
 The merge window's reads that a request owes, rows of `pull_request_link_reads` that hold only a pull request's repository and number, are written as the owner too: an issue write's read of each pull request whose link it changes (`delivery.Attributor.QueueLinkedReads`), and a results read's head write's unpark of a parked read, its read owed for an overtaken attribution and its read owed for a refused read of GitHub (`delivery`'s `writeHeadAttributionAndLinkRead`, `oweWindowReads` and `stampRefusedWindowHead`), so the table's policy, which passes a row by its repository or by its pull request, refuses and hides none of them; none returns a row the request reads.
+One caller of `store.QueueAsOwner` reads rather than writes: an issue write's read of its own issue as the owner (`api`'s `ownerIssueRead`), which goes into the write's `issue.created`, `issue.updated` or `issue.closed` record and never into its answer.
+It is queued after the write's own read of that issue under its viewer, so while a project is private the two reads take one round trip of the write's transaction, where the switch to the owner, the switch back and the two reads were six statements.
 `TestOwnerReadsAreTheListedRules` fails on a caller of `AsOwner`, `AsOwnerIn` or `QueueAsOwner` that its list does not name.
 
 **An index whose condition is not leakproof keeps it through a rewrite or a function that runs as its owner.**
@@ -3247,7 +3249,7 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 - `20261202101400_row_security_legion_facts` gives a project policy (class P) to `issue_facts` and `issue_filings`, with catalog-only statements as above.
   `issue_facts_cursor`, `issue_facts_computed` and `delivery_changes_pending` hold no content of a project and stay class N.
 
-- `20261202234015_limited_member_own_writes` makes `delivery_change_log`, the function each Delivery table's trigger calls to write the change log's row of its write, `security definer`, so a limited member's write of a session group or of the delivery settings, which names no repository, commits; and its `alter policy` lets `projects`' policy admit, in `using` and `with check`, a row whose `owner` is the viewer's person and which is public or met through the person's browser, as `access.VisibleProjectsSQL` admits a project, so a limited member's create of a project of her own commits, while an agent credential still reads no private project its list does not name.
+- `20261202234015_limited_member_own_writes` makes `delivery_change_log`, the function each Delivery table's trigger calls to write the change log's row of its write, `security definer`, so a limited member's write of a session group or of the delivery settings, which names no repository, commits; and its `create policy` gives `projects` a second permissive policy, `own_project`, that admits, in `using` and `with check`, a row whose `owner` is the viewer's person and which is public or met through the person's browser, as `access.VisibleProjectsSQL` admits a project, so a limited member's create of a project of her own commits, while an agent credential still reads no private project its list does not name.
 
 - `20261203094538_events_session_title_claimed` replaces `events_session_title` so that it writes no title for a claimed session that `store.ClaimedSessionHiddenSQL` hides from the request's viewer, a session that a shared-token or personal-token request names in its body and that is tied to a project the viewer does not see; `create or replace function` writes the catalog alone.
 
@@ -10752,6 +10754,9 @@ Each item below names an answer a write or a read about a session can get, then 
   A stop of such a session's turn (`POST /api/v1/agents/{session_id}/interrupts`, `POST /api/v2/agents/{session_id}/interrupts`) answers `409 AGENT_NO_ANSWER`, as a stop of such an id does, and Dispatch sends the session no stop request.
   A mention of or a message to a role whose holder the reader does not see reads as one to a role nobody holds.
   A broadcast (`POST /api/v1/broadcasts`, `POST /api/v2/broadcasts`) lists a session its writer does not see under `excluded`, with the reason `no live session` and no title, as it lists an id no session store holds, and sends it nothing.
+
+- `no live session` for a session the reader does not see, as an actor, an act, a role holder or a claim's holder
+
   An actor of a session the reader does not see reads as one of a session id that does not exist (`internal/dispatch/api/session_actor_sight.go`), in every answer of both API versions, in every event feed and live-event frame, and in the frames Dispatch sends a session itself:
   it is exactly `{"kind":"session","id":"<id>"}`, with no `origin` (`session_title`, `host`, `machine`, `cwd`, `tmux`, `pane`), `owner`, `service`, `project`, `act` or `proven`, and an `act` that names such a session is exactly `{"session":"<id>"}`.
   The object, event or claim that carries it stays readable, and so does every field of an actor or act of a session the reader sees.
@@ -10761,6 +10766,9 @@ Each item below names an answer a write or a read about a session can get, then 
   Fresh refusals use typed `holderWords`; a keyed replay rebuilds its wording from the kept claim with `unseenKeptRefusal`, without cutting text out of the kept words.
   A fresh or replayed hidden `ISSUE_CLAIMED` keeps the claim time and the caller's available action, but no listener liveness, last-seen time or takeable-at time.
   Visible and all-public wording, the stored claim and the key's stored bytes stay unchanged.
+
+- `no live session` for a session the reader does not see, in subscriber pages, keyed writes, tags and delivery frames
+
   `GET /api/v1/issues/{key}/subscribers`, `GET /api/v1/artifacts/{id}/subscribers` and their `/api/v2` pages keep every matching persisted interest.
   A hidden session reads as an id that neither the listener's registry nor its heartbeat cache knows.
   Its `last_seen` is the interest's `updated_at`, used before sorting.

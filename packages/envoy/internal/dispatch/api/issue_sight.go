@@ -7,7 +7,6 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -29,23 +28,17 @@ import (
 // The stored rows and the stored event payloads keep the true keys: a mask is applied to what one
 // reader is answered and to nothing else, and a reader who sees the issue reads the key.
 
-// maskStore reads the store's Pool field only when a mask sends a statement, which it does only
-// after it checks the viewer and the keys it must read. A Store.Pool argument dereferences Store
-// before those checks. With a store, that dereference sends no statement and has no other
-// effect. With no store, as on a route table a test builds, it panics before the mask finds that
-// it needs no read.
-type maskStore struct{ source *store.Store }
-
-func (q maskStore) Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error) {
-	return q.source.Pool.Query(ctx, sql, args...)
-}
-
-func (q maskStore) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	return q.source.Pool.QueryRow(ctx, sql, args...)
-}
-
-func (q maskStore) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults {
-	return q.source.Pool.SendBatch(ctx, batch)
+// maskPool is the pool a mask reads through, the store's, or nil on a server with no store, as on
+// a route table a test builds. A mask sends a statement only after it checks the viewer and the
+// keys it must read, and it sends none for a viewer that sees every project or for no key, so a
+// server with no store answers every mask that needs no read. s.deps.Store.Pool as a mask's
+// argument would dereference the missing store before those checks. A mask that must read on a
+// server with no store fails at its first statement, on the nil pool.
+func (s *server) maskPool() *store.Pool {
+	if s.deps.Store == nil {
+		return nil
+	}
+	return s.deps.Store.Pool
 }
 
 // referenceSight is which of the issues, asks and documents one answer names the request's

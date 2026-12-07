@@ -1056,7 +1056,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	answer, err := maskedRead(r.Context(), maskStore{s.deps.Store},
+	answer, err := maskedRead(r.Context(), s.maskPool(),
 		page[referenceRowV2]{Items: rows, Total: listed.Total, Limit: listed.Limit, Offset: listed.Offset})
 	if err != nil {
 		s.writeHandlerError(w, r, err)

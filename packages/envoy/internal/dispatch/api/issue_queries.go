@@ -1547,7 +1547,7 @@ func (s *server) scanIssueSummaries(ctx context.Context, listQuery string, argum
 		return nil, err
 	}
 	rows.Close()
-	if err := maskHiddenIssues(ctx, maskStore{s.deps.Store}, issueSummaryParents(issues)...); err != nil {
+	if err := maskHiddenIssues(ctx, s.maskPool(), issueSummaryParents(issues)...); err != nil {
 		return nil, err
 	}
 	return issues, nil
@@ -1585,7 +1585,7 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 		return nil, 0, err
 	}
 	rows.Close()
-	if err := maskHiddenIssues(ctx, maskStore{s.deps.Store}, issueSummaryParents(issues)...); err != nil {
+	if err := maskHiddenIssues(ctx, s.maskPool(), issueSummaryParents(issues)...); err != nil {
 		return nil, 0, err
 	}
 	return issues, total, nil
@@ -1890,7 +1890,7 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	read.issue.ExternalLinks = links
 	read.referencedByCount = issueCounts[read.issue.Key]
 	// A parent the reader does not see reads null, as a parent that does not exist reads.
-	if err := maskHiddenIssues(ctx, maskStore{s.deps.Store}, &read.issue.Parent); err != nil {
+	if err := maskHiddenIssues(ctx, s.maskPool(), &read.issue.Parent); err != nil {
 		return issueRead{}, err
 	}
 
@@ -2219,6 +2219,30 @@ func (s *server) loadIssueWithProgress(ctx context.Context, q queryer, key strin
 	}
 	issue.ExternalLinks = links
 	return issue, progress, nil
+}
+
+// queueIssueRead queues on b loadIssue's two statements for key, the issue's row and its external
+// links (issueRowStatementAt, issueExternalLinksStatement), and fills into from them as b's Send
+// reads their results, as loadIssue reads them. A key no issue carries fails Send with the row's
+// pgx.ErrNoRows, as loadIssue answers it. It is for a write that reads its issue in a round trip
+// it shares with other statements of its transaction (ownerIssueRead).
+func queueIssueRead(ctx context.Context, b *store.WriteBatch, key string, into *model.Issue) {
+	b.Queue("", issueRowStatementAt(ctx), issueReadArguments(ctx, key)...).QueryRow(func(row pgx.Row) error {
+		issue, _, err := scanIssueRow(row)
+		if err != nil {
+			return err
+		}
+		*into = issue
+		return nil
+	})
+	b.Queue("", issueExternalLinksStatement, key).Query(func(rows pgx.Rows) error {
+		links, err := scanExternalLinks(rows)
+		if err != nil {
+			return err
+		}
+		into.ExternalLinks = links
+		return nil
+	})
 }
 
 // issueChildrenStatement reads the issue's direct children, $1 its key, each with a rollup over

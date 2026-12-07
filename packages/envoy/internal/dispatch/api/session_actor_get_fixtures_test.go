@@ -4,7 +4,9 @@ import (
 	"net/http"
 	"net/url"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -118,6 +120,14 @@ func (w *actorAnswerWorld) seedGETActors(t *testing.T) {
 		wantStatus(t, "the person's deletion through T", w.bearer(t, token.Token, http.MethodDelete, "/api/v1/comments/"+comment+"?session="+sightHidden, nil), http.StatusOK)
 	}
 
+	// T's own comment that reached U, a session both persons see and each holds as a session of
+	// their own, then deleted by T: each person's page holds it through U (person_nodes.go's
+	// received arm), with T as its deleted_by. U, not T, is the session it reached, since bob does
+	// not see T and so reads no tuple into T (graph_tuples' policy, dispatch_tuple_end_visible).
+	reached := idOf(t, "T's comment that reached U", w.writeT(t, http.MethodPost, owner+"/comments", map[string]any{"body": "The lantern note that reached U."}, http.StatusCreated))
+	w.seedGETDelivery(t, reached, sightSeen, rlsMember, rlsOwner)
+	w.writeT(t, http.MethodDelete, "/api/v1/comments/"+reached, nil, http.StatusOK)
+
 	// Both priority fault sections need their own claimed issue. The listing's
 	// moved cells are requested explicitly by targets.
 	for _, parked := range []bool{false, true} {
@@ -213,6 +223,10 @@ func (w *actorAnswerWorld) seedGETCommentThread(t *testing.T, owner string) (str
 	for _, login := range []string{rlsMember, rlsOwner} {
 		w.asOK(t, login, http.MethodPost, owner+"/comments", map[string]any{"body": "The person's lantern reply.", "reply_to": root}, http.StatusCreated)
 	}
+	// A thread is in a person's inbox once another writer has written in it after them
+	// (user_threads_record), so the member writes once more after the owner: each person's inbox
+	// then holds T's thread, whose root T deletes below, which its row marks (deleted_by).
+	w.asOK(t, rlsMember, http.MethodPost, owner+"/comments", map[string]any{"body": "The person's second lantern reply.", "reply_to": root}, http.StatusCreated)
 	for _, id := range []string{root, reply} {
 		w.writeT(t, http.MethodPatch, "/api/v1/comments/"+id, map[string]any{"body": "The corrected lantern comment."}, http.StatusOK)
 		w.writeT(t, http.MethodPost, "/api/v1/comments/"+id+"/resolve", nil, http.StatusOK)
@@ -248,6 +262,43 @@ func (w *actorAnswerWorld) seedGETMessageThread(t *testing.T, owner string) (str
 	w.seedGETDeletedMeaningPost(t, "message", root)
 	w.writeT(t, http.MethodDelete, "/api/v1/messages/"+reply, nil, http.StatusOK)
 	return root, reply
+}
+
+// seedGETDelivery states, as the owner, that comment reached session and that session is a
+// session each of persons proved theirs, the facts a person's page reads a delivery to them by
+// (personNodesTied). The delivered_to tuple is the one the outbox states for a send the listener
+// took (outbox/delivered_graph.go:272-279, deliveredTo, written as graphWriter at :18), which no
+// writer of this world states, since it runs no outbox; each alias_of tuple is the one a write
+// whose credential proved the session for its person states (graphstore/people.go:387-421,
+// aliases). Each is written through graphstore.Write as a seed with no source event
+// (graphstore.NoEvent), as move_resolvers_test.go's plantMovedTo writes its tuples.
+func (w *actorAnswerWorld) seedGETDelivery(t *testing.T, comment, session string, persons ...string) {
+	t.Helper()
+	ctx := t.Context()
+	at := time.Now().UTC()
+	tuples := []graphstore.Tuple{{
+		FromKind: graphstore.KindComment, FromID: comment, Kind: graphstore.TupleDeliveredTo,
+		ToKind: graphstore.KindSession, ToID: session,
+		At: at, Who: model.Actor{Kind: "system", ID: "dispatch-outbox"}, SourceEvent: graphstore.NoEvent, Asserted: true,
+	}}
+	for _, person := range persons {
+		tuples = append(tuples, graphstore.Tuple{
+			FromKind: graphstore.KindSession, FromID: session, Kind: graphstore.TupleAliasOf,
+			ToKind: graphstore.KindPerson, ToID: model.CanonicalLogin(person),
+			At: at, Who: model.Actor{Kind: "user", ID: person}, SourceEvent: graphstore.NoEvent, Asserted: true,
+		})
+	}
+	tx, err := w.database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the delivery of %s to %s: %v", comment, session, err)
+	}
+	defer tx.Rollback(ctx)
+	if err := graphstore.Write(ctx, tx, nil, tuples); err != nil {
+		t.Fatalf("state the delivery of %s to %s and %s as a session of %v: %v", comment, session, session, persons, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the delivery of %s to %s: %v", comment, session, err)
+	}
 }
 
 // Restore the real pre-delete embedding rows to exercise the stored-window

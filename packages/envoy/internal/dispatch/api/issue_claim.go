@@ -816,7 +816,7 @@ func (s *server) claimCycle(
 	}
 	// The answer reads the issue's parent as every read of it does: null where the caller does not
 	// see it.
-	maskHiddenIssuesOfAnswer(r.Context(), maskStore{s.deps.Store}, &applied.issue.Parent)
+	maskHiddenIssuesOfAnswer(r.Context(), s.maskPool(), &applied.issue.Parent)
 	WriteJSON(w, http.StatusOK, claimAnswer{Issue: applied.issue, LegionManagedStatus: applied.legionManagedStatus})
 }
 
