@@ -242,7 +242,7 @@ function asOfArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, parts: string): 
     .string()
     .describe(
       "A past time in RFC 3339, such as 2026-11-10T12:00:00Z. The command reads Dispatch as it " +
-        `stood at that time. ${parts} The first line, "Left out at <time>:", names each part ` +
+        `stood at that time. ${parts} The "Left out at <time>:" notice names each part ` +
         "that the command did not read and each field that Dispatch cannot give at that time. " +
         "A token that carries a cut reads at its cut, and its cut replaces this time."
     )
@@ -2944,7 +2944,7 @@ export const dispatchToolSpecs = [
       brief: z
         .boolean()
         .describe(
-          "Cut each reading whose result stands at none of the compared commits to its first 200 characters. Every other reading prints whole."
+          "In issue text output, cut each reading whose result stands at none of the compared commits to its first 200 characters. JSON always includes the complete results."
         )
         .optional(),
       as_of: asOfArgument(
