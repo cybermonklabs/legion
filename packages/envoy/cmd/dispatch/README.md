@@ -554,8 +554,9 @@ Three prerequisites come before a repository is named in `DISPATCH_MERGE_WINDOW_
 - GitHub sends `merge_group` only to an App that holds Merge queues read and subscribes to the event.
   Until the deployed App has that grant and subscription, merge groups come only from the reconcile's queue read.
 
-- The measurement below used a person's `gh` token.
-  Whether the App's installation token can read `mergeQueue`, `stack` and the writers' reviews is not yet measured: measure a complete pass with the App's token first, since a read the token refuses fails every pass at that read.
+- The `gh` runs below use its configured credential, not necessarily Dispatch's deployed App credential.
+  Before enabling a repository, verify that the deployed App can read `mergeQueue`, `stack` and the writers' reviews.
+  Measure a complete pass with its installation token first, since a refused read fails the pass at that read.
 
 - Grant the App Checks write for that repository, so the evaluator can post the `merge-window` check run.
 
@@ -578,6 +579,22 @@ A queue move, and a push to a pull request queued or waiting for a queue read, r
 An approval counts only once a writers-only read of GitHub returns it (`latestOpinionatedReviews(writersOnly: true)`), since GitHub counts no approval from an account that cannot write to the repository, and a public repository takes an approving review from any account.
 A review event proves no write access: its approval is kept without write access, counts for nothing, and wakes a refresh, which reads the pull request's reviews writers-only.
 A writer's approval therefore counts a refresh after its event: about two seconds, and up to four minutes while a complete pass holds the lease.
+
+An approval recorded by an event stays unconfirmed until Dispatch records a writers-only read of the pull request's reviews.
+During that interval, the window keeps the pull request in its snapshot with its reviews unread.
+This prevents a new success for its shared head or a lower-ranked conflicting pull request.
+A confirmed queue entry keeps its `Queued` success.
+The existing stale-read rule still applies.
+Outside the merge queue, a pull request that GitHub answers `CONFLICTING` at its current head and base is refused before its reviews are read.
+It holds nothing, so a lower-ranked conflicting pull request can get a success.
+
+`delivery.ReadWindow` reads the head rows and the reviews in two statements.
+The evaluator's read (`delivery.LoadWindowSnapshot`) and the tail plan's read (`delivery.ReadWindowTail`) run both statements in one read-only REPEATABLE READ transaction, so both statements read one snapshot.
+The review statement itself identifies unconfirmed approvals, which covers a reader outside such a transaction, where each statement reads its own snapshot.
+For that reader, a replacement between the statements counts as a confirmed approval or makes the reviews unread.
+A recorded writers-only read ends that state whether it returns or omits the approval.
+The omitted case includes an approval from an account that cannot write.
+
 A writers-only read that fails marks the reviews it asked for unread, so the approval it was to confirm reads as unknown, not absent, until the next complete pass reads that pull request again, approved or not; a refresh that stops marks each approval it did not read the same way, and a read an event fenced off asks for another refresh while the approval is still unconfirmed.
 The last observed membership stays unread until a queue read answers it at the current head.
 The listener's CI record and settlements share one ordering rule: the newest run of each check, the generation for equal attempts, and the creation time for statuses.
@@ -586,7 +603,10 @@ A push moves the recorded base only from the commit it extends.
 A stack's chain of base branches steps onto no fork's pull request, since a fork's head branch can share a layer's name.
 
 The merge window reconcile reads each repository at start and every five minutes, with a four-minute pass deadline.
-It reads the merge queue, the default branch's rules, a search of the approved open pull requests, and directly each open pull request absent from the search that Dispatch holds as approved, as queued or with its reviews unread.
+It reads the merge queue, the default branch's rules and GitHub's list of open pull requests, 100 a page.
+From that list, it reads and records each pull request with an approval at any commit or reviews beyond the first page.
+`readPull` reads further review pages, subject to the ten-page bound and failure rules below.
+It reads directly each pull request absent from what the list recorded that Dispatch holds approved, queued or with its reviews unread.
 For an unchanged, complete short page of branch rules, Dispatch reuses the decoded rules only after an authenticated `304 Not Modified` for the same repository, branch and installation.
 It reads paginated rules in full.
 A failed read does not refresh the stored rule facts.
@@ -597,7 +617,8 @@ A due query that fails (the selection of a repository's queue move and approvals
 The complete passes and the refreshes run on one goroutine and one connection of the lease pool (`merge window reconcile`, `WindowReconcile.Run`), so the two never run at once.
 A pull request whose reviews are unread is not read again by a refresh: the next complete pass reads it, so one whose reviews run past ten pages, or whose read failed, costs one read a pass, not one a wake.
 A queue read answers every queue move recorded before it began, and a move recorded during it leaves another read due; a failed queue read is not repeated before the next complete pass, or before GitHub's own wait after a rate limit.
-The search index can trail an approval, so only a direct read changes such a row, and one that finds the pull request closed removes its reviews, so it is read once.
+The list is GitHub's own record of open pull requests and their reviews, unlike the search index, which can trail an approval and omit an approved pull request.
+A direct read that finds a retained pull request closed removes its reviews, so it is read once.
 An open pull request gets a head row if none exists.
 If the stored head, head branch or base differs from the current read, the window refreshes the row through `Attributor.RefreshPullRequestHead`.
 An agreeing row needs no GitHub read for attribution.
@@ -652,28 +673,50 @@ A partial queue response establishes only the entries it identifies.
 Another read repairs the unread entries.
 Other failed reads leave the time of the last complete pass unchanged.
 A review GitHub answers with no author, commit or time is no opinion and is left out: GitHub names no author for an account deleted since it reviewed.
-A pull request's opinionated reviews are read at most ten pages deep; one with more has its reviews marked unread.
+A pull request's opinionated reviews are read at most ten pages deep; one with more, or whose further review page answers null, fails or does not advance, is still recorded, with its head and facts from the read and its reviews marked unread, so it stays in the window as Not judged on its reviews, unless it is outside the merge queue and GitHub answers it `CONFLICTING` at its head and base, which refuses it before its reviews are read.
+That write has a one-second bound of its own, so a review page that the pass's deadline or a cancellation cut short still records the pull request.
+After a rate limit, the pass's deadline or a cancellation, its head row waits for the next pass, since only a GitHub read of the pull request writes a missing head row.
+A listed pull request whose read fails does not stop the list: the pass reads and records the pull requests after it, then fails; a rate limit, the pass's deadline or a cancellation stops the list at once.
 One repository's failed read does not stop the next one's; a rate limit, on a GraphQL or a REST read, ends the pass.
 
 Each window query is followed by a wait of twice its duration (`githubapp.GraphQLWait`), so the reconcile takes 20 seconds of GraphQL time a minute (`delivery.WindowGraphQLTimePerMinute`); the CI reconcile sends no query, and 40 are left for delivery's search and other reads, inside GitHub's 60 seconds a minute for the App ([GitHub's GraphQL limits](https://docs.github.com/en/graphql/overview/rate-limits-and-query-limits-for-the-graphql-api)).
-A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute, and a pass's queries cost one primary point each, of an installation's 5,000 an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
-Each pass logs its queries, points, GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
+A query without a mutation costs one point of GitHub's secondary limit of 2,000 a minute.
+The live driver observed one primary point per list or queue query with the current selection.
+An installation has 5,000 primary points an hour (more as the organization grows, up to 12,500, or 10,000 on Enterprise Cloud).
+Each pass logs its queries, points, open pull request list pages (`open_pages`), GitHub time, waits, unread facts, and wall time (`dispatch: merge window reconcile pass`).
 It counts head lookups that returned or stamped a row separately: missing heads (`heads_written`), mismatched heads or branches (`heads_repaired`), and completed owed attribution reads (`heads_read`).
 The `requests` field in each pass and refresh log counts HTTP attempts by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It includes retries, attribution reads, installation lookups, and token mints.
 An empty installation ID means the client did not know it, and status `0` means the attempt received no HTTP response.
-A complete pass measured on 2026-11-29 with `TestWindowReconcileLive` (`DISPATCH_WINDOW_LIVE=1`), which runs the production pass and its waits through `gh` and a user token, so each time includes `gh`'s start:
+Before the list replaced the search, complete passes measured on 2026-11-29 with `TestWindowReconcileLive` (`DISPATCH_WINDOW_LIVE=1`) used `gh`, so each time includes `gh`'s start:
 
 | Repository | Approved open pull requests | Queries | Points | GitHub time | Waits | Complete pass |
 | --- | --- | --- | --- | --- | --- | --- |
 | cybermonklabs/legion | 170 | 10 | 10 | 13.9 s | 27.8 s | 42.9 s |
 | The deployment repository | 99 | 6 | 6 | 9.2 s | 18.4 s | 28.8 s |
 
-A pass of both takes about 72 seconds, inside the 4 minutes a complete pass must stay within; `TestAHeavyCompletePassStaysWithinItsBound` holds a pass of 55 queries, at 11.1 seconds per 9 queries, to 204 seconds.
+Those two passes took about 72 seconds together.
+`TestAHeavyCompletePassStaysWithinItsBound` uses a historical fake-clock calibration of 11.1 seconds per 9 queries from an earlier search-page measurement.
+Its 55-query scenario stays within 204 seconds.
+That assertion is not a latency guarantee for current GitHub reads.
+
+The list replaces the search, rather than adding a second enumeration.
+For a calculated example of 470 open pull requests, `readOpen` needs `ceil(open pull requests / 100) = ceil(470 / 100) = 5` list queries.
+This is a sizing example, not an observed repository count.
+At the live driver's observed primary cost, those five list queries cost five primary points and five secondary points.
+The baseline adds a separate one-page queue read, with no further review pages, retained direct reads or head repairs.
+It takes six GraphQL queries and one branch-rules HTTP read.
+Further review pages, retained direct reads and attribution reads add their existing costs.
+In a separate measurement, a gVisor run of `TestWindowReconcileLive` on 2026-12-06 read eight list pages and one queue page from GitHub.
+Those queries cost nine primary points.
+That pass took 38.70 seconds, including 12.47 seconds in GitHub queries and 24.94 seconds of pacing waits.
+The driver read the real GitHub list, queue and rules through the role's App credential.
+Its attribution reads and absent CI record were fixtures.
+These times do not measure production attribution repairs.
 
 ### The `merge-window` check run
 
-The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit or queued, and to each open merge group's commit.
+The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit, queued, or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit.
 It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and every five minutes, when a repository whose last complete read began over 15 minutes ago turns unread.
 A pass reads each repository's snapshot (`delivery.LoadWindowSnapshot`, in one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database), asks the worker whether each approval that is not at its head carries to it by forward merges of the base alone, asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 Worker reads share a five-minute deadline.
@@ -742,7 +785,7 @@ Every verdict is `completed`:
 | Waiting for the queue cap | failure | `Waiting for the queue cap: #<n> waits for a place in a queue capped at <cap>` |
 | Waiting for a layer below it | failure | `Waiting for #<lower>, a layer below it, to enter first` |
 
-A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), a merge queue not read (`the merge queue of <repo>`), or GitHub itself, and none of them justifies a new success.
+A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a pull request's reviews, an approval no writers-only read has returned among them (`the reviews of #<n>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), a merge queue not read (`the merge queue of <repo>`), or GitHub itself, and none of them justifies a new success.
 A stale stack says `the stack of #<n>, not up to date`.
 The summary has one line for each pull request at the head, with its rank and readiness.
 Ready forms are `approved at <sha7>` or `queued`.
@@ -1621,7 +1664,7 @@ What the two processes share, and what each keeps to itself:
 
 - No leased background loop runs a pass beside another process's pass of the same loop.
   Each pass takes a named session-level advisory lease for its length (`duty.Exclusive`), so a process whose attempt lands inside another's pass finds it held and logs a skip.
-  The thirteen timer loops — the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the block index reconciliation, the reference forms drain (lease `refs-forms-decisions`, at the block index's pace, with one pass of each active queue per tick), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree fill (`texttreefill`, lease `text-tree-fill`)
+  The thirteen timer loops — the delivery reconcile, the architecture import, the webhook redelivery sweep, the CI reconcile pass (lease `ci-reconcile`, beside the redelivery sweep in what it recovers), the hourly document compaction sweep (lease `document-compaction`, first tick at start, with or without NATS), the block index reconciliation, the reference forms drain (lease `refs-forms-store`, at the block index's pace, with one pass of each active queue per tick), the term-statistics refresh, the repair of closed and reopened issues' asks, the keyed writes' maintenance sweep (lease `suggestion-outcomes`), the document settlement resumption, the prune of the registry of live server processes and the display tree fill (`texttreefill`, lease `text-tree-fill`)
   — also record each pass in `duty_passes` (migration `0115`), in a row per lease and period, so a process whose tick lands between another's passes
   — the ordinary case, since each ticker draws its phase at boot and a rolling update starts the second process minutes after the first
   — finds the period already served and logs the same skip: each runs once per period across the processes.
@@ -2166,11 +2209,11 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   It is woken by `dispatch_events`, by `dispatch_legion_state`, which the Legion state intake sends for each batch of state events it applies and each whole read, by `delivery_changes`, by `dispatch_workflow_plans` and by `dispatch_workflow_runs` (below), and reads the events after its cursor up to the safe horizon it reads once (`events.Horizon.SafeOrAwait`, which waits on no open transaction past a process's first pass), the intake's observations and the delivery changes (`issue_facts_cursor`).
   It reads the observations by id with no horizon: the intake writes each project's on a runner of its own, so two projects' writes run at once, and every insert this build makes into `legion_observations` takes the observations' lock (`legion.ObservationsLockKey`, the advisory lock `(6901, 0)`) before it draws its ids and holds it to its commit, so the ids this build writes are commit order.
   The previous release's intake takes no such lock, so while a process of that release serves, one of its inserts can commit an id below one the cursor has passed, and that issue's row misses the observation; the whole read each project gets once no live process serves another stamped build (below) covers it.
-  An observation stamped after the pass's moment, which a daemon whose clock leads Dispatch's writes, is held: it moves no row, and the page reads the rows of every project past it, so one daemon's clock holds back that daemon's rows alone (`legionfacts.readObservationPage`).
-  The observations cursor (`legion_observations`) stands below the first row still held, and the cursor of the rows read ahead (`legion_observations_ahead`) at the last id a page read, with the moment it read them at; each later pass reads the held rows between the two once its moment has passed them.
+  Each page reads the clock right before it reads its page of the observations and computes its rows as of that moment, so a slow pass still reads what arrived while it ran; an observation stamped after that moment is held: it moves no row, and the page reads the rows of every project past it, so one daemon's clock holds back that daemon's rows alone (`legionfacts.readObservationPage`).
+  The observations cursor (`legion_observations`) stands below the first row still held, and the cursor of the rows read ahead (`legion_observations_ahead`) at the last id a page read, with the moment it read them at; each later page reads the held rows between the two once its moment has passed them.
   A change cursor lost by the change log's one rule (`delivery.CursorLost`, which reads the change's `at` and the cursor row's stamp of the last page that read the change log to its end, judged at each page's own reading of the clock) reads every project whole once; the routine prune of the change the cursor rests on, after a quiet day with passes that read the log to its end within its 24 hours, is no loss.
-  A pass that leaves an event above that horizon (`events.Horizon.HeldBack`) or holds an observation asks for its next pass 250 ms on, doubling with each such pass in a row up to 10 s, and a pass that failed asks for its next 10 s on; every other pass answers no due time, and a pass that finds nothing new writes no facts row and only stamps its cursors, whose age the board's header reads (`legionfacts.CursorAge`).
-  While an observation is held, the observations cursor keeps the stamp of the last pass that held none, so that age grows with the hold.
+  A pass that leaves an event above that horizon (`events.Horizon.HeldBack`) or whose last page still holds an observation asks for its next pass 250 ms on, doubling with each such pass in a row up to 10 s, and a pass that failed asks for its next 10 s on; every other pass answers no due time, and a pass that finds nothing new writes no facts row and only stamps its cursors, whose age the board's header reads (`legionfacts.CursorAge`).
+  While an observation is held, the observations cursor keeps the stamp of the last pass that held none, so that age grows with the hold; it takes the moment that pass's last page read the observations at, and the events cursor and the roll row take each pass's own moment.
   No gap holds a pass a change woke: a change that commits while a pass runs earns the one pass after it, which starts as soon as the running one ends, so a row stands at most the pass running when the event that moved it committed, a lease retry (`legionfacts.PassRetry`) and its own pass behind that event, from the moment the safe horizon can pass it.
   A row holds its issue's facts closed at the newest input they read and how fast each grows after it (`as_of`, `growth`), so a pass that computes an issue whose inputs did not move writes nothing, and a read closes each open part at its own clock (`legionfacts.Row.At`).
   A project the running build has not read whole is read whole once (`issue_facts_computed`).
@@ -2319,8 +2362,10 @@ A process that finds it held tries again
 
   - The reading takes no lease and runs in every process with the App's private key, since the own counts are each process's; a pass costs each installation one core call, the workflows read, and one more where the installation's repository is listed again, at its first pass and after GitHub answered the remembered repository 404; an installation whose listing gives no repository is read from that listing alone, one call a pass.
 
-- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends and clears the answer runs the going routes leave behind (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
+- The keyed writes' maintenance sweep (`api.RunMaintenanceSweep`, lease `suggestion-outcomes`, `api.MaintenanceSweepInterval`) deletes the `Idempotency-Key` rows past their 24 hours, ends the answer runs the going routes leave behind, states gone each run asked more than an hour ago and removes its rows (Answering a question, below), deletes the oldest search records past their 90 days with their opened hits, at most 1,000 a pass (Search, below), and then sends every delivery a process that died left owed (Keyed writes, below), once a minute across the processes:
   its pass records its period in `duty_passes` like the timers above, so the other process's tick inside a period already served skips.
+  Once it has ended the overdue runs, it reads the runs whose `going_requests` row is more than an hour old (`goingRunsPastTheHour`), and the `interaction` nodes of the source `going_requests`, not gone and more than an hour old, whose row a process of the release before deleted (`goingRowlessRuns`, through `graph_nodes_interaction_live`, migration `20261122230407`), each read at most 200 runs a pass (`goingGoneBatch`), and states each run's node gone and removes its rows in a transaction of its own (`goRunGone`).
+  It logs `dispatch: the going sweep stated the runs past the hour gone` where it did anything, with how many runs of the first read it stated gone (`runs_stated_gone`), how many runs' rows it removed (`rows_removed`) and how many nodes of the second read it stated gone (`rowless_nodes_stated_gone`).
   `DISPATCH_TEST_MAINTENANCE_SWEEP_INTERVAL` replaces the minute for an end-to-end test, and a deployment never sets it.
   No notification replaces this timer, which is why it is the one piece of maintenance that stayed one:
   a key passes its window by the clock alone, an answer run passes its own and a search record its 90 days by the clock too, and a delivery is owed because the process holding it died, which commits nothing to announce.
@@ -2329,7 +2374,7 @@ A process that finds it held tries again
 Outside these classes, the document compaction sweep (lease `document-compaction`) runs every hour from a tick at start whether or not NATS is configured.
 The display tree fill (lease `text-tree-fill`, `texttreefill.Run`) runs every hour from a tick at start and holds its lease for a whole pass, which stores a tree for every stored text that has none at this build's display-parser version.
 The outbox's publish scan is woken, never periodic (`outbox.Run`), and settlement resumption runs every minute.
-The block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms-decisions`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s, or every 2 s while one of their batches is full.
+The block index reconciliation (lease `block-index`) and the reference forms drain (lease `refs-forms-store`, `docs.Service.RunRefsFormsReconciliation`) each run every 30 s, or every 2 s while one of their batches is full.
 The repair of closed and reopened issues' asks (lease `issue-ask-repair`, Database migrations below) runs every 10 minutes after its boot pass.
 The leased loops record their passes and periods in `duty_passes`.
 The per-feature listeners (the delivery live hub, the event stream relay and the events outbox) keep their own connections and keep-alive pings.
@@ -2724,7 +2769,7 @@ In the same transaction, before it applies anything, the runner reads every row 
 The refusal names the version, what the database records and what the build's file is, and both ways out:
 
 ```text
-migrations refused, none applied: version 20261117022936 is recorded as 20261117022936_legion_current.up.sql sha256:<recorded>, and this build's file of version 20261117022936 is 20261117022936_legion_current.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it); if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say); a database that ran an edited schema migration is reset instead), add this line to 20261117022936_legion_current.up.sql, after the replaces lines it has (its first replaces line names the identity version 20261117022936 first shipped with): -- replaces: 20261117022936_legion_current.up.sql sha256:<recorded>
+migrations refused, none applied: version 20261117022936 is recorded as 20261117022936_legion_current.up.sql sha256:<recorded>, and this build's file of version 20261117022936 is 20261117022936_legion_current.up.sql sha256:<file>: if this database ran another branch's or an earlier commit's migration, or an edited schema migration, reset it (drop it, create it empty and let the server migrate it); if the edit is intended (a replaces line accepts this database as it is, so it is safe only when the edit changes no schema (a comment, say) or every later release supports both schema histories, as the edited file's header says and its tests show; otherwise a database that ran an edited schema migration is reset instead), add this line to 20261117022936_legion_current.up.sql, after the replaces lines it has (its first replaces line names the identity version 20261117022936 first shipped with): -- replaces: 20261117022936_legion_current.up.sql sha256:<recorded>
 ```
 
 A file whose replaces lines name other identities adds `, whose replaces lines name only <identity>` after its own.
@@ -2744,7 +2789,15 @@ What the operator does:
   A production database meets this refusal only on a rollback by hand to a release it never ran, one older than the release that first applied a migration it holds; roll back only to a release the database ran, as the auto-deployer does, which rolls back to the image that was running, and only when the deploy applied no version.
 
 - A file renamed, or edited on purpose in a way that changes no schema (a comment, say), whose schema the database already holds, takes the line the refusal names, alone on a line of its own and outside every literal; in a `-- pgmigrate:non-transactional` file it goes after the marker, which stays the first line, and the loader refuses a file whose marker stands on any other line, naming it, since such a file would run in a transaction.
-  A replaces line accepts the database as it is, so an edit that changes the schema takes none: a database that ran the earlier text would lack the edit's tables or columns, and is reset as above.
+  A replaces line accepts the database as it is.
+  An edit that changes the schema can take a replaces line only if every later release supports both schema histories.
+  In one history the database ran the earlier text, and in the other it ran the edit.
+  The edited file's header says how a release supports both, and its tests cover both histories.
+  Without that support, a database that ran the earlier text can lack the edit's tables or columns, so reset it as above.
+  `20261204090404_message_send_request_key` is such an edit.
+  Its new text creates `message_send_request_keys`, which holds a direct Send's request key.
+  Its first text added the column `messages.send_request_key` instead.
+  A database that ran the first text gets that table, and each key its column holds, from `20261206082611_message_send_request_keys_carry`, and keeps the column, which nothing reads.
   The first replaces line names the identity the version first shipped with, and a later line goes after the ones there, in their order; the next boot accepts the row as it is.
   The line names a `<version>_<name>.up.sql` of the file's own version and 64 lower-case hex digits, and the loader refuses the whole set, naming the file and line, for a line that begins `-- replaces:` and is written any other way, and for one that Postgres reads as part of a string literal, a dollar-quoted body or a continued string, where it would declare nothing.
   A line ending in a carriage return, as a file with CRLF line endings has, is read without it.
@@ -3475,6 +3528,12 @@ the release before this one reads `state = 'sent'`, and the wider index carries 
 Both censuses answer `0`: an index build and an index drop each refuse and rewrite no row.
 A failed concurrent build leaves an INVALID index of the new name on `message_deliveries`, which the runner drops with `DROP INDEX CONCURRENTLY` and builds again on the next boot, so one failed build stops no later boot.
 
+Migration `20261122230407_graph_nodes_interaction_live_index` creates `graph_nodes_interaction_live` on `graph_nodes (made_at)`, partial on the `interaction` kind, on every state but `gone` and on the `source` `going_requests`, the index the maintenance sweep reads the runs past the hour whose row is gone through (`goingRowlessRuns`, Background loops, above).
+The gone nodes grow with every question asked, so without the index that read is a scan of every interaction ever written, each minute; the index holds the runs not gone, about an hour of them, and its key is the moment the run was asked, which the read bounds an hour back and orders by (`api.TestTheSweepReadsOfTheRunsPastTheHourAreBounded` holds the read to it, in the plan Postgres builds for the sweep's values and in the generic plan a prepared statement settles on).
+It is built `concurrently`, outside the runner's transaction (`-- pgmigrate:non-transactional`), as every later index on `graph_nodes` is, and nothing depends on it; `20261122230407_graph_nodes_interaction_live_index.down.sql` is the by-hand script that drops it, after which that read scans `graph_nodes` again.
+Its census answers `0`.
+Migration `20261122230406_interaction_source` writes the `attribute` node `interaction/source`, kind `string`, the fourth of the interaction type's attributes, with its tuples and its `attribute_of` tuple to the `interaction` supertag, as `20261123174710` writes `words`, `ends_at` and `frame`, in literal rows; its census answers `0`.
+
 Migration `0142_item_blocks` creates the tables behind the blocks of a comment or message as graph nodes ("Reference graph" below):
 `comment_blocks`, `message_blocks`, `comment_block_texts`, `comment_block_state`, `message_block_state`, `comment_block_refs` and `message_block_refs`, each with a foreign key to `comments` or `messages` that cascades, with their indexes, among them the partial `comment_block_state_owed` and `message_block_state_owed` through which the block-index reconciliation reads what is owed.
 It adds the nullable `replies_to_block` to `comments` and to `messages`, a catalog change that rewrites and scans no row, with a partial index on each.
@@ -3890,7 +3949,7 @@ This release settles a source's row only in a transaction that indexed the sourc
 `refs.replaceRefs` after the block index the same write made before it, an ask's parts index after its question (`refs.PlanAskParts` queued with `ItemIndexing.SettlingForms`, and the question reconciled after the parts on a write that holds the parts alone, as an answer, a resolution and the block index of an owed ask do), a gone source's re-index and `refs.ForgetDocument` after their delete, and `rebuild-refs`' orphan sweep, which deletes the edges of every gone source and then what the queue holds for every gone source, in one transaction.
 A write that leaves the source's blocks for later settles nothing of this queue: `rebuild-refs`' re-index of each source, and a document version with no rendering, leave the source owed until this release's own block index of it, which a process of the previous release may otherwise take and write without these forms.
 So only a delete by a build that does not settle the queue, or a write of this release that left the blocks to its block index, leaves a source owed.
-The server drains the queue itself, in a duty of its own (`docs.Service.RunRefsFormsReconciliation`, lease `refs-forms-decisions`, `packages/envoy/AGENTS.md`), so the edges of these forms in text stored before this release, or rewritten by the release before it, appear with no edit and no command run.
+The server drains the queue itself, in a duty of its own (`docs.Service.RunRefsFormsReconciliation`, lease `refs-forms-store`, `packages/envoy/AGENTS.md`), so the edges of these forms in text stored before this release, or rewritten by the release before it, appear with no edit and no command run.
 
 Migration `20261126040000_refs_decisions_forms_owed` creates `refs_decisions_forms_owed (kind, id, enqueued_at)`, the queue of text owed an index with the reading of an issue's Decisions page this release adds
 — `dispatch://CORE-45/decisions` and the page's own link, `/issues/CORE-45/decisions` on the deployment's origin, which both name the issue, whose decision nodes the page reads —
@@ -3939,10 +3998,40 @@ Its census answers `0`: the one table it writes is `20261126040000`'s, which hol
 The duty that drains `refs_forms_owed` drains both queues too, one pass of each in a tick, the forms queue first, the live queue next and the bootstrap queue last, each with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=`);
 the tick waits 2 s when any pass was full and 30 s otherwise, and a pass that fails or is full never keeps another from running.
 Only the seed migration writes the bootstrap queue, so the first pass that runs without an error and leaves it empty ends its drain, which logs that once and reads the queue no more for the life of the process; a database whose seed found no text costs the duty that one read and count.
-Its lease has a new name, `refs-forms-decisions`, which the release before does not know: it drains `refs_forms_owed` under `refs-forms`, and a period one of its processes had served under that name would skip this build's pass, and with it the debt the relay writes here, until a period of its own.
-It reserves the one connection of the lease pool it reserved for `refs-forms` (`refs forms` in `cmd/dispatch/main.go`), so the pool is no larger.
+Its lease, `refs-forms-store`, is one no earlier build takes.
+A build that drains `refs_forms_owed` under `refs-forms` drains neither queue of the Decisions page.
+A build that drains it under `refs-forms-decisions` drains no store forms queue (below).
+Under a shared name, a period one of their processes served would skip this build's pass, which drains the debt the relays write.
+The duty reserves the one connection of the lease pool the forms drain holds (`refs forms` in `cmd/dispatch/main.go`), so the pool is no larger.
 During a roll a process of the release before still drains `refs_forms_owed` with the grammar it knows, so each row it takes is relayed here and indexed again by this build, which costs work and loses nothing.
 A row is re-indexed only while it holds the `enqueued_at` it was listed with, under the source's owner lock (`refs.StillOwed`, `docs.Service.indexOwedDocument`), so a write that lands between the listing and the lock leaves the row for the next pass.
+
+Migration `20261206140000_refs_store_forms_owed` creates `refs_store_forms_owed (kind, id, enqueued_at)`, the queue of text owed an index with the reference forms this release adds for a node the store names by its own id
+— `dispatch://lens/<uuid>`, `dispatch://risk/<uuid>`, `dispatch://constraint/<uuid>`, `dispatch://interaction/<uuid>`, `dispatch://lens_kind/<slug>` and a lens's finding, `dispatch://lens/<uuid>#b-<id>` —
+which the release before reads as no reference, so its index of a text that holds them deletes their edges: its block pass deletes every block edge outside its own pairs, whatever its kind.
+It has the columns of `refs_forms_owed` and the index (`refs_store_forms_owed_enqueued`), and no `scope` kind.
+It is a queue of its own because neither `refs_forms_owed` nor `refs_decisions_forms_owed` can hold this debt:
+the release before settles a source's row of the first as soon as it has indexed the text itself, in the transaction that deleted the edges, and clears the row that settle relayed into the second in the statement after it, so nothing in either says the text was indexed without them.
+A row stays in the new queue until a build that reads these forms has indexed that text itself.
+It creates a table and its index and touches no row, and the release before neither reads nor writes them; its census answers `0`.
+
+Migration `20261206140100_refs_forms_store_relay_trigger` relays each row a delete from `refs_forms_owed` removes into `refs_store_forms_owed`, whoever sends the delete, through one statement trigger over the deleted rows (`refs_store_forms_relay`) that keeps a row already owed as it stands.
+Only the row of a source that still exists is relayed, by `20261126040100`'s predicate, so a gone source owes nothing and the orphan sweep's own delete relays nothing.
+Every way the release before indexes a text ends in a delete from `refs_forms_owed`, and that release knows nothing of this queue, so it never clears the row the relay writes: the source stays owed until this release indexes the text with its own grammar.
+This release clears the row in the statement that follows its delete from `refs_forms_owed` in every transaction that indexes a source's whole text, the one that clears the Decisions page's queues, as one more delete of that statement (`refs.queueSettleSourceOwed`, `ItemIndexing.queueRecordIndexed` and `refs.ForgetDocument`), so a write of this release costs no statement more, only the insert and the delete of one row; `rebuild-refs`' orphan sweep clears the rows of every gone source.
+The duty that drains `refs_forms_owed` drains this queue too, one pass in each tick after the live queue of the Decisions page and before its bootstrap queue, with a cursor, a memo of the documents it found live ahead and a log line of its own (`queue=refs_store_forms_owed`), and it indexes each document with this build's own pass (`docs.drainFormsDocument`).
+The duty's lease, `refs-forms-store`, differs from the release before's, `refs-forms-decisions`, and from an older build's, `refs-forms`.
+A process of either build serves a period of its own forms duty without draining this queue.
+Under a shared name, this build's process would find that period served and skip its pass.
+So in a roll forward or back, the queue would wait while such a process kept serving each period first.
+
+Under its own name, each build's duty serves its own periods.
+It runs on the one connection the lease pool reserves for the forms drain.
+Both builds can then take one source in one period, which costs work and loses nothing.
+This build re-indexes a row only under the source's owner lock, and only while the row holds the `enqueued_at` it was listed with (`refs.StillOwed`).
+After a rollback to the release before the relay keeps writing a row for each source that release settles, which the next release drains.
+`create trigger` takes `SHARE ROW EXCLUSIVE` on `refs_forms_owed`, which both builds' writes of a text insert into, so the migration waits for each writer of the table, within the runner's lock timeout, and is tried again;
+it holds that table's lock alone, for milliseconds, and touches no row; its census answers `0`.
 
 Migration `20261102110000_artifact_document_roles` gives `artifacts` a nullable `role`, `verification` for the document an issue holds as `verification.md` and `plan` for its `plan.md`, null for every other document.
 The upload route sets it from the slug when it creates the row and never changes it, as `is_primary` never changes, and the Verification and Plan tabs find their document by it rather than by reading names back.
@@ -5071,9 +5160,9 @@ It records the read sequence that snapshot saw, the highest `graph_tuples.seq` i
 It reads that sequence inside its own transaction, so the sequence names the commit every count it prints answers, and not the end of the log when the census finishes.
 The summary line after the kinds prints it last, `census: store rows_checked=<rows> differences=<differences> read_seq=<seq>`, in plain digits where the counts carry thousands separators, since it is a position to hold against `graph_tuples.seq` and not a count.
 
-For each projected kind it counts the nodes the store holds at any state but `gone` against the projection rows, in both directions, and reports each difference by its cause and by the row it was found at:
-a row naming no node, a row naming a node the store does not hold, a row naming one the store holds `gone` — which is the separate assertion that no gone node holds a projection row — a row whose shared fields disagree with its node's, and a node no row projects, named with the state it is at (`a live node no row projects`).
-A state a later release adds, such as `proposed`, is a node a row projects as one at `live` is, so a build of this release reads no difference for it during a roll or after a rollback.
+For each projected kind it counts every node whose `state` is not `gone` against the projection rows, in both directions, and reports each difference by its cause and by the row it was found at.
+A node at `proposed`, `settled` or `overtaken` is a node a row projects as one at `live` is (cybermonklabs/legion#4193), so a move between those values reads as no lost node.
+The differences are a row naming no node, a row naming a node the store does not hold, a row naming one the store holds `gone` — which is the separate assertion that no gone node holds a projection row — a row whose shared fields disagree with its node's, and a node no row projects, named with its state (`a live node no row projects`, `a proposed node no row projects`).
 The shared fields are digested rather than printed, and for the three projected kinds they include the tuples that answer the row, read as the store reads a current relation (the newest tuple per kind and far end, kept while it asserts), and not the node row alone:
 a row that names its node is answered from the tuples by `graph_edges`, `refs.Edges` and `refs.BacklinkCounts`, so a missing or retracted tuple takes a link out of every read while each node row still stands.
 A comment's `created_at`, `author`, the artifact its `anchor` names, the artifact its `artifact_id` names and the author `graphstore.AuthorOf` reads off `author` are held against its node's `made_at` and `made_by` and its current `anchored_to`, `owned_by` and `authored_by` tuples.
@@ -5082,11 +5171,20 @@ A block that states no parent at all digests differently from one the document h
 The kinds are:
 
 - `comment` against `comments`, `block` against `document_blocks` and `block_ref` against `block_refs`, the three kinds a table projects, whose counts the report prints.
-  A `block_refs` row is one link out of a block and its node is that block's, so several rows share one node: that kind's node side is every live block node that states a link now other than its `in_document` and `part_of`, whether a row names it or not, and every row of a block is held, as the set of links that block's rows name, against every such link its node states now, so a link with no tuple, a tuple with no row and a link out of a block no `block_refs` row names are all read.
+  A block of a lens's finding, a block node whose id begins `lens/`, is in neither block kind: no document holds it and no table projects it.
+  A `block_refs` row is one link out of a block and its node is that block's, so several rows share one node: that kind's node side is every block node not `gone` that states a link now of a kind `refs.IndexBlocks` writes into `block_refs`, whether a row names it or not, and every row of a block is held, as the set of links that block's rows name, against every such link its node states now, so a link with no tuple, a tuple with no row and a link out of a block no `block_refs` row names are all read.
+  Those kinds are `mentions` and the name of every `block[]` attribute node the store holds, at any state (`refs.BlockRefKindsSQL`), but a decision's `shaped`, `from_ask` and `decided_by`, read inside the census's own snapshot rather than from the schema the process installed: a build older than the store installs no attribute above its version, and an attribute node stated `gone` is installed by none, while the `block_refs` rows of that kind stand until their documents are indexed again.
+  A tuple of any other kind out of a block — its `in_document` and `part_of`, or one another writer states of it, such as a requirement's `constrained_by` — is in neither side of `block_ref`.
   A block whose address is past the store's address bound (`graphstore.MaxAddressBytes`, which `refs.MaxBlockNodeBytes` is), and a `block_refs` row whose far end is past it, are no node and no tuple of the store by design, and both sides leave those rows out.
 
+- `interaction` against `going_requests` and `frame` against `going_events`, a run of the command bar and its frames (cybermonklabs/legion#4193).
+  A run's digest is the row's `author`, `project`, `words`, `created_at` and `ends_at`, the `source` `going_requests`, which no column of the row holds and the row side states as that constant, and the author `graphstore.AuthorOf` reads off `author`, against the node's `made_by`, project, `words`, `made_at`, `ends_at` and `source` and its current `authored_by`.
+  A `going_events` row is one frame and its node is its run's, so several rows share one node, as with `block_ref`: each row of a run is held, as every frame its run's rows hold - each its sequence, name and data as `graphstore.FrameValueSQL` writes it - against every `frame` value the node holds; the node side is every interaction that holds a frame value.
+  A run is readable for one hour; then the sweep states its node `gone` and removes its rows, and a run whose rows a process of the release before deleted an hour old is a node the sweep and the backfill state `gone`: a gone node no row projects, which is no difference.
+  A deployment can hold no run, so a census that checked zero rows of either says so on the kind's line and refuses nothing for it; a corpus seeded with runs is held to its counts by its own driver.
+
 - `person`, `session`, `role` and a role's page, which no table projects.
-  Their row side is the actors and sessions the projected tables and the delivery records name: the people and sessions `comments.author` names as `graphstore.AuthorOf` reads an actor, the sessions `comment_deliveries` and `message_deliveries` recorded reaching, and the roles `comment_deliveries.target`, `messages.target` and `issues.route` address now, with one page per role.
+  Their row side is the actors and sessions the projected tables and the delivery records name: the people and sessions `comments.author` and `going_requests.author` name as `graphstore.AuthorOf` reads an actor, and those the `made_by` of each lens, finding, risk and constraint that holds an asserted `authored_by` names the same way (`graphcensus`'s `reasoningAuthored`; a node written on the shared bearer, or by a pod on a session its body names, names that session, so the session is on both sides, and a node whose `made_by` names only a workload states none, so that workload is on neither), and of each run at `gone` that holds one, whose row the sweep removed an hour after it was asked or a process of the release before deleted (`goneRunsAuthored`), the sessions `comment_deliveries` and `message_deliveries` recorded reaching, and the roles `comment_deliveries.target`, `messages.target` and `issues.route` address now, with one page per role.
   A role's row side also holds every role an event of the log ever addressed: the `route` of every `issue.created`, `issue.updated` and `issue.closed` event, the `target` of every `message.created` and `message.answered` event, and the `target` of each mention a `comment.created` event names.
   A node is history and never goes, so an issue routed to one role and then re-routed to another still owes the first its node and its page, and the census reads the route history the events hold rather than only the current route.
   The publisher writes a role's node and its page from those same fields of each event it publishes, whether or not it routed anything to the role: a route an agent's write sets, which wakes nobody, a targeted message's role, which no route reaches, and a role a comment mentions on an issue routed elsewhere.
@@ -5097,11 +5195,18 @@ The kinds are:
   An address past the store's bound is no part of the store on purpose: a role name longer than the bound is no node and no page, a comment anchored to or owned by a document whose `ref_key` is longer states no such tuple, and a session named past it is no node either.
   The census leaves each such address out of both comparisons and counts it as a class of its own, reporting the count as `addresses_past_bound` on the kind's line rather than as a difference, in both directions.
 
+- The visibility and the state of each node of the kinds `interaction`, `lens`, a finding (a `block` node whose id names its lens), `risk`, `constraint` and `lens_kind`, one kind each, `<kind>_visibility_state`.
+  No table projects these, and a node's row is the projection of its own base-attribute tuples, so the row side is the store's own record: for each node that states either attribute, the newest `visibility` tuple and the newest `state` tuple, against the row's `visibility` and `state` columns, both ways.
+  A column with no tuple behind it, a tuple whose node has no row and a column that differs from its newest tuple are each a difference, named by the node's kind and address and by the attribute, the digest carrying each attribute's name and its value's md5; an `interaction` at any visibility but `author`, and a `lens_kind` at any but `project`, are differences too, whatever their tuples say.
+  A node whose newest state is `gone` is held to its row at `gone`, as every other kind is.
+  A deployment can hold none of these, so zero rows of one refuse nothing.
+
 - The project of every node: `issue`, `artifact`, `ask`, `message`, `comment` and `block`, the kinds whose node names the project a read of it is limited by (`graphstore.Node`'s `Project`), or, for an object no project owns, the parties it is between (`Parties`).
   Each row of those kinds is held to what its node must carry, by the rule its writer follows (`graphcensus.scopedRows`): an issue's project; a document's project, or its conversation's session for a conversation's file; an ask's and a comment's issue's project, else its document's, else that document's conversation; a message's issue's project, or, on no issue, the parties of its thread's root (`graphstore.ThreadParties`: who wrote the root, and the session it was sent to); a block's document's.
   It prints one line per kind, `census: project kind=<kind> rows=<n> missing=<n> gone=<n> differs=<n> unscoped=<n> orphaned=<n>`: a row whose node the store does not hold, a row whose node is gone (a node at any other state, a later release's `proposed` included, is there) or is another row's, a row whose node names another project or other parties than the row's, a row whose node names neither, and a node no row stands behind.
   A second line per kind, `census: project past_bound kind=<kind> addresses=<n>`, counts its rows whose address is past the store's bound - a document whose `ref_key` is, a block whose address is, a comment on such a document - which no writer projects; they are in no count of the first line and no finding, as the store lines' `addresses_past_bound=` are.
-  `gone` and `orphaned` are read for an issue, a document, an ask and a message, whose rows only their own creates write and only a document's removal deletes; the store census above reads both directions for a comment and a block.
+
+- `gone` and `orphaned` are read for an issue, a document, an ask and a message, whose rows only their own creates write and only a document's removal deletes; the store census above reads both directions for a comment and a block.
   A document the removal can take - one of an issue that is not its spec, plays no role and is a document - gives up its address to the next document of that issue and name, so a node there may be an earlier row's: the census reads the newest state statement a create, removal or backfill made as this row's only when the row's own `artifact.created` caused it, or when it is at the sentinel and the row has no such event; a later release's mark is passed over.
   Every release appends that event for such a document, so no shared time makes an earlier row's statement read as a later one's.
   Every other document keeps its address while the store holds it, and a node not `gone` is enough for it; not all of them record an `artifact.created` of their own (`issue.created` records a spec, and a conversation's upload appends no event).
@@ -5116,7 +5221,7 @@ The kinds are:
     An address past the store's bound is left out, as its writer leaves it out of the store.
 
 - The tie kinds of decisions, readings and asks, each but `ask_answer` held triple by triple — the triple of holding node, tuple kind and far end — so a tuple that reaches the wrong node is a difference and not a count that still matches:
-  `shaped`, `from_ask` and `decided_by` against `block_refs`, each row as the triple of the node it names (`node_kind`, `node_address`: a decision's block node, or for an ask block's `shaped` the ask's node), its kind and its far end, against every such tuple a live node states now;
+  `shaped`, `from_ask` and `decided_by` against `block_refs`, each row as the triple of the node it names (`node_kind`, `node_address`: a decision's block node, or for an ask block's `shaped` the ask's node), its kind and its far end, against every such tuple a node not `gone` states now;
   `followed_by` against `ask_followers`, `ask_parent` (the ask's `part_of` and `owned_by`) and `ask_anchor` (its `anchored_to`) against `asks`, each marked row by the ask's node;
   `reading_parent`, the `document_blocks.parent_block_id` of every reading's node against its `part_of`;
   and `ask_answer`, which sets each marked ask row's answer, selection, answer time and answerer beside the `answer`, `selected` and `answered_at` values and the `answered_by` and `decided_by` its node holds now, character for character (a selection is compared as the labels its JSON holds).
@@ -5130,14 +5235,14 @@ The kinds are:
   The writers of decisions, readings and asks are read once a run, in one statement, and bound into every statement that reads the person and session rows, as the roles are; `backfill-graph-store` reads the same definition in its own statement.
 
 - `graph_edges` against the store, for each of those ties it answers, each a kind of its own named after the tie with `_edge` and printed with `table=graph_edges` on the line a kind held triple by triple prints: `shaped_edge`, `from_ask_edge`, `decided_by_edge`, `followed_by_edge`, `ask_parent_edge` and `ask_anchor_edge`.
-  Each row is an edge the view answers out of a block or ask node not `gone`, read node by node with the view probed by the node's kind and id, as the triple of that node, the kind and its far end, against every such tuple a live node states now, so an edge the view answers to the wrong far end reads as a row no tuple states, `difference at graph_edges block:<block> shaped -> block <address>: a row no tuple states`, beside the tuple it no longer answers.
+  Each row is an edge the view answers out of a block or ask node not `gone`, read node by node with the view probed by the node's kind and id, as the triple of that node, the kind and its far end, against every such tuple a node not `gone` states now, so an edge the view answers to the wrong far end reads as a row no tuple states, `difference at graph_edges block:<block> shaped -> block <address>: a row no tuple states`, beside the tuple it no longer answers.
   No arm of `graph_edges` answers a reading's `part_of` or an ask's, so `reading_parent` has no such kind and `ask_parent_edge` holds an ask's `owned_by` alone; `ask_answer` is values, which the view answers none of.
   An edge an old arm answers from an `asks` or `ask_followers` row that names no node — one a process of the release before wrote, or one the ask's writer leaves unmarked because a document it names is past the store's bound, while it writes the ask's node all the same — is no row of these kinds, as that row is none of the kinds above: `ask_parent_edge` and `ask_anchor_edge` count the asks past the bound as `addresses_past_bound`, and `followed_by_edge` the followers past it.
   A deployment holds none of these kinds until somebody writes one, so one with no row and no tuple is no refusal, as a tie kind's is.
 
-- `copied_from`, `moved_to` and `removed_by`, which no table projects, on `census: store-only kind=<kind> tuples=<n> unresolved=<n> left_out=<n>` lines: how many the store states now, how many of those reach a far end that does not resolve — a `copied_from` to a live ask node, a `moved_to` to a block a `document_blocks` row holds, at once or through at most seven more `moved_to` tuples, so a citation of its near end resolves within the eight a resolver follows (`graphstore.MovedTo`), or to a live ask node, as a `copied_from` does, which ends the chain (the heading of a section that cites an answered ask a person removed), and a `removed_by` to a person node — and how many reach a far end in a document that still owes its block index, which holds no row yet for a block its latest version holds and which the census leaves out.
+- `copied_from`, `moved_to` and `removed_by`, which no table projects, on `census: store-only kind=<kind> tuples=<n> unresolved=<n> left_out=<n>` lines: how many the store states now, how many of those reach a far end that does not resolve — a `copied_from` to an ask node not `gone`; a `moved_to` to a block a `document_blocks` row holds, at once or through at most seven more `moved_to` tuples, so a citation of its near end resolves within the eight a resolver follows (`graphstore.MovedTo`), or to an ask node not `gone`, as a `copied_from` does, which ends the chain (the heading of a section that cites an answered ask a person removed); a `moved_to` from a document's address, which the pre-mortem conversion writes from the document it retires, to the lens it wrote in the document's place, not `gone`, where that move stops; and a `removed_by` to a person node — and how many reach a far end in a document that still owes its block index, which holds no row yet for a block its latest version holds and which the census leaves out.
   An unresolved far end refuses the census; a count does not, and neither does a far end left out.
-  The read takes the three kinds' tuples through `graph_tuples_current`, an index of the store's own set, rather than reading `graph_tuples` whole: it walks every block and ask node that states a relation, one probe of that index per node, and reads each one's tuples of the three kinds through one more probe.
+  The read takes the three kinds' tuples through `graph_tuples_current`, an index of the store's own set, rather than reading `graph_tuples` whole: it walks every block, ask and document node that states a relation (a `moved_to` leaves a block, or the address of a document the pre-mortem conversion retired), one probe of that index per node, and reads each one's tuples of the three kinds through one more probe.
   A writer states these kinds without stating the node they leave, so the walk reads the nodes off the log rather than off `graph_nodes`.
 
 - The restore of answered asks to their specs, before it moves anything, over the work `graphcensus.ReadRestoreWork` finds: each answered `question` ask whose row names its issue's spec and whose block the spec does not hold as an ask block (it returns under its old address), and each ask block a decisions document holds, whatever its ask's state (it moves into the spec), leaving out a document that still owes its block index.
@@ -5152,7 +5257,7 @@ The kinds are:
   Neither line refuses the census: the returning set counts before the restore by design, and a citation of the moved set is a finding the driver that watches it holds to zero.
 
 It passes only when it checked more than zero rows of every kind it covers and found zero differences in both directions, and every store-only far end resolves.
-A total over the kinds is no such proof: two empty sides of one kind agree, so a kind that checked no row prints `census: store kind=<kind> checked no row` and the verdict refuses naming it, but for a tie kind of decisions, readings and asks that holds no row, no node and no unmarked row.
+A total over the kinds is no such proof: two empty sides of one kind agree, so a kind that checked no row prints `census: store kind=<kind> checked no row` and the verdict refuses naming it, but for a tie kind of decisions, readings and asks that holds no row, no node and no unmarked row, and for a kind a deployment can hold none of (a run, its frames, and each `<kind>_visibility_state`), whose line adds that it refuses nothing.
 A database that is not a store of this build holds no kind to read: where `graph_nodes` does not exist, or a migration this binary embeds is not yet applied (an earlier release's store, before this build migrates it), the census prints `census: store absent (<reason>)` and refuses, since it read nothing; with `--sizing` it runs the growth pass all the same and exits 0.
 
 Two writes can state one fact twice by design and nothing reads wrong for it — a tuple at the `source_event` sentinel is outside both repeat keys, and the backfill writes every fact it cannot date from a row's own event at that sentinel — so the census counts nodes and projection rows, and of a kind held triple by triple each relation the store states now once, never tuple rows.
@@ -5170,7 +5275,7 @@ Where a write states facts beyond its node, each such fact is a term of its own,
 
 - `asks-child`, the child that moves decisions, readings, asks and their answers: an ask's `answer_state`, question, options, `authored_by`, `anchored_to`, `owned_by` and `part_of` the document holding its block that `ask.opened` states, and what its other `ask.*` events state, an edit, an answer with its `answered_by` and `decided_by`, a resolution and the retraction a reopen makes of it, and a follower; a Keep; an ask block copy's `copied_from` (`ask_copy`), an ask node's `invalid` reason and its retraction (`ask_invalid`, over `block.invalid`), and a person's `removed_by` of an answered ask's block and its retraction (`ask_removal`); a moved block's `moved_to` (`block_move`, assumed, since the decisions step's conversion writes them once over a backlog no table dates); and an agent's decision and its reading.
 
-- `lenses-child`, the child that moves interactions, lenses, lens kinds, constraints and risks: an interaction and its frames, a lens and its finding blocks, a lens kind, a constraint and a risk.
+- `lenses-child`, the child that moves interactions, lenses, lens kinds, constraints and risks: an interaction and its frames, a lens and its finding blocks, a lens kind, a constraint and a risk; and a retired pre-mortem document's `moved_to` to the lens the pre-mortem conversion writes in its place (`document_move`, assumed, since the conversion writes it once a document over a backlog no table dates).
 
 Each term a table can count is read from tables that exist before this branch's first migration, so the growth pass runs on a database the store does not exist in yet, which is where R4 takes its readings; there the census prints `census: store absent` and passes on the growth pass alone, which refuses nothing.
 No such table holds a block's parent, so the moved parents are counted by parsing each version the block index indexed in the window beside the one it indexed before, placing the blocks as `refs.PlaceBlocks` places them, and matching the two versions' blocks by their text, since a version's markdown names no paragraph's id; blocks of one document with equal text are matched in document order, so that term is exact except there, and its share line carries `versions_read=` and `versions_unreadable=`.
@@ -5216,6 +5321,12 @@ Once every row of a kind the store can hold names its node, the run reports that
 It then gives every role the census's row side names, in a row now or in an event, and that has no node its node, its page and the page's `part_of` the role, as the publisher writes them for the events it publishes: the publisher writes none for an event it published before it wrote roles, so without this pass every role an older database names is a census difference.
 The input is the census's own role row side, so the roles the pass gives a node are exactly the roles the census holds to one; each role's node is caused by the first event that named it, or by the sentinel for a role only a row names, and a role that already holds both nodes is left alone.
 The report counts them on its `kind=role` line, and `remaining=` is how many roles the census names still lack a node or a page.
+
+It then mends what a process of the release before writes of a run of the command bar during a roll and after a rollback: it records a run with no `interaction` node, appends a frame with no `frame` value, and deletes a run an hour old, row and frames, leaving its node.
+Each is found by an anti-join, row by row, and not by a marker, and each run is written in a transaction of its own under the frame path's lock order, read again under its locks: a run with no node gets it from its row through `graphstore.WriteRun`, with a `frame` value of every frame (`kind=interaction`); a frame whose run holds no `frame` value of its sequence gets one, after the run's node row (`kind=frame`); and an interaction whose row is gone is stated `gone` (`kind=interaction_gone`).
+Run it after a roll that crossed this release, and after a rollback to the release before and back, then `envoy-dispatch census --store`.
+The same pass gives each run recorded before this release its node, with a `frame` value of every frame its row holds, since no migration writes a run's node.
+It also retracts each `prevented_by` a process of the release before left asserted at a check it dropped or at a check of a document it retired, which that release retracts nowhere, and counts them on its `kind=prevented_by_retracted` line.
 
 It then writes a live node for every issue, document, ask and message written before its kind's writer wrote one, or created by an earlier build at an address whose node is gone, or whose node names neither a project nor parties, and gives every comment and block node written before a node named its project that project, or its conversation's party.
 Each pass walks only the rows its marker does not mark - a node not `gone` naming a project or parties for an issue, a document, an ask and a message, whose rows name no node in a column of their own, and for a document the removal can take such a node whose newest create, removal or backfill statement is the row's own (as the census above reads it), and the node's own `project_key` and `parties` for a comment and a block - and writes the marker in the transaction that states the facts, so a second run writes nothing.
@@ -5305,15 +5416,23 @@ The migration's census answers `0`: the two tables are new and hold no row at de
 That release also writes an issue, a document, an ask and a message with no node, a file it uploads to an agent's conversation appends no event at all, and its removal of a document states nothing, so the node this build wrote for it stands behind no row.
 So the tick records in its cursor's row that its build owes the object pass (`block_index_event_cursors.object_nodes_owed_at`, in the statement that moves the cursor) and then runs it, on four kinds of tick.
 One is a tick that finds a process of another build serving, and the first tick that finds none after one did (`block_index_event_cursors.another_build_seen`, which each tick writes in the same statement), whichever process of the build runs it.
-Another is a tick whose events create a row with no node or remove a document whose node still stands (`graphcensus.EventsOweObjectPass`): `issue.created`, `artifact.created`, `ask.opened`, `message.created`, `message.answered` or `artifact.removed`; the two builds share one block-index lease, so a process of that release whose ticks come first in each period can hold every period while it serves, and this build's next tick then finds it gone and its rows named only by their events.
+Another is a tick whose events create a row with no node or remove a document whose node still stands, or name the address of a document on whose node a lens that is not `gone` stands stale (`graphcensus.EventsOweObjectPass`): `issue.created`, `artifact.created`, `ask.opened`, `message.created`, `message.answered` or `artifact.removed`; the two builds share one block-index lease, so a process of that release whose ticks come first in each period can hold every period while it serves, and this build's next tick then finds it gone and its rows named only by their events.
 That read takes only the rows those events name, through their unique keys: 2 to 3 ms over 50 events and 8 ms over 1,000 at production's row counts.
 The others are each process's first tick with a proven horizon, since a process that starts may follow a release that wrote while none of this build's ran, and a tick once 10 minutes have passed since the process's last pass finished.
 A pass a tick runs before any horizon is proven, while another build serves, is not the process's pass: no cursor row records it, so the first tick with a proven horizon still owes one, which reads what the other build did after it.
 A file uploaded to an agent's conversation appends no event, so such a file waits that long and one tick at most for its node, and the census names it `missing` meanwhile.
 The pass writes, through the backfill's own batch, the node of every row its marker does not mark (`graphcensus.WriteOwedObjectNodes`, which reads rows, not events), and states gone every document node the census reads as `orphaned` at an issue's address (`graphcensus.StateOrphanedGone`), as this build's own removal states it: the node as it stands, gone, under that release's own `artifact.removed` event, stated by the block-index tick, so the store keeps every statement it held and a removed document's history is the same whichever build served the removal.
+The sweep states nothing beneath the document's node `gone`: a document any release removes holds one empty version, whose index holds no block, so what stands under its node is the lenses invoked on it, which are stale, with what stands under each, and the stale sweep below takes those `gone`.
+
+A lens on a document, or on a block of one, records the row of that document: every write that places the lens there, the invoke and a move under a new parent alike, states in its own transaction the `artifacts.id` of the row the `artifacts` table holds at the document's address as the write runs - for a block, the address before the `#` of the block's id, and never the node the block stands under - a value of the lens, `artifact_id` (`graphstore.AttributeArtifactID`, which migration `20261123174710` declares on `lens` beside `verdict`), and a move off a document retracts it.
+The rule sits in the store's write of the lens's `part_of` tuple (`queueLensArtifactIDs`, beside the pointer check `QueueWrite` and `QueueCaused` plan), so no route places a lens without it, and the arms of a spliced write refuse a lens's `part_of` (`refusePointersInArms`); a write that places a lens on a document at whose address no row stands, one queued behind a removal under the issue's owner lock, is refused (`graphstore.ErrNoDocumentRow`), which the lens route answers `409 NODE_GONE`, naming the document by its `ref_key`.
+A lens is stale where no row with its recorded id stands at its document's address - the row is gone, or another row stands there - and every node whose `part_of` walk reaches a stale lens is stale with it (`refs.StaleSQL`, the one test of it, which the predicate of the lens, finding, risk and constraint kinds binds beside each read's test of `state <> 'gone'`).
+Every read answers a stale node as it answers a `gone` one, `404 NOT_FOUND` by its address and absent from every list, chain and count, and every write on one or under it is `409 NODE_GONE`; a lens on a retired document, or on a block a version removed, is not stale, since the row stands.
+So whatever build removed a document, and whatever build made a row at its address since, no read answers the removed document's lenses.
+After the orphan sweep the tick states every stale lens `gone` in the store, each with its whole `part_of` subtree, whatever the state of the node at its document's address, in one transaction of its own (`graphcensus.StateStaleLensesGone`, which opens it), and `DELETE /api/v1/artifacts/{id}` states the stale lenses on the removed document's node `gone` the same way, after the row's delete, in the transaction that deletes the row (`refs.StaleLensesOn` and `graphstore.WriteState`).
 So a roll leaves no project-owned row without its node and no such node without its row, with no second `backfill-graph-store` and no other command run by hand.
 No writer of this build commits a node before its row: each writes it in the transaction that writes its row, and the pass writes one only for a row that stands under the owner locks it takes; the sweep takes the issue's owner lock, then the node's row, and reads under that lock whether a row stands, so a create that commits a row meanwhile keeps its node.
-A tick writes at most 4 batches and states at most 20 nodes gone, and a kind that fails holds back neither the other kinds nor the sweep; a pass that fails or stops with work left keeps the debt, which only a pass that finishes clears, so whichever process of the build holds the lease next runs it again, and the tick's line carries `object_nodes=` and `orphans_gone=`.
+A tick's pass writes at most 4 batches and its sweep states at most 20 orphaned document nodes `gone`; neither bound covers the stale lenses, which the tick states `gone` with their whole subtrees in one transaction however many there are; a kind that fails holds back neither the other kinds nor the sweep; a pass that fails or stops with work left keeps the debt, which only a pass that finishes clears, so whichever process of the build holds the lease next runs it again, and the tick's line carries `object_nodes=`, `orphans_gone=` and `stale_lenses_gone=`.
 A row whose node the store holds in another project, live or gone, which no writer makes since a node's project never moves, is left by the pass and the backfill alike while every other row is written; it holds back no debt, the tick logs it at error, and the census names the row for a person to read.
 Such a row, and a row between a party the store refuses, spends none of the 4 batches and opens no transaction: the pass leaves it before it writes the batch it falls in, and each pass reads it again, two index reads for each 200 of them.
 The pass reads the four tables whole and the document nodes through `artifacts`' and `issues`' unique keys: at production's row counts (2,000 issues, 4,000 documents, 8,000 asks and 6,000 messages, a tenth of `dispatch-seed --scale 1`'s) a write pass with nothing to write took 97 to 190 ms and the orphan read 7 to 8 ms, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s, and 30 to 35 ms.
@@ -5343,6 +5462,26 @@ It is safe to run again at any time, after a rollback as well: every pass walks 
 The pointer pass skips a link whose block's node the store does not hold or holds `gone`, read off `graph_nodes` and not off the block's `document_blocks` row, which is `graph_edges`' own test of the tuple arm: a link stamped against a gone node would answer from neither arm.
 So a run interrupted anywhere carries on from where it stopped, and a run over tables whose every row names its node writes no node, no tuple and no node column (`TestASecondBackfillWritesNothingOverMarkedRows`).
 It migrates the database first, as the other backfills do, and exits 1 when it skipped a row or left one naming no node.
+
+### Adding a lens kind
+
+`envoy-dispatch lens-kind-add --id <slug> --words <text> --source <text> --reference <text>` adds one lens kind with its source; the usage text is in the command (`lens_kind_add.go`).
+It writes, in one transaction through `graphstore.AddLensKind`, the `lens_kind` node `dispatch://lens_kind/<slug>` with its words, a `constraint` node holding the source and its reference, and the one `constrained_by` tuple between them, the shape the seed of migrations `20261123174710` and `20261123174720` writes.
+An id the catalogue holds is refused, exit 1, and nothing is written; every server answers the new kind on its next `GET /api/v1/schema/blocks` and takes it on a lens's `has_kind`, with no restart and no block schema version moved.
+
+### Converting a pre-mortem
+
+`envoy-dispatch premortem-convert --issue <KEY> --artifact <slug> --prevented-by <file> [--dry-run]` converts the pre-mortem document `<slug>` of issue `<KEY>` into nodes, against `DATABASE_URL`, in one transaction, as the server's own credential (`api.PremortemConverter`); the usage text, the map file's format among it, is in the command (`premortem_convert.go`).
+It runs `api.ConvertPremortem` (`internal/dispatch/api/premortem_convert.go`), the one conversion, which `POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` runs too, and prints its report as JSON.
+The conversion first takes, in one `events.LockOwnerRows` call, the issue's owner lock, the issue owning the document, and the owner lock of the document of every check its lines name (`lockReasoningOwners`), the lock a retirement and the index pass that marks a block `gone` take first, so neither can commit between its read of a check and its commit.
+It reads the document's newest version, appends a `moved_to` tuple from the document's address, kind `artifact` at its `ref_key`, to the lens it is about to write, and retires the document through `docs.RetireDocument`, the one retire path, with the reason `converted into the pre-mortem lens <lens address>`: the document leaves its issue's document list, takes no new text (`409 DOCUMENT_RETIRED`), and one `document.retired` event records it, which the route publishes once its transaction commits and which reaches every server's stream from the commit when the command writes it.
+Nobody runs a retired document's checks, so the retirement retracts, in its transaction and under that event, each `prevented_by` tuple the store asserts at a block of the document (`retiredPreventions`), and the store refuses any `prevented_by` to one after it.
+Then it writes through `writeReasoningNodes` at no event one lens of kind `pre-mortem` under the issue, whose verdict is the document's verdict followed by its two closing sections, "What a world-class implementation looks like" and "The smallest first slice that proves the model", word for word, and under it one risk for risk 0 and each numbered risk, each with its heading, its early warning and its prevention and a `prevented_by` tuple to each check its line names, a check of any issue of the issue's project.
+Its old address then answers the lens: `GET /api/v1/references?to=<the document's address>` names the lens as its node, as a moved block's old address names the block it moved to, and the references read of an issue whose content links to the document's address (`GET /api/v1/issues/{key}/references`) holds the lens as a member of `kind` `lens` at the lens's `address`, whose `artifact` is the retired document; both read the tuple through `block_moved_to`, which migration `20261117042519_block_moved_to_lens` widens to a document's address and its lens.
+`GET /api/v1/block-links` takes its two documents by id and reads no address, so it follows no move: a retired document keeps its row, its versions and its blocks, and the links to them read as before.
+A line of any other shape, a number the document does not hold, a number twice, a risk the document holds with no line, and an address that names no `check` block that is not `gone` are refused, exit 1, naming the line, and nothing is written; so is a document that is none, holds no verdict, risk or closing section, or was retired by anything but a conversion.
+A line naming a check of another project, a check of a retired document, or a check of the document being converted, which the conversion has retired by the time it writes the risks, is refused by the store's rule on `prevented_by` (`graphstore`'s `pointerRules`) as the write runs, exit 1, naming the line, its risk and the check by its address, with `--dry-run` as without it, and nothing is written: the document stays unretired.
+`--dry-run` runs every write in a savepoint it rolls back and prints what the conversion would write, with no address; a document whose address carries a `moved_to` tuple already is reported converted, naming its lens, and nothing is written.
 
 ### The type migrations of the block schema
 
@@ -5389,12 +5528,24 @@ It renders a block's `in_document` as the `part_of` to its document the view has
 the tuple's `at` is the row's `created_at` and its `legacy_source_seq` the row's `source_seq`.
 No other kind the store writes is an edge of this view — `authored_by`, `delivered_to`, `held_by`, the alias tuples, `attribute_of`, and a session's or a page's `part_of` — and a `part_of` whose source is a block is left out too, since the view has no block-to-block row and a top-level block would otherwise be rendered twice.
 
+Migration `20261126050002_graph_edges_asks_and_store_class` (cybermonklabs/legion#4193) is that child's one statement of the view.
+It re-states the arm list of `20261125163553_graph_edges_asks` (cybermonklabs/legion#4173) with one class more in the tuple arm, `store`, which joins no projection row: `changed_by_run`, `has_kind`, `triggered_by`, `constrained_by` and `prevented_by` out of any node, and `part_of` and `authored_by` out of an `interaction`, a `lens`, a `risk` or a `constraint`, the relations the store holds with no table behind them.
+The class is tested before the block-reference class, so a requirement block's `constrained_by` is not looked for in `block_refs`; every other row keeps its class, a comment's `authored_by` and a session's, a page's or a block's `part_of` stay out of the view, and `refs.TupleKinds`, which the announcer writes, lists the seven kinds beside the earlier ones.
+
+It also adds one arm over the current tuples: every relation of the class `store` out of a finding of a lens — a block node whose id names its lens, `lens/<uuid>#<block id>` — answered with the literal from_kind `lens_block`, the kind the read registry and every reference know a finding by, at the finding's own id, by the tuple arm's own rules.
+The tuple arm's class `store` leaves out a tuple out of such a block, so no relation is answered twice; no finding exists before this release writes one, so the arm drops no row a build of the release before reads, and the read registry maps the predicate of `lens_block` onto the store's `block` row at that id.
+
+The two changes are one migration because a migrate pass applies each file in its own transaction, in version order, and applies a file below a version the database already holds: a re-statement from an arm list without `20261125163553`'s would leave a database already at `20261125163553` without the `node_kind is null` tests on the two `asks` arms and the `ask_followers` arm and the tuple arm's cases for an ask's relations, which a live build reads, until a later file put them back.
+
+Migration `20261126050007_graph_edges_store_class_last` is the view's last restatement: the arm list of `20261125163554_graph_edges_asks_and_tuple_arm_filter`, whose tuple arm keeps only the kinds it renders before its `distinct on` sorts them, with `20261126050002`'s class `store` and its `lens_block` arm.
+From empty a database runs `20261120122700_graph_edges_tuple_arm_filter`, then `20261125163553` and `20261125163554`, then `20261126050002` and then `20261126050007`, so it runs `20261126050007` after both `20261125163554` and `20261126050002` and ends on its definition, the arm list a later migration re-states from.
+
 Each row decides which arm answers it: each of the four old arms answers only the rows of its own table whose `node_kind` is null, and the tuple arm answers an edge of those kinds only while the projection row that names it carries its node — the `document_blocks` row of the block for `in_document`, the `block_refs` row of the pair for a pointer or a mention, and the `comments` row of the comment for `anchored_to` and `owned_by`.
 One transaction writes both sides of a row — the writer that states a row's tuples names its node on the row — so the view answers each row exactly once, at every point of the backfill and not only at its end, and a row a previous release wrote during a roll, a row written after a rollback and a block past `refs.MaxBlockNodeBytes` each keep their answer from the old arm.
 The join is what keeps a rollback whole, since a build of the previous release retracts nothing in the store: a row it deletes leaves its tuple standing and answers from neither arm, and a row it deletes and writes again with no node answers once, from its old arm.
 The arm also answers no row for a node whose current `state` is `gone`, the test the backfill's pointer guard takes too, and a pointer a version dropped is retracted in the same statement that deletes its `block_refs` row.
 `refs.BacklinkCounts` moves the same four arms the same way, each reading its own table for the rows that name no node and the tuples, through the same join, for the rest, so a count and the list behind it cannot disagree.
-A pointer's allowed targets come from the attribute node once the store answers it (`block_pointer_targets`), read as `pmdoc/schemanodes.Read` installs the schema: through the current `attribute_of` tuple and from a live attribute node, so a change to an attribute's `targets` reaches every link of that attribute with no pass over documents nobody edits.
+A pointer's allowed targets come from the attribute node once the store answers it (`block_pointer_targets`), read as `pmdoc/schemanodes.Read` installs the schema: through the current `attribute_of` tuple and from an attribute node that is not `gone` (migration `20261116081010_block_pointer_targets_present` replaced the function's test of `state = 'live'` with that one and nothing else), so a change to an attribute's `targets` reaches every link of that attribute with no pass over documents nobody edits.
 The reads of the `block_refs` rows themselves, a document's links out (`refs.Edges`) and `refs.BlockLinks`, make the same test of a row that names its node (`refs.blockRefListed`), so no reader lists a link another hides; a row that names no node keeps the `to_types` its index copied.
 `TestGraphEdgesLosesEveryArmOverAMovedKind` reads the arm list back out of the catalogue and reads the whole view, the previous release's view over the same rows and each arm on its own before the backfill, after it, beside rows a previous release wrote and after a rollback that deletes and rewrites rows, with every backlink count and the store census beside them.
 
@@ -5444,14 +5595,14 @@ A tab of an issue that is a view of the issue, as the dashboard's pages file (`p
 The name of a typed block's `block[]` attribute is an edge kind too:
 each block the attribute points at is an edge of that kind from the typed block (migration `20261101144855`, Database migrations above).
 `GET /api/v1/references?to=<ref>` lists everything that points at a node and `?from=<ref>` everything it points to, cross-project.
-A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (`nodeRegistry`, `refs/graph.go`, names the kinds it knows).
+A row whose other end is a node kind the running build does not know (a newer build's, read during a rolling deploy) is left out of every list and every count that build serves (`nodeRegistry`, `refs/visibility.go`, names the kinds it knows).
 The migration refuses to run when an ask or comment anchor carries a non-uuid `artifact_id`.
 
 Each block of a document is a node of the graph too (migration `0121`).
 Its reference is the document's with `#b-` and the block's id, percent-encoded as `encodeBlockId` (`@legion/contracts`) writes it:
 `dispatch://KEY/spec#b-<id>`, `dispatch://KEY/artifact/<slug>#b-<id>` or `dispatch://PROJECT/artifact/<slug>#b-<id>`.
 Text cites a block only while its id holds at most 256 bytes decoded (`text.MaxBlockIDBytes`), and any node only while its target id, the id its edge is stored under (`text.TargetID`:
-an issue's key, a document's `<KEY or PROJECT>/<slug>`, a document block's `<KEY or PROJECT>/<slug>#<id>`, a comment's or message's block's or an ask's part's `<item kind>/<item id>#<id>` (`ask/<ask uuid>#<part id>`), an ask's, a comment's or a message's id), holds at most 2048 bytes (`text.MaxTargetBytes`), since `refs` and `block_refs` hold it in B-tree keys and neither a slug nor an item id has a bound of its own:
+an issue's key, a document's `<KEY or PROJECT>/<slug>`, a document block's `<KEY or PROJECT>/<slug>#<id>`, a comment's or message's block's, an ask's part's or a lens's finding's `<item kind>/<item id>#<id>` (`ask/<ask uuid>#<part id>`, `lens/<lens uuid>#<id>`), an ask's, a comment's or a message's id, and an interaction's, a lens's, a risk's or a constraint's uuid or a lens kind's slug), holds at most 2048 bytes (`text.MaxTargetBytes`), since `refs` and `block_refs` hold it in B-tree keys and neither a slug nor an item id has a bound of its own:
 text citing past either is written with no edge.
 The bounds decide only what the graph indexes.
 Every write is taken whatever the length of a block id it names (a seeded spec, an upload, an `insert`, a rebuild, an accepted suggestion, a browser's edit);
@@ -5507,6 +5658,10 @@ a reply to a comment names a block of that comment, whether or not the comment's
 A reference to a part no current revision of the ask holds is `404 NOT_FOUND` `no part "<part>" in ask <id>`.
 An ask any build writes is owed a part index (`20261101143212`'s trigger on `asks`), which the same block-index reconciliation drains.
 
+A node the node and tuple store addresses by its own id carries no issue key in its reference, since where it stands is a `part_of` tuple and a move changes no address:
+`dispatch://interaction/<uuid>`, `dispatch://lens/<uuid>`, `dispatch://risk/<uuid>` and `dispatch://constraint/<uuid>`, the uuid in lowercase as the store writes it, `dispatch://lens_kind/<slug>`, and a lens's finding, `dispatch://lens/<uuid>#b-<id>`, which takes no pin, since a lens records no revision of its findings (`text.ParseRef`, and the dashboard's reader, both held to `DISPATCH_TEXT_REFERENCES`).
+The dashboard has no page for any of them, so no renderer links one, and a read answers a node of such a kind only once the build registers that kind in `nodeRegistry`, as for every kind (above).
+
 ```bash
 DATABASE_URL=postgres://... envoy-dispatch rebuild-refs
 ```
@@ -5524,14 +5679,17 @@ a session id holding a `/`, `?`, `#` or whitespace names nothing.
 `graph_edges` has no structural edge for such a file (no `attached_to`, since it belongs to no issue):
 it appears in the graph through the mentions that cite it.
 
-Every node the graph reads carries six facts, whatever its kind:
-`made_by` and `made_at` (who made it and when), `changed_by` and `changed_at` (who last changed its own text or fields and when, its maker while nothing has changed it since), `parent` (`{kind, id, ref?}`, the node it belongs to, `id` that node's own id) and `parent_version` (the version of that parent it belongs to:
+Every node the graph reads carries eight facts, whatever its kind:
+`made_by` and `made_at` (who made it and when), `changed_by` and `changed_at` (who last changed its own text or fields and when, its maker while nothing has changed it since), `parent` (`{kind, id, ref?}`, the node it belongs to, `id` that node's own id), `parent_version` (the version of that parent it belongs to:
 for a document's block its changed version, for a comment's block its changed revision;
-for an ask or comment written on a document the version its anchor names, for a block ask the version that first held its block, for an approval request the version it named when it opened, else the version current when it was written).
+for an ask or comment written on a document the version its anchor names, for a block ask the version that first held its block, for an approval request the version it named when it opened, else the version current when it was written),
+and `state` and `visibility`, the node's state (`live`, `gone`, `proposed`, `settled` or `overtaken`) and who reads it (`project`, or `author` for a node reserved for its author, which its author alone reads), as the node and tuple store holds them, and `live` and `project` for a node the store holds no row of.
 A reply that names a block is part of that block.
-A fact Dispatch never recorded is `[]` for an actor list and `null` otherwise:
+A fact Dispatch never recorded is `[]` for an actor list and `null` for a time, a parent or a version, and `state` and `visibility` always hold a value:
 a component's makers are never recorded and its times only from this release on, a document block's maker, and a block ask's version, are known only when the block is in the document's first version or Dispatch indexed the version before the one that first held it, and a comment block's making time is not known for a block found at the first indexing of a comment already edited by then (each kind's loader, which `nodeRegistry` in `refs/visibility.go` names, reads its sources).
 A session's facts are the ones its row in the node and tuple store records: its maker and its making time, with `changed_by` and `changed_at` equal to them, since the store records no later change, and no parent (`loadStoreNodes`, `refs/graph.go`).
+A node's `kind` is one of the kinds a read of the graph answers, the kinds the server's read registry holds a loader for (`refs.ResolvableKinds`), and the OpenAPI document closes `GraphNode.kind` over them, so a reader that meets a kind it does not know, a newer build's, skips that node.
+The registry's `supertag` and `attribute`, the block schema's nodes, have a predicate and no loader, so no answer carries a node of either kind and the enum leaves them out.
 Migrations `0130`-`0134` (Database migrations above) add what the facts read:
 the version current when an unanchored comment or ask is written on a document, recorded at insert and filled for the rows already stored, and `component_facts`, which every import keeps.
 `dispatch read` prints the facts of the node it reads on a `Node:` line, before `Referenced by:`.
@@ -5924,12 +6082,42 @@ An answer is cut at 120 words with `cut`, one the model wrote no text for at all
 
 A run has 30 seconds, and that window belongs to the record:
 `going_requests.ends_at` is written by the `POST`, never held as a timer in the process running the answer.
-A pod that dies mid-run therefore stores no terminal frame, and the next reader on any pod ends the stream itself with `error` `ANSWER_DID_NOT_ARRIVE`, as the maintenance sweep does for a run nobody reads (Background loops, above), which also deletes a run an hour old.
+A pod that dies mid-run therefore stores no terminal frame, and the next reader on any pod ends the stream itself with `error` `ANSWER_DID_NOT_ARRIVE`, as the maintenance sweep does for a run nobody reads (Background loops, above).
+A run is readable for one hour, by its `going_requests` row's `created_at` (`contracts.GoingRequestTTL`), as in the release before;
+then the maintenance sweep states its `interaction` node `gone` and removes its `going_requests` and `going_events` rows, and the node, its `words`, its `frame` values and every tuple into it, a `changed_by_run` among them, stay in the store, read by nobody: its address and its stream answer it as a run nobody holds, and no edge names it (`sweepGoingRequests`).
+The sweep takes a run's interaction node row first and then its `going_requests` row, the order every frame takes them in, and deletes no row of `graph_nodes` or `graph_tuples`;
+a run with no node yet gets its node from its row first and is stated `gone` with it, and the sweep states `gone` too the node of a run whose rows a process of the release before deleted an hour old during a roll or after a rollback, as `envoy-dispatch backfill-graph-store` does.
+A frame of a run the sweep removed finds no run and stores nothing.
 At that moment the running answer, a reader and the sweep may each try to end one run, so the table settles which of them does rather than whichever is first:
 `going_events` carries a partial unique index over the run for a terminal frame name, every terminal write is an insert that does nothing on a conflict, and the writer that loses reads the stored frame and reports that one.
 So a reader sees exactly one ending, never two and never none.
 
+A run is a node of the store (cybermonklabs/legion#4193), and its two tables are that node's projections.
+The `POST` writes, in its one transaction, an `interaction` node at the run's own uuid, addressed `dispatch://interaction/<uuid>`, reserved for its author, made by the whole credential that asked and carrying the run's `words`, its `ends_at`, its `source`, `going_requests`, and its project, with its `authored_by` tuple and the author's own `person` or `session` node where that credential names one, and only then the `going_requests` row, whose `author` column is the node's `made_by`.
+Each frame is a transaction of its own:
+it takes the run's interaction node row `for no key update` first, so two frames of one run take sequences one after the other with no gap, and reads the next sequence in a statement of its own once it holds that row, one probe of the `(request_id, sequence)` key and one of the terminal index (`goingNextFrame`);
+then, in one round trip, it appends one `frame` value tuple of the node holding the frame as the jsonb text `{"data": …, "name": …, "sequence": …}` (`graphstore.FrameValueSQL`) and writes its `going_events` row; a row that conflicts rolls its value back with it.
+A run a pod of the release before recorded with no node gets its node from its row, with a `frame` value of every frame that pod stored, before this build writes its first frame of it (`graphstore.WriteRun`); `backfill-graph-store` writes the same of every run recorded before this release, and of every run and frame such a pod writes during a roll or after a rollback (Backfilling the node and tuple store, above).
+That frame writes the node under the run's `going_requests` row, which `graphstore.WriteRun` takes `for no key update`, and the node it writes no other transaction can see, let alone hold, until it commits; where another write committed the node first and another transaction holds it, a frame of the run or the backfill, the frame lets its transaction go and begins again, taking the node's row first (`lockGoingRun`), so no frame waits on a node's row while it holds the run's.
+The sweep, which holds a run's node row and then deletes the run's row, waits on the frame's hold of that row, so a frame that waited for the node there would wait on the sweep as the sweep waits on it; the restart is what keeps that from happening, and it costs the frame one more transaction.
+A read of the graph answers an interaction to the credential that asked it and to nobody else, with its words as its excerpt, cut at 240 runes as every edge's excerpt is, and under no issue, and a run whose author is nobody to nobody; a read of the run's own address, `dispatch://interaction/<uuid>` (`GET /api/v1/references?to=` or `?from=`), answers its words whole as the node's `text`, behind the same predicate.
+A read of that address answers the node's `frames` too, each `frame` value as `{sequence, name, data}` in sequence order, behind the same predicate; an edge at the run carries none of them, and no other kind of node carries the member.
+
+A write made for a run names the run in the `Dispatch-Going-Run` request header (`contracts.GoingRunHeader`), and `api.GoingCaller` sends it on every write it makes for its `Run`.
+`withinGoingRun` (`api/going_run_header.go`) reads the header once per `POST`, `PATCH`, `PUT` or `DELETE`, inside the project and session scope checks and outside the key layer: the run must be one the record holds, live (`now() < ends_at`, whatever frames it has stored) and the caller's whole credential's (`graphstore.NamesCredential` and `model.Actor.SameCredential`), and anything else, a header that is no uuid or is sent twice among it, answers `404 GOING_REQUEST_NOT_FOUND`, the stream's answer for a run nobody holds, before the write runs, so nothing is stored and no key is claimed.
+A repeat is answered before its run is checked: a `POST` or `PATCH` sent again under the `Idempotency-Key` of a write already answered is answered from that key, so a retry after the run has ended reads the write it made rather than the refusal.
+Where the run is refused and the key holds an answer (`requestKeyAnswersItself`), the request goes on to the key layer with no run, and that layer answers it from the key alone and never runs its handler (`answerRefusedRun`): the stored answer or the route's replay, `409 KEY_IN_FLIGHT` for a first request still running, and the refusal where the key no longer holds an answer, so no write is made for a run the check refused, and a refused request whose key holds nothing claims none.
+The key's digest holds the run header (Keyed writes, below), so a repeat that names another run, or none, is `422 KEY_REUSED`.
+A run the check admits rides on the request's context (`store.WithRun`), every write batch built on that context carries it (`store.NewWriteBatch`), and `graphstore.QueueWrite` and `graphstore.QueueCaused`, which `graphstore.Write` and `graphstore.Caused` run, append one `changed_by_run` tuple from each node the write marks changed to `interaction/<uuid>`, in the write's own transaction and under its own cause, once for each node and run: the comment a comment write creates, each block whose words a version adds, changes or restores and each it drops, the issue, document, ask and message nodes their creates make, the issue's node an issue's own `PATCH /api/v1/issues/{key}` writes when it changes any field (written for a run alone, restating the issue, under the `PATCH`'s own event), the ask whose answer state `asks.Settle` writes (an answer, a resolution, a decline, an issue's close or reopen), the ask a follow or an unfollow states its `followed_by` out of, the reasoning nodes, the node a pointer goes out of and the node whose state moves, and never an author's `person` or `session` node.
+An edit of an ask's words (`PATCH /api/v1/asks/{id}`) or of a comment's words (`PATCH /api/v1/comments/{id}`) writes no store node of its own, so for a run alone, and only when its words changed, it writes the ask's or the comment's node as the issue's `PATCH` writes the issue's, restating it under its own `ask.edited` or `comment.edited` event, and that node is marked; a comment whose row names no node is no node of the store, and its edit writes none.
+An edit of an issue message's words (`PATCH /api/v1/messages/{id}`, only when its words changed) and the delete of a comment or an issue message (`DELETE /api/v1/comments/{id}`, `DELETE /api/v1/messages/{id}`) write the post's row alone in the same way, so for a run alone each writes the post's node too, restating it under its own `message.edited`, `comment.deleted` or `message.deleted` event, and that node is marked; the delete leaves the node live, as it leaves the row in its thread.
+`DELETE /api/v1/artifacts/{id}` states the removed document's node gone and retracts each `changed_by_run` out of it, in the one write that states it gone (`removeArtifact`, under the document's owner lock), so a run counts no document that has gone, and a document made again under the same title, which takes the same node, names no run but its own.
+After it deletes the row, in the same transaction, it states every lens on the document gone - each is stale once the row it recorded is deleted (`refs.StaleSQL`) - with all that stands under each, at every depth, those the person may not see included, each with one state tuple the person writes: it reads the stale lenses on the document's node (`refs.StaleLensesOn`) and states them gone with all beneath each (`graphstore.WriteState`), as the block-index tick's sweep after its orphan sweep does for every stale lens (`graphcensus.StateStaleLensesGone`), so no lens on a document that is no more reads live with nothing to stand on.
+A write on a context with no run appends none, so the block-index reconciliation tick, which indexes a version of more than 2,000 blocks or one with no rendering out of its request, names no run.
+A document's settlement carries no run either (`docs.Service.settleRoomWithin`), even the one an issue's close runs on the closer's context before it closes (`settleIssueBeforeClose`): it saves what the room's writers left in it, so the asks it retracts or restores and the blocks it indexes name no run.
+
 The delete of a comment or an issue message whose text a run gave its model ends that run's stream for every reader after it, as the stream route's description in `GET /api/v1` says (`goingWithdrawal`, `internal/dispatch/api/going.go`).
+A read of the run's own address answers the same as the node's `frames`: the one withdrawal frame the stream writes, `error` with `ANSWER_WITHDRAWN`, at the sequence of the run's ending, or at the sequence its ending would take where the run has stored none, and none of the frames the run stored; the read writes nothing, and the two read one test of the delete (`graphstore.RunWithdrawnSQL`, `interactionFrames` in `internal/dispatch/refs/interaction_nodes.go`).
 
 ## Keyed writes
 
@@ -5973,7 +6161,7 @@ Each item below names a status and code, then its meaning.
 
 - The first answer, with `Idempotency-Replayed: ?1`
 
-  A repeat under a key whose first request finished, with the same method, route, path values, query, media type and body:
+  A repeat under a key whose first request finished, with the same run named in `Dispatch-Going-Run` (or none), method, route, path values, query, media type and body:
   the stored status, every header the first answer set and its body, and nothing runs again.
   What a repeat answers on each route, and when a kept answer is not replayed, is `IDEMPOTENCY_KEY_HEADER`'s description in `packages/contracts/src/dispatch-api-constants.ts`.
 
@@ -6688,6 +6876,38 @@ Each item below names a status and code, then its meaning.
   — fewer than 8 characters, or not hex — gets the answer it has always had.
   The ids this covers are an ask's, a comment's, a message's, a document's and a document block's;
   an id in a request body (`reply_to`, `ask_id`, `in_reply_to`) and the `artifact=` filters are read whole, since the programs that write them hold the whole id.
+
+- `400 INVALID_ATTRIBUTE_VALUE`
+
+  A write states a node's `state` at a value none of `live`, `gone`, `proposed`, `settled` and `overtaken`, or its `visibility` at one neither `project` nor `author`, a comment's `visibility` among them.
+  The message names the attribute, the value and the values it takes (`the node visibility "public" is none of project, author`); nothing is written.
+
+- `403 AUTHOR_NAMES_NOBODY`
+
+  A write asks for `visibility` `author` on a credential that proves no author, the deployment's shared bearer, whose every holder presents one value, so the node would be nobody's to read; nothing is written.
+  The going POST refuses the same asker `403 GOING_ASKER_NAMES_NOBODY`, and both decide by `graphstore.ProvesAuthor`.
+
+- `400 VISIBILITY_NOT_ADMITTED`
+
+  A write asks for `visibility` `author` on a node of a kind that takes no node reserved for its author, because not every read of that kind binds the visibility predicate: every kind but those the read registry flags (`authorOnly` on an entry of `refs.nodeRegistry`, which `refs` hands to `graphstore.AdmitAuthorOnly`), a comment among them.
+  The message names the kind (`the node kind comment takes no node reserved for its author, …`); nothing is written.
+
+- `400 VISIBILITY_WIDER_THAN_PARENT`
+
+  A write places a node every reader of its project may see under or on a node reserved for its author: a `part_of` tuple out of a node that is not reserved for its author at a lens, a finding, a risk or a constraint that is (`graphstore.ErrVisibilityWiderThanParent`, checked in the write's own transaction, whichever writer appends the tuple).
+  A lens invoked with `visibility: "project"` on such a node, and a risk written so under such a lens, are refused it; a write that names no visibility takes its parent's.
+  The message names the node the write drew and the node it would stand under or on, each by its `dispatch://` address; nothing is written.
+
+- `400 INVALID_POINTER`
+
+  A pointer tuple a write states is at a node its type rule does not allow: a `has_kind` other than from a lens to a lens kind, a `triggered_by` other than from a lens to a lens invoked before it, a `constrained_by` other than from a requirement block or a lens kind to a constraint, a `prevented_by` other than from a risk to a check block of the risk's own project in a document that is not retired, or a risk's `part_of` to anything but a lens of kind `pre-mortem`;
+  or a lens's `has_kind` is retracted with none asserted in its place.
+  The message names the tuple kind, the near end, the far end's kind and what the rule allows, for a check of another project both projects and the check by its address, for a check of a retired document the check by its address, and for a `triggered_by` both lenses by address; nothing is written.
+
+- `409 POINTER_ALREADY_ASSERTED`
+
+  A write asserts a second `has_kind` of a lens, which holds exactly one kind and is retargeted rather than given another, or retracts or moves the `pre-mortem` kind of a lens, which a pre-mortem keeps; a move to `pre-mortem` is taken.
+  The body is one for each case, whatever hangs under the lens, so it tells nothing of a risk the caller may not see; nothing is written.
 
 ## Document errors
 
