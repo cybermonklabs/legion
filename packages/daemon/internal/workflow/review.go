@@ -2245,15 +2245,27 @@ func (e *Engine) capAgents(ctx context.Context, tx pgx.Tx, issue record.Issue, w
 // capPromptTypes are the types of the steps whose agents the review round cap prompts (capAgents).
 var capPromptTypes = []plan.Type{plan.TypeImplementation, plan.TypeTesting, plan.TypeReview}
 
-// capWriters names each agent whose step has the type implementation by its claim's agent
-// (factAgent), the role's own where the token names none, including a deployment's own role.
+// capName is how the review round cap names to in its message and its prompt: the agent its claim
+// token names (factAgent) where that is a name of its step's role (claim.AgentOfRole: the role's
+// own or a numbered one), so two agents of one role stay distinct, and the role otherwise, as a
+// plan of one task names a keyed agent's step (record.PlanStep.RunsAsAgent).
+func capName(to capAgent) claim.Agent {
+	if agent := factAgent(to.role, to.token); claim.AgentOfRole(agent, to.role) {
+		return agent
+	}
+	return claim.RoleAgentName(to.role)
+}
+
+// capWriters names each agent whose step has the type implementation as the cap names it
+// (capName): its claim's agent where that is a name of its step's role, the role's own otherwise,
+// including a deployment's own role.
 // A round the cap counts returns the work to such a step (returnOf), so a task the cap prompts has one;
 // where its agent's claim could not be named (capAgents), the step is named by its type.
 func capWriters(agents []capAgent) string {
 	var writers []string
 	for _, to := range agents {
 		if to.typ == plan.TypeImplementation {
-			writers = append(writers, "the "+string(factAgent(to.role, to.token)))
+			writers = append(writers, "the "+string(capName(to)))
 		}
 	}
 	if len(writers) == 0 {
@@ -2263,14 +2275,14 @@ func capWriters(agents []capAgent) string {
 }
 
 // capPrompt is the prompt the review round cap sends each of agents (capAgents): the issue, the
-// task, the cap and the counted rounds, each agent's name (factAgent) and role topic, and the ask.
-// The name is the token's agent, or the role's own where the token names none. The agents of the
-// task's implementation steps (capWriters) record the list and close it with one final patch, and
-// every other agent reads that patch against the list.
+// task, the cap and the counted rounds, each agent's name (capName) and role topic, and the ask.
+// The name is the token's agent where that is a name of the step's role, and the role's own
+// otherwise. The agents of the task's implementation steps (capWriters) record the list and close
+// it with one final patch, and every other agent reads that patch against the list.
 func capPrompt(issue, task string, value, counted int, agents []capAgent) string {
 	topics := make([]string, len(agents))
 	for i, to := range agents {
-		topics[i] = fmt.Sprintf("the %s at `%s%s`", factAgent(to.role, to.token), notify.RoleTopicPrefix, to.token)
+		topics[i] = fmt.Sprintf("the %s at `%s%s`", capName(to), notify.RoleTopicPrefix, to.token)
 	}
 	return fmt.Sprintf("Task %s of %s reached review_round_cap=%d with %d counted review rounds, so Legion prompts each agent of the task's implementation, testing and review steps: %s. "+
 		"Talk to each other directly on Envoy, on those role topics, and agree on one list of every finding still open, each with its file, its line and what closes it. "+
@@ -2284,15 +2296,16 @@ func capPrompt(issue, task string, value, counted int, agents []capAgent) string
 // prompted (capPrompt), and "" where it prompted none. It names the task by the one rule the
 // message's own task sentence names it by (taskSentence): on a run with plan rows, which can hold
 // more than one task, and not on a run with none, which has no task to name. Each agent's prompt
-// names the task whatever the run (capPrompt). Each recipient is named by the token's agent
-// (factAgent), the role's own where the token names none, so two agents of one role stay distinct.
+// names the task whatever the run (capPrompt). Each recipient is named as the cap names it
+// (capName): the token's agent where that is a name of its step's role, so two agents of one role
+// stay distinct, and the role's own otherwise.
 func capPrompted(w Walk, agents []capAgent) string {
 	if len(agents) == 0 {
 		return ""
 	}
 	named := make([]string, len(agents))
 	for i, to := range agents {
-		named[i] = "the " + string(factAgent(to.role, to.token))
+		named[i] = "the " + string(capName(to))
 	}
 	of := ""
 	if taskSentence(w) != "" {
