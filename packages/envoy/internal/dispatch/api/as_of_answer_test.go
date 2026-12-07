@@ -41,6 +41,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	}
 	const project = "ASOA"
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": project, "name": "The answer at a cut"}, "alice")
+	publishGatedSteps(t, handler, project, []string{model.GatedStepSpec})
 	issue := asOfIssue(t, handler, map[string]any{
 		"project": project, "title": "Name the cut",
 		"spec": "# Spec\n\n- [x] Read the past.\n- [ ] Name the cut.\n",
@@ -59,6 +60,7 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	cut := databaseCut(t, database)
 	awaitDatabasePast(t, database, cut.Time())
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/asks/"+answered+"/answer", map[string]any{"selected": []string{"Yes"}}, "alice")
+	publishGatedSteps(t, handler, project, []string{model.GatedStepCriteria, model.GatedStepSpec})
 	asOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "- [x] A task the spec gained after the cut.\n"}},
 		"summary": "The spec after the cut",
@@ -94,6 +96,13 @@ func TestAPastTimeAnswerNamesItsCutAndItsAbsentFields(t *testing.T) {
 	}
 
 	read := decodeBody[map[string]any](t, response)
+	gate := decodeBody[struct {
+		ApprovalGate []model.ApprovalGateLine `json:"approval_gate"`
+	}](t, response).ApprovalGate
+	if len(gate) != 1 || gate[0].Step != model.GatedStepSpec || gate[0].ArtifactID == nil || *gate[0].ArtifactID != issue.PrimaryArtifactID ||
+		gate[0].Approval == nil || gate[0].Approval.State != "draft" || gate[0].Approval.LatestVersion != 1 {
+		t.Errorf("the issue at the cut gives gate %s, want just its spec as a version 1 draft", abbreviateValue(gate))
+	}
 	for _, member := range leftOut {
 		if value, given := read[member]; given {
 			t.Errorf("the answer at the cut gives %s as %v: a member it leaves out is omitted, never written", member, value)

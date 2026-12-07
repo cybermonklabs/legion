@@ -11,6 +11,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
@@ -39,14 +40,15 @@ const (
 // rollWindowRig is a listener's /v1 routes whose client dials dial (the server at url, or a relay
 // to it) and owns the stream a deployment of this build left there, which it leaves as it is, and
 // a raw JetStream context of the row's own on url, which plays the newer build and pulls the
-// session consumers as a session's relay does.
-func rollWindowRig(t *testing.T, url, dial string) (*sessionConsumerRig, natsgo.JetStreamContext) {
+// session consumers as a session's relay does. options are the client's own, applied after its
+// one stream copy (bus.WithReplicas(1)).
+func rollWindowRig(t *testing.T, url, dial string, options ...bus.ConnectOption) (*sessionConsumerRig, natsgo.JetStreamContext) {
 	t.Helper()
 	if bus.StreamCaptures(rollTopic) {
 		t.Fatalf("this build compiles a subject capturing %s; the rows need a topic only a newer build's subject captures", rollTopic)
 	}
 	deployNewerBuildsStream(t, url)
-	client, err := bus.ConnectOwningStream([]string{dial}, bus.WithReplicas(1))
+	client, err := bus.ConnectOwningStream([]string{dial}, append([]bus.ConnectOption{bus.WithReplicas(1)}, options...)...)
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
@@ -151,11 +153,30 @@ func TestAPublishOnATopicASubjectAddedInsideTheRereadGapCapturesIsNotRefused(t *
 //
 // Before that rule, a read that failed left the topic judged on the subjects the pod held, and the
 // route refused the publish 400 for a topic the stream stores.
+//
+// The read the relay leaves unanswered ends at its own bound, and the publish waits for that end
+// inside the route's budget. Its client's JetStream requests are held by the bus's own request
+// wait (bus.WithRequestWait(0) after heldClient's options): the unanswered read of the subjects
+// ends at the bus's 2 s (firstStreamSubjectsRead, nats.go's wait; subjectsRereadWait in
+// internal/bus), where with the give-up's wait the publish would wait until the give-up, and the
+// connect's stream ensure waits 10 s a try and is sent again until the server answers
+// (readAgain). heldClient's clock fires no bound armed on it before the give-up, and then moves
+// past every deadline still armed: the core publish's 5 s bound (publishBound), the start's hang
+// guard over the connect's stream ensure and over the three bucket opens the rig makes on this
+// connection (store.Open, session.OpenSessionRegistry), and the 10 s bound of each bucket read the
+// bus bounds itself (a handle's open, a read of the stream's state). That hang guard is the time
+// left to the give-up (startGuardAtGiveUp, from heldClient), so a server that answers no stream
+// ensure fails the row by name at the give-up. A stored publish's acknowledgement wait and each
+// pull's stall are held by heldClient's still fakes, and the route's budget by onStillClock: on
+// the machine's clock a loaded runner could spend the budget on the read's wait and fail the
+// publish before its flush, and here the row waits for the read's end and the server's answers
+// alone.
 func TestAPublishWhoseReadOfTheSubjectsGoesUnansweredIsNotRefused(t *testing.T) {
 	t.Parallel()
 	url := testnats.URL(t)
 	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.INFO."+bus.Stream)
-	rig, js := rollWindowRig(t, url, relay.URL())
+	rig, js := rollWindowRig(t, url, relay.URL(), heldClient(t, bus.WithRequestWait(0))...)
+	onStillClock(rig.deps, clocktest.New(time.Now()))
 	addStreamSubject(t, js, rollNewerSubject)
 	if rig.deps.client.DeployedStreamCaptures(rollTopic) {
 		t.Fatalf("the listener judged %s captured before reading the subjects again; the row needs the subjects it read before the newer build's start", rollTopic)

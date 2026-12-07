@@ -182,9 +182,10 @@ type SessionConsumers struct {
 	pullExpires, pullHeartbeat time.Duration
 	// pullClock is the clock every pull it starts marks the server heard on, times its stall by
 	// (SessionPull.take) and reads the minute of its line for a dropped message on
-	// (SessionPull.drop): nil, production's, is the real clock, and a test that holds a pull
-	// waiting across heartbeats, or moves past that minute, sets a fake it moves itself, so how
-	// long the machine takes decides nothing.
+	// (SessionPull.drop): the client's (WithPullClock), where nil, production's, is the real clock.
+	// A test that holds a pull waiting across heartbeats, or moves past that minute, sets a fake it
+	// moves itself, and a test of a program over this package a fake nothing moves, so how long the
+	// machine takes decides nothing.
 	pullClock clock.Clock
 	// logger is the logger the connection was opened with (ConnectSessionConsumers), the client's
 	// own where that was nil (sessionConsumersOn): where create and recordResumeFloorAt write
@@ -287,6 +288,7 @@ func sessionConsumersOn(client *Client, inactiveThreshold time.Duration, logger 
 		inactiveThreshold: cmp.Or(max(inactiveThreshold, 0), SessionConsumerInactiveThreshold),
 		pullExpires:       sessionPullExpires,
 		pullHeartbeat:     sessionPullHeartbeat,
+		pullClock:         client.pullClock,
 		// A caller that names no logger gets the client's, so the consumers' lines and the
 		// connection's go to one place: a caller that gave the client WithLogger gets that, and
 		// one that gave it none gets the client's fallback, which writes where slog.Default()

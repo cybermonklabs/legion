@@ -21,7 +21,7 @@ import {
   selectEditorText,
 } from "./editor";
 import { listTrigger } from "./filters";
-import { askCard, inboxPane, selectRow } from "./inbox-pane";
+import { askCard, inboxPane, inboxRow, selectRow } from "./inbox-pane";
 import { replyRowId } from "./inbox-threads";
 import { expectIssuePageDrawn, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -541,10 +541,12 @@ const DRIVERS: Partial<Record<DispatchWritingBox, Driver>> = {
       await expectRow(page, field, "inbox-thread-reply", "comment", () =>
         composerSend(page, "Reply", inboxPane(page)).click()
       );
-      // The box clears its draft once the reply lands, and the thread stays in the Inbox until it
-      // is dismissed. The message's row is selected only then, so no send of this box is still
-      // out when the row it belongs to is left.
-      await expect(field).toHaveValue("");
+      // The reply removes the row. Open it in Dismissed, where its own reply box is empty.
+      await expect(inboxRow(page, replyRowId(world.comment))).toHaveCount(0);
+      await page.goto("/?show=dismissed");
+      await selectRow(page, replyRowId(world.comment));
+      await expect(inboxPane(page).getByRole("textbox", { name: "Reply" })).toHaveValue("");
+      await page.goto("/");
       await selectRow(page, replyRowId(world.message));
       const onMessage = inboxPane(page).getByRole("textbox", { name: "Reply" });
       await expect(onMessage).toBeVisible();
