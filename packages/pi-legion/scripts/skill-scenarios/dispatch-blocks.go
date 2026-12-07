@@ -33,8 +33,9 @@
 //
 //	blocks   {schema, markdown, ids, listed, asks}: the blocks of markdown, a stored text, read as
 //	         Dispatch reads a stored version (pmdoc.ParseRendering), each block named by ids where
-//	         given, else by the block of listed that stands where it stands, else by its typed
-//	         block's id, else by a new id; then asks restored by the checkout's docs glue
+//	         given, else by the block of listed that stands where it stands, a table's rows and
+//	         cells by that block's rows (nameAs), else by its typed block's id, else by a new id;
+//	         then asks restored by the checkout's docs glue
 //	seed     {schema, markdown}: a new document's text, a filing's spec or an upload naming a new
 //	         document, as Dispatch seeds it (docs.SkillScenariosSeed)
 //	replace  {schema, document, markdown}: an upload over the held document
@@ -158,12 +159,14 @@ type document struct {
 	Asks     []docs.SkillScenariosAsk `json:"asks"`
 }
 
-// listedBlock is a block of a captured read of a document's blocks, as far as blocks names it.
+// listedBlock is a block of a captured read of a document's blocks, as far as blocks names it: its
+// id, its type, its range and, for a table, its rows and cells as that read lists them under it.
 type listedBlock struct {
-	ID   string `json:"id"`
-	Type string `json:"type"`
-	From int    `json:"from"`
-	To   int    `json:"to"`
+	ID    string            `json:"id"`
+	Type  string            `json:"type"`
+	From  int               `json:"from"`
+	To    int               `json:"to"`
+	Table *model.BlockTable `json:"table"`
 }
 
 // block is one block of a text: what GET /api/v1/artifacts/{id}/blocks lists of it before it
@@ -462,6 +465,7 @@ func blocks(req request) (answer, error) {
 // nameListed uses document order for a complete listing with the same type at every position:
 // server attributes can change rendered byte ranges without changing that correspondence.
 // A partial or structurally different listing names only exact type-and-range matches.
+// Each block it matches is named as its listed block (nameAs).
 func nameListed(tree *pmdoc.Node, listed []listedBlock) error {
 	_, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
@@ -483,9 +487,7 @@ func nameListed(tree *pmdoc.Node, listed []listedBlock) error {
 	}
 	if complete {
 		for index, offset := range offsets {
-			if id := listed[index].ID; id != "" {
-				byID[offset.ID].Attrs[pmdoc.BlockIDAttr] = id
-			}
+			nameAs(byID[offset.ID], listed[index])
 		}
 		return nil
 	}
@@ -493,16 +495,61 @@ func nameListed(tree *pmdoc.Node, listed []listedBlock) error {
 		kind     string
 		from, to int
 	}
-	named := map[place]string{}
+	named := map[place]listedBlock{}
 	for _, entry := range listed {
-		named[place{entry.Type, entry.From, entry.To}] = entry.ID
+		named[place{entry.Type, entry.From, entry.To}] = entry
 	}
 	for _, offset := range offsets {
-		if id, ok := named[place{offset.Type, offset.From, offset.To}]; ok && id != "" {
-			byID[offset.ID].Attrs[pmdoc.BlockIDAttr] = id
+		if entry, ok := named[place{offset.Type, offset.From, offset.To}]; ok {
+			nameAs(byID[offset.ID], entry)
 		}
 	}
 	return nil
+}
+
+// nameAs gives node the id entry lists it by, and a table the id entry's rows give each of its
+// rows and cells, where those rows agree with it (rowsAgree). Dispatch's blocks read lists a
+// table's rows and cells under the table and as no blocks of their own (pmdoc.TableRows, which
+// docs.documentBlocks puts on the table), so they are named here and not by the listing's order.
+// The paragraph a cell holds is named in no read of the blocks, and keeps the id the parse gave it.
+func nameAs(node *pmdoc.Node, entry listedBlock) {
+	if entry.ID != "" {
+		node.Attrs[pmdoc.BlockIDAttr] = entry.ID
+	}
+	if entry.Table == nil || node.Type != "table" || !rowsAgree(node, entry.Table.Rows) {
+		return
+	}
+	for index, row := range entry.Table.Rows {
+		held := node.Children[index]
+		if row.ID != "" {
+			held.Attrs[pmdoc.BlockIDAttr] = row.ID
+		}
+		for column, cell := range row.Cells {
+			if cell.ID != "" {
+				held.Children[column].Attrs[pmdoc.BlockIDAttr] = cell.ID
+			}
+		}
+	}
+}
+
+// rowsAgree reports whether rows, a captured table's, list every row of table at its index among
+// the table's children, each with as many cells as the row holds, each at its own row and column,
+// as pmdoc.TableRows places them.
+func rowsAgree(table *pmdoc.Node, rows []model.BlockTableRow) bool {
+	if len(rows) != len(table.Children) {
+		return false
+	}
+	for index, row := range rows {
+		if row.Index != index || len(row.Cells) != len(table.Children[index].Children) {
+			return false
+		}
+		for column, cell := range row.Cells {
+			if cell.Row != index || cell.Column != column {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func textAnswer(tree *pmdoc.Node, asks []docs.SkillScenariosAsk) (answer, error) {

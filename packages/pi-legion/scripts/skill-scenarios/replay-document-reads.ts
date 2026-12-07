@@ -77,10 +77,11 @@ export class ReplayDocumentReads {
   /** What the capture holds of document `id`'s live text (CapturedParse): its plain read of the
    *  text, else its `?blocks=true` read; and that read's markdown, read by the case's parser with
    *  each block named by the id the `?blocks=true` read gives the block that stands where it
-   *  stands (captured-reads.ts capturedListed), or its refusal. A captured read is the same all
-   *  run, so each is read once, and every reader of it meets the same block ids, the ids a block
-   *  the capture does not list is given being new each time the parser reads the text: a read of
-   *  its blocks before any write over it (`capturedBlocks`), its build for each write over it
+   *  stands, and a table's rows and cells by the ids that read lists under the table
+   *  (captured-reads.ts capturedListed), or its refusal. A captured read is the same all run, so
+   *  each is read once, and every reader of it meets the same block ids, the ids a block the
+   *  capture does not name is given being new each time the parser reads the text: a read of its
+   *  blocks before any write over it (`capturedBlocks`), its build for each write over it
    *  (replay-memory.ts `#capturedDocument`) and the pointer check (`#pointedDocument`). */
   capturedParsed(id: string): CapturedParse {
     let captured = this.#capturedParses.get(id);

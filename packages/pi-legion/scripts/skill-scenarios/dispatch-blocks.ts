@@ -133,7 +133,10 @@ const BlockTable = z.strictObject({
  *  writes onto it what the document's rows say of it (its id, its type, its range of the text's
  *  UTF-8 bytes, a typed block's attributes, a table's rows), the markdown in that range, and the
  *  ids of the blocks a table holds (`descendants`), whose anchored comments and asks that read
- *  counts as the table's (dispatch-blocks.go block, docs.SkillScenariosBlocks). */
+ *  counts as the table's (dispatch-blocks.go block, docs.SkillScenariosBlocks). A table's rows,
+ *  its cells and the paragraphs they hold are no blocks of that list: the route names a row and a
+ *  cell only under the table (`table`), and a cell's paragraph nowhere, since it answers no
+ *  `descendants` (model.ArtifactBlock DescendantIDs). */
 const ParsedBlock = z.strictObject({
   id: z.string(),
   type: z.string(),
@@ -277,13 +280,29 @@ const VersionRead = z.strictObject({
 });
 export type VersionBlocksRead = z.infer<typeof VersionRead>["version"];
 
+/** A captured table block's rows as Dispatch's blocks read lists them under the table
+ *  (model.BlockTable): each row's id and index, and each of its cells' id, row and column, which
+ *  `blocks` names the table's rows and cells by where they agree with the table
+ *  (dispatch-blocks.go nameAs). */
+export const ListedTable = z.object({
+  rows: z.array(
+    z.object({
+      id: z.string(),
+      index: z.number().int(),
+      cells: z.array(z.object({ id: z.string(), row: z.number().int(), column: z.number().int() })),
+    })
+  ),
+});
+export type ListedTable = z.infer<typeof ListedTable>;
+
 /** A block of a captured read of a document's blocks, which `blocks` names the block that stands
- *  where it stands by. */
+ *  where it stands by, and, for a table, its rows as that read lists them (`ListedTable`). */
 export type ListedBlock = {
   readonly id: string;
   readonly type: string;
   readonly from: number;
   readonly to: number;
+  readonly table?: ListedTable;
 };
 
 /** The tokens of a document the stand-in holds, which an edit's precondition is checked against:
@@ -638,9 +657,9 @@ export class DispatchParser {
   ) {}
 
   /** The blocks of `markdown`, a stored text: each named by `held.ids` where given, else by the
-   *  block of `held.listed` that stands where it stands, else by its typed block's id, else by a
-   *  new id; then `held.asks` restored by the checkout's own writer before rendering, or
-   *  Dispatch's refusal of the text. */
+   *  block of `held.listed` that stands where it stands, a table's rows and cells by that block's
+   *  `table`, else by its typed block's id, else by a new id; then `held.asks` restored by the
+   *  checkout's own writer before rendering, or Dispatch's refusal of the text. */
   blocks(
     markdown: string,
     held: {

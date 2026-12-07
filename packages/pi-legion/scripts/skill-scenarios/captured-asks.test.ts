@@ -465,7 +465,9 @@ test("node-only served builds retain captured text asks through edits and upload
 });
 
 // Catches asks anchored to blocks being hard-coded to zero, double-counted across reads, or
-// counted from inline metadata instead of the asks table's anchors.
+// counted from inline metadata instead of the asks table's anchors; and a table cell listed as a
+// block of its own, or named otherwise than the captured read lists it under its table, which
+// leaves the asks anchored to it off the table's count.
 test("block references count captured anchored asks in every state and include table descendants", () => {
   const build = repositoryParser();
   const source = "| Heading |\n| --- |\n| Value |\n";
@@ -473,8 +475,9 @@ test("block references count captured anchored asks in every state and include t
   const parsed = parser.blocks(source);
   if (isRefusal(parsed)) throw new Error(parsed.body.error);
   const table = parsed.blocks.find((block) => block.type === "table");
-  const cell = table?.descendants?.at(-1);
-  if (table === undefined || cell === undefined) throw new Error("table fixture has no descendant");
+  const cell = table?.table?.rows.at(-1)?.cells.at(-1)?.id;
+  if (table === undefined || cell === undefined || !table.descendants?.includes(cell))
+    throw new Error("table fixture has no descendant cell");
   const { reads } = fixture(build, source, []);
   const row = (id: string, state: string) => ({
     id,
@@ -489,10 +492,14 @@ test("block references count captured anchored asks in every state and include t
     row("answered-ask", "answered"),
     row("resolved-ask", "resolved"),
   ];
+  // Dispatch's read answers each block without the parser's `markdown` and `descendants`
+  // (model.ArtifactBlock), so the cell's id reaches the replay only under the table's rows.
   reads.push(
     capturedAnswer("/api/v1/artifacts/art-21/text?blocks=true", {
       markdown: source,
-      blocks: parsed.blocks,
+      blocks: parsed.blocks.map(
+        ({ markdown: _markdown, descendants: _descendants, ...block }) => block
+      ),
       asks: [],
     })
   );
@@ -500,8 +507,10 @@ test("block references count captured anchored asks in every state and include t
   reads.push(capturedAnswer("/api/v1/asks/answered-ask", { ask: asks[1] }));
   const writes = new ReplayWrites(reads, { at }, build);
   const blocks = read(writes, "/api/v1/artifacts/art-21/blocks");
-  expect(blocks.find((block: { id: string }) => block.id === cell).references.asks).toBe(3);
-  expect(blocks.find((block: { id: string }) => block.id === table.id).references.asks).toBe(3);
+  expect(blocks.map((block: { id: string }) => block.id)).toEqual([table.id]);
+  const listed = blocks.find((block: { id: string }) => block.id === table.id);
+  expect(listed.table.rows.at(-1).cells.at(-1).id).toBe(cell);
+  expect(listed.references.asks).toBe(3);
 });
 
 // Catches the proxy bypassing restoration for a text read that precedes every write.

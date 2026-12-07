@@ -6,12 +6,13 @@
  * (`blocksOf`). Each reads only what it is given.
  */
 import { capturedAsks, capturedEventObjects } from "./captured-lookups";
-import type { ListedBlock, ParsedText } from "./dispatch-blocks";
+import { type ListedBlock, ListedTable, type ParsedText } from "./dispatch-blocks";
 import { isJson, text, tokenOf } from "./replay-values";
 
 /** The blocks the capture's `?blocks=true` read of a document lists (`withBlocks`), each by its id,
- *  its type and its range, where that read is of `markdown`, the live text the stand-in holds; none
- *  where it is of another text. */
+ *  its type and its range, and a table by the rows and cells it lists under it (`ListedTable`),
+ *  where that read is of `markdown`, the live text the stand-in holds; none where it is of another
+ *  text. */
 export function capturedListed(markdown: string, withBlocks: unknown): ListedBlock[] {
   if (
     !isJson(withBlocks) ||
@@ -19,16 +20,17 @@ export function capturedListed(markdown: string, withBlocks: unknown): ListedBlo
     !Array.isArray(withBlocks.blocks)
   )
     return [];
-  return withBlocks.blocks
-    .filter(isJson)
-    .flatMap(({ id, type, from, to }) =>
-      typeof id === "string" &&
-      typeof type === "string" &&
-      typeof from === "number" &&
-      typeof to === "number"
-        ? [{ id, type, from, to }]
-        : []
-    );
+  return withBlocks.blocks.filter(isJson).flatMap(({ id, type, from, to, table }) => {
+    if (
+      typeof id !== "string" ||
+      typeof type !== "string" ||
+      typeof from !== "number" ||
+      typeof to !== "number"
+    )
+      return [];
+    const rows = ListedTable.safeParse(table);
+    return [{ id, type, from, to, ...(rows.success ? { table: rows.data } : {}) }];
+  });
 }
 
 /** How many of the comments the capture holds anchor to each block, by artifact id and then block
