@@ -2424,6 +2424,10 @@ Each record has its own transaction, so an unchanged record in the same form can
 An edited digest or a page made before this deploy gets `403 PAGE_TOKEN_INVALID` and decides nothing.
 The judge binds its approval or denial to the scope it read before its model call in the same way.
 A restricted member is refused before the scope check discloses anything about a profile.
+Each decision also commits only under the policy revision the brokers last committed: a pod whose
+policy is behind loads it once and decides again, and one still behind answers
+`503 POLICY_STALE`, naming the records the form decided and the ones it did not
+([Operate](/legion/broker/operate/#the-revision-fence)).
 
 A broker that signs nobody in, `BROKER_SIGNIN=off`
 ([Operate](/legion/broker/operate/#a-broker-that-signs-nobody-in)), serves no such page, so no

@@ -243,6 +243,18 @@ On Google that costs two metadata reads per differing source, in addition to the
 While replicas disagree, the head can alternate with each catch-up operation and each flip is audited.
 Google states no maximum convergence time; the driver's six-hour `ListLag` is its chosen anchor window.
 
+Every decision, reuse and release runs in a transaction that reads that head for share first and
+compares its revision, profile generation and both digests with the set the operation captured, and
+holds the lock through its writes; a grant end the policy calls for commits under it or not at all.
+A process that finds the head moved loads once and runs the operation again; one still behind, or
+whose generation or configuration cannot reach the head, answers `503 POLICY_STALE` and commits
+nothing.
+Approvals and releases also refuse with `POLICY_STALE` when the head's shared full validation is
+600 seconds old or more, or absent; creation, reuse and denials keep every other check but not that
+bound.
+`broker_policy_age_seconds` reports that validation's age, or `NaN` when it is not this process's
+revision or cannot be read.
+
 `envoy-broker policy-head` reads that head and its revision in one read-only transaction and
 prints the head's identity on one RFC 8785 line, the object a `broker: policy revision` line
 holds as its `identity` field: `identity_version` 1, `revision`, `snapshot_digest`,
