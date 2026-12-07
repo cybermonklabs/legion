@@ -20,15 +20,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
 )
 
-// passRetry is the schedule of a repository's next pass after a pass that did not complete, and
-// of its next check-token mint after a failed one, read by the failures before it
-// (passRetryAfter): 5 s after the first, doubling to a minute.
+// passRetry is the schedule of a repository's wait after a pass that did not complete, or after a
+// failed check-token mint or installation lookup that GitHub named no wait for, read by the
+// failures before it (passRetryAfter): 5 s after the first, doubling to a minute.
 var passRetry = retry.Backoff{Base: 5 * time.Second, Cap: time.Minute}
 
-// passRetryAfter is how long a repository waits, failures being the failures before it: after a
-// pass that did not complete, with failures failed passes of the same input before it, until its
-// next pass is due (finishPass), and after a failed check-token mint or installation lookup that
-// GitHub named no wait for, until its next mint (boundMintFailure).
+// passRetryAfter is passRetry's wait with failures failures before it.
 func passRetryAfter(failures int) time.Duration {
 	return passRetry.Ceiling(failures + 1)
 }
