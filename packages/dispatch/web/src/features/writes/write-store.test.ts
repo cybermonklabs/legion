@@ -15,13 +15,16 @@ import { answerSends, type SendAnswers } from "../../__tests__/send-answers";
 import { api } from "../../__tests__/shared-api";
 import {
   ApiError,
+  createApiClient,
   NetworkError,
+  type ReadAdmission,
   RequestTimeoutError,
   type WriteBounds,
   type WriteRequest,
 } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
 import { reachable, routeOf, unreachable } from "../../api/reachability";
+import { readerOf } from "../../api/read-purpose";
 import {
   KEYED_SEND_ATTEMPT_MS,
   OneRequestPerWriteError,
@@ -1190,6 +1193,71 @@ test("two writes answered 401 at once while the sign-in check is out are each re
       expect(attempts).toEqual({ first: 2, second: 2 });
       expect(await first).toMatchObject({ status: 401 });
       expect(await second).toMatchObject({ status: 401 });
+    } finally {
+      stop();
+    }
+  });
+});
+
+// A write answered 401 holds its next attempt on the sign-in check it asks for again
+// (`askSignInAgain`), and no write waits for the browser's budget of background starts, so that
+// check is the person's read. Here the budget lets no background read start at all, as where the
+// browser's storage refused it: the check is sent at once and names `interactive`, and the write
+// lands on its next attempt.
+test("a write answered 401 reads the sign-in check again as the person's read, past a budget that admits nothing, and lands", async () => {
+  await onFakeClock(async () => {
+    const checks: (string | null)[] = [];
+    // Each background read waits for a start that never comes, until its read lets it go.
+    const admitsNothing: ReadAdmission = {
+      admit: ({ signal }) => {
+        const { promise, reject } = Promise.withResolvers<never>();
+        signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+        return promise;
+      },
+    };
+    const client = new DispatchQueryClient({
+      api: createApiClient(
+        async (_path, init) => {
+          checks.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+          return Response.json({ event_head: "0", kind: "user", login: "alice" });
+        },
+        undefined,
+        undefined,
+        "initial",
+        admitsNothing
+      ),
+      defaultOptions: { mutations: { retry: false } },
+    });
+    client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+    const whoami = new QueryObserver(client, {
+      queryFn: (context) => readerOf(context).whoAmI(),
+      queryKey: ["whoami"],
+      staleTime: Number.POSITIVE_INFINITY,
+    });
+    const stop = whoami.subscribe(() => {});
+    const writes = new Writes(client, keptTab().page(), memoryFiles());
+    try {
+      let attempts = 0;
+      let landed: unknown;
+      void statusWrite(writes, () => {
+        attempts += 1;
+        return attempts === 1
+          ? Promise.reject(new ApiError(401, { code: "UNAUTHENTICATED", error: "sign in again" }))
+          : Promise.resolve({ key: "CORE-1" });
+      }).then(
+        (answer) => {
+          landed = answer;
+        },
+        (error: unknown) => {
+          landed = error;
+        }
+      );
+      await tick(5_000);
+      expect({ attempts, checks, landed }).toEqual({
+        attempts: 2,
+        checks: ["interactive"],
+        landed: { key: "CORE-1" },
+      });
     } finally {
       stop();
     }

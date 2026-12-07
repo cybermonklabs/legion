@@ -8,7 +8,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState }
 
 import { type EventPages, mergeEventPages } from "../../api/event-feed";
 import { handoffsQuery, issueResultsQuery, issueStepsQuery } from "../../api/queries";
-import { readerOf, readInBackground } from "../../api/read-purpose";
+import { promoteFetchOut, readerOf, readInBackground } from "../../api/read-purpose";
 import type { IssueDetails, UserState } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
@@ -446,13 +446,21 @@ export function IssueHistory({
   // draws the first one's read. It is marked here, and not joined by `cancelRefetch: false`,
   // which joins whatever read of the log is out: a refetch a live event sent, common on a busy
   // issue, would take the press and read no page. A press with no such read out reads the next
-  // page as `fetchNextPage` does by default, ending a refetch that is out. The read's end is
-  // drawn again once it is no longer marked, since the render its page lands in can come first,
-  // and the history reads on from that one.
+  // page as `fetchNextPage` does by default, ending a refetch that is out. A press that joins the
+  // read out makes no call of the query client and mounts nothing, so it promotes that read itself
+  // (`promoteFetchOut`): a background read of the history's own then goes at once, as the
+  // person's. The read's end is drawn again once it is no longer marked, since the render its page
+  // lands in can come first, and the history reads on from that one.
   const olderRead = useRef<Promise<unknown> | null>(null);
   const [, setOlderReadsEnded] = useState(0);
-  const readOlderPage = () => {
-    if (olderRead.current !== null) return;
+  const readOlderPage = (pressed: boolean) => {
+    if (olderRead.current !== null) {
+      const logQuery = pressed
+        ? queryClient.getQueryCache().find({ exact: true, queryKey: historyLogKey(issueKey) })
+        : undefined;
+      if (logQuery !== undefined) promoteFetchOut(queryClient, logQuery);
+      return;
+    }
     olderRead.current = log.fetchNextPage().finally(() => {
       olderRead.current = null;
       setOlderReadsEnded((ended) => ended + 1);
@@ -461,12 +469,17 @@ export function IssueHistory({
   // The history reads on, a page at a time, for the thread of the turn an address names or of the
   // writer's landing, or for the entries it draws next (`short`), once the threads' reads have
   // answered, while no read of the log is out, and never after one failed: the next page's
-  // failure, which a refetch leaves standing, is read again only by a press. No one pressed for a
-  // page it reads on to, so each is a background read (`readInBackground`), where a page a press
-  // of Show more or Retry reads is the person's.
+  // failure, which a refetch leaves standing, is read again only by a press. A page it reads on
+  // to for such a thread is the person's read: their navigation or their own write asked for it.
+  // So is each page a press of Show more or Retry still needs (`asked`), as is the page the press
+  // reads itself: each calls `fetchNextPage` with no purpose said, which reads as the person's
+  // (`read-purpose.ts`). Only a page read on for the first entries, which no one asked for, is a
+  // background read (`readInBackground`).
   const readsOn = seeksThread || (short && settled && !log.isFetching && !readFailed);
   useEffect(() => {
-    if (readsOn) readInBackground(queryClient, readOlderPage);
+    if (!readsOn) return;
+    if (seeksThread || asked) readOlderPage(false);
+    else readInBackground(queryClient, () => readOlderPage(false));
   });
   const togglePin = (eventId: number) =>
     writePin(queryClient, issueKey, (dismissed) => ({
@@ -760,7 +773,7 @@ export function IssueHistory({
           keepEntryBeside(nextPageFailed ? "under" : "above");
           if (nextPageFailed) {
             setAsked(true);
-            readOlderPage();
+            readOlderPage(true);
           } else void retryRead(log)();
         }}
         retrying={nextPageFailed ? log.isFetchingNextPage : log.isFetching}
@@ -855,7 +868,7 @@ export function IssueHistory({
             keepEntryBeside("under");
             if (pressReads) {
               setAsked(true);
-              readOlderPage();
+              readOlderPage(true);
             } else {
               setEnd((held) => placeUnder(days, held ?? shownEnd, HISTORY_PAGE));
             }

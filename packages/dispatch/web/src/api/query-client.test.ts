@@ -1834,8 +1834,8 @@ test("a waiting read is released when its query leaves the cache", async () => {
   }
 });
 
-// The sign-in check is read again for news no one asked for at that moment - a refused socket, a
-// write answered 401, another tab's sign-in (`askSignInAgain`'s callers) - so it reads in the
+// The sign-in check is read again for news no one asked for at that moment - a refused socket,
+// another tab's sign-in (`askSignInAgain`'s callers that name no read) - so it reads in the
 // background.
 test("asking for the sign-in check again reads it in the background", async () => {
   const server = purposeServer();

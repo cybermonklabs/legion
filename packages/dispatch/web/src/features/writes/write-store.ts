@@ -11,7 +11,7 @@ import {
   type WriteRequest,
 } from "../../api/client";
 import { askSignInAgain } from "../../api/query-client";
-import { readInBackground } from "../../api/read-purpose";
+import { INTERACTIVE_READ, readInBackground } from "../../api/read-purpose";
 import type { AuthenticatedUser } from "../../api/types";
 import { endNamedWrite } from "../../lib/browser-timings";
 import { newSendKey } from "../../lib/send-key";
@@ -1333,9 +1333,11 @@ export class Writes {
         // answer says whether the check, read afresh, still names the person who pressed it,
         // which makes a repeated 401 Dispatch's refusal (`writeUnderKey`). The answer read is
         // the newest check's, once it is in (`askSignInAgain`): another ask made meanwhile starts
-        // a check of its own, and a check paused offline has not answered yet.
+        // a check of its own, and a check paused offline has not answered yet. The write's next
+        // attempt waits on this check, and no write waits for the browser's budget of background
+        // starts, so the check is a person's read.
         unauthorized: async () => {
-          await askSignInAgain(this.#client);
+          await askSignInAgain(this.#client, INTERACTIVE_READ);
           const state = this.#client.getQueryState<AuthenticatedUser>(["whoami"]);
           return (
             state?.status === "success" &&
@@ -1470,8 +1472,8 @@ export class Writes {
    *  (`#claimed`), stays claimed. The next write of its target goes. A conflict that stays
    *  takes the place of each unsent claim it carries too (`#supersedeUnsent`). One Dispatch
    *  refused because someone else is signed in goes with every write of its login, and the page
-   *  reads who is signed in again. A refused sign-out leaves its person signed in, so every write
-   *  of theirs it held goes on. */
+   *  reads who is signed in again: a background read, since no write is left to wait on it. A
+   *  refused sign-out leaves its person signed in, so every write of theirs it held goes on. */
   #refused(entry: Entry, refusal: Error): void {
     const press = entry.press;
     press?.reject(refusal);

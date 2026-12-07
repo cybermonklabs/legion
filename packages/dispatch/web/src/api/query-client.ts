@@ -32,7 +32,14 @@ import {
   isSearchTimeout,
   type WriteOnlyApiClient,
 } from "./client";
-import { callerRead, ReadPurposes, readFetchMeta, readInBackground } from "./read-purpose";
+import {
+  BACKGROUND_READ,
+  callerRead,
+  ReadPurposes,
+  readFetchMeta,
+  readInBackground,
+  readingAs,
+} from "./read-purpose";
 import type { ReadRequestContext } from "./request-context";
 import type { DispatchEvent } from "./types";
 
@@ -547,12 +554,19 @@ export function invalidateWaitingForPaused(client: QueryClient, queryKey: QueryK
  * calls it `paused` rather than `fetching`, and only `idle` says no check is out, so the wait goes
  * on until the network returns and the check answers.
  *
- * Each caller asks for news no one asked for at that moment - a live socket refused or closed, a
- * write answered 401 or refused for its session, another tab's sign-in, the sign-out a gone tab
- * left undecided - so the check is a background read (`readInBackground`).
+ * `read` is what the check is for. The write store asks for a write answered 401, and holds that
+ * write's next attempt on the check's answer (`unauthorized` in `write-store.ts`). No write waits
+ * for the browser's budget of background starts, so that check is a person's read
+ * (`INTERACTIVE_READ`). Every other caller asks for news no one asked for at that moment - a live
+ * socket refused or closed, a write refused for its session, another tab's sign-in, the sign-out
+ * a gone tab left undecided - and holds nothing on the answer. Its check is a background read,
+ * the default (`BACKGROUND_READ`).
  */
-export async function askSignInAgain(client: QueryClient): Promise<void> {
-  await readInBackground(client, () => {
+export async function askSignInAgain(
+  client: QueryClient,
+  read: ReadRequestContext = BACKGROUND_READ
+): Promise<void> {
+  await readingAs(client, read, () => {
     void client.cancelQueries({ queryKey: ["whoami"] });
     return client.invalidateQueries({ queryKey: ["whoami"] });
   });

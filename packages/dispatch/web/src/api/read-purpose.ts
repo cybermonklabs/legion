@@ -76,8 +76,10 @@
  * open - the thread a click opens, the page a navigation draws, a read of the page's first load -
  * that finds such a fetch out: TanStack's observer joins that fetch rather than starting another,
  * so the read the person waits on would otherwise wait behind the budget, which no read of a
- * person's does. A fetch whose query leaves the cache is released (`ReadOwner.released`), so a
- * wait to send it ends without sending.
+ * person's does. A press that joins such a fetch with no call of the client and no mount - Show
+ * more meeting the history's own read of the next page - says so itself (`promoteFetchOut`). A
+ * fetch whose query leaves the cache is released (`ReadOwner.released`), so a wait to send it
+ * ends without sending.
  *
  * A fetch that is no longer its query's fetch out ends (`ReadOwner.ended`). That is so once
  * TanStack gave it up with a cancel (`cancelQueries`) or a reset, either of which leaves the query
@@ -577,6 +579,18 @@ export function readingAs<T>(client: QueryClient, read: ReadRequestContext, call
  *  timer's, an event's, a write's that no press of this page made. */
 export function readInBackground<T>(client: QueryClient, call: () => T): T {
   return readingAs(client, BACKGROUND_READ, call);
+}
+
+/**
+ * Promotes the fetch of `query` out on `client` where it is a background read
+ * (`ReadOwner.promoted`): its wait for the budget ends at once, and its attempts name
+ * `interactive` from then on. It is for a person's press that joins that fetch rather than
+ * starting one, and so runs no call of the client and mounts nothing, either of which would
+ * promote it. A fetch that has settled is left as it was, and a client that keeps no purposes
+ * promotes nothing.
+ */
+export function promoteFetchOut(client: QueryClient, query: Query): void {
+  readPurposes.get(client)?.promote(query);
 }
 
 /**
