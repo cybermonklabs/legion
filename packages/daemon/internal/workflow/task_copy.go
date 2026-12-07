@@ -98,7 +98,10 @@ func (e *Engine) taskJoined(ctx context.Context, tx pgx.Tx, fact intake.TaskJoin
 	if stored.TaskAttestations {
 		current, ready := stored.JoinInputs(fact.Task)
 		if !ready {
-			return intake.Result{}, e.waitAttestation(ctx, tx, before, passTrigger(before.walk), record.PhaseRow{})
+			// An input went back to its implementer before this join's end was applied. The step
+			// never started, so it joins again with its whole kept start, a person's re-admission
+			// included, and the new attempt's row waits until every input has passed again.
+			return intake.Result{}, e.requeueJoin(ctx, tx, *issue, stored, joined)
 		}
 		if fact.Head == "" || !maps.Equal(current, fact.SourceHeads) {
 			// This operation read a source that changed before its fact acquired the lock.
