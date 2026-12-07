@@ -12,6 +12,7 @@
 package requests
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"errors"
 	"strings"
@@ -27,6 +28,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The lifetimes the rows below ask for and grant, in seconds. A grant of an agent-tier secret
@@ -181,6 +184,46 @@ func inbox(t *testing.T, m *Machine, approver string) []PendingSummary {
 	return listed
 }
 
+// atExpiry is where an ask's boundary row puts the grant's expiry: lifetime seconds, the asked
+// lifetime, from the instant the ask's reuse reads as now(), less short.
+type atExpiry struct {
+	lifetime int
+	short    time.Duration
+}
+
+// askAtExpiry asks compact on s's session while the test holds the policy head for update, so the
+// first transaction of the ask that reads the head, the reuse's fenced one where the grant is a
+// candidate (beginFenced), waits on it at that read. Once that transaction waits
+// (storetest.AwaitLockWaiters, through pg_blocking_pids), the grant's expiry is set to the start
+// pg_stat_activity reads for it, which is the now() every statement of that transaction reads,
+// plus b.lifetime seconds less b.short, and the head is let go: the reuse's lookup then compares
+// the expiry with the very instant it was set from, so no clock of the test's runs between the
+// two. It answers the ask and the expiry it set.
+func askAtExpiry(t *testing.T, s *coverScene, compact string, b atExpiry) (Request, time.Time, error) {
+	t.Helper()
+	ctx := t.Context()
+	holder, err := s.m.Store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the head's holder: %v", err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if _, err := holder.Exec(ctx, `select 1 from policy_head where singleton for update`); err != nil {
+		t.Fatalf("hold the policy head: %v", err)
+	}
+	answered := onItsOwn(func() (Request, error) { return s.m.Create(ctx, s.enr, compact, "") })
+	waiter := storetest.AwaitLockWaiters(t, s.m.Store.Pool, holder, 1)[0]
+	var expiry time.Time
+	if err := s.m.Store.Pool.QueryRow(ctx, `update grants g set expires_at = a.xact_start + make_interval(secs => $3) - $4::bigint * interval '1 microsecond'
+		from pg_stat_activity a where a.pid = $2 and g.id = $1 returning g.expires_at`, s.grant, int32(waiter), b.lifetime, b.short.Microseconds()).Scan(&expiry); err != nil {
+		t.Fatalf("set the grant's expiry from the waiting transaction's start: %v", err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatalf("let the policy head go: %v", err)
+	}
+	answer := testwait.Receive(t, "the ask the policy head held", answered)
+	return answer.value, expiry, answer.err
+}
+
 // TestALiveGrantThatCoversTheAskedLifetimeAnswersIt is c-reuse-covering's table. Each row's
 // session holds one live grant and asks again. Where the grant answers the ask, the answer is the
 // grant's own request and grant, the grant keeps its expiry, and the ask writes no request, record,
@@ -194,9 +237,11 @@ func inbox(t *testing.T, m *Machine, approver string) []PendingSummary {
 // human-tier secret, whose default lifetime is DefaultHumanGrantLifetime, fifteen minutes. In
 // default_lifetime_beside_nine_hours the key gains a judge tag after the grant, so Create's default
 // for it is the judge's 600 seconds. A row that ages its grant moves its creation and expiry back
-// together (age), so the grant has the time left the row names: an ask that ends at the grant's
-// expiry has two seconds to spare for the time the ask takes, and one that ends after it ends a
-// second after the time the grant had left when it was aged, which the clock only shortens.
+// together (age), so the grant has the time left the row names: an ask that ends after the grant
+// ends a second after the time the grant had left when it was aged, which the clock only
+// shortens. The rows that end at the grant's expiry take no allowance of time at all: their ask
+// runs while the test holds the policy head, and the grant's expiry is set from the database's own
+// now() of the transaction that waits on it, the one the reuse's lookup reads (askAtExpiry).
 //
 // A github_app-narrowed request is never pending: Create refuses one that would wait for a person
 // (gitHubAppFieldRefused in createChecked) and gitHubAppProfile serves only a profile the policy
@@ -215,16 +260,24 @@ func TestALiveGrantThatCoversTheAskedLifetimeAnswersIt(t *testing.T) {
 		locations []string
 		// state is "" where the live grant answers, and otherwise the new request's state.
 		state string
+		// boundary, when set, moves the grant's expiry during the ask to the asked lifetime from
+		// the database instant the ask's lookup reads as now(), less its short (askAtExpiry).
+		boundary *atExpiry
 	}{
 		{
 			name:  "default_fifteen_minutes_beside_nine_hours",
 			scene: func(t *testing.T) *coverScene { return deelGrant(t, new(nineHours), false) },
 		},
 		{
-			name: "default_ends_at_grant_expiry",
-			scene: func(t *testing.T) *coverScene {
-				return aged(t, deelGrant(t, new(nineHours), false), (nineHours-fifteenMinutes-2)*time.Second)
-			},
+			name:     "default_ends_at_grant_expiry",
+			scene:    func(t *testing.T) *coverScene { return deelGrant(t, new(nineHours), false) },
+			boundary: &atExpiry{lifetime: fifteenMinutes},
+		},
+		{
+			name:     "default_ends_a_microsecond_before_the_asked_lifetime",
+			scene:    func(t *testing.T) *coverScene { return deelGrant(t, new(nineHours), false) },
+			boundary: &atExpiry{lifetime: fifteenMinutes, short: time.Microsecond},
+			state:    "pending",
 		},
 		{
 			name:  "session_default_beside_grant_without_expiry",
@@ -252,12 +305,11 @@ func TestALiveGrantThatCoversTheAskedLifetimeAnswersIt(t *testing.T) {
 			state: "pending",
 		},
 		{
-			name: "named_ends_at_grant_expiry",
-			scene: func(t *testing.T) *coverScene {
-				return aged(t, deelGrant(t, new(nineHours), false), (nineHours-oneHour-2)*time.Second)
-			},
-			signs: new(oneHour),
-			state: "pending",
+			name:     "named_ends_at_grant_expiry",
+			scene:    func(t *testing.T) *coverScene { return deelGrant(t, new(nineHours), false) },
+			boundary: &atExpiry{lifetime: oneHour},
+			signs:    new(oneHour),
+			state:    "pending",
 		},
 		{
 			name:  "session_default_beside_expiring_grant",
@@ -315,7 +367,15 @@ func TestALiveGrantThatCoversTheAskedLifetimeAnswersIt(t *testing.T) {
 			before := writtenRows(t, s.m)
 			expires, _ := grantRow(t, s.m, s.grant)
 
-			got, err := s.asking(row.signs, row.locations, names...)(t)
+			var got Request
+			var err error
+			if row.boundary == nil {
+				got, err = s.asking(row.signs, row.locations, names...)(t)
+			} else {
+				var expiry time.Time
+				got, expiry, err = askAtExpiry(t, s, signAsk(t, s.m, s.key, row.signs, row.locations, names...), *row.boundary)
+				expires = &expiry
+			}
 			if err != nil {
 				t.Fatalf("the ask = %+v, %v; want an answer", got, err)
 			}

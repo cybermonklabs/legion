@@ -9,7 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 )
 
-func TestEachRequestDecisionAndReleaseRecordsTheCapturedRevision(t *testing.T) {
+func TestEachDecisionAndReleaseRecordsItsRevision(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"automatic", "approval", "denial", "release", "reuse"} {
 		t.Run(row, func(t *testing.T) {
