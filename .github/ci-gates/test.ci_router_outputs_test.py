@@ -28,7 +28,6 @@ GATE = harness("ci_router_outputs_test", "Test the router outputs' label terms",
     (f"{SCRIPTS}/bun_test_record.py", "ci_job_reads.py imports the bun test wrapper's path and its upload action from it"),
     (".github/go-legs.yaml", "the import of ci_job_reads.py reads the daemon's legs from it"),
     (f"{SCRIPTS}/ci_workflow_rules.py", "the rules check-ci-filters.sh imports"),
-    (f"{SCRIPTS}/ci_report_rule.py", "the report rule check-ci-filters.sh imports"),
     (f"{SCRIPTS}/workflow_paths.py", "the path model the engine imports, and the harness reads the worker_image "
                                      "filter's verdicts through it"),
     (f"{SCRIPTS}/go_build_tags.py", "the build-tag reader the engine imports"),

@@ -175,5 +175,5 @@ GATE = gate("envoy_go_build", "envoy-go-build", exact=[
 ) + setup_go("envoy-go-build", f"{ENVOY}/go.mod") + bun_job("envoy-go-build")
   + dispatch_api_types(at("envoy-go-build", PMDOC_TYPECHECK_STEP))
   + darwin_vet_reads("envoy-go-build", ENVOY_DARWIN_VET, ENVOY)
-  + install_gotestsum("envoy-go-build") + go_test_events("envoy-go-build")
+  + install_gotestsum("envoy-go-build") + go_test_events("envoy-go-build") + dispatch_results("envoy-go-build")
   + harness_pool_reads("envoy-go-build"))

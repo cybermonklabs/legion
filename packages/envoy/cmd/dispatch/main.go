@@ -353,8 +353,8 @@ type bootConfig struct {
 	OIDCIssuer   string
 	OIDCAudience string
 	// ResultsOIDCAudience is DISPATCH_RESULTS_OIDC_AUDIENCE, the audience of the GitHub Actions
-	// OIDC token a CI job writes its results with (actionsTokenVerifier); empty means Dispatch
-	// takes no such token.
+	// OIDC token a CI job writes its results with (actionsTokenVerifier); empty means Dispatch's
+	// own URL is that audience (resultsAudience).
 	ResultsOIDCAudience string
 	// AgentSecretsURL is DISPATCH_AGENT_SECRETS_URL, the secrets broker's API; empty means the
 	// credential-request feature is off. AgentSecretsTokenFile is
@@ -834,11 +834,12 @@ func main() {
 		logServiceTokens(boot)
 		go serviceTokens.Run(ctx)
 	}
-	// Unset, nil: the router takes no GitHub Actions token, and such a bearer is answered as any
-	// other JWT bearer.
-	actionsTokens := actionsTokenVerifier(boot)
+	// No audience, nil: the router takes no GitHub Actions token, and such a bearer is answered as
+	// any other JWT bearer.
+	actionsAudience := resultsAudience(boot, serverURL)
+	actionsTokens := actionsTokenVerifier(actionsAudience)
 	if actionsTokens != nil {
-		slog.Info("dispatch: taking CI jobs' own GitHub Actions tokens on the results route", "issuer", oidc.GitHubActionsIssuer, "audience", boot.ResultsOIDCAudience)
+		slog.Info("dispatch: taking CI jobs' own GitHub Actions tokens on the results route", "issuer", oidc.GitHubActionsIssuer, "audience", actionsAudience)
 	}
 
 	// embedder is nil (meaning search off, search answers keyword-only and says so) when Bedrock,
@@ -3345,16 +3346,29 @@ func serviceTokenVerifier(boot bootConfig) *oidc.LazyVerifier {
 	return oidc.NewLazyVerifier(boot.OIDCIssuer, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
 }
 
+// resultsAudience is the audience a CI job's own GitHub Actions OIDC token carries for the results
+// route to take it: boot's DISPATCH_RESULTS_OIDC_AUDIENCE where it is set, else serverURL,
+// Dispatch's own URL as DISPATCH_SERVER_URL or envoy.json's dispatch.serverUrl holds it, so a
+// deployment that names its URL needs no setting of its own for it. Empty, with neither, Dispatch
+// takes no such token. It is never DISPATCH_OIDC_AUDIENCE, the audience of the projected
+// service-account tokens, a credential of another kind.
+func resultsAudience(boot bootConfig, serverURL string) string {
+	if boot.ResultsOIDCAudience != "" {
+		return boot.ResultsOIDCAudience
+	}
+	return serverURL
+}
+
 // actionsTokenVerifier is the verifier of the OIDC tokens GitHub Actions' issuer
-// (oidc.GitHubActionsIssuer) mints for boot's DISPATCH_RESULTS_OIDC_AUDIENCE, a CI job's own
-// credential for the results route, nil when boot sets no audience. It reads nothing at boot:
-// GitHub's discovery document and keys are read by the first such token, and until they are read,
-// a token is answered 503 ACTIONS_ISSUER_UNAVAILABLE.
-func actionsTokenVerifier(boot bootConfig) *oidc.LazyVerifier {
-	if boot.ResultsOIDCAudience == "" {
+// (oidc.GitHubActionsIssuer) mints for audience (resultsAudience), a CI job's own credential for
+// the results route, nil for no audience. It reads nothing at boot: GitHub's discovery document
+// and keys are read by the first such token, and until they are read, a token is answered 503
+// ACTIONS_ISSUER_UNAVAILABLE.
+func actionsTokenVerifier(audience string) *oidc.LazyVerifier {
+	if audience == "" {
 		return nil
 	}
-	return oidc.NewLazyVerifier(oidc.GitHubActionsIssuer, boot.ResultsOIDCAudience)
+	return oidc.NewLazyVerifier(oidc.GitHubActionsIssuer, audience)
 }
 
 // oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait

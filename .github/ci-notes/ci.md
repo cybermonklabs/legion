@@ -1061,9 +1061,8 @@ ci_job_reads.py's reads for this gate: its rules read every
 workflow of it - ci_workflow_rules.check_one_merge_group_workflow refuses any but
 this one that runs on merge_group, check_cache_round_trip holds every workflow's
 restore of a family a fill workflow fills (ci-caches.yaml, ci-caches-changes.yaml) to
-the fill's key, ci_only_documents reads them all to find the files only this one
-calls, and ci_report_rule.check_report_steps holds a job of any of them that runs
-the results action to its list of go test lines - and a rule that reads a
+the fill's key, and ci_only_documents reads them all to find the files only this
+one calls - and a rule that reads a
 workflow has to run on the change that adds or edits one, which a list of the
 names already there cannot select.
 
@@ -1901,8 +1900,34 @@ request's file list, which this public repository serves without `pull-requests:
 jobs whose scopes differ declare them in blocks of their own: pr-title (what check-pr-text.sh
 and find-pr-payload.sh read, and neither of the two above, since it posts nothing),
 priority-conflicts (its read of the priority pull requests beside the ci-ok-report step's two),
-ci-images (the ghcr.io push its copy makes) and worker-image (the image
-push and its attestation's scopes). docs-pages.yaml publishes the site to GitHub Pages.
+ci-images (the ghcr.io push its copy makes), worker-image (the image
+push and its attestation's scopes) and the Go test jobs (`id-token: write` beside the three
+scopes, for the results step's token: the next section). docs-pages.yaml publishes the site to
+GitHub Pages.
+
+## Why each Go test job ends by reporting the results of its spec checks
+
+Each job that uploads go test events (.github/actions/go-test-events-upload) runs
+.github/actions/dispatch-results right after the upload and before its ci-ok report, which rule
+7 of check-ci-filters.sh holds last. The step writes to Dispatch the result of each check of
+.dispatch/spec whose test part names the job its check run maps to, from the job's go test -json
+files, with the job's own GitHub Actions token: a job reports what it ran itself, and Dispatch
+takes such a result only for the job and the commit the token names. Its `if:` is
+`!cancelled()`, so a job whose tests failed still writes its failures and its passes.
+formal-models-legs has no such step, since `models run --report` writes no go test report.
+
+It is `continue-on-error: true`: a write Dispatch refuses, a tailnet that does not answer or a
+secret that is not set shows as a red step on the run, and never fails the job or blocks a
+merge, since the job's verdict is its tests'. The calling jobs of ci.yaml grant `id-token: write`
+for the token and pass the secret DISPATCH_RESULTS, the action's config, never `secrets:
+inherit`. Their scopes and the secret are one YAML anchor each, `go_test_permissions` and
+`dispatch_results_secret` on daemon-go, the first of them, which the others name as aliases: 17
+blocks written out would take ci.yaml over check-workflow-files.sh's 64,000 bytes.
+
+A job no check names pays the token request, one read of its check run from GitHub's API, and a
+`go build` of spec-check, which took 24 s in a pod of two CPUs with an empty build cache and the
+module cache warm, and then stops with a notice: it installs no Bun, joins no tailnet and
+builds no ci-report. A run of another event, and a fork's pull request, stop before any of that.
 
 ## ci-ok's classes are read off each job's if
 

@@ -455,6 +455,12 @@ def go_test_events(job, workflow=""):
     return reads((".github/actions/go-test-events-upload/**", at(job, "Upload the go test events", workflow)))
 
 
+def dispatch_results(job, workflow=""):
+    """The results step of a Go test job, after its go test events' upload: the action that writes
+    the results of the job's spec checks to Dispatch (.github/actions/dispatch-results)."""
+    return reads((".github/actions/dispatch-results/**", at(job, "Report the results of this job's spec checks", workflow)))
+
+
 # Every job reads ci.yaml, where its `if:` is: a change to it reaches every job. The docs and
 # dispatch_browser gates add this by hand, since they name the file their steps are in. Each gate
 # reads its own file of .github/ci-gates too, which the loader adds (ci_filter_sources.py): the
@@ -1016,9 +1022,10 @@ def two_builds_go_reads():
     runs against, the checks of the Postgres it runs on, and the Go and the Bun install its CLI
     test runs this tree's dispatch command with."""
     event_reads = (
-        install_gotestsum(TWO_BUILDS_JOB) + go_test_events(TWO_BUILDS_JOB)
+        install_gotestsum(TWO_BUILDS_JOB) + go_test_events(TWO_BUILDS_JOB) + dispatch_results(TWO_BUILDS_JOB)
         + install_gotestsum(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
         + go_test_events(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
+        + dispatch_results(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))
     )
     return reads(
         (TAGGED_TESTS, f"{at(TWO_BUILDS_JOB, TWO_BUILDS_STEP)} takes its -run from it"),

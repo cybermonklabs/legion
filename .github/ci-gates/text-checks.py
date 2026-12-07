@@ -40,7 +40,7 @@ GATE = gate("text_checks", TEXT_CHECK_JOB, exact=[
         ("tools", ["./..."], "go test -count=1 ./...", {}),
     ]),
 ], reads=(setup_go(TEXT_CHECK_JOB, f"{ENVOY}/go.mod") + install_gotestsum(TEXT_CHECK_JOB)
-          + go_test_events(TEXT_CHECK_JOB) + harness_pool_reads(TEXT_CHECK_JOB)
+          + go_test_events(TEXT_CHECK_JOB) + dispatch_results(TEXT_CHECK_JOB) + harness_pool_reads(TEXT_CHECK_JOB)
           + install_jj(TEXT_CHECK_JOB) + reads(
     (EDITED_MIGRATIONS_BASE, f"{at(TEXT_CHECK_JOB, TOOLS_MAIN_STEP)} runs it for the commit TestRegistryMoves reads as origin/main"),
     (".github/scripts/fetch-depth-if-shallow.sh",

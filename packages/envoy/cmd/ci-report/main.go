@@ -1,13 +1,13 @@
 // Command ci-report is the last step of a CI job: it writes one result to Dispatch for each check
-// of the spec files whose test part names the job and whose test ran in the job's go test report,
+// of the spec files whose test part names the job and whose test ran in the job's go test reports,
 // or whose outcome the job lists in an outcomes file. A check whose test did not run, or whose
 // outcome the file does not list, gets no result (R12: nobody writes a result for work that it
 // did not do). The composite action .github/actions/dispatch-results runs it.
 //
 // Usage:
 //
-//	ci-report --dir <dir> --job <job> (--report <file> | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
-//	ci-report --dir <dir> --check-run-name <name> --workflow <file> (--report <file> | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+//	ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+//	ci-report --dir <dir> --check-run-name <name> --workflow <file> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
 //
 // The job is --job, or the job of the job's check run, named --check-run-name, which
 // checkrunjob.JobOf maps with the jobs of --workflow, the workflow file that the job ran, read from
@@ -30,9 +30,17 @@
 // does not hold is the empty tree, and then specgraph.Judge with no retired list, so a tree has
 // one answer in both places.
 //
-// It takes the outcomes of the job's tests one of two ways. With --report, it reads the go test
-// -json report with specgraph.ReadGoTestJSON, and specreport.PlanReports decides the outcome of
-// each check of the job. With --outcomes-file, it reads one line for each check,
+// It takes the outcomes of the job's tests one of two ways. With --report, given once for each
+// go test -json file of the job, it reads each file on its own with specgraph.ReadGoTestJSON and
+// joins their outcomes in the order given, and specreport.PlanReports decides the outcome of each
+// check of the job: a test that ran in two of the files ran twice, and gets no result, as one that
+// ran twice in one file does. An empty --report names no file, so a flag given empty reads as one
+// left out. A test's verdict is the Action of its own end event, pass, fail or skip, and never a
+// line of its output, so a test that prints go test's pass line of its own name, PASS and ok and
+// then fails gets fail, and a test that did not run gets no result whatever another test prints
+// of it. A report made with -v lets a test print go test's own lines with no marker, as
+// ReadGoTestJSON's doc says, which is the reader's stated limit. With --outcomes-file, it reads
+// one line for each check,
 // `<check id>=<step outcome>`, the outcome GitHub gives the job's step that ran the check (white
 // space around either part and empty lines are passed over), and planOutcomes decides: success
 // gives pass, failure gives fail and any other outcome could_not_run (R4). A check of the job that
@@ -142,17 +150,19 @@ import (
 	"github.com/sjawhar/envoy/internal/runnerlog"
 )
 
-const usage = `usage: ci-report --dir <dir> --job <job> (--report <file> | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
-       ci-report --dir <dir> --check-run-name <name> --workflow <file> (--report <file> | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]`
+const usage = `usage: ci-report --dir <dir> --job <job> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]
+       ci-report --dir <dir> --check-run-name <name> --workflow <file> (--report <file>... | --outcomes-file <file>) --project <key> [--commit <sha>] [--dispatch-cli <argv>]`
 
 // help is what -h prints after the usage, from a blank line on.
 const help = `
 
 ci-report writes one result to Dispatch, with <argv> result --project, for each check of the
 spec files in <dir> whose job is <job>, or the job of the check run <name> by the jobs of the
-workflow file <file> that the job ran, and whose test ran in the go test -json report <file>,
-or whose outcome the outcomes file <file> lists, one line <check id>=<step outcome> each:
-success gives pass, failure gives fail, and any other outcome could_not_run.
+workflow file <file> that the job ran, and whose test ran in the go test -json reports <file>,
+one --report for each file, read each on its own and joined in the order given (a test that
+ran in two of them ran twice, and gets no result), or whose outcome the outcomes file <file>
+lists, one line <check id>=<step outcome> each: success gives pass, failure gives fail, and
+any other outcome could_not_run.
 It reads the spec files at the commit <sha>, or at the commit of the checkout (git rev-parse
 HEAD), through git, and never the files of the working tree. A second run writes each result
 again, and Dispatch keeps each result and decides the state from all of them.
@@ -196,7 +206,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	job := flags.String("job", "", "the job whose checks to report")
 	checkRun := flags.String("check-run-name", "", "the name of the job's check run, whose job's checks to report, in place of --job")
 	workflowFlag := flags.String("workflow", "", "the workflow file that the job ran, with --check-run-name")
-	reportFlag := flags.String("report", "", "the job's go test -json report")
+	var reports reportFiles
+	flags.Var(&reports, "report", "a go test -json file of the job, given once for each file")
 	outcomesFlag := flags.String("outcomes-file", "", "a file of one line <check id>=<step outcome> for each check, in place of --report")
 	commitFlag := flags.String("commit", "", "the commit the results are for, whose spec files it reads; the checkout's HEAD when left out")
 	project := flags.String("project", "", "the key of the Dispatch project the results are for")
@@ -204,7 +215,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if code, ok := parse(flags, args, stderr, "dir", "project"); !ok {
 		return code
 	}
-	if !oneJob(stderr, *job, *checkRun, *workflowFlag) || !oneSource(stderr, *reportFlag, *outcomesFlag) {
+	if !oneJob(stderr, *job, *checkRun, *workflowFlag) || !oneSource(stderr, reports, *outcomesFlag) {
 		return 2
 	}
 	if *commitFlag != "" && !commitSHA.MatchString(*commitFlag) {
@@ -239,8 +250,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	var ran []specgraph.TestOutcome
 	var listed []listedOutcome
-	if *reportFlag != "" {
-		ran, err = loadReport(*reportFlag)
+	if len(reports) > 0 {
+		ran, err = loadReports(reports)
 	} else {
 		listed, err = loadOutcomes(*outcomesFlag)
 	}
@@ -356,20 +367,34 @@ func oneJob(stderr io.Writer, job, checkRun, workflow string) bool {
 	return false
 }
 
-// oneSource reports whether the flags give the job's outcomes one way: --report or
+// oneSource reports whether the flags give the job's outcomes one way: --report, once or more, or
 // --outcomes-file. Where they do not, it writes the line that says why and the usage, as oneJob
 // does; a run that gives neither reads as one with no --report.
-func oneSource(stderr io.Writer, report, outcomes string) bool {
+func oneSource(stderr io.Writer, reports []string, outcomes string) bool {
 	switch {
-	case report != "" && outcomes != "":
+	case len(reports) > 0 && outcomes != "":
 		say(stderr, "takes --report or --outcomes-file, and not both")
-	case report == "" && outcomes == "":
+	case len(reports) == 0 && outcomes == "":
 		say(stderr, "--report is required")
 	default:
 		return true
 	}
 	fmt.Fprintln(stderr, usage)
 	return false
+}
+
+// reportFiles is the value of --report: the job's go test -json files, in the order the flags give
+// them. A value that is empty names no file and adds none, so a step that passes the flag from an
+// empty variable gives no --report, as parse reads a required flag given empty.
+type reportFiles []string
+
+func (r *reportFiles) String() string { return strings.Join(*r, " ") }
+
+func (r *reportFiles) Set(path string) error {
+	if path != "" {
+		*r = append(*r, path)
+	}
+	return nil
 }
 
 // resultCommit is the commit the results are for and what names it: given, --commit's value,
@@ -436,6 +461,21 @@ func readTree(stderr io.Writer, dir, commit string) (specgraph.Tree, bool) {
 	}
 	say(stderr, "%s: the tree is refused, so no result is written", dir)
 	return specgraph.Tree{}, false
+}
+
+// loadReports is the outcomes of the go test -json files at paths, each read on its own by
+// loadReport, joined in the order of paths. A test that ran in two of the files is two entries,
+// which specreport.PlanReports reads as two runs of one test, as it reads two in one file.
+func loadReports(paths []string) ([]specgraph.TestOutcome, error) {
+	var ran []specgraph.TestOutcome
+	for _, path := range paths {
+		outcomes, err := loadReport(path)
+		if err != nil {
+			return nil, err
+		}
+		ran = append(ran, outcomes...)
+	}
+	return ran, nil
 }
 
 // loadReport is the go test -json report at path, as specgraph.ReadGoTestJSON reads it. A report

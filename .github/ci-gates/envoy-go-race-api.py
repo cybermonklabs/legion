@@ -38,4 +38,4 @@ GATE = gate("envoy_go_race_api", "envoy-go-race-api", workflow=CI, runs=[ceiling
   + ceiling_reads(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE) + service_settings_reads(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE)
   + setup_go(RACE_API_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_GO_RACE_API_FILE)
   + bun_job(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE)
-  + go_test_events(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE))
+  + go_test_events(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE) + dispatch_results(RACE_API_LEGS_JOB, ENVOY_GO_RACE_API_FILE))

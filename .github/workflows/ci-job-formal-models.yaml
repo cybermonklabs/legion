@@ -184,6 +184,9 @@ jobs:
         with:
           path: ${{ steps.fuzz-cache.outputs.path }}
           key: ${{ steps.fuzz-restore.outputs.cache-primary-key }}
+      # No results step follows: models run --report writes formal-models.jsonl, which is no go test
+      # report, and ci-job-models.yaml of cybermonklabs/legion#7722, which replaces this job,
+      # reports with outcomes.
       # why: docs/testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran
       - name: Upload the go test events
         if: always()

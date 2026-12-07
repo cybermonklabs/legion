@@ -139,6 +139,34 @@ jobs:
 	})
 }
 
+// A job with no `name:` is named by its key, the shape of a file whose jobs take the id of the
+// ci.yaml job that calls them as their key (ci-job-models.yaml in cybermonklabs/legion#7722):
+// GitHub names the check run of such a job with no matrix `<caller> / <key>`, which maps to
+// itself, and a leg of such a matrix job `<caller> / <key> (<value>)`, which maps to
+// `<caller> / <key>`. Its bare key makes no check run.
+func TestJobOfNamesAJobWithNoNameByItsKey(t *testing.T) {
+	t.Parallel()
+	expectRows(t, `
+on:
+  workflow_call:
+jobs:
+  model-fixture:
+    runs-on: ubuntu-24.04-arm
+  formal-models-deep:
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        model: [fixture-simulate, fixture-tlc, airlock-fuzz]
+`, []row{
+		{"model-fixture / model-fixture", "model-fixture / model-fixture"},
+		{"formal-models-deep / formal-models-deep (fixture-simulate)", "formal-models-deep / formal-models-deep"},
+		{"formal-models-deep / formal-models-deep (airlock-fuzz)", "formal-models-deep / formal-models-deep"},
+		{"formal-models-deep / formal-models-deep", ""},
+		{"model-fixture / model-fixture (fixture-simulate)", ""},
+	})
+}
+
 // A job with no matrix named exactly <name> comes before a leg: where a plain job is named
 // `test (unit)` beside a matrix job named test, `test (unit)` is the plain job's own check run,
 // and every other leg's name maps to test.
