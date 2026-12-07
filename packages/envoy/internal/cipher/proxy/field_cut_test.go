@@ -44,10 +44,10 @@ import (
 //     (checkedAddresses' error), on a CONNECT and on a plain proxy request;
 //   - of a call's line (callFields), the method of a call whose grant read did not happen and the
 //     path of a call the proxy carried;
-//   - of a joined connection's line (watchCarried, through callFields), the method of an upgrade
+//   - of a joined connection's line (cutCarried, through callFields), the method of an upgrade
 //     whose entry allows any method (Allow nil) and the path of one under the allowed prefix,
 //     each joined and then closed by a grant that stopped carrying it;
-//   - of a cut call's line (watchCarried, through callFields), the method and the path of a call
+//   - of a cut call's line (cutCarried, through callFields), the method and the path of a call
 //     whose answer streams, under the same two entries, each cut by a grant that stopped
 //     carrying it;
 //   - of a tunnel's line (logTunnel, through dialFields), the host of a CONNECT whose name

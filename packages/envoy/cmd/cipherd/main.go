@@ -828,6 +828,10 @@ func main() {
 			// broker_airlock_value_entries, the grants whose real values the proxy holds on
 			// this pod, on the registry the metrics port serves.
 			ValueEntries: proxy.NewValueEntries(registry),
+			// broker_airlock_carried_calls and broker_airlock_carried_grants, the calls the proxy
+			// carries on this pod and the grants they depend on, each read once per watch interval.
+			CarriedCalls:  proxy.NewCarriedCalls(registry),
+			CarriedGrants: proxy.NewCarriedGrants(registry),
 			// The broker cluster's own ranges (BROKER_AIRLOCK_CLUSTER_RANGES), which the proxy
 			// refuses to dial beside every private address. config.Load has already refused a
 			// start in a cluster whose ranges miss its Service range.

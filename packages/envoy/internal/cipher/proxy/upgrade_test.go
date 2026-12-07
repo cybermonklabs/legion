@@ -601,12 +601,11 @@ func TestAGrantReadThatFailedLeavesAJoinedConnectionAlone(t *testing.T) {
 
 	before := r.grants.connectionReads()
 	r.grants.refuseConnection(workerPlaceholder, databaseDown)
-	// Three reads that failed, so that what this row reads back is what the watcher did with
-	// them rather than a watcher that has not run yet. Each tick is one read: watchTick fires the
-	// watcher's timer only once the watcher has armed it again, which it does as soon as it wakes,
-	// before its read, and the timer's channel holds that one firing, so a tick that lands while
-	// the last read runs wakes the watcher once more after that read returns. The arm comes
-	// before the read, so the row then waits on the read count rather than on the arm.
+	// Three reads that failed, so that what this row reads back is what the watch did with them
+	// rather than a watch that has not run yet. Each tick is one read: watchTick fires the grant's
+	// watch only once it has armed its timer again, which it does once its last read has returned
+	// and its call is checked (publishCarried). The move returns before the read it wakes, so the
+	// row then waits on the read count for the third.
 	for range 3 {
 		r.watchTick(t)
 	}
@@ -859,7 +858,7 @@ func (s *copySink) waitFor(t *testing.T, want, when string) {
 // close does to the bytes in flight under it, which is decided by those two halves alone.
 type joinedStandIn struct {
 	command *tls.Conn     // the command's side, which writes the frames
-	joined  *tls.Conn     // the side watchCarried closes (cutJoined)
+	joined  *tls.Conn     // the side the watch's cut closes (cutCarried, cutJoined)
 	cut     *cutConn      // the connection under that side's TLS, which the cut stops
 	sink    *copySink     // the service the join copies the command's side to
 	copied  chan struct{} // closed when that copy returns

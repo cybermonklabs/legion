@@ -7,14 +7,16 @@
 
 --- a/packages/envoy/internal/cipher/proxy/bound.go
 +++ b/packages/envoy/internal/cipher/proxy/bound.go
-@@ -446,7 +446,10 @@
- 		// the connection the watcher ends, the command's side first (cutJoined).
+@@ -493,8 +493,11 @@
  		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
  	}
--	go s.watchCarried(carried, info, r, chosen, id, message, end)
+ 	// The call leaves the watch as this function returns, before the cancel above.
+-	leave := s.watchCarried(connection, info, r, chosen, id, message, end)
+-	defer leave()
 +	// MUTANT: only a joined connection is watched, as before every carried call was.
 +	if message == joinMessage {
-+		go s.watchCarried(carried, info, r, chosen, id, message, end)
++		leave := s.watchCarried(connection, info, r, chosen, id, message, end)
++		defer leave()
 +	}
  
  	upstreamFailed := s.badGateway(info.host, r.URL.Path)

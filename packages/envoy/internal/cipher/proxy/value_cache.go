@@ -23,10 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
-// valueUnusedFor is how long a grant's entry stays on this pod with no request and no check of a
-// carried call taking it (valuesFor): one hour. A grant that lasts until its session ends holds
-// its values here only while something uses them, and its first request after the hour reads
-// them again, which costs that request one run of the release checks.
+// valueUnusedFor is how long a grant's entry stays on this pod with no request and no watch read
+// for carried calls taking it (valuesFor): one hour. A grant that lasts until its session ends
+// holds its values here only while something uses them, and its first request after the hour
+// reads them again, which costs that request one run of the release checks.
 const valueUnusedFor = time.Hour
 
 // NewValueEntries registers broker_airlock_value_entries on r, the gauge Options.ValueEntries
@@ -80,7 +80,8 @@ type grantValues struct {
 	// ends is the grant's end, its connection's Expires, and zero for a grant that carries none.
 	// It is set when the entry is made and never after, since nothing extends a grant's end.
 	ends time.Time
-	// used is the last moment a request or a carried call's check took the entry (valuesFor).
+	// used is the last moment a request or a watch read for carried calls took the entry
+	// (valuesFor).
 	used time.Time
 	// access is each access token this pod exchanged for one of the grant's azure-login names,
 	// by name and slot (valueCache.accessFor).
@@ -215,12 +216,12 @@ func (g *grantValues) clear() {
 //   - at the grant's end, the Expires its connection carried, which nothing extends: a grant
 //     released from a stored secret at its grant's expiry, and a minted capability's, which
 //     come one per use - the approve capability's one per review - at the end it was made with;
-//   - valueUnusedFor after a request or a carried call's check last took it: a grant that lasts
-//     until its session ends leaves this way, and so does a grant ended early that no read of
-//     this pod finds ended;
-//   - when a read of the grant's connection - a request's, or a carried call's check - finds the
-//     grant ended (requests.EndedGrantError): revoked, expired, or of an enrollment that was
-//     revoked or whose lease lapsed (end);
+//   - valueUnusedFor after a request or a watch read for carried calls last took it: a grant
+//     that lasts until its session ends leaves this way, and so does a grant ended early that no
+//     read of this pod finds ended;
+//   - when a read of the grant's connection - a request's, or a watch read for carried calls -
+//     finds the grant ended (requests.EndedGrantError): revoked, expired, or of an enrollment that
+//     was revoked or whose lease lapsed (end);
 //   - and every entry when the proxy shuts down (close), after which the cache holds none.
 //
 // An access token leaves its entry at its own expiry and at a reread of its name, and the entry

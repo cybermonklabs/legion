@@ -793,8 +793,8 @@ func heldTokens(s *Server, grantID string) map[string]string {
 }
 
 // served is one GET of path on the bound host with client, carrying holder in Authorization, which
-// the proxy must carry to the service and the service answer 200. It returns once the call's
-// watcher has stopped (awaitWatchEnded), so a row may move the clock after it.
+// the proxy must carry to the service and the service answer 200. It returns once the watch of
+// the call's grant has stopped (awaitWatchEnded), so a row may move the clock after it.
 func served(t *testing.T, r *rig, client *http.Client, holder, path string) {
 	t.Helper()
 	fake := r.fake(t)
@@ -805,10 +805,10 @@ func served(t *testing.T, r *rig, client *http.Client, holder, path string) {
 	awaitWatchEnded(t, fake, watch)
 }
 
-// awaitWatchEnded waits until no timer due at watch is armed on fake. A call's watcher arms one
-// there as the call starts (watchCarried), one interval on, and stops it once the call has
-// returned; a watcher still armed when a row moves the clock would wake in the move and check its
-// grant, and a check takes the grant's entry as a use.
+// awaitWatchEnded waits until no timer due at watch is armed on fake. The first call of a grant
+// makes the grant's watch, which arms one there as the call starts (watchCarried), one interval
+// on, and the grant's last call stops it as it returns; a watch still armed when a row moves the
+// clock would wake in the move and read its grant, and that read takes the grant's entry as a use.
 func awaitWatchEnded(t *testing.T, fake *clocktest.Fake, watch time.Time) {
 	t.Helper()
 	testwait.Until(t, "the watch of the call due at "+watch.Format(time.RFC3339Nano)+" to stop", func() ([]time.Time, bool) {

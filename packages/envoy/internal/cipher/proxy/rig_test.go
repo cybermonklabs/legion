@@ -866,18 +866,19 @@ func (r *rig) fake(t *testing.T) *clocktest.Fake {
 	return fake
 }
 
-// watchTick moves the rig's fake clock one watch interval on once a watcher of a carried call has
-// its timer armed on it, and so wakes each watcher armed then once, for one more read of its
-// grant. A watcher arms its timer again as soon as it wakes, before that read (watchCarried), so
-// an arm does not say the last read has returned: a tick that lands while it runs is held in the
-// timer, whose channel buffers one firing, and wakes the watcher once that read returns. A row
-// that counts the reads waits on the count. The wait is for a timer due one interval from now,
-// which is a watcher's, rather than for any timer: the value cache arms one of its own on the
-// same clock once it holds a grant's values (valueCache), at that grant's end or an hour on.
+// watchTick moves the rig's fake clock one watch interval on once the watch of a grant that a
+// carried call depends on has its timer armed on it, and so wakes each grant's watch armed then
+// once, for one more read of its grant (watchGrant). A grant's watch arms its timer again only
+// after a read has returned and its calls are checked, at the next moment of its grid
+// (publishCarried), so an arm one interval from now says the last read has returned; a row that
+// counts the reads of the tick it made still waits on the count, since the move returns before
+// the read it wakes. The wait is for a timer due one interval from now, which is a watch's,
+// rather than for any timer: the value cache arms one of its own on the same clock once it holds
+// a grant's values (valueCache), at that grant's end or an hour on.
 func (r *rig) watchTick(t *testing.T) {
 	t.Helper()
 	fake := r.fake(t)
-	fake.AwaitArmedAt(t, "the watch of a carried call", fake.Now().Add(watchInterval))
+	fake.AwaitArmedAt(t, "the watch of a grant a carried call depends on", fake.Now().Add(watchInterval))
 	fake.Advance(watchInterval)
 }
 

@@ -2339,13 +2339,18 @@ What the airlock does not stop is as much of the design as what it does:
 - The placeholder works as the proxy password for its grant's bound hosts until the grant ends,
   from wherever the proxy port is reachable.
 
-- Once the grant ends, every call through the proxy gets `407`, to any host. A call still running
-  at that moment, such as a WebSocket the proxy joined to a bound host, a gRPC call whose answers
-  stream or a long poll, is ended with the grant within 15 seconds rather than running to the
-  idle limit. A call whose service has not answered yet gets the `407` itself. A tunnel to a host
-  no kind of the grant binds carries no value, so the idle limit is the whole of what bounds one.
-  The first `407` of a request whose read took the grant's values out of a pod's memory says so:
-  it carries `Cipher-Proxy-Values-Removed: 1`, and a later `407` of the same grant carries none.
+- Once the grant ends, every call through the proxy gets `407`, to any host: each request reads
+  its grant for itself, so the next request of a revoked grant is refused at once. A call still
+  running at that moment, such as a WebSocket the proxy joined to a bound host, a gRPC call whose
+  answers stream or a long poll, is ended with the grant within 15 seconds rather than running to
+  the idle limit. A call whose service has not answered yet gets the `407` itself. On each pod the
+  calls of one grant share one read of the grant every 15 seconds, whatever their number, and each
+  call is checked against that read for its own name and slot. A call handled for another grant
+  of its session is held to both grants ([The watch of carried calls](/legion/broker/operate/#the-watch-of-carried-calls)).
+  A tunnel to a host no kind of the grant binds carries no value, so the idle limit is the whole
+  of what bounds one. The first `407` of a request whose read took the grant's values out of a
+  pod's memory says so: it carries `Cipher-Proxy-Values-Removed: 1`, and a later `407` of the
+  same grant carries none.
 
 - A `407` is the grant's own answer. A read of the grant that failed — the broker's store did
   not answer — is `503` with a fixed sentence that names nothing of that failure, and the call

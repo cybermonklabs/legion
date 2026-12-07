@@ -215,8 +215,8 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if handled.grant.GrantID != connection.GrantID {
-		// Another grant of the enrollment than the one the password proves, which the call's watcher
-		// reads again by the placeholder this request is handled for (carryRefusal).
+		// Another grant of the enrollment than the one the password proves, which the watch of the
+		// call reads again by the placeholder this request is handled for (watchCarried).
 		info.handledBy = handled.grant.Names[handled.chosen.name].Slots[handled.chosen.slot]
 	}
 	// Everything below reads the grant this request is handled for (handledFor): the connection's
@@ -463,10 +463,10 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 	// Every call the proxy carries is held to its grant for as long as it runs, as a request on
 	// this connection is held to it when it starts. A call can run for as long as its service
 	// answers - a gRPC call whose answers stream, a server-sent event stream, a long poll, an
-	// upload - and no request is read on it again, so a watcher reads the grant for it every
-	// watch interval (watchCarried) and ends it once the grant stops carrying it. carried is
-	// the call's own context: the watcher cancels it with why, which ends the call at the
-	// service, and ServeHTTP's return cancels it too, which stops the watcher.
+	// upload - and no request is read on it again, so the watch of the grants it depends on reads
+	// them every watch interval, once for all of their calls (watchCarried), and ends it once a
+	// grant stops carrying it. carried is the call's own context: the watch cancels it with why,
+	// which ends the call at the service, and ServeHTTP's return cancels it too.
 	carried, cut := context.WithCancelCause(r.Context())
 	defer cut(nil)
 	// What ReverseProxy is handed: this request with the swap's headers and that context, and the
@@ -492,7 +492,9 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 		// the connection the watcher ends, the command's side first (cutJoined).
 		end, message = func(*cutCall) { cutJoined(info.cut, decrypted) }, joinMessage
 	}
-	go s.watchCarried(carried, info, r, chosen, id, message, end)
+	// The call leaves the watch as this function returns, before the cancel above.
+	leave := s.watchCarried(connection, info, r, chosen, id, message, end)
+	defer leave()
 
 	upstreamFailed := s.badGateway(info.host, r.URL.Path)
 	// refusedByCut is whether the watcher ended the call before its service answered, which
@@ -599,6 +601,15 @@ func (s *Server) serveBound(w http.ResponseWriter, r *http.Request) {
 			// answer says Cipher-Proxy-Forwarded: unknown once the transport held a connection for it
 			// (leaving, ownAnswer).
 			refusedByCut = true
+			if r.ProtoMajor == 1 {
+				// The cut set a read deadline in the past on this HTTP/1.1 connection
+				// (commandSide.stop), which ends net/http's background read of it, and that end
+				// cancels the context of every later request on the connection: the next request
+				// the command sent on it would be answered 502 before it reached the service. So
+				// the refusal closes the connection, and the command's next request opens one of
+				// its own. An HTTP/2 stream's cut ends that stream alone, and its connection goes on.
+				w.Header().Set("Connection", "close")
+			}
 			s.refuse(w, r, info.callFor(chosen), why.status, why.code, why.why)
 		},
 	}
@@ -723,9 +734,9 @@ const joinMessage = "airlock proxy: a joined connection its grant no longer carr
 const cutMessage = "airlock proxy: a carried call its grant no longer carries"
 
 // cutCall is why the grant behind a carried call stopped carrying it: the status, the code and
-// the words every later call of that grant is refused with. The watcher cancels the call's
-// context with it, which is how serveBound's ErrorHandler tells a call the watcher ended from a
-// service that could not be reached.
+// the words every later call of that grant is refused with. The watch cancels the call's context
+// with it, which is how serveBound's ErrorHandler tells a call the watch ended from a service
+// that could not be reached.
 type cutCall struct {
 	status int
 	code   string
@@ -733,38 +744,6 @@ type cutCall struct {
 }
 
 func (c *cutCall) Error() string { return c.why }
-
-// watchCarried ends a carried call once the grant behind it stops carrying it, and it is the
-// whole of what holds such a call to its grant once it has started: no request is read on it
-// again, and the idle limit bounds nothing on a call whose service keeps sending. So the read
-// every request makes for itself runs here instead, on the watch interval of the server's clock,
-// until the call's own context ends, which ServeHTTP's return does. A call shorter than one
-// interval is read no second time. The timer is armed again as soon as the watcher wakes from it,
-// before the read, so the reads keep the interval's pace as a ticker's would, and an interval
-// that ends while a read runs is held in the timer and starts the next read once that one
-// returns. message is the line the end logs and end is how the call is ended: the cancel of its
-// context, or the cut of a joined connection.
-func (s *Server) watchCarried(ctx context.Context, info connInfo, r *http.Request, chosen pair, id, message string, end func(*cutCall)) {
-	timer := s.clock.NewTimer(s.watch)
-	defer timer.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-timer.C():
-		}
-		timer.Reset(s.watch)
-		why := s.carryRefusal(ctx, info, chosen)
-		if why == nil {
-			continue
-		}
-		s.log.Info(message, s.callFields(id, info.callFor(chosen), r, why.status, why.why)...)
-		// The end stops the call in both directions, so the ServeHTTP this watcher was
-		// started for returns, and its cancel would stop this goroutine.
-		end(why)
-		return
-	}
-}
 
 // cutJoined stops the bytes of a joined connection and then closes it. The stop comes first
 // because the connection is a *tls.Conn, and tls.Conn.Close writes close_notify, which the
@@ -785,73 +764,41 @@ func cutJoined(cut *cutConn, c net.Conn) {
 	_ = c.Close()
 }
 
-// carryRefusal is why the grant behind a carried call no longer carries it, and nil while it
-// does: the grant's own expiry, the connection read's refusals, the person the grant's session
-// acts for held by Dispatch, the name the call was decided for going out of the grant, which is
-// how a name an operator withholds reaches a call that reads no request again, and the slot it
-// was decided for no longer released (slotReleased), the rule a new call of that slot is refused
-// by - a github-app installation gone since the release. A call handled for another live grant of
-// the connection's enrollment (connInfo.handledBy) is held to both grants: the connection's own,
-// whose password every request on it is read by, and the one whose value it carries, whose names
-// and values the checks after the reads are about. The second read is the one every other
-// request makes for the values it is handled for (valuesFor): it answers from what this pod holds
-// unless the live policy version has moved or the name has been reread, which is a pointer read,
-// so it costs a carried call nothing on the common path and reads the grant again exactly when a
-// policy change could have ended it - a retag, a raised tier, a narrowed requesters list - which
-// the connection read never sees. Any error of either read that is no refusal of this grant
-// leaves the call alone, with the error logged where grantRefusal logs one: a read that failed
-// says nothing about the grant, and a database failover must cut no WebSocket and no stream the
-// airlock carries. A grant either connection read finds ended leaves this pod's value cache at
-// once (endedRead), as it does at a request's read.
-//
-// The hold is read as a request reads it (holdRefusal) but for two things: any answer that holds
-// the person ends the call, a held answer the broker could not keep among them (hold.HeldUnkept),
-// since that answer still says Dispatch holds them; and of the checks that decide nothing, one
-// whose person's last not-held answer has passed its deadline (hold.DeadlinePassed) ends the call
-// too, 503 HOLD_UNCHECKABLE in fixed words, since that deadline is the bound the broker serves the
-// person to and a call opened before it must not outlive it. Every other check that decides
-// nothing - Dispatch refusing the broker's own account, an answer the broker can neither ask for
-// nor read - leaves the call to the reads after it, logged, as a read that failed does.
-// The hold is asked whatever the connection read answers: of the operator that read names, and,
-// when the read fails with no refusal of the grant, of the operator the call was admitted under
-// (connInfo.grant). A read that fails so is the requests package's project check that cannot ask
-// Dispatch, among others, and that is the outage in which only the hold's kept answer and its
-// deadline still say whether the person may be served, so such a read must not skip them.
-//
-// The reads and the hold check of one check run under a bound of their own, taken as the check
-// starts reading (grantReads) from watch, the watch's context, which the call's end cancels: a
-// store that stalls fails that one check with its ERROR line, and the next check reads again.
-func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair) *cutCall {
-	if expires := info.grant.Expires; expires != nil && !s.clock.Now().Before(*expires) {
+// carryRefusal is why the grants behind a carried call no longer carry it, and nil while they do,
+// read in memory from the readings of the grants the call depends on (readCarried): presented,
+// the latest reading of the grant its connection's password proves, and handled, that of the
+// grant it is handled for, which is presented itself when that is the same grant. Each is nil
+// where its grant has not been read since the call joined the watch, and the checks about it wait
+// for its read. The checks, in order: the handled grant's own expiry at now, which needs no read;
+// each reading's own decision (grantReading.decided), the connection read's refusals and the hold
+// of the person the grant's session acts for; the name the call was decided for going out of the
+// handled grant, which is how a name an operator withholds reaches a call that reads no request
+// again; that grant's values read failing; and the slot the call was decided for no longer
+// released (slotReleased), the rule a new call of that slot is refused by - a github-app
+// installation gone since the release. A call handled for another live grant of the connection's
+// enrollment (connInfo.handledBy) is so held to both grants: the connection's own, whose password
+// every request on it is read by, and the one whose value it carries, whose names and values the
+// checks after the readings are about. The checks read nothing, so every call of a grant is
+// checked at each of its reads for the cost of one read.
+func (s *Server) carryRefusal(now time.Time, info connInfo, chosen pair, presented, handled *grantReading) *cutCall {
+	if expires := info.grant.Expires; expires != nil && !now.Before(*expires) {
 		return &cutCall{http.StatusProxyAuthRequired, codeGrantNotLive, "this grant expired while the proxy carried this call"}
 	}
-	ctx, endCheck := s.grantReads(watch)
-	defer endCheck()
-	// The value cache's generation as the reads begin (endedRead), as serveBound takes it.
-	before := s.values.generation()
-	grant, err := s.grants.AirlockConnection(ctx, info.password)
-	if err != nil {
-		s.endedRead(err, before)
-		if cut := s.carryRead(ctx, "connection", err); cut != nil {
-			return cut
-		}
-		return s.carryHold(ctx, info.grant.Operator)
+	if presented != nil && presented.decided {
+		return presented.cut
 	}
-	if cut := s.carryHold(ctx, grant.Operator); cut != nil {
-		return cut
+	if handled != presented && handled != nil && handled.decided {
+		return handled.cut
 	}
-	if info.handledBy != "" {
-		if grant, err = s.grants.AirlockConnection(ctx, info.handledBy); err != nil {
-			s.endedRead(err, before)
-			return s.carryRead(ctx, "connection", err)
-		}
+	if handled == nil {
+		return nil
 	}
-	if _, carried := grant.Names[chosen.name]; !carried {
+	if _, carried := handled.grant.Names[chosen.name]; !carried {
 		return &cutCall{http.StatusForbidden, codeNoBoundName, chosen.name + " is no longer a name of this grant"}
 	}
-	values, err := s.valuesFor(ctx, grant)
-	if err != nil {
-		return s.carryRead(ctx, "values", err)
+	values := handled.values
+	if values == nil {
+		return handled.valuesCut
 	}
 	secret, carried := values[chosen.name]
 	if !carried {
@@ -863,9 +810,10 @@ func (s *Server) carryRefusal(watch context.Context, info connInfo, chosen pair)
 	return nil
 }
 
-// carryHold is carryRefusal's hold of operator, the person a carried call's grant acts for, by the
-// gate's Verdict: nil for no person (an unmapped pod's grant, a service's) and while the gate
-// serves them, else the cut a held answer or a passed deadline makes, as carryRefusal says.
+// carryHold is the hold of operator, the person a carried call's grant acts for, as the watch's
+// read of that grant asks it (readCarried), by the gate's Verdict: nil for no person (an unmapped
+// pod's grant, a service's) and while the gate serves them, else the cut a held answer or a passed
+// deadline makes, as readCarried says.
 func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	if operator == "" {
 		return nil
@@ -882,7 +830,7 @@ func (s *Server) carryHold(ctx context.Context, operator string) *cutCall {
 	default:
 		// Every other check that decides nothing — Dispatch refusing the broker's own account
 		// (hold.BrokerRefused), an answer the broker can neither ask for nor read (hold.Uncheckable)
-		// — leaves the call to the reads after it, logged as a read that failed is.
+		// — leaves the calls to the checks after it, logged as a read that failed is.
 		s.logHoldUnread(ctx, operator, v.Err)
 	}
 	return nil
@@ -903,10 +851,10 @@ func noSlotValue(chosen pair) string {
 	return "the broker released no " + chosen.slot + " value for " + chosen.name
 }
 
-// carryRead is what one read of carryRefusal's, made on ctx, answers for the call: a refusal of
-// this grant ends it, in the status, code and words every other call of that grant is refused
-// with, and anything else is a read that did not happen, which grantRefusal has logged and which
-// ends nothing.
+// carryRead is what one read of readCarried's, made on ctx, answers for the calls that depend on
+// the grant: a refusal of this grant ends them, in the status, code and words every other call of
+// that grant is refused with, and anything else is a read that did not happen, which grantRefusal
+// has logged and which ends nothing.
 //
 // What tells the two apart is grantRefusal's own answer and not the error, because the two do
 // not always agree: a mint whose upstream could not be asked reaches here as an ErrMintFailed,
@@ -1016,7 +964,7 @@ func (s *Server) refusalFields(id string, c call, r *http.Request, status int, c
 }
 
 // callFields is what one call to a bound host logs when it was carried or failed, and what the
-// end of a carried call its grant stopped carrying logs (watchCarried): its answer id, who made
+// end of a carried call its grant stopped carrying logs (cutCarried): its answer id, who made
 // it, which secret it was handled for, where it went, and how it ended. Never the placeholder and
 // never the value - the airlock exists so that neither is ever written down, and a log line is
 // the first place one would leak. The reason is there for a call that was not carried alone, so
