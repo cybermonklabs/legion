@@ -38,8 +38,8 @@ const asOfCorpusURLEnv = "DISPATCH_ASOF_CORPUS_URL"
 // asOfCorpusDerived are the tables that testdata/asof_corpus_derive.test.sql writes from the
 // copy of the event log, in the order it writes them.
 var asOfCorpusDerived = []string{
-	"projects", "issues", "artifacts", "artifact_versions", "document_search", "events", "issue_sessions",
-	"asks", "comments", "messages",
+	"projects", "issues", "artifacts", "artifact_versions", "artifact_version_counts", "document_search", "events",
+	"issue_sessions", "asks", "comments", "messages",
 }
 
 // asOfCostCuts are the two fixed cuts that the plan names. The third cut is the copy's newest

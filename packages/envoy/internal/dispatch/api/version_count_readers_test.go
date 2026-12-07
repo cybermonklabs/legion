@@ -14,7 +14,8 @@ import (
 // agent's v2 lists, the v2 versions list's total, the rename's answer, the upload's answer, the
 // outgoing reference, and the issue's reference rows. Each must answer live count(*) for a
 // filled 1,000-version document, for a sparse import's document (versions 1 and 3 -> count 2,
-// never 3), and for a row whose kept artifacts.version_count is set null.
+// never 3), and for an artifact whose row of artifact_version_counts is deleted, a count not
+// stored yet.
 func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -114,7 +115,7 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 			wantMax:   3,
 		},
 		{
-			name:      "row with version_count set null (sparse versions 1 and 3)",
+			name:      "artifact with no row of artifact_version_counts (sparse versions 1 and 3)",
 			issueDoc:  insertArtifact(&issue.Key, "VCRD", "", "null-doc", "doc"),
 			projDoc:   insertArtifact(nil, "VCRD", "", "proj-null", "doc"),
 			agentFile: insertArtifact(nil, "", sessionID, "agent-null", "file"),
@@ -142,11 +143,12 @@ func TestEveryVersionCountReaderAnswersTheLiveCount(t *testing.T) {
 	citingDoc := uploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "citing.md", citationBody).Artifact.ID
 	createReferenceAPIComment(t, handler, citingIssue.Key, citationBody)
 
-	// Explicitly set version_count = null on the null-case artifacts.
+	// Delete the no-row case's rows of artifact_version_counts, which their versions' inserts
+	// stored.
 	if _, err := database.Pool.Exec(ctx, `
-		update artifacts set version_count = null where id = any($1::uuid[])
+		delete from artifact_version_counts where artifact_id = any($1::uuid[])
 	`, []string{cases[2].issueDoc, cases[2].projDoc, cases[2].agentFile}); err != nil {
-		t.Fatalf("set artifacts.version_count = null for null-fallback case: %v", err)
+		t.Fatalf("delete the rows of artifact_version_counts for the no-row case: %v", err)
 	}
 
 	// Helpers to read version_count and latest_version from a JSON artifactV2 row.

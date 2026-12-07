@@ -122,7 +122,8 @@ type copyTable struct {
 // its corpus; one test login owns every table, so it may turn them off. They write the search
 // vectors, the owed queues, the user threads, the watermarks and the embeddings, which no read
 // of these tests reads, and they were most of a load's time. artifacts_ref_key is one of them, so
-// a fixture writes each document's ref_key itself.
+// a fixture writes each document's ref_key itself, and artifact_versions_version_count_insert is
+// another, so it stores each document's count of versions in artifact_version_counts itself.
 func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[string][][]any) {
 	t.Helper()
 	ctx := context.Background()
@@ -141,10 +142,12 @@ func loadFixture(t testing.TB, pool *store.Pool, tables []copyTable, rows map[st
 	}
 	if slices.Contains(names, "artifacts") || slices.Contains(names, "artifact_versions") {
 		if _, err := tx.Exec(ctx, `
-			update artifacts a
-			   set version_count = (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
+			insert into artifact_version_counts as kept (artifact_id, version_count)
+			select a.id, (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
+			  from artifacts a
+			    on conflict (artifact_id) do update set version_count = excluded.version_count
 		`); err != nil {
-			t.Fatalf("set closing version_count for fixture artifacts: %v", err)
+			t.Fatalf("store the fixture artifacts' counts of versions: %v", err)
 		}
 	}
 	setUserTriggers(t, tx, true, names...)

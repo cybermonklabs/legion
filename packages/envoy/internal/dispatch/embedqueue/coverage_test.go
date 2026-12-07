@@ -63,12 +63,15 @@ type querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// syncVersionCountsSQL repairs artifacts.version_count after trigger-off test seeding, matching
-// what a restore or loader closes with.
+// syncVersionCountsSQL stores each artifact's count of versions in artifact_version_counts after
+// a write of artifact_versions with its triggers off, which store no count, as a restore or a
+// loader closes with.
 const syncVersionCountsSQL = `
-	update artifacts a
-	   set version_count = (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
-	 where a.version_count is distinct from (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)`
+	insert into artifact_version_counts as kept (artifact_id, version_count)
+	select a.id, (select count(*)::integer from artifact_versions v where v.artifact_id = a.id)
+	  from artifacts a
+	    on conflict (artifact_id) do update set version_count = excluded.version_count
+	 where kept.version_count is distinct from excluded.version_count`
 
 // withTriggersOff runs fn on one connection whose session_replication_role is replica, the
 // setting a logical-replication apply or a restore runs under: no ordinary trigger fires for what
@@ -111,7 +114,7 @@ func withTableTriggersOff(t *testing.T, database *store.Store, table string, fn 
 	defer func() { _ = tx.Rollback(ctx) }()
 	mustExec(t, tx, "alter table "+table+" disable trigger user")
 	fn(tx)
-	if table == "artifacts" || table == "artifact_versions" {
+	if table == "artifact_versions" {
 		mustExec(t, tx, syncVersionCountsSQL)
 	}
 	mustExec(t, tx, "alter table "+table+" enable trigger user")

@@ -343,19 +343,23 @@ func checkTheCounts(t *testing.T) {
 }
 
 // checkTheArtifactReadBack holds artifactMismatches, over the seeded database, to naming an
-// artifact whose version_count is not its count of versions by that version_count, and to reading
-// the artifacts of a schema before artifacts.version_count (migration 20261203071000), the base
-// build's, at which ISSUE_SHAPE_MIGRATE_THROUGH seeds: each in a transaction rolled back after it,
-// the second with the column dropped.
+// artifact whose stored count of versions (its row of artifact_version_counts) is not its count of
+// versions by that count, to naming none for an artifact with no row, a count not stored yet that
+// every reader counts with count(*), and to reading the artifacts of a schema before
+// artifact_version_counts (migration 20261203071000), the base build's, at which
+// ISSUE_SHAPE_MIGRATE_THROUGH seeds: each in a transaction rolled back after it, the last with the
+// table dropped.
 func checkTheArtifactReadBack(t *testing.T, database *store.Store, shapes []Shape) {
 	ctx := t.Context()
+	const doc5 = `(select id from artifacts where ref_key = 'PRJA/doc-5')`
 	for _, row := range []struct {
 		change string
 		want   []string
 	}{
-		{`update artifacts set version_count = 99 where ref_key = 'PRJA/doc-5'`,
+		{`update artifact_version_counts set version_count = 99 where artifact_id = ` + doc5,
 			[]string{"artifact PRJA/doc-5: a doc of 2 versions (version_count 99), and the shape gives a doc of 2"}},
-		{`alter table artifacts drop column version_count cascade`, nil},
+		{`delete from artifact_version_counts where artifact_id = ` + doc5, nil},
+		{`drop table artifact_version_counts`, nil},
 	} {
 		tx, err := database.Pool.Begin(ctx)
 		if err != nil {

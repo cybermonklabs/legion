@@ -27,7 +27,6 @@
   - TestAStoreOpenReturnsKeepsTheRealClock  # 0.2 s (87671021)
   - TestAStoreOpenReturnsRunsProductionsLockDiscipline  # 0.3 s (87671021)
   - TestATextCutToFitIsIndexedByWholeWords  # 0.7 s
-  - TestAVersionWrittenDuringTheFillIsCountedOnce  # 7.0 s
   - TestAWriteOfTheIssueAloneOwesNoReadAndKeepsTheMark
   - TestAWritePhasePastTheSendBoundRunsEveryStatementInOrder  # 0.5 s
   - TestAWriteThatClearsTheOwnerIsRefused  # 4.6 s
@@ -195,6 +194,7 @@
   - TestTheSpecCheckRunReadsMigrationCreatesItsTable
   - TestTheStorePrintsNoPartOfTheDatabasePassword  # 8.7 s
   - TestTheTextsGoWithTheirResultsRow
+  - TestTheVersionCountMigrationsApplyBesideWritesInBothLockOrders
   - TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle  # 12.9 s
   - TestTouchedTablesOfEveryMigrationAreTheTablesItLocks  # 6.2 s
   - TestTwoOpenTestStoresAreTwoDatabases  # 0.5 s (87671021)
@@ -377,6 +377,7 @@
   - TestTheTriggerStoresTheTitleTheEventsReadAnswered  # 0.5 s
   - TestTheTriggersWaitForAFillBatch
   - TestTheVersionCountEqualsTheLiveCountAfterEveryWriter  # 7.0 s
+  - TestTheVersionCountMigrationsLockOneTableEach
   - TestTheWrittenVersionBackfillFillsOlderRows  # 12.5 s
   - TestTheWrittenVersionTriggerRecordsWhatAnyBuildInserts  # 0.3 s
   - TestTouchedTablesOfEveryMigrationAreTablesTheSetCreates  # 2.9 s

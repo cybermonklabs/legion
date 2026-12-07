@@ -199,10 +199,10 @@ func refKey(ownerKind, owner, slug string) string {
 }
 
 // artifactMismatches is a line for each artifact of the shapes the database does not hold as
-// the shapes give it: of its kind, with the versions the seed writes of it, its version count
-// (artifacts.version_count, where the schema holds it) equal to them; and for each served file
-// version whose row is not its size, or holds bytes where production's are an object, or none
-// where they are in the row.
+// the shapes give it: of its kind, with the versions the seed writes of it, its stored version
+// count (its row of artifact_version_counts, where the schema holds the table and the artifact a
+// row) equal to them; and for each served file version whose row is not its size, or holds bytes
+// where production's are an object, or none where they are in the row.
 func artifactMismatches(ctx context.Context, q queryer, shapes []Shape) ([]string, error) {
 	var refs, kinds, servedRefs, servedSources []string
 	var versions, servedNumbers []int
@@ -224,16 +224,18 @@ func artifactMismatches(ctx context.Context, q queryer, shapes []Shape) ([]strin
 			}
 		}
 	}
-	// artifacts.version_count is migration 20261203071000's: a database seeded at an earlier schema
-	// (ISSUE_SHAPE_MIGRATE_THROUGH) holds no such column.
+	// artifact_version_counts is migration 20261203071000's: a database seeded at an earlier schema
+	// (ISSUE_SHAPE_MIGRATE_THROUGH) holds no such table. An artifact with no row there has a count
+	// not stored yet, which every reader counts with count(*), so only a stored count can differ.
 	var countKept bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from pg_attribute
-		where attrelid = 'artifacts'::regclass and attname = 'version_count' and not attisdropped)`).Scan(&countKept); err != nil {
-		return nil, fmt.Errorf("read whether artifacts keeps a version count: %w", err)
+	if err := q.QueryRow(ctx, `select to_regclass('artifact_version_counts') is not null`).Scan(&countKept); err != nil {
+		return nil, fmt.Errorf("read whether the schema keeps version counts: %w", err)
 	}
-	versionCount, countDiffers := "null::int", ""
+	versionCount, keptJoin, countDiffers := "null::int", "", ""
 	if countKept {
-		versionCount, countDiffers = "a.version_count", " or a.version_count is distinct from c.versions::int"
+		versionCount = "kept.version_count"
+		keptJoin = " left join artifact_version_counts kept on kept.artifact_id = a.id"
+		countDiffers = " or kept.version_count <> c.versions"
 	}
 	var lines []string
 	for start := 0; start < len(refs); start += versionBatch {
@@ -242,7 +244,7 @@ func artifactMismatches(ctx context.Context, q queryer, shapes []Shape) ([]strin
 			select e.ref, e.kind, e.versions, a.kind, coalesce(c.versions, 0), `+versionCount+`
 			from unnest($1::text[], $2::text[], $3::int[]) e(ref, kind, versions)
 			left join artifacts a on a.ref_key = e.ref
-			left join lateral (select count(*) as versions from artifact_versions v where v.artifact_id = a.id) c on true
+			left join lateral (select count(*) as versions from artifact_versions v where v.artifact_id = a.id) c on true`+keptJoin+`
 			where a.id is null or a.kind <> e.kind or c.versions <> e.versions`+countDiffers,
 			refs[start:end], kinds[start:end], versions[start:end])
 		if err != nil {

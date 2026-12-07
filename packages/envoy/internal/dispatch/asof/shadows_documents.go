@@ -14,8 +14,6 @@ package asof
 //     reads the role recorded by that document.retired event, its owner's first for the
 //     document by seq, which each owner's read finds at its first match in its index
 //     (documentRetiredOnOwner).
-//   - version_count: the count of artifact_versions rows the artifact held at or before the cut
-//     (createdByTheCut), never the present count and never the highest version number.
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id.
 //
@@ -46,9 +44,7 @@ func artifactsShadow(cut string) string {
 			when retirement.artifact_id is null then a.role
 			when retirement.retired_at <= ` + cut + ` then null
 			else (select nullif(e.payload->>'role', '') from ` + documentRetiredOnOwner("", "seq") + `
-				order by e.seq limit 1) end as role,
-		(select count(*)::integer from public.artifact_versions v
-			where v.artifact_id = a.id and v.created_at <= ` + cut + `) as version_count
+				order by e.seq limit 1) end as role
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
 	where a.created_at <= ` + cut
@@ -107,4 +103,14 @@ func artifactRetirementsShadow(cut string) string {
 		from ` + documentRetiredOnOwner(` and r.last_retired_at > `+cut+` and created_at <= `+cut, "created_at desc") + `
 		order by e.created_at desc limit 1) latest on true
 	where r.retired_at <= ` + cut
+}
+
+// artifactVersionCountsShadow is the shadow of artifact_version_counts: no row, at every cut. A
+// row holds the artifact's present count of versions, and no record gives the count it held at
+// the cut. An artifact with no row has a count not stored yet, which every reader counts with
+// count(*) of its versions (api's keptVersionCount), and at a cut that count reads the
+// artifact_versions shadow, so it is the number of the versions made at or before the cut, never
+// the present count and never the highest version number.
+func artifactVersionCountsShadow(string) string {
+	return "select artifact_id, version_count from public.artifact_version_counts where false"
 }
