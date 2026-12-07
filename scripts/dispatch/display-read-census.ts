@@ -71,6 +71,11 @@
 // The corpus doubles as the resume file: each unit of work (one list, one version) is appended as
 // one JSONL line as it lands, and a pass that dies after an hour skips every unit already in it.
 // INFRA-172's first pass lost 689 requests to an outage and was discarded; this one continues.
+//
+// A version the route answers as a stored file's bytes (`Content-Disposition: attachment`) holds
+// no text, and the census never decodes it as JSON. A version unit that a census recorded before
+// it read that header, and that holds a text, is read again by a run that fetches, and no run reads
+// the corpus's texts while one is left (`unverifiedVersion`, `refuseUnverified`).
 import {
   appendFileSync,
   closeSync,
@@ -84,7 +89,7 @@ import {
 import { dirname, join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseArgs } from "node:util";
-import { outage } from "../../packages/contracts/src/http-status";
+import { isAttachment, outage } from "../../packages/contracts/src/http-status";
 import type { ActiveDispatchConfig } from "../../packages/envoy-client/src/dispatch-config";
 import { DISPATCH_TOOL_DEADLINE_MS } from "../../packages/envoy-client/src/dispatch-http";
 import {
@@ -164,6 +169,12 @@ interface UnitRecord {
   readonly issues?: readonly string[];
   /** The versions a document list named. */
   readonly versions?: readonly VersionRef[];
+  /** How the version route served a version unit's version: `markdown`, the version's JSON, or
+   * `file`, the bytes of a version that stores a file (`Content-Disposition: attachment`), which
+   * hold no text. A version unit whose read failed records neither, with its `error` and no text,
+   * so only a unit a census wrote before it read that header holds a text without it
+   * (`unverifiedVersion`). */
+  readonly served?: "markdown" | "file";
   /** Why the unit holds nothing, for a unit the server would not answer. */
   readonly error?: string;
   /** Requests the unit spent, failed attempts included. */
@@ -260,8 +271,10 @@ interface ApiAsk {
 
 interface ApiArtifact {
   readonly id: string;
-  /** `doc` is the markdown document; a `file` or an `image` holds bytes no reader parses, and
-   * its version route answers those bytes rather than JSON. */
+  /** `doc` is the markdown document; a `file` or an `image` holds bytes no reader parses. A
+   * document also keeps the versions of the file it was before a Markdown upload under its role's
+   * name made it one, and its version route answers each of those as the file's bytes, never as
+   * JSON (`StoredFileError`). */
   readonly kind?: string;
   readonly versions?: readonly { number: number }[] | null;
   readonly approval?: { reason?: string | null } | null;
@@ -357,6 +370,11 @@ class HttpError extends Error {
   }
 }
 
+/** A 2xx naming `Content-Disposition: attachment`: the bytes of a version that stores a file, which
+ * the census never decodes as JSON, whatever they spell. It is the server's own answer for that
+ * path, so it is thrown at once, as every other refusal is. */
+class StoredFileError extends HttpError {}
+
 /** What one unit spends. Each unit counts its own requests: one counter shared by the eight
  * units in flight would attribute to each of them every request the others made while it ran. */
 interface Spend {
@@ -383,7 +401,14 @@ export async function get<T>(
         headers: await config.credential.headers("GET", url, undefined, deadline),
         signal: deadline,
       });
-      if (response.ok) return (await response.json()) as T;
+      if (response.ok) {
+        if (!isAttachment(response.headers)) return (await response.json()) as T;
+        await response.body?.cancel();
+        throw new StoredFileError(
+          response.status,
+          `${response.status} a stored file's bytes (Content-Disposition: attachment), not JSON`
+        );
+      }
       const body = (await response.text()).slice(0, 200);
       if (!outage(response.status)) {
         throw new HttpError(response.status, `${response.status} ${body}`);
@@ -521,23 +546,25 @@ function issueUnits(key: string): Unit[] {
 }
 
 function versionUnit(version: VersionRef): Unit {
+  const unit = `version/${version.artifact}/${version.number}`;
   return {
-    unit: `version/${version.artifact}/${version.number}`,
+    unit,
     async read(config, rate, spend) {
-      // /versions/{n} is the stored markdown; /text renders the live tree again (INFRA-172).
-      const read = await get<{ markdown?: string }>(
-        config,
-        `/api/v1/artifacts/${version.artifact}/versions/${version.number}`,
-        rate,
-        spend
-      );
-      return {
-        texts: text(
-          `version/${version.artifact}/${version.number}`,
-          "document-version",
-          read.markdown
-        ),
-      };
+      try {
+        // /versions/{n} is the stored markdown; /text renders the live tree again (INFRA-172).
+        const read = await get<{ markdown?: string }>(
+          config,
+          `/api/v1/artifacts/${version.artifact}/versions/${version.number}`,
+          rate,
+          spend
+        );
+        return { texts: text(unit, "document-version", read.markdown), served: "markdown" };
+      } catch (error) {
+        // A version that stores a file's bytes holds no document text: nothing read, rather than
+        // a read that failed, as a project with no architecture source is.
+        if (error instanceof StoredFileError) return { texts: [], served: "file" };
+        throw error;
+      }
     },
   };
 }
@@ -580,9 +607,31 @@ function* jsonLines<T>(path: string): Generator<T> {
   }
 }
 
+/**
+ * Whether a corpus line is a version unit that a census wrote before it read Content-Disposition,
+ * and that holds a text. That text can be the bytes of a stored file read as JSON: a document
+ * keeps the versions of the file it was, and the route answers each of them as the file. The text
+ * itself is no evidence either way, because a file can spell a document version's JSON. A version
+ * unit of that census that holds no text (an empty version, or a read that failed) stays: it put
+ * nothing false in the corpus. `UNVERIFIED_VERSION_JQ` states the same rule for jq, so the two
+ * change together.
+ */
+function unverifiedVersion(line: UnitRecord): boolean {
+  return line.unit.startsWith("version/") && line.served === undefined && line.texts.length > 0;
+}
+
+/** `unverifiedVersion` as a jq condition on one corpus line: the command `refuseUnverified` gives
+ * the operator drops each line it holds of. */
+const UNVERIFIED_VERSION_JQ =
+  '(.unit | startswith("version/")) and .served == null and (.texts | length) > 0';
+
+/** Every text of the corpus, the first one of each id. It skips each line `unverifiedVersion`
+ * holds: `main` reads no text of a corpus where such a line has no later record of its unit
+ * (`refuseUnverified`). */
 export function* storedTexts(path: string): Generator<StoredText> {
   const seen = new Set<string>();
   for (const unit of jsonLines<UnitRecord>(path)) {
+    if (unverifiedVersion(unit)) continue;
     for (const stored of unit.texts) {
       if (seen.has(stored.id)) continue;
       seen.add(stored.id);
@@ -594,12 +643,21 @@ export function* storedTexts(path: string): Generator<StoredText> {
 /** The corpus file, which is the resume file: one unit a line, appended as it lands. */
 class Corpus {
   readonly done = new Map<string, UnitSummary>();
+  /** The version units whose last record is a line `unverifiedVersion` holds. None of them is
+   * done, so a run that fetches reads each of them again; until then no run reads the corpus's
+   * texts (`refuseUnverified`). */
+  readonly unverified = new Set<string>();
 
   constructor(readonly path: string) {
     mkdirSync(dirname(path), { recursive: true });
     try {
       for (const line of jsonLines<UnitRecord>(path)) {
         const { texts: _texts, ...summary } = line;
+        if (unverifiedVersion(line)) {
+          this.unverified.add(summary.unit);
+          continue;
+        }
+        this.unverified.delete(summary.unit);
         this.done.set(summary.unit, summary);
       }
     } catch (error) {
@@ -610,9 +668,32 @@ class Corpus {
 
   record(unit: UnitRecord): void {
     const { texts: _texts, ...summary } = unit;
+    this.unverified.delete(summary.unit);
     this.done.set(summary.unit, summary);
     appendFileSync(this.path, `${JSON.stringify(unit)}\n`);
   }
+}
+
+/**
+ * Refuses, before any text of the corpus is read, a corpus that still holds a version unit whose
+ * last record `unverifiedVersion` holds: the census would class that text, or guard against it, as
+ * a document version's. A run that fetches reads each such unit again before it gets here, so
+ * after one the units left are those it could not read again: versions no list names any more.
+ */
+function refuseUnverified(corpus: Corpus): void {
+  const count = corpus.unverified.size;
+  if (count === 0) return;
+  const quoted = (path: string) => `'${path.replaceAll("'", "'\\''")}'`;
+  const checked = `${corpus.path}.checked`;
+  throw new Error(
+    `${corpus.path} holds ${count} document version${count === 1 ? "" : "s"} that a census read ` +
+      "before it read Content-Disposition. Each holds a text that can be the bytes of a stored " +
+      "file, so no run reads the texts of this corpus. Run the census without --no-fetch to " +
+      "read those versions again: the corpus keeps every other unit. Or remove them, and the " +
+      "census classes the corpus without those versions: " +
+      `jq -c 'select((${UNVERIFIED_VERSION_JQ}) | not)' ` +
+      `${quoted(corpus.path)} > ${quoted(checked)} && mv ${quoted(checked)} ${quoted(corpus.path)}`
+  );
 }
 
 /** Runs every unit not already in the corpus, `IN_FLIGHT` at a time at the run's rate. */
@@ -1290,6 +1371,7 @@ async function main(options: RunOptions): Promise<number> {
   mkdirSync(options.work, { recursive: true });
   const corpus = new Corpus(options.corpus);
   if (options.checkFiles.length > 0) {
+    refuseUnverified(corpus);
     return checkNoStoredText(options.checkFiles, options.corpus);
   }
   if (options.fetch) {
@@ -1312,6 +1394,7 @@ async function main(options: RunOptions): Promise<number> {
     );
     return 0;
   }
+  refuseUnverified(corpus);
   const started = Date.now();
   const classed = await classifyCorpus(options.corpus, options.work);
   const report = censusReport(classed, [...corpus.done.values()], (Date.now() - started) / 1000);

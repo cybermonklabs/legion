@@ -57,6 +57,10 @@ type callResult struct {
 	// replayed is whether the answer carried contracts.IdempotencyReplayedHeader: Dispatch
 	// answered it from the first request under its key rather than running it again.
 	replayed bool
+	// attachment is whether the answer's Content-Disposition gives the type attachment
+	// (isAttachment): a stored file's bytes, which a reader of Dispatch's JSON never decodes. A
+	// 2xx attachment's body is never read, so body is nil for it.
+	attachment bool
 	// start is when the client began the request; wrote is when the whole request was in the
 	// socket (httptrace WroteRequest), 0 when it never got there; end is when the response body
 	// was read.
@@ -324,7 +328,12 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 		res.status = resp.StatusCode
 		res.etag = resp.Header.Get("ETag")
 		res.replayed = resp.Header.Get(contracts.IdempotencyReplayedHeader) == "?1"
-		res.body, err = io.ReadAll(resp.Body)
+		res.attachment = isAttachment(resp.Header.Get("Content-Disposition"))
+		// A 2xx attachment is a stored file's bytes, which no caller decodes, so they are never
+		// downloaded: the body is closed unread and res.body stays nil.
+		if !res.attachment || res.status/100 != 2 {
+			res.body, err = io.ReadAll(resp.Body)
+		}
 		_ = resp.Body.Close()
 	}
 	res.end = time.Now().UnixNano()
@@ -347,6 +356,16 @@ func (a *api) callRawKeyed(ctx context.Context, method, path string, w who, cont
 		res.connFailure = connFailureOf(err, dialErr, gotConn.Load() != 0)
 	}
 	return res
+}
+
+// isAttachment is whether a Content-Disposition value gives the disposition type attachment (RFC
+// 6266 section 4.2), in any letter case and with or without parameters. Dispatch sends it with a
+// version that stores a file's bytes and with a download (attachmentDisposition,
+// internal/dispatch/api/artifact_files.go), and never with a document version's JSON, whose
+// fields a file's bytes can spell.
+func isAttachment(disposition string) bool {
+	kind, _, _ := strings.Cut(disposition, ";")
+	return strings.EqualFold(strings.TrimSpace(kind), "attachment")
 }
 
 // callRetry retries a transient failure (a transport error, a 408, a 429 or a 5xx) once a second,

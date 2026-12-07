@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
+import { isAttachment } from "../../packages/contracts/src/http-status";
 import { CannotRunError, pool } from "./corpus-io";
 
 /**
@@ -13,7 +14,8 @@ import { CannotRunError, pool } from "./corpus-io";
  *
  * One retry policy covers every read: a transport error or a 5xx is tried again, four times, with
  * a growing wait, and a 4xx is thrown at once, since the route or the item is not there and
- * another try would not help.
+ * another try would not help. So is a 2xx `readJson` is handed that names `Content-Disposition:
+ * attachment`: a stored file's bytes, which it never decodes as JSON.
  */
 
 /** The growing waits between the tries of one read, in units of `retryWaitUnitMs`: four retries
@@ -56,9 +58,10 @@ export class DispatchConfigError extends CannotRunError {
   override readonly name = "DispatchConfigError";
 }
 
-/** A 4xx: the route or the item is not there, and another try would not help. */
+/** A refusal that another try would not change: a 4xx, where the route or the item is not there,
+ *  or a stored file's bytes where `readJson` reads JSON (`DispatchStoredFileError`). */
 export class DispatchRefusedError extends CannotRunError {
-  override readonly name = "DispatchRefusedError";
+  override readonly name: string = "DispatchRefusedError";
   readonly status: number;
   readonly body: string;
 
@@ -66,6 +69,21 @@ export class DispatchRefusedError extends CannotRunError {
     super(`GET ${path}: ${status} ${body}`);
     this.status = status;
     this.body = body;
+  }
+}
+
+/**
+ * A 2xx `readJson` was handed with `Content-Disposition: attachment`: the bytes of a stored file,
+ * such as a document version that stores a file (a document keeps the versions of the file it was
+ * before a Markdown upload under its role's name made it one). The bytes can spell any JSON, a
+ * document version's fields included, so the body is never read. It is the server's own answer
+ * for that path, and another try would get it again.
+ */
+export class DispatchStoredFileError extends DispatchRefusedError {
+  override readonly name = "DispatchStoredFileError";
+
+  constructor(path: string, status: number) {
+    super(path, status, "a stored file's bytes (Content-Disposition: attachment), not JSON");
   }
 }
 
@@ -171,10 +189,17 @@ export async function dispatchConfig(): Promise<DispatchConfig> {
 
 /**
  * GET one path of the Dispatch API and decode its JSON. `config` is read from the environment
- * when the caller hands none, which is what a single read does.
+ * when the caller hands none, which is what a single read does. An answer that names
+ * `Content-Disposition: attachment` is thrown as `DispatchStoredFileError` before its body is read.
  */
 export async function readJson<T>(path: string, config?: DispatchConfig): Promise<T> {
-  return (await read(path, config, (answer) => answer.json())) as T;
+  return (await read(path, config, async (answer) => {
+    if (isAttachment(answer.headers)) {
+      await answer.body?.cancel();
+      throw new DispatchStoredFileError(path, answer.status);
+    }
+    return answer.json();
+  })) as T;
 }
 
 /** GET one path of the Dispatch API and take its body as text, as a project file serves it. */
