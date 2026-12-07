@@ -13183,7 +13183,7 @@
     },
     "/api/v2/issues/{key}/results/dry-run": {
       "post": {
-        "description": "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as the record refuses it before it writes, and otherwise answered 200 line, the pull-request body line the record would answer, with nothing recorded and no event appended. A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone. 404 ISSUE_NOT_FOUND. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+        "description": "The dry run of a result's record: the body POST /api/v2/issues/{key}/results takes, refused as the record refuses it before it writes, and otherwise answered 200 line, the pull-request body line the record would answer, with nothing recorded and no event appended. A closed issue, a screenshot and a check reworded while the record writes are refused by the record alone. 404 ISSUE_NOT_FOUND.",
         "operationId": "postApiV2IssuesByKeyResultsDryRun",
         "parameters": [
           {
@@ -13229,7 +13229,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/CheckResultDryRunWithRecipients"
+                  "$ref": "#/components/schemas/CheckResultDryRun"
                 }
               }
             }
@@ -14992,7 +14992,7 @@
     },
     "/api/v2/machine-login-lookups": {
       "post": {
-        "description": "Read a machine login by its typed confirmation code: a direct link can never approve a machine login. Writes nothing. Answers 200 the request as the secrets broker records it. The broker answers a missing code 400 CODE_REQUIRED and a code no machine login has 404 NO_SUCH_CODE, relayed. Needs the person and approve scopes; a credential scoped to one project is refused. 404 FEATURE_OFF without a configured secrets broker, 503 AGENT_SECRETS_UNAVAILABLE when it cannot be reached, 500 AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE when Dispatch cannot read its own ServiceAccount token for it, and every other refusal the broker answers under its own code, each listed in x-refusal-codes, with its message and, for a 4xx refusal of the broker's, its answer_id: at the broker's status, but its refusals of Dispatch's own ServiceAccount token at 502 and its RATE_LIMITED at 503 with the broker's Retry-After, since the broker refused Dispatch rather than the caller; its 503 ISSUER_UNAVAILABLE, while it cannot read the key set of the issuer of Dispatch's own ServiceAccount token, carries the broker's Retry-After too; a refusal under a code or at a status that is not listed is 502 AGENT_SECRETS_REFUSAL_UNDECLARED, naming the broker's status, code and message. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+        "description": "Read a machine login by its typed confirmation code: a direct link can never approve a machine login. Writes nothing. Answers 200 the request as the secrets broker records it. The broker answers a missing code 400 CODE_REQUIRED and a code no machine login has 404 NO_SUCH_CODE, relayed. Needs the person and approve scopes; a credential scoped to one project is refused. 404 FEATURE_OFF without a configured secrets broker, 503 AGENT_SECRETS_UNAVAILABLE when it cannot be reached, 500 AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE when Dispatch cannot read its own ServiceAccount token for it, and every other refusal the broker answers under its own code, each listed in x-refusal-codes, with its message and, for a 4xx refusal of the broker's, its answer_id: at the broker's status, but its refusals of Dispatch's own ServiceAccount token at 502 and its RATE_LIMITED at 503 with the broker's Retry-After, since the broker refused Dispatch rather than the caller; its 503 ISSUER_UNAVAILABLE, while it cannot read the key set of the issuer of Dispatch's own ServiceAccount token, carries the broker's Retry-After too; a refusal under a code or at a status that is not listed is 502 AGENT_SECRETS_REFUSAL_UNDECLARED, naming the broker's status, code and message.",
         "operationId": "postApiV2MachineLoginLookups",
         "parameters": [
           {
@@ -15030,7 +15030,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RecordResponseWithRecipients"
+                  "$ref": "#/components/schemas/RecordResponse"
                 }
               }
             }
@@ -15581,7 +15581,7 @@
     },
     "/api/v2/markdown-file-round-trips": {
       "post": {
-        "description": "The markdown Dispatch would store for file, base64, the bytes of a file an upload sends as its file part and Dispatch stores as a markdown document: the checks, the parse and the render the upload of that file makes of its bytes alone, answered 200 markdown. The route writes nothing and reads no row. A body naming no file asks about an empty file. It refuses and answers as POST /api/v2/markdown-round-trips does, new_document and the response header Dispatch-Text-Refusal included, except that the bytes are checked as a file's, in the words the upload refuses its file with: 400 NUL_CHARACTER for a file holding U+0000 and 400 INVALID_UTF8 for one holding a byte that is not UTF-8. The body may hold 1399128 bytes, the largest file one document holds as base64; past that it is 413 REQUEST_TOO_LARGE, which carries no such header. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+        "description": "The markdown Dispatch would store for file, base64, the bytes of a file an upload sends as its file part and Dispatch stores as a markdown document: the checks, the parse and the render the upload of that file makes of its bytes alone, answered 200 markdown. The route writes nothing and reads no row. A body naming no file asks about an empty file. It refuses and answers as POST /api/v2/markdown-round-trips does, new_document and the response header Dispatch-Text-Refusal included, except that the bytes are checked as a file's, in the words the upload refuses its file with: 400 NUL_CHARACTER for a file holding U+0000 and 400 INVALID_UTF8 for one holding a byte that is not UTF-8. The body may hold 1399128 bytes, the largest file one document holds as base64; past that it is 413 REQUEST_TOO_LARGE, which carries no such header.",
         "operationId": "postApiV2MarkdownFileRoundTrips",
         "parameters": [
           {
@@ -15619,7 +15619,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MarkdownRoundTripResponseWithRecipients"
+                  "$ref": "#/components/schemas/MarkdownRoundTripResponse"
                 }
               }
             }
@@ -15686,7 +15686,7 @@
     },
     "/api/v2/markdown-round-trips": {
       "post": {
-        "description": "The markdown Dispatch would store for markdown, the text an inline upload sends as its content: the checks, the parse and the render an upload of a markdown document makes of the text alone, answered 200 markdown. The route writes nothing and reads no row. A caller compares the answer with the text it holds, and refuses its own write where the two differ. A body naming no markdown asks about the empty text. Text every upload of a markdown document refuses for the text alone, a replacement included, is refused as that upload refuses it, with its status, code and words: 400 NUL_CHARACTER for text holding U+0000, in the words the upload refuses its content with, 413 REQUEST_TOO_LARGE for text past the bytes one document holds or making more elements than one write may, 400 INVALID_MARKDOWN for markdown the parser refuses or whose rendering no reader reads back, 400 INVALID_ASK_BLOCK for an ask that breaks its content rule in a text whose rendering no reader reads back, which that refusal names instead, and a render that fails at the status the upload answers it with. A body with new_document true is answered as the upload of a new document: it asks too for the refusals only a new document's seed makes, which a replacement, judged against the document it replaces, relaxes: 400 INVALID_MARKDOWN for a block id named on two blocks or an element this build cannot create yet, 400 INVALID_ASK_BLOCK for an ask that breaks its content rule, 413 REQUEST_TOO_LARGE for text whose rendering is past the bytes or the elements one document holds, and 400 INVALID_CI_CHECK for a check proved by CI that carries a run, takes a when other than before_merge or names no negative control. A text that breaks two of the rules is refused with the first the seed makes. A body without new_document is answered as the most permissive replacement, one over a document that already holds what the text holds, takes the text: with the markdown that replacement stores, or with the first refusal every upload makes of the text. Each refusal of the text, whatever its status, carries the response header Dispatch-Text-Refusal, valued text; a caller reads only that the header is there. No other answer of the route carries it, its 413 REQUEST_TOO_LARGE for a body past 6292480 bytes, as much as a document's text written as a JSON string, included. Text of whitespace alone that none of these refuses is answered with the empty markdown. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+        "description": "The markdown Dispatch would store for markdown, the text an inline upload sends as its content: the checks, the parse and the render an upload of a markdown document makes of the text alone, answered 200 markdown. The route writes nothing and reads no row. A caller compares the answer with the text it holds, and refuses its own write where the two differ. A body naming no markdown asks about the empty text. Text every upload of a markdown document refuses for the text alone, a replacement included, is refused as that upload refuses it, with its status, code and words: 400 NUL_CHARACTER for text holding U+0000, in the words the upload refuses its content with, 413 REQUEST_TOO_LARGE for text past the bytes one document holds or making more elements than one write may, 400 INVALID_MARKDOWN for markdown the parser refuses or whose rendering no reader reads back, 400 INVALID_ASK_BLOCK for an ask that breaks its content rule in a text whose rendering no reader reads back, which that refusal names instead, and a render that fails at the status the upload answers it with. A body with new_document true is answered as the upload of a new document: it asks too for the refusals only a new document's seed makes, which a replacement, judged against the document it replaces, relaxes: 400 INVALID_MARKDOWN for a block id named on two blocks or an element this build cannot create yet, 400 INVALID_ASK_BLOCK for an ask that breaks its content rule, 413 REQUEST_TOO_LARGE for text whose rendering is past the bytes or the elements one document holds, and 400 INVALID_CI_CHECK for a check proved by CI that carries a run, takes a when other than before_merge or names no negative control. A text that breaks two of the rules is refused with the first the seed makes. A body without new_document is answered as the most permissive replacement, one over a document that already holds what the text holds, takes the text: with the markdown that replacement stores, or with the first refusal every upload makes of the text. Each refusal of the text, whatever its status, carries the response header Dispatch-Text-Refusal, valued text; a caller reads only that the header is there. No other answer of the route carries it, its 413 REQUEST_TOO_LARGE for a body past 6292480 bytes, as much as a document's text written as a JSON string, included. Text of whitespace alone that none of these refuses is answered with the empty markdown.",
         "operationId": "postApiV2MarkdownRoundTrips",
         "parameters": [
           {
@@ -15724,7 +15724,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MarkdownRoundTripResponseWithRecipients"
+                  "$ref": "#/components/schemas/MarkdownRoundTripResponse"
                 }
               }
             }
@@ -20744,7 +20744,7 @@
     },
     "/api/v2/projects/{key}/delivery-rank": {
       "post": {
-        "description": "Read the delivery rank of up to 2000 entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+        "description": "Read the delivery rank of up to 2000 entries across returned, starting and holding from one snapshot. The returned and starting arrays are required; holding and waiting default to empty arrays. A key must be valid and may appear only once in the line and once in holding. waiting names the keys of returned and starting that wait for a slot, each once; it is not counted in the bound, because it names only keys of the line. Within a band, returned keys keep their request order and precede starting keys. first is the first waiting key in that line, or null when waiting is empty. For each holder, below_first says whether first ranks above it. A private input outside the caller's scope can affect rank but appears only as hidden_inputs, not in read_set. If a bound stops the read or a requested issue is missing from the project, answer unread instead of a partial decision. A project-scoped credential may request only its own project. Writes no row and appends no event.",
         "operationId": "postApiV2ProjectsByKeyDeliveryRank",
         "parameters": [
           {
@@ -20792,10 +20792,10 @@
                 "schema": {
                   "oneOf": [
                     {
-                      "$ref": "#/components/schemas/DeliveryRankDecisionWithRecipients"
+                      "$ref": "#/components/schemas/DeliveryRankDecision"
                     },
                     {
-                      "$ref": "#/components/schemas/DeliveryRankUnreadWithRecipients"
+                      "$ref": "#/components/schemas/DeliveryRankUnread"
                     }
                   ]
                 }
@@ -21607,7 +21607,7 @@
     },
     "/api/v2/projects/{key}/related-searches": {
       "post": {
-        "description": "Run the related-item check an issue create runs over a title and a text as long as an issue's spec (checked as the title, a newline and the text; either alone is enough), writing nothing - no issue, ask, suggestion or related_checks record - and waiting at most 5 seconds. A title over 1000 characters is 400 CAP_EXCEEDED, and the text is held to the body's 1 MiB bound. exclude_issue leaves that issue of the project and everything it holds out of the results and out of the word statistics; exclude_issues leaves each of up to 50 issues of the project out of the results alone (400 EXCLUDE_ISSUE_INPUT for a key the project does not hold, or a longer list); keywords_only true skips meaning search. Answers the create's advice.suggestions shape: outcome found, none or not_made (a blank text is not_made, the reason in missing), search, search_note, search_query and related, with up to 3 open issues before any item of another kind and everything a done issue owns last. include=other_projects adds other_projects beside related where the check searched by meaning (never with keywords_only true, nor where it fell back to keywords): at most 2 answered question asks of other projects, each with its state, a link to the ask and its project, ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for a project that does not exist. It answers for the forms of /api/v1/projects/{key}/related, so the Link of that route's GET names this POST: the GET's query fields go in this route's JSON body. The optional write_recipients member names receiving people, sessions and addressed roles. It is a write-time routing snapshot, not a delivery receipt. A known empty audience means nobody. Unknown and absent audiences never mean nobody. Claims and routes can change before publication, whose record remains authoritative. For an array or bodiless success, Prefer: return=representation; include=\"dispatch-recipients\" requests an object with value holding the original answer and optional write_recipients beside it. A negotiated bodiless 204 becomes 200 with value null. Without that preference, the original array or 204 is unchanged. Preference changes neither the write's idempotency identity nor its canonical recovery answer.",
+        "description": "Run the related-item check an issue create runs over a title and a text as long as an issue's spec (checked as the title, a newline and the text; either alone is enough), writing nothing - no issue, ask, suggestion or related_checks record - and waiting at most 5 seconds. A title over 1000 characters is 400 CAP_EXCEEDED, and the text is held to the body's 1 MiB bound. exclude_issue leaves that issue of the project and everything it holds out of the results and out of the word statistics; exclude_issues leaves each of up to 50 issues of the project out of the results alone (400 EXCLUDE_ISSUE_INPUT for a key the project does not hold, or a longer list); keywords_only true skips meaning search. Answers the create's advice.suggestions shape: outcome found, none or not_made (a blank text is not_made, the reason in missing), search, search_note, search_query and related, with up to 3 open issues before any item of another kind and everything a done issue owns last. include=other_projects adds other_projects beside related where the check searched by meaning (never with keywords_only true, nor where it fell back to keywords): at most 2 answered question asks of other projects, each with its state, a link to the ask and its project, ranked by meaning alone and offered with no claim that they answer the question. 404 PROJECT_NOT_FOUND for a project that does not exist. It answers for the forms of /api/v1/projects/{key}/related, so the Link of that route's GET names this POST: the GET's query fields go in this route's JSON body.",
         "operationId": "postApiV2ProjectsByKeyRelatedSearches",
         "parameters": [
           {
@@ -21667,7 +21667,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/SuggestionsWithRecipients"
+                  "$ref": "#/components/schemas/Suggestions"
                 }
               }
             }
@@ -29829,21 +29829,6 @@
         ],
         "type": "object"
       },
-      "CheckResultDryRunWithRecipients": {
-        "additionalProperties": false,
-        "properties": {
-          "line": {
-            "type": "string"
-          },
-          "write_recipients": {
-            "$ref": "#/components/schemas/WriteRecipients"
-          }
-        },
-        "required": [
-          "line"
-        ],
-        "type": "object"
-      },
       "CheckResultRecorded": {
         "additionalProperties": false,
         "properties": {
@@ -34008,63 +33993,6 @@
         ],
         "type": "object"
       },
-      "DeliveryRankDecisionWithRecipients": {
-        "additionalProperties": false,
-        "properties": {
-          "bands": {
-            "items": {
-              "$ref": "#/components/schemas/BandEntries"
-            },
-            "type": "array"
-          },
-          "first": {
-            "type": [
-              "null",
-              "string"
-            ]
-          },
-          "hidden_inputs": {
-            "type": "boolean"
-          },
-          "holders": {
-            "items": {
-              "$ref": "#/components/schemas/Holder"
-            },
-            "type": "array"
-          },
-          "project": {
-            "type": "string"
-          },
-          "rank_order": {
-            "enum": [
-              "priority_first",
-              "board_rank_alone"
-            ],
-            "type": "string"
-          },
-          "read_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "read_set": {
-            "$ref": "#/components/schemas/ReadSet"
-          },
-          "write_recipients": {
-            "$ref": "#/components/schemas/WriteRecipients"
-          }
-        },
-        "required": [
-          "project",
-          "rank_order",
-          "bands",
-          "first",
-          "holders",
-          "read_set",
-          "hidden_inputs",
-          "read_at"
-        ],
-        "type": "object"
-      },
       "DeliveryRankRequest": {
         "properties": {
           "holding": {
@@ -34110,30 +34038,6 @@
           },
           "unread": {
             "$ref": "#/components/schemas/Unread"
-          }
-        },
-        "required": [
-          "project",
-          "unread",
-          "read_at"
-        ],
-        "type": "object"
-      },
-      "DeliveryRankUnreadWithRecipients": {
-        "additionalProperties": false,
-        "properties": {
-          "project": {
-            "type": "string"
-          },
-          "read_at": {
-            "format": "date-time",
-            "type": "string"
-          },
-          "unread": {
-            "$ref": "#/components/schemas/Unread"
-          },
-          "write_recipients": {
-            "$ref": "#/components/schemas/WriteRecipients"
           }
         },
         "required": [
@@ -40912,21 +40816,6 @@
         "properties": {
           "markdown": {
             "type": "string"
-          }
-        },
-        "required": [
-          "markdown"
-        ],
-        "type": "object"
-      },
-      "MarkdownRoundTripResponseWithRecipients": {
-        "additionalProperties": false,
-        "properties": {
-          "markdown": {
-            "type": "string"
-          },
-          "write_recipients": {
-            "$ref": "#/components/schemas/WriteRecipients"
           }
         },
         "required": [
@@ -49441,61 +49330,6 @@
         },
         "required": [
           "suggestions"
-        ],
-        "type": "object"
-      },
-      "SuggestionsWithRecipients": {
-        "additionalProperties": false,
-        "properties": {
-          "likely_duplicate": {
-            "$ref": "#/components/schemas/DuplicateCandidate"
-          },
-          "missing": {
-            "type": "string"
-          },
-          "near_copy_check": {
-            "type": "string"
-          },
-          "other_projects": {
-            "items": {
-              "$ref": "#/components/schemas/WriteSuggestion"
-            },
-            "type": "array"
-          },
-          "outcome": {
-            "type": "string"
-          },
-          "related": {
-            "items": {
-              "$ref": "#/components/schemas/WriteSuggestion"
-            },
-            "type": [
-              "array",
-              "null"
-            ]
-          },
-          "search": {
-            "type": "string"
-          },
-          "search_note": {
-            "type": "string"
-          },
-          "search_query": {
-            "type": "string"
-          },
-          "title_matches": {
-            "items": {
-              "$ref": "#/components/schemas/DuplicateCandidate"
-            },
-            "type": "array"
-          },
-          "write_recipients": {
-            "$ref": "#/components/schemas/WriteRecipients"
-          }
-        },
-        "required": [
-          "outcome",
-          "related"
         ],
         "type": "object"
       },
