@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 
 import { useNavigate } from "react-router-dom";
 
 import { ambiguousItems } from "../../api/client";
+import { commentQuery, messageQuery, referencesQuery } from "../../api/queries";
 import type { Ask, Comment, IssueDetails, MessageRead } from "../../api/types";
 import {
   type ItemLanding,
@@ -13,11 +14,13 @@ import {
   useItemLanding,
 } from "../issue/useItemLanding";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
-import { askQuery, commentQuery, messageQuery, referencesQuery } from "../refs/reference-target";
+import { askQuery } from "../refs/reference-target";
 import { prefixReference } from "../refs/text-references";
-import { type AddressTarget, historyItem, type IssueAddress, pathToTarget } from "./issue-address";
+import { historyIds } from "./agents-only";
+import type { AddressTarget, IssueAddress } from "./issue-address";
 import type { TreeNode } from "./issue-tree";
 import { useFollowing } from "./slots/following";
+import { blockNodeId } from "./statement-rules";
 import { type EntryFocus, messageRecord } from "./threads/thread-address";
 
 /** The node an address names, read against the tree (`useAddressTarget`). Each field is one
@@ -447,4 +450,71 @@ function sameMatches(stored: Following["settled"], settled: Following["settled"]
     stored.candidates.length === candidates.length &&
     stored.candidates.every((item, at) => item === candidates[at])
   );
+}
+
+/**
+ * The id `target` names where it is a turn of a thread the panel's history holds, which the page
+ * opens in that history rather than in the outline: a message of a thread the Legion daemon
+ * began, a person's reply in it included, or a comment of a thread tied to no text that no person
+ * wrote in (`agents-only.ts`). Undefined for every other target, and while the reads that tell
+ * are not in. `asks` is the asks read, which tells a reply under a question the outline draws
+ * from one under an approval request, which it does not; a caller that has not read the asks
+ * passes `undefined`, and a reply under any ask is then the outline's.
+ */
+export function historyItem(
+  target: AddressTarget | undefined,
+  comments:
+    | readonly Pick<Comment, "anchor" | "ask_id" | "author" | "id" | "reply_to">[]
+    | undefined,
+  messages: readonly MessageRead[] | undefined,
+  asks: readonly Pick<Ask, "id" | "kind">[] | undefined
+): string | undefined {
+  if (target?.kind !== "item") return undefined;
+  return historyIds(comments, messages, asks).has(target.id) ? target.id : undefined;
+}
+
+/** The chain from `root` down to the first node `wanted` answers for, the root first, or
+ *  undefined when the tree holds no such node. */
+function pathToNode(
+  root: TreeNode,
+  wanted: (node: TreeNode) => boolean
+): readonly TreeNode[] | undefined {
+  if (wanted(root)) return [root];
+  for (const child of root.children) {
+    const below = pathToNode(child, wanted);
+    if (below !== undefined) return [root, ...below];
+  }
+  return undefined;
+}
+
+/**
+ * The chain from the issue down to the node `target` names, the issue first. An ask is the
+ * block the server indexed it from where it has one, so an item is looked up by its node id
+ * first and by the `dispatch://` address of that item second.
+ *
+ * A block is looked up inside the document its address names, since a node's id is
+ * `<slug>#b-<id>` (`statement-rules.ts`'s `blockNodeId`) and a block id is the author's, unique
+ * inside one document alone: `/issues/KEY/artifacts/plan-md#b-t1` would otherwise land on the
+ * spec's own `#b-t1`. An address naming no document - a `#b-` fragment on the issue's own
+ * address - has only the block id to go on, and the first node carrying it answers. The
+ * children's address names the first child of their group.
+ */
+export function pathToTarget(
+  root: TreeNode,
+  target: AddressTarget | undefined
+): readonly TreeNode[] | undefined {
+  if (target === undefined) return undefined;
+  if (target.kind === "children") return pathToNode(root, (node) => node.type === "child_issue");
+  if (target.kind === "block") {
+    if (target.document !== undefined) {
+      const id = blockNodeId(target.document, target.id);
+      return pathToNode(root, (node) => node.id === id);
+    }
+    const suffix = `#b-${target.id}`;
+    return pathToNode(root, (node) => node.id.endsWith(suffix));
+  }
+  const byId = pathToNode(root, (node) => node.id === target.id);
+  if (byId !== undefined) return byId;
+  const address = `/${target.id}`;
+  return pathToNode(root, (node) => node.reference?.endsWith(address) === true);
 }

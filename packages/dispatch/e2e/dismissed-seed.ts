@@ -1,8 +1,9 @@
-import type { Response } from "@playwright/test";
+import type { Page } from "@playwright/test";
 
-import type { MyRepliesResponse } from "../web/src/api/types";
+import type { LandingResponse, MyRepliesResponse } from "../web/src/api/types";
 import { dismissInbox } from "./api";
 import { agentRowId, replyRowId, seedBulkReplyThreads } from "./inbox-threads";
+import { isLanding } from "./landing";
 
 /**
  * The reader's dismissed threads at a person's scale: thousands of them, seeded in one batch.
@@ -43,14 +44,18 @@ export async function seedDismissedThreads({
   }
 }
 
-/** Whether `response` answers the Dismissed view's first page read. */
-export function isDismissedPage(response: Response): boolean {
-  const url = new URL(response.url());
-  return (
-    url.pathname === "/api/v1/me/replies" &&
-    url.searchParams.get("state") === "dismissed" &&
-    url.searchParams.get("cursor") === null
-  );
+/** The Dismissed view's first page as a cold load of `/?show=dismissed` reads it: the landing's
+ *  `page.inbox.dismissed`, which the page seeds as that page (`web/src/api/queries.ts`,
+ *  `seedInboxPage`), so it sends no read of that page of its own. */
+export async function firstDismissedPage(page: Page): Promise<MyRepliesResponse> {
+  const landed = page.waitForResponse((response) => isLanding(new URL(response.url())));
+  await page.goto("/?show=dismissed");
+  const answer = (await (await landed).json()) as LandingResponse;
+  const dismissed = answer.page.inbox?.dismissed ?? null;
+  if (dismissed === null) {
+    throw new Error("the landing of /?show=dismissed carries no first page of the Dismissed view");
+  }
+  return dismissed;
 }
 
 /** The row ids one page of the Dismissed view's read answers, in its order. */

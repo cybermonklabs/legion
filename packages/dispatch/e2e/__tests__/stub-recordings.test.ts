@@ -34,6 +34,12 @@
  *  The schema is reached by a JSON pointer into the document itself, never copied out of it: a
  *  response schema is almost always a `$ref` into `components`, and a copy would carry the
  *  reference without the components it points at.
+ *
+ *  A recording of a cold page load - one that holds a GET of a path under `/api/v1/` or `/auth/` -
+ *  is also held to the landing: the read a cold page makes for its viewer is
+ *  `GET /api/v1/landing` (`web/src/api/queries.ts`, `readLanding`), so such a recording holds one
+ *  in place of the per-resource reads it stands for, and one that holds none replays requests
+ *  the client no longer sends.
  */
 
 import { describe, expect, test } from "bun:test";
@@ -762,5 +768,36 @@ describe("every committed recording answers the display tree of every stored tex
       if (checkedEvents > 0) break;
     }
     expect(checkedEvents).toBeGreaterThan(0);
+  });
+});
+
+// Replay cannot find a recording that holds no landing: it aborts a request its recording does not
+// hold (`notFound: "abort"`, `e2e/stub/stub-test.ts`), the page's landing read then falls back to
+// `/auth/whoami` (`readLanding`), which such a recording does hold, and the row replays green over
+// requests the client no longer sends. So the guard reads the recordings themselves. A recording
+// with no read under `/api/v1/` or `/auth/` is no page load's - the page never reached the API -
+// and is not held to it.
+describe("every recording of a cold page load holds the landing read", () => {
+  test("each recording that reads the API holds a GET /api/v1/landing", () => {
+    const coldLoads: string[] = [];
+    const withoutLanding: string[] = [];
+    for (const file of files) {
+      const har = JSON.parse(readFileSync(join(recordings, file), "utf8")) as Har;
+      const reads = har.log.entries
+        .filter(({ request }) => request.method === "GET")
+        .map(({ request }) => new URL(request.url).pathname);
+      if (!reads.some((path) => path.startsWith("/api/v1/") || path.startsWith("/auth/"))) {
+        continue;
+      }
+      coldLoads.push(file);
+      if (!reads.includes("/api/v1/landing")) withoutLanding.push(file);
+    }
+    expect(coldLoads.length, "the recordings of a cold page load this guard reads").toBeGreaterThan(
+      0
+    );
+    expect(
+      withoutLanding,
+      "recordings of a cold page load that hold no GET /api/v1/landing"
+    ).toEqual([]);
   });
 });

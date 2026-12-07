@@ -1,4 +1,5 @@
 import type {
+  AskRead,
   CommentDelivery,
   CommentWithTrees,
   HandoffSummary,
@@ -137,6 +138,14 @@ export function rootOf(
     root = parent;
   }
   return root;
+}
+
+/** The thread an ask's card in the Conversation starts from: the row's own thread, which the
+ *  issue's asks read with their threads carries (`issueAskThreadsQuery`), so a page of asks makes
+ *  no per-ask thread read. The tab (`ConversationTab`) and what reads its cards' reads ahead of
+ *  its code (`ConversationTabReads`) both hand the card this. */
+export function askTurnThread(ask: IssueAskThreadRow): AskRead {
+  return { ask, ...ask.thread };
 }
 
 function askConversation(ask: IssueAskThreadRow, unreadFrom: string | undefined): Conversation {

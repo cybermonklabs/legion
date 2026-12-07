@@ -4,6 +4,7 @@ import {
   type RefObject,
   useContext,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -20,6 +21,7 @@ import {
 import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
+import { type EarlyNames, earlyNameReadElements, NO_EARLY_READS } from "./early-name-reads";
 import { TextAskCard } from "./markdown-cards";
 import {
   type MarkdownEngine,
@@ -33,8 +35,10 @@ import {
   endsInOpenMermaidFence,
   lastMermaidCodeBlock,
 } from "./mermaid-diagrams";
+import { ATTACH_BATCH, paintAcrossTasks, paintSlice, paintsAcrossTasks } from "./paint-slices";
 import {
   collectReferenceAnchors,
+  HeldReferenceNames,
   linkifyDispatchRefs,
   type ReferenceAnchor,
   type ReferenceLinking,
@@ -48,6 +52,7 @@ import {
 } from "./reconcile-markdown";
 import { hostLinksReferences, type ReferenceHost, useReferenceHost } from "./reference-host";
 import { buildDispatchReference } from "./routes";
+import type { TextReferences } from "./useTextReferences";
 
 /** The anchor list of a body with no references: one shared value, so re-rendering such a body
  *  leaves the state untouched instead of committing a fresh empty array each time. */
@@ -143,100 +148,6 @@ type BuildMarkdownInSlices = (
   engine: MarkdownEngine
 ) => Generator<undefined, HTMLElement>;
 
-/** How long one slice of off-page work may hold the page's thread before it hands it back. */
-const SLICE_MS = 50;
-
-/**
- * How many nodes of the built body one task puts into the page. What an engine spends on a batch
- * is the style and layout of what has just arrived, in the rendering update after that task, so
- * the batch is what one such pass costs. Measured on this pod against the dashboard's own
- * stylesheet, an 8,000-item list: put in with one `replaceChildren` the
- * thread runs no task for 918-971 ms in WebKit, 211 ms in Chromium and 173 ms in Firefox; put in
- * 500 nodes at a time, 72 ms, 124 ms and 39 ms, because each engine then lays out only the items
- * of the batch. WebKit is why the batch exists at all: it spends ~700 ms on a pass over 16,000
- * freshly attached nodes whether their boxes are laid out or skipped, so nothing but splitting
- * the attach brings it under the second a reader may wait.
- *
- * `replaceBlockInSlices` and the reconciler's `attach` use this threshold for new nodes.
- * The reconciler moves a kept subtree whole, even if it exceeds the threshold.
- * `paintsAcrossTasks` uses the same threshold to decide which bodies need slices.
- */
-export const ATTACH_BATCH = 500;
-
-/** How many nodes `node` holds, itself included, counted no further than `limit`: a document
- *  bigger than a batch answers `limit` or a little more. Like `nodeCount` in the reconciler, this
- *  stops as soon as it knows the tree needs more than one batch. */
-function nodesInDocument(node: ProseMirrorNode, limit: number): number {
-  let count = 1;
-  for (let child = 0; child < node.childCount && count < limit; child += 1) {
-    count += nodesInDocument(node.child(child), limit - count);
-  }
-  return count;
-}
-
-/**
- * Whether the paint of `parsed` is worth building and attaching across tasks rather than in one.
- *
- * This is not the parse worker's rule (`parsesInTheWorker` in `markdown-engine.ts`), and it is
- * read of the document rather than of the source for the reason that rule cannot answer it: a
- * stored text is drawn from the tree the server read it into and is parsed nowhere, in the
- * worker or on the page, whatever its length, so a body of 32,000 characters reaches this
- * callback with nothing having gone to the worker at all. Source length no longer tracks what a
- * paint weighs in either direction: 30,000 characters of one paragraph are two nodes in the
- * page, and 2,100 characters of a list are more than a thousand.
- *
- * What a paint costs is the nodes it attaches, and the style and layout the engine pays for them
- * afterwards, a batch at a time (`ATTACH_BATCH`). So the decision counts the document's own
- * nodes, which is the only measure of that this callback holds, and counts no further than one
- * batch: a document that fits in a batch reaches the page in a single task whether it is sliced
- * or not, and slicing it would only mark it pending and keep a reader's place across a paint
- * that never grows the page under them. Each node of the document draws at least one node in
- * the page, so the count is a floor under what the attach will put there.
- */
-function paintsAcrossTasks(parsed: ProseMirrorNode): boolean {
-  return nodesInDocument(parsed, ATTACH_BATCH + 1) > ATTACH_BATCH;
-}
-
-/** Spend one task's work budget, stopping sooner after a batch the browser must lay out. */
-function paintSlice(
-  slices: Generator<SliceYield>,
-  afterPageBatch: () => void,
-  cancelled?: () => boolean
-): boolean {
-  const until = performance.now() + SLICE_MS;
-  do {
-    const piece = slices.next();
-    if (piece.done || cancelled?.()) return true;
-    if (piece.value === "page") {
-      afterPageBatch();
-      break;
-    }
-  } while (performance.now() < until);
-  return false;
-}
-
-/** Run a replacing paint, starting in this task. Call `onComplete` when the generator finishes.
- *  Cancellation drops the timer and closes the generator, which rolls back unfinished attachment. */
-function paintAcrossTasks(
-  slices: Generator<SliceYield>,
-  afterPageBatch: () => void,
-  onComplete: () => void
-): () => void {
-  let timer: number | undefined;
-  const nextSlice = (): void => {
-    if (paintSlice(slices, afterPageBatch)) {
-      onComplete();
-      return;
-    }
-    timer = window.setTimeout(nextSlice, 0);
-  };
-  nextSlice();
-  return () => {
-    window.clearTimeout(timer);
-    slices.return(undefined);
-  };
-}
-
 /** What a surface tells `useRenderedMarkdown` beyond its element, source and paint.
  *  A detached builder opts into preserving nodes. Without either callback, painting takes one task. */
 export type RenderedMarkdownOptions = {
@@ -255,8 +166,13 @@ export type RenderedMarkdownOptions = {
    *  and neither policy sends a body to the literal-text fallback. */
   rawHtml?: RawHtml;
   /** What the link pass may link in the painted text (`ReferenceLinking`): what the surface's
-   *  own reading of its source cites and what is known about it (`useTextReferences`). */
-  references: ReferenceLinking;
+   *  own reading of its source cites and what is known about it, and the readings it was found
+   *  in (`useTextReferences`). The names a body's links read are read before the engine draws
+   *  them by the same facts (`earlyNameReads`). */
+  references: TextReferences;
+  /** Which links the paint draws, and so which names are read before the engine draws them
+   *  (`EarlyNames`); `every`, by default. */
+  earlyNames?: EarlyNames;
 } & (
   | { readonly paintInSlices?: PaintMarkdownInSlices; readonly buildInSlices?: never }
   | { readonly paintInSlices?: never; readonly buildInSlices: BuildMarkdownInSlices }
@@ -414,16 +330,25 @@ function bindPaint(
   };
 }
 
-/** Told of an element the parse worker has just formatted. */
+/** Told of an element a body has just been painted into late (`onMarkdownLatePaint`). */
 type LatePaintListener = (element: HTMLElement) => void;
 
 const latePaintListeners = new Set<LatePaintListener>();
 
 /**
- * Calls `listener` with each element a body the reader was shown as pending has just been painted
- * formatted into, in the task that painted it, before the browser paints. `use-follow-latest.ts`
- * listens: the newest turn, formatting after Jump to latest placed the reader at it, is placed
- * again. Answers the unsubscribe.
+ * Calls `listener` with each element a body has just been painted into after the commit that drew
+ * it, in the task that painted it, before the browser paints: a body the reader was shown as
+ * pending, and one that carries its tree and so waited for the engine's chunk with nothing of it
+ * shown and no pending mark (`renderWithEngine` marks only a body with no tree pending
+ * meanwhile). Two listen, and each places the reader again where it last placed them, if they
+ * still stand there: `use-follow-latest.ts`, where the newest turn formats after Jump to latest
+ * placed the reader at it - an empty body as much as a pending one, which is what its own rule
+ * asks of any body that formats after that placement - and which also places again a reader who
+ * stands at the top of the box, whom it reads as following the newest turn; and the Inbox's
+ * thread (`features/inbox/ThreadBody.tsx`'s `ThreadTurns`), where a body of a thread opened at
+ * its first unread message formats after that placement, which a thread drawn before the engine
+ * had arrived made against bodies still pending or empty and so short, and which places nothing
+ * while the reader has Newest first picked. Answers the unsubscribe.
  */
 export function onMarkdownLatePaint(listener: LatePaintListener): () => void {
   latePaintListeners.add(listener);
@@ -536,7 +461,17 @@ class PreservingPaintRunner {
  * Dispatch dashboard URL, at any of its origins, is already a real link by then (GFM autolinked
  * it, or the author wrote it as Markdown link syntax). Either way, every reference anchor gets its
  * href rewritten to the SPA route and its text handed to a portal-mounted `RefLink` for the
- * resolved title.
+ * resolved title, or, under a host that names every reference its words cite
+ * (`HeldReferenceNames`), for the name that host holds.
+ * The engine's chunk can arrive after the reads sent beside this body have answered, and a link
+ * that waited for it to draw would only then send its target's read, a wave of reads of its own.
+ * So what each such link reads is read before that, in the commit that mounts the element, from
+ * the text the page already holds - the body's tree where it has one, else `markdown` - and
+ * through the link's own hook (`earlyNameReads`, `EarlyNameRead`): a late engine delays the names
+ * and adds no wave of reads. Under a host that names every reference that is each link's href
+ * alone, read only for a link whose href reads anything (`needsSpecSlug`), `earlyNames` says
+ * which links the paint draws, and the reads are dropped once the paint whose links they stand
+ * in for has landed.
  * `decorate` runs last, on the fallback text as on a painted element, so a plain lead it
  * prepends is never read as a reference; it leaves every anchor where the link pass put it. Each
  * Dispatch picture's placeholder is found after it, wherever the paint left one, and gets a
@@ -555,14 +490,16 @@ class PreservingPaintRunner {
  *
  * A body with no tree of its own and longer than `markdownWorkerThreshold` is parsed off the
  * page's own thread (`markdown-engine.ts`), so it lands a frame or more after the commit that
- * rendered it. A stored text does not wait for a parse: its tree is drawn in that commit or in
- * slices if it is large. Until a parse lands, `isPending` is set and the element holds the body's
- * own literal text - selectable, under nothing - unless it already holds a paint of an earlier
- * source, which it keeps instead, so a streaming turn never flips back to its source between
- * frames. Every paint, the pending one included, recomputes the ask hosts, the reference anchors
- * and the picture anchors in the same callback, so no portal is left pointing into a page that
- * has been replaced; a kept paint replaces nothing and keeps the portals it has. `onRendered`
- * fires on the paint that formats the body, never on the pending one.
+ * rendered it. A stored text does not wait for a parse: its tree is drawn in that commit, or in
+ * slices if it is large, where the engine's chunk has arrived, and until it has, the element is
+ * shown nothing of the body and is not marked pending (`renderWithEngine`). Until a parse lands,
+ * `isPending` is set and the element holds the body's own literal text - selectable, under
+ * nothing - unless it already holds a paint of an earlier source, which it keeps instead, so a
+ * streaming turn never flips back to its source between frames. Every paint, the pending one
+ * included, recomputes the ask hosts, the reference anchors and the picture anchors in the same
+ * callback, so no portal is left pointing into a page that has been replaced; a kept paint
+ * replaces nothing and keeps the portals it has. `onRendered` fires on the paint that formats
+ * the body, never on the pending one.
  *
  * The wait for an answer belongs to this element, not to the render of one frame. A turn
  * streaming into the live view renders up to ten frames a second (`AgentThread.tsx`), and every
@@ -575,14 +512,26 @@ class PreservingPaintRunner {
  * accepted answer. An accepted answer can still be waiting for a preserving paint to finish.
  *
  * A body that formats after its commit must not move the reader, and nothing else measures a
- * second time: `ViewportAnchor` measures once per commit and `use-follow-latest.ts` places the
- * reader once. So the late paint keeps the reader's place itself, for as long as it is landing
- * - the page's own keeper and no copy of it (`features/doc/readers-place.ts`'s
- * `keepTheReadersPlace`), so a body formatting in the Inbox's reading column holds the reader
- * by scrolling that column rather than the page it does not move. It answers every batch where
- * the batch is seen and holds to wherever the reader has scrolled to meanwhile, and tells
- * `use-follow-latest.ts` about itself (`onMarkdownLatePaint`), which places the reader again
- * where Jump to latest had placed them at the turn that just formatted.
+ * second time: `ViewportAnchor` measures once per commit, and `use-follow-latest.ts` and the
+ * Inbox's thread (`ThreadBody.tsx`'s `ThreadTurns`) each place the reader once. So a paint that
+ * replaces a pending element, and one built in slices, keeps the reader's place itself, for as
+ * long as it is landing - the page's own keeper and no copy of it
+ * (`features/doc/readers-place.ts`'s `keepTheReadersPlace`), so a body formatting in the Inbox's
+ * reading column holds the reader by scrolling that column rather than the page it does not move.
+ * It answers every batch where the batch is seen and holds to wherever the reader has scrolled to
+ * meanwhile.
+ *
+ * A paint that replaces a pending element, and every paint that began after the commit that drew
+ * its body, tells those two about itself (`onMarkdownLatePaint`) - among them the worker's answer,
+ * and the paint of a body that carries its tree once the engine's chunk arrives, which waited for
+ * it empty rather than pending: a placement made in the commit that drew either was made against
+ * a body still short. Each places the reader again where it had placed them, at the newest turn
+ * or at a thread's first unread message, if they still stand there: `use-follow-latest.ts` for an
+ * empty body as for a pending one, which is what its own rule asks of a body that formats after
+ * its placement. Jump to latest also places again a reader who stands at the top of the box,
+ * whom `use-follow-latest.ts` reads as following the newest turn. A paint that began inside that
+ * commit - the engine loaded, the parse already cached - and replaces no pending element is not
+ * late and tells nobody, even where its slices finish tasks later.
  *
  * A body of more nodes than one task puts into the page (`paintsAcrossTasks`) is sliced if the
  * surface gave a `paintInSlices` or `buildInSlices` callback. It is built a piece at a time and
@@ -608,6 +557,7 @@ export function useRenderedMarkdown(
   {
     pictures = "block",
     decorate,
+    earlyNames = "every",
     onRendered,
     paintInSlices,
     buildInSlices,
@@ -621,6 +571,23 @@ export function useRenderedMarkdown(
   onRenderedRef.current = onRendered;
   const Card = useContext(TextAskCard);
   const host = useReferenceHost();
+  const held = useContext(HeldReferenceNames);
+  const namesHeld = held !== undefined;
+  /** The source whose paint has landed, with the links it draws mounted (`notifyRendered`): the
+   *  reads made for those links before they were drawn are done with once they are, since each
+   *  link makes its own under the same keys. */
+  const [landed, setLanded] = useState<string>();
+  const earlyReads = useMemo(
+    () =>
+      earlyNames === "none" || landed === markdown
+        ? NO_EARLY_READS
+        : earlyNameReadElements(markdown, tree, references, rawHtml, namesHeld),
+    [earlyNames, landed, markdown, namesHeld, rawHtml, references, tree]
+  );
+  // Whether this render mounts any early read, read by `notifyRendered`: a body that mounts none
+  // has none to take down, and a state update there would draw it once more for nothing.
+  const earlyReadsMounted = useRef(false);
+  earlyReadsMounted.current = earlyReads.length > 0;
   const [referenceAnchors, setReferenceAnchors] = useState<readonly ReferenceAnchor[]>(NO_ANCHORS);
   const [pictureAnchors, setPictureAnchors] = useState<readonly PictureAnchor[]>(NO_PICTURES);
   const [askHosts, setAskHosts] = useState<readonly AskBlockHost[]>(NO_ASK_HOSTS);
@@ -691,6 +658,11 @@ export function useRenderedMarkdown(
     /** Whether a frame newer than this render's source is still owed, which is what leaves the
      *  element marked pending through a paint of an older one. */
     const owed = (): boolean => render !== renders.current;
+    /** Whether this effect is still inside its call to `renderWithEngine`: a paint that begins
+     *  then began in the commit that drew the body, and one that begins once the call has
+     *  returned began after it - the worker's answer, the engine's chunk a body waited for, or a
+     *  ready answer a preserving paint still running held back (`PreservingPaintRunner.accept`). */
+    let inTheCommit = true;
 
     function setAnchors(anchors: PortalAnchors): void {
       setReferenceAnchors(anchors.references);
@@ -704,6 +676,9 @@ export function useRenderedMarkdown(
     }
 
     function applyPaint({ engine, openMermaidFence, parsed }: MarkdownRendering): void {
+      // Read as the paint begins and kept for its `notifyRendered`, so a paint begun in the commit
+      // is never taken for a late one because its slices finish tasks after it.
+      const late = !inTheCommit;
       drawing.current?.();
       drawing.current = undefined;
       const replacesPending = wasPending.current;
@@ -726,7 +701,10 @@ export function useRenderedMarkdown(
         return pending;
       };
       const notifyRendered = (): void => {
-        if (replacesPending) {
+        // The links this paint draws are mounted with the anchors just set, so the reads made for
+        // them before the engine drew them are done with (`landed`).
+        if (earlyReadsMounted.current) setLanded(markdown);
+        if (replacesPending || late) {
           for (const listener of [...latePaintListeners]) {
             if (runner !== undefined && preservingPaint.current !== runner) return;
             listener(element);
@@ -903,6 +881,7 @@ export function useRenderedMarkdown(
       // newer frame (`markdown-engine.ts`).
       { keepAPostedParse: true }
     );
+    inTheCommit = false;
     return cancelRender;
   }, [
     Card,
@@ -936,12 +915,14 @@ export function useRenderedMarkdown(
     isFallback,
     isPending,
     portals: [
+      ...earlyReads,
       ...referenceAnchors.map(
         ({ address, anchor, host, key, marked, reads, route, text, wordsKept }) =>
           createPortal(
             <RefLink
               address={address}
               anchor={anchor}
+              held={held}
               marked={marked}
               reads={reads}
               route={route}

@@ -2,7 +2,7 @@ import type { ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
-import type { Artifact, Ask, Comment, IssueDetails } from "../../api/types";
+import type { Artifact, Ask, AskRead, Comment, IssueDetails } from "../../api/types";
 import { addressPath } from "../../lib/page-address";
 import { buildIssuePath } from "../refs/page-routes";
 import { documentItemPath } from "../refs/routes";
@@ -123,6 +123,19 @@ export const anchoredAsk: Ask = {
   state: "open",
   urgency: "med",
 };
+
+/** An ask's thread with nothing on it: no reply, no rewording, no answer, no follower. */
+export const emptyAskThread = {
+  answers: [],
+  claimant: null,
+  edits: [],
+  followers: [],
+  replies: [],
+  route: null,
+  route_holder: null,
+  route_status: null,
+  route_status_reason: null,
+} satisfies Omit<AskRead, "ask">;
 
 /** The address a margin landing starts from beside its document on the new issue page: the
  *  address of the document the comment is anchored in, with the comment named by `?mark=`

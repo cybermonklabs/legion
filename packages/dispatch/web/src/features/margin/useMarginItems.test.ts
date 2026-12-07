@@ -26,12 +26,8 @@ import type { DecisionDocuments } from "../decision-card/change-anchor";
 import type { DecisionsRead } from "../issue/decision-entries";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
-import {
-  anchoredThreadComments,
-  fetchPinnedEvents,
-  marginItemId,
-  useMarginItems,
-} from "./useMarginItems";
+import { anchoredThreadComments } from "./margin-lists";
+import { fetchPinnedEvents, marginItemId, useMarginItems } from "./useMarginItems";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.

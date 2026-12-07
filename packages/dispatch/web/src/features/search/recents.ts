@@ -27,7 +27,7 @@ import {
   parseIssuePath,
   unknownToShell,
 } from "../refs/page-routes";
-import { userPreferenceStorageKey } from "../shell/userPreference";
+import { userPreferenceStorageKey } from "../shell/user-preference-key";
 
 /** How many recent items the browser keeps, which is also how many the bar lists: enough to hold
  *  a morning's work, short enough that the list a person opens is still one glance. */

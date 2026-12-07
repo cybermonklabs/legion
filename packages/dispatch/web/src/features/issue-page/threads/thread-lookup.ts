@@ -19,8 +19,9 @@ import {
 import { useEffect, useRef } from "react";
 
 import { api, isRefusal } from "../../../api/client";
+import { commentQuery } from "../../../api/queries";
 import { queryRetry } from "../../../api/query-client";
-import { askQuery, commentQuery, EVENT_FRESH } from "../../refs/reference-target";
+import { askQuery, EVENT_FRESH } from "../../refs/reference-target";
 import { quoteOf, type ThreadRecord, type ThreadSource, threadRecords } from "./thread-records";
 
 /** What the main column draws for an id no page holds. */

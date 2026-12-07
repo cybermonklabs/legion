@@ -153,24 +153,31 @@ func (s *server) listHandoffs(w http.ResponseWriter, r *http.Request) {
 	if !s.requireAuthenticated(w, r) {
 		return
 	}
-	rows, err := s.deps.Store.Pool.Query(r.Context(), `
-		select `+handoffColumns+`
-		from handoffs
-		where issue_key = $1
-		order by created_at desc, phase, version desc
-	`, r.PathValue("key"))
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	handoffs, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.HandoffSummary, error) {
-		return scanHandoff(row)
-	})
+	handoffs, err := s.loadHandoffs(r.Context(), r.PathValue("key"))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
 	WriteJSON(w, http.StatusOK, handoffs)
+}
+
+// loadHandoffs is the read behind GET /api/v1/issues/{key}/handoffs: every handoff of the issue
+// issueKey names, without its body, newest first, and the empty list for a key no handoff names.
+// listHandoffs answers it, and GET /api/v1/landing carries the same list on the issue page it
+// lands on at the Conversation tab, which draws a card of each.
+func (s *server) loadHandoffs(ctx context.Context, issueKey string) ([]model.HandoffSummary, error) {
+	rows, err := s.deps.Store.Pool.Query(ctx, `
+		select `+handoffColumns+`
+		from handoffs
+		where issue_key = $1
+		order by created_at desc, phase, version desc
+	`, issueKey)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.HandoffSummary, error) {
+		return scanHandoff(row)
+	})
 }
 
 // getLatestHandoff is the newest handoff of one phase of an issue, with its body: GET

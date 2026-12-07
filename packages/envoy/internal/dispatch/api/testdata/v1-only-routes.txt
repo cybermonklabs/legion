@@ -161,6 +161,7 @@ PUT /api/v1/issues/{key}/steps/{id}/rating # #4488, each retro rates the plan it
 GET /api/v1/issues/{key}/subscribers
 DELETE /api/v1/issues/{key}/subscribers/{session_id}
 GET /api/v1/issues/{key}/summary
+GET /api/v1/landing # #6299, a cold Dispatch page is drawn from one landing read (post-freeze, awaiting /api/v2)
 GET /api/v1/lenses # #4193, read the lenses invoked on a node and their triggered chains (post-freeze, awaiting /api/v2)
 GET /api/v1/limits
 GET /api/v1/machine-logins

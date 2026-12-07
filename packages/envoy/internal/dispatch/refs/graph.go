@@ -946,12 +946,13 @@ func deletedPostBlocks(ctx context.Context, q Queryer, who model.Actor, targets 
 // excerpt, already cut, and a finding's (graphstore.KindLensBlock) its whole text, since the store
 // holds no excerpt of a finding (loadReasoningNodes). wholeText says a read of the node's own
 // address answers that text whole as the node's Text (Node), which an interaction's loader says
-// of a run's words (spec requirement r-interaction): an edge at the run cuts them at excerptRunes,
-// and the run's own address answers every word of them. askPart is the type of a part of an ask
-// (AskParts), on that part's node alone, and documentName the name of the project document an ask
-// or a comment is written on (projectDocumentName), on that item's node and on the node of a block
-// of it; each is "" on every other node. An issue's carries its status too, as its issues.status
-// column stores it. Only loadIssueNodes reads a status, so every other node's is "".
+// of a run's words (spec requirement r-interaction): an edge at the run cuts them at
+// contracts.ReferenceExcerptRunes, and the run's own address answers every word of them. askPart
+// is the type of a part of an ask (AskParts), on that part's node alone, and documentName the name
+// of the project document an ask or a comment is written on (projectDocumentName), on that item's
+// node and on the node of a block of it; each is "" on every other node. An issue's carries its
+// status too, as its issues.status column stores it. Only loadIssueNodes reads a status, so every
+// other node's is "".
 type resolvedNode struct {
 	model.GraphNode
 	text         string
@@ -962,11 +963,12 @@ type resolvedNode struct {
 	status       string
 }
 
-// name is the words shown for the node in place of its text: its own text's first excerptRunes
-// runes, cut where no reference crosses the cut (itemExcerpt; origins are the server's, whose
-// dashboard URLs are references). A block's text is its stored excerpt, already cut by
-// BlockExcerpt. A finding's is its whole text, read from the store, which holds no excerpt of it,
-// so it is cut here, at the read, as BlockExcerpt cuts a block's stored excerpt.
+// name is the words shown for the node in place of its text: its own text's first
+// contracts.ReferenceExcerptRunes runes, cut where no reference crosses the cut (itemExcerpt;
+// origins are the server's, whose dashboard URLs are references). A block's text is its stored
+// excerpt, already cut by BlockExcerpt. A finding's is its whole text, read from the store, which
+// holds no excerpt of it, so it is cut here, at the read, as BlockExcerpt cuts a block's stored
+// excerpt.
 func (n resolvedNode) name(origins text.Origins) string {
 	switch {
 	case n.Kind == graphstore.KindLensBlock:

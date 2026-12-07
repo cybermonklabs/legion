@@ -2,7 +2,7 @@ import { expect } from "bun:test";
 import { screen, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 
-import { userPreferenceStorageKey } from "../features/shell/userPreference";
+import { userPreferenceStorageKey } from "../features/shell/user-preference-key";
 
 /** Where alice's browser keeps today's issue header's Details open (`issue.details`). A row that
  *  opens Details removes it when it ends, so the next row of its file, in whatever order the

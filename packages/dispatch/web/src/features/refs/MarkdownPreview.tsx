@@ -2,6 +2,7 @@ import type { DispatchReadingSurface } from "@legion/contracts";
 import { type ReactNode, useCallback, useRef } from "react";
 
 import type { DisplayTree } from "../../api/types";
+import { EarlyNameReads } from "./early-name-reads";
 import { markdownClassName } from "./markdown-engine";
 import { paintInlineMarkdown } from "./paint-inline-markdown";
 import { usePlainHeadline } from "./plain-text";
@@ -20,6 +21,33 @@ const CLAMP_CLASS: Record<1 | 2 | 3, string> = {
   2: "line-clamp-2",
   3: "line-clamp-3",
 };
+
+/** How a preview reads what its text cites: every link its one line draws, and raw HTML as the
+ *  text it shows - an HTML comment draws as nothing and any other raw HTML as its own characters
+ *  (`MarkdownBody`). */
+const PREVIEW_READING = { earlyNames: "every", rawHtml: "text" } as const;
+
+/**
+ * The reads `MarkdownPreview` makes for what its text cites as it mounts, made by an element that
+ * draws nothing: the same references (`useTextReferences`) read by the same rules
+ * (`PREVIEW_READING`, `EarlyNameReads`), under the same keys, so a preview mounted later with the
+ * same text finds each read answered or still out. A preview drawn with its whole text as its
+ * title (`fullTitle`) reads that text's projection too, which this does not stand in for.
+ */
+export function MarkdownPreviewNames({
+  markdown,
+  source,
+  tree,
+}: {
+  markdown: string;
+  source?: TextSource;
+  tree?: DisplayTree;
+}): ReactNode {
+  const references = useTextReferences(markdown, source);
+  return (
+    <EarlyNameReads {...PREVIEW_READING} markdown={markdown} references={references} tree={tree} />
+  );
+}
 
 /**
  * A line or two of Markdown someone wrote, formatted and then cut to fit: a search hit's
@@ -127,9 +155,7 @@ export function MarkdownPreview({
     {
       pictures: "inline",
       decorate,
-      // A preview shows a body, so raw HTML in one reads as the text it shows: an HTML comment
-      // draws as nothing and any other raw HTML as its own characters (`MarkdownBody`).
-      rawHtml: "text",
+      ...PREVIEW_READING,
       references,
     }
   );

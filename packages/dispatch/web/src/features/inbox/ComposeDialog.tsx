@@ -10,7 +10,7 @@ import {
 } from "react";
 
 import { api } from "../../api/client";
-import { agentMessagesQuery, broadcastQuery } from "../../api/queries";
+import { agentMessagesQuery, broadcastQuery, commentQuery } from "../../api/queries";
 import type {
   Agent,
   BroadcastCreated,
@@ -76,7 +76,6 @@ import { useAgents } from "../conversation/useAgents";
 import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
 import { partyMention } from "../refs/party-mention";
 import { type DraftParties, draftParties } from "../refs/party-references";
-import { commentQuery } from "../refs/reference-target";
 import { useDialog } from "../shell/useDialog";
 import { StopTrying } from "../writes/StopTrying";
 import { type Shape, shape } from "../writes/tab-storage";

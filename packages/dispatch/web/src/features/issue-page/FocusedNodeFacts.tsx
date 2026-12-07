@@ -10,7 +10,14 @@ import {
 import { flushSync } from "react-dom";
 
 import { api, type WriteBounds } from "../../api/client";
-import { askThreadQuery, whoAmIQuery } from "../../api/queries";
+import {
+  askThreadQuery,
+  issueAskThreadsQuery,
+  issueMessagesQuery,
+  ownerAsksQuery,
+  ownerCommentsQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import type { Actor, UserState } from "../../api/types";
 import { CopyButton } from "../../components/CopyButton";
 import { pageHeaderControl, pageRowAct } from "../../theme/classes";
@@ -213,8 +220,8 @@ function AskerHandles({ asker }: { asker: Actor }): ReactNode {
  * write, as the hand-on control is (`ItemControls`).
  *
  * Both are drawn from the question's thread. Where the page holds the issue's questions read
- * with each one's thread (`GET /api/v1/issues/{key}/asks?thread=1`, under `["asks", key,
- * "thread"]`), the thread is that read's, watched and never asked for, so it costs no request.
+ * with each one's thread (`GET /api/v1/issues/{key}/asks?thread=1`, `issueAskThreadsQuery`), the
+ * thread is that read's, watched and never asked for, so it costs no request.
  * Where it does not, the thread is the question's own read (`askThreadQuery`,
  * `GET /api/v1/asks/{id}`), sent only while Details is open, and once for each question: it
  * never goes stale on its own, and an event that changes the question reads it again
@@ -235,17 +242,10 @@ function AskThreadFacts({
   // the Details drawer, which opens shut.
   const drawer = useMarginDrawer();
   const open = drawer === undefined || drawer.open;
-  // The key and the read are those of `ConversationTab.tsx`'s read of the issue's questions with
-  // their threads (`["asks", key, "thread"]`): an observer that sends no read (`enabled: false`)
-  // shares that read only while the two keys are equal, and with any other key it holds nothing
-  // and every focused question reads its own thread. The factory `issueAskThreadsQuery` that the
-  // threaded asks read brings, in its `useIssueTree.ts`, takes the place of this key and this
-  // read when the second of the two changes, that read and this page, merges.
-  const threads = useQuery({
-    enabled: false,
-    queryFn: () => api.listIssueAskThreads(issueKey, "all"),
-    queryKey: ["asks", issueKey, "thread"],
-  });
+  // The read of the issue's questions with their threads that the Conversation makes and a
+  // landing at it seeds (`issueAskThreadsQuery`), watched by an observer that sends no read
+  // (`enabled: false`): where it holds nothing, every focused question reads its own thread.
+  const threads = useQuery({ ...issueAskThreadsQuery(issueKey), enabled: false });
   const held = threads.data?.find((row) => row.id === askId);
   const own = useQuery({ ...askThreadQuery(askId), enabled: open && held === undefined });
   const ask = held ?? own.data?.ask;
@@ -331,22 +331,20 @@ function ItemControls({
   // The reads the outline is drawn from, under its keys, so the controls cost no request: never
   // stale here, since the outline's own reads and every invalidation keep them current, so
   // the focus landing on a row reads the cache however long ago the outline read it.
+  const commentsQuery = ownerCommentsQuery({ issue: issueKey });
   const comments = useQuery({
+    ...commentsQuery,
     enabled: item.kind === "comment",
-    queryFn: () => api.listComments(issueKey),
-    queryKey: ["comments", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const messages = useQuery({
+    ...issueMessagesQuery(issueKey),
     enabled: item.kind === "message",
-    queryFn: () => api.listIssueMessages(issueKey),
-    queryKey: ["issue-messages", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   const asks = useQuery({
+    ...ownerAsksQuery({ issue: issueKey }),
     enabled: item.kind === "ask",
-    queryFn: () => api.listIssueAsks(issueKey, "all"),
-    queryKey: ["asks", issueKey],
     staleTime: Number.POSITIVE_INFINITY,
   });
   // The items whose action Dispatch has taken while the read of the comments that action set off
@@ -358,7 +356,7 @@ function ItemControls({
       // Drawn before the queue draws the action as no longer out, so that the controls never
       // read idle between the two.
       flushSync(() => setReading((ids) => [...ids, id]));
-      void queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }).finally(() =>
+      void queryClient.invalidateQueries({ queryKey: commentsQuery.queryKey }).finally(() =>
         setReading((ids) => {
           const landed = ids.indexOf(id);
           return ids.filter((_, index) => index !== landed);
@@ -373,7 +371,7 @@ function ItemControls({
     // Retry reads busy until the page shows what it did.
     onSuccess: () =>
       Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["comments", issueKey] }),
+        queryClient.invalidateQueries({ queryKey: commentsQuery.queryKey }),
         queryClient.invalidateQueries({ queryKey: ["issue-messages", issueKey] }),
       ]),
     write: (delivery: Delivery, bounds) => delivery.retry(bounds),

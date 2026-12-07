@@ -2,12 +2,13 @@
  *  What the application shell draws when its own assets fail to download, and what it reserves
  *  for the rails beside a route.
  *
- *  Every row here is about the page: a chunk the browser could not download, a `whoami` the row
- *  itself refuses, a sidebar taller than the viewport, the gutter a route with no margin takes.
- *  None of it is a claim about what the server computes, so each runs against a recording rather
- *  than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer"). Three of
- *  them run with no recording at all, and take no `scene`: their page never reaches the API,
- *  because the row answers `whoami` itself or the entry chunk never loads.
+ *  Every row here is about the page: a chunk the browser could not download, the viewer read the
+ *  row itself refuses, a sidebar taller than the viewport, the gutter a route with no margin
+ *  takes. None of it is a claim about what the server computes, so each runs against a recording
+ *  rather than against a harness (packages/dispatch/e2e/stub/README.md, "The stubbed layer").
+ *  Three of them run with no recording at all, and take no `scene`: their page never reaches the
+ *  API, because the row answers every read the page makes for its viewer, or the entry chunk
+ *  never loads.
  *
  *  What stayed in `shell.e2e.ts`, and why, is written there.
  */
@@ -17,8 +18,10 @@ import { expect } from "@playwright/test";
 
 import { QUERY_RETRY_DELAY_MS } from "../web/src/api/query-client";
 import { createIssue, createProject } from "./api";
+import { isViewerRead } from "./landing";
 import { missEntryChunk, pageAssetPath, tabReloads } from "./shell";
 import { stubbed } from "./stub/stub-test";
+import { loadsDocument } from "./traffic";
 
 const test = stubbed(async () => {
   await createProject({ key: "CORE", name: "Core" });
@@ -42,13 +45,20 @@ const test = stubbed(async () => {
 // so the page asks again only as any read does, and then shows that it could not reach Dispatch,
 // with Retry, rather than loading for ever.
 //
-// It takes no `scene`: every `whoami` is this row's own refusal, the app never opens, and so no
-// read of it reaches the API. There is nothing for a recording to answer.
+// The read the page makes for its viewer is the landing (`web/src/api/queries.ts`,
+// `readLanding`), which answers that same 503 under that same code; `/auth/whoami` is what it
+// falls back to for every other failure. So both are refused here, and both are counted. A row
+// that refused the fallback alone would leave the landing to whatever stands behind it: in a
+// recording run that is the real harness, which answers a page that has not signed in with 401
+// and draws the sign-in page, so the row would say nothing about the page a reader meets.
+//
+// It takes no `scene`: every read of the viewer is this row's own refusal, the app never opens,
+// and so no read of it reaches the API. There is nothing for a recording to answer.
 test("a page stops on Couldn't reach Dispatch. while whoami answers EVENT_HEAD_READ_FAILED @pr", async ({
   page,
 }) => {
   let refused = 0;
-  await page.route("**/auth/whoami", (route) => {
+  await page.route(isViewerRead, (route) => {
     refused++;
     return route.fulfill({
       body: JSON.stringify({
@@ -89,9 +99,13 @@ test("a page chunk that fails on every load reloads three times and then shows t
   // Every download of the issue page's code fails, the way a request does when the network
   // changes under it (a VPN reconnect, a Wi-Fi switch).
   await page.route(/\/assets\/IssuePage-[^/]+\.js$/u, (route) => route.abort());
+  // Each document the tab asks for, the first and every reload: a `load` event would undercount,
+  // because the entry starts the page's chunk beside the landing read (`preloadRouteChunk`,
+  // `web/src/app.tsx`), so its failure can reload the tab before that document's `load` fires,
+  // and a document a reload replaces before its `load` never fires one.
   let loads = 0;
-  page.on("load", () => {
-    loads += 1;
+  page.on("request", (request) => {
+    if (loadsDocument(page, request)) loads += 1;
   });
 
   await page.goto(`/issues/${scene.unreachable}`);

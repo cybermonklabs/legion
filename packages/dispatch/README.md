@@ -7,7 +7,8 @@ suggestions, artifacts, and durable event history. The Go server in
 
 ## Application shape
 
-`AuthGate` requests `GET /auth/whoami` and sends unauthenticated visitors to the
+`AuthGate` requests `GET /api/v1/landing` (`GET /auth/whoami` once the page holds a
+viewer, or from a server without that route) and sends unauthenticated visitors to the
 Google sign-in flow. All application requests are same-origin. React Router serves
 the Inbox at `/`, an issue workspace at `/issues/:key/*`, and the
 settings page at `/settings`; TanStack Query and the live socket's events

@@ -17,7 +17,12 @@ import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { ApiError, api } from "../../api/client";
 import { useEventFeed } from "../../api/event-feed";
 import { artifactAtAddress } from "../../api/issue-cache";
-import { whoAmIQuery } from "../../api/queries";
+import {
+  documentSummaryQuery,
+  issueSummaryQuery,
+  messageQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { queryRetry } from "../../api/query-client";
 import type { Agent, GraphReferences, IssueReferenceSummary } from "../../api/types";
 import { refocus } from "../issue-page/window-focus-fixture";
@@ -26,9 +31,6 @@ import { agentsQuery } from "./agent-registry";
 import { warmMarkdownRenderer } from "./markdown-engine";
 import {
   blockQuery,
-  documentSummaryQuery,
-  issueSummaryQuery,
-  messageQuery,
   prefetchReference,
   questionsQuery,
   useReferenceLabel,

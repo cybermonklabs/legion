@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
 
+import { issueDecisionsQuery } from "../../api/queries";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { QueryError } from "../../components/QueryError";
@@ -23,7 +24,6 @@ import {
 import { StatementNamesError } from "../decision-card/StatementNamesError";
 import { useStatementExcerpts } from "../decision-card/useStatementExcerpts";
 import { WritableDecisionCard } from "../decision-card/WritableDecisionCard";
-import { issueDecisionsQuery } from "../doc/spec-marks";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
@@ -351,7 +351,7 @@ export function DecisionsPanel({
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
-  const view = useQuery(issueDecisionsQuery(issueKey, true));
+  const view = useQuery(issueDecisionsQuery(issueKey));
   const spec = artifacts.find((artifact) => artifact.primary && artifact.kind === "doc");
   // The words of every statement the decisions shaped, from one read of their names. A failed
   // read is shown by `StatementNamesError`, and each statement is still drawn as a link.

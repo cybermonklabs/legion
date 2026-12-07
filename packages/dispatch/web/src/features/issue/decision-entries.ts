@@ -6,7 +6,7 @@ import { buildDispatchReference } from "../refs/routes";
  * an issue's decisions reads: the Decisions tab, the issue page's tree, its Decisions filter and
  * its count of what waits, a decision's Keep and Change, the margin's decision cards and the
  * spec's stale marks. Each reads `entries` and nothing else of the read, so the page holds that
- * read under its one query key (`spec-marks.ts`'s `issueDecisionsQuery`) with its `entries`
+ * read under its one query key (`issueDecisionsQuery` in `api/queries.ts`) with its `entries`
  * always present (`withEntries`).
  *
  * This module is pure: it holds no React and makes no request.

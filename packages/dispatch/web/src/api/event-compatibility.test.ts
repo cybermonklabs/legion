@@ -1,13 +1,7 @@
 import { expect, test } from "bun:test";
 import { QueryClient, type QueryKey } from "@tanstack/react-query";
 
-import {
-  architectureQuery,
-  artifactTextQuery,
-  documentSummaryQuery,
-  issueSummaryQuery,
-  messageQuery,
-} from "../features/refs/reference-target";
+import { architectureQuery, artifactTextQuery } from "../features/refs/reference-target";
 import {
   type ReloadReason,
   requireBuildReload,
@@ -17,13 +11,16 @@ import {
 import { unknownEventTargets } from "./event-refresh";
 import {
   artifactBlocksQuery,
+  documentSummaryQuery,
   handoffsQuery,
   issueCollaboratorsQuery,
   issueCoverageQuery,
   issueQuery,
   issueResultsQuery,
   issueStepsQuery,
+  issueSummaryQuery,
   legionDaemonQuery,
+  messageQuery,
   myRepliesKey,
   myRepliesOwnerQuery,
   projectArchitectureSourcesQuery,

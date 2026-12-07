@@ -53,3 +53,24 @@ export function issueDocuments(
     },
   };
 }
+
+/** The document the panel of `tab` draws as a live document (`ArtifactDocument`), or undefined
+ *  where it draws none: the Spec tab's the spec, but on a route that names another document by its
+ *  slug, which the Artifacts tab draws; the Verification and Plan tabs' the issue's document of
+ *  that role. `IssuePage.tsx` draws those panels from it, and what reads a page's documents ahead
+ *  of its code (`IssuePageReads`) reads the active tab's from it. */
+export function panelDocument(
+  tab: IssueTab,
+  route: IssueRoute,
+  { drawn, isPrimaryArtifactRoute }: Pick<IssueDocuments, "drawn" | "isPrimaryArtifactRoute">
+): Artifact | undefined {
+  switch (tab) {
+    case "spec":
+      return route.kind === "artifact" && !isPrimaryArtifactRoute ? undefined : drawn.spec;
+    case "verification":
+    case "plan":
+      return drawn[tab];
+    default:
+      return undefined;
+  }
+}

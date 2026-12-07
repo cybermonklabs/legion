@@ -12,12 +12,15 @@ import { renderWithQueries as render } from "../../__tests__/query-provider";
 import { ApiError, api } from "../../api/client";
 import type {
   AskRead,
+  CommentRead,
+  DocumentReferenceSummary,
   IssueReferenceSummary,
   IssueReferenceSummaryDocument,
 } from "../../api/types";
 import { TextAskBlockCard } from "../doc/AskBlockCard";
 import { MarkdownBody } from "./MarkdownBody";
 import { TextAskCard } from "./markdown-cards";
+import * as markdownEngine from "./markdown-engine";
 import { setParseDeadline, warmMarkdownRenderer } from "./markdown-engine";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import {
@@ -26,6 +29,7 @@ import {
   installFakeParseWorker,
   restoreParseWorker,
 } from "./parse-worker-fixture";
+import { HeldReferenceNames } from "./RefLink";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
 // random order, so the file loads the engine before its first row, whichever row that is.
@@ -1404,6 +1408,557 @@ test("a hand-authored Markdown link to a dispatch:// target resolves through dat
   }
 });
 
+describe("The names a body's links read, with the engine's chunk held", () => {
+  // A page draws in at most two waves of reads even where the engine's chunk arrives after the
+  // reads sent beside a body have answered: what the body's links read goes out in the commit
+  // that mounts it, read from its own text, so the links the engine draws later find it read and
+  // send nothing of their own. This file loads the engine before its first row, so each row here
+  // holds every body's render instead, as `NodeRow.drawn.test.tsx` stands a pending load in for
+  // its own.
+  function holdEngine(): { release: () => Promise<void>; restore: () => void } {
+    const own = markdownEngine.renderWithEngine;
+    const chunk = Promise.withResolvers<void>();
+    const held = spyOn(markdownEngine, "renderWithEngine").mockImplementation(
+      (markdown, tree, softBreaks, rawHtml, rendered, options) => {
+        let cancel: (() => void) | undefined;
+        let cancelled = false;
+        void chunk.promise.then(() => {
+          if (!cancelled) {
+            cancel = own(markdown, tree, softBreaks, rawHtml, rendered, options);
+          }
+        });
+        return () => {
+          cancelled = true;
+          cancel?.();
+        };
+      }
+    );
+    return {
+      release: async () => {
+        await act(async () => {
+          chunk.resolve();
+        });
+      },
+      restore: () => held.mockRestore(),
+    };
+  }
+
+  /** Each issue's summary, as the read behind a reference to it or to its spec answers it. */
+  function summaryOf(key: string): IssueReferenceSummary {
+    return { ...issueSummary([]), key };
+  }
+
+  /** CORE's runbook, as the read behind a reference to a project document answers it. */
+  const runbook: DocumentReferenceSummary = {
+    id: "artifact-1",
+    kind: "doc",
+    latest_version: 4,
+    name: "Runbook.md",
+    project: "CORE",
+    slug: "runbook-md",
+  };
+
+  test("a body reads the name of each address it cites before it draws, and its links read neither again once it does", async () => {
+    const markdown = "Read dispatch://CORE-1/spec and dispatch://CORE/artifact/runbook-md first.";
+    const tree = displayTree(markdown);
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue(
+      runbook
+    );
+    const engine = holdEngine();
+    const view = render(<MarkdownBody markdown={markdown} tree={tree} />);
+    try {
+      await waitFor(() => {
+        expect(getIssueSummary).toHaveBeenCalledWith("CORE-1");
+        expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "runbook-md");
+      });
+      expect(
+        view.container.querySelector("a"),
+        "the body drew a link before the engine"
+      ).toBeNull();
+      await engine.release();
+      const spec = await within(view.container).findByRole("link", { name: "Core one" });
+      expect(spec).toHaveAttribute("href", "/issues/CORE-1/spec");
+      const document = await within(view.container).findByRole("link", { name: "Runbook.md" });
+      expect(document).toHaveAttribute("href", "/projects/CORE/documents/runbook-md");
+      expect(getIssueSummary).toHaveBeenCalledTimes(1);
+      expect(getProjectDocumentSummary).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      engine.restore();
+      getProjectDocumentSummary.mockRestore();
+      getIssueSummary.mockRestore();
+    }
+  });
+
+  test("an address in a code span or in a link's own words reads nothing, before the body draws or after", async () => {
+    const markdown =
+      "Not `dispatch://CORE-2/spec`, nor [dispatch://CORE-3/spec](https://example.com/notes), but dispatch://CORE-1/spec.";
+    const tree = displayTree(markdown);
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const asked = () => getIssueSummary.mock.calls.map(([key]) => key);
+    const engine = holdEngine();
+    const view = render(<MarkdownBody markdown={markdown} tree={tree} />);
+    try {
+      await waitFor(() => expect(asked()).toEqual(["CORE-1"]));
+      await engine.release();
+      await within(view.container).findByRole("link", { name: "Core one" });
+      expect(
+        within(view.container).getByText("dispatch://CORE-2/spec", { selector: "code" })
+      ).toBeTruthy();
+      expect(
+        within(view.container).getByRole("link", { name: "dispatch://CORE-3/spec" })
+      ).toHaveAttribute("href", "https://example.com/notes");
+      expect(asked()).toEqual(["CORE-1"]);
+    } finally {
+      view.unmount();
+      engine.restore();
+      getIssueSummary.mockRestore();
+    }
+  });
+
+  // A link whose words its author wrote keeps them, so it reads its target and none of the reads
+  // a citation names a post by: for a comment on a project document, the document's summary.
+  test("a worded link reads its target before the body draws, and none of what a citation names its post by", async () => {
+    const comment = "11111111-1111-4111-8111-111111111111";
+    const markdown = `See [the note](dispatch://CORE/artifact/runbook-md/comment/${comment}) today.`;
+    const tree = displayTree(markdown);
+    const getComment = spyOn(api, "getComment").mockReturnValue(
+      Promise.withResolvers<CommentRead>().promise
+    );
+    const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue(
+      runbook
+    );
+    const engine = holdEngine();
+    const view = render(<MarkdownBody markdown={markdown} tree={tree} />);
+    try {
+      await waitFor(() => expect(getComment).toHaveBeenCalledWith(comment));
+      expect(
+        view.container.querySelector("a"),
+        "the body drew a link before the engine"
+      ).toBeNull();
+      await engine.release();
+      await within(view.container).findByRole("link", { name: "the note" });
+      expect(getComment).toHaveBeenCalledTimes(1);
+      expect(getProjectDocumentSummary).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      engine.restore();
+      getProjectDocumentSummary.mockRestore();
+      getComment.mockRestore();
+    }
+  });
+
+  // A host that names every reference its words cite (`HeldReferenceNames`, a row of the issue
+  // page) reads no target for a link it draws, so its body reads none before the engine either.
+  test("a body whose host names its references reads no name, where a body beside it does", async () => {
+    const heldMarkdown = "Held: dispatch://CORE-2/spec.";
+    const ownMarkdown = "Read: dispatch://CORE-1/spec.";
+    const heldTree = displayTree(heldMarkdown);
+    const ownTree = displayTree(ownMarkdown);
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const asked = () => getIssueSummary.mock.calls.map(([key]) => key);
+    const engine = holdEngine();
+    const view = render(
+      <>
+        <div data-testid="held">
+          <HeldReferenceNames.Provider value={() => undefined}>
+            <MarkdownBody markdown={heldMarkdown} tree={heldTree} />
+          </HeldReferenceNames.Provider>
+        </div>
+        <MarkdownBody markdown={ownMarkdown} tree={ownTree} />
+      </>
+    );
+    try {
+      await waitFor(() => expect(asked()).toEqual(["CORE-1"]));
+      await engine.release();
+      await within(view.container).findByRole("link", { name: "Core one" });
+      await within(view.getByTestId("held")).findByRole("link", {
+        name: "dispatch://CORE-2/spec",
+      });
+      expect(asked()).toEqual(["CORE-1"]);
+    } finally {
+      view.unmount();
+      engine.restore();
+      getIssueSummary.mockRestore();
+    }
+  });
+
+  // A reference-style link resolves to the link its definition names, so the address its words
+  // hold is the link's words and reads nothing, and a definition draws nothing at all. A body
+  // with a tree reads its links from the tree, which has resolved them; one with none, from its
+  // markdown, which cannot say which brackets are links, so it reads none of their words.
+  test("a reference-style link's words and a link reference definition read nothing, before the body draws or after", async () => {
+    const markdown = [
+      "See [dispatch://CORE-2/spec][notes], [dispatch://CORE-3/spec][] and dispatch://CORE-1/spec.",
+      "",
+      "[notes]: https://example.com/notes",
+      "[dispatch://CORE-3/spec]: https://example.com/other",
+      "[unused]: dispatch://CORE-4/spec",
+    ].join("\n");
+    const tree = displayTree(markdown);
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const asked = () => getIssueSummary.mock.calls.map(([key]) => key);
+    const engine = holdEngine();
+    const view = render(
+      <>
+        <MarkdownBody markdown={markdown} tree={tree} />
+        <MarkdownBody markdown={markdown} />
+      </>
+    );
+    try {
+      await waitFor(() => expect(asked()).toEqual(["CORE-1"]));
+      await engine.release();
+      expect(await within(view.container).findAllByRole("link", { name: "Core one" })).toHaveLength(
+        2
+      );
+      for (const link of within(view.container).getAllByRole("link", {
+        name: "dispatch://CORE-2/spec",
+      })) {
+        expect(link).toHaveAttribute("href", "https://example.com/notes");
+      }
+      expect(asked()).toEqual(["CORE-1"]);
+    } finally {
+      view.unmount();
+      engine.restore();
+      getIssueSummary.mockRestore();
+    }
+  });
+
+  // A body draws an HTML comment as nothing (`rawHtml: "text"`), as the `<!-- legion: … -->`
+  // footer an agent appends is drawn, so an address inside one reads nothing. A stored body's
+  // tree has dropped every comment; one with no tree is read from its markdown.
+  test("an address in an HTML comment reads nothing, before the body draws or after", async () => {
+    const markdown = [
+      "Read dispatch://CORE-1/spec <!-- not dispatch://CORE-2/spec --> first.",
+      "",
+      "<!-- legion: dispatch://CORE-3/spec -->",
+    ].join("\n");
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const asked = () => getIssueSummary.mock.calls.map(([key]) => key);
+    const engine = holdEngine();
+    const view = render(<MarkdownBody markdown={markdown} />);
+    try {
+      await waitFor(() => expect(asked()).toEqual(["CORE-1"]));
+      await engine.release();
+      await within(view.container).findByRole("link", { name: "Core one" });
+      expect(view.container.textContent).not.toContain("CORE-2");
+      expect(asked()).toEqual(["CORE-1"]);
+    } finally {
+      view.unmount();
+      engine.restore();
+      getIssueSummary.mockRestore();
+    }
+  });
+
+  // A link whose words are nothing but an HTML comment has no words once the paint has drawn the
+  // comment as nothing, so no link is drawn and its address is drawn nowhere: it reads nothing.
+  test("a link whose words are only an HTML comment reads nothing, before the body draws or after", async () => {
+    const markdown = "[<!-- note -->](dispatch://CORE-1/spec)";
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const asked = () => getIssueSummary.mock.calls.map(([key]) => key);
+    const engine = holdEngine();
+    const view = render(
+      <>
+        <div data-testid="comment">
+          <MarkdownBody markdown={markdown} />
+        </div>
+        <MarkdownBody markdown="Read dispatch://CORE-2/spec." />
+      </>
+    );
+    try {
+      await waitFor(() => expect(asked()).toEqual(["CORE-2"]));
+      await engine.release();
+      await within(view.container).findByRole("link", { name: "Core one" });
+      expect(within(view.getByTestId("comment")).queryByRole("link")).toBeNull();
+      expect(asked()).toEqual(["CORE-2"]);
+    } finally {
+      view.unmount();
+      engine.restore();
+      getIssueSummary.mockRestore();
+    }
+  });
+
+  // Formatting over some of a link's words makes them its author's words, whatever they spell
+  // (`@legion/contracts`'s `referenceReading`), so a mention written so is its words: a person
+  // opens no page, so the link is drawn as those words, and nothing reads Dispatch's people for
+  // it, from the tree or from the markdown.
+  test("a mention whose words are formatted in part reads nothing, before the body draws or after", async () => {
+    const markdown =
+      "Ask [@ali*ce*](dispatch://person/alice@example.com) about dispatch://CORE-1/spec.";
+    const tree = displayTree(markdown);
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const listUsers = spyOn(api, "listUsers").mockResolvedValue([]);
+    const engine = holdEngine();
+    const view = render(
+      <>
+        <MarkdownBody markdown={markdown} tree={tree} />
+        <MarkdownBody markdown={markdown} />
+      </>
+    );
+    try {
+      await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
+      expect(listUsers).not.toHaveBeenCalled();
+      await engine.release();
+      expect(await within(view.container).findAllByRole("link", { name: "Core one" })).toHaveLength(
+        2
+      );
+      expect(view.container.textContent).toContain("Ask @alice about");
+      expect(listUsers).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      engine.restore();
+      listUsers.mockRestore();
+      getIssueSummary.mockRestore();
+    }
+  });
+
+  // A link its author wrote to a page of this dashboard by its path names that page's reference,
+  // read against the page's own origin (`nodeRouteFromHref`), so it reads its target before the
+  // body draws as a link to a `dispatch://` address does.
+  test("a link to a dashboard path reads its target before the body draws, and not again once it does", async () => {
+    const before = window.location.href;
+    testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-9/conversation");
+    const markdown = "Read [the spec](/issues/CORE-1/spec) first.";
+    const tree = displayTree(markdown);
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const engine = holdEngine();
+    const view = render(<MarkdownBody markdown={markdown} tree={tree} />);
+    try {
+      await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
+      expect(
+        view.container.querySelector("a"),
+        "the body drew a link before the engine"
+      ).toBeNull();
+      await engine.release();
+      const spec = await within(view.container).findByRole("link", { name: /the spec/ });
+      expect(spec).toHaveAttribute("href", "/issues/CORE-1/spec");
+      expect(getIssueSummary).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      engine.restore();
+      getIssueSummary.mockRestore();
+      testWindow.happyDOM.setURL(before);
+    }
+  });
+
+  // A body with no tree reads a link before it draws only where the link pass would link the
+  // link's address standing as text, should the parser draw no link of it: a path it would not.
+  // So a link to a dashboard path inside a block of raw HTML, which the body draws as its
+  // characters, reads nothing, before the body draws or after.
+  test("a link to a dashboard path inside raw HTML reads nothing, before the body draws or after", async () => {
+    const before = window.location.href;
+    testWindow.happyDOM.setURL("https://dispatch.test/issues/CORE-9/conversation");
+    const markdown = ["<div>", "See [the runbook](/projects/CORE/documents/runbook-md)."].join(
+      "\n"
+    );
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue(
+      runbook
+    );
+    const engine = holdEngine();
+    const view = render(
+      <>
+        <div data-testid="html">
+          <MarkdownBody markdown={markdown} />
+        </div>
+        <MarkdownBody markdown="Read dispatch://CORE-1/spec." />
+      </>
+    );
+    try {
+      await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-1"));
+      expect(getProjectDocumentSummary).not.toHaveBeenCalled();
+      await engine.release();
+      await within(view.container).findByRole("link", { name: "Core one" });
+      const html = view.getByTestId("html");
+      expect(html.textContent).toContain("[the runbook](/projects/CORE/documents/runbook-md)");
+      expect(within(html).queryByRole("link")).toBeNull();
+      expect(getProjectDocumentSummary).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      engine.restore();
+      getProjectDocumentSummary.mockRestore();
+      getIssueSummary.mockRestore();
+      testWindow.happyDOM.setURL(before);
+    }
+  });
+
+  // A tag of raw HTML is drawn as its characters, and an address that stands in one of its
+  // attributes is linked where it stands, as any address in text is: so the link the engine draws
+  // of it reads its target's name, and that read goes out before the body draws, beside the read
+  // of an address that stands in the text after the tag.
+  test("an address in an attribute of a tag of raw HTML reads its name before the body draws, as its link does after", async () => {
+    const markdown = '<a href="dispatch://CORE-2/spec">the plan</a> and dispatch://CORE-1/spec.';
+    const tree = displayTree(markdown);
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const asked = () => getIssueSummary.mock.calls.map(([key]) => key).sort();
+    const engine = holdEngine();
+    const view = render(<MarkdownBody markdown={markdown} tree={tree} />);
+    try {
+      await waitFor(() => expect(asked()).toContain("CORE-1"));
+      expect(asked(), "the names read before the engine draws the body").toEqual([
+        "CORE-1",
+        "CORE-2",
+      ]);
+      await engine.release();
+      await waitFor(() =>
+        expect(
+          [...view.container.querySelectorAll("a")].map((link) => link.getAttribute("href"))
+        ).toEqual(["/issues/CORE-2/spec", "/issues/CORE-1/spec"])
+      );
+      expect(asked(), "each name is read once").toEqual(["CORE-1", "CORE-2"]);
+    } finally {
+      view.unmount();
+      engine.restore();
+      getIssueSummary.mockRestore();
+    }
+  });
+
+  // The inline variant draws every block with its marks (`paintInlineMarkdown`), a later block as
+  // its first is: each worded link is the link it is, so its target is read before the engine
+  // draws the body, and an address in a link's own words is those words, which read nothing.
+  test("an inline body reads the links of every block it draws before it draws, each once, and its links read nothing more", async () => {
+    const markdown = [
+      "See [the plan](dispatch://CORE-7/spec) now.",
+      "",
+      "Then [see dispatch://CORE-1/spec](https://example.com/notes) and [the other](dispatch://CORE-8/spec).",
+    ].join("\n");
+    const tree = displayTree(markdown);
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) =>
+      summaryOf(key)
+    );
+    const asked = () => getIssueSummary.mock.calls.map(([key]) => key).sort();
+    const engine = holdEngine();
+    const view = render(<MarkdownBody markdown={markdown} tree={tree} variant="inline" />);
+    try {
+      await waitFor(() => expect(asked()).toEqual(["CORE-7", "CORE-8"]));
+      expect(
+        view.container.querySelector("a"),
+        "the body drew a link before the engine"
+      ).toBeNull();
+      await engine.release();
+      const plan = await within(view.container).findByRole("link", { name: /the plan/ });
+      expect(plan).toHaveAttribute("href", "/issues/CORE-7/spec");
+      const other = await within(view.container).findByRole("link", { name: /the other/ });
+      expect(other).toHaveAttribute("href", "/issues/CORE-8/spec");
+      expect(
+        within(view.container).getByRole("link", { name: "see dispatch://CORE-1/spec" })
+      ).toHaveAttribute("href", "https://example.com/notes");
+      expect(asked()).toEqual(["CORE-7", "CORE-8"]);
+    } finally {
+      view.unmount();
+      engine.restore();
+      getIssueSummary.mockRestore();
+    }
+  });
+
+  // Under a host that names every reference (`HeldReferenceNames`) a link reads no target of its
+  // own, but the href of a pinned block of a spec still waits on the issue's summary, which names
+  // the spec's slug the version opens under (`useReferenceHref`): that read goes out before the
+  // body draws, and no other does.
+  test("under a host that names its references, a pinned block of a spec reads the summary its href waits on before the body draws, and nothing else", async () => {
+    const markdown = "Held: dispatch://CORE-2/spec#b-p1@v3.";
+    const tree = displayTree(markdown);
+    const getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation(async (key) => ({
+      ...issueSummary([
+        {
+          ...picture,
+          id: "spec",
+          kind: "doc",
+          name: "Design.md",
+          primary: true,
+          slug: "design-md",
+        },
+      ]),
+      key,
+    }));
+    const getReferences = spyOn(api, "getReferences").mockImplementation(
+      () => Promise.withResolvers<never>().promise
+    );
+    const engine = holdEngine();
+    const view = render(
+      <HeldReferenceNames.Provider value={() => undefined}>
+        <MarkdownBody markdown={markdown} tree={tree} />
+      </HeldReferenceNames.Provider>
+    );
+    try {
+      await waitFor(() => expect(getIssueSummary).toHaveBeenCalledWith("CORE-2"));
+      await engine.release();
+      const link = await within(view.container).findByRole("link", {
+        name: "dispatch://CORE-2/spec#b-p1@v3",
+      });
+      await waitFor(() =>
+        expect(link).toHaveAttribute("href", "/issues/CORE-2/artifacts/design-md?v=3")
+      );
+      expect(getIssueSummary).toHaveBeenCalledTimes(1);
+      expect(getReferences).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+      engine.restore();
+      getReferences.mockRestore();
+      getIssueSummary.mockRestore();
+    }
+  });
+
+  // A document stores an autolink written as code as a link whose words are its own address in
+  // code, which reads as its target's name (`@legion/contracts`'s `referenceReading`): the words
+  // are the tree's, as the paint draws them, so a comment's address written so reads the
+  // citation that names the comment, its document's summary among it, before the body draws.
+  test("a link whose words are its own address in code reads its target's citation before the body draws", async () => {
+    const comment = "11111111-1111-4111-8111-111111111111";
+    const address = `dispatch://CORE/artifact/runbook-md/comment/${comment}`;
+    const markdown = `See [\`${address}\`](${address}) today.`;
+    const tree = displayTree(markdown);
+    const getComment = spyOn(api, "getComment").mockReturnValue(
+      Promise.withResolvers<CommentRead>().promise
+    );
+    const getProjectDocumentSummary = spyOn(api, "getProjectDocumentSummary").mockResolvedValue(
+      runbook
+    );
+    const engine = holdEngine();
+    const view = render(<MarkdownBody markdown={markdown} tree={tree} />);
+    try {
+      await waitFor(() => {
+        expect(getComment).toHaveBeenCalledWith(comment);
+        expect(getProjectDocumentSummary).toHaveBeenCalledWith("CORE", "runbook-md");
+      });
+      expect(
+        view.container.querySelector("a"),
+        "the body drew a link before the engine"
+      ).toBeNull();
+      await engine.release();
+      await within(view.container).findByRole("link");
+      expect(getComment).toHaveBeenCalledTimes(1);
+      expect(getProjectDocumentSummary).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      engine.restore();
+      getProjectDocumentSummary.mockRestore();
+      getComment.mockRestore();
+    }
+  });
+});
+
 // The live view hands each streamed delta to the same body as a longer `markdown`: the body
 // re-parses it, so syntax that has closed since the last delta formats, and nothing stays frozen
 // at the first delta's text.
@@ -1783,7 +2338,7 @@ function looseText(container: HTMLElement): string {
  *  slice queued is ahead of this one, so exactly one of them has run when it resolves.
  *
  *  This one stays on the real clock (INFRA-1505). A paint fills one task until its budget runs
- *  out, and that budget is read from `performance.now()` (`useRenderedMarkdown`,
+ *  out, and that budget is read from `performance.now()` (`paint-slices.ts`,
  *  `paintAcrossTasks`), which `jest.useFakeTimers()` freezes: under a fake clock one task
  *  paints the whole body, so the rows below - which read what a single slice left in the
  *  element - would have nothing to read. The rows also drive the parse worker through

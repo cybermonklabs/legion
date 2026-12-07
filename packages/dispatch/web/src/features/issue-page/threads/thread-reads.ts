@@ -11,8 +11,8 @@
  *
  * The other two reads R6 and R7 name are the page's own and are read where they are defined: the
  * reader's state is `userStateQuery()` (`api/queries.ts`), and the reader's unread threads are
- * `dashboardRepliesQuery` (`features/dashboard/useWaitingItems.ts`), which the header's count
- * sends, so the page sends each once.
+ * `dashboardRepliesQuery` (`api/queries.ts`), which the header's count sends and an issue's
+ * landing seeds, so the page sends each once at most.
  */
 import { NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts/dispatch-api-constants";
 import { infiniteQueryOptions, replaceEqualDeep } from "@tanstack/react-query";

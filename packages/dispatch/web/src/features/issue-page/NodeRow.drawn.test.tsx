@@ -3148,11 +3148,10 @@ test("a worded link to an issue in a row's words keeps its words with no status 
     });
     expect(bare?.querySelector('svg[data-status-glyph="◐"]')).not.toBeNull();
     expect(bare?.textContent).toBe(" CORE-1");
-    // The worded link's own read of the issue has answered, so a mark it drew would be there.
-    await waitFor(() =>
-      expect(view.queryClient.getQueryData(["issue-summary", "CORE-1"])).toBeDefined()
-    );
+    // Under a row a link reads nothing of its own (`HeldReferenceNames`): the worded link names
+    // nothing, so no later answer can draw a mark on it.
     await act(async () => {});
+    expect(summary).toHaveBeenCalledTimes(0);
     const worded = Array.from(words()?.querySelectorAll("a") ?? []).find(
       (link) => link.textContent === "the warm one"
     );

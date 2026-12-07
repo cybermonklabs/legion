@@ -21,7 +21,9 @@ import {
 import { blockId } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
 import { inboxCountBadge, inboxCountText } from "./inbox-threads";
+import { issueLandingKey, landingWithout } from "./landing";
 import { COMPONENT_MODEL, COMPONENT_REFERENCE, COMPONENT_REPO } from "./reference-surfaces";
+import { navigateInApp } from "./sends";
 import { type Browser, expect, type Page, type Request, type TestInfo, test } from "./test";
 import { isLiveSocket, loadsDocument } from "./traffic";
 import { asUser } from "./users";
@@ -33,6 +35,18 @@ import { asUser } from "./users";
 // The writer is an autonomous session acting through the bearer API, as in `live.e2e.ts`; only
 // alice's browser is real.
 const bob = { actor: { id: "bob", kind: "session" as const }, as: "agent" as const };
+
+/** Which issue `url` reads in full, or `undefined` where it reads no issue: `GET
+ *  /api/v1/issues/<key>` (the detail, not its summary), and the landing of that issue's page,
+ *  whose one answer carries the same issue and seeds it under the same key
+ *  (`web/src/api/queries.ts`, `seedIssuePage`). A cold page reads the issue inside the landing
+ *  and asks the detail route not at all; every later read - the refresh an event owes - is the
+ *  detail route's own. Either request is one read of that issue, which is what the counts below
+ *  are about. */
+function issueReadOf(url: URL): string | undefined {
+  const detail = /^\/api\/v1\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
+  return detail !== undefined ? decodeURIComponent(detail) : issueLandingKey(url);
+}
 
 /** The page's two polls: the Inbox's credential list (`credentialPendingQuery`,
  *  `web/src/features/credentials/pending.ts`) and the agent registry (`AgentRegistryPoller`,
@@ -113,7 +127,8 @@ interface Traffic {
   /** Path and query of each GET under `/api/` since the last `reset`, but a poll a page whose
    *  polls are tagged (`tagTimedPolls`) sent on its own timer. */
   readonly gets: string[];
-  /** How many times `GET /api/v1/issues/<key>` (the full issue, not its summary) was sent. */
+  /** How many times the full issue `key` was read, by whichever request carried it
+   *  (`issueReadOf`). */
   issueReads(key: string): number;
   /** Whether no request has been in flight for `ms`. */
   quietFor(ms: number): boolean;
@@ -133,10 +148,9 @@ function watchTraffic(page: Page): Traffic {
     const timedPoll =
       request.headers()[TIMED_POLL_HEADER] === "1" && TIMED_POLLS.includes(url.pathname);
     if (!timedPoll) gets.push(`${url.pathname}${url.search}`);
-    const issue = /^\/api\/v1\/issues\/([^/]+)$/.exec(url.pathname)?.[1];
+    const issue = issueReadOf(url);
     if (issue !== undefined) {
-      const key = decodeURIComponent(issue);
-      issueReads.set(key, (issueReads.get(key) ?? 0) + 1);
+      issueReads.set(issue, (issueReads.get(issue) ?? 0) + 1);
     }
   });
   const settle = (request: Request) => {
@@ -422,58 +436,111 @@ function summaryReads(gets: readonly string[], issues: readonly { key: string }[
   return gets.filter((get) => paths.has(get)).sort();
 }
 
-/** GETs under `/api/` the first load of the citing page sends, a poll's own tick left out
- *  (`tagTimedPolls`): the 50 summaries and the 19 reads the page and its shell send whatever the
- *  message cites. */
-const FIRST_LOAD_GETS = 69;
+/** GETs under `/api/` the citing page sends loaded cold, a poll's own tick left out
+ *  (`tagTimedPolls`), whatever the message cites: its landing (`GET /api/v1/landing`) and its
+ *  issue's first event past the reader's read mark and its newest. */
+const COLD_LOAD_GETS = 3;
+
+/** GETs under `/api/` the citing page sends when the reader reaches it in the app from the
+ *  project's issues (`navigateInApp`), a poll's own tick left out (`tagTimedPolls`): the 50
+ *  summaries and the 9 reads the page sends of its issue whatever the message cites, each on its
+ *  own route, since no landing is read on the way - the issue, its asks with their threads and
+ *  without, its comments, messages, handoffs and subscribers, and its first event past the
+ *  reader's read mark and its newest. The shell's reads, the reader's state and the project's
+ *  architecture sources are the project's issues' own, which their landing carried, and are not
+ *  read again. */
+const IN_APP_LOAD_GETS = 59;
 
 // The status mark adds no read to a page's first load, since each cited issue's mark comes with the
-// summary its name is read from. A tick of the credential list's or the agent registry's 15 s poll
-// is no read of the first load: the page's clock is installed and the polls' reads tagged, as the
-// status writes row does, so a load that takes past 15 s counts the same.
-// SLOW(>=2s): seeding 51 issues, then a page drawing 50 references that each read their target,
-// waited out to half a second of quiet traffic.
-test("first load: a page citing 50 issues sends as many reads as it did before the status mark, one summary of each issue", async ({
+// summary its name is read from: one summary read of each cited issue, and none for its mark. A
+// cold load's landing now carries the summary of each issue the page's texts cite
+// (`page.issue.cited`, at most `landingCitedMax`, 64, in
+// `packages/envoy/internal/dispatch/api/landing_names.go`), so the claim is held where no landing
+// seeds the page: the page reached in the app from the project's issues, which cite none of the 50,
+// where each of its reads is its own route's, with its count of reads as measured
+// (`IN_APP_LOAD_GETS`). The cold load makes the same claim over the request it now sends: no
+// summary read at all, and its count (`COLD_LOAD_GETS`). The two loads are two documents of one
+// page, one after the other, so one seed serves both and neither load's cache holds what the other
+// read.
+// A tick of the credential list's or the agent registry's 15 s poll is no read of either load: the
+// page's clock is installed and the polls' reads tagged in each document, as the status writes row
+// does, so a load that takes past 15 s counts the same.
+// SLOW(>=2s): seeding 51 issues, then a page drawing 50 references twice - loaded cold, and reached
+// in the app from the project's issues, where each reference reads its target - each load waited
+// out to half a second of quiet traffic.
+test(`first load: a page citing 50 issues, reached in the app, sends one summary read of each, so the status mark adds no read, and ${IN_APP_LOAD_GETS} reads in all; loaded cold, it sends none of the 50, which its landing carries, and ${COLD_LOAD_GETS} reads in all`, async ({
   browser,
 }, testInfo) => {
   test.setTimeout(120_000);
   const { source, targets } = await seedCitations();
+  const address = `/issues/${source.key}/conversation`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
     const traffic = watchTraffic(page);
     await page.clock.install();
     await tagTimedPolls(page);
-    await page.goto(`/issues/${source.key}/conversation`);
     const turns = page.getByRole("list", { name: "Conversation turns" });
-    // Each reference is named by its issue's title once its summary is read, at either commit:
-    // after its key in its words before the mark, and in its accessible name, after its key and
-    // its status's words, since.
-    await expect(
-      turns.getByRole("link", { name: /^CORE-\d+(, Triage,)? Cited issue \d\d$/ })
-    ).toHaveCount(50, { timeout: 60_000 });
-    await settled(traffic);
-    // The credential poll has started its timer by now; none wrapped would mean a tick's read is
-    // counted, and the row would only fail more often, never less.
-    expect(
-      await page.evaluate(
-        (count) =>
-          (window as unknown as Record<string, { started: number } | undefined>)[count]?.started,
-        TIMED_POLL_COUNT
-      ),
-      "poll intervals the timed-poll tag wrapped"
-    ).toBeGreaterThan(0);
-    const firstLoad = [...traffic.gets];
-    await writeFile(testInfo.outputPath("first-load-gets.txt"), `${firstLoad.join("\n")}\n`);
+    /** Waits until the page draws its 50 references, each named, and its traffic is quiet, then
+     *  answers the GETs since the last `reset`. */
+    const loaded = async (): Promise<string[]> => {
+      // Each reference is named by its issue's title once its summary is read, at either commit:
+      // after its key in its words before the mark, and in its accessible name, after its key and
+      // its status's words, since.
+      await expect(
+        turns.getByRole("link", { name: /^CORE-\d+(, Triage,)? Cited issue \d\d$/ })
+      ).toHaveCount(50, { timeout: 60_000 });
+      await settled(traffic);
+      // The credential poll has started its timer in this document by now; none wrapped would
+      // mean a tick's read is counted, and the row would only fail more often, never less.
+      expect(
+        await page.evaluate(
+          (count) =>
+            (window as unknown as Record<string, { started: number } | undefined>)[count]?.started,
+          TIMED_POLL_COUNT
+        ),
+        "poll intervals the timed-poll tag wrapped"
+      ).toBeGreaterThan(0);
+      return [...traffic.gets];
+    };
+
+    await page.goto(address);
+    const coldLoad = await loaded();
+    await writeFile(testInfo.outputPath("cold-load-gets.txt"), `${coldLoad.join("\n")}\n`);
     console.log(
-      `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ at the first load: ${firstLoad.length}`
+      `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ at the cold load: ${coldLoad.length}`
     );
-    expect(summaryReads(firstLoad, targets), "summary reads of the cited issues").toEqual(
-      targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort()
+
+    // A new document at the project's issues, whose landing carries no summary of the 50, and
+    // from there the page, reached in the app with no landing.
+    await page.goto("/projects/CORE/issues");
+    await expect(
+      page.getByTestId("issues-table-scroll").locator("[data-issue-row]").first()
+    ).toBeVisible();
+    await settled(traffic);
+    traffic.reset();
+    await navigateInApp(page, address);
+    const inAppLoad = await loaded();
+    await writeFile(testInfo.outputPath("in-app-load-gets.txt"), `${inAppLoad.join("\n")}\n`);
+    console.log(
+      `REFETCH-BUDGET [${testInfo.project.name}] GETs under /api/ at the load reached in the app: ${inAppLoad.length}`
     );
-    expect(firstLoad.length, `GETs at the first load, by path:\n${byPath(firstLoad)}`).toBe(
-      FIRST_LOAD_GETS
+
+    expect(
+      summaryReads(coldLoad, targets),
+      "summary reads of the cited issues at the cold load, whose landing carries each cited issue's summary (`page.issue.cited`)"
+    ).toEqual([]);
+    expect(coldLoad.length, `GETs at the cold load, by path:\n${byPath(coldLoad)}`).toBe(
+      COLD_LOAD_GETS
     );
+    expect(
+      summaryReads(inAppLoad, targets),
+      "summary reads of the cited issues at the load reached in the app"
+    ).toEqual(targets.map(({ key }) => `/api/v1/issues/${key}/summary`).sort());
+    expect(
+      inAppLoad.length,
+      `GETs at the load reached in the app, by path:\n${byPath(inAppLoad)}`
+    ).toBe(IN_APP_LOAD_GETS);
   } finally {
     await alice.close();
   }
@@ -657,6 +724,14 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
         if (reads[name](url)) sent[name] += 1;
       }
     });
+    // The landing carries all three lists and seeds them under the keys the sidebar reads them
+    // by (`web/src/api/queries.ts`, `seedShell`), so a page given them asks their own routes not
+    // at all on its first load. Here it answers the three null, as a Dispatch that could not read
+    // them answers, which the seed leaves to each list's own route (`landingWithout`,
+    // `e2e/landing.ts`), so the sidebar's first reads are its own and are the ones held below. A
+    // landing cannot stand in for them: while it is out the page has no socket, so no event can
+    // arrive while it is in flight.
+    await landingWithout(page, "inbox", "pinned_issues", "projects");
     // The first request of each is answered by the server now and held on the wire, so the body
     // that lands is older than the event below; any later one goes straight through.
     const release = Promise.withResolvers<void>();
@@ -667,15 +742,15 @@ test("sidebar: an issue event while the sidebar's first reads are in flight disc
         reached: reached.promise,
         route: page.route(reads[name], async (route) => {
           routed += 1;
-          if (route.request().method() !== "GET" || routed > 1) {
+          if (routed > 1) {
             await route.fallback();
             return;
           }
           const response = await route.fetch();
           reached.resolve();
           await release.promise;
-          // The commit before the change dropped this request once the event arrived; its
-          // answer then has nowhere to land.
+          // A page that drops this request once the event arrives leaves its answer nowhere to
+          // land.
           await route.fulfill({ response }).catch(() => undefined);
         }),
       };

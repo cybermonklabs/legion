@@ -1,16 +1,20 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useCallback, useMemo } from "react";
 
-import { artifactBlocksQuery, issueAsksQuery } from "../../../api/queries";
+import {
+  artifactBlocksQuery,
+  issueDecisionsQuery,
+  ownerAsksQuery,
+  ownerCommentsQuery,
+} from "../../../api/queries";
 import type { IssueDetails } from "../../../api/types";
 import { compareTimestamps } from "../../../lib/timestamps";
-import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { EVENT_FRESH, standsFailed } from "../../refs/reference-target";
 import { changeDocumentIds, decisionChanges } from "../decision-review";
 import type { DocumentBlocks, TreeNode } from "../issue-tree";
 import { treeContext } from "../target-naming";
 import { nodesInOrder } from "../tree-keys";
-import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
+import { treeDocumentIds } from "../useIssueTree";
 import {
   askIdOf,
   type DecisionsEntry,
@@ -29,7 +33,7 @@ import {
  *
  * The reads are the ones the page's tree is built from: the three reads the tree reads, under
  * the keys `useIssueTree.ts` reads them by, the asks by the tree's own definition of that read
- * (`issueAsksQuery`), and the blocks of each document the tree reads (`treeDocumentIds`) that a
+ * (`ownerAsksQuery`), and the blocks of each document the tree reads (`treeDocumentIds`) that a
  * decision a Change can be asked of stands in (`changeDocumentIds`), under the tree's own key
  * for them (`artifactBlocksQuery`), as the header's count reads them (`IssuePropertiesRow.tsx`),
  * so the view adds no request of its own. Each takes the tree's freshness too (`EVENT_FRESH`),
@@ -135,13 +139,13 @@ export function useDecisionsEntries({
   /** The tree as the Decisions view leaves it. */
   view: TreeNode;
 }): DecisionsEntries {
-  const decisionsRead = useQuery({ ...issueDecisionsQuery(issue.key, true), ...EVENT_FRESH });
+  const decisionsRead = useQuery({ ...issueDecisionsQuery(issue.key), ...EVENT_FRESH });
   const decisions = decisionsRead.data;
-  const asksRead = useQuery({ ...issueAsksQuery(issue.key), ...EVENT_FRESH });
+  const asksRead = useQuery({ ...ownerAsksQuery({ issue: issue.key }), ...EVENT_FRESH });
   const asks = asksRead.data;
   // The issue's comments, which hold the changes a person asked of a decision
-  // (`decision-review.ts`), under the key the tree reads them by (`issueCommentsQuery`).
-  const comments = useQuery({ ...issueCommentsQuery(issue.key), ...EVENT_FRESH }).data;
+  // (`decision-review.ts`), under the key the tree reads them by (`ownerCommentsQuery`).
+  const comments = useQuery({ ...ownerCommentsQuery({ issue: issue.key }), ...EVENT_FRESH }).data;
   // The blocks of each document the tree reads that a decision's block stands in, which name the
   // decision whose block holds each Change's anchor and so the decision it changes, under the
   // key the tree reads them by, as the header's count reads them (`IssuePropertiesRow.tsx`). A

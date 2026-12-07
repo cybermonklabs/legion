@@ -1,0 +1,5 @@
+kind: Added
+body: '`GET /api/v1/reference-targets?cites=1` also answers, after the members its `?ref=` values name, a member for each address that the words of a block among them cite, read as a `?ref=` is (with its `text_tree` where the caller sends `Dispatch-Trees: 1`), so a page that draws a block''s words names what they cite from the same read. A request with no `cites` is answered one member per `?ref=`, as before; any other value of `cites` is refused 400 `INVALID_QUERY`.'
+time: 2026-12-02T23:35:00.000000000Z
+custom:
+    Issue: pr6299

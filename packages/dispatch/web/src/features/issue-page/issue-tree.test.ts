@@ -36,8 +36,8 @@ import { usePlainHeadline } from "../refs/plain-text";
 import { ReferenceNamesProvider } from "../refs/reference-names";
 import { parseNodeReference } from "../refs/routes";
 import { wordsOf } from "../refs/tree-fragment";
+import { historyItem } from "./address-target";
 import { chipName, drawnLine, FIRST_LINE_LIMIT, firstLineOf } from "./first-line";
-import { historyItem } from "./issue-address";
 import {
   buildIssueTree,
   lineWordsRaw,
