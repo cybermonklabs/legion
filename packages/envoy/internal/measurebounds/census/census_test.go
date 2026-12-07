@@ -620,40 +620,7 @@ func TestTheCensusFindsEachRequestSiteOf4278sTable(t *testing.T) {
 		t.Fatalf("%s no longer says %q, the sentence that covers the REQ lines of %s", fixture, boundJetStreamPreamble, boundJetStreamFile)
 	}
 
-	// Every REQ, LOCAL and VALUE line of the census, with the named function that holds it.
-	var sites []censusSite
-	functions := map[string][]*ast.FuncDecl{}
-	fset := token.NewFileSet()
-	for _, line := range censusLines(t, tree) {
-		fields := strings.Fields(line)
-		if len(fields) != 3 || fields[0] == "SKIP" {
-			continue
-		}
-		file, number, _ := strings.Cut(fields[1], ":")
-		at, err := strconv.Atoi(number)
-		if err != nil {
-			t.Fatalf("the census printed %q, with no line number", line)
-		}
-		if _, ok := functions[file]; !ok {
-			parsed, err := parser.ParseFile(fset, filepath.Join(tree, filepath.FromSlash(file)), nil, parser.SkipObjectResolution)
-			if err != nil {
-				t.Fatal(err)
-			}
-			functions[file] = []*ast.FuncDecl{}
-			for _, decl := range parsed.Decls {
-				if decl, ok := decl.(*ast.FuncDecl); ok {
-					functions[file] = append(functions[file], decl)
-				}
-			}
-		}
-		function := "init"
-		for _, decl := range functions[file] {
-			if fset.Position(decl.Pos()).Line <= at && at <= fset.Position(decl.End()).Line {
-				function = declName(decl)
-			}
-		}
-		sites = append(sites, censusSite{text: line, kind: fields[0], file: file, line: at, callee: fields[2], function: function})
-	}
+	sites := censusSites(t, tree)
 
 	// Direction (b): each REQ line is in a row that is a request, or the table answers it otherwise.
 	requests := 0
@@ -738,6 +705,46 @@ type censusSite struct {
 	text, kind, file string
 	line             int
 	callee, function string
+}
+
+// censusSites are the REQ, LOCAL and VALUE lines of the census of root, each with the named
+// function that holds it, as census -callers names it; it fails the test unless the census exits 0.
+func censusSites(t *testing.T, root string) []censusSite {
+	t.Helper()
+	var sites []censusSite
+	functions := map[string][]*ast.FuncDecl{}
+	fset := token.NewFileSet()
+	for _, line := range censusLines(t, root) {
+		fields := strings.Fields(line)
+		if len(fields) != 3 || fields[0] == "SKIP" {
+			continue
+		}
+		file, number, _ := strings.Cut(fields[1], ":")
+		at, err := strconv.Atoi(number)
+		if err != nil {
+			t.Fatalf("the census printed %q, with no line number", line)
+		}
+		if _, ok := functions[file]; !ok {
+			parsed, err := parser.ParseFile(fset, filepath.Join(root, filepath.FromSlash(file)), nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			functions[file] = []*ast.FuncDecl{}
+			for _, decl := range parsed.Decls {
+				if decl, ok := decl.(*ast.FuncDecl); ok {
+					functions[file] = append(functions[file], decl)
+				}
+			}
+		}
+		function := "init"
+		for _, decl := range functions[file] {
+			if fset.Position(decl.Pos()).Line <= at && at <= fset.Position(decl.End()).Line {
+				function = declName(decl)
+			}
+		}
+		sites = append(sites, censusSite{text: line, kind: fields[0], file: file, line: at, callee: fields[2], function: function})
+	}
+	return sites
 }
 
 // censusRow is one row of #4278's census table, as TestTheCensusFindsEachRequestSiteOf4278sTable's

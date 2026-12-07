@@ -51,8 +51,13 @@ func TestEveryCallerOfTheRequestHelperHasItsRecovery(t *testing.T) {
 	calls := map[callerKey][]string{}
 	for _, line := range strings.Split(strings.TrimSuffix(census, "\n"), "\n") {
 		fields := strings.Fields(line)
+		if len(fields) >= 4 && fields[0] == "LEFT" {
+			// A call the route leaves alone (main.go's leftAlone): it has no row.
+			t.Logf("%s", line)
+			continue
+		}
 		if len(fields) != 4 || fields[0] != "CALL" {
-			t.Fatalf("census -callers printed %q, which is no CALL <file>:<line> <function> <helper> line", line)
+			t.Fatalf("census -callers printed %q, which is no CALL <file>:<line> <function> <helper> line and no LEFT line", line)
 		}
 		file, _, _ := strings.Cut(fields[1], ":")
 		key := callerKey{Package: filepath.ToSlash(filepath.Dir(filepath.FromSlash(file))), Function: fields[2], Helper: fields[3]}
