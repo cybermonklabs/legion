@@ -122,4 +122,276 @@ check "the unrecognised-refusal reading says what it read" \
   "$(contains "$out" "so this job arranged a refusal whose shape the stand-in curl does not recognise")"
 check "no refusal speaks beside those two" "$(is "$(error_count "$out")" 2)"
 
-summary "ci-tools-proof.sh ladder-report"
+# ---------------------------------------------------------------- inventory and matrix-report
+#
+# Every record below is written by this file and proves no install: each is the line an install
+# would write (ci-tools-proof.sh, "THE INVENTORY AND THE INSTALL RECORD"), so these cases read the
+# comparison on its own. The inventory they read it against is the actual manifest's, or a
+# disposable tree's that is the actual manifest and mise.lock with rows added.
+
+root=$(cd "$script_dir/../.." && pwd)
+
+# run_rig <manifest, or empty for the actual one> <verb> [argument…]: one verb of the rig, under a
+# RUNNER_TEMP of its own, so that no case reads another's records, with its whole output in $out
+# and its status in $status.
+run_rig() {
+  local manifest=$1 case_dir
+  shift
+  case_dir=$(mktemp -d "$work/case.XXXXXX")
+  set +e
+  out=$(RUNNER_TEMP="$case_dir" CI_TOOLS_MANIFEST="$manifest" "$rig" "$@" 2>&1)
+  status=$?
+  set -e
+}
+
+# tuples_of <output>: the inventory's tuples in what the inventory verb printed.
+tuples_of() { sed -n 's/^\(row=[^ ]* arch=[^ ]* caller=[^ ]*\)$/\1/p' <<<"$1"; }
+
+# marked <mark> <output>: the lines of that output that start with the mark, without it, sorted.
+marked() { sed -n "s/^$1 //p" <<<"$2" | LC_ALL=C sort; }
+
+sorted() { [ -z "$1" ] || LC_ALL=C sort <<<"$1"; }
+
+# records_of <tuples>: one record of a passing install for each tuple.
+records_of() {
+  local row arch caller
+  while read -r row arch caller; do
+    printf '%s %s %s source=github-release exit=0 installed=/synthetic/%s\n' \
+      "$row" "$arch" "$caller" "${row#row=}"
+  done <<<"$1"
+}
+
+# drop <records> <tuple>…: those records without the ones of each tuple.
+drop() {
+  local records=$1 tuple
+  shift
+  for tuple in "$@"; do
+    records=$(awk -v tuple="$tuple " 'index($0, tuple) != 1' <<<"$records")
+  done
+  printf '%s\n' "$records"
+}
+
+# records_file <name> <records>: those records in a file of this run, whose path it prints.
+records_file() {
+  printf '%s\n' "$2" > "$work/$1.records"
+  printf '%s\n' "$work/$1.records"
+}
+
+# disposable_tree <name> <rows, as a JSON list> [<text for mise.lock>]: the actual manifest with
+# those rows added under tools:, and the actual mise.lock with that text after it, as
+# <tree>/.github/ci-tools.yaml and <tree>/mise.lock, the lock the inventory reads beside a
+# manifest. It prints the manifest's path.
+disposable_tree() {
+  local tree="$work/tree-$1"
+  mkdir -p "$tree/.github"
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$root/.github/ci-tools.yaml" "$tree/.github/ci-tools.yaml" "$2" <<'PY'
+import json
+import sys
+
+import yaml
+
+source, target, rows = sys.argv[1:4]
+with open(source) as handle:
+    document = yaml.safe_load(handle)
+document["tools"].extend(json.loads(rows))
+with open(target, "w") as handle:
+    yaml.safe_dump(document, handle, sort_keys=False)
+PY
+  { cat "$root/mise.lock"; printf '%s\n' "${3:-}"; } > "$tree/mise.lock"
+  printf '%s\n' "$tree/.github/ci-tools.yaml"
+}
+
+model=.github/actions/install-model-tools
+mise_rows=.github/actions/install-mise:rows
+
+echo "case: the inventory of the actual manifest holds every row, both model forms and both declines"
+run_rig "" inventory
+check "exits 0" "$(is "$status" 0)"
+inventory=$(tuples_of "$out")
+check "holds no entry it cannot place" "$(is "$(contains "$out" 'arch=unknown')" false)"
+# The helper's own reader of the row list, so this case holds the inventory to the rows every
+# install reads, and not to a second reading of the manifest.
+manifest_rows=$(bash -c '. "$1" && ci_tools_rows' ci-tools "$script_dir/ci-tools.sh")
+check "ci_tools_rows reads rows of the manifest" "$(is "$([ -n "$manifest_rows" ] && echo read)" read)"
+unplaced=""
+for row in $manifest_rows; do
+  [ "$(contains "$inventory" "^row=$row arch=")" = true ] || unplaced="$unplaced $row"
+done
+check "names a tuple of every row ci_tools_rows reads from the manifest (missing:${unplaced:- none})" \
+  "$(is "$unplaced" "")"
+for tuple in \
+  "row=quint arch=x86_64 caller=$model" \
+  "row=quint arch=x86_64 caller=$model:java" \
+  "row=quint-aarch64 arch=aarch64 caller=$model" \
+  "row=quint-aarch64 arch=aarch64 caller=$model:java" \
+  "row=quint-evaluator arch=x86_64 caller=$model" \
+  "row=quint-evaluator arch=x86_64 caller=$model:java" \
+  "row=quint-evaluator-aarch64 arch=aarch64 caller=$model" \
+  "row=quint-evaluator-aarch64 arch=aarch64 caller=$model:java" \
+  "row=temurin-jre arch=x86_64 caller=$model:java" \
+  "row=temurin-jre-aarch64 arch=aarch64 caller=$model:java" \
+  "row=apalache arch=x86_64 caller=$model:java" \
+  "row=apalache arch=aarch64 caller=$model:java" \
+  "row=bun-linux-x64 arch=x86_64 caller=.github/actions/setup-bun" \
+  "row=bun-linux-x64-baseline arch=x86_64 caller=.github/actions/setup-bun" \
+  "row=bun-linux-aarch64 arch=aarch64 caller=.github/actions/setup-bun" \
+  "row=golangci-lint arch=x86_64 caller=$mise_rows" \
+  "row=golangci-lint-aarch64 arch=aarch64 caller=$mise_rows" \
+  "row=shellcheck arch=x86_64 caller=$mise_rows" \
+  "row=shellcheck-aarch64 arch=aarch64 caller=$mise_rows" \
+  "row=conftest arch=x86_64 caller=$mise_rows" \
+  "row=conftest-aarch64 arch=aarch64 caller=$mise_rows" \
+  "row=no_second_source:gitleaks arch=x86_64 caller=.github/scripts/release-push.sh" \
+  "row=no_second_source:omp arch=x86_64 caller=.github/actions/install-omp"; do
+  check "holds $tuple" "$(contains "$inventory" "^$tuple\$")"
+done
+check "installs no model row without Java but Quint and its evaluator" \
+  "$(is "$(grep -E "caller=$model\$" <<<"$inventory" | grep -vE '^row=quint(-evaluator)?(-aarch64)? ' || true)" "")"
+all_records=$(records_of "$inventory")
+
+echo "case: an empty matrix report names every tuple of the inventory unproved"
+run_rig "" matrix-report
+check "exits 1" "$(is "$status" 1)"
+check "names each tuple of the inventory unproved" "$(is "$(marked unproved "$out")" "$(sorted "$inventory")")"
+check "names no tuple proved" "$(is "$(marked proved "$out")" "")"
+
+echo "case: a record of every tuple passes"
+run_rig "" matrix-report "$(records_file all "$all_records")"
+check "exits 0" "$(is "$status" 0)"
+check "names each tuple proved" "$(is "$(marked proved "$out")" "$(sorted "$inventory")")"
+check "names no tuple unproved" "$(is "$(marked unproved "$out")" "")"
+check "rejects no record" "$(is "$(marked rejected "$out")" "")"
+
+echo "case: a matrix that leaves out a model row on one machine is refused, naming it"
+omitted="row=quint-aarch64 arch=aarch64 caller=$model:java
+row=apalache arch=aarch64 caller=$model:java"
+mapfile -t omitted_tuples <<<"$omitted"
+run_rig "" matrix-report "$(records_file no-model "$(drop "$all_records" "${omitted_tuples[@]}")")"
+check "exits 1" "$(is "$status" 1)"
+check "names exactly the left-out tuples unproved" "$(is "$(marked unproved "$out")" "$(sorted "$omitted")")"
+
+echo "case: a record on another machine, or by another form of the caller, proves nothing"
+crane="row=crane arch=x86_64 caller=.github/actions/install-crane"
+apalache="row=apalache arch=aarch64 caller=$model:java"
+wrong_crane="row=crane arch=aarch64 caller=.github/actions/install-crane source=github-release exit=0 installed=/synthetic/crane"
+wrong_apalache="row=apalache arch=aarch64 caller=$model source=ghcr-mirror exit=0 installed=/synthetic/apalache"
+run_rig "" matrix-report "$(records_file wrong-tuple "$(drop "$all_records" "$crane" "$apalache")
+$wrong_crane
+$wrong_apalache")"
+check "exits 1" "$(is "$status" 1)"
+check "rejects both records as wrong tuples" \
+  "$(is "$(marked "rejected wrong-tuple" "$out")" "$(sorted "$wrong_crane"$'\n'"$wrong_apalache")")"
+check "names the two tuples they stood in for unproved" \
+  "$(is "$(marked unproved "$out")" "$(sorted "$crane"$'\n'"$apalache")")"
+
+echo "case: a package HEAD, and a tool found already installed, is no install"
+conftest="row=conftest arch=x86_64 caller=$mise_rows"
+jre="row=temurin-jre-aarch64 arch=aarch64 caller=$model:java"
+head_read="row=conftest arch=x86_64 caller=.github/scripts/tool-fallback-package-blobs.sh source=ghcr-mirror exit=0 installed=/synthetic/conftest"
+found="$jre source=existing-install exit=0 installed=/synthetic/temurin-jre-aarch64"
+run_rig "" matrix-report "$(records_file no-install "$(drop "$all_records" "$conftest" "$jre")
+$head_read
+$found")"
+check "exits 1" "$(is "$status" 1)"
+check "rejects the package HEAD as a wrong tuple" "$(is "$(marked "rejected wrong-tuple" "$out")" "$head_read")"
+check "rejects the install that found its tool as no source" "$(is "$(marked "rejected no-source" "$out")" "$found")"
+check "names both tuples unproved" "$(is "$(marked unproved "$out")" "$(sorted "$conftest"$'\n'"$jre")")"
+
+echo "case: a failed install proves nothing"
+baseline="row=bun-linux-x64-baseline arch=x86_64 caller=.github/actions/setup-bun"
+failed="$baseline source=npm exit=1 installed=/synthetic/bun-linux-x64-baseline"
+run_rig "" matrix-report "$(records_file failed "$(drop "$all_records" "$baseline")
+$failed")"
+check "exits 1" "$(is "$status" 1)"
+check "rejects it as failed" "$(is "$(marked "rejected failed" "$out")" "$failed")"
+check "names its tuple unproved" "$(is "$(marked unproved "$out")" "$baseline")"
+
+echo "case: a failed record and a malformed line are refused beside a passing record of every tuple"
+failed_crane="$crane source=ghcr-mirror exit=22 installed=/synthetic/crane"
+malformed="$crane source=github-release exit=0"
+unknown="row=no-such-row arch=x86_64 caller=.github/actions/install-crane source=github-release exit=0 installed=/synthetic/no-such-row"
+run_rig "" matrix-report "$(records_file refused "$all_records
+$failed_crane
+$malformed
+$unknown")"
+check "exits 1" "$(is "$status" 1)"
+check "rejects the failed record" "$(is "$(marked "rejected failed" "$out")" "$failed_crane")"
+check "rejects the malformed line" "$(is "$(marked "rejected malformed" "$out")" "$malformed")"
+check "rejects the row the inventory does not hold" "$(is "$(marked "rejected unknown-row" "$out")" "$unknown")"
+check "names no tuple unproved" "$(is "$(marked unproved "$out")" "")"
+
+echo "case: a record file that is not there is refused"
+run_rig "" matrix-report "$work/no-such.records"
+check "exits 1" "$(is "$status" 1)"
+check "names no tuple proved" "$(is "$(marked proved "$out")" "")"
+
+echo "case: a row no caller installs is a tuple no record can prove"
+manifest=$(disposable_tree unplaced '[{"name": "unplaced-tool", "version": "1.0.0", "digest": "", "primary_source": "github-release", "primary": "", "second_source": "ghcr-mirror", "max_time": 60}]')
+run_rig "$manifest" inventory
+check "the inventory exits 1" "$(is "$status" 1)"
+check "the inventory names it as unknown" "$(contains "$out" '^row=unplaced-tool arch=unknown caller=unknown$')"
+check "the inventory still names every tuple of the actual manifest" \
+  "$(is "$(sorted "$(tuples_of "$out" | grep -v '^row=unplaced-tool ' || true)")" "$(sorted "$inventory")")"
+run_rig "$manifest" matrix-report "$(records_file unplaced "$all_records")"
+check "the matrix exits 1 with a record of every other tuple" "$(is "$status" 1)"
+check "the matrix names that tuple alone unproved" \
+  "$(is "$(marked unproved "$out")" "row=unplaced-tool arch=unknown caller=unknown")"
+
+echo "case: a tool locked in mise.lock joins the inventory with its rows, and a matrix without them is refused"
+# Two new tools on the two backends mise locks them with: aqua, as the dependency's rows are, and
+# http, which pins an archive by its URL. The addresses and checksums are this fixture's own.
+new_rows='[
+  {"name": "oras", "version": "1.4.0", "digest": "", "primary_source": "github-release", "primary": "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz", "second_source": "ghcr-mirror", "max_time": 60},
+  {"name": "oras-aarch64", "version": "1.4.0", "digest": "", "primary_source": "github-release", "primary": "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_arm64.tar.gz", "second_source": "ghcr-mirror", "max_time": 60},
+  {"name": "jv", "version": "6.0.3", "digest": "", "primary_source": "github-release", "primary": "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-amd64.tar.gz", "second_source": "ghcr-mirror", "max_time": 60},
+  {"name": "jv-aarch64", "version": "6.0.3", "digest": "", "primary_source": "github-release", "primary": "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-arm64.tar.gz", "second_source": "ghcr-mirror", "max_time": 60}
+]'
+new_lock='
+[[tools."aqua:oras-project/oras"]]
+version = "1.4.0"
+backend = "aqua:oras-project/oras"
+
+[tools."aqua:oras-project/oras"."platforms.linux-arm64"]
+checksum = "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+url = "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_arm64.tar.gz"
+
+[tools."aqua:oras-project/oras"."platforms.linux-x64"]
+checksum = "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+url = "https://github.com/oras-project/oras/releases/download/v1.4.0/oras_1.4.0_linux_amd64.tar.gz"
+
+[[tools."http:jv"]]
+version = "6.0.3"
+backend = "http:jv"
+
+[tools."http:jv"."platforms.linux-arm64"]
+checksum = "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+url = "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-arm64.tar.gz"
+
+[tools."http:jv"."platforms.linux-x64"]
+checksum = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+url = "https://github.com/santhosh-tekuri/jsonschema/releases/download/v6.0.3/jv-v6.0.3-linux-amd64.tar.gz"'
+manifest=$(disposable_tree new-tools "$new_rows" "$new_lock")
+new_tuples="row=oras arch=x86_64 caller=$mise_rows
+row=oras-aarch64 arch=aarch64 caller=$mise_rows
+row=jv arch=x86_64 caller=$mise_rows
+row=jv-aarch64 arch=aarch64 caller=$mise_rows"
+run_rig "$manifest" inventory
+check "the inventory exits 0" "$(is "$status" 0)"
+check "the inventory is the actual one and the four new tuples" \
+  "$(is "$(sorted "$(tuples_of "$out")")" "$(sorted "$inventory"$'\n'"$new_tuples")")"
+run_rig "$manifest" matrix-report "$(records_file new-tools "$all_records
+$(records_of "$new_tuples")")"
+check "the matrix with a record of each new tuple exits 0" "$(is "$status" 0)"
+omitted="row=oras arch=x86_64 caller=$mise_rows
+row=jv-aarch64 arch=aarch64 caller=$mise_rows"
+mapfile -t omitted_tuples <<<"$omitted"
+run_rig "$manifest" matrix-report "$(records_file no-new-tool "$(drop "$all_records
+$(records_of "$new_tuples")" "${omitted_tuples[@]}")")"
+check "the matrix that leaves out two new rows exits 1" "$(is "$status" 1)"
+check "the matrix names exactly those tuples unproved" "$(is "$(marked unproved "$out")" "$(sorted "$omitted")")"
+run_rig "" matrix-report "$(records_file new-against-actual "$all_records
+$(records_of "$new_tuples")")"
+check "against the actual manifest, the new tools' records are rows it does not hold" \
+  "$(is "$(marked "rejected unknown-row" "$out")" "$(sorted "$(records_of "$new_tuples")")")"
+
+summary "ci-tools-proof.sh ladder-report, inventory and matrix-report"

@@ -267,6 +267,28 @@
 #       A fetch that spent a ladder and served the bytes is the ladder doing the work it is
 #       kept for, and it is printed as a warning that refuses nothing.
 #
+#   inventory
+#       Every install the two jobs must prove, derived from the actual manifest, printed one per
+#       line as `row=<row> arch=<machine> caller=<caller>`, the tuple "THE INVENTORY AND THE
+#       INSTALL RECORD" below defines.
+#       It takes no argument, and it refuses the job where an entry of the manifest is one no
+#       caller of this tree installs: that entry is printed as the tuple
+#       `row=<name> arch=unknown caller=unknown`, which no install record can prove.
+#
+#   matrix-report [<record file>…]
+#       Every install record in those files, or in $RUNNER_TEMP/ci-tools-proof/installs.log where
+#       no file is named, read against the inventory above. It prints `proved <tuple>` or
+#       `unproved <tuple>` for each tuple of the inventory, and `rejected <reason> <record>` for
+#       each record that proves nothing, and it refuses the job where any tuple is unproved or
+#       any record is rejected.
+#       An absent installs.log is a run that recorded no install, so every tuple reads unproved;
+#       an absent file named as an argument is refused.
+#
+#       No step of either job runs these two verbs at this revision, and no install writes a
+#       record yet. .github/scripts/ci-tools-proof.test.sh runs them against the actual manifest
+#       and against disposable ones, with records it writes itself: those prove the comparison,
+#       and no install.
+#
 # HOW `--expect-source` IS READ.
 # A composite action writes its refusal to the job's log, and no later step can read that log, so
 # the source a refusal named is read from what the origin served instead.
@@ -284,6 +306,41 @@
 # A Bun already installed on the runner reads the same way, though setup-bun names it
 # `existing-install` rather than `github-release`: this rig reads the route and not the word,
 # so the word a refusal printed is read in the job's own log and not by this script.
+#
+# THE INVENTORY AND THE INSTALL RECORD.
+# The inventory is read from the manifest .github/scripts/ci-tools.sh reads (CI_TOOLS_MANIFEST,
+# else .github/ci-tools.yaml) and from the mise.lock at the root of that manifest's tree,
+# `<the manifest's directory>/../mise.lock`, which check:tool-pins holds the mise-backed rows to.
+# Each entry gives one tuple per caller and machine:
+#   - each named row of `tools:`, and each entry of `no_second_source:`, whose name is
+#     `no_second_source:` and the file name its `url` ends in, up to the first `-` or `_`;
+#   - the machine is the word `uname -m` prints, which every install action picks its row by: a
+#     row named `<tool>-aarch64` is installed on `aarch64` and any other row on `x86_64`, as the
+#     manifest's header says of its row names;
+#   - a row whose `primary` is a linux-x64 or linux-arm64 `url` of mise.lock is installed by
+#     .github/actions/install-mise with `tools: rows`, so a tool pinned in mise.toml and locked in
+#     mise.lock joins the inventory with its rows, and with no line of this script;
+#   - every other entry takes its callers and machines from CONSUMERS below, the one mapping of
+#     this rig from an entry to the callers that install it, since neither file names them.
+# A caller is the path of the action or script, with `:<form>` where one input changes which rows
+# it installs: `:java` is .github/actions/install-model-tools with `java: true`, which is its
+# install.sh with --java, and `:rows` is .github/actions/install-mise with `tools: rows`.
+#
+# An install record is the line an install writes once it has run: six fields in this order, one
+# space between them, and no space in a value.
+#   row=<row> arch=<uname -m> caller=<caller> source=<word> exit=<status> installed=<path>
+# `source` is the word of the source that served the bytes it installed, one of the six words
+# .github/scripts/ci-tools.sh reads a source with; `exit` is the caller's own exit status; and
+# `installed` is the absolute path of what it left on the runner.
+# A record proves its tuple where the tuple is one of the inventory's, the source is one of those
+# six words, and the exit is 0. matrix-report rejects every other record for one reason:
+# `malformed`, a line of another shape; `unknown-row`, a row the inventory does not hold;
+# `wrong-tuple`, a row it holds, on a machine or by a caller that is not one of that row's tuples;
+# `no-source`, a source that is not a source word, which `existing-install` and `cache` are,
+# since an install that found its tool in place fetched nothing; and `failed`, a nonzero exit.
+# A package HEAD or a digest read out of the manifest installs nothing and writes no record, and
+# a record written of one names a caller no tuple names, such as
+# .github/scripts/tool-fallback-package-blobs.sh, so it is rejected as `wrong-tuple`.
 #
 # Everything this script writes lives under $RUNNER_TEMP/ci-tools-proof/ (under $TMPDIR off a
 # runner), so one directory holds the whole rig and the job's own temporary files are elsewhere.
@@ -304,6 +361,7 @@ mark="$work/mark"
 curl_log="$work/curl.log"
 stand_in_bin="$work/bin"
 stand_in="$stand_in_bin/curl"
+installs_log="$work/installs.log"
 
 # The rows a case installs, which are the rows `stage` fetches the correct bytes of.
 # The two other bun rows are the same binary for another runner (.github/ci-tools.yaml says so),
@@ -423,6 +481,38 @@ PROBE_BOUND=15
 # to go to the same seconds, and its two control steps read them from here through the
 # `install-bound` verb rather than writing a second number that nothing keeps equal to this one.
 INSTALL_BOUND=600
+
+# The one mapping of this rig from an entry of the manifest to the callers that install it, for
+# every entry whose callers neither the manifest nor mise.lock names ("THE INVENTORY AND THE
+# INSTALL RECORD" above). One line per entry: the entry, its machines and its callers.
+# A row's entry is its name less an `-aarch64` suffix, so `bun-linux` is the bun-linux-aarch64
+# row's. `named` machines are each row's own, read off that suffix; a list is every machine the
+# callers install the one row on, which is Apalache's: the one archive of a Java program, which
+# install-model-tools installs with Java on both machines. A declined entry is
+# `no_second_source:<name>`, and the machine of its asset is written here.
+# It holds no version and no digest, which the manifest alone writes, and a caller it names must
+# be a path of this tree, which `inventory` refuses otherwise.
+CONSUMERS="
+crane                      named          .github/actions/install-crane
+changie                    named          .github/actions/install-changie
+gotestsum                  named          .github/actions/install-gotestsum
+mise                       named          .github/actions/install-mise
+jj                         named          .github/actions/install-jj
+bun-linux-x64              named          .github/actions/setup-bun
+bun-linux-x64-baseline     named          .github/actions/setup-bun
+bun-linux                  named          .github/actions/setup-bun
+elan                       named          .github/actions/install-elan
+quint                      named          .github/actions/install-model-tools .github/actions/install-model-tools:java
+quint-evaluator            named          .github/actions/install-model-tools .github/actions/install-model-tools:java
+temurin-jre                named          .github/actions/install-model-tools:java
+apalache                   x86_64,aarch64 .github/actions/install-model-tools:java
+uv                         named          .github/actions/install-uv
+pulumi-docker              named          .github/actions/install-docker-plugin
+pulumi-cli                 named          .github/actions/install-pulumi
+helm                       named          .github/actions/install-helm
+no_second_source:gitleaks  x86_64         .github/scripts/release-push.sh
+no_second_source:omp       x86_64         .github/actions/install-omp
+"
 
 # shellcheck source=.github/scripts/ci-tools.sh
 . "$root/.github/scripts/ci-tools.sh"
@@ -1895,9 +1985,220 @@ ladder_report() {
   echo "  every fetch this job shortened is one it arranged to fail, and the one case that kept the pinned ladder measured it inside the window"
 }
 
+# ---------------------------------------------------------------- inventory
+
+# inventory_facts: one tab-separated line per entry of the manifest, in its own order: `row`, the
+# row's name, and `locked` where its `primary` is a linux-x64 or linux-arm64 `url` of mise.lock
+# (empty where it is not); then `declined` and the name of each entry of `no_second_source:`.
+# It reads the manifest .github/scripts/ci-tools.sh reads, and the mise.lock of that manifest's
+# tree, so a disposable tree a test makes moves both with CI_TOOLS_MANIFEST.
+# It refuses where either file cannot be read or holds no table of tools, where the manifest
+# holds no row, and where an entry has no name a record can carry or shares one: such an entry is
+# a tuple no record can prove, and a manifest of no rows is a matrix that passes having proved
+# nothing.
+inventory_facts() {
+  local manifest=${CI_TOOLS_MANIFEST:-$root/.github/ci-tools.yaml}
+  PYTHONDONTWRITEBYTECODE=1 python3 - "$manifest" "$(dirname -- "$manifest")/../mise.lock" <<'PY'
+import re
+import sys
+import tomllib
+
+import yaml
+
+manifest, lock = sys.argv[1:3]
+NAME = re.compile(r"\S+")
+
+
+def refuse(message):
+    sys.stderr.write(f"::error::ci-tools-proof: inventory: {message}\n")
+    raise SystemExit(1)
+
+
+try:
+    with open(manifest) as handle:
+        document = yaml.safe_load(handle)
+except (OSError, yaml.YAMLError) as error:
+    refuse(f"this run cannot read the manifest {manifest} ({error})")
+try:
+    with open(lock, "rb") as handle:
+        locked_tools = tomllib.load(handle).get("tools")
+except (OSError, tomllib.TOMLDecodeError) as error:
+    refuse(f"this run cannot read {lock}, which says which rows install-mise installs ({error})")
+if not isinstance(document, dict) or not isinstance(document.get("tools"), list) or not document["tools"]:
+    refuse(f"{manifest} holds no list of rows under tools:")
+if not isinstance(locked_tools, dict):
+    refuse(f"{lock} holds no table of tools")
+declined = document.get("no_second_source") or []
+if not isinstance(declined, list):
+    refuse(f"{manifest} holds no list under no_second_source:")
+
+# The address mise installs each locked tool from on the two machines CI runs on. A macOS
+# platform is no install a job makes, so it is not read.
+locked = set()
+for entries in locked_tools.values():
+    for entry in entries if isinstance(entries, list) else []:
+        for platform in ("linux-x64", "linux-arm64"):
+            table = entry.get(f"platforms.{platform}") if isinstance(entry, dict) else None
+            if isinstance(table, dict) and isinstance(table.get("url"), str):
+                locked.add(table["url"])
+
+seen = set()
+for index, row in enumerate(document["tools"]):
+    name = row.get("name") if isinstance(row, dict) else None
+    if not isinstance(name, str) or not NAME.fullmatch(name) or name in seen:
+        refuse(f"{manifest} tools[{index}] has no name of its own without a space ({name!r}), so no record can name it")
+    seen.add(name)
+    primary = row.get("primary")
+    print(f"row\t{name}\t{'locked' if isinstance(primary, str) and primary in locked else ''}")
+seen = set()
+for index, entry in enumerate(declined):
+    url = entry.get("url") if isinstance(entry, dict) else None
+    name = re.split(r"[-_]", url.rsplit("/", 1)[-1], maxsplit=1)[0] if isinstance(url, str) else ""
+    if not NAME.fullmatch(name) or name in seen:
+        refuse(f"{manifest} no_second_source[{index}] has no asset name of its own ({url!r}), so no record can name it")
+    seen.add(name)
+    print(f"declined\t{name}")
+PY
+}
+
+# inventory_tuples: every tuple of the inventory, one `row=<row> arch=<machine> caller=<caller>`
+# line each, in the manifest's own order and then CONSUMERS' order of callers. An entry no caller
+# installs is the one tuple `row=<name> arch=unknown caller=unknown`, which no record can prove,
+# since a record's machine is x86_64 or aarch64.
+# A caller CONSUMERS names that this tree does not hold stops the rig: that is this script's own
+# defect, and a tuple of it would ask for a record of an install nothing can run.
+inventory_tuples() {
+  local facts kind name locked key row machines callers caller machine
+  local -A machines_of=() callers_of=()
+  facts=$(inventory_facts) ||
+    die "inventory: the manifest and mise.lock gave no inventory, for the reason above"
+  while read -r key machines callers; do
+    [ -n "$key" ] || continue
+    machines_of[$key]=$machines
+    callers_of[$key]=$callers
+  done <<<"$CONSUMERS"
+  while IFS=$'\t' read -r kind name locked; do
+    if [ "$kind" = declined ]; then
+      row="no_second_source:$name"
+      key=$row
+    else
+      row=$name
+      key=${name%-aarch64}
+    fi
+    if [ "$kind" = row ] && [ "$locked" = locked ]; then
+      machines=named
+      callers=.github/actions/install-mise:rows
+    elif [ -n "${callers_of[$key]+held}" ]; then
+      machines=${machines_of[$key]}
+      callers=${callers_of[$key]}
+    else
+      printf 'row=%s arch=unknown caller=unknown\n' "$row"
+      continue
+    fi
+    if [ "$machines" = named ]; then
+      machines=x86_64
+      [ "${row%-aarch64}" = "$row" ] || machines=aarch64
+    fi
+    for caller in $callers; do
+      [ -e "$root/${caller%%:*}" ] ||
+        die "inventory: CONSUMERS names the caller $caller for $row, and this tree holds no ${caller%%:*}"
+      for machine in ${machines//,/ }; do
+        printf 'row=%s arch=%s caller=%s\n' "$row" "$machine" "$caller"
+      done
+    done
+  done <<<"$facts"
+}
+
+inventory() {
+  [ "$#" -eq 0 ] || die "inventory takes no argument, and this call gave $#"
+  local tuples tuple unknown=""
+  tuples=$(inventory_tuples)
+  printf '%s\n' "$tuples"
+  while read -r tuple; do
+    case $tuple in
+      *" arch=unknown "*) unknown="$unknown ${tuple%% *}" ;;
+    esac
+  done <<<"$tuples"
+  [ -z "$unknown" ] ||
+    die "inventory: no caller of this tree installs$unknown, so the matrix holds a tuple no install record can prove: name its callers in CONSUMERS of this script, or pin the tool in mise.toml and mise.lock, from which install-mise's tools: rows installs it"
+}
+
+# matrix_report [<record file>…]: every install record of those files read against the
+# inventory. It reads no file a record names and asks no source: a record is the reading an
+# install wrote where it ran, and this verb decides only whether those readings cover the
+# inventory, so it runs where the records of both machines' jobs are gathered.
+matrix_report() {
+  local -a files=("$@")
+  [ "$#" -gt 0 ] || files=("$installs_log")
+  local tuples tuple file line reason row machine caller source status rejected=0 unproved=0
+  local -A wanted=() known=() proved=()
+  tuples=$(inventory_tuples)
+  while read -r tuple; do
+    case $tuple in
+      *" arch=unknown "*) ;;
+      *)
+        wanted[$tuple]=held
+        row=${tuple%% *}
+        known[${row#row=}]=held
+        ;;
+    esac
+  done <<<"$tuples"
+
+  note "every install record, read against the inventory of the manifest"
+  for file in "${files[@]}"; do
+    if [ ! -e "$file" ]; then
+      [ "$#" -eq 0 ] || die "matrix-report: there is no record file at $file"
+      note "there is no $file, so this run recorded no install"
+      continue
+    fi
+    while IFS= read -r line || [ -n "$line" ]; do
+      reason=""
+      if [[ $line =~ ^row=([^ ]+)\ arch=(x86_64|aarch64)\ caller=([^ ]+)\ source=([^ ]+)\ exit=([0-9]{1,3})\ installed=(/[^ ]*)$ ]]; then
+        row=${BASH_REMATCH[1]} machine=${BASH_REMATCH[2]} caller=${BASH_REMATCH[3]}
+        source=${BASH_REMATCH[4]} status=${BASH_REMATCH[5]}
+        tuple="row=$row arch=$machine caller=$caller"
+        if [ -z "${known[$row]+held}" ]; then
+          reason=unknown-row
+        elif [ -z "${wanted[$tuple]+held}" ]; then
+          reason=wrong-tuple
+        # route_of is this shell's one reader of a source word, and it refuses any other word by
+        # ending the process it runs in, so it is asked in a subshell of its own.
+        elif ! (route_of "$source" matrix-report) > /dev/null 2>&1; then
+          reason=no-source
+        elif [ "$status" -ne 0 ]; then
+          reason=failed
+        else
+          proved[$tuple]=held
+        fi
+      else
+        reason=malformed
+      fi
+      if [ -n "$reason" ]; then
+        printf 'rejected %s %s\n' "$reason" "$line"
+        rejected=$((rejected + 1))
+      fi
+    done < "$file"
+  done
+
+  while read -r tuple; do
+    if [ -n "${proved[$tuple]+held}" ]; then
+      printf 'proved %s\n' "$tuple"
+    else
+      printf 'unproved %s\n' "$tuple"
+      unproved=$((unproved + 1))
+    fi
+  done <<<"$tuples"
+
+  if [ "$unproved" -gt 0 ] || [ "$rejected" -gt 0 ]; then
+    echo "::error::ci-tools-proof: matrix-report: $unproved tuples of the inventory have no record that proves them and $rejected records were rejected; the lines above marked unproved and rejected name each. A tuple is proved only by the record of an install its own caller ran on its own machine, from a source, that exited 0: a package HEAD, a digest read out of the manifest, a tool found already installed and a failed install each prove nothing." >&2
+    exit 1
+  fi
+  note "every tuple of the inventory has a record that proves it, and no record was rejected"
+}
+
 verb=${1:-}
 [ "$#" -ge 1 ] ||
-  die "usage: $(basename "$0") <origin-start|stage|shorten-ladder|start-fault|stop-fault|probe|version-answers|refusals|installed-bun|installed-bunx|corrupt|flip-last-byte|payload-path|seed-mise-jj|mise-spec|take-mise-install|return-mise-install|install-bound|report|ladder-report> [argument…]"
+  die "usage: $(basename "$0") <origin-start|stage|shorten-ladder|start-fault|stop-fault|probe|version-answers|refusals|installed-bun|installed-bunx|corrupt|flip-last-byte|payload-path|seed-mise-jj|mise-spec|take-mise-install|return-mise-install|install-bound|report|ladder-report|inventory|matrix-report> [argument…]"
 shift
 case $verb in
   origin-start) origin_start "$@" ;;
@@ -1920,5 +2221,7 @@ case $verb in
   install-bound) install_bound "$@" ;;
   report) report "$@" ;;
   ladder-report) ladder_report "$@" ;;
-  *) die "'$verb' is no verb of this rig (origin-start, stage, shorten-ladder, start-fault, stop-fault, probe, version-answers, refusals, installed-bun, installed-bunx, corrupt, flip-last-byte, payload-path, seed-mise-jj, mise-spec, take-mise-install, return-mise-install, install-bound, report, ladder-report)" ;;
+  inventory) inventory "$@" ;;
+  matrix-report) matrix_report "$@" ;;
+  *) die "'$verb' is no verb of this rig (origin-start, stage, shorten-ladder, start-fault, stop-fault, probe, version-answers, refusals, installed-bun, installed-bunx, corrupt, flip-last-byte, payload-path, seed-mise-jj, mise-spec, take-mise-install, return-mise-install, install-bound, report, ladder-report, inventory, matrix-report)" ;;
 esac
