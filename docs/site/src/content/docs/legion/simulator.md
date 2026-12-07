@@ -318,6 +318,10 @@ What each flag of the window means:
   `raw.json` names each such repository with the reach its reads covered, and the capacity input keeps its runs and jobs and never takes it as a source of pull requests.
   It may be neither a repository of the window nor one that `--skip-repository` names, and its owner needs a token, as step 2 gives each owner.
 
+- `--trace-manifest <file>`, which may be given more than once, reads the source runs of a trace manifest (API contract v9's derived jobs/requests shape, replay templates or recorded observations): each distinct run its traces name, once (`GET /repos/{owner}/{repo}/actions/runs/{run_id}`, which keeps its head and its attempt), and every page of its jobs of every attempt with their steps (`filter=all`), under `capacity/<owner>__<repo>/traced-runs/` and `traced-jobs/`, and nothing else of its repository.
+  The manifest is read with the strict decoder `capacity run` reads it with before any request, so an unknown member or a `schema_version` other than 1 stops the collection there; a trace with no `selection_rule` is read like any other, and is unbounded.
+  The capacity input keeps those runs and jobs apart from the window's own (`traced_runs`, `traced_jobs`), and a resume is held to each manifest's sha256.
+
 - `--merges none` has the git phase make no merge at all, for a window wanted before the hours of its merges are; the default, `--merges all`, makes each of them.
   `--merges <N>`, a whole number of at least 1, makes at most N of each head's merges with the base commits of its chain, for a window whose merges would take longer than its readers can wait.
   What each of those collections writes, and the `--resume` that makes the merges it left, is below.
@@ -904,7 +908,7 @@ A capacity replay runs each job in a runner pool and stops each cancelled run as
 ```
 
 It sends no request.
-`--workload` is `historical` or the candidate's final head commit; `--background <file>` names the background manifest, whose digest each policy then names; `--commit <sha>` names the build's commit where the build does not record it.
+`--workload` is `historical` or the candidate's final head commit; `--background <file>` names API contract v9's background manifest, read strictly, whose digest each policy then names; `--canceller-caller <caller_id>` names the background manifest's caller whose per-call records are the webhook canceller's calls, and an id the manifest does not hold is refused; `--traces <file> --trace-bindings <file>` give the started act's request the force-cancel call's own time from the `cancel-started` job's trace (below); `--commit <sha>` names the build's commit where the build does not record it.
 It prints each file's sha256, `runner_policy_digest` and `cancellation_policy_digest`, then each policy's status and gaps and the span of the record it read.
 It writes neither file where either policy cannot be written.
 
@@ -930,6 +934,7 @@ An observation is one target job that ran (a runner named, steps listed) and con
 A run is in a group where its own workflow's `concurrency:` group, evaluated at its exact proven workflow revision from the capacity input's `selection`, is the group the diagnostic names.
 Of the runs of the group created after the target and before its first stop, the earliest made the request, since a new run in a group cancels the run in progress at its creation; two created in the same second, a run created no later than it whose group the record cannot evaluate, or a group that does not cancel a run in progress whose jobs ran, leave the target unjoined and named.
 Its delay is the job's `completed_at` less the request: the start of the actor job's step that wrote the act's first line about the run, the earlier end of that step and so an upper bound on the delay, or the newer run's `created_at` for a concurrency cancel.
+For the started act, where `--traces` holds the `cancel-started` job's trace with `selection_rule` `source_job`, bound to the collected job its `inventory_job_id` names, the request is that job's collected `started_at` plus the `offset_ns` of its force-cancel call on the run; an `unbounded` trace, a binding that names no job, or no trace keeps the step's start, and the policy names the trace manifest's and bindings file's digests (`trace_manifest_digest`, `trace_bindings_digest`).
 A job cancelled while queued gives none, though GitHub gives it a `started_at`.
 
 `attempts` keeps what each actor job's log shows of its act on each run apart: its decision, its call (inferred from the decision for the started and dequeued acts, which write no line for it), GitHub's acceptance and each refusal, by line number, with the log's digest; `outcome` is `accepted`, `refused`, `unanswered`, `no_call` or `contradictory`.
@@ -938,7 +943,7 @@ A 409 is a call and no stop.
 `revisions` lists, for each workload revision, the acts it holds with the evidence, and each act whose presence the input cannot decide, with `listing_digest`, the sha256 of the revision's workflow listing it read (null where the input holds none).
 An act is held where the input holds its workflow at that revision with the act's job (as a source file, or as the bytes of the blob the listing names), where the listing holds `dequeued.yaml` or `merge-group-removed.yaml`, the workflows of the dequeued and removal acts alone, or where a run there ran the act's job; a listing that lacks the file says the act is not held.
 So a revision before #6266 holds the dequeued act, and one after it the removal act.
-The webhook canceller's calls, with no canceller caller of the background manifest named, are `bounded` by cybermonklabs/legion#7310's per-event bound (16 calls of a `checks_requested` event, 12 of a `destroyed` one), which is no record of calls, and its content-creating count is unknown.
+The webhook canceller's calls, with no canceller caller of the background manifest named (`canceller_caller` null), are `bounded` by cybermonklabs/legion#7310's per-event bound (16 calls of a `checks_requested` event, 12 of a `destroyed` one), which is no record of calls, and its content-creating count is unknown; with one named they are `recorded`, that caller's per-call records.
 
 The fixtures under `packages/daemon/internal/sim/capacity/testdata/policies` are shape fixtures of 2026-12-06 and 2026-12-07, outside the scored week: their `CAPTURED.md` names each capture, and the policies written from them are no fit of that week's delays.
 
@@ -1028,6 +1033,12 @@ It selects each recorded event's runs as `capacity select` does, and a repositor
 A capacity run touches no issue of the window, so the window's own issues run under the simulator's defaults for such a run: the daemon's admission rule `main`, the priority rule `rank` and GitHub's merge queue; a combination the simulator refuses, such as a simulated mode over a window with no recorded stretch to fit the copy conflict model on, is refused with its reason.
 For each run it prints its seed and scenario, the workflow runs created, the job instances started and the competing recorded jobs apart, the peak occupancy of each pool, and its verdict: `complete`, or `incomplete` with the count of its reasons and the first twenty of them, the inputs' own gaps first, and the count of the rest.
 No required-check course is read yet, so each simulated run is incomplete with `required_checks_not_collected`.
+
+The request inputs are optional and given together: `--traces`, `--trace-bindings` and `--trace-reference` (the replay templates, their bindings file and their raw reference file), `--background`, `--limits` and `--request-input-out`, with `--recorded-observations`, `--recorded-observation-bindings` and `--recorded-reference` as an independent comparison source.
+Each manifest is read strictly, and each trace is bound to the collected job its bindings file names by GitHub's numeric job id: a binding to another run, attempt or job, a start that is not the collected `started_at`, one recorder UUID on two jobs or one job under two traces is refused, and an ambiguous or missing join leaves that trace incomplete.
+In candidate mode each bound trace's workflow, the scripts its steps run and its local actions must have the final workload's blobs at the trace's own head: a different blob refuses that trace, an unknown one leaves it incomplete.
+The run writes the request-input sidecar before its runs and prints its sha256 as `request_input_digest`, with `traces_workload_head` (null in the two historical modes, the final commit in candidate mode); after each run it places each project job instance's traced requests on the run's clock, at the collected start plus each offset in `recorded_schedule` mode and at the instance's own start plus each offset otherwise, none after a cancelled instance's effective stop, and prints how many were placed and each instance whose contribution is incomplete.
+Without them it prints `api projection: not requested`.
 
 ## Read a window's own measures
 

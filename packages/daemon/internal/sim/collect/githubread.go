@@ -689,7 +689,10 @@ func (c *collection) readGitHub(ctx context.Context) error {
 			return err
 		}
 	}
-	return c.readOccupancy(ctx)
+	if err := c.readOccupancy(ctx); err != nil {
+		return err
+	}
+	return c.readTraced(ctx)
 }
 
 // readRuns reads the Actions runs of the window's reach, of the merge groups and of the pull

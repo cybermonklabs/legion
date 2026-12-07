@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -425,4 +426,184 @@ func checkWorkflowListings(t *testing.T, in Inputs) {
 			}
 		})
 	}
+}
+
+// TestTheReplayInputsDecodeStrictly holds the decoders of API contract v9's replay inputs (the trace
+// manifest, the background manifest in its confirmed v9 layout and the limit manifest) to the
+// fixtures of testdata/requests and to one changed member each.
+func TestTheReplayInputsDecodeStrictly(t *testing.T) {
+	t.Parallel()
+	refused := func(t *testing.T, read func(path string) error, data []byte) {
+		t.Helper()
+		err := read(writeRequestFile(t, "input.json", data))
+		if err == nil {
+			t.Fatal("accepted it")
+		}
+		t.Logf("refused: %v", err)
+	}
+
+	t.Run("trace manifest", func(t *testing.T) {
+		data := requestFixture(t, "traces.json")
+		read := func(path string) error { _, _, err := ReadTraceManifest(path); return err }
+		m, _, err := ReadTraceManifest(filepath.Join(requestFixtures, "traces.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		// A missing selection_rule decodes as unbounded; each null stays unknown, never 0 or false.
+		if rule, why := m.Jobs[2].Rule(); rule != SelectionUnbounded || !strings.Contains(why, "no selection_rule") {
+			t.Fatalf("a missing selection_rule reads as %s (%s)", rule, why)
+		}
+		unknown, graphql := m.Jobs[0].Requests[1], m.Jobs[0].Requests[2]
+		if unknown.ChargedUnits != nil || unknown.ContentCreation != nil || unknown.ResponseOffsetNS != nil || unknown.RateResource != nil || m.Jobs[1].JobDurationNS != nil {
+			t.Fatalf("a null member was read as a value: %+v", unknown)
+		}
+		if graphql.GraphQLCost != nil || graphql.ChargeUpperBound == nil || *graphql.ChargeUpperBound != 5 || *m.Jobs[0].Requests[0].OffsetNS != 1000000123 {
+			t.Fatalf("the bounded GraphQL query reads as %+v", graphql)
+		}
+		request := func(doc map[string]any) map[string]any { return member(doc, "jobs", 0, "requests", 0) }
+		for _, row := range []struct {
+			name   string
+			change func(doc map[string]any)
+		}{
+			{"an unknown member", func(doc map[string]any) { doc["unknown"] = true }},
+			{"an unknown member of a request", func(doc map[string]any) { request(doc)["step_key"] = "build" }},
+			{"a missing required member", func(doc map[string]any) { delete(request(doc), "route") }},
+			{"a missing trace_id", func(doc map[string]any) { delete(member(doc, "jobs", 0), "trace_id") }},
+			{"a null where a value is due", func(doc map[string]any) { request(doc)["method"] = nil }},
+			{"a schema_version other than 1", func(doc map[string]any) { doc["schema_version"] = json.Number("2") }},
+			{"a request_count of 2", func(doc map[string]any) { request(doc)["request_count"] = json.Number("2") }},
+			{"a charged GraphQL query with no cost and no upper bound", func(doc map[string]any) {
+				member(doc, "jobs", 0, "requests", 2)["charge_upper_bound"] = nil
+			}},
+			{"a charged GraphQL query with no cost and no basis", func(doc map[string]any) {
+				member(doc, "jobs", 0, "requests", 2)["charge_basis"] = nil
+			}},
+			{"an offset that is no integer", func(doc map[string]any) { request(doc)["offset_ns"] = json.Number("1.5") }},
+			{"a source_job_instance_id that is no UUID", func(doc map[string]any) { member(doc, "jobs", 0)["source_job_instance_id"] = "71001" }},
+		} {
+			t.Run("refused: "+row.name, func(t *testing.T) { refused(t, read, mutated(t, data, row.change)) })
+		}
+		for _, row := range []struct {
+			name, rule string
+			value      any
+		}{{"a null selection_rule", "no selection_rule", nil}, {"an unsupported selection_rule", "no rule this build supports", "cheapest"}} {
+			t.Run("unbounded: "+row.name, func(t *testing.T) {
+				m, _, err := ReadTraceManifest(writeRequestFile(t, "traces.json", mutated(t, data, func(doc map[string]any) {
+					member(doc, "jobs", 0)["selection_rule"] = row.value
+				})))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if rule, why := m.Jobs[0].Rule(); rule != SelectionUnbounded || !strings.Contains(why, row.rule) {
+					t.Fatalf("it reads as %s (%s)", rule, why)
+				}
+			})
+		}
+	})
+
+	t.Run("background manifest", func(t *testing.T) {
+		data := requestFixture(t, "background.json")
+		read := func(path string) error { _, _, err := ReadBackgroundManifest(path); return err }
+		m, _, err := ReadBackgroundManifest(filepath.Join(requestFixtures, "background.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		content := map[string]string{}
+		for _, c := range m.Callers {
+			n, known := c.ContentUnits()
+			content[c.CallerID] = map[bool]string{true: strconv.FormatInt(n, 10), false: "unknown"}[known]
+		}
+		if want := map[string]string{"dispatch-webhook-canceller": "unknown", "bounded-zero": "0", "bounded-three": "3", "bounded-unknown": "unknown",
+			"arrival-copies": "unknown"}; !reflect.DeepEqual(content, want) {
+			t.Fatalf("content_creating_units read as %v, want %v", content, want)
+		}
+		zero, _ := m.Caller("bounded-zero")
+		if zero.Bound == nil || zero.Bound.Value != 6 || !zero.Bound.Interval.Start.Equal(utc("2026-11-23T08:00:00Z")) || zero.ObservationCoverage != nil {
+			t.Fatalf("the bounded caller reads as %+v", zero)
+		}
+		budget := BudgetKey{OwnerKind: "app_installation", OwnerID: "177587268", Resource: "core"}
+		if got := m.ContentIncomplete(); !reflect.DeepEqual(got, map[BudgetKey][]string{budget: {"bounded-unknown"}}) {
+			t.Fatalf("the budgets whose content comparison is incomplete are %v, want %s for bounded-unknown", got, budget)
+		}
+		caller := func(doc map[string]any, i int) map[string]any { return member(doc, "callers", i) }
+		bound := func(doc map[string]any) map[string]any { return member(doc, "callers", 1, "bound") }
+		firstFile := func(doc map[string]any) map[string]any { return member(doc, "callers", 0, "evidence_ref", "files", 0) }
+
+		t.Run("an absent content_creating_units on a bounded caller is unknown, no refusal", func(t *testing.T) {
+			m, _, err := ReadBackgroundManifest(writeRequestFile(t, "background.json", mutated(t, data, func(doc map[string]any) {
+				delete(caller(doc, 2), "content_creating_units")
+			})))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, known := m.Callers[2].ContentUnits(); known || len(m.ContentIncomplete()[budget]) != 2 {
+				t.Fatalf("an absent count reads as known, or leaves %v", m.ContentIncomplete())
+			}
+		})
+		t.Run("a complete coverage interval with no evidence_ref decodes, and its coverage is unknown", func(t *testing.T) {
+			m, _, err := ReadBackgroundManifest(writeRequestFile(t, "background.json", mutated(t, data, func(doc map[string]any) {
+				member(doc, "callers", 0, "observation_coverage", 0)["evidence_ref"] = nil
+			})))
+			if err != nil {
+				t.Fatal(err)
+			}
+			spans := m.Callers[0].CoverageOver(m.SourceDigest, utc("2026-11-23T00:00:00Z"), utc("2026-11-30T00:00:00Z"))
+			if len(spans) != 1 || spans[0].Status != CoverageStatusUnknown {
+				t.Fatalf("its coverage reads as %+v", spans)
+			}
+		})
+		for _, row := range []struct {
+			name   string
+			change func(doc map[string]any)
+		}{
+			{"content_creating_units nested inside bound", func(doc map[string]any) { bound(doc)["content_creating_units"] = json.Number("0") }},
+			{"a bounded caller with no bound key", func(doc map[string]any) { delete(caller(doc, 1), "bound") }},
+			{"a bounded caller whose bound is null", func(doc map[string]any) { caller(doc, 1)["bound"] = nil }},
+			{"a bound.value of -1", func(doc map[string]any) { bound(doc)["value"] = json.Number("-1") }},
+			{"a bound.value of 1.5", func(doc map[string]any) { bound(doc)["value"] = json.Number("1.5") }},
+			{"a bound.interval whose end is before its start", func(doc map[string]any) { member(bound(doc), "interval")["end"] = "2026-11-23T07:00:00Z" }},
+			{"a bound on a fixed caller", func(doc map[string]any) { caller(doc, 0)["bound"] = caller(doc, 1)["bound"] }},
+			{"a non-null content_creating_units on a fixed caller", func(doc map[string]any) { caller(doc, 0)["content_creating_units"] = json.Number("0") }},
+			{"a content_creating_units of -1", func(doc map[string]any) { caller(doc, 2)["content_creating_units"] = json.Number("-1") }},
+			{"a content_creating_units of 1.5", func(doc map[string]any) { caller(doc, 2)["content_creating_units"] = json.Number("1.5") }},
+			{"a content_creating_units of bound.value + 1", func(doc map[string]any) { caller(doc, 2)["content_creating_units"] = json.Number("7") }},
+			{"an evidence_ref file with no version key", func(doc map[string]any) { delete(firstFile(doc), "version") }},
+			{"an evidence_ref file whose version is null", func(doc map[string]any) { firstFile(doc)["version"] = nil }},
+			{"an evidence_ref digest that is not its files' own", func(doc map[string]any) {
+				member(doc, "callers", 0, "evidence_ref")["digest"] = "sha256:" + strings.Repeat("0", 64)
+			}},
+			{"an unknown member", func(doc map[string]any) { caller(doc, 4)["arrival_mapping"] = []any{} }},
+			{"a schema_version other than 1", func(doc map[string]any) { doc["schema_version"] = json.Number("2") }},
+			{"an unknown load_relation", func(doc map[string]any) { caller(doc, 4)["load_relation"] = "scaled" }},
+		} {
+			t.Run("refused: "+row.name, func(t *testing.T) { refused(t, read, mutated(t, data, row.change)) })
+		}
+	})
+
+	t.Run("limit manifest", func(t *testing.T) {
+		data := requestFixture(t, "limits.json")
+		read := func(path string) error { _, _, err := ReadLimitManifest(path); return err }
+		m, _, err := ReadLimitManifest(filepath.Join(requestFixtures, "limits.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if unknown := m.Budgets[1]; unknown.PrimaryHourlyLimit != nil || unknown.ContentMinuteLimit != nil || unknown.ContentHourLimit != nil {
+			t.Fatalf("an unknown limit reads as a value: %+v", unknown)
+		}
+		if known := m.Budgets[0]; *known.PrimaryHourlyLimit != 12500 || len(known.ResetObservations) != 1 || known.ResetObservations[0].Limit != 12500 {
+			t.Fatalf("the installation's limits read as %+v", known)
+		}
+		for _, row := range []struct {
+			name   string
+			change func(doc map[string]any)
+		}{
+			{"an unknown member", func(doc map[string]any) { member(doc, "budgets", 0)["limit"] = json.Number("1") }},
+			{"a schema_version other than 1", func(doc map[string]any) { doc["schema_version"] = json.Number("2") }},
+			{"a budget listed twice", func(doc map[string]any) { doc["budgets"] = append(doc["budgets"].([]any), doc["budgets"].([]any)[0]) }},
+			{"a limit below zero", func(doc map[string]any) { member(doc, "budgets", 0)["content_minute_limit"] = json.Number("-1") }},
+			{"a missing member", func(doc map[string]any) { delete(member(doc, "budgets", 1), "primary_hourly_limit") }},
+		} {
+			t.Run("refused: "+row.name, func(t *testing.T) { refused(t, read, mutated(t, data, row.change)) })
+		}
+	})
 }

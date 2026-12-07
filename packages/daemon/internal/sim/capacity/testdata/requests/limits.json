@@ -1,0 +1,42 @@
+{
+  "budgets": [
+    {
+      "budget_owner_id": "177587268",
+      "budget_owner_kind": "app_installation",
+      "content_hour_limit": 500,
+      "content_minute_limit": 80,
+      "evidence_ref": {
+        "digest": "sha256:35cfb698820a393c1a0883aafa7b70a073b79ab3de3401616100792ed85a541c",
+        "files": [
+          {
+            "artifact": "acme/limits",
+            "digest": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+            "version": "2"
+          }
+        ]
+      },
+      "primary_hourly_limit": 12500,
+      "rate_resource": "core",
+      "reset_observations": [
+        {
+          "limit": 12500,
+          "observed_at": "2026-11-23T09:12:00Z",
+          "reset_at": "2026-11-23T09:41:07Z"
+        }
+      ]
+    },
+    {
+      "budget_owner_id": "acme/widgets",
+      "budget_owner_kind": "actions_repository",
+      "content_hour_limit": null,
+      "content_minute_limit": null,
+      "evidence_ref": null,
+      "primary_hourly_limit": null,
+      "rate_resource": "core",
+      "reset_observations": []
+    }
+  ],
+  "producer_revision": "acme-limit-producer-1",
+  "schema_version": 1,
+  "source_digest": "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+}

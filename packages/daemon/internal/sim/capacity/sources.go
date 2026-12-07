@@ -399,11 +399,22 @@ func writeCanonicalString(b *strings.Builder, s string) {
 	b.WriteByte('"')
 }
 
-// validate holds an evidence_ref to v9's shape: one file or more in artifact order, each named once
-// at a fixed version with its sha256: digest, and a digest that is the files' own.
+// validate holds an evidence_ref this build writes to v9's shape (check), with its files in artifact
+// order, each named once.
 func (e EvidenceRef) validate() error {
-	if len(e.Files) == 0 || !ascending(e.Files, func(a, b EvidenceFile) int { return strings.Compare(a.Artifact, b.Artifact) }) {
-		return errors.New("its evidence_ref names no file, or its files out of their order")
+	if !ascending(e.Files, func(a, b EvidenceFile) int { return strings.Compare(a.Artifact, b.Artifact) }) {
+		return errors.New("its evidence_ref's files are out of their order")
+	}
+	return e.check()
+}
+
+// check holds an evidence_ref to v9's shape, as every reader of one does: one file or more, each an
+// artifact at a fixed version with its sha256: digest, and a digest that is the RFC 8785 digest of
+// its files as they stand, computed again here. A file with no version, or a null one, never reaches
+// it: the strict decode refuses that member.
+func (e EvidenceRef) check() error {
+	if len(e.Files) == 0 {
+		return errors.New("its evidence_ref names no file")
 	}
 	for _, f := range e.Files {
 		digest, sha := strings.CutPrefix(f.Digest, "sha256:")

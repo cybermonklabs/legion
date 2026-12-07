@@ -372,7 +372,7 @@ func utc(s string) time.Time {
 
 func TestTheCancellationPolicyIsWrittenFromTheRecord(t *testing.T) {
 	in, digest := fixturePolicyInput(t)
-	policy, err := BuildCancellationPolicy(in, digest, nil, selection.WorkloadHistorical, fixtureProducer)
+	policy, err := BuildCancellationPolicy(in, digest, PolicyInputs{}, selection.WorkloadHistorical, fixtureProducer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -453,7 +453,7 @@ func TestTheCancellationPolicyIsWrittenFromTheRecord(t *testing.T) {
 	})
 
 	t.Run("two accepted acts on one target give no observation and are named", func(t *testing.T) {
-		p, err := BuildCancellationPolicy(acceptedSecondRemoval(t), digest, nil, selection.WorkloadHistorical, fixtureProducer)
+		p, err := BuildCancellationPolicy(acceptedSecondRemoval(t), digest, PolicyInputs{}, selection.WorkloadHistorical, fixtureProducer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -470,7 +470,7 @@ func TestTheCancellationPolicyIsWrittenFromTheRecord(t *testing.T) {
 	})
 
 	t.Run("a job cancelled while queued gives no observation", func(t *testing.T) {
-		p, err := BuildCancellationPolicy(provenConcurrencyInput(t), digest, nil, selection.WorkloadHistorical, fixtureProducer)
+		p, err := BuildCancellationPolicy(provenConcurrencyInput(t), digest, PolicyInputs{}, selection.WorkloadHistorical, fixtureProducer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -488,7 +488,7 @@ func TestTheCancellationPolicyIsWrittenFromTheRecord(t *testing.T) {
 	t.Run("a newer run joins by its own group, evaluated at its own proven revision", func(t *testing.T) {
 		build := func(t *testing.T, in Inputs) CancelTarget {
 			t.Helper()
-			p, err := BuildCancellationPolicy(in, digest, nil, selection.WorkloadHistorical, fixtureProducer)
+			p, err := BuildCancellationPolicy(in, digest, PolicyInputs{}, selection.WorkloadHistorical, fixtureProducer)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -498,7 +498,7 @@ func TestTheCancellationPolicyIsWrittenFromTheRecord(t *testing.T) {
 		// ci-5781, the group the annotation names, and it was created at 01:14:26, before the stop at
 		// 01:14:32; removal run 47726720661's merge-group-removed.yaml declares no group. The 24 jobs
 		// that ran and were cancelled stopped from 01:14:32 to 01:14:56.
-		p, err := BuildCancellationPolicy(provenConcurrencyInput(t), digest, nil, selection.WorkloadHistorical, fixtureProducer)
+		p, err := BuildCancellationPolicy(provenConcurrencyInput(t), digest, PolicyInputs{}, selection.WorkloadHistorical, fixtureProducer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -563,7 +563,7 @@ func TestTheCancellationPolicyIsWrittenFromTheRecord(t *testing.T) {
 		}
 		in.Selection = map[string]*selection.Facts{legionRepo: {Provenance: []selection.Provenance{}, Paths: []selection.RunPaths{},
 			SimulatedWorkloads: map[string]selection.Workload{}, WorkflowListings: listings}}
-		p, err := BuildCancellationPolicy(in, digest, nil, selection.WorkloadHistorical, fixtureProducer)
+		p, err := BuildCancellationPolicy(in, digest, PolicyInputs{}, selection.WorkloadHistorical, fixtureProducer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -662,7 +662,7 @@ func TestTheCancellationPolicyIsWrittenFromTheRecord(t *testing.T) {
 		}
 		r.Runs, r.Jobs[run.ID] = append(r.Runs, run), capturedJobs(t, filepath.Join("..", "raw", "testdata", "captured", "github", "jobs-actor-45894967902.json"))
 		r.CancelLogs[140166518622] = extractedCancelLog(t, run, r.Jobs[run.ID], 140166518622, nil)
-		p, err := BuildCancellationPolicy(in, digest, nil, selection.WorkloadHistorical, fixtureProducer)
+		p, err := BuildCancellationPolicy(in, digest, PolicyInputs{}, selection.WorkloadHistorical, fixtureProducer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -697,7 +697,7 @@ func TestTheCancellationPolicyIsWrittenFromTheRecord(t *testing.T) {
 			r.Sources = append(r.Sources, raw.SourceFile{Repository: legionRepo, Revision: candidate, Path: path, BlobSHA: raw.BlobSHA(data), Content: &content,
 				Source: "git", ReadAt: in.End})
 		}
-		p, err := BuildCancellationPolicy(in, digest, nil, candidate, fixtureProducer)
+		p, err := BuildCancellationPolicy(in, digest, PolicyInputs{}, candidate, fixtureProducer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -763,7 +763,7 @@ func TestCancellationPolicyRequiresActorTargetEvidence(t *testing.T) {
 	in, digest := fixturePolicyInput(t)
 	build := func(t *testing.T, in Inputs) CancellationPolicy {
 		t.Helper()
-		p, err := BuildCancellationPolicy(in, digest, nil, selection.WorkloadHistorical, fixtureProducer)
+		p, err := BuildCancellationPolicy(in, digest, PolicyInputs{}, selection.WorkloadHistorical, fixtureProducer)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -877,7 +877,7 @@ func TestIndependentCancelRatesLeaveOutReplacementCancels(t *testing.T) {
 	in, digest := fixturePolicyInput(t)
 	count := func(t *testing.T, in Inputs) map[string]JobOutcomes {
 		t.Helper()
-		p, err := BuildCancellationPolicy(in, digest, nil, selection.WorkloadHistorical, fixtureProducer)
+		p, err := BuildCancellationPolicy(in, digest, PolicyInputs{}, selection.WorkloadHistorical, fixtureProducer)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -11,6 +11,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/sim/capacity"
 	"github.com/sjawhar/legion/daemon/internal/sim/collect"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 )
@@ -50,6 +51,7 @@ type collectFlags struct {
 	skip      []string
 	occupancy []string
 	census    string
+	traces    []string
 
 	tickInterval    time.Duration
 	gateSteps       []string
@@ -110,6 +112,10 @@ func (f *collectFlags) bind(cmd *cobra.Command) {
 			"discovered for the capacity input, whether or not the window's issues name it; the collection records and "+
 			"resumes it by the canonical name GitHub gives it, and reads the capacity facts of each repository it reads. "+
 			"With none, the collection makes no capacity read and discovers no pull requests")
+	set.StringArrayVar(&f.traces, "trace-manifest", nil,
+		"a trace manifest (API contract v9's derived jobs/requests shape: replay templates or recorded observations), read "+
+			"strictly before any request, whose every source run is read once with its jobs of every attempt and their "+
+			"steps, and nothing else of its repository (repeatable)")
 	set.DurationVar(&f.tickInterval, "tick-interval", 0, "the deployment's controller wake interval")
 	set.StringArrayVar(&f.gateSteps, "gate-step", nil, "a step of the deployment's design gate (repeatable)")
 	set.StringVar(&f.defaultAssignee, "default-assignee", "", "the project's default assignee at the start of the inputs' reach")
@@ -129,7 +135,7 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		GitHubAPI: f.githubAPI, Reserve: f.reserve, Rate: f.rate,
 		Logs: f.logs, LauncherLogs: f.launcher, Provider: f.provider, Manifests: f.manifests,
 		MemoryCap: f.memoryCap, VerdictsFrom: f.verdictsFrom, SkipRepositories: f.skip,
-		OccupancyRepositories: f.occupancy, CensusRepository: f.census,
+		OccupancyRepositories: f.occupancy, CensusRepository: f.census, TraceManifests: f.traces, ReadTraceManifest: traceSources,
 		TickInterval: f.tickInterval, GateSteps: f.gateSteps, DefaultAssignee: f.defaultAssignee,
 		Collector: f.collector, Out: f.out, Resume: f.resume, RefreshLogs: f.refreshLogs, Merges: f.merges, Raw: f.raw,
 		MergesLeft: f.mergesLeft,
@@ -184,6 +190,17 @@ func (f *collectFlags) config(needsOut bool) (collect.Config, error) {
 		return collect.Config{}, err
 	}
 	return cfg, nil
+}
+
+// traceSources reads a trace manifest with the strict decoder `capacity run` reads it with
+// (capacity.ReadTraceManifest), as the collection reads it before any request: its digest and the
+// source runs its traces name.
+func traceSources(path string) (collect.TraceSources, error) {
+	m, digest, err := capacity.ReadTraceManifest(path)
+	if err != nil {
+		return collect.TraceSources{}, err
+	}
+	return collect.TraceSources{Digest: digest, Runs: m.SourceRuns()}, nil
 }
 
 // readTime is a flag's value as a time.
@@ -294,7 +311,8 @@ func newCollectCommand(stdout io.Writer) *cobra.Command {
 			"With --census-repository the collection also reads the capacity facts of each repository it reads (all event\n" +
 			"classes, jobs, check runs, activity and workflow sources) and discovers every pull request of that one\n" +
 			"repository, which may be named by any name GitHub answers for it; without it, it makes none of those reads.\n" +
-			"--occupancy-repository reads another repository for runs and jobs alone, with or without it.",
+			"--occupancy-repository reads another repository for runs and jobs alone, with or without it, and\n" +
+			"--trace-manifest reads each run a trace manifest names with its jobs of every attempt, and nothing else.",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := flags.config(true)
 			if err != nil {

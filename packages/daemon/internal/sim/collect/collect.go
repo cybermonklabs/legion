@@ -129,6 +129,16 @@ type Config struct {
 	// a collection made before there were capacity facts, writes no capacity file of a
 	// repository its inputs name and holds no pull request population at all.
 	CensusRepository string
+	// TraceManifests is each trace manifest (API contract v9's trace-manifest shape, a replay
+	// template file or a recorded-observation file) whose source runs the collection reads: each
+	// distinct run its traces name, once, with every page of its jobs of every attempt and their
+	// steps (readTraced). ReadTraceManifest reads each with the strict decoder `capacity run`
+	// reads it with (capacity.ReadTraceManifest, which this package cannot import), before any
+	// request: a manifest it refuses stops the collection there. They enable no other read: with
+	// no census repository, a collection given them makes those reads alone beside the ones a
+	// collection made before there were capacity facts.
+	TraceManifests    []string
+	ReadTraceManifest func(path string) (TraceSources, error)
 
 	// TickInterval, GateSteps, DefaultAssignee and Parts are what the window records beside its
 	// inputs: the deployment's settings at collection, and which release, commit and rule ran each
@@ -394,6 +404,10 @@ type collection struct {
 	// mergeCap is the most merges of each head with the base commits of its chain the git phase
 	// makes (Config.Merges), 0 where it caps none.
 	mergeCap int
+
+	// traced is each run the trace manifests name (Config.TraceManifests), read before any
+	// request (readTraceManifests).
+	traced tracedRuns
 }
 
 // in is the directory this collection reads what a collection of this window left in: its own
@@ -431,6 +445,10 @@ func newCollection(ctx context.Context, cfg Config) (*collection, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
+	traced, err := readTraceManifests(cfg)
+	if err != nil {
+		return nil, err
+	}
 	c := &collection{
 		cfg:      cfg,
 		reach:    cfg.From.Add(-cfg.Before).UTC(),
@@ -444,6 +462,7 @@ func newCollection(ctx context.Context, cfg Config) (*collection, error) {
 		// A directory this collection writes from nothing was written by this collector alone; a
 		// resume reads the commits that wrote the one it carries on (readEarlier).
 		collectors: []string{cfg.Collector},
+		traced:     traced,
 	}
 	c.mergeCap, _ = mergeCapOf(cfg.Merges)
 	c.dispatch = newDispatchReader(cfg, &c.counts.DispatchReads, &c.mu)

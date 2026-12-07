@@ -42,6 +42,8 @@ const RawFormat = 1
 //	  capacity/<owner>__<repo>/checkout/*.json (optional) checkout lines, original log digest and read time only
 //	  capacity/<owner>__<repo>/cancel-logs/<job>.json (optional) an actor job's allowlisted cancellation lines, its act, original log digest and read time only
 //	  capacity/<owner>__<repo>/cancel-diagnostics/<run>.json (optional) a cancelled run's one check run's concurrency and forced-cancel annotations and response digest only
+//	  capacity/<owner>__<repo>/traced-runs/<run>.json (optional) a run a trace manifest names, as GitHub's single-run read served it
+//	  capacity/<owner>__<repo>/traced-jobs/<run>.jsonl (optional) that run's filter=all jobs of every attempt, including steps
 //	  capacity/<owner>__<repo>/workflows.jsonl (optional) workflow ID/path listing pages
 //	  capacity/<owner>__<repo>/coverage.json   (optional) reach, read time, candidate revision and occupancy-only role
 const (

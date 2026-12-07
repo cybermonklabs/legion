@@ -39,8 +39,10 @@ type CancelActDefinition struct {
 
 const (
 	scriptActRequestTime = "the start of the actor job's step that made the act, the step whose recorded interval holds the log line naming the target: " +
-		"the earlier end of the interval, so the delay to the stop is the longer, an upper bound and no measured request; " +
-		"task cr-requests adds the call's own time from the job's trace where the trace manifest holds it"
+		"the earlier end of the interval, so the delay to the stop is the longer, an upper bound and no measured request"
+	startedActRequestTime = "the force-cancel call's own time where the trace manifest holds the cancel-started job's source_job trace: the collected " +
+		"started_at of the job its inventory_job_id names plus the call's offset_ns; else, for an unbounded trace, a binding that names no job or no trace, " +
+		scriptActRequestTime
 	effectiveStop   = "the target job's recorded completed_at, for a job that ran (a runner named, steps listed) and concluded cancelled; a job cancelled while queued gives none"
 	scriptActCalls  = "the actor job's own trace (task cr-requests); the policy's attempts keep each call its log shows, accepted, refused or unanswered, a 409 among them"
 	concurrencyNote = "GitHub cancels the run itself: no call of an installation's"
@@ -49,7 +51,7 @@ const (
 var cancelActDefinitions = map[string]CancelActDefinition{
 	raw.StartedAct.Name: {Name: raw.StartedAct.Name,
 		Trigger: "a merge_group run's first attempt starts: its cancel-started job force-cancels the unfinished runs of the groups of the same pull request the queue replaced (merge-group-cancels.sh)",
-		Actor:   raw.StartedAct.Workflow + "#" + raw.StartedAct.Job, RequestTimeSource: scriptActRequestTime, EffectiveStopSource: effectiveStop, APICallSource: scriptActCalls,
+		Actor:   raw.StartedAct.Workflow + "#" + raw.StartedAct.Job, RequestTimeSource: startedActRequestTime, EffectiveStopSource: effectiveStop, APICallSource: scriptActCalls,
 		Release: ReleaseAtEffectiveEnd},
 	raw.RemovalAct.Name: {Name: raw.RemovalAct.Name,
 		Trigger: "the merge queue deletes a group's branch (delete): the cancel-removed-group job force-cancels that group's unfinished ci.yaml run",
@@ -110,9 +112,10 @@ const (
 	TimingMeasured = "measured"
 	TimingUnknown  = "unknown"
 
-	CallsTraced  = "traced"
-	CallsBounded = "bounded"
-	CallsNone    = "none"
+	CallsTraced   = "traced"
+	CallsBounded  = "bounded"
+	CallsRecorded = "recorded"
+	CallsNone     = "none"
 
 	JoinJoined    = "joined"
 	JoinAmbiguous = "ambiguous"
@@ -139,11 +142,15 @@ const (
 // (Targets). RecordFrom and RecordEnd are the span of the capacity input the delays were measured
 // in. Decisions, accepted calls, refusals and stops are kept apart: an accepted call proves no
 // stop, a refused one (a 409 among them) is a call and no stop, and a run two acts' evidence names
-// is joined to neither.
+// is joined to neither. CancellerCaller is the background manifest's caller whose per-call records
+// are the webhook canceller's calls (`--canceller-caller`), null where none was named; the trace
+// digests are those of the trace manifest and its bindings file the started act's call times were
+// read from (`--traces`, `--trace-bindings`), null where none was read.
 type CancellationPolicy struct {
 	Acts                []CancelActPolicy `json:"acts"`
 	Attempts            []CancelAttempt   `json:"attempts"`
 	BackgroundDigest    *string           `json:"background_digest"`
+	CancellerCaller     *string           `json:"canceller_caller"`
 	CapacityInputDigest string            `json:"capacity_input_digest"`
 	Incomplete          []PolicyGap       `json:"incomplete"`
 	ProducerRevision    string            `json:"producer_revision"`
@@ -153,8 +160,21 @@ type CancellationPolicy struct {
 	SchemaVersion       int               `json:"schema_version"`
 	Status              string            `json:"status"`
 	Targets             []CancelTarget    `json:"targets"`
+	TraceBindingsDigest *string           `json:"trace_bindings_digest"`
+	TraceManifestDigest *string           `json:"trace_manifest_digest"`
 	Workload            string            `json:"workload"`
 	WorkloadRevisions   []string          `json:"workload_revisions"`
+}
+
+// PolicyInputs is what a cancellation policy reads beside the capacity input: the background
+// manifest with its digest (nil where none was given), the caller of it whose per-call records are
+// the webhook canceller's calls ("" for none), and the trace set the started act's call times come
+// from (nil for none).
+type PolicyInputs struct {
+	Background       *BackgroundManifest
+	BackgroundDigest *string
+	CancellerCaller  string
+	Traces           *TraceSet
 }
 
 // CancelActPolicy is one act: its definition, its delays, measured where it has one observation or
@@ -293,25 +313,43 @@ type ActGap struct {
 }
 
 // BuildCancellationPolicy writes the cancellation policy of workload from in, whose file's digest
-// is inputDigest, the background manifest's digest where one was read, and producer, the commit of
-// the build. It reads no network. Its delays are only those the record's direct evidence gives: a
-// target run joined to exactly one act (the started or dequeued act's unrefused decision naming it
-// in a step that succeeded, the removal act's `cancelled <id>` line, or a concurrency diagnostic
-// naming the run's group with a newer run of that group created before the stop), and of it each
-// job that ran and concluded cancelled. With no canceller caller named from the background manifest
-// (task cr-requests), the webhook canceller's timing is unknown and its calls are #7310's bound.
-func BuildCancellationPolicy(in Inputs, inputDigest string, background *string, workload, producer string) (CancellationPolicy, error) {
+// is inputDigest, what extra holds beside it (PolicyInputs), and producer, the commit of the build.
+// It reads no network. Its delays are only those the record's direct evidence gives: a target run
+// joined to exactly one act (the started or dequeued act's unrefused decision naming it in a step
+// that succeeded, the removal act's `cancelled <id>` line, or a concurrency diagnostic naming the
+// run's group with a newer run of that group created before the stop), and of it each job that ran
+// and concluded cancelled. The started act's request is the force-cancel call's own time where the
+// trace set holds the cancel-started job's bound source_job trace (TraceSet.CancelCallTime), and else
+// the start of its step. With no canceller caller named, the webhook canceller's calls are #7310's
+// bound; a caller named must be one the background manifest holds, and its per-call records are
+// then the canceller's calls.
+func BuildCancellationPolicy(in Inputs, inputDigest string, extra PolicyInputs, workload, producer string) (CancellationPolicy, error) {
 	placement, err := placeWorkload(in, workload)
 	if err != nil {
 		return CancellationPolicy{}, err
 	}
-	p := CancellationPolicy{Acts: []CancelActPolicy{}, Attempts: []CancelAttempt{}, BackgroundDigest: background, CapacityInputDigest: inputDigest,
+	p := CancellationPolicy{Acts: []CancelActPolicy{}, Attempts: []CancelAttempt{}, BackgroundDigest: extra.BackgroundDigest, CapacityInputDigest: inputDigest,
 		Incomplete: []PolicyGap{}, ProducerRevision: producer, RecordEnd: in.End.UTC(), RecordFrom: in.From.UTC(), Revisions: []RevisionActs{},
 		SchemaVersion: CancellationPolicyVersion, Targets: []CancelTarget{}, Workload: workload, WorkloadRevisions: placement.revisions}
+	if extra.CancellerCaller != "" {
+		if extra.Background == nil {
+			return CancellationPolicy{}, fmt.Errorf("cancellation policy: the canceller caller %s is named with no background manifest to hold it", extra.CancellerCaller)
+		}
+		if _, held := extra.Background.Caller(extra.CancellerCaller); !held {
+			return CancellationPolicy{}, fmt.Errorf("cancellation policy: the background manifest holds no caller %s to be the webhook canceller", extra.CancellerCaller)
+		}
+		caller := extra.CancellerCaller
+		p.CancellerCaller = &caller
+	}
+	if t := extra.Traces; t != nil {
+		manifest, bindings := t.ManifestDigest, t.BindingsDigest
+		p.TraceManifestDigest, p.TraceBindingsDigest = &manifest, &bindings
+	}
 	observations := map[string][]StopObservation{}
 	acting := map[string]bool{}
 	for _, repo := range projectRepositories(in) {
 		c := newCancelRecord(repo, in.Repositories[repo], in.Selection[repo], placement)
+		c.traces = extra.Traces
 		c.gatherAttempts(&p)
 		c.gatherConcurrency()
 		c.gatherTargets(&p, observations)
@@ -340,9 +378,15 @@ func BuildCancellationPolicy(in Inputs, inputDigest string, background *string, 
 		case ActConcurrency:
 			ap.APICalls = CancelCalls{Source: d.APICallSource, Status: CallsNone}
 		case ActWebhook:
+			if p.CancellerCaller != nil {
+				ap.APICalls = CancelCalls{Source: "the per-call records of the background manifest's caller " + *p.CancellerCaller + ", which the background " +
+					"combination then skips; they are a complete record only where that caller's observation_coverage is complete, since a per-event bound is " +
+					"no record of calls", Status: CallsRecorded}
+				break
+			}
 			bound := webhookBound
 			bound.PerEvent = slices.Clone(webhookBound.PerEvent)
-			ap.APICalls = CancelCalls{Bound: &bound, Source: "no canceller caller of the background manifest was named (--canceller-caller, task cr-requests), so its calls are " +
+			ap.APICalls = CancelCalls{Bound: &bound, Source: "no canceller caller of the background manifest was named (--canceller-caller), so its calls are " +
 				"the per-event bound of cybermonklabs/legion#7310, which is no record of calls", Status: CallsBounded}
 		default:
 			ap.APICalls = CancelCalls{Source: d.APICallSource, Status: CallsTraced}
@@ -389,6 +433,7 @@ type cancelRecord struct {
 	acting   map[string]bool
 	relevant map[int64]bool
 	groups   map[int64]evaluatedGroup
+	traces   *TraceSet
 }
 
 func newCancelRecord(repo string, r *raw.CapacityRepository, facts *selection.Facts, placement workloadPlacement) *cancelRecord {
@@ -544,7 +589,8 @@ func (c *cancelRecord) job(run, id int64) (raw.Job, bool) {
 // scriptJoin is the join an attempt is direct evidence of, if any: the removal act's acceptance,
 // or the started or dequeued act's decision followed by a call no line refuses, made in a step that
 // succeeded, since those acts write nothing when GitHub accepts. Its request is the start of the
-// act's step, the step that wrote the attempt's first line, where the actor job's steps place it.
+// act's step, the step that wrote the attempt's first line, where the actor job's steps place it;
+// the started act's is the force-cancel call's own time where the trace set gives it.
 func (c *cancelRecord) scriptJoin(a CancelAttempt, texts map[int]string, actor raw.Job, held bool) (TargetJoin, bool) {
 	var line *CancelLineRef
 	silent := a.Act == raw.StartedAct.Name || a.Act == raw.DequeuedAct.Name
@@ -575,11 +621,23 @@ func (c *cancelRecord) scriptJoin(a CancelAttempt, texts map[int]string, actor r
 	} else {
 		join.Evidence += " as cancelled once GitHub accepted the call"
 	}
-	if found {
+	traced := false
+	if a.Act == raw.StartedAct.Name && c.traces != nil && held {
+		at, how, given := c.traces.CancelCallTime(c.repo, actor, a.TargetRunID)
+		if given {
+			join.RequestAt, traced = &at, true
+			join.Evidence += "; the request is " + how
+		} else {
+			join.Evidence += "; the trace manifest gives no call time (" + how + ")"
+		}
+	}
+	switch {
+	case traced:
+	case found:
 		start := step.Started.UTC()
 		join.RequestAt = &start
 		join.Evidence += fmt.Sprintf("; the request is the start of its step %q, which wrote line %d", step.Name, first.Number)
-	} else {
+	default:
 		join.Evidence += fmt.Sprintf("; no one recorded step of the actor job holds line %d's time, so its request time is unknown", first.Number)
 	}
 	return join, true
@@ -1103,6 +1161,18 @@ func (p CancellationPolicy) validate() error {
 	if !validDigests(p.CapacityInputDigest, p.BackgroundDigest) || p.ProducerRevision == "" || !isUTC(p.RecordFrom) || !isUTC(p.RecordEnd) || !p.RecordFrom.Before(p.RecordEnd) {
 		return errors.New("cancellation policy: no digest of its capacity input, an invalid background digest, no producer revision or no span")
 	}
+	if p.CancellerCaller != nil && (*p.CancellerCaller == "" || p.BackgroundDigest == nil) {
+		return errors.New("cancellation policy: a canceller caller with no id, or of no background manifest it read")
+	}
+	if (p.TraceManifestDigest == nil) != (p.TraceBindingsDigest == nil) || p.TraceManifestDigest != nil && (!inputDigest(*p.TraceManifestDigest) || !inputDigest(*p.TraceBindingsDigest)) {
+		return errors.New("cancellation policy: a trace manifest's digest without its bindings file's, or one that is no SHA-256")
+	}
+	for _, act := range p.Acts {
+		if recorded := act.APICalls.Status == CallsRecorded; recorded != (act.Act == ActWebhook && p.CancellerCaller != nil) {
+			return fmt.Errorf("cancellation policy: act %s's calls are %s; only the webhook canceller's are recorded, exactly where a canceller caller is named", act.Act,
+				act.APICalls.Status)
+		}
+	}
 	if !validWorkload(p.Workload, p.WorkloadRevisions) {
 		return errors.New("cancellation policy: no workload revision, or revisions its workload does not have, sorted and each once")
 	}
@@ -1207,7 +1277,7 @@ func (a CancelActPolicy) validate() error {
 	}
 	c := a.APICalls
 	switch {
-	case c.Source == "" || !slices.Contains([]string{CallsTraced, CallsBounded, CallsNone}, c.Status):
+	case c.Source == "" || !slices.Contains([]string{CallsTraced, CallsBounded, CallsRecorded, CallsNone}, c.Status):
 		return fmt.Errorf("act %s's calls name no source or no known status", a.Act)
 	case (c.Status == CallsBounded) != (c.Bound != nil):
 		return fmt.Errorf("act %s's calls are %s, with a bound only where bounded", a.Act, c.Status)

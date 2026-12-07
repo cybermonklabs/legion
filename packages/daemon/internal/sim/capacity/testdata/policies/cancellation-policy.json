@@ -533,7 +533,7 @@
         }
       ],
       "release": "effective_end",
-      "request_time_source": "the start of the actor job's step that made the act, the step whose recorded interval holds the log line naming the target: the earlier end of the interval, so the delay to the stop is the longer, an upper bound and no measured request; task cr-requests adds the call's own time from the job's trace where the trace manifest holds it",
+      "request_time_source": "the start of the actor job's step that made the act, the step whose recorded interval holds the log line naming the target: the earlier end of the interval, so the delay to the stop is the longer, an upper bound and no measured request",
       "timing": "measured",
       "trigger": "the merge queue deletes a group's branch (delete): the cancel-removed-group job force-cancels that group's unfinished ci.yaml run"
     },
@@ -692,7 +692,7 @@
         }
       ],
       "release": "effective_end",
-      "request_time_source": "the start of the actor job's step that made the act, the step whose recorded interval holds the log line naming the target: the earlier end of the interval, so the delay to the stop is the longer, an upper bound and no measured request; task cr-requests adds the call's own time from the job's trace where the trace manifest holds it",
+      "request_time_source": "the force-cancel call's own time where the trace manifest holds the cancel-started job's source_job trace: the collected started_at of the job its inventory_job_id names plus the call's offset_ns; else, for an unbounded trace, a binding that names no job or no trace, the start of the actor job's step that made the act, the step whose recorded interval holds the log line naming the target: the earlier end of the interval, so the delay to the stop is the longer, an upper bound and no measured request",
       "timing": "measured",
       "trigger": "a merge_group run's first attempt starts: its cancel-started job force-cancels the unfinished runs of the groups of the same pull request the queue replaced (merge-group-cancels.sh)"
     }
@@ -803,6 +803,7 @@
     }
   ],
   "background_digest": null,
+  "canceller_caller": null,
   "capacity_input_digest": "2636bf5fecc03fe382fdedf74bb535e0f395933e3179a9661fae4866ee8e430a",
   "incomplete": [
     {
@@ -1028,6 +1029,8 @@
       "workflow": ".github/workflows/ci.yaml"
     }
   ],
+  "trace_bindings_digest": null,
+  "trace_manifest_digest": null,
   "workload": "historical",
   "workload_revisions": [
     "1b5ea0a0e95e0f0ea3a019a7e8b59e53d5d09f5a",

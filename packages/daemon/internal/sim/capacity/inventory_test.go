@@ -546,6 +546,11 @@ func capturedRunnerLabels(t *testing.T) []runnerMember {
 			if err != nil {
 				return err
 			}
+			// testdata/requests holds API contract v9's trace manifests and bindings files, whose
+			// top-level jobs are traces, never a GitHub jobs page with runner labels.
+			if entry.IsDir() && path == filepath.Join("testdata", "requests") {
+				return fs.SkipDir
+			}
 			if entry.IsDir() || filepath.Ext(path) != ".json" {
 				return nil
 			}

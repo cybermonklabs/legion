@@ -1,0 +1,62 @@
+{
+  "jobs": [
+    {
+      "event_name": "merge_group",
+      "job_duration_ns": 11000000000,
+      "job_key": "cancel-started",
+      "matrix": {},
+      "repository": "cybermonklabs/legion",
+      "requests": [
+        {
+          "api_host": "api.github.com",
+          "budget_owner_id": "cybermonklabs/legion",
+          "budget_owner_kind": "actions_repository",
+          "charge_basis": null,
+          "charge_class": "charged_rest",
+          "charge_upper_bound": null,
+          "charged_units": 1,
+          "content_creation": false,
+          "graphql_cost": null,
+          "method": "GET",
+          "offset_ns": 3900000000,
+          "rate_limit": 15000,
+          "rate_reset": 1765062000,
+          "rate_resource": "core",
+          "request_count": 1,
+          "request_seq": 1,
+          "response_offset_ns": 4100000000,
+          "route": "/repos/cybermonklabs/legion/actions/runs"
+        },
+        {
+          "api_host": "api.github.com",
+          "budget_owner_id": "cybermonklabs/legion",
+          "budget_owner_kind": "actions_repository",
+          "charge_basis": null,
+          "charge_class": "charged_rest",
+          "charge_upper_bound": null,
+          "charged_units": 1,
+          "content_creation": false,
+          "graphql_cost": null,
+          "method": "POST",
+          "offset_ns": 4250000000,
+          "rate_limit": 15000,
+          "rate_reset": 1765062000,
+          "rate_resource": "core",
+          "request_count": 1,
+          "request_seq": 2,
+          "response_offset_ns": 4600000000,
+          "route": "/repos/cybermonklabs/legion/actions/runs/47707008048/force-cancel"
+        }
+      ],
+      "selection_rule": "source_job",
+      "source_job_instance_id": "3c4d5e6f-7a8b-4c9d-8e0f-1a2b3c4d5e6f",
+      "source_run_attempt": 1,
+      "source_run_id": "47708988246",
+      "trace_id": "cancel-started-47708988246",
+      "workflow_path": ".github/workflows/ci.yaml"
+    }
+  ],
+  "producer_revision": "53644221c6f691b3eea4c0b901aa22e0d7c6d761413a02797e40302e66d4007b",
+  "schema_version": 1,
+  "source_digest": "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+}

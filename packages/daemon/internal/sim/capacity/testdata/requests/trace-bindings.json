@@ -1,0 +1,89 @@
+{
+  "jobs": [
+    {
+      "clock_anchor": {
+        "mono_ns": "88000000000",
+        "offset_origin_mono_ns": "87000000000",
+        "sample_gap_ns": "4100",
+        "utc_ns": "1763891999000000000",
+        "utc_resolution_ns": "1000000",
+        "utc_source": "Date.now, integer milliseconds converted to integer nanoseconds"
+      },
+      "coverage": "complete",
+      "inventory_job_id": "71001",
+      "inventory_job_started_at": "2026-11-23T10:00:00Z",
+      "job_name": "build",
+      "job_started_at_source": "inventory",
+      "join": "unambiguous",
+      "run_attempt_started_at": "2026-11-23T09:59:40Z",
+      "run_attempt_started_at_source": "inventory",
+      "timing": {
+        "bases": [
+          "anchor",
+          "utc_fallback"
+        ],
+        "join": "unambiguous",
+        "reasons": [],
+        "status": "complete"
+      },
+      "trace_id": "trace-7001-build"
+    },
+    {
+      "clock_anchor": null,
+      "coverage": "complete",
+      "inventory_job_id": "72002",
+      "inventory_job_started_at": "2026-11-24T09:30:00Z",
+      "job_name": "build (ubuntu-24.04)",
+      "job_started_at_source": "inventory",
+      "join": "unambiguous",
+      "run_attempt_started_at": null,
+      "run_attempt_started_at_source": null,
+      "timing": {
+        "bases": [
+          "utc_fallback"
+        ],
+        "join": "unambiguous",
+        "reasons": [],
+        "status": "complete"
+      },
+      "trace_id": "trace-7002-build-attempt-2"
+    },
+    {
+      "clock_anchor": null,
+      "coverage": "no valid acknowledged close",
+      "inventory_job_id": null,
+      "inventory_job_started_at": null,
+      "job_name": null,
+      "job_started_at_source": null,
+      "join": "ambiguous",
+      "run_attempt_started_at": null,
+      "run_attempt_started_at_source": null,
+      "timing": {
+        "bases": [
+          "unmapped"
+        ],
+        "join": "ambiguous",
+        "reasons": [
+          "two inventory jobs of run 7001 attempt 1 match its rendered name, matrix and runner"
+        ],
+        "status": "incomplete"
+      },
+      "trace_id": "trace-7001-test"
+    }
+  ],
+  "producer_revision": "53644221c6f691b3eea4c0b901aa22e0d7c6d761413a02797e40302e66d4007b",
+  "reader_identity": {
+    "app": "acme-shared-reader",
+    "dedicated_shared_reader": true,
+    "installation_id": "100000001"
+  },
+  "reader_reads": {
+    "archive_reads": 2,
+    "inventory_reads": 2,
+    "log_reads": 0,
+    "pages": 3,
+    "rate_headers": []
+  },
+  "schema_version": 1,
+  "trace_manifest_digest": "4e10fddbf85605fa59d1cb98cf4a9468efe9c2bc7d56f952186394810262bdc9"
+}

@@ -1,6 +1,7 @@
 package raw
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -34,6 +35,16 @@ const (
 	CancelDiagnosticsDir = "cancel-diagnostics"
 )
 
+// The runs a trace manifest names (`legion-sim collect --trace-manifest`), each in a directory of
+// its own under the repository's capacity directory: TracedRunsDir holds each run as GitHub's
+// single-run read served it (`<run id>.json`), and TracedJobsDir that run's filter=all jobs of
+// every attempt with their steps (`<run id>.jsonl`). They are kept apart from the all-event
+// listing's runs: a traced run is a trace's source, never a run the window's record replays.
+const (
+	TracedRunsDir = "traced-runs"
+	TracedJobsDir = "traced-jobs"
+)
+
 type OccupancyRepository struct {
 	Repository string    `json:"repository"`
 	From       time.Time `json:"from"`
@@ -53,7 +64,9 @@ type CapacityCoverage struct {
 // verdicts. A missing map entry differs from a successfully read empty listing.
 // CheckRuns holds each head's filter=all listing (CheckRunsDir) and nothing else.
 // CancelLogs holds each actor job's kept log lines by job id, and CancelDiagnostics
-// each cancelled run's kept check-run annotations by run id.
+// each cancelled run's kept check-run annotations by run id. TracedRuns and TracedJobs
+// hold each run a trace manifest names, with its jobs of every attempt by run id: a
+// trace's source, apart from Runs, which the window's record replays.
 type CapacityRepository struct {
 	Coverage          *CapacityCoverage           `json:"coverage"`
 	DefaultBranch     string                      `json:"default_branch"`
@@ -72,6 +85,8 @@ type CapacityRepository struct {
 	CheckoutLogs      map[int64]CheckoutLog       `json:"checkout_logs"`
 	CancelLogs        map[int64]CancelLog         `json:"cancel_logs"`
 	CancelDiagnostics map[int64]CancelDiagnostics `json:"cancel_diagnostics"`
+	TracedRuns        []Run                       `json:"traced_runs,omitempty"`
+	TracedJobs        map[int64][]Job             `json:"traced_jobs,omitempty"`
 }
 
 type CapacityFacts struct {
@@ -140,9 +155,9 @@ func CapacityFileKind(name string) (lines bool, known bool) {
 		return false, false
 	}
 	switch parts[2] {
-	case "census", "jobs", CheckRunsDir, LatestCheckRunsDir, "commits", "activity":
+	case "census", "jobs", CheckRunsDir, LatestCheckRunsDir, "commits", "activity", TracedJobsDir:
 		return true, strings.HasSuffix(parts[3], ".jsonl")
-	case "permissions", "sources", "checkout", CancelLogsDir, CancelDiagnosticsDir:
+	case "permissions", "sources", "checkout", CancelLogsDir, CancelDiagnosticsDir, TracedRunsDir:
 		return false, strings.HasSuffix(parts[3], ".json")
 	}
 	return false, false
@@ -235,6 +250,36 @@ func (d *rawDirData) loadCapacityValue(name string, body []byte) error {
 		r.Jobs[id] = append(r.Jobs[id], jobs...)
 		if r.Jobs[id] == nil {
 			r.Jobs[id] = []Job{}
+		}
+	case TracedRunsDir:
+		run, err := ParseRun(body)
+		if err != nil {
+			return err
+		}
+		if id, err := strconv.ParseInt(stem, 10, 64); err != nil || id != run.ID {
+			return fmt.Errorf("traced run file %q holds run %d", name, run.ID)
+		}
+		r.TracedRuns = append(r.TracedRuns, run)
+	case TracedJobsDir:
+		id, err := strconv.ParseInt(stem, 10, 64)
+		if err != nil || id < 1 {
+			return fmt.Errorf("invalid traced run id %q", stem)
+		}
+		_, jobs, err := ParseJobs(body)
+		if err != nil {
+			return err
+		}
+		for _, j := range jobs {
+			if j.RunID != id {
+				return fmt.Errorf("job %d belongs to run %d, not %d", j.ID, j.RunID, id)
+			}
+		}
+		if r.TracedJobs == nil {
+			r.TracedJobs = map[int64][]Job{}
+		}
+		r.TracedJobs[id] = append(r.TracedJobs[id], jobs...)
+		if r.TracedJobs[id] == nil {
+			r.TracedJobs[id] = []Job{}
 		}
 	case CheckRunsDir, LatestCheckRunsDir:
 		if !IsCommitSHA(stem) {
@@ -341,6 +386,7 @@ func CanonicalizeCapacity(repos map[string]*CapacityRepository) {
 			return a.Attempt - b.Attempt
 		})
 		r.Runs = slices.CompactFunc(r.Runs, func(a, b Run) bool { return a.ID == b.ID && a.Attempt == b.Attempt })
+		slices.SortFunc(r.TracedRuns, func(a, b Run) int { return cmp.Compare(a.ID, b.ID) })
 		slices.SortStableFunc(r.Census, func(a, b PullRequest) int { return a.Number - b.Number })
 		slices.SortFunc(r.Sources, func(a, b SourceFile) int {
 			if order := strings.Compare(a.Repository, b.Repository); order != 0 {

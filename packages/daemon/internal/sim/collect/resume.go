@@ -95,6 +95,9 @@ type marker struct {
 	Provider     string   `json:"provider"`
 	Manifests    []string `json:"manifests"`
 	CarriedGates string   `json:"carriedGates,omitempty"`
+	// TraceManifests is the SHA-256 of each trace manifest the collection read the source runs of
+	// (Config.TraceManifests), in the order given: by content, since the paths are the operator's.
+	TraceManifests []string `json:"traceManifests,omitempty"`
 }
 
 // markerOf is the marker of the configuration cfg, all but the census repository, which is the
@@ -149,6 +152,7 @@ func (m marker) differences(held marker, refresh bool) []string {
 	named("parts", held.Parts, m.Parts)
 	named("skipRepositories", held.SkipRepositories, m.SkipRepositories)
 	named("occupancyRepositories", held.OccupancyRepositories, m.OccupancyRepositories)
+	named("traceManifests", held.TraceManifests, m.TraceManifests)
 	var lacking []string
 	for _, clone := range held.Clones {
 		if !slices.Contains(m.Clones, clone) {
@@ -275,6 +279,7 @@ func (c *collection) tidyEarlier() error {
 func (c *collection) marker() marker {
 	held := markerOf(c.cfg)
 	held.CensusRepository = c.census
+	held.TraceManifests = slices.Clone(c.traced.digests)
 	if len(c.collectors) > 1 {
 		held.Collectors = slices.Clone(c.collectors)
 	}
@@ -327,7 +332,9 @@ func (c *collection) readEarlier() error {
 			"directory from the files given", c.in(), collectMarkerFile)
 	}
 	if marked {
-		if differ := markerOf(c.cfg).differences(held, c.cfg.RefreshLogs); len(differ) > 0 {
+		now := markerOf(c.cfg)
+		now.TraceManifests = c.traced.digests
+		if differ := now.differences(held, c.cfg.RefreshLogs); len(differ) > 0 {
 			return c.anotherWindow(collectMarkerFile, differ)
 		}
 		c.scopes = slices.Insert(c.scopes, 0, heldCensus{record: collectMarkerFile, repository: held.CensusRepository})

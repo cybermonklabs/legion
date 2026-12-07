@@ -11,6 +11,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"time"
 
@@ -70,8 +71,10 @@ var jsonUnmarshaler = reflect.TypeFor[json.Unmarshaler]()
 // object lacks a member its struct declares or a value is null where its field is no pointer.
 // json leaves such a field at its zero value, so a reader that took it would read a missing
 // seed as seed 0 and a missing list as an empty one. Only a pointer field may be null: that
-// null is the document's explicit unknown. A type that decodes itself (time.Time, Seed) is
-// held by its own decoding.
+// null is the document's explicit unknown. A member whose tag carries omitzero may be absent,
+// which is what a writer makes of its nil value: a document that reads absent as unknown, as API
+// contract v9 reads a missing selection_rule, declares it so. A type that decodes itself
+// (time.Time, Seed) is held by its own decoding.
 func requireMembers(at string, data []byte, t reflect.Type) error {
 	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
 		if t.Kind() == reflect.Pointer {
@@ -96,13 +99,16 @@ func requireMembers(at string, data []byte, t reflect.Type) error {
 		}
 		for i := range t.NumField() {
 			field := t.Field(i)
-			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+			name, options, _ := strings.Cut(field.Tag.Get("json"), ",")
 			member := name
 			if at != "" {
 				member = at + "." + name
 			}
 			value, held := members[name]
 			if !held {
+				if slices.Contains(strings.Split(options, ","), "omitzero") {
+					continue
+				}
 				return fmt.Errorf("%s is missing", member)
 			}
 			if err := requireMembers(member, value, field.Type); err != nil {

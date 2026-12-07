@@ -2,14 +2,10 @@ package main
 
 import (
 	"cmp"
-	"crypto/sha256"
-	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -120,13 +116,17 @@ func newCapacityCommand(stdout io.Writer) *cobra.Command {
 }
 
 // newPoliciesCommand is `legion-sim capacity policies --capacity-input <file> --workload
-// <historical|sha> [--background <file>] [--commit <sha>] --runner-out <file> --cancellation-out
-// <file>`: it writes the runner policy and the cancellation policy of the workload from a capacity
-// input (capacity.BuildRunnerPolicy, capacity.BuildCancellationPolicy), each in canonical JSON, and
-// prints each file's SHA-256, the run header's runner_policy_digest and cancellation_policy_digest.
-// It reads no network, and writes neither file where either policy cannot be written.
+// <historical|sha> [--background <file> [--canceller-caller <caller_id>]] [--traces <file>
+// --trace-bindings <file>] [--commit <sha>] --runner-out <file> --cancellation-out <file>`: it
+// writes the runner policy and the cancellation policy of the workload from a capacity input
+// (capacity.BuildRunnerPolicy, capacity.BuildCancellationPolicy), each in canonical JSON, and prints
+// each file's SHA-256, the run header's runner_policy_digest and cancellation_policy_digest. The
+// background manifest, the trace manifest and its bindings file are each read strictly; the
+// canceller caller is the background manifest's caller whose per-call records are the webhook
+// canceller's calls, and the started act's call times come from the traces. It reads no network,
+// and writes neither file where either policy cannot be written.
 func newPoliciesCommand(stdout io.Writer) *cobra.Command {
-	var capacityInput, workload, background, commit, runnerOut, cancellationOut string
+	var capacityInput, workload, background, canceller, traces, bindings, commit, runnerOut, cancellationOut string
 	cmd := &cobra.Command{
 		Use:   "policies",
 		Short: "write the runner policy and the cancellation policy of a workload from a capacity input, without network reads",
@@ -134,7 +134,10 @@ func newPoliciesCommand(stdout io.Writer) *cobra.Command {
 			"the recorded jobs it takes and the competing occupancy it includes) and its cancellation policy (each\n" +
 			"cancelling act at each workload revision, with its trigger, actor, request time, the request-to-stop\n" +
 			"delays the record's direct evidence gives, and its calls). A fact the capacity input lacks is named,\n" +
-			"and the policy is then incomplete: never a pool with no limit, and never a delay the record does not join.",
+			"and the policy is then incomplete: never a pool with no limit, and never a delay the record does not join.\n" +
+			"--traces and --trace-bindings give the started act's request the force-cancel call's own time from the\n" +
+			"cancel-started job's trace; --canceller-caller names the --background caller whose per-call records are\n" +
+			"Dispatch's webhook canceller's calls, and an id the manifest does not hold is refused.",
 		Args: noArguments,
 		RunE: func(*cobra.Command, []string) error {
 			for _, field := range []struct{ flag, value string }{{"--capacity-input", capacityInput}, {"--workload", workload},
@@ -143,29 +146,37 @@ func newPoliciesCommand(stdout io.Writer) *cobra.Command {
 					return usageError{fmt.Errorf("%s is required", field.flag)}
 				}
 			}
+			switch {
+			case (traces == "") != (bindings == ""):
+				return usageError{errors.New("--traces and --trace-bindings are given together: a trace manifest is read with its bindings file")}
+			case canceller != "" && background == "":
+				return usageError{errors.New("--canceller-caller names a caller of the --background manifest, which is not given")}
+			}
 			in, inputDigest, err := capacity.ReadInputs(capacityInput, "")
 			if err != nil {
 				return err
 			}
-			var backgroundDigest *string
+			extra := capacity.PolicyInputs{CancellerCaller: canceller}
 			if background != "" {
-				data, err := os.ReadFile(background)
+				m, digest, err := capacity.ReadBackgroundManifest(background)
 				if err != nil {
 					return err
 				}
-				if !json.Valid(data) {
-					return fmt.Errorf("background manifest %s is no JSON value", background)
+				extra.Background, extra.BackgroundDigest = &m, &digest
+			}
+			if traces != "" {
+				set, err := readTraceSet(in, traces, bindings, workload)
+				if err != nil {
+					return err
 				}
-				sum := sha256.Sum256(data)
-				digest := hex.EncodeToString(sum[:])
-				backgroundDigest = &digest
+				extra.Traces = &set
 			}
 			producer := commitOf(commit)
-			runner, err := capacity.BuildRunnerPolicy(in, inputDigest, backgroundDigest, workload, producer)
+			runner, err := capacity.BuildRunnerPolicy(in, inputDigest, extra.BackgroundDigest, workload, producer)
 			if err != nil {
 				return err
 			}
-			cancellation, err := capacity.BuildCancellationPolicy(in, inputDigest, backgroundDigest, workload, producer)
+			cancellation, err := capacity.BuildCancellationPolicy(in, inputDigest, extra, workload, producer)
 			if err != nil {
 				return err
 			}
@@ -191,11 +202,28 @@ func newPoliciesCommand(stdout io.Writer) *cobra.Command {
 	}
 	cmd.Flags().StringVar(&capacityInput, "capacity-input", "", "the capacity input that capacity inputs wrote")
 	cmd.Flags().StringVar(&workload, "workload", "", "historical, or the candidate's final head commit")
-	cmd.Flags().StringVar(&background, "background", "", "the background manifest, whose digest each policy names (optional)")
+	cmd.Flags().StringVar(&background, "background", "", "API contract v9's background manifest, read strictly, whose digest each policy names (optional)")
+	cmd.Flags().StringVar(&canceller, "canceller-caller", "", "the caller id of the background manifest whose per-call records are the webhook canceller's calls (optional)")
+	cmd.Flags().StringVar(&traces, "traces", "", "a trace manifest whose cancel-started job's trace gives the started act's call times (optional)")
+	cmd.Flags().StringVar(&bindings, "trace-bindings", "", "the trace bindings file written beside --traces")
 	cmd.Flags().StringVar(&commit, "commit", "", "the commit of the simulator, read from the build where it is not given")
 	cmd.Flags().StringVar(&runnerOut, "runner-out", "", "the runner policy to write atomically")
 	cmd.Flags().StringVar(&cancellationOut, "cancellation-out", "", "the cancellation policy to write atomically")
 	return cmd
+}
+
+// readTraceSet reads a trace manifest and its bindings file strictly and binds each trace to the
+// collected job its binding names in the capacity input, under workload (capacity.BindTraces).
+func readTraceSet(in capacity.Inputs, traces, bindings, workload string) (capacity.TraceSet, error) {
+	m, manifestDigest, err := capacity.ReadTraceManifest(traces)
+	if err != nil {
+		return capacity.TraceSet{}, err
+	}
+	b, bindingsDigest, err := capacity.ReadTraceBindings(bindings, m, manifestDigest)
+	if err != nil {
+		return capacity.TraceSet{}, err
+	}
+	return capacity.BindTraces(in, m, manifestDigest, b, bindingsDigest, workload)
 }
 
 // newSourcesCommand is `legion-sim capacity sources --window <file> --capacity-input <file> --manifest
@@ -447,14 +475,18 @@ const shownReasons = 20
 // newCapacityRunCommand is `legion-sim capacity run --window <file> --capacity-input <file>
 // --manifest <file> --sources <file> --selection-input <file> --runner-policy <file>
 // --cancellation-policy <file> --mode <recorded_schedule|simulated_historical|candidate>
-// --multiplicity <one|manifest> --workload <historical|sha> --seeds <list> --scenarios <list>`:
-// it reads each input strictly and holds them to one another (they name one window, one capacity
-// input and one workload), selects each recorded event's runs (selection.SelectRecorded; a
-// repository whose prepared selection facts the input lacks has its runs incomplete, named),
-// runs the capacity run in memory once for each seed and scenario, each with a job model of its
-// own, and prints a short summary of each: its runs, its jobs, the peak occupancy of each pool,
-// and its verdict, incomplete with each reason where it is. It writes no stream file and no
-// report, and reads no network.
+// --multiplicity <one|manifest> --workload <historical|sha> --seeds <list> --scenarios <list>
+// [--traces <file> --trace-bindings <file> --trace-reference <file> --background <file> --limits
+// <file> --request-input-out <file> [--recorded-observations <file> --recorded-observation-bindings
+// <file> --recorded-reference <file>]]`: it reads each input strictly and holds them to one another
+// (they name one window, one capacity input and one workload), selects each recorded event's runs
+// (selection.SelectRecorded; a repository whose prepared selection facts the input lacks has its
+// runs incomplete, named), runs the capacity run in memory once for each seed and scenario, each
+// with a job model of its own, and prints a short summary of each: its runs, its jobs, the peak
+// occupancy of each pool, and its verdict, incomplete with each reason where it is. With the request
+// inputs it binds each trace to its collected job, writes the request-input sidecar before the runs,
+// and places each project job instance's traced requests on the run's clock. It writes no stream
+// file and no report, and reads no network.
 func newCapacityRunCommand(stdout io.Writer) *cobra.Command {
 	var f capacityRunFlags
 	cmd := &cobra.Command{
@@ -468,7 +500,11 @@ func newCapacityRunCommand(stdout io.Writer) *cobra.Command {
 			"a job model of its own. The run reads the window's own issues under the simulator's defaults for a run\n" +
 			"that touches no issue: the daemon's admission rule `main` and the priority rule `rank`, with GitHub's merge\n" +
 			"queue, `github-queue`. It prints each run's runs, jobs, peak occupancy of each pool and verdict, with\n" +
-			"each reason a result is incomplete; it writes no stream file and no report.",
+			"each reason a result is incomplete; it writes no stream file and no report. With --traces and the\n" +
+			"request inputs given with it, each trace is bound to the collected job its bindings file names, the\n" +
+			"request-input sidecar is written before the runs, and each project job instance's traced requests are\n" +
+			"placed on the run's clock: at the collected start plus each offset in recorded_schedule mode, at the\n" +
+			"instance's simulated start plus each offset otherwise, none after a cancelled instance's effective stop.",
 		Args: noArguments,
 		RunE: func(*cobra.Command, []string) error { return f.run(stdout) },
 	}
@@ -485,6 +521,7 @@ func newCapacityRunCommand(stdout io.Writer) *cobra.Command {
 	flags.StringVar(&f.workload, "workload", "", "historical, for the two historical modes, or the candidate's final head commit")
 	flags.StringVar(&f.seeds, "seeds", "", "the seeds, a whole number, a range <from>-<to>, or a list of either separated by commas")
 	flags.StringVar(&f.scenarios, "scenarios", "", "the copy conflict scenarios, a list of fitted, all_conflict and no_conflict separated by commas")
+	f.requests.bind(flags)
 	return cmd
 }
 
@@ -492,6 +529,7 @@ func newCapacityRunCommand(stdout io.Writer) *cobra.Command {
 type capacityRunFlags struct {
 	window, capacityInput, manifest, sources, selectionInput, runnerPolicy, cancellationPolicy string
 	mode, multiplicity, workload, seeds, scenarios                                             string
+	requests                                                                                   capacityRequestFlags
 }
 
 // capacityRunInputs is what every run of one `capacity run` reads: the window, the capacity input,
@@ -510,6 +548,7 @@ type capacityRunInputs struct {
 	play         capacity.RecordedPlay
 	multiplicity bool
 	gaps         []string
+	requests     *capacityRequests
 }
 
 func (f capacityRunFlags) run(stdout io.Writer) error {
@@ -520,6 +559,9 @@ func (f capacityRunFlags) run(stdout io.Writer) error {
 		if field.value == "" {
 			return usageError{fmt.Errorf("%s is required", field.flag)}
 		}
+	}
+	if err := f.requests.check(); err != nil {
+		return err
 	}
 	word, err := capacity.ParseMode(f.mode)
 	if err != nil {
@@ -549,6 +591,7 @@ func (f capacityRunFlags) run(stdout io.Writer) error {
 	}
 	fmt.Fprintf(stdout, "mode: %s\nworkload: %s\nmultiplicity: %s, %d arrivals\nspan: %s to %s\nrules: %s, %s, %s\n", mode, f.workload, f.multiplicity,
 		len(inputs.arrivals), inputs.w.From.UTC().Format(time.RFC3339), inputs.w.End().UTC().Format(time.RFC3339), capacityAdmission, capacityMerge, capacityPriority)
+	inputs.requests.printHeader(stdout, word, f.workload)
 	for _, seed := range seeds {
 		for _, scenario := range scenarios {
 			report, err := inputs.runOnce(seed, scenario)
@@ -556,6 +599,9 @@ func (f capacityRunFlags) run(stdout io.Writer) error {
 				return err
 			}
 			printCapacityRun(stdout, seed, scenario, report, inputs.gaps)
+			if err := inputs.requests.printRun(stdout, word, report); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -627,6 +673,9 @@ func (f capacityRunFlags) read(mode sim.CapacityMode) (capacityRunInputs, error)
 		return out, err
 	}
 	out.w, out.in, out.sources, out.doc, out.runner, out.cancellation = w, in, sources, doc, runner, cancellation
+	if out.requests, err = f.requests.read(string(mode), f.workload, in, cancellation); err != nil {
+		return out, err
+	}
 	out.arrivals = jobs.ArrivalsOf(m, out.multiplicity)
 	out.gaps = gaps
 	for _, gap := range sources.Gaps() {

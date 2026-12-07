@@ -1,0 +1,39 @@
+{
+  "jobs": [
+    {
+      "clock_anchor": null,
+      "coverage": "complete",
+      "inventory_job_id": "146269995458",
+      "inventory_job_started_at": "2026-12-06T22:16:10Z",
+      "job_name": "cancel-started",
+      "job_started_at_source": "inventory",
+      "join": "unambiguous",
+      "run_attempt_started_at": null,
+      "run_attempt_started_at_source": null,
+      "timing": {
+        "bases": [
+          "utc_fallback"
+        ],
+        "join": "unambiguous",
+        "reasons": [],
+        "status": "complete"
+      },
+      "trace_id": "cancel-started-47708988246"
+    }
+  ],
+  "producer_revision": "53644221c6f691b3eea4c0b901aa22e0d7c6d761413a02797e40302e66d4007b",
+  "reader_identity": {
+    "app": "acme-shared-reader",
+    "dedicated_shared_reader": true,
+    "installation_id": "100000001"
+  },
+  "reader_reads": {
+    "archive_reads": 1,
+    "inventory_reads": 1,
+    "log_reads": 0,
+    "pages": 1,
+    "rate_headers": []
+  },
+  "schema_version": 1,
+  "trace_manifest_digest": "581446caa0ccb26d61e64c88fdf73ddade6403948a4c2db925ce78f908770b6e"
+}

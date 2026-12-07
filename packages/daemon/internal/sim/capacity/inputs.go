@@ -134,6 +134,13 @@ func BuildInputs(facts raw.CapacityFacts, w window.Window, windowDigest string) 
 		if r == nil {
 			return Inputs{}, fmt.Errorf("capacity inputs: null repository %s", repo)
 		}
+		// A run a trace manifest names is read with its jobs of every attempt, whatever else
+		// the collection read of its repository.
+		for _, run := range r.TracedRuns {
+			if _, read := r.TracedJobs[run.ID]; !read {
+				gap(repo, fmt.Sprintf("traced run %d jobs", run.ID), "not collected")
+			}
+		}
 		if r.Coverage == nil {
 			gap(repo, "coverage", "collection did not finish the capacity reads")
 			continue
@@ -270,10 +277,12 @@ func (in Inputs) validate() error {
 				return fmt.Errorf("capacity inputs: %w", err)
 			}
 		}
-		for id, jobs := range r.Jobs {
-			for _, job := range jobs {
-				if job.ID < 1 || job.RunID != id || job.Attempt < 1 {
-					return fmt.Errorf("capacity inputs: invalid job %d of run %d", job.ID, id)
+		for _, jobs := range []map[int64][]raw.Job{r.Jobs, r.TracedJobs} {
+			for id, jobs := range jobs {
+				for _, job := range jobs {
+					if job.ID < 1 || job.RunID != id || job.Attempt < 1 {
+						return fmt.Errorf("capacity inputs: invalid job %d of run %d", job.ID, id)
+					}
 				}
 			}
 		}
