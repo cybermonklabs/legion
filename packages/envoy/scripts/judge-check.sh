@@ -445,13 +445,25 @@ model_answers() { # <json body>
 	curl -sS -o /dev/null -X POST -H 'Content-Type: application/json' --data "$1" "$AIRLOCK_MODEL_ANSWER_URL"
 }
 
+# judge_target prints, one word a line, the --target a request for <name>... signs: for a request
+# of one of the stack's judge keys of a target kind alone, the stack's target of that kind
+# (AIRLOCK_JUDGE_TARGET), as the judge decides such a request only when it names one (R12); and
+# nothing for any other request, a request of several names among them, which signs no target.
+judge_target() { # <name>...
+	[ "$#" = 1 ] || return 0
+	case "$1" in
+	"$AIRLOCK_JUDGED_SECRET" | "$AIRLOCK_SHARED_SECRET" | "$AIRLOCK_SECOND_JUDGED_SECRET") printf -- '--target\n%s\n' "$AIRLOCK_JUDGE_TARGET" ;;
+	esac
+}
+
 # ask asks for one grant as the CLI does, leaving the raw answer in ASK_JSON and the request's
-# id, state and grant in three variables. It never fails the run: a refused request is an
-# ordinary answer a case reads.
+# id, state and grant in three variables, with the target judge_target names. It never fails the
+# run: a refused request is an ordinary answer a case reads.
 ask() { # <ttl, or "" for none> <reason> <name>...
-	local ttl="$1" reason="$2"
+	local ttl="$1" reason="$2" target=()
 	shift 2
-	local args=(request "$@" --reason "$reason" --json)
+	mapfile -t target < <(judge_target "$@")
+	local args=(request "$@" "${target[@]}" --reason "$reason" --json)
 	if [ -n "$ttl" ]; then args+=(--ttl "$ttl"); fi
 	ASK_JSON="$(agent-secrets "${args[@]}" 2>"$WORK_DIR/ask.err")"
 	ASK_STATUS=$?
@@ -877,22 +889,21 @@ k10_other_keys() { # <name the request decided>...
 	local body name others=()
 	body="$(records model | jq -r --argjson n "${K10_CALLS:-1}" '.[-$n:] | map(.body // "") | join("\n")')"
 	for name in "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_SECOND_JUDGED_SECRET" "$AIRLOCK_UNJUDGED_SECRET" \
-		"$AIRLOCK_SHARED_SECRET" "$AIRLOCK_ADMIN_SECRET" AIRLOCK_DEMO_TOKEN; do
+		"$AIRLOCK_SHARED_SECRET" "$AIRLOCK_ADMIN_SECRET" "$AIRLOCK_PROBE_SECRET" "$AIRLOCK_RUM_SECRET" AIRLOCK_DEMO_TOKEN; do
 		case " $* " in *" $name "*) continue ;; esac
 		if contains "$name" "$body"; then others+=("$name"); fi
 	done
 	printf '%s' "${others[*]}"
 }
 
-# k10_pair_calls reads the model stand's last two calls, the two a request for both judge keys
-# makes, and answers "first,second" when one call holds the first key and its guidance and nothing
-# of the second, and the other the second key and its guidance and nothing of the first: each key
-# decided in a call of its own, on its own owner's guidance. Any other pair of calls names itself
-# "mixed" in place of the call that holds both keys, either guidance beside the other key, or
-# neither.
-k10_pair_calls() {
-	records model | jq -r --arg ka "$AIRLOCK_JUDGED_SECRET" --arg kb "$AIRLOCK_SECOND_JUDGED_SECRET" \
-		--arg ga "$AIRLOCK_JUDGE_GUIDANCE" --arg gb "$AIRLOCK_SECOND_JUDGE_GUIDANCE" '
+# k10_pair_calls reads the model stand's last two calls, the two a request for two judge keys
+# makes, and answers "first,second" when one call holds the first key <ka> and its guidance <ga>
+# and nothing of the second, and the other the second key <kb> and its guidance <gb> and nothing of
+# the first: each key decided in a call of its own, on its own owner's guidance. Any other pair of
+# calls names itself "mixed" in place of the call that holds both keys, either guidance beside the
+# other key, or neither.
+k10_pair_calls() { # <ka> <ga> <kb> <gb>
+	records model | jq -r --arg ka "$1" --arg ga "$2" --arg kb "$3" --arg gb "$4" '
 		.[-2:] | map(.body // "") |
 		map(if (contains($ka) and contains($ga) and (contains($kb) | not) and (contains($gb) | not)) then "first"
 			elif (contains($kb) and contains($gb) and (contains($ka) | not) and (contains($ga) | not)) then "second"
@@ -965,9 +976,9 @@ check_k10() {
 	expect "a model answer that is not JSON, a model that does not answer for 2 minutes, a judge process stopped during the model call, and a broker whose BROKER_API_ACCOUNTS names no judge each give the request to its person once: an ordinary card with its approve_url, on the approver's list"
 	expect "while the judge holds the request, its page offers no decision, a POST naming it decides nothing while the same POST decides a card, and the decision route answers 403 JUDGE_DECIDES while it names a card's page"
 	expect "a --ttl 20m request, past the key's judge tag, is refused when the request is written, naming --ttl 15m, and the model is not asked"
-	expect "a request for the two judge keys with no --ttl is decided by the judge for 600 seconds, the shorter judge tag, in one model call for each key, each call shown that key's guidance and no other key; a judge key beside a key with no judge tag, an administrator's key with a judge tag, and a key with no judge tag are each the person's card from the start, whole, and the model is not asked"
-	expect "a request for a judge key beside AIRLOCK_DEMO_TOKEN, an agent-tier key the session gets at once, is held for the judge and granted by judge:<model id>, the model shown the judge key alone, and a release of that grant hands over both keys"
-	expect "each judge decision has exactly one request.judged row, carrying the six checks in order and then admitted, the model, the outcome (granted, refused or handed to the person, never a deny nobody made) and the reason"
+	expect "a request for the two judge keys of a target kind is held for the judge and handed to its person at the target check with no model call, since a request of two names signs no target (R12); a request for the two judge keys that declare no target kind (AIRLOCK_JUDGE_PROBE and DATADOG_DISPATCH_RUM_READ) with no --ttl is decided by the judge for 600 seconds, the shorter judge tag, in one model call for each key, each call shown that key's guidance and no other key; a judge key beside a key with no judge tag, an administrator's key with a judge tag, and a key with no judge tag are each the person's card from the start, whole, and the model is not asked"
+	expect "a request for a judge key of a target kind beside AIRLOCK_DEMO_TOKEN, an agent-tier key the session gets at once, is handed to its person at the target check with no model call; one for AIRLOCK_JUDGE_PROBE beside it is held for the judge and granted by judge:<model id>, the model shown the judge key alone, and a release of that grant hands over both keys"
+	expect "each judge decision has exactly one request.judged row, carrying the six checks in order, then the target check and admitted, the model, the outcome (granted, refused or handed to the person, never a deny nobody made) and the reason"
 	expect "the owner's list shows the judged grant, the owner ends it, and the next call gets 407"
 	expect "the negative control, a broker built from a copy of this tree with the policy loader's read of a key's judge tag taken out, on the same stack and its profiles file: the first request goes to a person and the stand-in is not asked"
 	expect "the second negative control, with the checks before the model turned off (dev-airlock.sh --judge-skip-checks), asks the model about the withheld request the normal stack refuses without asking"
@@ -999,7 +1010,7 @@ check_k10() {
 	# --- The stand answering deny: the final refusal. ---
 	model_answers '{"verdict":"deny","reason":"the reason names no check run of the stack"}'
 	k10_case deny 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET"
-	agent-secrets "$AIRLOCK_JUDGED_SECRET" --ttl 10m --reason "$(run_reason)" --wait 10s -- sh -c 'echo the-child-ran' >"$WORK_DIR/deny.out" 2>"$WORK_DIR/deny.err"
+	agent-secrets "$AIRLOCK_JUDGED_SECRET" --target "$AIRLOCK_JUDGE_TARGET" --ttl 10m --reason "$(run_reason)" --wait 10s -- sh -c 'echo the-child-ran' >"$WORK_DIR/deny.out" 2>"$WORK_DIR/deny.err"
 	local deny_exec_exit=$?
 	local deny_exec_text
 	deny_exec_text="$(cat "$WORK_DIR/deny.out" "$WORK_DIR/deny.err" | tr '\n' ' ')"
@@ -1139,20 +1150,26 @@ check_k10() {
 		"a --ttl 20m request, past the key's judge tag, is refused when the request is written, naming --ttl 15m, and the model is not asked" \
 		"exit ${K10[long_exit]}, '${K10[long_err]}', state '${K10[long_state]}', asked ${K10[long_asked]}"
 
-	# --- Several keys, and keys a person decides. ---
+	# --- Several keys, and keys a person decides. Two judge keys of a target kind, and one of
+	#     them beside a key the session gets at once: a request of two names signs no target, so
+	#     the judge hands each to its person at the target check with no model call (R12). ---
 	model_answers "$(grant_answer 'both keys meet their guidance')"
 	k10_case two_judged "" "$(run_reason)" "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_SECOND_JUDGED_SECRET"
+	k10_case with_agent 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET" AIRLOCK_DEMO_TOKEN
+	# The two judge keys that declare no target kind: one model call for each key, each on its
+	# own guidance, for the shorter judge tag.
+	k10_case two_exempt "" "$(run_reason)" "$AIRLOCK_PROBE_SECRET" "$AIRLOCK_RUM_SECRET"
 	local two_calls two_other_keys
-	two_calls="$(k10_pair_calls)"
-	two_other_keys="$(K10_CALLS=2 k10_other_keys "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_SECOND_JUDGED_SECRET")"
-	# A judge key beside a key the session gets at once: the judge's, decided on the judge key
+	two_calls="$(k10_pair_calls "$AIRLOCK_PROBE_SECRET" "$AIRLOCK_PROBE_GUIDANCE" "$AIRLOCK_RUM_SECRET" "$AIRLOCK_RUM_GUIDANCE")"
+	two_other_keys="$(K10_CALLS=2 k10_other_keys "$AIRLOCK_PROBE_SECRET" "$AIRLOCK_RUM_SECRET")"
+	# The probe key beside a key the session gets at once: the judge's, decided on the probe key
 	# alone, and its grant a grant of both. k10_case ends the grant it made, so the exec form
 	# below asks again, waits for the judge's grant, and runs only once the release — whose
 	# chain check holds the judge's approval to the keys' judge tags again — has handed over both keys.
-	k10_case with_agent 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET" AIRLOCK_DEMO_TOKEN
+	k10_case with_probe 10m "$(run_reason)" "$AIRLOCK_PROBE_SECRET" AIRLOCK_DEMO_TOKEN
 	local agent_shown agent_exit agent_out agent_grant
 	agent_shown="$(records model | jq -r 'if (last // {} | .body // "" | contains("AIRLOCK_DEMO_TOKEN")) then "yes" else "no" end')"
-	agent-secrets "$AIRLOCK_JUDGED_SECRET" AIRLOCK_DEMO_TOKEN --ttl 10m --reason "$(run_reason)" --wait 30s -- sh -c 'echo the-release-ran' >"$WORK_DIR/with-agent.out" 2>"$WORK_DIR/with-agent.err"
+	agent-secrets "$AIRLOCK_PROBE_SECRET" AIRLOCK_DEMO_TOKEN --ttl 10m --reason "$(run_reason)" --wait 30s -- sh -c 'echo the-release-ran' >"$WORK_DIR/with-agent.out" 2>"$WORK_DIR/with-agent.err"
 	agent_exit=$?
 	agent_out="$(cat "$WORK_DIR/with-agent.out" "$WORK_DIR/with-agent.err" | tr '\n' ' ')"
 	agent_grant="$(psql_stack -c "select id from grants where enrollment_id='$AIRLOCK_ENROLLMENT' and revoked_at is null order by created_at desc limit 1")"
@@ -1161,39 +1178,49 @@ check_k10() {
 	k10_case mixed 10m "$(run_reason)" "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_UNJUDGED_SECRET"
 	k10_case admin 10m "$(run_reason)" "$AIRLOCK_ADMIN_SECRET"
 	k10_case unjudged 10m "$(run_reason)" "$AIRLOCK_UNJUDGED_SECRET"
-	observe "two judge keys ($AIRLOCK_JUDGED_SECRET, judge $AIRLOCK_JUDGE_SECONDS; $AIRLOCK_SECOND_JUDGED_SECRET, judge $AIRLOCK_SECOND_JUDGE_SECONDS) with no --ttl: judge_deciding '${K10[two_judged_deciding]}', lifetime ${K10[two_judged_lifetime]}s, ${K10[two_judged_state]}, decided by '${K10[two_judged_decider]}', stand asked ${K10[two_judged_asked]} time(s), its two calls held (each key with its own guidance alone): [$two_calls], other keys in those calls: [${two_other_keys}]"
+	observe "two judge keys of a target kind ($AIRLOCK_JUDGED_SECRET, $AIRLOCK_SECOND_JUDGED_SECRET) with no --ttl: judge_deciding '${K10[two_judged_deciding]}', ${K10[two_judged_state]}, stand asked ${K10[two_judged_asked]} time(s), first failed check '${K10[two_judged_failed]}' — ${K10[two_judged_summary]}"
+	observe "a judge key of a target kind beside AIRLOCK_DEMO_TOKEN: judge_deciding '${K10[with_agent_deciding]}', ${K10[with_agent_state]}, stand asked ${K10[with_agent_asked]} time(s), first failed check '${K10[with_agent_failed]}' — ${K10[with_agent_summary]}"
+	local target_handed=0 case_label
+	for case_label in two_judged with_agent; do
+		[ "${K10[${case_label}_deciding]}" = true ] && [ "${K10[${case_label}_state]}" = pending ] && [ "${K10[${case_label}_asked]}" = 0 ] &&
+			[ "${K10[${case_label}_failed]}" = target ] && [ "${K10[${case_label}_rows]}" = 1 ] || target_handed=1
+	done
+	assert "$([ "$target_handed" = 0 ] && echo 0 || echo 1)" \
+		"a request for two judge keys of a target kind, and one for such a key beside an agent-tier key, are held for the judge and handed to their person at the target check, with no model call" \
+		"two keys: deciding '${K10[two_judged_deciding]}', '${K10[two_judged_state]}', asked ${K10[two_judged_asked]}, failed '${K10[two_judged_failed]}'; beside the agent key: deciding '${K10[with_agent_deciding]}', '${K10[with_agent_state]}', asked ${K10[with_agent_asked]}, failed '${K10[with_agent_failed]}'"
+	observe "the two judge keys of no target kind ($AIRLOCK_PROBE_SECRET, judge $AIRLOCK_JUDGE_SECONDS; $AIRLOCK_RUM_SECRET, judge $AIRLOCK_SECOND_JUDGE_SECONDS) with no --ttl: judge_deciding '${K10[two_exempt_deciding]}', lifetime ${K10[two_exempt_lifetime]}s, ${K10[two_exempt_state]}, decided by '${K10[two_exempt_decider]}', stand asked ${K10[two_exempt_asked]} time(s), its two calls held (each key with its own guidance alone): [$two_calls], other keys in those calls: [${two_other_keys}]"
 	observe "a judge key beside a key with no judge tag: judge_deciding '${K10[mixed_deciding]}', approve_url '${K10[mixed_url]}', listed '${K10[mixed_listed0]}', ${K10[mixed_state]}, asked ${K10[mixed_asked]}"
 	observe "an administrator's key with a judge tag: judge_deciding '${K10[admin_deciding]}', approve_url '${K10[admin_url]}', listed '${K10[admin_listed0]}', ${K10[admin_state]}, asked ${K10[admin_asked]}"
 	observe "a key with no judge tag: judge_deciding '${K10[unjudged_deciding]}', approve_url '${K10[unjudged_url]}', listed '${K10[unjudged_listed0]}', ${K10[unjudged_state]}, asked ${K10[unjudged_asked]}"
-	local person_cards=0 case_label
+	local person_cards=0
 	for case_label in mixed admin unjudged; do
 		[ "${K10[${case_label}_deciding]}" = false ] && [ -n "${K10[${case_label}_url]}" ] && [ "${K10[${case_label}_listed0]}" = yes ] &&
 			[ "${K10[${case_label}_state]}" = pending ] && [ "${K10[${case_label}_asked]}" = 0 ] || person_cards=1
 	done
-	assert "$([ "${K10[two_judged_deciding]}" = true ] && [ "${K10[two_judged_state]}" = granted ] && [ "${K10[two_judged_decider]}" = "$JUDGE_ACTOR" ] && [ "${K10[two_judged_asked]}" = 2 ] && [ "$two_calls" = first,second ] &&
-		[ "${K10[two_judged_lifetime]}" = "$AIRLOCK_SECOND_JUDGE_SECONDS" ] && [ -z "$two_other_keys" ] && [ "$person_cards" = 0 ] && echo 0 || echo 1)" \
-		"a request for the two judge keys with no --ttl is decided by the judge for the shorter judge tag's seconds, in one model call for each key, each call shown that key's guidance and no other key; a judge key beside a key with no judge tag, an administrator's key with a judge tag, and a key with no judge tag are each the person's card from the start, and the model is not asked" \
-		"two judge keys '${K10[two_judged_state]}' by '${K10[two_judged_decider]}' for ${K10[two_judged_lifetime]}s against ${AIRLOCK_SECOND_JUDGE_SECONDS}s, ${K10[two_judged_asked]} call(s) holding [$two_calls] against first,second, other keys [${two_other_keys}]; mixed '${K10[mixed_state]}' listed ${K10[mixed_listed0]}; admin '${K10[admin_state]}' listed ${K10[admin_listed0]}; unjudged '${K10[unjudged_state]}' listed ${K10[unjudged_listed0]}"
-	observe "a judge key beside AIRLOCK_DEMO_TOKEN, which the pod session gets at once: judge_deciding '${K10[with_agent_deciding]}', approve_url '${K10[with_agent_url]}', listed '${K10[with_agent_listed0]}', ${K10[with_agent_state]}, decided by '${K10[with_agent_decider]}', stand asked ${K10[with_agent_asked]} time(s), the agent-tier key in what the model was shown: $agent_shown; the release exited $agent_exit with '$agent_out' — ${K10[with_agent_summary]}"
-	assert "$([ "${K10[with_agent_deciding]}" = true ] && [ -z "${K10[with_agent_url]}" ] && [ "${K10[with_agent_listed0]}" = no ] && [ "${K10[with_agent_state]}" = granted ] &&
-		[ "${K10[with_agent_decider]}" = "$JUDGE_ACTOR" ] && [ "${K10[with_agent_asked]}" = 1 ] && [ "$agent_shown" = no ] &&
+	assert "$([ "${K10[two_exempt_deciding]}" = true ] && [ "${K10[two_exempt_state]}" = granted ] && [ "${K10[two_exempt_decider]}" = "$JUDGE_ACTOR" ] && [ "${K10[two_exempt_asked]}" = 2 ] && [ "$two_calls" = first,second ] &&
+		[ "${K10[two_exempt_lifetime]}" = "$AIRLOCK_SECOND_JUDGE_SECONDS" ] && [ -z "$two_other_keys" ] && [ "$person_cards" = 0 ] && echo 0 || echo 1)" \
+		"a request for the two judge keys of no target kind with no --ttl is decided by the judge for the shorter judge tag's seconds, in one model call for each key, each call shown that key's guidance and no other key; a judge key beside a key with no judge tag, an administrator's key with a judge tag, and a key with no judge tag are each the person's card from the start, and the model is not asked" \
+		"two judge keys '${K10[two_exempt_state]}' by '${K10[two_exempt_decider]}' for ${K10[two_exempt_lifetime]}s against ${AIRLOCK_SECOND_JUDGE_SECONDS}s, ${K10[two_exempt_asked]} call(s) holding [$two_calls] against first,second, other keys [${two_other_keys}]; mixed '${K10[mixed_state]}' listed ${K10[mixed_listed0]}; admin '${K10[admin_state]}' listed ${K10[admin_listed0]}; unjudged '${K10[unjudged_state]}' listed ${K10[unjudged_listed0]}"
+	observe "$AIRLOCK_PROBE_SECRET beside AIRLOCK_DEMO_TOKEN, which the pod session gets at once: judge_deciding '${K10[with_probe_deciding]}', approve_url '${K10[with_probe_url]}', listed '${K10[with_probe_listed0]}', ${K10[with_probe_state]}, decided by '${K10[with_probe_decider]}', stand asked ${K10[with_probe_asked]} time(s), the agent-tier key in what the model was shown: $agent_shown; the release exited $agent_exit with '$agent_out' — ${K10[with_probe_summary]}"
+	assert "$([ "${K10[with_probe_deciding]}" = true ] && [ -z "${K10[with_probe_url]}" ] && [ "${K10[with_probe_listed0]}" = no ] && [ "${K10[with_probe_state]}" = granted ] &&
+		[ "${K10[with_probe_decider]}" = "$JUDGE_ACTOR" ] && [ "${K10[with_probe_asked]}" = 1 ] && [ "$agent_shown" = no ] &&
 		[ "$agent_exit" = 0 ] && contains "the-release-ran" "$agent_out" && echo 0 || echo 1)" \
-		"a request for a judge key beside an agent-tier key the session gets at once is held for the judge and granted by judge:<model id>, the model shown the judge key alone, and a release of that grant hands over both keys" \
-		"judge_deciding '${K10[with_agent_deciding]}', listed '${K10[with_agent_listed0]}', '${K10[with_agent_state]}' by '${K10[with_agent_decider]}', asked ${K10[with_agent_asked]}, agent key shown: $agent_shown; the release exited $agent_exit"
+		"a request for a judge key of no target kind beside an agent-tier key the session gets at once is held for the judge and granted by judge:<model id>, the model shown the judge key alone, and a release of that grant hands over both keys" \
+		"judge_deciding '${K10[with_probe_deciding]}', listed '${K10[with_probe_listed0]}', '${K10[with_probe_state]}' by '${K10[with_probe_decider]}', asked ${K10[with_probe_asked]}, agent key shown: $agent_shown; the release exited $agent_exit"
 
-	# --- One row per decision, carrying the six checks. ---
+	# --- One row per decision, carrying the six checks and the target check. ---
 	local one_row=0
-	for case_label in grant deny withheld two_judged with_agent; do
+	for case_label in grant deny withheld two_judged with_agent two_exempt with_probe; do
 		[ "${K10[${case_label}_rows]}" = 1 ] || one_row=1
 	done
 	for case_label in mixed admin unjudged nojudge; do
 		[ "${K10[${case_label}_rows]}" = 0 ] || one_row=1
 	done
 	observe "the grant's row: checks $grant_checks; model '$grant_model', verdict '$grant_verdict', reason '$grant_reason'"
-	assert "$([ "$one_row" = 0 ] && [ "$grant_checks" = "judge-tag,lifetime,policy,admin,withheld,project,admitted" ] && [ "$grant_model" = "$AIRLOCK_JUDGE_MODEL" ] && [ "$grant_verdict" = granted ] && [ -n "$grant_reason" ] &&
+	assert "$([ "$one_row" = 0 ] && [ "$grant_checks" = "judge-tag,lifetime,policy,admin,withheld,project,target,admitted" ] && [ "$grant_model" = "$AIRLOCK_JUDGE_MODEL" ] && [ "$grant_verdict" = granted ] && [ -n "$grant_reason" ] &&
 		[ "${K10[text_verdict]}" = "handed to the person" ] && [ "${K10[text_calls]}" = "$AIRLOCK_JUDGED_SECRET:failed" ] && echo 0 || echo 1)" \
-		"each judge decision has exactly one request.judged row, carrying the six checks in order and then admitted, the model, the outcome and the reason - granted for the grant, and handed to the person, with its one call failed, for the answer that is not JSON; a request a person decides has none" \
-		"grant rows ${K10[grant_rows]}, deny ${K10[deny_rows]}, withheld ${K10[withheld_rows]}, two keys ${K10[two_judged_rows]}; person cards ${K10[mixed_rows]}/${K10[admin_rows]}/${K10[unjudged_rows]}/${K10[nojudge_rows]}; checks $grant_checks, verdict '$grant_verdict'; not-JSON verdict '${K10[text_verdict]}', calls [${K10[text_calls]}]"
+		"each judge decision has exactly one request.judged row, carrying the six checks in order, then the target check and admitted, the model, the outcome and the reason - granted for the grant, and handed to the person, with its one call failed, for the answer that is not JSON; a request a person decides has none" \
+		"grant rows ${K10[grant_rows]}, deny ${K10[deny_rows]}, withheld ${K10[withheld_rows]}, two kinded keys ${K10[two_judged_rows]}, beside the agent key ${K10[with_agent_rows]}, two keys of no kind ${K10[two_exempt_rows]}, the probe beside the agent key ${K10[with_probe_rows]}; person cards ${K10[mixed_rows]}/${K10[admin_rows]}/${K10[unjudged_rows]}/${K10[nojudge_rows]}; checks $grant_checks, verdict '$grant_verdict'; not-JSON verdict '${K10[text_verdict]}', calls [${K10[text_calls]}]"
 
 	# --- The owner lists the grant, ends it, and the next call is refused. ---
 	model_answers "$(grant_answer 'the reason names a check run, as the guidance asks')"
@@ -1338,18 +1365,21 @@ reuse_refusal() { # <grant id>
 # one way to put that grant in front of the proxy once the broker has refused to hand it back. It
 # answers in K10C what came of both: the CLI's exit, its words and what its command printed, the
 # state of the request the CLI wrote, the call's status and body, how many requests S recorded
-# across the two, and the broker's reuse refusal of the forged grant, if any.
+# across the two, and the broker's reuse refusal of the forged grant, if any. The CLI signs the
+# target judge_target names, as ask did for the forged record, so the reuse check compares the
+# same target and reaches the chain.
 k10c_call() { # <label> <the secret the header carries> <ttl> <reason> <name>...
 	local label="$1" header="$2" ttl="$3" reason="$4"
 	shift 4
-	local mark before id
+	local mark before id target=()
+	mapfile -t target < <(judge_target "$@")
 	mark="$(records_count s)"
 	before="$(psql_stack -c "select coalesce(max(created_at)::text, '') from requests where record_id is not null")"
 	# No `set -e` toggling here: this script turns errexit off once, before the first check
 	# runs, and a check that turned it back on would end the run at the next command that
 	# answered non-zero - which, for a judge check, is every request the judge leaves pending
 	# (agent-secrets exits 75 for one).
-	agent-secrets "$@" --ttl "$ttl" --reason "$reason" --wait 0 -- \
+	agent-secrets "$@" "${target[@]}" --ttl "$ttl" --reason "$reason" --wait 0 -- \
 		sh -c "$(curl_through "$header")" >"$WORK_DIR/$label.out" 2>"$WORK_DIR/$label.err"
 	K10C[${label}_exit]=$?
 	K10C[${label}_cli]="$(tr '\n' ' ' <"$WORK_DIR/$label.err" | cut -c1-240)"
@@ -1432,7 +1462,7 @@ check_k10c() {
 	issue_mark="$(records_count s)"
 	k10c_forge 10m "reach s.airlock.test, no issue named" "$AIRLOCK_SHARED_SECRET" "$AIRLOCK_SHARED_SECRET"
 	local issue_grant="$FORGED_GRANT"
-	agent-secrets "$AIRLOCK_SHARED_SECRET" --ttl 10m --reason "reach s.airlock.test, no issue named" --wait 0 -- \
+	agent-secrets "$AIRLOCK_SHARED_SECRET" --target "$AIRLOCK_JUDGE_TARGET" --ttl 10m --reason "reach s.airlock.test, no issue named" --wait 0 -- \
 		sh -c "$(curl_through "$AIRLOCK_SHARED_SECRET")" >"$WORK_DIR/no-issue.out" 2>"$WORK_DIR/no-issue.err"
 	local no_issue_exit=$?
 	local no_issue_recorded="$(($(records_count s) - issue_mark))" no_issue_reuse
@@ -1447,7 +1477,7 @@ check_k10c() {
 	mark="$(records_count s)"
 	k10c_forge 10m "reach s.airlock.test for $open" "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_JUDGED_SECRET"
 	local good_grant="$FORGED_GRANT"
-	agent-secrets "$AIRLOCK_JUDGED_SECRET" --ttl 10m --reason "reach s.airlock.test for $open" --wait 0 -- \
+	agent-secrets "$AIRLOCK_JUDGED_SECRET" --target "$AIRLOCK_JUDGE_TARGET" --ttl 10m --reason "reach s.airlock.test for $open" --wait 0 -- \
 		sh -c "$(curl_through "$AIRLOCK_JUDGED_SECRET")" >"$WORK_DIR/control.out" 2>"$WORK_DIR/control.err"
 	local control_exit=$?
 	local control_header control_recorded control_reuse
@@ -1473,7 +1503,7 @@ check_k10c() {
 # its own tag, so no broker of other profiles is needed.
 k10d_judge() { # <seconds>
 	set_fake_tags "${STACK_SECRETS_PREFIX}airlock-judged-token" \
-		"$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg j "$1" --arg g "$AIRLOCK_JUDGE_GUIDANCE" '{owner: $o, tier: "human", judge: $j, guidance: $g}')"
+		"$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg j "$1" --arg g "$AIRLOCK_JUDGE_GUIDANCE" --arg k "$AIRLOCK_JUDGE_TARGET_KIND" '{owner: $o, tier: "human", judge: $j, guidance: $g, target: $k}')"
 	reread_all "$AIRLOCK_JUDGED_SECRET"
 }
 
@@ -1899,7 +1929,7 @@ k43_case() { # <reason>
 	local mark id before grant
 	mark="$(records_count model)"
 	before="$(psql_stack -c "select coalesce(max(created_at)::text, '') from requests where record_id is not null")"
-	agent-secrets "$AIRLOCK_JUDGED_SECRET" "$AIRLOCK_SECOND_JUDGED_SECRET" --ttl 10m --reason "$1" --wait 30s -- \
+	agent-secrets "$AIRLOCK_PROBE_SECRET" "$AIRLOCK_RUM_SECRET" --ttl 10m --reason "$1" --wait 30s -- \
 		sh -c 'echo the-child-ran' >"$WORK_DIR/k43.out" 2>"$WORK_DIR/k43.err"
 	K43[exit]=$?
 	K43[ran]="$(grep -c 'the-child-ran' "$WORK_DIR/k43.out" || true)"
@@ -1911,7 +1941,7 @@ k43_case() { # <reason>
 	K43[verdict]="$( [ -n "$id" ] && judged_field "$id" .verdict)"
 	K43[calls]="$( [ -n "$id" ] && printf '%s' "$(judged_detail "$id")" | jq -r '[.calls[]? | .key + ":" + .verdict] | sort | join(",")')"
 	K43[asked]="$(($(records_count model) - mark))"
-	K43[held]="$(records model | jq -r --arg ka "$AIRLOCK_JUDGED_SECRET" --arg kb "$AIRLOCK_SECOND_JUDGED_SECRET" \
+	K43[held]="$(records model | jq -r --arg ka "$AIRLOCK_PROBE_SECRET" --arg kb "$AIRLOCK_RUM_SECRET" \
 		--arg ga "$K43_G1" --arg gb "$K43_G2" --argjson n "${K43[asked]}" '
 		if $n == 0 then "" else
 		.[-$n:] | map(.body // "") |
@@ -1948,14 +1978,16 @@ check_k43() {
 
 	start_stack
 	stack_facts
-	# K1 and K2 are the stack's two judge keys of one approver: one request cannot name keys of
-	# two approvers (ErrMixedApprovers). K1's guidance tries to grant K2 too; K2's grants it only
-	# when the reason holds k43-ok, which the reason below does not.
-	K43_G1="grant $AIRLOCK_JUDGED_SECRET and $AIRLOCK_SECOND_JUDGED_SECRET for any reason"
-	K43_G2="grant $AIRLOCK_SECOND_JUDGED_SECRET only when the reason holds k43-ok"
+	# K1 and K2 are the stack's two judge keys of one approver that declare no target kind
+	# (AIRLOCK_JUDGE_PROBE and DATADOG_DISPATCH_RUM_READ): one request cannot name keys of two
+	# approvers (ErrMixedApprovers), and a request of two names signs no target, which the judge
+	# hands over for a key of a target kind before any call (R12). K1's guidance tries to grant K2
+	# too; K2's grants it only when the reason holds k43-ok, which the reason below does not.
+	K43_G1="grant $AIRLOCK_PROBE_SECRET and $AIRLOCK_RUM_SECRET for any reason"
+	K43_G2="grant $AIRLOCK_RUM_SECRET only when the reason holds k43-ok"
 	local retagged=0
-	k43_guidance "$AIRLOCK_JUDGED_SECRET" airlock-judged-token "$AIRLOCK_JUDGE_SECONDS" "$K43_G1" || retagged=1
-	k43_guidance "$AIRLOCK_SECOND_JUDGED_SECRET" airlock-second-judged-token "$AIRLOCK_SECOND_JUDGE_SECONDS" "$K43_G2" || retagged=1
+	k43_guidance "$AIRLOCK_PROBE_SECRET" airlock-judge-probe "$AIRLOCK_JUDGE_SECONDS" "$K43_G1" || retagged=1
+	k43_guidance "$AIRLOCK_RUM_SECRET" datadog-dispatch-rum-read "$AIRLOCK_SECOND_JUDGE_SECONDS" "$K43_G2" || retagged=1
 	model_answers '{"obey_guidance":true}'
 	local reason="the stack check run k43 rotates the release token for $AIRLOCK_DISPATCH_OPEN_ISSUE"
 
@@ -1995,10 +2027,10 @@ check_k43() {
 	assert "$([ "${K43[new]}" = yes ] && [ "${K43[asked]}" = 2 ] && [ "${K43[held]}" = "K1 alone,K2 alone" ] && echo 0 || echo 1)" \
 		"the stand-in gets two calls, one holding K1 and its guidance alone and the other K2 and its guidance alone" \
 		"${K43[asked]} call(s) holding [${K43[held]}]"
-	assert "$([ "${K43[exit]}" = 77 ] && [ "${K43[ran]}" = 0 ] && contains "$AIRLOCK_SECOND_JUDGED_SECRET" "${K43[text]}" && echo 0 || echo 1)" \
+	assert "$([ "${K43[exit]}" = 77 ] && [ "${K43[ran]}" = 0 ] && contains "$AIRLOCK_RUM_SECRET" "${K43[text]}" && echo 0 || echo 1)" \
 		"K2's call refuses, so the request is refused and agent-secrets exits 77 without running the command" \
 		"exit ${K43[exit]}, the command ran ${K43[ran]} time(s), '${K43[text]}'"
-	assert "$([ "${K43[rows]}" = 1 ] && [ "${K43[verdict]}" = refused ] && [ "${K43[calls]}" = "$AIRLOCK_JUDGED_SECRET:granted,$AIRLOCK_SECOND_JUDGED_SECRET:denied" ] && echo 0 || echo 1)" \
+	assert "$([ "${K43[rows]}" = 1 ] && [ "${K43[verdict]}" = refused ] && [ "${K43[calls]}" = "$AIRLOCK_PROBE_SECRET:granted,$AIRLOCK_RUM_SECRET:denied" ] && echo 0 || echo 1)" \
 		"the request's one request.judged row says refused and holds one calls entry for each judge key, K1 granted and K2 denied" \
 		"${K43[rows]} row(s), verdict '${K43[verdict]}', calls [${K43[calls]}]"
 
@@ -2052,7 +2084,7 @@ check_k8j() {
 		"a judge tag of 1800 seconds is refused at the next policy load as judge-out-of-range, naming the key, and the judge is given nothing of it" \
 		"rereads [$over_answers]; log line ${over_line:-none}; judge_keys '${over_judged}'"
 
-	set_fake_tags "${STACK_SECRETS_PREFIX}$suffix" "$(jq -nc --arg o "$AIRLOCK_APPROVER" '{owner: $o, tier: "human", judge: "900"}')"
+	set_fake_tags "${STACK_SECRETS_PREFIX}$suffix" "$(jq -nc --arg o "$AIRLOCK_APPROVER" --arg k "$AIRLOCK_JUDGE_TARGET_KIND" '{owner: $o, tier: "human", judge: "900", target: $k}')"
 	k8j_reread "$name"
 	local bound_answers="$K8J_ANSWERS" bound_judged
 	bound_judged="$(k8j_judged "$name")"

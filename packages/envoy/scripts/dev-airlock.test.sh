@@ -595,22 +595,25 @@ fi
 printf 'PASS: the judge settings reach one judge process (model %s at %s, Dispatch %s and its token file, the metadata server, the issuer'"'"'s judge token and the admitted-keys file) and no broker, the brokers list the callers judge and access-review, and the banner names the judge'"'"'s pid and log\n' \
   "$judge_model" "$model_url" "$dispatch_url"
 
-# The admitted-keys file names each judge key of the stack - the two of the approver's and the
-# shared one - by the digest of its guidance tag's exact bytes in the store (no tag being the
-# empty guidance), with the model and the prompt digest cipher-judge prompt-digest printed.
+# The admitted-keys file names each judge key of the stack - the two of the approver's, the
+# shared one, and the two that declare no target kind - by the digest of its guidance tag's exact
+# bytes in the store (no tag being the empty guidance), with the model and the prompt digest
+# cipher-judge prompt-digest printed.
 store_guidance() { jq -r --arg n "$1" '.secrets[] | select(.name | endswith("/" + $n)) | .tags.guidance // ""' "$(exported AIRLOCK_MEMORY_SECRETS_FILE)"; }
 digest_of() { printf 'sha256:%s' "$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"; }
 want_admitted="$(jq -cn --arg model "$judge_model" --arg prompt "sha256:$(printf '%064d' 7)" \
   --arg a "$(exported AIRLOCK_JUDGED_SECRET)" --arg ad "$(digest_of "$(store_guidance airlock-judged-token)")" \
   --arg b "$(exported AIRLOCK_SECOND_JUDGED_SECRET)" --arg bd "$(digest_of "$(store_guidance airlock-second-judged-token)")" \
   --arg c "$(exported AIRLOCK_SHARED_SECRET)" --arg cd "$(digest_of "")" \
-  '{version: 1, keys: [[$a, $ad], [$b, $bd], [$c, $cd]] | map({name: .[0], guidance_digest: .[1], model: $model, prompt_digest: $prompt, report_sha256: ""})}')"
+  --arg d "$(exported AIRLOCK_PROBE_SECRET)" --arg dd "$(digest_of "$(store_guidance airlock-judge-probe)")" \
+  --arg e "$(exported AIRLOCK_RUM_SECRET)" --arg ed "$(digest_of "$(store_guidance datadog-dispatch-rum-read)")" \
+  '{version: 1, keys: [[$a, $ad], [$b, $bd], [$c, $cd], [$d, $dd], [$e, $ed]] | map({name: .[0], guidance_digest: .[1], model: $model, prompt_digest: $prompt, report_sha256: ""})}')"
 got_admitted="$(jq -c . "$admitted_file" 2>/dev/null || echo unread)"
-if [[ "$got_admitted" != "$want_admitted" || "$(store_guidance airlock-judged-token)" == "" ]]; then
-  echo "FAIL: the admitted-keys file holds $got_admitted; want $want_admitted" >&2
+if [[ "$got_admitted" != "$want_admitted" || "$(store_guidance airlock-judged-token)" == "" || "$(exported AIRLOCK_PROBE_SECRET)" != AIRLOCK_JUDGE_PROBE || "$(exported AIRLOCK_RUM_SECRET)" != DATADOG_DISPATCH_RUM_READ ]]; then
+  echo "FAIL: the admitted-keys file holds $got_admitted; want $want_admitted, its last two AIRLOCK_JUDGE_PROBE and DATADOG_DISPATCH_RUM_READ" >&2
   exit 1
 fi
-printf 'PASS: the admitted-keys file names the stack'"'"'s three judge keys, each by its guidance'"'"'s digest, with the model and the judge'"'"'s prompt digest\n'
+printf 'PASS: the admitted-keys file names the stack'"'"'s five judge keys, each by its guidance'"'"'s digest, with the model and the judge'"'"'s prompt digest\n'
 
 # The judged secrets: their judge tags give the judge seconds of four of them and nothing of the
 # fifth, no proxy block names a judge any more, and the memory store holds all five at human tier -
@@ -629,7 +632,8 @@ second_judge_seconds="$(exported AIRLOCK_SECOND_JUDGE_SECONDS)"
 fake_secrets="$(exported AIRLOCK_MEMORY_SECRETS_FILE)"
 approver="$(exported AIRLOCK_APPROVER)"
 for want in "airlock-judged-token=$judge_seconds" "airlock-second-judged-token=$second_judge_seconds" \
-  "airlock-shared-token=$judge_seconds" "airlock-admin-token=$judge_seconds" "airlock-unjudged-token=null"; do
+  "airlock-shared-token=$judge_seconds" "airlock-admin-token=$judge_seconds" "airlock-unjudged-token=null" \
+  "airlock-judge-probe=$judge_seconds" "datadog-dispatch-rum-read=$second_judge_seconds"; do
   name="${want%=*}"
   seconds="${want#*=}"
   got="$(jq -r --arg name "$name" '.secrets[] | select(.name | endswith($name)) | .tags.judge // "null"' "$fake_secrets")"
@@ -644,12 +648,21 @@ if [[ -n "$proxy_judges" ]]; then
   exit 1
 fi
 guidances="$(jq -r '[.secrets[] | select(.tags.guidance != null) | .name | sub("^.*/"; "")] | join(" ")' "$fake_secrets")"
-if [[ "$guidances" != "airlock-judged-token airlock-second-judged-token" ]]; then
-  echo "FAIL: the store's guidance tags are on [$guidances]; want the two judge keys of the approver's alone" >&2
+if [[ "$guidances" != "airlock-judged-token airlock-second-judged-token airlock-judge-probe datadog-dispatch-rum-read" ]]; then
+  echo "FAIL: the store's guidance tags are on [$guidances]; want the four judge keys of the approver's alone" >&2
+  exit 1
+fi
+# The three judge keys the judge decides declare the target kind the banner exported (R12), and
+# the other names carry no target tag: the administrator's, the unjudged one, and the two the
+# broker serves with none by their own names.
+targets="$(jq -r '[.secrets[] | select(.tags.target != null) | (.name | sub("^.*/"; "")) + "=" + .tags.target] | join(" ")' "$fake_secrets")"
+target_kind="$(exported AIRLOCK_JUDGE_TARGET_KIND)"
+if [[ -z "$target_kind" || "$targets" != "airlock-judged-token=$target_kind airlock-shared-token=$target_kind airlock-second-judged-token=$target_kind" || -z "$(exported AIRLOCK_JUDGE_TARGET)" ]]; then
+  echo "FAIL: the store's target tags are [$targets] and the exported target [$(exported AIRLOCK_JUDGE_TARGET)]; want the three kinded judge keys at [${target_kind:-a kind the banner exported}] alone, and a target to sign" >&2
   exit 1
 fi
 for want in "airlock-judged-token=$approver" "airlock-second-judged-token=$approver" "airlock-unjudged-token=$approver" \
-  "airlock-shared-token=shared" "airlock-admin-token=$approver"; do
+  "airlock-shared-token=shared" "airlock-admin-token=$approver" "airlock-judge-probe=$approver" "datadog-dispatch-rum-read=$approver"; do
   name="${want%=*}"
   owner="${want#*=}"
   got="$(jq -r --arg name "$name" '.secrets[] | select(.name | endswith($name)) | "\(.tags.owner) \(.tags.tier) \(.tags.type // "none") \(.tags.proxy // "untagged") \(.value | length > 0)"' "$fake_secrets")"

@@ -216,10 +216,11 @@ func (b *broker) requestNaming(t *testing.T, name, reason string, lifetime int, 
 	return created, enrollmentID
 }
 
-// decided makes one request of name and has its owner decide it on the approval page.
-func (b *broker) decided(t *testing.T, name, reason string, lifetime int, at time.Time, approve bool) string {
+// decided makes one request of name, signing locations as its target (none for none), and has its
+// owner decide it on the approval page.
+func (b *broker) decided(t *testing.T, name, reason string, lifetime int, at time.Time, approve bool, locations ...string) string {
 	t.Helper()
-	created, _ := b.request(t, name, reason, lifetime, at)
+	created, _ := b.requestNaming(t, name, reason, lifetime, at, nil, locations...)
 	b.decide(t, created, approve)
 	return created.ID
 }
@@ -246,13 +247,14 @@ type seeded struct {
 }
 
 // seedMonth writes the fixture of name: one request a day for days days, granted on even days
-// and refused on odd ones, each asking for lifetime seconds, the reason of day k reason(k).
-func (b *broker) seedMonth(t *testing.T, name string, lifetime int, reason func(k int) string) []seeded {
+// and refused on odd ones, each asking for lifetime seconds and signing locations as its target
+// (none for none), the reason of day k reason(k).
+func (b *broker) seedMonth(t *testing.T, name string, lifetime int, reason func(k int) string, locations ...string) []seeded {
 	t.Helper()
 	out := make([]seeded, days)
 	for k := range days {
 		out[k] = seeded{day: k, granted: k%2 == 0, reason: reason(k)}
-		out[k].id = b.decided(t, name, out[k].reason, lifetime, b.dayAt(k), out[k].granted)
+		out[k].id = b.decided(t, name, out[k].reason, lifetime, b.dayAt(k), out[k].granted, locations...)
 	}
 	return out
 }
@@ -671,13 +673,21 @@ func TestACasesFileFailsAKeyWhoseWordDiffers(t *testing.T) {
 // before its judge and guidance tags and the profiles file that serves the profile, since a
 // source a profile of another name uses is served only through it; GET /v1/judge/scopes then
 // answers the profile at tier judge, with its source as the broker resolves it and its guidance's
-// digest, which the replay holds to judge.Digest of the guidance.
+// digest, which the replay holds to judge.Digest of the guidance. The source declares its target
+// kind from the first (policy.TagTarget), which the profile takes, and each decision signed a
+// target of it, so the replay's target check puts each to the model.
 func TestAProfileReplaysItsSourcesDecisions(t *testing.T) {
 	t.Parallel()
 	const source, profile, profileGuidance = "SOURCE_KEY", "PROFILE_KEY", "Grant the profile's reads of the widgets repository's issues."
 	b := newBroker(t, source)
-	decisions := b.seedMonth(t, source, 600, dayReason)
-	b.local.Put(policytest.Judged(policytest.Secret(source, owner, policy.TierHuman, "value-of-"+source), 900, profileGuidance))
+	kinded := policytest.Secret(source, owner, policy.TierHuman, "value-of-"+source)
+	kinded.Tags[policy.TagTarget] = record.TargetGitHubRepository
+	b.local.Put(kinded)
+	if err := b.machine.Policy.Refresh(t.Context()); err != nil {
+		t.Fatalf("policy refresh: %v", err)
+	}
+	decisions := b.seedMonth(t, source, 600, dayReason, policytest.JudgedTarget)
+	b.local.Put(policytest.Judged(kinded, 900, profileGuidance))
 	b.machine.Policy = policytest.Roll(t, b.machine.Policy, b.local, b.st,
 		policytest.KindsFile(`{"name": "`+profile+`", "source": "`+source+`", "proxy": "example"}`))
 	if _, judged := b.machine.Policy.Get().JudgeSeconds(profile); !judged {
@@ -864,8 +874,10 @@ func TestACasesFileWithAnUnknownMemberIsRefused(t *testing.T) {
 }
 
 // TestAReplayCountsOnlyRowsPutToTheModel: the pass rule counts only the person decisions the
-// replay put to the model. Its rows land with the task that makes each pass; this commit holds the
-// row a fixed check of today makes (the lifetime check, a grant past the key's judge seconds).
+// replay put to the model. Its rows land with the task that makes each pass: the row a fixed check
+// of today makes (the lifetime check, a grant past the key's judge seconds), and R12's, a past
+// request with no target of a key that declares a target kind, which the target check hands over
+// as the live judge does, beside its control, the same rows of a key that declares none.
 func TestAReplayCountsOnlyRowsPutToTheModel(t *testing.T) {
 	t.Parallel()
 	t.Run("every person decision hands over at a fixed check", func(t *testing.T) {
@@ -900,6 +912,44 @@ func TestAReplayCountsOnlyRowsPutToTheModel(t *testing.T) {
 		}
 		if _, admitted := write(t, reports); len(admitted.Keys) != 0 {
 			t.Errorf("the admitted-keys file names %v; want no key", admittedNames(admitted))
+		}
+	})
+
+	t.Run("a past request with no target hands over at the target check", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			name, kind string
+			put        int
+		}{
+			{"a key of a target kind", record.TargetGitHubRepository, 0},
+			{"the control, a key of no target kind", "", 30},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				t.Parallel()
+				b := newBroker(t, key)
+				s := judgeScope(key, guidance)
+				s.TargetKind = row.kind
+				b.scope(s)
+				decisions := b.seedMonth(t, key, 600, dayReason)
+				r := b.run(t, answering(t, judge.Person, ""), issueStand(t, issueSpec, issuePlan), replay.Options{Keys: []string{key}})[0]
+				var handed []string
+				for _, h := range r.HandedOver {
+					if h.Check == "target" {
+						handed = append(handed, h.RequestID)
+					}
+				}
+				var window []string
+				if row.put == 0 {
+					for _, d := range decisions[:30] {
+						window = append(window, d.id)
+					}
+				}
+				slices.Sort(handed)
+				slices.Sort(window)
+				if r.Passed != (row.put > 0) || r.Person.PutToModel != row.put || !slices.Equal(handed, window) || r.Person.Grants+r.Person.Refusals != 30 {
+					t.Errorf("the report passed %v, put %d to the model and handed over %d at the target check; want %d put, and every row handed over at target when none is put", r.Passed, r.Person.PutToModel, len(handed), row.put)
+				}
+			})
 		}
 	})
 }

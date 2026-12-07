@@ -324,8 +324,9 @@ SHARED_SECRET="AIRLOCK_SHARED_TOKEN"
 ADMIN_SECRET="AIRLOCK_ADMIN_TOKEN"
 # SECOND_JUDGED_SECRET is a second judge key of the approver's, bound to S as JUDGED_SECRET is,
 # with a shorter judge tag and guidance of its own. A request for it beside JUDGED_SECRET is two
-# judge keys, which the judge decides together, each against its own guidance, for at most the
-# shorter of the two judge tags.
+# judge keys of a target kind, and a request of two names signs no target, so the judge hands it
+# to its person at the target check (R12); PROBE_SECRET and RUM_SECRET below are the pair the judge
+# decides together, each against its own guidance, for at most the shorter of the two judge tags.
 SECOND_JUDGED_SECRET="AIRLOCK_SECOND_JUDGED_TOKEN"
 ADMIN_MAX_GRANT="1h"
 # The seconds the judge tags let the judge decide of the judge keys, which is also the longest
@@ -341,6 +342,22 @@ SECOND_JUDGE_SECONDS=600
 # `_ . : / = + - @`), as the guidance of a real key on that store must.
 JUDGE_GUIDANCE="grant for the stack check runs that name the run in the reason"
 SECOND_JUDGE_GUIDANCE="grant for the stack release job"
+# The kind of target JUDGED_SECRET, SHARED_SECRET and SECOND_JUDGED_SECRET declare (their target
+# tag, policy.TagTarget, which the broker refuses a judge key without: judge-scope-no-target), and
+# the target a request for one of them alone signs (agent-secrets request --target). The judge
+# hands a request for one of them that names no target to its person with no model call (R12),
+# and a request of several names can sign none, so a request for two of them is its person's too.
+JUDGE_TARGET_KIND="github-repository"
+JUDGE_TARGET="acme-org/widgets"
+# PROBE_SECRET and RUM_SECRET are the two judge keys the broker serves with no target kind, each
+# by its own name alone (policy's judgeScopesWithNoTarget). They are the approver's, bound to S as
+# JUDGED_SECRET is, with the judge seconds of JUDGED_SECRET and SECOND_JUDGED_SECRET and guidance of
+# their own, so a request for the two together still reaches the model: one call for each key,
+# against its own guidance, for the shorter of the two judge tags.
+PROBE_SECRET="AIRLOCK_JUDGE_PROBE"
+RUM_SECRET="DATADOG_DISPATCH_RUM_READ"
+PROBE_GUIDANCE="grant the stack probe runs that name the run in the reason"
+RUM_GUIDANCE="grant reads of the stack dashboards for a named run"
 # What the judge is configured with: the model id its verdicts are recorded under
 # (record.JudgeActor writes "judge:<id>"), the protocol the model stand speaks, and the
 # audience of the identity token the judge mints for it at the metadata stand.
@@ -362,6 +379,8 @@ UNJUDGED_VALUE="the-real-airlock-unjudged-token-5a8b"
 SHARED_VALUE="the-real-airlock-shared-token-2e6f"
 ADMIN_VALUE="the-real-airlock-admin-token-8d41"
 SECOND_JUDGED_VALUE="the-real-airlock-second-judged-token-6b19"
+PROBE_VALUE="the-real-airlock-judge-probe-3f50"
+RUM_VALUE="the-real-datadog-dispatch-rum-read-9e27"
 # The session token of the stack's AWS key pair. One string for both halves of the stand: the
 # memory store hands it to the broker as part of the stored value, and --aws-session-token tells
 # the stand-in AWS service to require exactly it, so a call the proxy signed again verifies.
@@ -675,7 +694,11 @@ echo "dev-airlock: the ca stand's policy names $POLICY" >&2
 # owned by nobody (the owner tag "shared", policy.OwnerShared), which anyone signed in
 # approves and which the judge therefore approves in anyone's place. Four of them carry a judge
 # tag (policy.TagJudge) and two a guidance tag (policy.TagGuidance): the judge decides those
-# four, the administrator's among them by its tag but never in fact. One of the approver's is
+# four, the administrator's among them by its tag but never in fact. The three the judge does
+# decide declare their target kind (policy.TagTarget), as the broker demands of a judge key, and
+# the administrator's needs none, since a person decides it. Two more judge keys, PROBE_SECRET and
+# RUM_SECRET, the approver's, carry judge and guidance tags and no target tag, which the broker
+# serves of those two names alone. One of the approver's is
 # the approver's administrator's credential (admin: "true"), which carries the requesters list
 # and the hour's cap that tag demands of a secret: a list naming the approver and this stack's
 # service, since the enrolled pod acts for that service and a list no requester is on is
@@ -689,8 +712,10 @@ jq -n \
   --arg demo "$DEMO_VALUE" --arg scoped "$SCOPED_VALUE" \
   --arg judged "$JUDGED_VALUE" --arg unjudged "$UNJUDGED_VALUE" --arg shared "$SHARED_VALUE" \
   --arg admin "$ADMIN_VALUE" --arg second "$SECOND_JUDGED_VALUE" --arg maxgrant "$ADMIN_MAX_GRANT" \
+  --arg probe "$PROBE_VALUE" --arg rum "$RUM_VALUE" --arg target "$JUDGE_TARGET_KIND" \
   --arg judge "$JUDGE_SECONDS" --arg secondjudge "$SECOND_JUDGE_SECONDS" \
   --arg guidance "$JUDGE_GUIDANCE" --arg secondguidance "$SECOND_JUDGE_GUIDANCE" \
+  --arg probeguidance "$PROBE_GUIDANCE" --arg rumguidance "$RUM_GUIDANCE" \
   --arg appid "$GITHUB_APP_ID" --rawfile appkey "$GITHUB_APP_KEY_FILE" \
   --arg owner "$GITHUB_OWNER" \
   --arg awskey "$AWS_KEY_ID" --arg awssecret "$AWS_SECRET_KEY" --arg awssession "$AWS_SESSION_TOKEN" \
@@ -720,17 +745,21 @@ jq -n \
       value: ({access_key_id: $awskey, secret_access_key: $awssecret,
                session_token: $awssession} | tojson)},
      {name: ($prefix + "airlock-judged-token"),
-      tags: {owner: $approver, tier: "human", judge: $judge, guidance: $guidance, proxy: "judged"}, value: $judged},
+      tags: {owner: $approver, tier: "human", judge: $judge, guidance: $guidance, target: $target, proxy: "judged"}, value: $judged},
      {name: ($prefix + "airlock-unjudged-token"),
       tags: {owner: $approver, tier: "human", proxy: "judged"}, value: $unjudged},
      {name: ($prefix + "airlock-shared-token"),
-      tags: {owner: "shared", tier: "human", judge: $judge, proxy: "judged"}, value: $shared},
+      tags: {owner: "shared", tier: "human", judge: $judge, target: $target, proxy: "judged"}, value: $shared},
      {name: ($prefix + "airlock-admin-token"),
       tags: {owner: $approver, tier: "human", admin: "true",
              requesters: ($approver + " " + $service), "max-grant": $maxgrant, judge: $judge, proxy: "judged"},
       value: $admin},
      {name: ($prefix + "airlock-second-judged-token"),
-      tags: {owner: $approver, tier: "human", judge: $secondjudge, guidance: $secondguidance, proxy: "judged"}, value: $second},
+      tags: {owner: $approver, tier: "human", judge: $secondjudge, guidance: $secondguidance, target: $target, proxy: "judged"}, value: $second},
+     {name: ($prefix + "airlock-judge-probe"),
+      tags: {owner: $approver, tier: "human", judge: $judge, guidance: $probeguidance, proxy: "judged"}, value: $probe},
+     {name: ($prefix + "datadog-dispatch-rum-read"),
+      tags: {owner: $approver, tier: "human", judge: $secondjudge, guidance: $rumguidance, proxy: "judged"}, value: $rum},
      {name: ($prefix + "airlock-anthropic-narrowed"),
       tags: {owner: $approver, tier: "human", admin: "true", type: "anthropic-federation",
              requesters: ($approver + " " + $service), "max-grant": $anthropicgrant,
@@ -902,12 +931,12 @@ fi
 # --- The model judge: one cipher-judge serve process beside the brokers, started once the API
 # front reaches them, since its first act is to read the requests they hold for it there. It
 # calls as the caller judge, with the issuer's judge token, which the issuer rewrites in place.
-# The admitted-keys file names each judge key of the stack - the two of the approver's and the
-# shared one, each by the digest of its guidance tag's exact bytes (no tag is the empty guidance)
-# - with the model and the prompt digest of the very binary started here, so the judge asks the
-# model about those keys and hands every other one to its person. No replay made it, so it names
-# no report (report_sha256 ""). A check that retags a key's guidance writes the file again, which
-# the judge rereads when its modification time moves.
+# The admitted-keys file names each judge key of the stack - the two of the approver's, the
+# shared one, and the two that declare no target kind, each by the digest of its guidance tag's
+# exact bytes (no tag is the empty guidance) - with the model and the prompt digest of the very
+# binary started here, so the judge asks the model about those keys and hands every other one to
+# its person. No replay made it, so it names no report (report_sha256 ""). A check that retags a
+# key's guidance writes the file again, which the judge rereads when its modification time moves.
 #
 # The credential the judge presents to its model endpoint is its machine's Google identity,
 # read from the metadata server at call time; pointing GCE_METADATA_HOST at the metadata stand
@@ -920,8 +949,11 @@ jq -n --arg model "$JUDGE_MODEL" --arg prompt "$PROMPT_DIGEST" \
   --arg judged "$JUDGED_SECRET" --arg judged_digest "$(guidance_digest "$JUDGE_GUIDANCE")" \
   --arg second "$SECOND_JUDGED_SECRET" --arg second_digest "$(guidance_digest "$SECOND_JUDGE_GUIDANCE")" \
   --arg shared "$SHARED_SECRET" --arg shared_digest "$(guidance_digest "")" \
+  --arg probe "$PROBE_SECRET" --arg probe_digest "$(guidance_digest "$PROBE_GUIDANCE")" \
+  --arg rum "$RUM_SECRET" --arg rum_digest "$(guidance_digest "$RUM_GUIDANCE")" \
   'def admit($name; $digest): {name: $name, guidance_digest: $digest, model: $model, prompt_digest: $prompt, report_sha256: ""};
-   {version: 1, keys: [admit($judged; $judged_digest), admit($second; $second_digest), admit($shared; $shared_digest)]}' \
+   {version: 1, keys: [admit($judged; $judged_digest), admit($second; $second_digest), admit($shared; $shared_digest),
+     admit($probe; $probe_digest), admit($rum; $rum_digest)]}' \
   >"$ADMITTED_FILE"
 
 # start_judge starts the judge process, teed to its own log as each broker is.
@@ -1067,6 +1099,12 @@ dev-airlock: ready.
   export AIRLOCK_SECOND_JUDGED_SECRET=$SECOND_JUDGED_SECRET
   export AIRLOCK_JUDGE_GUIDANCE='$JUDGE_GUIDANCE'
   export AIRLOCK_SECOND_JUDGE_GUIDANCE='$SECOND_JUDGE_GUIDANCE'
+  export AIRLOCK_JUDGE_TARGET_KIND=$JUDGE_TARGET_KIND
+  export AIRLOCK_JUDGE_TARGET=$JUDGE_TARGET
+  export AIRLOCK_PROBE_SECRET=$PROBE_SECRET
+  export AIRLOCK_RUM_SECRET=$RUM_SECRET
+  export AIRLOCK_PROBE_GUIDANCE='$PROBE_GUIDANCE'
+  export AIRLOCK_RUM_GUIDANCE='$RUM_GUIDANCE'
   export AIRLOCK_ADMIN_MAX_GRANT=$ADMIN_MAX_GRANT
   export AIRLOCK_APPROVER=$APPROVER_LOGIN
   export AIRLOCK_SIGNIN_URL=$ISSUER_URL
@@ -1105,15 +1143,18 @@ $BROKER_BANNER
                        Who decides each key is its own judge tag: the judge decides up to
                        $JUDGE_SECONDS seconds of $JUDGED_SECRET and $SECOND_JUDGE_SECONDS of
                        $SECOND_JUDGED_SECRET (owned by $APPROVER_LOGIN, each against its guidance
-                       tag) and $JUDGE_SECONDS of $SHARED_SECRET (owned by nobody). A request for
-                       them alone is the judge's: no approve_url,
+                       tag) and $JUDGE_SECONDS of $SHARED_SECRET (owned by nobody), each declaring
+                       the target kind $JUDGE_TARGET_KIND; and $JUDGE_SECONDS of $PROBE_SECRET and
+                       $SECOND_JUDGE_SECONDS of $RUM_SECRET (owned by $APPROVER_LOGIN), which declare
+                       none. A request for one of the first three alone that names a target of its
+                       kind, or for the last two, is the judge's: no approve_url,
                        a read-only page, never listed; granted, or refused for good. No request
                        has to cite anything. $ADMIN_SECRET carries the same $JUDGE_SECONDS-second judge tag
                        and is an administrator's secret (admin: "true", requesters $APPROVER_LOGIN
                        and $SERVICE, max-grant $ADMIN_MAX_GRANT), and $UNJUDGED_SECRET carries no
                        judge tag: each is $APPROVER_LOGIN's card, and so is any request with one of
                        them beside a judge key. Ask with
-                       agent-secrets request $JUDGED_SECRET --ttl 10m --reason "<what, naming the stack check run>"
+                       agent-secrets request $JUDGED_SECRET --target $JUDGE_TARGET --ttl 10m --reason "<what, naming the stack check run>"
   approver:            $APPROVER_LOGIN, who approves $AZURE_SECRET, $ANTHROPIC_NARROWED_SECRET and
                        $ANTHROPIC_KIND_SECRET on ${API_FRONT_URL}/approve/<record>;
                        the sign-in at $ISSUER_URL signs that person in with no page to fill in,

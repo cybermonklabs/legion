@@ -443,7 +443,7 @@ func TestTheHeldAnswerNamesEachHeldRequestAndItsFacts(t *testing.T) {
 		if !got.HoldEnds.After(time.Now()) || got.HoldEnds.After(time.Now().Add(requests.JudgeHold+time.Minute)) {
 			t.Errorf("record %d's hold ends %s; want within the judge's hold of now", i, got.HoldEnds)
 		}
-		wantKey := wire.JudgeKey{Name: want.name, Tier: wire.JudgeTier, Guidance: want.guidance, GuidanceDigest: requests.GuidanceDigest(want.guidance), MaxGrantSeconds: int64(want.seconds)}
+		wantKey := wire.JudgeKey{Name: want.name, Tier: wire.JudgeTier, Guidance: want.guidance, GuidanceDigest: requests.GuidanceDigest(want.guidance), MaxGrantSeconds: int64(want.seconds), TargetKind: record.TargetGitHubRepository}
 		if len(got.Keys) != 1 || got.Keys[0] != wantKey {
 			t.Errorf("record %d's keys = %+v; want %+v", i, got.Keys, wantKey)
 		}
@@ -564,7 +564,7 @@ func TestTheScopesAnswerHoldsAJudgeOrCandidateNameAlone(t *testing.T) {
 		return ts.req(t, http.MethodGet, "/v1/judge/scopes?name="+name, map[string]string{"Authorization": "Bearer " + bearer}, nil)
 	}
 	status, body := scope(t, r.testServer, r.judgeToken, "DEEL_API_KEY")
-	want := wire.JudgeKey{Name: "DEEL_API_KEY", Tier: wire.JudgeTier, Guidance: deelGuidance, GuidanceDigest: requests.GuidanceDigest(deelGuidance), MaxGrantSeconds: 900}
+	want := wire.JudgeKey{Name: "DEEL_API_KEY", Tier: wire.JudgeTier, Guidance: deelGuidance, GuidanceDigest: requests.GuidanceDigest(deelGuidance), MaxGrantSeconds: 900, TargetKind: record.TargetGitHubRepository}
 	if got := decode[wire.JudgeKey](t, body); status != http.StatusOK || got != want {
 		t.Errorf("the scope of DEEL_API_KEY = %d %s; want %+v", status, body, want)
 	}
@@ -586,7 +586,7 @@ func TestTheScopesAnswerHoldsAJudgeOrCandidateNameAlone(t *testing.T) {
 		d.APIAccounts[inCluster(judgeAccount)] = ciphertest.Caller(t, judgeCaller)
 	})
 	status, body = scope(t, profiled, profiled.accountToken(t, judgeAccount, "", time.Hour), "DEEL_READ")
-	want = wire.JudgeKey{Name: "DEEL_READ", Tier: wire.JudgeTier, Guidance: deelGuidance, GuidanceDigest: requests.GuidanceDigest(deelGuidance), MaxGrantSeconds: 900, Source: "DEEL_API_KEY"}
+	want = wire.JudgeKey{Name: "DEEL_READ", Tier: wire.JudgeTier, Guidance: deelGuidance, GuidanceDigest: requests.GuidanceDigest(deelGuidance), MaxGrantSeconds: 900, Source: "DEEL_API_KEY", TargetKind: record.TargetGitHubRepository}
 	if got := decode[wire.JudgeKey](t, body); status != http.StatusOK || got != want {
 		t.Errorf("the scope of the profile DEEL_READ = %d %s; want %+v, naming its source", status, body, want)
 	}

@@ -201,6 +201,8 @@ func TestEachOfTheFiveFieldsIsRecorded(t *testing.T) {
 			case "max-grant":
 				r.retag("KEY", policy.TagMaxGrant, "1h")
 			case "judge":
+				// A key the judge decides declares its target kind (R12), a tag in no snapshot field.
+				r.retag("KEY", policy.TagTarget, record.TargetGitHubRepository)
 				r.retag("KEY", policy.TagJudge, "60")
 			case "added":
 				r.secrets.Put(policytest.Secret("ADDED", "ada@example.com", policy.TierAgent, "v"))
