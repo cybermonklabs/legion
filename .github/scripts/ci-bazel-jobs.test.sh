@@ -60,10 +60,10 @@
 #                              package under its directory outside a Go module of its own below
 #                              it, and each go_tree_srcs the go_library targets there: the
 #                              script's --check mode passes, and the script with no argument
-#                              writes what they lack. The script's nested(), which says whether a
-#                              package is in a Go module of its own below a directory, gives each
-#                              of the ROWS of the NESTED program below its answer over a scratch
-#                              tree.
+#                              writes what they lack. The nested() of its program,
+#                              bazel/tree_aggregates.py, which says whether a package is in a
+#                              Go module of its own below a directory, gives each of the ROWS of
+#                              the NESTED program below its answer over a scratch tree.
 #   lock-inputs                bun.lock, the root package.json, each workspace package.json, each
 #                              file: tarball a manifest installs and each patch under patches/ are
 #                              inputs of every Bun test target that installs (rdeps): one tagged
@@ -1094,23 +1094,16 @@ for mode in modes:
     (out_dir / f"{mode}.status").write_text("1" if problems else "0")
 PY
 
-# bazel/tree-aggregates.sh's nested(), read out of the script's program and run over a scratch
-# tree in which d holds a go.mod (the module whose directory the aggregate is for), d/n holds one
-# (a module of its own below d), and d/a/b holds none: each row is a package and its answer.
+# bazel/tree_aggregates.py's nested(), imported and run over a scratch tree in which d holds a
+# go.mod (the module whose directory the aggregate is for), d/n holds one (a module of its own
+# below d), and d/a/b holds none: each row is a package and its answer.
 read -r -d '' NESTED <<'PY' || true
-import ast
 import sys
 import tempfile
 from pathlib import Path
 
-script = Path("bazel/tree-aggregates.sh").read_text()
-program = script.split("<<'PY'\n", 1)[1].split("\nPY\n", 1)[0]
-found = [node for node in ast.parse(program).body if isinstance(node, ast.FunctionDef) and node.name == "nested"]
-if len(found) != 1:
-    sys.exit("bazel/tree-aggregates.sh: its program defines no one nested() to test")
-namespace = {"Path": Path}
-exec(compile(ast.Module(body=found, type_ignores=[]), "bazel/tree-aggregates.sh", "exec"), namespace)
-nested = namespace["nested"]
+sys.path[:0] = ["bazel"]
+from tree_aggregates import nested  # noqa: E402
 
 ROWS = [
     ("d", False, "the directory itself, whose go.mod is its own module's"),
@@ -1127,7 +1120,7 @@ with tempfile.TemporaryDirectory() as root:
     for package, want, what in ROWS:
         got = nested(f"{root}/d", f"{root}/{package}")
         if got != want:
-            print(f"bazel/tree-aggregates.sh: nested(d, {package}) is {got}, not {want}: {what}")
+            print(f"bazel/tree_aggregates.py: nested(d, {package}) is {got}, not {want}: {what}")
             failed = True
 sys.exit(1 if failed else 0)
 PY

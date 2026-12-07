@@ -1,34 +1,9 @@
-load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED", "GO_FILES", "GO_FILES_EXCLUDED", "go_vet_darwin")  # keep
+load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/sh:defs.bzl", "step_test")  # keep
 
-# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
-filegroup(
-    name = "all_files",
-    srcs = glob(["**"]),
-    visibility = ["//visibility:public"],
-)
-
-# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
-filegroup(
-    name = "context_files",
-    srcs = glob(
-        ["**"],
-        exclude = CONTEXT_EXCLUDED,
-    ),
-    visibility = ["//visibility:public"],
-)
-
-# This package's non-test Go files, whatever their build constraint (bazel/go/defs.bzl, go_files).
-filegroup(
-    name = "go_files",
-    srcs = glob(
-        GO_FILES,
-        allow_empty = True,
-        exclude = GO_FILES_EXCLUDED,
-    ),
-    visibility = ["//visibility:public"],
-)
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
 
 # Files the tests of other packages read, each named in the data of that test.
 # keep
@@ -1274,8 +1249,7 @@ go_srcs(
 # What go_tree's globs miss: the files the Go packages under this directory outside a Go module
 # of its own below it embed, and the sources of every package of this repository they import.
 # bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
-# .github/scripts/ci-bazel-jobs.test.sh holds it to the go_library targets under this directory
-# outside a Go module of its own below it.
+# .github/scripts/ci-bazel-jobs.test.sh holds it to those packages' go_library targets.
 # keep
 go_srcs(
     name = "go_tree_srcs",
@@ -1609,11 +1583,10 @@ go_srcs(
     ],
 )
 
-# The non-test Go files of every package under this directory outside a Go module of its own
-# below it, whatever their build constraints, and go_tree_srcs, for the steps that read or
-# type-check the directory's packages: bazel/tree-aggregates.sh writes the list, and the
-# tree-aggregates-complete case of .github/scripts/ci-bazel-jobs.test.sh holds it to the packages
-# under this directory outside a Go module of its own below it.
+# The go_files (bazel/go/defs.bzl) of every package under this directory outside a Go module of
+# its own below it, and go_tree_srcs, for the steps that read or type-check the directory's
+# packages: bazel/tree-aggregates.sh writes the list, and the tree-aggregates-complete case of
+# .github/scripts/ci-bazel-jobs.test.sh holds it to those packages.
 # keep
 filegroup(
     name = "go_tree",
