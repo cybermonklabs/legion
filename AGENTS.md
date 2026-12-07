@@ -94,6 +94,9 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 
 - Version control is jj (Jujutsu).
 
+- Merge the base forward into a branch only as `tools/moves/README.md` says in "Carry a branch across the moves".
+  That section says to make the plain merge when no move map came in since the branch's merge base, and to carry the branch with `legion-carry` when one did.
+
 ## Documentation
 
 - `docs/testing.md`: the rules a test must follow that the code does not show.
