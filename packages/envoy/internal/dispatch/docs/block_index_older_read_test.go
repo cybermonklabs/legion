@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -434,4 +435,80 @@ func derefString(v *string) any {
 		return nil
 	}
 	return *v
+}
+
+// A retired document's typing that a save kept, versioning nothing
+// (TestTheSaveOfARetiredDocumentsTypingKeepsItAndWritesNoVersion), leaves the document's stored
+// state ahead of its latest version with no settlement pending, and no later save writes a version
+// of it. Owed a block index then - the census's batch mark (graphcensus.BlockBatchMarkStatement)
+// marks it as it marks any document - the block index must not index the typing, which no version
+// holds, as the latest version's text, and must not hold the document owed for ever either: no read
+// of it will ever be that version's text, so a pass that waits for one keeps it in the backlog that
+// every tick and the census report (owed_documents, oldest_owed_at) and reads it again on every
+// tick. After three ticks the document is no longer listed owed and the tick counts no debt, no new
+// version was written, and no block row holds the typing.
+func TestARetiredDocumentWhoseTypingNoVersionHoldsLeavesTheBlockIndexBacklog(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const typed = "Typed as the document is retired."
+	database, service := blockIndexService(t)
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	document := writeIndexedDocument(t, database, service, "retired-typing", "First paragraph cites "+olderReadMention+".\n")
+	settle(t, database, document)
+	if at := blockIndexAt(t, database, document); at == nil || *at != 1 {
+		t.Fatalf("version 1's block index stands at %v, want 1", at)
+	}
+
+	browserReplaceText(t, service, document, "First paragraph cites "+olderReadMention+".\n\n"+typed+"\n", alice)
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the retirement: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	if _, err := RetireDocument(ctx, tx, document, alice, "The test retires it."); err != nil {
+		t.Fatalf("retire the document: %v", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit the retirement: %v", err)
+	}
+	settleCurrentGeneration(t, service, document)
+	versions := func() (count int) {
+		t.Helper()
+		if err := database.Pool.QueryRow(ctx, `select count(*) from artifact_versions where artifact_id = $1`, document).Scan(&count); err != nil {
+			t.Fatalf("count the versions: %v", err)
+		}
+		return count
+	}
+	var pending int
+	if err := database.Pool.QueryRow(ctx, `select count(*) from doc_settlements_pending where artifact_id = $1`, document).Scan(&pending); err != nil {
+		t.Fatalf("read the pending settlement: %v", err)
+	}
+	live, _, err := service.TextWithBlocks(ctx, document)
+	if err != nil || !strings.Contains(live, typed) || versions() != 1 || pending != 0 {
+		t.Fatalf("after the retired save: %d version(s), %d pending settlement(s), live text %q (%v); want 1 version, none pending and the typing kept",
+			versions(), pending, live, err)
+	}
+
+	if _, err := database.Pool.Exec(ctx, graphcensus.BlockBatchMarkStatement, []string{document}, service.markingRule); err != nil {
+		t.Fatalf("mark the document owed a block index: %v", err)
+	}
+	if !listed(t, service, document) {
+		t.Fatalf("the census's mark left %s unlisted: this test proves nothing", document)
+	}
+	var tick BlockIndexTick
+	for range 3 {
+		tick = reconcileBlockIndex(t, service, "")
+	}
+	if listed(t, service, document) || tick.OwedDocuments != 0 {
+		t.Errorf("after three ticks the retired document is still owed a block index (listed: %v, the tick's owed_documents=%d, live_ahead=%d): no read of it is its latest version's text, so it stays in the backlog for ever",
+			listed(t, service, document), tick.OwedDocuments, tick.LiveAhead)
+	}
+	if got := versions(); got != 1 {
+		t.Errorf("the block index left %d versions, want the 1 the document held", got)
+	}
+	for id, excerpt := range documentBlockRows(t, database, document) {
+		if strings.Contains(excerpt, typed) {
+			t.Errorf("block row %s holds the typing no version holds, indexed as version 1's: %q", id, excerpt)
+		}
+	}
 }
