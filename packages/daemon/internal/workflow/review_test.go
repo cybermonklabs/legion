@@ -1295,7 +1295,7 @@ func TestALateDeliveredApprovalEndsAStuckRound(t *testing.T) {
 func TestARoundNoReviewDecidesTellsTheArchitect(t *testing.T) {
 	t.Parallel()
 	// testEngine's clock applies the completion at midnight; GitHub stamps each review's submission,
-	// and answerSkew bounds how far the two clocks can disagree.
+	// and record.ClockSkew bounds how far the two clocks can disagree.
 	early, late := time.Date(2026, 9, 22, 23, 59, 0, 0, time.UTC), time.Date(2026, 9, 23, 0, 0, 30, 0, time.UTC)
 	withinSkew := time.Date(2026, 9, 23, 0, 0, 5, 0, time.UTC)
 	for _, tc := range []struct {

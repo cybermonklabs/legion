@@ -236,22 +236,24 @@ type askReadResponse struct {
 }
 
 // handoffResponse is a handoff record as Dispatch answers it, its body left undecoded: Handoff's
-// callers hold a completion to who wrote which record, never to what it says.
+// callers hold a completion to who wrote which record and when, never to what it says.
 type handoffResponse struct {
-	ID       string `json:"id"`
-	IssueKey string `json:"issue_key"`
-	Phase    string `json:"phase"`
-	Version  int    `json:"version"`
-	Author   actor  `json:"author"`
+	ID        string    `json:"id"`
+	IssueKey  string    `json:"issue_key"`
+	Phase     string    `json:"phase"`
+	Version   int       `json:"version"`
+	Author    actor     `json:"author"`
+	CreatedAt time.Time `json:"created_at"`
 }
 
 func (r handoffResponse) handoff() Handoff {
 	return Handoff{
-		ID:       r.ID,
-		IssueKey: r.IssueKey,
-		Phase:    r.Phase,
-		Version:  r.Version,
-		Author:   HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
+		ID:        r.ID,
+		IssueKey:  r.IssueKey,
+		Phase:     r.Phase,
+		Version:   r.Version,
+		Author:    HandoffAuthor{Kind: r.Author.Kind, ID: r.Author.ID},
+		CreatedAt: r.CreatedAt.UTC(),
 	}
 }
 

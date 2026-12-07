@@ -9,10 +9,12 @@ import (
 
 // In a plan of several tasks a role's row with the highest entry can be another task's: here the
 // row of task c's reviewer-2, entered at 5 after the row of task a's reviewer at 3. A completion
-// of task a's reviewer whose entry no row of task a stands on, one of no entry or one a later run
-// of its step raised past, is read on task a's row, never on task c's, whose claim, record and
-// verdict the handoff would overwrite. Its control is CompletionRow's `PhaseRowOf(ofTask, role)`
-// read as `PhaseRowOf(rows, role)`, under which both completions are read on task c's row.
+// of task a's reviewer whose entry no row of task a stands on, one of no entry, one a later run of
+// its step raised past, or one task c's row stands on, is read on task a's row, never on task c's,
+// whose claim, record and verdict the handoff would overwrite. Its controls are CompletionRow's
+// `PhaseRowOf(ofTask, role)` read as `PhaseRowOf(rows, role)`, under which the first two
+// completions are read on task c's row, and its `rowOnEntry(ofTask, …)` read as
+// `rowOnEntry(rows, …)`, under which the third is.
 func TestACompletionOfOneTaskIsReadOnARowOfThatTask(t *testing.T) {
 	t.Parallel()
 	issue := Issue{Key: "LEGION-208", Project: "LEGION", Phase: phase.Implementing}
@@ -34,6 +36,7 @@ func TestACompletionOfOneTaskIsReadOnARowOfThatTask(t *testing.T) {
 	}{
 		{"a completion of no entry", 0},
 		{"a completion of an entry a later run of its step raised past", 2},
+		{"a completion of an entry another task's row stands on", 5},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -41,6 +44,39 @@ func TestACompletionOfOneTaskIsReadOnARowOfThatTask(t *testing.T) {
 			if got.StepTask != "a" || got.StepPlace != 2 || got.Entry != 3 || got.Claim != own {
 				t.Fatalf("task a's reviewer's completion of entry %d is read on the row of task %q at place %d, entry %d, claim %q; want task a's row at place 2, entry 3, claim %q",
 					tc.entry, got.StepTask, got.StepPlace, got.Entry, got.Claim, own)
+			}
+		})
+	}
+}
+
+// A role the task gives no place is read among that task's rows too, whether it works the issue's
+// phase or not: task b names no reviewer, and the reviewer's one row is task c's, so a completion
+// of task b's reviewer is read on the zero row of no step, never on task c's row now. Its control
+// is CompletionRow's two RoleRowAt calls read over every task's rows, under which both completions
+// are read on task c's row.
+func TestARoleATaskGivesNoPlaceIsReadOnNoOtherTasksRow(t *testing.T) {
+	t.Parallel()
+	second, err := claim.AgentToken("legion", "LEGION-208", "reviewer-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ofC := PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: second, StepTask: "c", StepPlace: 2, Entry: 5}
+	steps := []PlanStep{{Task: "b", Position: 1, Role: "implementer"}}
+	at := TaskPlace{Kind: PlaceStep, Position: 1}
+	for _, tc := range []struct {
+		name string
+		in   phase.Phase
+	}{
+		{"the role works the issue's phase", phase.Reviewing},
+		{"the role works another phase than the issue's", phase.Implementing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := Issue{Key: "LEGION-208", Project: "LEGION", Phase: tc.in}
+			got := CompletionRow([]PhaseRow{ofC}, issue, claim.RoleReviewer, 0, "b", at, steps, false)
+			if got.StepTask != "" || got.StepPlace != 0 || got.Entry != 0 || got.Claim != "" {
+				t.Fatalf("task b's reviewer's completion in %s is read on the row of task %q at place %d, entry %d, claim %q; want the zero row of no step",
+					tc.in, got.StepTask, got.StepPlace, got.Entry, got.Claim)
 			}
 		})
 	}

@@ -44,14 +44,17 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 	{file: "internal/record/record.go", fn: "StepWorkerOfRunning"}: {calls: 1,
 		how:  "StepWorkerAt's rule for a running step: its own row (RunningStep.RowOf, the role's row now only for a run with no plan rows), else the claim it runs as (RunsAsAgent)",
 		test: "TestStepWorkerOfRunningMatchesTheClaimOfItsPlace"},
-	// The entry fence's other steps of the worker of the row a completion reports.
-	{file: "internal/record/completion_rows.go", fn: "OtherStepsEntry"}: {calls: 2,
-		how:  "the stored claim of the completing row and of each other row of the role (WorkerClaimOfRow), both spellings of the role's own claim, counting only rows of the completing row's worker",
+	// The entry fence's other steps of the worker of the row a completion reports: that row's
+	// worker alone, whose runs RowsOfWorker reads.
+	{file: "internal/record/completion_rows.go", fn: "OtherStepsEntry"}: {calls: 1,
+		how:  "the stored claim of the completing row (WorkerClaimOfRow), both spellings of the role's own claim, whose other steps it reads among that worker's runs (RowsOfWorker)",
 		test: "TestOtherStepsEntryCountsOnlyTheSameWorkersOtherSteps"},
-	// The runs of one agent of a role: what the row of the step it enters carries (the workflow's
-	// stepRunRow), and the records a completion of it may not name again (HandoffNamedBefore).
+	// The runs of one agent of a role, the one filter of a role's rows by agent: what the row of the
+	// step it enters carries (the workflow's stepRunRow), the records a completion of it may not
+	// name again (HandoffNamedBefore, HandoffNotNew), and the other steps the entry fence holds a
+	// completion behind (OtherStepsEntry).
 	{file: "internal/record/completion_rows.go", fn: "RowsOfWorker"}: {calls: 1,
-		how:  "the stored claim of each row of the role (WorkerClaimOfRow), both spellings of the role's own claim, keeping only rows of the given worker: the claim that runs the step an entry raises, or the completing claim; every row of the role for no claim, an issue whose key names none",
+		how:  "the stored claim of each row of the role (WorkerClaimOfRow), both spellings of the role's own claim, keeping only rows of the given worker: the claim that runs the step an entry raises, the completing claim, or the worker of the completing row; every row of the role for no claim, an issue whose key names none",
 		test: "TestEachAgentOfTheReviewerIsNamedOnlyTheCommitItsOwnReviewsRead"},
 	// Readers of a running step outside the workflow.
 	{file: "internal/record/news_holders.go", fn: "PhaseHolder"}: {calls: 1, how: "the worker of the member's running step its agent runs as (StepWorkerOfRunning)",

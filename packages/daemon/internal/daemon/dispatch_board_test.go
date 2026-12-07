@@ -13,6 +13,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -202,13 +203,17 @@ func liveDispatchLabels(handed bool) []string {
 }
 
 // handoff seeds version 1 of key's handoff record of phase word, written by session, as a worker's
-// `dispatch handoff-write` leaves it, and answers its id for the completion to name.
+// `dispatch handoff-write` leaves it, and answers its id for the completion to name. Dispatch stamps
+// a record with the moment it writes it (created_at), and a completion is refused a record written
+// before the run it reports began (record.HandoffNotNew), so the seed is stamped with the wall clock
+// these proofs' daemons run on: a record seeded in a test's run is written after the entry it
+// serves was raised, as a worker's record is.
 func (b *liveDispatch) handoff(key, word, session string) string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	id := fmt.Sprintf("00000000-0000-4000-8000-%012d", len(b.handoffs)+1)
 	b.handoffs[id] = map[string]any{
-		"id": id, "issue_key": key, "phase": word, "version": 1, "created_at": "2026-10-27T00:00:00Z",
+		"id": id, "issue_key": key, "phase": word, "version": 1, "created_at": time.Now().UTC().Format(time.RFC3339Nano),
 		"author": map[string]any{"kind": "session", "id": session}, "body": "{}",
 	}
 	return id

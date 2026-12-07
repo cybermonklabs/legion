@@ -39,8 +39,8 @@ func roleRow(t *testing.T, pool *pgxpool.Pool, role claim.Role) record.PhaseRow 
 // test engine's clock reads (testEngine), at which every entry these tests raise is raised, as a
 // real review is submitted after its round's entry. No time decides whether a review moves the
 // commit the reviewer read: the entry its footer names does (workflow's review). It is within
-// answerSkew of a completion that clock applies, so it is no answer of the reviewer's to a round it
-// completed, as a review submitted before the completion is not.
+// record.ClockSkew of a completion that clock applies, so it is no answer of the reviewer's to a
+// round it completed, as a review submitted before the completion is not.
 var reviewTestedAt = time.Date(2026, 9, 23, 0, 0, 5, 0, time.UTC)
 
 // reviewAt is the review App's review of state as the reviewer posts it for the round that

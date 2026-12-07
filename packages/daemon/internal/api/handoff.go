@@ -38,8 +38,9 @@ import (
 // holds to be its pushed @- on its task's branch at origin (legion/<issue>@origin for the task
 // that holds the issue's own branch); the commit the implementer stands on for retro; and the commit
 // the merger's own completion stands on. The entry fence reads it against the head the record holds
-// (intake.BehindEntryClause). The workflow refuses a record the role already named for its previous
-// phase (HANDOFF_NOT_NEW). The implementer's completion of implementing is also held to an open
+// (intake.BehindEntryClause). The workflow refuses a record the completing agent named before, or
+// one Dispatch wrote before the run the completion reports began (HANDOFF_NOT_NEW,
+// record.HandoffNotNew). The implementer's completion of implementing is also held to an open
 // pull request on its branch at its commit, or a merged one recorded (implementationPullRequest:
 // HANDOFF_NO_PULL_REQUEST). If the task's base is a need's branch or its join branch, the open
 // pull request must be against that base (HANDOFF_PULL_REQUEST_BASE). A check report carries no
@@ -360,9 +361,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	word, writer, handoffPhase := phase.Handoff(of)
 	namesRecord := req.HandoffID != "" || req.HandoffVersion != 0
 	recordBacked := handoffPhase && writer == role && (of == issue.Phase || namesRecord)
+	// written is when Dispatch wrote the record a record-backed completion names, which its fact
+	// carries (intake.HandoffComplete.HandoffWrittenAt); zero for every other completion.
+	var written time.Time
 	switch {
 	case recordBacked:
-		if !s.handoffRecord(w, r, c.Session, issue, of, word, req) {
+		var read bool
+		if written, read = s.handoffRecord(w, r, c.Session, issue, of, word, req); !read {
 			return
 		}
 	case !handoffPhase && namesRecord:
@@ -434,15 +439,16 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		returnTo = *req.ReturnTo
 		eventID += fmt.Sprintf(":%d", returnTo)
 	}
-	// A completion naming a record its claim named before, on any row of that claim's runs
-	// (record.HandoffNamedBefore), is refused by the workflow (HANDOFF_NOT_NEW), so no pull request
-	// is read for it. The phase's last handoff is stored text, so what this completion reports is
-	// compared as the store would keep it (storetext.Text). A completion the route could not read
-	// GitHub for says so on its fact (intake.HandoffComplete.GitHubUnread), which the workflow holds
-	// to the record.
+	// A completion naming a record its claim named before, on any row of that claim's runs, or one
+	// Dispatch wrote before the run it reports began, the run on run.row's entry where that is the
+	// entry the claim serves (record.HandoffNotNew), is refused by the workflow (HANDOFF_NOT_NEW),
+	// so no pull request is read for it. The phase's last handoff is stored text, so what this
+	// completion reports is compared as the store would keep it (storetext.Text). A completion the
+	// route could not read GitHub for says so on its fact (intake.HandoffComplete.GitHubUnread),
+	// which the workflow holds to the record.
 	githubUnread := false
 	if role == claim.RoleImplementer && issue.Phase == phase.Implementing && !position.lingers {
-		named, err := record.HandoffNamedBefore(position.rows, *issue, role, grant.Claim, storetext.Text(reported))
+		named, err := record.HandoffNotNew(position.rows, run.row, *issue, role, grant.Claim, entry, storetext.Text(reported), written)
 		if err != nil {
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 			return
@@ -461,7 +467,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// refused for its rating leaves the key unspent, so the same completion, corrected, applies.
 	result, err := s.apply(r.Context(), "api", eventID, intake.HandoffComplete{Generation: serving, Issue: grant.Issue, Role: role, Claim: grant.Claim, Task: position.task,
 		Summary: req.Summary, Verdict: req.Verdict, Commit: req.Commit, GitHubUnread: githubUnread,
-		HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
+		HandoffRecord: req.HandoffID, HandoffVersion: req.HandoffVersion, HandoffWrittenAt: written, PlanRating: rating, MustRate: c.PluginContract >= PlanRatingContract,
 		ReturnTo: returnTo, Entry: entry})
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "FACT_APPLY_FAILED", "could not apply handoff fact")
@@ -531,8 +537,9 @@ func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *
 // handoffRecord reads the Dispatch handoff record a completion of issue's file-backed phase of,
 // whose handoff word is word, names, and holds it to the completion: the record must be the
 // issue's, of the phase's word, at the version reported, and written by session, the session the
-// claim registered. Every refusal is written before the fact is applied, so nothing is recorded
-// and the corrected or retried call is applied:
+// claim registered. It answers when Dispatch wrote the record (dispatch.Handoff.CreatedAt), which
+// the completion's fact carries, and whether the completion goes on. Every refusal is written
+// before the fact is applied, so nothing is recorded and the corrected or retried call is applied:
 //
 //   - HANDOFF_RECORD_REQUIRED: the completion names no record (handoffId) or no positive version.
 //   - HANDOFF_RECORD_NOT_FOUND: Dispatch has no such record (its 404, or another refusal of the id).
@@ -547,18 +554,18 @@ func returnToRefusal(req HandoffCompleteRequest, failsAStep bool, what string) *
 //
 // The claim holds session as the store keeps it (supervise's register), so the record Dispatch
 // answers is compared as the store would keep it (storetext.Strings).
-func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session string, issue *record.Issue, of phase.Phase, word string, req HandoffCompleteRequest) bool {
+func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session string, issue *record.Issue, of phase.Phase, word string, req HandoffCompleteRequest) (time.Time, bool) {
 	write := fmt.Sprintf("`dispatch handoff-write --issue %s --phase %s --body-file <file>`", issue.Key, word)
 	read := fmt.Sprintf("`dispatch handoff-read --issue %s --phase %s`", issue.Key, word)
 	if req.HandoffID == "" || req.HandoffVersion < 1 {
 		s.writeFailure(w, r, http.StatusBadRequest, "HANDOFF_RECORD_REQUIRED", fmt.Sprintf(
 			"phase %s of %s ends with its %s handoff recorded on the Dispatch issue, and this completion names no record (handoffId and a positive handoffVersion): write it with %s, then complete again; this completion changed nothing",
 			of, issue.Key, word, write))
-		return false
+		return time.Time{}, false
 	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return false
+		return time.Time{}, false
 	}
 	handoff, err := s.dispatch.Handoff(r.Context(), req.HandoffID)
 	if err != nil {
@@ -566,34 +573,34 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 			s.writeFailure(w, r, http.StatusNotFound, "HANDOFF_RECORD_NOT_FOUND", fmt.Sprintf(
 				"Dispatch has no handoff record %s (%v): name the record %s shows, or write one with %s, then complete again; this completion changed nothing",
 				req.HandoffID, err, read, write))
-			return false
+			return time.Time{}, false
 		}
 		s.log.Warn("api: read the handoff record a completion names", "issue", issue.Key, "handoff", req.HandoffID, "error", err)
 		s.writeFailure(w, r, http.StatusBadGateway, "DISPATCH_READ_FAILED", fmt.Sprintf(
 			"Dispatch did not answer the read of handoff record %s (%v): complete again once Dispatch answers; this completion changed nothing",
 			req.HandoffID, err))
-		return false
+		return time.Time{}, false
 	}
 	handoff = storetext.Strings(handoff)
 	if handoff.IssueKey != issue.Key || handoff.Phase != word || handoff.Version != req.HandoffVersion {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_RECORD_MISMATCH", fmt.Sprintf(
 			"handoff record %s is version %d of %s's %s handoff, and this completion is of %s's %s handoff at version %d: name the record %s shows; this completion changed nothing",
 			req.HandoffID, handoff.Version, handoff.IssueKey, handoff.Phase, issue.Key, word, req.HandoffVersion, read))
-		return false
+		return time.Time{}, false
 	}
 	if handoff.Author.IsSession(session) {
-		return true
+		return handoff.CreatedAt, true
 	}
 	if handoff.Author.IsSession(dispatch.DaemonSession(s.dispatchProject)) {
 		s.writeFailure(w, r, http.StatusForbidden, "HANDOFF_SESSION_MISMATCH", fmt.Sprintf(
 			"handoff record %s (%s version %d) was written by the daemon's own session %s, as a record carried from before handoffs moved to the Dispatch issue is, not by this claim's session %s: read it with %s, write it again with %s from this session, then complete naming the new record; this completion changed nothing",
 			req.HandoffID, word, handoff.Version, handoff.Author.ID, session, read, write))
-		return false
+		return time.Time{}, false
 	}
 	s.writeFailure(w, r, http.StatusForbidden, "HANDOFF_SESSION_MISMATCH", fmt.Sprintf(
 		"handoff record %s (%s version %d) was written by %s %s, not by this claim's session %s: write the handoff again with %s from this session, then complete naming the new record; this completion changed nothing",
 		req.HandoffID, word, handoff.Version, handoff.Author.Kind, handoff.Author.ID, session, write))
-	return false
+	return time.Time{}, false
 }
 
 // claimServes is the run and role's phase entry a completion from claim c of issue is of, and,
@@ -626,8 +633,9 @@ func (s *server) handoffRecord(w http.ResponseWriter, r *http.Request, session s
 // keeps such an entry's completion from being the entry before it is the held task's own entry —
 // each entry hands the role a task of its own number, and the entry fence compares the task's
 // against the row's — and, for a phase that ends with a handoff record, the workflow's
-// HANDOFF_NOT_NEW, which refuses a completion naming the record the role wrote for its previous
-// entry. Neither fence is the fallback's doing; they are the ones every completion passes.
+// HANDOFF_NOT_NEW, which refuses a completion naming a record the agent named before or one
+// written before the entry's run began (record.HandoffNotNew). Neither fence is the fallback's
+// doing; they are the ones every completion passes.
 //
 // Every other fence of the route reads what it read before. The adopted run is the issue's own
 // generation, so the stale-generation refusal and its two tails never fire for it, and the phase
@@ -744,8 +752,8 @@ func staleCompletion(issue string, current, serving uint64, pending *supervise.D
 //
 // A completion the workflow refuses whatever GitHub shows reads nothing: the route calls this only
 // for one that is not already applied (eventID, its key, read with intake.Applied), whose tree does
-// not linger and whose handoff record is not the one the implementer named for its previous phase
-// (workflow's HANDOFF_NOT_NEW). It answers whether the completion goes on, false when it wrote the
+// not linger and whose handoff record is new to the run it reports (record.HandoffNotNew, the
+// workflow's HANDOFF_NOT_NEW). It answers whether the completion goes on, false when it wrote the
 // answer, and whether it goes on with GitHub unread. Its mint and its read count as
 // handoffPullRequestCaller's (githubrate.WithCaller).
 func (s *server) implementationPullRequest(w http.ResponseWriter, r *http.Request, position completionPosition, commit, eventID string) (goesOn, unread bool) {
