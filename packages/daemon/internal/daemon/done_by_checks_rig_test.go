@@ -1402,8 +1402,10 @@ func (p doneByChecksPullRequest) url() string {
 }
 
 // answer is the pull request as GitHub's REST API answers it, the list form of a commit's pull
-// requests included: open and clean until it merges, closed and merged as merge from then on.
-func (p doneByChecksPullRequest) answer() map[string]any {
+// requests included: open and clean until it merges, closed and merged as merge from then on, on
+// base, main's head as GitHub reads it, which a reviewer's launch reviews the head against
+// (readReviewBase).
+func (p doneByChecksPullRequest) answer(base string) map[string]any {
 	answer := map[string]any{
 		"number": p.number, "title": doneByChecksTitle, "body": "", "html_url": p.url(),
 		"user": map[string]any{"login": stepRecordsPerson}, "labels": []any{map[string]any{"name": "non-task"}},
@@ -1411,7 +1413,7 @@ func (p doneByChecksPullRequest) answer() map[string]any {
 		"mergeable": true, "mergeable_state": "clean", "additions": 1, "deletions": 0,
 		"created_at": p.openedAt.UTC().Format(time.RFC3339), "updated_at": p.updatedAt.UTC().Format(time.RFC3339),
 		"head": map[string]any{"ref": p.branch, "sha": p.head, "repo": map[string]any{"full_name": liveRepo}},
-		"base": map[string]any{"ref": "main", "repo": map[string]any{"full_name": liveRepo}},
+		"base": map[string]any{"ref": "main", "sha": base, "repo": map[string]any{"full_name": liveRepo}},
 	}
 	if p.merged {
 		merged := p.mergedAt.UTC().Format(time.RFC3339)
@@ -1650,7 +1652,7 @@ func (g *doneByChecksGitHub) pullsRoute(w http.ResponseWriter, r *http.Request) 
 		if state == "open" && pull.merged || state == "closed" && !pull.merged || named && pull.branch != branch {
 			continue
 		}
-		listed = append(listed, pull.answer())
+		listed = append(listed, pull.answer(g.refs["main"]))
 	}
 	g.mu.Unlock()
 	g.write(w, http.StatusOK, listed)
@@ -1662,7 +1664,10 @@ func (g *doneByChecksGitHub) pullRequestRoute(w http.ResponseWriter, r *http.Req
 		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
 		return
 	}
-	g.write(w, http.StatusOK, pull.answer())
+	g.mu.Lock()
+	base := g.refs["main"]
+	g.mu.Unlock()
+	g.write(w, http.StatusOK, pull.answer(base))
 }
 
 // pullCommits is the pull request's one commit, its head, written when it opened.
@@ -1738,7 +1743,7 @@ func (g *doneByChecksGitHub) commitPulls(w http.ResponseWriter, r *http.Request)
 	listed := []any{}
 	for _, number := range g.opened {
 		if pull := g.pulls[number]; sha == pull.head || pull.merged && sha == pull.merge {
-			listed = append(listed, pull.answer())
+			listed = append(listed, pull.answer(g.refs["main"]))
 		}
 	}
 	g.mu.Unlock()
