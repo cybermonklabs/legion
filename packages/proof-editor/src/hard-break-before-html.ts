@@ -49,14 +49,16 @@ const PAST_ANY_BLOCK = "    ";
 const UNNAMED_BLOCK_START = /^<(?:!--|\?|![A-Za-z]|!\[CDATA\[)/;
 /** Type 1: an opening tag of a raw name, ended by a space, a tab, a line ending, `>` or the end. */
 const RAW_BLOCK_START = new RegExp(`^<(?:${htmlRawNames.join("|")})(?:[\\t\\n\\r >]|$)`, "i");
-/** Type 6: an opening or closing tag of a block-level name, ended so or by `/>`. */
+/** Type 6: an opening or closing tag of a block-level name, ended so or by `/>`. Go's reader keeps
+ *  goldmark's block parser, whose list of block-level names holds `meta` beyond micromark's: it
+ *  opens a block of type 6 on `meta` as well, and refuses it. */
 const NAMED_BLOCK_START = new RegExp(
-  `^</?(?:${htmlBlockNames.join("|")})(?:[\\t\\n\\r >]|/>|$)`,
+  `^</?(?:${[...htmlBlockNames, "meta"].join("|")})(?:[\\t\\n\\r >]|/>|$)`,
   "i"
 );
 
-/** Whether `html`, at the start of a paragraph's line, opens a block of HTML of types 1 to 6,
- *  which ends the paragraph. */
+/** Whether `html`, at the start of a paragraph's line, opens a block of HTML of types 1 to 6 in
+ *  either reader, which ends the paragraph. */
 function interruptsParagraph(html: string): boolean {
   return (
     UNNAMED_BLOCK_START.test(html) || RAW_BLOCK_START.test(html) || NAMED_BLOCK_START.test(html)

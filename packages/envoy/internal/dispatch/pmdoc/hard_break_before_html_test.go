@@ -8,11 +8,13 @@ import "testing"
 // browser editor's engine both read it back as that tree, the break kept. Each tree is the reading
 // of the text, a hard break and the complete tag `<i>a</i>`, at the top level, in a bullet list
 // item and in a quote, and that reading with its paragraph's first html node holding a comment or
-// a `<div>` instead and no node after it. A complete tag of an inline name opens a block of HTML of
-// kind 7, which interrupts no paragraph, so both writers write it at the start of the line after
-// the break. A comment or a `<div>` there opens a block of HTML of kind 2 or 6, which does
-// interrupt one. Both writers write such HTML four columns past the paragraph's content, where
-// no block opens, so the line stays the paragraph's.
+// a `<div>` instead and no node after it, or at the top level a `meta` tag (`<meta>`, `<META>`,
+// `<meta name="a">`). A complete tag of an inline name opens a block of HTML of kind 7, which
+// interrupts no paragraph, so both writers write it at the start of the line after the break. A
+// comment or a `<div>` there opens a block of HTML of kind 2 or 6, which does interrupt one, and
+// so does a `meta` tag to Go's reader, which keeps goldmark's block parser, whose list of
+// block-level names holds `meta` where the engine's does not. Both writers write such HTML four
+// columns past the paragraph's content, where no block opens, so the line stays the paragraph's.
 //
 // The same trees with the text `x\` before the break, and the reading of `x\`, a hard break and the
 // text `y`, stand at the top level too. There the text's backslash is written escaped, and a
@@ -27,6 +29,9 @@ func TestBothWritersKeepAHardBreakBeforeInlineHTML(t *testing.T) {
 		{"a complete tag at the top level", "x\\\n<i>a</i>\n", "", "x\\\n<i>a</i>\n", "x\\\n<i>a</i>\n"},
 		{"a comment at the top level", "x\\\n<i>a</i>\n", "<!-- c -->", "x\\\n    <!-- c -->\n", "x\\\n    <!-- c -->\n"},
 		{"a block-level tag at the top level", "x\\\n<i>a</i>\n", "<div>", "x\\\n    <div>\n", "x\\\n    <div>\n"},
+		{"a meta tag at the top level", "x\\\n<i>a</i>\n", "<meta>", "x\\\n    <meta>\n", "x\\\n    <meta>\n"},
+		{"an upper-case meta tag at the top level", "x\\\n<i>a</i>\n", "<META>", "x\\\n    <META>\n", "x\\\n    <META>\n"},
+		{"a meta tag with an attribute at the top level", "x\\\n<i>a</i>\n", "<meta name=\"a\">", "x\\\n    <meta name=\"a\">\n", "x\\\n    <meta name=\"a\">\n"},
 		{"a complete tag in a bullet list item", "- x\\\n  <i>a</i>\n", "", "- x\\\n  <i>a</i>\n", "* x\\\n  <i>a</i>\n"},
 		{"a comment in a bullet list item", "- x\\\n  <i>a</i>\n", "<!-- c -->", "- x\\\n      <!-- c -->\n", "* x\\\n      <!-- c -->\n"},
 		{"a block-level tag in a bullet list item", "- x\\\n  <i>a</i>\n", "<div>", "- x\\\n      <div>\n", "* x\\\n      <div>\n"},
