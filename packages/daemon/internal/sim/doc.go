@@ -14,4 +14,9 @@
 // pass, in the same instant: the admission rule says which slots come back and which issues of
 // the line start, the priority rule orders that line, and the merge rule says what each
 // repository's merge queue does next.
+//
+// Under capacity mode (Options.Capacity) a run also plays arrival copies of a recorded cohort's
+// ready pull requests through GitHub's merge queue: each copy is an entry of its own that touches
+// no issue, each group of a simulated mode ends when the job model resolves it on the run's own
+// clock, and each transition is kept, in order, as a record of the run (CapacityReport).
 package sim

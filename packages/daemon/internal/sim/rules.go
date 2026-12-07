@@ -217,6 +217,19 @@ type QueueEntry struct {
 	RecordedExited  time.Time
 	RecordedMerged  bool
 	RecordedCause   string
+	// Copy is the arrival copy the entry is under capacity mode (Options.Capacity), "" for a
+	// pull request's own stay. A copy's PullRequest is a handle of its own below zero, so no pull
+	// request's number reaches it, Stay names the copy's stay, Arrived is the copy's ready
+	// arrival, from which on the entries the queue merges are its conflict questions, and Source
+	// is the number of the pull request it copies.
+	Copy    string
+	Stay    string
+	Arrived time.Time
+	Source  int
+	// Playback asks the rule to play the stay as the record shows it, as it plays another
+	// project's entry: a recorded stay a capacity run keeps beside its copies, and each stay of a
+	// recorded_schedule run.
+	Playback bool
 }
 
 // QueuePull is what a merge rule reads of one pull request of the queue's repository at the
@@ -313,6 +326,8 @@ type Queue struct {
 	Run func() (time.Duration, bool)
 	// Draw is the run's source of merge draws, on a stream of its own.
 	Draw *rand.Rand
+	// Capacity is what a rule reads of the queue under capacity mode, nil in every other run.
+	Capacity *QueueCapacity
 }
 
 // MergeOutcome is one entry leaving a queue: which, whether it merged, and what ended its stay.
@@ -341,6 +356,10 @@ type MergeStep struct {
 	// reads the rule again at the moment the work of any of them moves. The last step's Watch
 	// stands until the next step.
 	Watch []int
+	// Groups is each change the step made to the groups of a queue under capacity mode, in the
+	// order it made them, and Jumps each jump the step read from the record's exit order.
+	Groups []GroupChange
+	Jumps  []InferredJump
 }
 
 // MergeRule decides what enters a merge queue, the groups it builds and the order it merges in.

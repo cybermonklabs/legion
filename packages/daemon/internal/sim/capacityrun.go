@@ -1,0 +1,974 @@
+package sim
+
+import (
+	"cmp"
+	"fmt"
+	"math/rand/v2"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
+)
+
+// This file is a capacity run's queue (Options.Capacity): its copies, each a queue entry of its
+// own under a handle below zero, which touches no issue of the window; the transitions that remove
+// a copy, each keeping its own cause; the re-entry of a removed copy; the conflict questions of
+// its groups; and the job model that ends each group, all on the run's own clock.
+
+// passCapacity is a fact of a capacity run's own (capacityWake): a copy's ready arrival, an offer
+// of one of its stays, a source push or a source's recorded dequeue that removes it, a wake the
+// job model asked for, and a recorded group of a recorded_schedule copy. It comes after the work's
+// own ends and ready marks of its instant and before the merge queue's own facts there
+// (kindOrder), so the queue's step of that instant reads it; the pass that follows one, where an
+// entry of a pull request moved, is the merge queue's (PassMerge).
+const passCapacity PassKind = "capacity"
+
+// capacityWakeKind is what a fact of a capacity run's own is.
+type capacityWakeKind int
+
+const (
+	wakeArrival capacityWakeKind = iota
+	wakeOffer
+	wakePush
+	wakeDequeue
+	wakeJobs
+	wakeRecordedGroup
+)
+
+// capacityWake is one fact of a capacity run's own: its kind, the copy it is of, the stay it
+// offers or dequeues (or whose recorded group it plays), the head a push moves the source to, the
+// removal ordinal a dequeue stands for or the place of a recorded group in the record, and the
+// recorded group with whether this is its end.
+type capacityWake struct {
+	kind    capacityWakeKind
+	copy    *copyRun
+	entry   *queueEntry
+	head    string
+	ordinal int
+	group   window.MergeGroup
+	end     bool
+}
+
+// jobsWake is every wake the job model asks for, which is of no copy.
+var jobsWake = &capacityWake{kind: wakeJobs}
+
+// capacityRun is what a run under capacity mode keeps beside its issues and queues: its input,
+// the seed its keyed draws read, its report, its copies in arrival order and by handle, the pull
+// requests they copy by repository, the answer to each conflict question and how often each was
+// given again, each group the queue built for a copy, the group_replaced record of each group not
+// yet replaced by a new one, the moments the job model asked to be woken at, the copies one step
+// of the merge rule let in and took out, and how many draws of each model it made.
+type capacityRun struct {
+	opts       CapacityOptions
+	seed       uint64
+	report     CapacityReport
+	copies     []*copyRun
+	byHandle   map[int]*copyRun
+	selected   map[string]map[int]bool
+	decided    map[string]bool
+	reused     map[string]int
+	groups     map[string]*groupRun
+	replaced   map[string]int
+	jobWakes   map[int64]bool
+	entered    []*queueEntry
+	left       []leftEntry
+	jobDraws   int
+	modelDraws int
+	waitDraws  int
+}
+
+// groupRun is one group the queue built for a copy: its repository, the copy and stay, whether
+// its jobs resolved it, and whether the queue ended it.
+type groupRun struct {
+	repo     string
+	copy     *copyRun
+	stay     string
+	resolved bool
+	ended    bool
+}
+
+// leftEntry is one copy's stay a step of the merge rule ended, and how.
+type leftEntry struct {
+	entry   *queueEntry
+	outcome MergeOutcome
+}
+
+// copyRun is one arrival copy as the run runs it: its arrival, its handle, the source pull
+// request and its source class, the source head it stands on now, the source's recorded removals
+// and its terminal state at the window's end, how many stays it began and how many removals it
+// had, the stay it stands in, whether it is over (merged or abandoned for good), and the input it
+// lacked where its re-entry could not be decided.
+type copyRun struct {
+	arrival    CapacityArrival
+	handle     int
+	source     *window.PullRequest
+	class      SourceClass
+	head       string
+	removals   []sourceRemoval
+	terminal   string
+	terminalAt time.Time
+	stays      int
+	removed    int
+	current    *queueEntry
+	over       bool
+	incomplete string
+}
+
+// sourceRemoval is one recorded removal of a source pull request: the stay it ended, its class,
+// and the source's next entry after it, the zero time for none.
+type sourceRemoval struct {
+	stay  window.QueueStay
+	class raw.RemovalClass
+	next  time.Time
+}
+
+// sourcePR is the copy's source_pr_id: its repository and number.
+func (c *copyRun) sourcePR() string {
+	return c.arrival.Repo + "#" + strconv.Itoa(c.arrival.PullRequest)
+}
+
+// simHead is the copy's simulated head, in a namespace of copies apart from every pull request's
+// head: two copies of one source never share one, and a source push gives the copy a new one.
+func (c *copyRun) simHead() string {
+	return "copy:" + c.arrival.ID + "@" + c.head
+}
+
+// newCapacityRun reads a run's capacity input, which readCapacity accepted: each copy, in
+// arrival order with its handle, its source and source class, its source's recorded removals from
+// its ready second on and the source's terminal state at the window's end, the pull requests the
+// copies are of, the predecessor links the copies drop, and whether the rule reads jumps.
+func newCapacityRun(w window.Window, opts Options, rule CapacityRule) *capacityRun {
+	c := &capacityRun{
+		opts: *opts.Capacity, seed: opts.Seed,
+		byHandle: map[int]*copyRun{}, selected: map[string]map[int]bool{}, decided: map[string]bool{},
+		reused: map[string]int{}, groups: map[string]*groupRun{}, replaced: map[string]int{}, jobWakes: map[int64]bool{},
+	}
+	c.report.Mode, c.report.Scenario = c.opts.Mode, c.opts.Scenario
+	c.report.JumpInference.Enabled, c.report.JumpInference.Reason = rule.JumpInference(c.opts.Mode)
+	c.report.Conflicts.ByReason = map[string]int{}
+	c.report.Conflicts.BySource = map[ConflictSource]int{}
+	arrivals := slices.Clone(c.opts.Arrivals)
+	slices.SortStableFunc(arrivals, func(a, b CapacityArrival) int {
+		return cmp.Or(a.ReadyAt.Compare(b.ReadyAt), cmp.Compare(a.ID, b.ID))
+	})
+	end := w.End()
+	for place, arrival := range arrivals {
+		source := sourceOf(w, arrival)
+		cp := &copyRun{
+			arrival: arrival, handle: -(place + 1), source: source, class: sourceClassOf(source),
+			head: arrival.Head, removals: sourceRemovals(source, arrival.ReadyAt),
+		}
+		cp.terminal, cp.terminalAt = sourceTerminal(source, end)
+		c.copies = append(c.copies, cp)
+		c.byHandle[cp.handle] = cp
+		if c.selected[arrival.Repo] == nil {
+			c.selected[arrival.Repo] = map[int]bool{}
+		}
+		c.selected[arrival.Repo][arrival.PullRequest] = true
+		// A copy inherits no explicit merge order of its source's issue: each link is dropped,
+		// and counted.
+		if in := w.Issues[source.Issue]; in != nil {
+			c.report.DroppedPredecessorLinks += len(in.Predecessors)
+		}
+	}
+	c.report.ReEntry.Originals = map[string]map[SourceClass]map[raw.RemovalClass]int{}
+	for repo := range c.selected {
+		for class, byRemoval := range c.opts.ReEntry[repo] {
+			if c.report.ReEntry.Originals[repo] == nil {
+				c.report.ReEntry.Originals[repo] = map[SourceClass]map[raw.RemovalClass]int{}
+			}
+			counts := map[raw.RemovalClass]int{}
+			for removal, waits := range byRemoval {
+				counts[removal] = len(waits)
+			}
+			c.report.ReEntry.Originals[repo][class] = counts
+		}
+	}
+	return c
+}
+
+// sourceRemovals is each recorded removal of the source from its ready second on, in order: a
+// stay that ended in no merge, with the source's next entry after it.
+func sourceRemovals(pull *window.PullRequest, readyAt time.Time) []sourceRemoval {
+	var out []sourceRemoval
+	for at, stay := range pull.QueueStays {
+		class := removalClass(stay.ExitCause)
+		if stay.Entered.Before(readyAt) || stay.Merged || class == raw.RemovalMerged || stay.Exited.IsZero() {
+			continue
+		}
+		removal := sourceRemoval{stay: stay, class: class}
+		if at+1 < len(pull.QueueStays) {
+			removal.next = pull.QueueStays[at+1].Entered
+		}
+		out = append(out, removal)
+	}
+	return out
+}
+
+// readCopies puts each copy's facts on the heap: its ready arrival, at the window's start for a
+// copy carried in, and, in a simulated mode, each push of its source after the source's ready
+// second, at the same offset from the copy's arrival, which is that ready second; a push before
+// the window's start is the head the copy stands on there. A recorded_schedule copy's stays are
+// its source's own (readRecordedStays). The opening snapshot names the copies carried in and the
+// recorded stays standing at the start.
+func (r *run) readCopies() {
+	c := r.capacity
+	snapshot := &SnapshotRecord{}
+	for _, cp := range c.copies {
+		at := cp.arrival.ReadyAt
+		if at.Before(r.w.From) {
+			at = r.w.From
+			snapshot.Copies = append(snapshot.Copies, cp.arrival.ID)
+		}
+		r.schedule(event{at: at, kind: passCapacity, repo: cp.arrival.Repo, capacity: &capacityWake{kind: wakeArrival, copy: cp}})
+		if c.opts.Mode == ModeRecordedSchedule {
+			r.readRecordedStays(cp)
+			continue
+		}
+		for _, head := range cp.source.Heads {
+			switch {
+			case !head.At.After(cp.arrival.ReadyAt) || head.SHA == cp.arrival.Head:
+			case head.At.Before(r.w.From):
+				cp.head = head.SHA
+			default:
+				r.schedule(event{at: head.At, kind: passCapacity, repo: cp.arrival.Repo, capacity: &capacityWake{kind: wakePush, copy: cp, head: head.SHA}})
+			}
+		}
+	}
+	for _, stay := range c.report.RetainedStays {
+		if stay.Entered.Before(r.w.From) {
+			snapshot.Stays = append(snapshot.Stays, stay.Repo+"#"+strconv.Itoa(stay.PullRequest))
+		}
+	}
+	c.emit(CapacityEvent{Kind: EventOpeningSnapshot, At: r.w.From, Provenance: ProvenanceBoundary, Snapshot: snapshot})
+}
+
+// readRecordedStays puts each recorded stay of a recorded_schedule copy's source from its ready
+// second on before the queue at the moment the record shows it entering, played as the record
+// shows it (QueueEntry.Playback); a stay standing at the window's start enters there.
+func (r *run) readRecordedStays(cp *copyRun) {
+	for _, stay := range cp.source.QueueStays {
+		if stay.Entered.Before(cp.arrival.ReadyAt) || (!stay.Exited.IsZero() && !stay.Exited.After(r.w.From)) {
+			continue
+		}
+		entry := r.newCopyEntry(cp)
+		entry.playback = true
+		entry.recEntered, entry.recExited, entry.merged, entry.cause = stay.Entered, stay.Exited, stay.Merged, stay.ExitCause
+		at := stay.Entered
+		if at.Before(r.w.From) {
+			entry.standing, at = true, r.w.From
+		}
+		r.schedule(event{at: at, kind: passCapacity, repo: cp.arrival.Repo, capacity: &capacityWake{kind: wakeOffer, copy: cp, entry: entry}})
+	}
+}
+
+// newCopyEntry is the copy's next stay: an entry of its own handle and no issue, so neither its
+// entry nor its removal touches an issue of the window, with no wait of the queue signal.
+func (r *run) newCopyEntry(cp *copyRun) *queueEntry {
+	cp.stays++
+	return &queueEntry{
+		repo: cp.arrival.Repo, pullRequest: cp.handle, copy: cp,
+		stayID: cp.arrival.ID + "/s" + strconv.Itoa(cp.stays), counted: true, wait: -1,
+	}
+}
+
+// applyCapacity does what a fact of the capacity run's own says, and answers whether an entry of
+// a pull request moved, which asks for a pass: a copy's moves touch no issue.
+func (r *run) applyCapacity(ev event) bool {
+	c, wake := r.capacity, ev.capacity
+	cp := wake.copy
+	switch wake.kind {
+	case wakeArrival:
+		c.emit(CapacityEvent{
+			Kind: EventReadyArrival, At: r.now, RecordedAt: cp.arrival.ReadyAt, Provenance: ProvenanceRecorded,
+			Repo: cp.arrival.Repo, Copy: cp.arrival.ID,
+			Arrival: &ArrivalRecord{
+				SourcePR: cp.sourcePR(), SourceHead: cp.arrival.Head, SourceClass: cp.class,
+				ReadyAt: cp.arrival.ReadyAt, ManifestEntry: cp.arrival.ID,
+			},
+		})
+		if c.opts.Mode == ModeRecordedSchedule {
+			return false
+		}
+		return r.offerEntry(r.newCopyEntry(cp))
+	case wakeOffer:
+		return r.offerEntry(wake.entry)
+	case wakePush:
+		cp.head = wake.head
+		if cp.current == nil {
+			return false
+		}
+		return r.removeCopy(cp, raw.RemovalHeadPushed)
+	case wakeDequeue:
+		// The dequeue stands for the copy's removal of its ordinal in the stay it was armed in;
+		// a copy that left that stay another way has had that removal.
+		if cp.current != wake.entry || cp.removed+1 != wake.ordinal {
+			return false
+		}
+		return r.removeCopy(cp, raw.RemovalDequeued)
+	case wakeJobs:
+		delete(c.jobWakes, ev.at.UnixNano())
+		c.opts.Jobs.Wake(jobClock{run: r})
+		return r.stepPending()
+	case wakeRecordedGroup:
+		r.recordedGroup(wake)
+	}
+	return false
+}
+
+// removeCopy brings the removal of a standing copy, with its cause, to its queue's rule.
+func (r *run) removeCopy(cp *copyRun, cause raw.RemovalClass) bool {
+	queue := r.queues[cp.arrival.Repo]
+	queue.removals = append(queue.removals, CopyRemoval{PullRequest: cp.handle, Cause: cause})
+	return r.stepQueue(queue)
+}
+
+// stepPending asks the rule of each queue that the job model brought a resolution what the
+// queue does now.
+func (r *run) stepPending() bool {
+	moved := false
+	for _, name := range r.repos {
+		if queue := r.queues[name]; queue.pending() {
+			moved = r.stepQueue(queue) || moved
+		}
+	}
+	return moved
+}
+
+// pending says whether the run's clock brought the queue a removal or a resolution its rule has
+// not read yet.
+func (q *queueRun) pending() bool {
+	return len(q.removals) > 0 || len(q.resolutions) > 0
+}
+
+// queueCapacity is what the queue's rule reads under capacity mode at this step: what the run's
+// clock brought it since its last step, and the run's answers to its copies' conflict questions.
+func (r *run) queueCapacity(queue *queueRun) *QueueCapacity {
+	queue.capacity = QueueCapacity{
+		Mode: r.capacity.opts.Mode, Removals: queue.removals, Resolutions: queue.resolutions,
+		Conflicts: copyConflicts{run: r, repo: queue.repo},
+	}
+	return &queue.capacity
+}
+
+// capacityStep records what one step of the rule did to the copies of a queue, in its order:
+// each copy that entered and the jump the rule read of it, each change to the groups, which
+// starts or ends a group's jobs, and each copy's stay that ended, with its re-entry. The rule
+// has read what the run's clock brought the queue, which the run lets go of.
+func (r *run) capacityStep(queue *queueRun, step MergeStep) {
+	c := r.capacity
+	queue.removals, queue.resolutions = queue.removals[:0], queue.resolutions[:0]
+	for _, entry := range c.entered {
+		r.copyEntered(entry)
+		for _, jump := range step.Jumps {
+			if jump.PullRequest == entry.pullRequest {
+				r.copyJumped(entry, jump)
+			}
+		}
+	}
+	c.entered = c.entered[:0]
+	for _, change := range step.Groups {
+		r.groupChanged(queue, change)
+	}
+	for _, each := range c.left {
+		r.copyLeft(each.entry, each.outcome)
+	}
+	c.left = c.left[:0]
+}
+
+// copyEntered records a copy's entry into its queue. In a simulated mode, a removal of the
+// source's that has the ordinal the copy's next removal will have and that the record shows as
+// a dequeue arms that dequeue at its offset from the start of the source's stay; a
+// recorded_schedule copy plays its recorded groups instead (readRecordedGroups).
+func (r *run) copyEntered(entry *queueEntry) {
+	c, cp := r.capacity, entry.copy
+	cp.current = entry
+	ev := CapacityEvent{
+		Kind: EventQueueEntered, At: r.now, Provenance: ProvenanceSimulated, Repo: cp.arrival.Repo, Copy: cp.arrival.ID,
+		Stay: &StayRecord{
+			Stay: entry.stayID, SourcePR: cp.sourcePR(), SourceHead: cp.head, SourceClass: cp.class,
+			SettingsFrom: r.settingsFrom(cp.arrival.Repo),
+		},
+	}
+	if c.opts.Mode == ModeRecordedSchedule {
+		ev.RecordedAt, ev.Provenance = entry.recEntered, ProvenanceRecorded
+		c.emit(ev)
+		r.readRecordedGroups(entry)
+		return
+	}
+	c.emit(ev)
+	ordinal := cp.removed + 1
+	if ordinal <= len(cp.removals) && cp.removals[ordinal-1].class == raw.RemovalDequeued {
+		stay := cp.removals[ordinal-1].stay
+		r.schedule(event{
+			at: entry.entered.Add(stay.Exited.Sub(stay.Entered)), kind: passCapacity, repo: cp.arrival.Repo,
+			capacity: &capacityWake{kind: wakeDequeue, copy: cp, entry: entry, ordinal: ordinal},
+		})
+	}
+}
+
+// readRecordedGroups puts each group the record shows the source building in the stay a
+// recorded_schedule copy plays on the heap, at its recorded start and end.
+func (r *run) readRecordedGroups(entry *queueEntry) {
+	cp := entry.copy
+	for place, group := range r.w.Repositories[cp.arrival.Repo].MergeGroups {
+		if group.PullRequest != cp.source.Number || group.Start.IsZero() || group.Start.Before(entry.recEntered) ||
+			(!entry.recExited.IsZero() && !group.Start.Before(entry.recExited)) {
+			continue
+		}
+		created := &capacityWake{kind: wakeRecordedGroup, copy: cp, entry: entry, group: group, ordinal: place}
+		r.schedule(event{at: group.Start, kind: passCapacity, repo: cp.arrival.Repo, capacity: created})
+		if group.End.After(group.Start) {
+			ended := *created
+			ended.end = true
+			r.schedule(event{at: group.End, kind: passCapacity, repo: cp.arrival.Repo, capacity: &ended})
+		}
+	}
+}
+
+// recordedGroup records the start or the end of a recorded group a recorded_schedule copy plays.
+// Its start is the record's workflow start, not an observed creation, which its timing says.
+func (r *run) recordedGroup(wake *capacityWake) {
+	cp := wake.copy
+	record := &GroupRecord{
+		Group: wake.entry.stayID + "/rg" + strconv.Itoa(wake.ordinal), Stay: wake.entry.stayID,
+		Members: []string{cp.arrival.ID}, Timing: "recorded_workflow_start",
+	}
+	ev := CapacityEvent{
+		Kind: EventGroupCreated, At: r.now, RecordedAt: wake.group.Start, Provenance: ProvenanceRecorded,
+		Repo: cp.arrival.Repo, Copy: cp.arrival.ID, Group: record,
+	}
+	if wake.end {
+		ev.Kind, ev.RecordedAt, record.Timing = EventGroupChecksCompleted, wake.group.End, ""
+		record.Outcome = "failed"
+		if strings.EqualFold(wake.group.Conclusion, "success") {
+			record.Outcome = "passed"
+		}
+	}
+	r.capacity.emit(ev)
+}
+
+// copyJumped records a jump the rule read of a copy's stay from the record's exit order: GitHub
+// records no jump, so its actor and recorded moment are nil, and its evidence is the exit order.
+func (r *run) copyJumped(entry *queueEntry, jump InferredJump) {
+	cp := entry.copy
+	r.capacity.emit(CapacityEvent{
+		Kind: EventJump, At: r.now, Provenance: ProvenanceRecorded, Repo: cp.arrival.Repo, Copy: cp.arrival.ID,
+		Jump: &JumpRecord{
+			Stay: entry.stayID, Source: "inferred", From: jump.From, To: jump.To,
+			StayEntered: entry.recEntered, StayExited: entry.recExited, Evidence: jump.Over,
+		},
+	})
+}
+
+// groupChanged records a change the rule made to a group of a copy, and tells the job model: a
+// created group starts its jobs with the settings in force frozen, and a group merged, replaced
+// or removed ends them once. A replaced group's record names the group that replaces it once the
+// rule builds that one.
+func (r *run) groupChanged(queue *queueRun, change GroupChange) {
+	c := r.capacity
+	cp := c.byHandle[change.PullRequest]
+	if cp == nil {
+		return
+	}
+	g := c.groups[change.Group]
+	stay := ""
+	switch {
+	case g != nil:
+		stay = g.stay
+	case cp.current != nil:
+		stay = cp.current.stayID
+	}
+	record := &GroupRecord{Group: change.Group, Stay: stay, Reason: change.Reason}
+	ev := CapacityEvent{Kind: change.Kind, At: r.now, Provenance: ProvenanceSimulated, Repo: queue.repo, Copy: cp.arrival.ID, Group: record}
+	clock := jobClock{run: r}
+	switch change.Kind {
+	case EventGroupCreated:
+		record.Members = append(r.memberIDs(queue.repo, change.Ahead), cp.arrival.ID)
+		record.Replaces, record.Settings = change.Replaces, r.queueSettings(queue.repo)
+		if at, held := c.replaced[change.Replaces]; held {
+			c.report.Events[at].Group.Replacement = change.Group
+			delete(c.replaced, change.Replaces)
+		}
+		c.emit(ev)
+		c.groups[change.Group] = &groupRun{repo: queue.repo, copy: cp, stay: stay}
+		c.opts.Jobs.GroupCreated(JobGroup{
+			ID: change.Group, Repo: queue.repo, Copy: cp.arrival.ID, Stay: stay,
+			Members: record.Members, Created: r.now, Settings: record.Settings,
+		}, clock)
+		return
+	case EventGroupReplaced:
+		c.replaced[change.Group] = c.emit(ev)
+	case EventGroupMerged:
+		record.Merged, record.TargetBranch = []string{cp.arrival.ID}, r.w.Repositories[queue.repo].BaseBranch
+		c.emit(ev)
+	default:
+		c.emit(ev)
+	}
+	if g != nil && !g.ended {
+		g.ended = true
+		c.opts.Jobs.GroupEnded(change.Group, change.Reason, clock)
+	}
+}
+
+// memberIDs names the entries a group stands on: a copy by its identity, a pull request by its
+// repository and number.
+func (r *run) memberIDs(repo string, handles []int) []string {
+	members := make([]string, 0, len(handles)+1)
+	for _, handle := range handles {
+		if cp := r.capacity.byHandle[handle]; cp != nil {
+			members = append(members, cp.arrival.ID)
+			continue
+		}
+		members = append(members, repo+"#"+strconv.Itoa(handle))
+	}
+	return members
+}
+
+// copyLeft records the end of a copy's stay and decides its re-entry. A merge ends the copy. A
+// removal keeps the cause its transition gave (run_cause) and is numbered among the copy's own
+// removals; in a simulated mode the n-th removal matches the source's n-th recorded removal only
+// where both are of one class that is not unknown. A match re-enters after the recorded gap to
+// the source's next entry; a match with no later entry abandons the copy for good where the
+// source merged or closed before the window's end, draws a wait where the source stood open
+// there, which is censored, and is incomplete where the record holds neither; a nonmatch draws a
+// wait (drawWait). A recorded_schedule copy's next stay is its source's next recorded stay.
+func (r *run) copyLeft(entry *queueEntry, outcome MergeOutcome) {
+	c, cp := r.capacity, entry.copy
+	if cp.current == entry {
+		cp.current = nil
+	}
+	record := &StayRecord{
+		Stay: entry.stayID, SourcePR: cp.sourcePR(), SourceHead: cp.head, SourceClass: cp.class,
+		SettingsFrom: r.settingsFrom(cp.arrival.Repo),
+	}
+	ev := CapacityEvent{Kind: EventQueueStayEnded, At: r.now, Provenance: ProvenanceSimulated, Repo: cp.arrival.Repo, Copy: cp.arrival.ID, Stay: record}
+	recorded := c.opts.Mode == ModeRecordedSchedule
+	if recorded {
+		ev.Provenance, ev.RecordedAt = ProvenanceRecorded, entry.recExited
+	}
+	if outcome.Merged {
+		record.Reason = OutcomeMerged
+		c.emit(ev)
+		r.copyOver(cp, OutcomeRecord{Outcome: OutcomeMerged})
+		return
+	}
+	cp.removed++
+	c.report.ReEntry.Removals++
+	record.Reason, record.RemovalIndex, record.RunCause = "removed", cp.removed, removalClass(outcome.Cause)
+	record.SourceTerminalState, record.SourceTerminalAt = cp.terminal, cp.terminalAt
+	if recorded {
+		r.recordedReEntry(cp, entry, record)
+	} else {
+		r.decideReEntry(cp, record)
+	}
+	if record.ReEntryOrigin == ReEntryIncomplete {
+		c.report.ReEntry.Incomplete++
+		c.report.Incomplete = append(c.report.Incomplete, entry.stayID+": "+cp.incomplete)
+	}
+	if !recorded && record.ReEntryAllowed {
+		if at := r.now.Add(record.ReEntryDelay); at.Before(r.end) {
+			next := r.newCopyEntry(cp)
+			record.ReplacementStay = next.stayID
+			r.schedule(event{at: at, kind: passCapacity, repo: cp.arrival.Repo, capacity: &capacityWake{kind: wakeOffer, copy: cp, entry: next}})
+		}
+	}
+	c.emit(ev)
+	if record.ReEntryOrigin == ReEntryAbandoned {
+		r.copyOver(cp, OutcomeRecord{
+			Outcome: OutcomeAbandoned, Reason: "the source has no entry after its matched removal",
+			TerminalState: cp.terminal, TerminalAt: cp.terminalAt,
+		})
+	}
+}
+
+// decideReEntry decides a simulated copy's re-entry after its removal (copyLeft).
+func (r *run) decideReEntry(cp *copyRun, record *StayRecord) {
+	c := r.capacity
+	var source *sourceRemoval
+	if cp.removed <= len(cp.removals) {
+		source = &cp.removals[cp.removed-1]
+		record.SourceRecordedCause, record.SourceCauseClass = source.stay.ExitCause, source.class
+		record.SourceRemovalID = record.SourcePR + "/removal/" + strconv.Itoa(cp.removed)
+	}
+	record.Matched = source != nil && source.class == record.RunCause && source.class != raw.RemovalUnknown
+	if record.Matched {
+		c.report.ReEntry.Matched++
+	} else {
+		c.report.ReEntry.Unmatched++
+	}
+	switch {
+	case record.Matched && !source.next.IsZero():
+		record.ReEntryOrigin, record.ReEntryDelay = ReEntryRecorded, max(source.next.Sub(source.stay.Exited), 0)
+		record.ReEntryAllowed = true
+		c.report.ReEntry.Recorded++
+	case record.Matched && (cp.terminal == TerminalMerged || cp.terminal == TerminalClosed):
+		record.ReEntryOrigin = ReEntryAbandoned
+		c.report.ReEntry.Abandoned++
+	case record.Matched && cp.terminal == TerminalUnknown:
+		record.ReEntryOrigin = ReEntryIncomplete
+		cp.incomplete = "the source's terminal state at the window's end is unknown"
+	default:
+		// A nonmatch, or a matched removal whose source stood open at the window's end: a
+		// censored source, whose copy draws a wait as a nonmatch does.
+		record.SourceCensored = record.Matched
+		if record.SourceCensored {
+			c.report.ReEntry.Censored++
+		}
+		c.drawWait(cp, record)
+	}
+}
+
+// drawWait draws a copy's re-entry wait from its repository's fit of its source class, by the
+// removal class the run gave the removal: from that class's original waits where they number 30
+// or more, and from the source class's pool of every class's waits below that, which counts as a
+// fallback. The draw is keyed by the copy and the removal's ordinal. Where the pool holds no wait
+// either, the re-entry is incomplete: the copy stays out rather than come back at a wait no
+// record gives.
+func (c *capacityRun) drawWait(cp *copyRun, record *StayRecord) {
+	fits := c.opts.ReEntry[cp.arrival.Repo][cp.class]
+	waits := fits[record.RunCause]
+	record.ClassWaitSampleCount, record.FitScope = len(waits), FitSourceClassRemoval
+	if len(waits) < reEntryFloor {
+		record.FitScope = FitSourceClassPooled
+		record.FallbackReason = fmt.Sprintf("%d original waits of %s in %s, below the floor of %d",
+			len(waits), record.RunCause, cp.class, reEntryFloor)
+		waits = nil
+		for _, class := range reEntryClasses {
+			waits = append(waits, fits[class]...)
+		}
+	}
+	if len(waits) == 0 {
+		record.ReEntryOrigin = ReEntryIncomplete
+		cp.incomplete = fmt.Sprintf("no original re-entry wait of %s in %s", cp.class, cp.arrival.Repo)
+		return
+	}
+	if record.FitScope == FitSourceClassPooled {
+		c.report.ReEntry.Fallback++
+	}
+	c.waitDraws++
+	c.report.ReEntry.Drawn++
+	record.ReEntryOrigin, record.ReEntryAllowed = ReEntryDrawn, true
+	record.ReEntryDelay = waits[keyedDraw(c.seed, "reentry", cp.arrival.ID, strconv.Itoa(record.RemovalIndex)).IntN(len(waits))]
+}
+
+// recordedReEntry records how a recorded_schedule copy comes back after a recorded removal: at
+// its source's next recorded stay, already on the heap, and for good where the source has none and
+// merged or closed before the window's end.
+func (r *run) recordedReEntry(cp *copyRun, entry *queueEntry, record *StayRecord) {
+	c := r.capacity
+	record.SourceRecordedCause, record.SourceCauseClass, record.Matched = entry.cause, record.RunCause, true
+	for _, stay := range cp.source.QueueStays {
+		if stay.Entered.After(entry.recEntered) {
+			record.ReEntryOrigin, record.ReEntryAllowed = ReEntryRecorded, true
+			record.ReEntryDelay = max(stay.Entered.Sub(entry.recExited), 0)
+			c.report.ReEntry.Recorded++
+			return
+		}
+	}
+	switch cp.terminal {
+	case TerminalMerged, TerminalClosed:
+		record.ReEntryOrigin = ReEntryAbandoned
+		c.report.ReEntry.Abandoned++
+	case TerminalOpen:
+		// The source stood open at the window's end with no later stay: the copy plays the
+		// record and stays out, which the stay's record says is censored. No wait is drawn, so
+		// the count of censored draws does not move.
+		record.SourceCensored = true
+	}
+}
+
+// copyOver records a copy's one terminal outcome, at the run's moment.
+func (r *run) copyOver(cp *copyRun, outcome OutcomeRecord) {
+	cp.over = true
+	r.capacity.emit(CapacityEvent{
+		Kind: EventCopyOutcome, At: r.now, Provenance: ProvenanceSimulated, Repo: cp.arrival.Repo, Copy: cp.arrival.ID,
+		Outcome: &outcome,
+	})
+}
+
+// settingsFrom is when the version of a queue's settings in force at the run's moment came into
+// force, as queueSettings reads that version, the zero time where the record gives it no moment.
+func (r *run) settingsFrom(name string) time.Time {
+	repo := r.w.Repositories[name]
+	var from time.Time
+	for _, each := range repo.QueueSettings {
+		if (each.Branch != "" && each.Branch != repo.BaseBranch) || each.From.After(r.now) {
+			continue
+		}
+		from = each.From
+	}
+	return from
+}
+
+// emit keeps one record of the run, in the order the run made it, and answers its place.
+func (c *capacityRun) emit(ev CapacityEvent) int {
+	c.report.Events = append(c.report.Events, ev)
+	return len(c.report.Events) - 1
+}
+
+// overlapped names a stay offered while an earlier stay of the same entry still stands in its
+// queue after the queue's step at that instant: the record holds two stays of one entry at once,
+// which the run plays neither of in place of the other.
+func (c *capacityRun) overlapped(entry *queueEntry, at time.Time) {
+	name := entry.stayID
+	if entry.copy == nil {
+		name = entry.repo + "#" + strconv.Itoa(entry.pullRequest)
+	}
+	c.report.Incomplete = append(c.report.Incomplete, fmt.Sprintf(
+		"%s: a stay offered at %s overlaps a stay of it still standing in the queue",
+		name, at.UTC().Format(time.RFC3339Nano)))
+}
+
+// capacityReport is the run's capacity report at its end: each copy still open there gets its
+// terminal outcome at the boundary, and the report names each distribution the run drew from.
+func (r *run) capacityReport() *CapacityReport {
+	c := r.capacity
+	if c == nil {
+		return nil
+	}
+	for _, cp := range c.copies {
+		if cp.over {
+			continue
+		}
+		cp.over = true
+		c.emit(CapacityEvent{
+			Kind: EventCopyOutcome, At: r.end, Provenance: ProvenanceBoundary, Repo: cp.arrival.Repo, Copy: cp.arrival.ID,
+			Outcome: &OutcomeRecord{Outcome: OutcomeOpen, Reason: cp.incomplete},
+		})
+	}
+	if c.waitDraws > 0 {
+		c.report.Distributions = append(c.report.Distributions, Distribution{
+			Name:  "a copy's re-entry wait",
+			From:  "each repository's original waits by source class and removal class, a class of fewer than 30 drawing from its source class's pool",
+			Draws: c.waitDraws,
+		})
+	}
+	if c.modelDraws > 0 {
+		c.report.Distributions = append(c.report.Distributions, Distribution{
+			Name:  "a copy's conflict the record holds no verdict of",
+			From:  fmt.Sprintf("the copy conflict model fitted on %d recorded stretches", c.opts.Conflicts.Stretches),
+			Draws: c.modelDraws,
+		})
+	}
+	if c.jobDraws > 0 {
+		c.report.Distributions = append(c.report.Distributions, Distribution{
+			Name: "a job's outcome", From: "the job model of the run's capacity input", Draws: c.jobDraws,
+		})
+	}
+	return &c.report
+}
+
+// copyConflicts is the run's answer to a queue's copy conflict questions.
+type copyConflicts struct {
+	run  *run
+	repo string
+}
+
+// Conflicts answers the question through the run (run.copyConflict).
+func (k copyConflicts) Conflicts(question ConflictQuestion) bool {
+	return k.run.copyConflict(k.repo, question)
+}
+
+// copyConflict answers one conflict question of a copy, deciding each question once a run by its
+// identity — the copy's simulated head and the base at its arrival, or the two simulated heads —
+// and giving that answer again to each later question of it, as a reuse that names the
+// original. The record's verdicts come first: the source head's verdict against the base in force
+// at the copy's arrival, and the source heads' pair verdict, where git read both heads' paths and
+// they share none a clean pair; else the fitted model, under the reason missing_base_verdict or
+// missing_pair_verdict. Two copies of one source take same_source_copy_model under the run's
+// scenario, never the equal-number answer of a question between two pull requests.
+func (r *run) copyConflict(name string, question ConflictQuestion) bool {
+	c := r.capacity
+	cp := c.byHandle[question.Subject.PullRequest]
+	if cp == nil {
+		return false
+	}
+	record := &ConflictRecord{
+		Group: question.Group, Subject: cp.arrival.ID, SubjectHead: cp.simHead(), SubjectSourceHead: cp.head,
+		Point: question.Point,
+	}
+	base := question.Opposing.PullRequest == 0
+	var other *copyRun
+	var otherPull *window.PullRequest
+	if base {
+		record.InitialBase = r.w.Repositories[name].BaseSHA(r.bases.index(name).at(cp.arrival.ReadyAt))
+		record.Question = "base:" + record.SubjectHead + "|" + record.InitialBase
+	} else {
+		if other = c.byHandle[question.Opposing.PullRequest]; other != nil {
+			otherPull = other.source
+			record.Opposing, record.OpposingHead, record.OpposingSourceHead = other.arrival.ID, other.simHead(), other.head
+		} else {
+			otherPull = r.pullOf(name, question.Opposing.PullRequest)
+			record.Opposing = name + "#" + strconv.Itoa(question.Opposing.PullRequest)
+			if otherPull != nil {
+				record.OpposingSourceHead = r.workHead(*otherPull, r.now)
+			}
+			record.OpposingHead = "pr:" + record.Opposing + "@" + record.OpposingSourceHead
+		}
+		low, high := record.SubjectHead, record.OpposingHead
+		if high < low {
+			low, high = high, low
+		}
+		record.Question = "pair:" + low + "|" + high
+	}
+	if answer, held := c.decided[record.Question]; held {
+		reuses := c.reused[record.Question] + 1
+		c.reused[record.Question] = reuses
+		record.Original, record.Reused, record.Conflict = record.Question, true, answer
+		record.Question += "/reuse/" + strconv.Itoa(reuses)
+		c.report.Conflicts.Reused++
+		c.emit(CapacityEvent{Kind: EventConflictEvaluated, At: r.now, Provenance: ProvenanceSimulated, Repo: name, Copy: cp.arrival.ID, Conflict: record})
+		return answer
+	}
+	switch {
+	case base:
+		r.decideCopyBase(name, cp, record)
+		c.report.Conflicts.InitialBase++
+	case other != nil && other.arrival.Repo == cp.arrival.Repo && other.arrival.PullRequest == cp.arrival.PullRequest:
+		c.decideSameSource(record)
+	default:
+		r.decideCopyPair(name, cp, otherPull, record)
+	}
+	c.decided[record.Question] = record.Conflict
+	c.report.Conflicts.Evaluated++
+	c.report.Conflicts.BySource[record.Source]++
+	if record.Reason != "" {
+		c.report.Conflicts.ByReason[record.Reason]++
+	}
+	c.emit(CapacityEvent{Kind: EventConflictEvaluated, At: r.now, Provenance: ProvenanceSimulated, Repo: name, Copy: cp.arrival.ID, Conflict: record})
+	return record.Conflict
+}
+
+// decideCopyBase decides a copy's conflict with the base in force at its arrival: git's verdict of
+// the source head against that base where the window holds it, else the copy conflict model over
+// the merges the base took from the head's push to the copy's arrival.
+func (r *run) decideCopyBase(name string, cp *copyRun, record *ConflictRecord) {
+	bases := r.bases.index(name)
+	conflict, reason := gitVerdict(r.w, bases, cp.source, cp.head, bases.at(cp.arrival.ReadyAt))
+	if reason == "" {
+		record.Conflict, record.Source = conflict, FromGitBase
+		return
+	}
+	var pushed time.Time
+	if read := headRead(cp.source, cp.head); read != nil {
+		pushed = read.At
+	}
+	merges, shares, _ := conflictFeatures(r.w, bases, cp.source, cp.head, pushed, cp.arrival.ReadyAt)
+	record.Source, record.Reason, record.Detail = FromModel, ReasonMissingBaseVerdict, reason
+	record.Conflict = r.capacity.modelAnswer(r.capacity.opts.Conflicts.Chance(conflictBase, merges, shares, false), record.Question)
+}
+
+// decideSameSource decides the conflict of two copies of one source by the run's scenario: both
+// bounds answer alike every time, and the fitted scenario draws from the model for distinct pull
+// requests.
+func (c *capacityRun) decideSameSource(record *ConflictRecord) {
+	record.Source, record.Reason, record.Detail = FromModel, ReasonSameSourceCopy, string(c.opts.Scenario)
+	c.report.Conflicts.SameSourcePairs++
+	switch c.opts.Scenario {
+	case CopyScenarioAllConflict:
+		record.Conflict = true
+	case CopyScenarioNoConflict:
+		record.Conflict = false
+	default:
+		record.Conflict = c.modelAnswer(c.pairChance(), record.Question)
+	}
+}
+
+// decideCopyPair decides the conflict of a copy with another source's copy or a pull request:
+// git's verdict of the two source heads where the window holds it, a clean pair where git read
+// both heads' paths and they share none, and else the model for distinct pull requests.
+func (r *run) decideCopyPair(name string, cp *copyRun, otherPull *window.PullRequest, record *ConflictRecord) {
+	if otherPull != nil && cp.head != "" && record.OpposingSourceHead != "" {
+		key := pairKey{repo: name, low: cp.source.Number, high: otherPull.Number, lowHead: cp.head, highHead: record.OpposingSourceHead}
+		if key.low > key.high {
+			key = pairKey{repo: name, low: otherPull.Number, high: cp.source.Number, lowHead: record.OpposingSourceHead, highHead: cp.head}
+		}
+		if verdict, held := r.conflicts.verdict(r.w.Repositories[name], key); held {
+			record.Conflict, record.Source = verdict, FromGitHeads
+			return
+		}
+		if sharesNoPath(r.w, headRead(cp.source, cp.head), headRead(otherPull, record.OpposingSourceHead)) {
+			record.Source = FromNoSharedPath
+			return
+		}
+	}
+	record.Source, record.Reason = FromModel, ReasonMissingPairVerdict
+	record.Conflict = r.capacity.modelAnswer(r.capacity.pairChance(), record.Question)
+}
+
+// pairChance is the copy conflict model's chance that merging one distinct pull request adds a
+// conflict to another, read as the run reads a pair of heads git did not merge (addsConflict).
+func (c *capacityRun) pairChance() float64 {
+	return c.opts.Conflicts.Chance(conflictBase, 1, true, false)
+}
+
+// modelAnswer is the model's answer at the chance given, drawn on the question's own key: a
+// chance of none and a chance of one draw nothing.
+func (c *capacityRun) modelAnswer(chance float64, key string) bool {
+	c.modelDraws++
+	switch {
+	case chance <= 0:
+		return false
+	case chance >= 1:
+		return true
+	}
+	return keyedDraw(c.seed, "conflict", key).Float64() < chance
+}
+
+// jobClock is the run as its job model reads and moves it (JobClock).
+type jobClock struct {
+	run *run
+}
+
+// Now is the run's moment.
+func (k jobClock) Now() time.Time { return k.run.now }
+
+// WakeAt puts a wake of the job model on the run's heap, once for each moment, at the run's own
+// moment for one already past.
+func (k jobClock) WakeAt(at time.Time) {
+	c := k.run.capacity
+	if at.Before(k.run.now) {
+		at = k.run.now
+	}
+	if c.jobWakes[at.UnixNano()] {
+		return
+	}
+	c.jobWakes[at.UnixNano()] = true
+	k.run.schedule(event{at: at, kind: passCapacity, capacity: jobsWake})
+}
+
+// Resolve brings a group's resolution to its queue's rule and records it, once: a resolution of a
+// group already resolved or ended is stale, and the run counts it and changes nothing.
+func (k jobClock) Resolve(group string, resolution GroupResolution) {
+	c := k.run.capacity
+	g := c.groups[group]
+	if g == nil || g.resolved || g.ended {
+		c.report.StaleResolutions++
+		return
+	}
+	g.resolved = true
+	if resolution.TimedOut {
+		c.report.Timeouts++
+	}
+	queue := k.run.queues[g.repo]
+	queue.resolutions = append(queue.resolutions, GroupResolved{Group: group, Passed: resolution.Passed, TimedOut: resolution.TimedOut})
+	outcome := "failed"
+	if resolution.Passed {
+		outcome = "passed"
+	}
+	c.emit(CapacityEvent{
+		Kind: EventGroupChecksCompleted, At: k.run.now, Provenance: ProvenanceSimulated, Repo: g.repo, Copy: g.copy.arrival.ID,
+		Group: &GroupRecord{Group: group, Stay: g.stay, Outcome: outcome, TimedOut: resolution.TimedOut},
+	})
+}
+
+// Draw is the source of one job's outcome draw, keyed by the job's identity.
+func (k jobClock) Draw(key JobKey) *rand.Rand {
+	c := k.run.capacity
+	c.jobDraws++
+	return keyedDraw(c.seed, "job", key.Copy, key.Group, key.Workflow, key.Job, strconv.Itoa(key.Attempt))
+}

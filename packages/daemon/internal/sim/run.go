@@ -51,6 +51,11 @@ type Options struct {
 	// of the record: the models R5's forecast fits on the other windows. A run that is given
 	// none keeps the record's own (R2).
 	Lengths Lengths
+	// Capacity is the run's capacity input: the merge queue run again with arrival copies of a
+	// recorded cohort's ready pull requests, under models of its own (CapacityOptions). A run
+	// given none runs no copy and reads none of it, and a run refuses options that carry both
+	// Capacity and Lengths.
+	Capacity *CapacityOptions
 	// fitted is what a run of every seed read of the window alone once for all of them
 	// (RunSeeds), nil for a run that reads its own (fitWindow). Its conflict model and loops
 	// are what a run given no model of another window's runs under, so the source of each
@@ -153,6 +158,11 @@ func prepare(w window.Window, opts Options) (*run, error) {
 	if err != nil {
 		return nil, fmt.Errorf("sim: %w", err)
 	}
+	if opts.Capacity != nil {
+		if err := readCapacity(w, opts, merge); err != nil {
+			return nil, err
+		}
+	}
 	// ForRun drops the window's validation section, which no run reads.
 	return newRun(w.ForRun(), admission, merge, priority, opts), nil
 }
@@ -174,6 +184,8 @@ type event struct {
 	// recorded read of a pull request's merge state the fact is of, nil for a fact of none.
 	enter *queueEntry
 	read  *window.MergeStateRead
+	// capacity is the fact of a capacity run's own the event is, nil for every other fact.
+	capacity *capacityWake
 	// seq is the order the run made the fact in: the last tie between two facts of one instant
 	// and kind. place is the place of its kind in the loop's order (kindOrder).
 	seq   uint64
@@ -189,14 +201,16 @@ const passTurn PassKind = "turn"
 const passLeave PassKind = "leave"
 
 // kindOrder is the place of each kind of pass in the order the loop takes two facts of one
-// instant in (PassKinds), and passTurn's after them all.
+// instant in (PassKinds), passLeave's that of the segment it ends, passCapacity's after the ready
+// marks and before the merge queue's own facts, and passTurn's after them all.
 var kindOrder = func() map[PassKind]int {
-	order := make(map[PassKind]int, len(PassKinds)+2)
+	order := make(map[PassKind]int, len(PassKinds)+3)
 	for place, kind := range PassKinds {
-		order[kind] = place
+		order[kind] = 2 * place
 	}
 	order[passLeave] = order[PassSegment]
-	order[passTurn] = len(PassKinds)
+	order[passCapacity] = order[PassMerge] - 1
+	order[passTurn] = 2 * len(PassKinds)
 	return order
 }()
 
@@ -293,11 +307,17 @@ type queueEntry struct {
 	// and no exit of the window a forecast is about (run.drawStay).
 	stays time.Duration
 	drawn bool
+	// copy is the arrival copy the stay is of under capacity mode, nil for a pull request's own
+	// stay, and stayID that copy's stay; playback asks the merge rule to play the stay as the
+	// record shows it (QueueEntry.Playback).
+	copy     *copyRun
+	stayID   string
+	playback bool
 }
 
 // read is the entry as a merge rule reads it.
 func (e *queueEntry) read() QueueEntry {
-	return QueueEntry{
+	out := QueueEntry{
 		PullRequest:     e.pullRequest,
 		Issue:           e.issue,
 		OtherProject:    e.otherProject,
@@ -306,7 +326,12 @@ func (e *queueEntry) read() QueueEntry {
 		RecordedExited:  e.recExited,
 		RecordedMerged:  e.merged,
 		RecordedCause:   e.cause,
+		Playback:        e.playback,
 	}
+	if e.copy != nil {
+		out.Copy, out.Stay, out.Arrived, out.Source = e.copy.arrival.ID, e.stayID, e.copy.arrival.ReadyAt, e.copy.arrival.PullRequest
+	}
+	return out
 }
 
 // queueRun is one repository's merge queue as the run holds it: the entries standing in it, in
@@ -360,6 +385,12 @@ type queueRun struct {
 	readEntries []QueueEntry
 	readWaiting []QueueEntry
 	reading     pullsReading
+	// capacity is what the rule reads of the queue under capacity mode at a step
+	// (run.queueCapacity), and removals and resolutions what the run's clock brought the queue
+	// since the rule's last step.
+	capacity    QueueCapacity
+	removals    []CopyRemoval
+	resolutions []GroupResolved
 }
 
 // holds says whether the queue already has that pull request, standing in it or waiting to
@@ -536,6 +567,8 @@ type run struct {
 	quietBound int
 	// watchers is how many queues wait on some issue's work to move (queueRun.watching).
 	watchers int
+	// capacity is the run's capacity mode (Options.Capacity), nil for every other run.
+	capacity *capacityRun
 }
 
 // newRun reads w into the state a run runs over, under the rules and the options given, whose
@@ -610,7 +643,13 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 		}
 		r.pullsByNumber[name] = byNumber
 	}
+	if opts.Capacity != nil {
+		r.capacity = newCapacityRun(w, opts, merge.(CapacityRule))
+	}
 	r.readQueues()
+	if r.capacity != nil {
+		r.readCopies()
+	}
 	r.readReady()
 	r.readReads()
 	r.readFilings()
@@ -634,6 +673,10 @@ func newRun(w window.Window, admission AdmissionRule, merge MergeRule, priority 
 // its own project alone: the models give each stay its outcome, and a pull request they
 // remove enters the queue again at the moment they say (run.reEnter). Every stay of another
 // project's pull request is read, since R5 takes those entries from the held-out window.
+//
+// A capacity run reads no stay of a pull request its copies are of, whose copies stand in the
+// queue in its place, and plays every other stay it reads as the record shows it, naming each
+// that stands in a queue (CapacityReport.RetainedStays).
 func (r *run) readQueues() {
 	var standing []*queueEntry
 	for _, name := range r.repos {
@@ -641,6 +684,9 @@ func (r *run) readQueues() {
 		r.queues[name] = queue
 		r.readRanked(queue)
 		for _, pull := range r.w.Repositories[name].PullRequests {
+			if r.capacity != nil && r.capacity.selected[name][pull.Number] {
+				continue
+			}
 			for try, stay := range pull.QueueStays {
 				if r.lengths != nil && try > 0 && !pull.OtherProject {
 					break
@@ -657,6 +703,7 @@ func (r *run) readQueues() {
 				entry := &queueEntry{
 					repo: name, pullRequest: pull.Number, issue: pull.Issue, otherProject: pull.OtherProject,
 					recEntered: stay.Entered, recExited: stay.Exited, merged: stay.Merged, cause: stay.ExitCause,
+					playback: r.capacity != nil,
 				}
 				// Every stay of a stage is one of its obligations, whichever way the run reads
 				// it below: the record's past, standing at the start, or placed by its work.
@@ -666,6 +713,11 @@ func (r *run) readQueues() {
 				if past {
 					entry.offered, entry.exited = true, stay.Exited
 					continue
+				}
+				if r.capacity != nil {
+					r.capacity.report.RetainedStays = append(r.capacity.report.RetainedStays, RetainedStay{
+						Repo: name, PullRequest: pull.Number, Entered: stay.Entered, Exited: stay.Exited,
+					})
 				}
 				if stay.Entered.Before(r.w.From) {
 					entry.standing = true
@@ -899,8 +951,11 @@ func (r *run) loop() {
 		if r.stops {
 			r.stopWork()
 		}
-		if ev.kind == passLeave {
+		switch ev.kind {
+		case passLeave:
 			ev.kind = PassSegment
+		case passCapacity:
+			ev.kind = PassMerge
 		}
 		r.pass(ev.kind)
 		r.record()
@@ -910,9 +965,13 @@ func (r *run) loop() {
 // apply does what an event says and answers whether a pass follows it: a fact of a piece of work
 // that a wait has stopped since is stale and does nothing. Every other fact of the window is
 // read where it is needed, from the window itself, so the event has only to wake the pass. The
-// start or the end of a turn changes nothing a rule reads, so no pass follows it.
+// start or the end of a turn changes nothing a rule reads, so no pass follows it, and neither
+// does a step of a capacity run's queue that moved no entry of a pull request: a copy touches no
+// issue.
 func (r *run) apply(ev event) bool {
 	switch ev.kind {
+	case passCapacity:
+		return r.applyCapacity(ev)
 	case passTurn:
 		iss := r.issues[ev.issue]
 		if iss != nil && iss.running && !iss.heldEnd && iss.gen == ev.gen {
@@ -968,7 +1027,8 @@ func (r *run) apply(ev event) bool {
 		if queue.wake.Equal(ev.at) {
 			queue.wake = time.Time{}
 		}
-		r.stepQueue(queue)
+		moved := r.stepQueue(queue)
+		return r.capacity == nil || moved
 	}
 	return true
 }
@@ -1690,12 +1750,28 @@ func (r *run) fileChild(key string, at time.Time) {
 // rule lets it into the queue (MergeStep.Enters). From the moment it is offered the issue
 // whose work it is counts it, since an issue whose pull request waits for a rule's leave to
 // enter the queue has not finished its work (R12 of the merge window's spec, version 25: a
-// merger whose pull request the window holds waits).
-func (r *run) offerEntry(entry *queueEntry) {
+// merger whose pull request the window holds waits). A copy's stay is of no issue. It answers
+// whether an entry of a pull request moved (stepQueue).
+//
+// Under capacity mode a stay that begins in the instant the stay before it ends meets that stay
+// still standing: the queue's step at this instant ends it first, so the new stay is played, and
+// a stay that still overlaps one standing is named incomplete rather than dropped.
+func (r *run) offerEntry(entry *queueEntry) bool {
 	entry.offered = true
 	queue := r.queues[entry.repo]
-	if queue == nil || queue.holds(entry.pullRequest) {
-		return
+	if queue == nil {
+		return false
+	}
+	moved := false
+	if queue.holds(entry.pullRequest) {
+		if r.capacity == nil {
+			return false
+		}
+		moved = r.stepQueue(queue)
+		if queue.holds(entry.pullRequest) {
+			r.capacity.overlapped(entry, r.now)
+			return moved
+		}
 	}
 	queue.waiting = append(queue.waiting, entry)
 	if iss := r.issues[entry.issue]; iss != nil && !entry.counted {
@@ -1703,28 +1779,34 @@ func (r *run) offerEntry(entry *queueEntry) {
 	}
 	entry.counted = true
 	r.drawStay(entry, r.now)
-	r.stepQueue(queue)
+	return r.stepQueue(queue) || moved
 }
 
 // stepQueue asks the merge rule what a queue does at the run's moment and does it: the pull
 // requests it lets in enter, the entries it names leave, and the moment it asks to be read at
 // goes on the heap. A step that moved an entry is asked again at once, since the queue the rule
 // read has changed; each such step takes an entry out of the waiting or the standing entries,
-// of which the run holds a fixed number, so the asking ends.
-func (r *run) stepQueue(queue *queueRun) {
+// of which the run holds a fixed number, so the asking ends. Under capacity mode the run records
+// what the step did to its copies (capacityStep), and asks again while the job model has brought
+// the queue a resolution its rule has not read. It answers whether an entry of a pull request,
+// not a copy, entered or left.
+func (r *run) stepQueue(queue *queueRun) bool {
+	pulls := false
 	for {
 		step := r.merge.Step(r.ask(queue), r.now)
-		moved := r.admit(queue, step.Enters)
-		if r.release(queue, step.Leaves) {
-			moved = true
+		entered, enteredPull := r.admit(queue, step.Enters)
+		left, leftPull := r.release(queue, step.Leaves)
+		pulls = pulls || enteredPull || leftPull
+		if r.capacity != nil {
+			r.capacityStep(queue, step)
 		}
 		if next := step.Next; next.After(r.now) && (queue.wake.IsZero() || next.Before(queue.wake)) {
 			queue.wake = next
 			r.schedule(event{at: next, kind: PassMerge, repo: queue.repo})
 		}
 		r.watch(queue, step.Watch)
-		if !moved {
-			return
+		if !entered && !left && !queue.pending() {
+			return pulls
 		}
 	}
 }
@@ -1754,13 +1836,17 @@ func (r *run) ask(queue *queueRun) Queue {
 	if r.lengths != nil {
 		ask.Run = func() (time.Duration, bool) { return r.drawGroupRun(queue.repo) }
 	}
+	if r.capacity != nil {
+		ask.Capacity = r.queueCapacity(queue)
+	}
 	return ask
 }
 
 // admit lets into the queue each pull request a step named of those waiting: it enters at the
-// run's moment, and the run keeps the stay it begins (queueRun.stays).
-func (r *run) admit(queue *queueRun, enters []int) bool {
-	moved := false
+// run's moment, and the run keeps the stay it begins (queueRun.stays). A copy's stay takes no
+// wait of the queue signal, which admission reads. It answers whether any entry entered, and
+// whether an entry of a pull request did.
+func (r *run) admit(queue *queueRun, enters []int) (moved, pulls bool) {
 	for _, number := range enters {
 		place := slices.IndexFunc(queue.waiting, func(each *queueEntry) bool { return each.pullRequest == number })
 		if place < 0 {
@@ -1775,22 +1861,29 @@ func (r *run) admit(queue *queueRun, enters []int) bool {
 			entered = entry.recEntered
 		}
 		entry.entered = entered
-		entry.wait = r.signals.queued(entered)
+		if entry.copy == nil {
+			entry.wait = r.signals.queued(entered)
+			pulls = true
+		} else {
+			r.capacity.entered = append(r.capacity.entered, entry)
+		}
 		entry.stay = len(queue.stays)
 		r.drawStay(entry, entered)
 		queue.stays = append(queue.stays, Stay{Entered: entered})
 		queue.entries = append(queue.entries, entry)
 		moved = true
 	}
-	return moved
+	return moved, pulls
 }
 
 // release takes out of its queue each entry a step named: its stay ends as the step says, the
 // issue whose work it was counts it out, and that issue leaves the workflow where nothing of
 // it is left. Under the models of R5 the cause of a removal is the models' own, since the
-// causes the record or the rule's own work name are outcomes of the held-out window.
-func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
-	moved := false
+// causes the record or the rule's own work name are outcomes of the held-out window. A copy's
+// stay is of no issue: its removal keeps the cause its transition gave, and the copy re-enters by
+// its own identity (copyLeft). It answers whether any entry left, and whether an entry of a pull
+// request did.
+func (r *run) release(queue *queueRun, leaves []MergeOutcome) (moved, pulls bool) {
 	for _, outcome := range leaves {
 		place := slices.IndexFunc(queue.entries, func(each *queueEntry) bool {
 			return each.pullRequest == outcome.PullRequest
@@ -1818,9 +1911,15 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) bool {
 			}
 			r.leaveIfOver(iss)
 		}
+		if entry.copy == nil {
+			pulls = true
+		} else {
+			entry.exited = r.now
+			r.capacity.left = append(r.capacity.left, leftEntry{entry: entry, outcome: outcome})
+		}
 		moved = true
 	}
-	return moved
+	return moved, pulls
 }
 
 // ranks reads the place of each issue with a pull request of the queue's repository in the
@@ -2100,7 +2199,8 @@ func (r *run) boundAt(at time.Time) int {
 }
 
 // result is what the run answers of each issue of the window, with the measures of R4 over its
-// own work, the conflicts it decided and the distributions it drew a length from.
+// own work, the conflicts it decided, the distributions it drew a length from, and, under
+// capacity mode, its capacity report.
 func (r *run) result(opts Options) Result {
 	out := Result{
 		Rules:     map[Kind]string{Admission: opts.Admission, Merge: opts.Merge, Priority: opts.Priority},
@@ -2110,6 +2210,7 @@ func (r *run) result(opts Options) Result {
 		// The signals the window records nowhere, which gave no reading at any pass.
 		UnrecordedSignals: r.signals.unrecorded,
 		Distributions:     r.distributions(),
+		Capacity:          r.capacityReport(),
 	}
 	for _, key := range r.keys {
 		iss := r.issues[key]

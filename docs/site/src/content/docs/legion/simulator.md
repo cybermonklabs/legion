@@ -648,6 +648,60 @@ Its reader refuses an unknown or a missing member, sources of two repositories o
 
 The tool reaches no network, so the person or role that runs it uploads the manifest as a Dispatch document: `dispatch artifact --issue <KEY> --name capacity-arrival-manifest.json --path w1.manifest.json`, and for a later version the same command with `--force --precondition-json '{"document":"<token>"}'`, the token of the version it replaces.
 
+## Run a merge queue of arrival copies
+
+A capacity run plays the merge queue again with the copies an arrival manifest draws, under GitHub's merge queue (`github-queue`).
+No command of this build runs one yet: the simulator's Go API takes it, as the capacity field of a run's options, and refuses options that carry it beside a forecast's lengths.
+A run given none runs no copy, and every other run keeps its behaviour.
+
+The capacity input names a mode, the copies, the scenario of a conflict between two copies of one source, and the models the run draws from:
+
+- `recorded_schedule` plays each copy's source's recorded stays and groups at the moments the record gives them, and reads jumps from the recorded exit order;
+
+- `simulated_historical` and `candidate` run the simulated queue, whose groups end only when the job model resolves them, and read no jump;
+
+- the scenario is `fitted`, `all_conflict` or `no_conflict`;
+
+- the models are each repository's original re-entry waits, the copy conflict model, and the job model; a simulated mode is refused without the last two.
+
+### What a copy is
+
+Each copy is a queue entry of its own, under a handle no pull request's number reaches, so two copies of one source at one second keep their own stays and groups.
+A copy has no Dispatch issue: its entry and its removal touch no issue's queue count, flight or slot, and it takes no wait of the queue signal that admission reads.
+It is never another project's entry, whatever its source; its source class, `this_project` or `rest`, comes from its source's `OtherProject` flag and keys its re-entry fit.
+It drops its source issue's explicit merge order, and the run counts each link dropped.
+
+The run reads no recorded stay of a pull request its copies are of, and plays every other recorded stay as the record shows it; the report lists each such stay it keeps.
+
+### Conflicts
+
+The rule asks whether a copy conflicts as it builds the copy's group: against the base in force at the copy's arrival, against each entry merged since that arrival, and against each entry ahead.
+It asks again when the run's own merge moves the base under a group still building.
+A conflict removes the copy whose group is being built or rechecked, with the cause `conflict`, and the groups behind it are built again; the entry ahead and the entry merged stay.
+
+Git's verdicts answer first: the source head's verdict against the base at the copy's arrival, then the two source heads' verdict, where a pair whose paths git read and share none is clean.
+Else the copy conflict model answers, under the reason `missing_base_verdict` or `missing_pair_verdict`.
+Two copies of one source take `same_source_copy_model` under the scenario: a conflict every time, none, or the model's draw.
+Each question is decided once a run, by the copies' own simulated heads, and later questions of it reuse the answer.
+
+### Removals and re-entry
+
+Each removal keeps the cause its transition gives: `failed-checks` from the jobs or the checks' deadline, `conflict` from a conflict, `head-pushed` from a push the record shows after the source's ready second, at the same offset from the copy's arrival, and `dequeued` only where the source's removal of the same ordinal was a dequeue, at the same offset into the stay.
+
+A copy's n-th removal matches its source's n-th recorded removal only where both have one class, and `unknown` matches nothing.
+A match comes back after the source's recorded gap to its next entry.
+A match with no later entry abandons the copy for good where the source closed, or merged, before the window's end; where it stood open there, the copy draws a wait, counted as censored; where the record holds neither, the re-entry is incomplete and the report names it.
+A removal that matches nothing draws a wait from its source class's waits of the run's removal class where they number 30 or more, else from its source class's pool of every class, counted as a fallback.
+No wait is invented where neither holds one: the re-entry is incomplete.
+
+A draw is keyed by what it decides, not by a shared sequence: a job outcome by its copy, group, workflow, job and attempt, a re-entry wait by the copy and the removal's ordinal, and a conflict by the pair of heads.
+So the three scenarios and the two loads of one seed draw the same value for every question they share.
+
+### What the run answers
+
+The run keeps a record of each transition in memory, in the order it made them: each ready arrival, queue entry and stay's end with its causes and re-entry, each group created, replaced, removed, merged and resolved, each conflict question, each jump, and each copy's one terminal outcome.
+Its report also says whether it read jumps and why not, and counts the predecessor links dropped, the conflict questions by reason and source, the re-entries, the timeouts, the stale resolutions and the inputs it lacked.
+
 ## Read a window's own measures
 
 `score` reads each measure from the record alone.

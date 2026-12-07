@@ -135,6 +135,9 @@ type driver struct {
 	pulls     func() []sim.QueuePull
 	conflicts sim.Conflicts
 	draw      *rand.Rand
+	// capacity is what the queue's rule reads under capacity mode at the next step, nil for a
+	// queue of any other run (sim.Queue.Capacity).
+	capacity *sim.QueueCapacity
 
 	arrivals []arrival
 	waiting  []sim.QueueEntry
@@ -252,6 +255,7 @@ func (d *driver) ask() sim.Queue {
 		Pulls:     d.pulls,
 		Conflicts: d.conflicts,
 		Draw:      d.draw,
+		Capacity:  d.capacity,
 	}
 }
 

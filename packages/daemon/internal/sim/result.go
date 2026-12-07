@@ -28,6 +28,9 @@ type Result struct {
 	Scorecard Scorecard `json:"scorecard"`
 	// Distributions is each distribution the run drew a length from (R2).
 	Distributions []Distribution `json:"distributions,omitempty"`
+	// Capacity is what a run under capacity mode answers of its copies (Options.Capacity), nil
+	// for every other run.
+	Capacity *CapacityReport `json:"capacity,omitempty"`
 }
 
 // IssueResult is one issue's run: when it first started, each of the cap's slots it took and

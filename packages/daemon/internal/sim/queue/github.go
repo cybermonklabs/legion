@@ -73,7 +73,10 @@ type GitHubRule struct {
 // Group is one merge group a queue built: the entry it is of, the entries ahead of it it was
 // built on, when its run began and ended, whether that run failed, and whether it replaced a
 // group of the same entry that a change of the queue ahead of it took back (a rebuilt group).
+// ID is the group's identity under capacity mode, "" in every other run, and a capacity group's
+// End is the zero time until its jobs resolve it.
 type Group struct {
+	ID          string
 	Repo        string
 	PullRequest int
 	Ahead       []int
@@ -100,23 +103,43 @@ func (r *GitHubRule) RebuiltGroups(repo string) []time.Time {
 	return rebuilt
 }
 
+// JumpInference answers whether the rule reads jumps from the record's exit order under the
+// capacity mode given, and why it does not where it does not: only a recorded_schedule run plays
+// stays that hold a recorded exit of their own, and the rule reads jumps under the fifo order
+// alone (state.enter).
+func (r *GitHubRule) JumpInference(mode sim.CapacityMode) (bool, string) {
+	switch {
+	case mode != sim.ModeRecordedSchedule:
+		return false, "a copy has no recorded exit of its own, and the rule reads jumps only from the recorded exit order, under the fifo order with no fitted models"
+	case r.order != orderFIFO:
+		return false, "the queue stands in arrival order, under which the rule reads no jump"
+	}
+	return true, ""
+}
+
 // Step answers what the queue does at at: every pull request waiting enters, since GitHub's
-// queue holds none of them back, the queue's own work runs forward to at, and the moment its
-// next piece of work falls due at is the moment the rule asks to be read again.
+// queue holds none of them back, under capacity mode the removals and group resolutions the run's
+// clock brought take effect, the queue's own work runs forward to at, and the moment its next
+// piece of work falls due at is the moment the rule asks to be read again.
 func (r *GitHubRule) Step(q sim.Queue, at time.Time) sim.MergeStep {
 	s := r.state(q.Repo)
 	s.keep(q.Entries)
 	in := &inputs{
 		rule: r, repo: q.Repo, limits: r.limits(q.Settings), queue: s,
-		record: q.Record, models: q.Run, draw: q.Draw,
+		record: q.Record, models: q.Run, draw: q.Draw, capacity: q.Capacity,
 	}
 	var step sim.MergeStep
 	for _, waiting := range q.Waiting {
 		step.Enters = append(step.Enters, waiting.PullRequest)
 		s.enter(in, waiting, at)
 	}
+	if in.capacity != nil {
+		s.capacityInputs(in, at)
+	}
 	s.advance(in, at)
 	step.Leaves, s.out = s.out, nil
+	step.Groups, s.changes = s.changes, nil
+	step.Jumps, s.jumps = s.jumps, nil
 	step.Next, _ = s.next()
 	return step
 }
@@ -185,6 +208,9 @@ type inputs struct {
 	record *window.Repository
 	models func() (time.Duration, bool)
 	draw   *rand.Rand
+	// capacity is what the run gives the queue under capacity mode (sim.QueueCapacity), nil in
+	// every other run.
+	capacity *sim.QueueCapacity
 }
 
 // status is where an entry stands with the group built for it.
@@ -202,8 +228,9 @@ const (
 // entry is one stay in the queue as the rule runs it.
 type entry struct {
 	pull int
-	// other marks another project's entry, whose place the rule does not order and whose end
-	// the record gives (recExited, recMerged, recCause).
+	// other marks an entry whose place the rule does not order and whose end the record gives
+	// (recExited, recMerged, recCause): another project's entry, or a stay the run asks the rule
+	// to play as the record shows it (sim.QueueEntry.Playback).
 	other      bool
 	recEntered time.Time
 	recExited  time.Time
@@ -221,6 +248,12 @@ type entry struct {
 	// builds is how many groups the queue has built for it, so that each after the first is a
 	// rebuilt group.
 	builds int
+	// foreign marks another project's entry, which no jump is read over. read is the entry as it
+	// entered, which a conflict question names, and replaced the group of it the queue last
+	// replaced, which the next group built for it replaces.
+	foreign  bool
+	read     sim.QueueEntry
+	replaced string
 }
 
 // group is the group built for one entry: the entries ahead of it the group holds, when its run
@@ -230,6 +263,10 @@ type group struct {
 	start time.Time
 	end   time.Time
 	fail  bool
+	// id is the group's identity under capacity mode, "" in every other run, and index its
+	// place among the rule's groups (GitHubRule.Groups).
+	id    string
+	index int
 }
 
 // state is one repository's queue as the rule runs it: its entries in their order, what it has
@@ -256,6 +293,18 @@ type state struct {
 	// and kept for the groups that follow (state.readRecordedRuns); ofPull is nil until then.
 	ofPull map[int][]recordedRun
 	ofRepo []recordedRun
+	// changes is each change the step being answered made to the groups under capacity mode,
+	// jumps each jump it read from the record, and mergedLog each entry the queue merged under
+	// capacity mode, in order, which a copy's conflict question at a group's build reads.
+	changes   []sim.GroupChange
+	jumps     []sim.InferredJump
+	mergedLog []mergedEntry
+}
+
+// mergedEntry is one entry the queue merged, as it entered, and when.
+type mergedEntry struct {
+	read sim.QueueEntry
+	at   time.Time
 }
 
 // what is one piece of work a queue has under way.
@@ -347,18 +396,35 @@ func (s *state) enter(in *inputs, waiting sim.QueueEntry, at time.Time) {
 		return
 	}
 	e := &entry{
-		pull: waiting.PullRequest, other: waiting.OtherProject,
+		pull: waiting.PullRequest, other: waiting.OtherProject || waiting.Playback, foreign: waiting.OtherProject,
 		recEntered: waiting.RecordedEntered, recExited: waiting.RecordedExited,
-		recMerged: waiting.RecordedMerged, recCause: waiting.RecordedCause,
+		recMerged: waiting.RecordedMerged, recCause: waiting.RecordedCause, read: waiting,
+	}
+	place := len(s.entries)
+	// A run that takes its outcomes from the models reads no exit of the window it forecasts,
+	// so it reads no jump either: its entries stand in the order they entered. Neither does a
+	// simulated capacity run, whose copies hold no recorded exit of their own (inputs.infersJumps),
+	// and no jump is read of another project's entry.
+	if !e.foreign && in.infersJumps() {
+		if over := jumped(waiting, s.entries); len(over) > 0 {
+			e.jumped = true
+			place = 0
+			for i, each := range s.entries {
+				if each.jumped {
+					place = i + 1
+				}
+			}
+			s.jumps = append(s.jumps, sim.InferredJump{PullRequest: e.pull, At: at, From: len(s.entries), To: place, Over: over})
+		}
 	}
 	if e.other {
-		// Another project's entry stands in the queue from the moment it enters to the moment
-		// the record shows it leaving, and leaves with the outcome the record gives it: the
-		// rule orders neither its place nor its end. The model builds no group of it, and the
-		// entries behind it stand on it all the same, as they stand on any entry ahead. The
-		// group the record shows it building holds one of the queue's build slots while it
-		// builds, since GitHub's build limit counts every entry it builds, whatever project
-		// it is of (entry.building).
+		// An entry the rule plays as the record shows it — another project's entry, or a stay
+		// the run asks it to play — stands in the queue from the moment it enters to the moment
+		// the record shows it leaving, and leaves with the outcome the record gives it: the rule
+		// orders its end in no way. The model builds no group of it, and the entries behind it
+		// stand on it all the same, as they stand on any entry ahead. The group the record shows
+		// it building holds one of the queue's build slots while it builds, since GitHub's build
+		// limit counts every entry it builds, whatever project it is of (entry.building).
 		end := e.recExited
 		if !end.IsZero() && end.Before(at) {
 			end = at
@@ -367,21 +433,6 @@ func (s *state) enter(in *inputs, waiting sim.QueueEntry, at time.Time) {
 		e.status = statusRunning
 		e.recBuilds = recordedBuilds(in.record, e)
 		e.passBuilds(at)
-		s.entries = append(s.entries, e)
-		s.arm(at)
-		return
-	}
-	place := len(s.entries)
-	// A run that takes its outcomes from the models reads no exit of the window it forecasts,
-	// so it reads no jump either: its entries stand in the order they entered.
-	if in.rule.order == orderFIFO && in.models == nil && jumped(waiting, s.entries) {
-		e.jumped = true
-		place = 0
-		for i, each := range s.entries {
-			if each.jumped {
-				place = i + 1
-			}
-		}
 	}
 	s.entries = slices.Insert(s.entries, place, e)
 	if e.jumped {
@@ -390,22 +441,40 @@ func (s *state) enter(in *inputs, waiting sim.QueueEntry, at time.Time) {
 	s.arm(at)
 }
 
-// jumped says whether the record shows the stay leaving the queue before an entry that already
-// stood in it when the stay began. GitHub records no jump of its own, and an entry that left
-// ahead of one that entered before it is what a jump leaves in the record.
-func jumped(waiting sim.QueueEntry, standing []*entry) bool {
-	if waiting.RecordedExited.IsZero() || waiting.RecordedEntered.IsZero() {
+// infersJumps says whether the rule reads jumps from the record's exit order at this step: under
+// the fifo order alone, and then in a capacity run of recorded_schedule mode alone, whose stays
+// are the record's own, and in any other run where no model gives the groups their runs.
+func (in *inputs) infersJumps() bool {
+	switch {
+	case in.rule.order != orderFIFO:
 		return false
+	case in.capacity != nil:
+		return in.capacity.Mode == sim.ModeRecordedSchedule
 	}
+	return in.models == nil
+}
+
+// jumped is each entry standing in the queue that the record shows the stay going ahead of: one
+// that entered before the stay began and that the record shows leaving after it, or never. None
+// is no jump. GitHub records no jump of its own, and an entry that left ahead of one that entered
+// before it is what a jump leaves in the record, so this is the jump's evidence.
+func jumped(waiting sim.QueueEntry, standing []*entry) []sim.JumpedOver {
+	if waiting.RecordedExited.IsZero() || waiting.RecordedEntered.IsZero() {
+		return nil
+	}
+	var over []sim.JumpedOver
 	for _, each := range standing {
-		if each.other || each.recEntered.IsZero() || !each.recEntered.Before(waiting.RecordedEntered) {
+		if each.foreign || each.recEntered.IsZero() || !each.recEntered.Before(waiting.RecordedEntered) {
 			continue
 		}
 		if each.recExited.IsZero() || waiting.RecordedExited.Before(each.recExited) {
-			return true
+			over = append(over, sim.JumpedOver{
+				PullRequest: each.pull, Copy: each.read.Copy,
+				RecordedEntered: each.recEntered, RecordedExited: each.recExited,
+			})
 		}
 	}
-	return false
+	return over
 }
 
 // arm is the queue asking to try to build again: the lag after a freed slot or an enqueue, or
@@ -425,6 +494,10 @@ func (s *state) arm(at time.Time) {
 // 0). GitHub builds them again once the rebuild lag has run.
 func (s *state) invalidate(from, containing int, at time.Time) {
 	hit := false
+	reason := "entry_ahead_left"
+	if containing == 0 {
+		reason = "jump_ahead"
+	}
 	for _, e := range s.entries[min(from, len(s.entries)):] {
 		if e.other || e.group == nil {
 			continue
@@ -432,7 +505,7 @@ func (s *state) invalidate(from, containing int, at time.Time) {
 		if containing != 0 && !slices.Contains(e.group.ahead, containing) {
 			continue
 		}
-		s.supersede(e)
+		s.supersede(e, at, reason)
 		hit = true
 	}
 	if hit || containing == 0 {
@@ -442,8 +515,15 @@ func (s *state) invalidate(from, containing int, at time.Time) {
 }
 
 // supersede takes an entry's group back: GitHub builds it again, on the entries that stand
-// ahead of it then.
-func (s *state) supersede(e *entry) {
+// ahead of it then. Under capacity mode the step names the group replaced, with why, and the
+// group built for the entry next names it as the group it replaces.
+func (s *state) supersede(e *entry, at time.Time, reason string) {
+	if e.group != nil && e.group.id != "" {
+		s.changes = append(s.changes, sim.GroupChange{
+			Kind: sim.EventGroupReplaced, Group: e.group.id, PullRequest: e.pull, Reason: reason, At: at,
+		})
+		e.replaced = e.group.id
+	}
 	e.group, e.status = nil, statusNone
 }
 
@@ -478,9 +558,16 @@ func (s *state) startGroups(in *inputs, at time.Time) {
 			if e.status == statusRunning {
 				running--
 			}
-			s.supersede(e)
+			s.supersede(e, at, "chain_changed")
 		}
 		if running >= in.limits.build {
+			return
+		}
+		if in.capacity != nil && s.conflictsAtBuild(in, e) {
+			// A copy that conflicts with what its group would stand on leaves the queue with
+			// the cause conflict, which takes back the groups behind it; the entries ahead stand.
+			s.leave(in, e, false, string(raw.RemovalConflict), at)
+			s.resolve(in, at, mergeDelay)
 			return
 		}
 		s.start(in, e, chain, at)
@@ -498,7 +585,7 @@ func recordedBuilds(record *window.Repository, e *entry) []window.Span {
 	}
 	var builds []window.Span
 	for _, group := range record.MergeGroups {
-		if group.PullRequest != e.pull || (!e.recExited.IsZero() && !group.Start.Before(e.recExited)) ||
+		if group.PullRequest != e.number() || (!e.recExited.IsZero() && !group.Start.Before(e.recExited)) ||
 			(!group.End.IsZero() && !group.End.After(e.recEntered)) {
 			continue
 		}
@@ -514,6 +601,15 @@ func recordedBuilds(record *window.Repository, e *entry) []window.Span {
 		return -1
 	})
 	return builds
+}
+
+// number is the pull request whose record the entry reads: a copy's source, and the entry's own
+// pull request otherwise.
+func (e *entry) number() int {
+	if e.read.Copy != "" {
+		return e.read.Source
+	}
+	return e.pull
 }
 
 // building says whether another project's entry holds one of the queue's build slots at at:
@@ -559,17 +655,129 @@ func (s *state) standing(ahead []int) []int {
 	return out
 }
 
-// start builds the group of one entry on the entries ahead of it.
+// start builds the group of one entry on the entries ahead of it. Under capacity mode the group
+// runs until its jobs resolve it (state.capacityInputs), and the rule asks no run of it.
 func (s *state) start(in *inputs, e *entry, chain []int, at time.Time) {
-	length, failed := in.run(e.pull, at)
 	ahead := slices.Clone(chain)
-	e.group = &group{ahead: ahead, start: at, end: at.Add(length), fail: failed}
-	e.status = statusRunning
 	e.builds++
+	e.status = statusRunning
+	if in.capacity != nil {
+		id := e.read.Stay + "/g" + strconv.Itoa(e.builds)
+		e.group = &group{ahead: ahead, start: at, id: id, index: len(in.rule.groups)}
+		in.rule.groups = append(in.rule.groups, Group{
+			ID: id, Repo: in.repo, PullRequest: e.pull, Ahead: ahead, Start: at, Rebuilt: e.builds > 1,
+		})
+		s.changes = append(s.changes, sim.GroupChange{
+			Kind: sim.EventGroupCreated, Group: id, PullRequest: e.pull, Ahead: ahead, Replaces: e.replaced, At: at,
+		})
+		e.replaced = ""
+		return
+	}
+	length, failed := in.run(e.pull, at)
+	e.group = &group{ahead: ahead, start: at, end: at.Add(length), fail: failed}
 	in.rule.groups = append(in.rule.groups, Group{
 		Repo: in.repo, PullRequest: e.pull, Ahead: ahead, Start: at, End: e.group.end,
 		Failed: failed, Rebuilt: e.builds > 1,
 	})
+}
+
+// capacityInputs takes in what the run's clock brought the queue since its last step under
+// capacity mode: each copy a source push or a source's recorded dequeue removes leaves with that
+// cause, and each group the job model resolved passes or fails. A resolution of a group the queue
+// has since replaced or removed is stale and changes nothing.
+func (s *state) capacityInputs(in *inputs, at time.Time) {
+	moved := false
+	for _, removal := range in.capacity.Removals {
+		place := slices.IndexFunc(s.entries, func(e *entry) bool { return e.pull == removal.PullRequest })
+		if place < 0 {
+			continue
+		}
+		s.leave(in, s.entries[place], false, string(removal.Cause), at)
+		moved = true
+	}
+	for _, resolved := range in.capacity.Resolutions {
+		e := s.buildingGroup(resolved.Group)
+		if e == nil {
+			continue
+		}
+		e.group.end, e.group.fail = at, !resolved.Passed
+		built := &in.rule.groups[e.group.index]
+		built.End, built.Failed = at, !resolved.Passed
+		e.status = statusFailed
+		if resolved.Passed {
+			e.status = statusPassed
+			if in.limits.headGreen {
+				s.seal(e)
+			}
+		}
+		moved = true
+	}
+	if moved {
+		s.arm(at)
+		s.resolve(in, at, mergeDelay)
+	}
+}
+
+// buildingGroup is the entry whose group of that identity still runs, nil where none does: a
+// group the queue replaced or removed since is no group of the queue's now.
+func (s *state) buildingGroup(id string) *entry {
+	for _, e := range s.entries {
+		if e.status == statusRunning && e.group != nil && e.group.id == id {
+			return e
+		}
+	}
+	return nil
+}
+
+// conflictsAtBuild asks, before the group of a copy is built, whether the copy conflicts with
+// what the group would stand on, and stops at the first conflict: the base in force at the copy's
+// arrival, each entry the queue merged since that arrival, in the order they merged, and each
+// entry standing ahead of it, in the queue's order.
+func (s *state) conflictsAtBuild(in *inputs, e *entry) bool {
+	question := sim.ConflictQuestion{
+		Group: e.read.Stay + "/g" + strconv.Itoa(e.builds+1), Subject: e.read, Point: sim.PointGroupBuild,
+	}
+	if in.capacity.Conflicts.Conflicts(question) {
+		return true
+	}
+	for _, merged := range s.mergedLog {
+		if merged.at.Before(e.read.Arrived) {
+			continue
+		}
+		question.Opposing = merged.read
+		if in.capacity.Conflicts.Conflicts(question) {
+			return true
+		}
+	}
+	for _, ahead := range s.entries {
+		if ahead == e {
+			break
+		}
+		question.Opposing = ahead.read
+		if in.capacity.Conflicts.Conflicts(question) {
+			return true
+		}
+	}
+	return false
+}
+
+// recheck asks again, as the base moves by the merge of merged, whether the copy of each group
+// still building conflicts with it, and takes each copy that does out of the queue with the cause
+// conflict, which takes back the groups behind it.
+func (s *state) recheck(in *inputs, merged *entry, at time.Time) {
+	var conflicted []*entry
+	for _, e := range s.entries {
+		if e.group == nil || e.group.id == "" || e.status != statusRunning {
+			continue
+		}
+		question := sim.ConflictQuestion{Group: e.group.id, Subject: e.read, Opposing: merged.read, Point: sim.PointBaseMove}
+		if in.capacity.Conflicts.Conflicts(question) {
+			conflicted = append(conflicted, e)
+		}
+	}
+	for _, e := range conflicted {
+		s.leave(in, e, false, string(raw.RemovalConflict), at)
+	}
 }
 
 // finish ends the earliest group run that has come to its end: its entry has passed or failed,
@@ -588,7 +796,7 @@ func (s *state) finish(in *inputs, at time.Time) {
 		return
 	}
 	if done.other {
-		s.leave(done, done.recMerged, done.recCause, at)
+		s.leave(in, done, done.recMerged, done.recCause, at)
 		s.resolve(in, at, mergeDelay)
 		return
 	}
@@ -624,7 +832,7 @@ func (s *state) resolve(in *inputs, at time.Time, gap time.Duration) {
 		if front.status != statusFailed || s.carried(in, front) {
 			break
 		}
-		s.leave(front, false, string(raw.RemovalFailedChecks), at)
+		s.leave(in, front, false, string(raw.RemovalFailedChecks), at)
 	}
 	if len(s.entries) == 0 || s.entries[0].status != statusPassed {
 		s.ready, s.gap, s.met, s.mergeAt = time.Time{}, 0, time.Time{}, time.Time{}
@@ -691,24 +899,37 @@ func (s *state) mergeBatch(in *inputs, at time.Time) {
 	}
 	s.ready, s.gap, s.met = time.Time{}, 0, time.Time{}
 	for _, e := range batch {
-		s.leave(e, true, string(raw.RemovalMerged), at)
+		s.leave(in, e, true, string(raw.RemovalMerged), at)
 	}
 	s.resolve(in, at, batchGap)
 	s.arm(at)
 }
 
 // leave takes an entry out of the queue: a merged entry's change is in the base branch, and
-// every group built on an entry that leaves any other way is built again without it.
-func (s *state) leave(e *entry, merged bool, cause string, at time.Time) {
+// every group built on an entry that leaves any other way is built again without it. Under
+// capacity mode the step names the entry's group merged or removed, and a merge moves the base
+// under every group still building, whose copy the rule asks about again (state.recheck).
+func (s *state) leave(in *inputs, e *entry, merged bool, cause string, at time.Time) {
 	place := slices.Index(s.entries, e)
 	if place < 0 {
 		return
 	}
 	s.entries = slices.Delete(s.entries, place, place+1)
 	s.out = append(s.out, sim.MergeOutcome{PullRequest: e.pull, Merged: merged, Cause: cause})
+	if e.group != nil && e.group.id != "" {
+		kind := sim.EventGroupRemoved
+		if merged {
+			kind = sim.EventGroupMerged
+		}
+		s.changes = append(s.changes, sim.GroupChange{Kind: kind, Group: e.group.id, PullRequest: e.pull, Reason: cause, At: at})
+	}
 	if merged {
 		s.merged[e.pull] = true
 		s.arm(at)
+		if in.capacity != nil {
+			s.mergedLog = append(s.mergedLog, mergedEntry{read: e.read, at: at})
+			s.recheck(in, e, at)
+		}
 		return
 	}
 	s.invalidate(place, e.pull, at)

@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+    The simulator runs a merge queue of arrival copies under capacity mode, through a capacity field of a run's options that a run refuses beside a forecast's lengths: in `recorded_schedule` mode each copy plays its source's recorded stays and groups and the run reads the jumps their exit order shows, each with no actor or recorded moment; in `simulated_historical` and `candidate` mode GitHub's queue builds each copy's groups, which end only when the job model resolves them on the run's own clock, and the run reads no jump and says why.
+    Each copy is an entry of its own handle that touches no issue, never another project's entry, with a source class of `this_project` or `rest`; the run reads no recorded stay of a copied pull request, plays every other as recorded and lists it, and counts the predecessor links its copies drop.
+    A copy's conflict is asked as its group is built and again when the run's own merge moves the base under it: git's verdict against the base at its arrival and git's verdict of the two source heads first, else the copy conflict model under `missing_base_verdict` or `missing_pair_verdict`, and two copies of one source under `same_source_copy_model` and the scenario; each pair is decided once a run, and a conflict removes only the copy being built or rechecked.
+    Each removal keeps its transition's cause: failed checks, conflict, a source push at its offset from readiness, or a dequeue only where the source's removal of the same ordinal was one. Re-entry matches the source's removal of the same ordinal and class, abandons a copy whose source closed or merged, draws a wait for a censored source, and draws from each source class's fit with a floor of 30 waits a class and that class's pool below it; an input it lacks is named incomplete. Draws are keyed by identity, so conflict scenarios and loads share them.
+time: 2026-12-07T01:07:18Z
+custom:
+    Issue: capacity-queue
