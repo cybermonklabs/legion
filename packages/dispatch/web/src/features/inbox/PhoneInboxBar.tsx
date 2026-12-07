@@ -23,6 +23,7 @@ import { PhoneShape, phoneControl } from "./phone-controls";
  */
 export function PhoneInboxBar({
   count,
+  countPending,
   main,
   narrowingCount,
   onCloseSearch,
@@ -33,6 +34,10 @@ export function PhoneInboxBar({
 }: {
   /** The shell's one Inbox number. */
   count: number;
+  /** Whether a read that number adds up is being fetched (`useInboxCountPending`): the page's name,
+   *  which carries the number, is marked `data-inbox-count-pending` meanwhile, as the shell's
+   *  other Inbox entries are. */
+  countPending: boolean;
   /** The control row's main action, drawn last. */
   main: PhoneRowParts["main"];
   /** How many narrowings Filter lists, not counting the Inbox section switch. */
@@ -67,7 +72,10 @@ export function PhoneInboxBar({
         </>
       ) : (
         <>
-          <h1 className="min-w-0 flex-1 truncate text-base font-semibold">
+          <h1
+            className="min-w-0 flex-1 truncate text-base font-semibold"
+            data-inbox-count-pending={countPending || undefined}
+          >
             Inbox
             {count === 0 ? null : " "}
             <InboxCountBadge count={count} />

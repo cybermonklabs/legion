@@ -44,7 +44,7 @@ import { TextAskBlockCard } from "./features/doc/AskBlockCard";
 import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { InboxDrawer } from "./features/inbox/InboxDrawer";
-import { useInboxCount } from "./features/inbox/useInboxCount";
+import { useInboxCount, useInboxCountPending } from "./features/inbox/useInboxCount";
 import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { useIssuePageChoice } from "./features/issue-page/choice";
@@ -701,6 +701,7 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // One number for the Inbox, composed in one place (`useInboxCount.ts`): the work
   // waiting on the reader plus the threads they have not read.
   const inboxCount = useInboxCount();
+  const inboxCountPending = useInboxCountPending();
   const unreadReplies = totalUnreadReplies(useQuery(userAgentStateQuery()).data);
 
   const mainRef = useRef<HTMLElement | null>(null);
@@ -990,7 +991,9 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // read, which the Inbox lists together now. On the Inbox page it stays plain text - the page
   // is the Inbox already, so there is nowhere for it to go. The peek that opened the drawer
   // from this bar stays beside it, without the count it used to carry. Until every read the
-  // count adds up has answered (`useInboxCount`) the control is drawn without a number.
+  // count adds up has answered (`useInboxCount`) the control is drawn without a number, and while
+  // any of them is being fetched it is marked `data-inbox-count-pending` (`useInboxCountPending`),
+  // as the rail's Inbox link is.
   const counted = inboxCount !== undefined && inboxCount !== 0;
   const inboxLabel = counted ? `Inbox ${inboxCount}` : "Inbox";
   const inboxBadgeClass = `whitespace-nowrap rounded-full px-2 py-1 text-xs font-semibold ${
@@ -1066,7 +1069,12 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
               </Link>
               <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
                 {routeIsInbox(location.pathname) ? (
-                  <span className={inboxBadgeClass}>{inboxLabel}</span>
+                  <span
+                    className={inboxBadgeClass}
+                    data-inbox-count-pending={inboxCountPending || undefined}
+                  >
+                    {inboxLabel}
+                  </span>
                 ) : (
                   <>
                     <button
@@ -1077,7 +1085,11 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
                     >
                       Peek
                     </button>
-                    <Link className={inboxBadgeClass} to="/">
+                    <Link
+                      className={inboxBadgeClass}
+                      data-inbox-count-pending={inboxCountPending || undefined}
+                      to="/"
+                    >
                       {inboxLabel}
                     </Link>
                   </>

@@ -31,7 +31,7 @@ import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { totalUnreadReplies, unreadRepliesLabel } from "../agents/unread";
 import { InboxCountBadge } from "../inbox/InboxCountBadge";
-import { useInboxCount } from "../inbox/useInboxCount";
+import { useInboxCount, useInboxCountPending } from "../inbox/useInboxCount";
 import { useIssuePageChoice } from "../issue-page/choice";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
 import { AgentName, useAgentText } from "../refs/AgentName";
@@ -203,7 +203,10 @@ export function Sidebar({
   // One number on Inbox, composed in one place (`useInboxCount.ts`): the work waiting on
   // the reader plus the threads they have not read, which the Inbox lists beside those asks now.
   // None until every read it adds up has answered, so the link is drawn without it meanwhile.
+  // The link is marked `data-inbox-count-pending` while a read the number adds up is being
+  // fetched (`useInboxCountPending`), so a page read for its layout waits for the number.
   const inboxCount = useInboxCount();
+  const inboxCountPending = useInboxCountPending();
   const agentState = useQuery(userAgentStateQuery()).data;
   const unreadReplies = totalUnreadReplies(agentState);
   const pinnedAgents = usePinnedAgents();
@@ -240,7 +243,12 @@ export function Sidebar({
     return (
       <>
         {hideControl}
-        <p className={`mt-8 text-sm ${railMutedText}`}>Loading navigation…</p>
+        {/* Marked as the Inbox link is while its number is still to come: the rail draws that
+            link, and the number in it, only once these reads have answered, so until then the
+            number is not on the page, whichever of them is still out. */}
+        <p className={`mt-8 text-sm ${railMutedText}`} data-inbox-count-pending="">
+          Loading navigation…
+        </p>
       </>
     );
   }
@@ -260,6 +268,7 @@ export function Sidebar({
         <section className="flex items-center gap-1">
           <Link
             className={`mt-1 flex flex-1 items-baseline gap-2 rounded px-2 py-1.5 text-sm font-medium ${railSecondaryText} ${railHoverBg} ${railHoverText}`}
+            data-inbox-count-pending={inboxCountPending || undefined}
             onClick={onNavigate}
             to="/"
           >
