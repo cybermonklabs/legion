@@ -92,6 +92,7 @@ func startRequests(t *testing.T, pool *pgxpool.Pool, issue string) []record.Supe
 // other row the repair ends alone: one whose claim the daemon suspended, one whose root lingers
 // and one whose issue left the workflow, whatever the row's generation.
 func TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProjectReleaseStopped(t *testing.T) {
+	t.Parallel()
 	rows := []releaseFenceRow{
 		{name: "a tester the project release stopped", root: "LEGION-910", key: "LEGION-911", generation: 1,
 			by: supervise.SuspendedByProjectRelease, started: true,
@@ -150,6 +151,7 @@ func TestAHeldStartWhosePhaseOrGenerationTheIssueLeftStillStartsTheClaimTheProje
 // When a held start whose phase the issue left names a keyed agent the project release stopped,
 // finishFencedStarts writes the replacement ReleaseStoppedStart naming that keyed claim.
 func TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	const root, key = "LEGION-960", "LEGION-961"
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
@@ -184,6 +186,7 @@ func TestAHeldStartOfAKeyedAgentWhosePhaseLeftNamesThatClaim(t *testing.T) {
 // of the step's worker (record.WorkerClaimOf) in place of the row's own, which names the keyed
 // agent and leaves the tester's own claim stopped with no start.
 func TestAHeldStartThatNamesNoClaimStartsItsRolesOwnClaimBesideAKeyedWorker(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	const root, key = "LEGION-970", "LEGION-971"
 	capFiller(t, pool, "LEGION-900", "LEGION-901")
