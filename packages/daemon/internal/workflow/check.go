@@ -371,8 +371,9 @@ const checkTaskLead = "Production check of "
 // checks passes, a fail for a requirement observed as not met, which starts the next change of
 // the issue and goes to no controller (fact 11), and a pending for a requirement still unobserved
 // (fact 10), which on the last look closes the check as not run. A pass or a fail writes the pull
-// request body's Checks line once, as the look reports it
-// (skill://legion-worker/references/pr-body.md). It says nothing of a closed issue. Each sentence
+// request body's Checks line once, as the look reports it, in the one form of
+// skill://legion-worker/references/pr-body.md: dispatch results for the issue, at the commit its
+// result names, read by the check's role. It says nothing of a closed issue. Each sentence
 // the task writes itself holds at most 25 words and no semicolon: the bound does not hold for
 // what it quotes verbatim, the issue's title, a wake's detail or a failed read's diagnostic.
 // For an issue whose spec is a view on an ancestor's requirements, the line after the first says
@@ -417,7 +418,8 @@ func checkTask(issue record.Issue, check record.ProductionCheck, lookID, cause, 
 		"Then report with the legion tool's handoff_complete, check_opened_at and look_id from this task and a verdict, committing nothing. " +
 		"Report pass once each check you run has a result that passes at its commit. " +
 		"Report fail for a requirement observed as not met, and record that check's result as a fail with dispatch result.")
-	fmt.Fprintf(&text, " Write the pull request body's Checks line once, as you report a pass or a fail: dispatch results --issue %s at your result's commit.", issue.Key)
+	text.WriteString(" Write the pull request body's Checks line once, as you report a pass or a fail, and not after each result.")
+	fmt.Fprintf(&text, " The line reads: **Checks:** `dispatch results --issue %s` at <the 40-character commit your result names>, read by %s at its handoff.", issue.Key, check.Role)
 	text.WriteString(" A fail starts the next change of this issue, so send it to no controller. " +
 		"A defect outside this issue still goes as skill://legion-worker/references/findings.md says. " +
 		"An upgrade of Legion or another tool needs no window from a person, also when it restarts or replaces a daemon, running sessions or pods. It takes no ask.")
