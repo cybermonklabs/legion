@@ -126,10 +126,12 @@ and 60 for the simulator's, until the dispatch on the issue's branch measures ea
 --invariant true`), writes a wrapper and its `.cfg` with one `INVARIANT` line for each property, so that TLC names the
 property that broke, and runs Apalache's TLC with `-deadlock` and `-dumpTrace json <trace file>`. It passes only on the
 result it is given: TLC's exit status 0 for `hold`, 12 (a safety violation) for `violation`; any other status fails.
-On a violation the trace is in the log and in the trace file, which the step after it keeps as the artifact
-`trace-<check id>-<attempt>`. It prints the commands, the module, the properties, the count of distinct states and the
-time. Like `gen/deadends.ts`, it runs only with `MODELS_JAVA=1` and the settings that `install.sh --java <tools dir>`
-prints, in CI or in a build Job, never in a development pod. These are the legs' commands, from the model's directory:
+On a violation the trace is in the log and in the trace file, in a job `$RUNNER_TEMP/traces/<check id>.json`; the
+leg's last upload keeps that directory as the artifact `trace-<part>-<text>-<shard or plan>-<attempt>` (the setups'
+legs, which have neither, `trace-setups-<text>--<attempt>`), so a leg's broken checks are one artifact, a file for each.
+It prints the commands, the module, the properties, the count of distinct states and the time. Like `gen/deadends.ts`,
+it runs only with `MODELS_JAVA=1` and the settings that `install.sh --java <tools dir>` prints, in CI or in a build
+Job, never in a development pod. These are the legs' commands, from the model's directory:
 
 ```text
 # leg setups: the one run of deep_<text>.qnt, which must hold, then each violate property it breaks, alone

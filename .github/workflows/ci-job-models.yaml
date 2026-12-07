@@ -31,13 +31,10 @@ on:
 jobs:
   # The plan-workflow model's fast check (tests/models/plan-workflow/README.md, "Run it"): one job,
   # keyed by its caller's id, in the legs of a matrix, each the check run
-  # `model-plan-workflow / model-plan-workflow (<leg>)`. Every Quint run has the seed 0x6542,
-  # 2,000 samples and 30 steps. Quint exits 1 for a violation and for an error alike, so a run's
-  # step reads the status of its `--out` (the file named for the step's id, $GITHUB_ACTION) with
-  # jq, prints the counterexample's states from its `--out-itf` where there is one, and passes only
-  # on the status it expects: `ok` for a run that must hold, `violation` for a run that must break.
-  # Each check step runs after a failed check too, and only once its leg's tools are installed, so
-  # a check that could not run reads `skipped`.
+  # `model-plan-workflow / model-plan-workflow (<leg>)`. Quint exits 1 for a violation and for an
+  # error alike, so each run's step passes only on the status its `--out` reads (README.md, "Run
+  # it"). Each check step runs after a failed check too, and only once its leg's tools are
+  # installed, so a check that could not run reads `skipped`.
   model-plan-workflow:
     if: inputs.job == 'model-plan-workflow'
     runs-on: ubuntu-24.04-arm
@@ -527,12 +524,9 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The plan-workflow model's deep run (tests/models/plan-workflow/README.md, "Run it"): one job, keyed by its caller's
-  # id, in a leg for each part, each the check run `formal-models-deep / formal-models-deep (<part>, <text>, …)`. A
-  # step's id is fixed in the job and serves its part's legs, so each check's id is built from the leg's matrix values
-  # in the leg's report to Dispatch (README.md names each). tlc.sh runs TLC once (its header says how it ends) and
-  # keeps a broken property's trace in the log and in a file, which the step after it keeps as an artifact named for
-  # the check and the attempt. The simulator's steps read Quint's `--out` as the fast check's do.
+  # The plan-workflow model's deep run (tests/models/plan-workflow/README.md, "The deep run's parts"): one job, keyed by
+  # its caller's id, in a leg for each part. A step's id is fixed in the job and serves its part's legs, so each check's
+  # id is built from the leg's matrix values in the leg's report to Dispatch. tlc.sh's header says how a TLC run ends.
   formal-models-deep:
     if: inputs.job == 'formal-models-deep'
     runs-on: ubuntu-24.04-arm
@@ -593,11 +587,9 @@ jobs:
         working-directory: tests/models/plan-workflow
     env:
       MODELS_JAVA: '1' # tlc.sh runs TLC only where this is set: in CI and in build Jobs.
-      # The properties of each part's one run for the leg's text, each list in this one place (README.md, "Run it", the
-      # table of the deep parts): the 16 hold properties and the violate properties the part keeps in the text. Each
-      # violate step reads these lists and runs only where its part does not keep its property, and a move between the
-      # two changes the leg's report below too. A shard's lists are SHARD_HOLDS and SHARD_KEEPS of gen/families.ts,
-      # which its main module declares and its step passes whole.
+      # The properties of each part's one run for the leg's text, each list in this one place (a shard's: SHARD_HOLDS and
+      # SHARD_KEEPS of gen/families.ts; README.md, "The deep run's parts"). Each violate step runs only where its part's
+      # list keeps no such property, so a move between the two changes the leg's report below too.
       HOLDS: >-
         attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone
         closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures
@@ -629,60 +621,36 @@ jobs:
         name: Hold the hold properties and the kept violate properties in deep_${{ matrix.text }}.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' }}
         run: ./tlc.sh hold deep_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/deep-hold-${{ matrix.text }}.json" ${{ env.HOLDS }} ${{ env.DEEP_KEEPS }}
-      - if: ${{ !cancelled() && matrix.part == 'setups' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: 'trace-deep-hold-${{ matrix.text }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/deep-hold-${{ matrix.text }}.json', if-no-files-found: ignore }
       - id: deep-violate-attestedMerge
         name: Break attestedMerge in deep_${{ matrix.text }}.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' attestedMerge ') }}
         run: ./tlc.sh violation deep_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/deep-violate-${{ matrix.text }}-attestedMerge.json" attestedMerge
-      - if: ${{ !cancelled() && matrix.part == 'setups' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: 'trace-deep-violate-${{ matrix.text }}-attestedMerge-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/deep-violate-${{ matrix.text }}-attestedMerge.json', if-no-files-found: ignore }
       - id: deep-violate-onlyAllowedStarts
         name: Break onlyAllowedStarts in deep_${{ matrix.text }}.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' onlyAllowedStarts ') }}
         run: ./tlc.sh violation deep_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/deep-violate-${{ matrix.text }}-onlyAllowedStarts.json" onlyAllowedStarts
-      - if: ${{ !cancelled() && matrix.part == 'setups' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: 'trace-deep-violate-${{ matrix.text }}-onlyAllowedStarts-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/deep-violate-${{ matrix.text }}-onlyAllowedStarts.json', if-no-files-found: ignore }
       - id: deep-violate-oneRetroPerMerge
         name: Break oneRetroPerMerge in deep_${{ matrix.text }}.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' oneRetroPerMerge ') }}
         run: ./tlc.sh violation deep_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/deep-violate-${{ matrix.text }}-oneRetroPerMerge.json" oneRetroPerMerge
-      - if: ${{ !cancelled() && matrix.part == 'setups' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: 'trace-deep-violate-${{ matrix.text }}-oneRetroPerMerge-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/deep-violate-${{ matrix.text }}-oneRetroPerMerge.json', if-no-files-found: ignore }
       - id: deep-violate-completion
         name: Break completion in deep_${{ matrix.text }}.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' completion ') }}
         run: ./tlc.sh violation deep_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/deep-violate-${{ matrix.text }}-completion.json" completion
-      - if: ${{ !cancelled() && matrix.part == 'setups' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: 'trace-deep-violate-${{ matrix.text }}-completion-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/deep-violate-${{ matrix.text }}-completion.json', if-no-files-found: ignore }
       - id: deep-violate-noSilentStuck
         name: Break noSilentStuck in deep_${{ matrix.text }}.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' && !contains(format(' {0} ', env.DEEP_KEEPS), ' noSilentStuck ') }}
         run: ./tlc.sh violation deep_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/deep-violate-${{ matrix.text }}-noSilentStuck.json" noSilentStuck
-      - if: ${{ !cancelled() && matrix.part == 'setups' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: 'trace-deep-violate-${{ matrix.text }}-noSilentStuck-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/deep-violate-${{ matrix.text }}-noSilentStuck.json', if-no-files-found: ignore }
       - id: family-hold
         name: Hold the hold properties and the kept violate properties in family_1232_${{ matrix.text }}.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' }}
         run: ./tlc.sh hold family_1232_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/family-hold-${{ matrix.text }}.json" ${{ env.HOLDS }} ${{ env.FAMILY_KEEPS }}
-      - if: ${{ !cancelled() && matrix.part == 'setups' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: 'trace-family-hold-${{ matrix.text }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/family-hold-${{ matrix.text }}.json', if-no-files-found: ignore }
       # The family's breaks are measured, not provisional: completion in the approved text alone, so it has the one
       # violate step. A break of another property at the family's bounds adds a step like this one, and its report line.
       - id: family-violate-completion
         name: Break completion in family_1232_${{ matrix.text }}.qnt
         if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.part == 'setups' && !contains(format(' {0} ', env.FAMILY_KEEPS), ' completion ') }}
         run: ./tlc.sh violation family_1232_${{ matrix.text }}.qnt "$RUNNER_TEMP/traces/family-violate-${{ matrix.text }}-completion.json" completion
-      - if: ${{ !cancelled() && matrix.part == 'setups' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: 'trace-family-violate-${{ matrix.text }}-completion-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/family-violate-${{ matrix.text }}-completion.json', if-no-files-found: ignore }
 
       # The shards' legs: one TLC run of every property the shard's main module declares, which must hold.
       - id: shard
@@ -692,9 +660,6 @@ jobs:
           module=shards/${{ matrix.text }}_${{ matrix.shard }}.qnt
           mapfile -t properties < <(sed -n 's/^  val \([A-Za-z]*\) = wf::.*/\1/p' "$module")
           ./tlc.sh hold "$module" "$RUNNER_TEMP/traces/shard-${{ matrix.text }}-${{ matrix.shard }}.json" "${properties[@]}"
-      - if: ${{ !cancelled() && matrix.part == 'shard' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: 'trace-shard-${{ matrix.text }}-${{ matrix.shard }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/shard-${{ matrix.text }}-${{ matrix.shard }}.json', if-no-files-found: ignore }
 
       # The corpus' legs: corpus_<plan>_<text>.qnt, one TLC run, which must hold.
       - id: corpus
@@ -703,9 +668,6 @@ jobs:
         run: |
           plan=${{ matrix.plan }}
           ./tlc.sh hold "corpus_${plan//-/_}_${{ matrix.text }}.qnt" "$RUNNER_TEMP/traces/corpus-$plan-${{ matrix.text }}.json" ${{ env.HOLDS }} ${{ env.CORPUS_KEEPS }}
-      - if: ${{ !cancelled() && matrix.part == 'corpus' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with: { name: 'trace-corpus-${{ matrix.plan }}-${{ matrix.text }}-${{ github.run_attempt }}', path: '${{ runner.temp }}/traces/corpus-${{ matrix.plan }}-${{ matrix.text }}.json', if-no-files-found: ignore }
 
       # The simulator's legs: sim_deep_<text>.qnt at sim_deep's seed, samples and steps (README.md, "Run it").
       - id: sim-hold
@@ -769,6 +731,16 @@ jobs:
           status=$(jq -r .status "$o.json")
           [ "$status" != violation ] || jq -c '.states[]' "$o.itf.json"
           [ "$status" = violation ]
+
+      # The leg's TLC traces, each in the file of its check id (tlc.sh writes one where a property broke), kept in one
+      # artifact for the leg and the attempt; a leg whose runs broke nothing keeps none.
+      - name: Keep the leg's TLC traces
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: trace-${{ matrix.part }}-${{ matrix.text }}-${{ matrix.shard }}${{ matrix.plan }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/traces/
+          if-no-files-found: ignore
 
       # One report for each leg, of that leg's checks alone, as the fast check's job reports (continue-on-error for the
       # same reason). The setups' and the simulator's checks differ by text: one report for each text.
