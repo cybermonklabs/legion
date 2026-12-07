@@ -68,6 +68,7 @@ import type {
   ReplyTarget,
 } from "./composer-model";
 import { composerNameOf } from "./composer-names";
+import { COMPOSER_WORDS } from "./composer-words";
 import type { OutlineLook } from "./MentionComposer";
 import { MentionComposer } from "./MentionComposer";
 import { unsentDraftsOf } from "./unsent-drafts";
@@ -1636,12 +1637,12 @@ test("every mention in the draft survives the edits around it", async () => {
   }
 });
 
-// With no picker open the composer reads only the state rows of the parties its draft names: a
-// session by its id and a role by its token, whose holder's row the states read lists. Neither
-// row advertises Send and both advertise Aside, so a plain message goes as an Aside, the mode
-// those rows advertise (a composer that read no row would send it in Send), and no full list is
-// read.
-test("a draft naming a session and a role while no picker is open sends in the mode their state rows advertise, and reads no full list", async () => {
+// While its draft names a party it delivers to, the composer reads that party's row from the view
+// of every session without `seen`, held from the draft's first party on: a session by its id and a
+// role by its holder's row, which that view lists. Neither row advertises Send and both advertise
+// Aside, so a plain message goes as an Aside, the mode those rows advertise (a composer that read
+// no row would send it in Send), and the view's snapshot answers it with no route read.
+test("a draft naming a session and a role sends in the mode the view of every session gives their rows, and reads no route", async () => {
   const user = userEvent.setup();
   const session: Agent = { ...planner, capabilities: ["aside", "btw"] };
   const reviewer: Agent = {
@@ -1667,15 +1668,10 @@ test("a draft naming a session and a role while no picker is open sends in the m
   try {
     const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
     await waitFor(() =>
-      expect(
-        views.agents.subscribes().some(({ view }) => {
-          if (view.kind !== "agents" || !("query" in view)) return false;
-          const query = new URLSearchParams(view.query);
-          return (
-            query.getAll("id").includes("A") && query.getAll("role").includes("legion-reviewer")
-          );
-        })
-      ).toBe(true)
+      expect(views.agents.subscribes().map(({ view }) => view)).toContainEqual({
+        kind: "agents",
+        all: true,
+      })
     );
     await act(async () => {});
     await user.click(field);
@@ -1688,6 +1684,7 @@ test("a draft naming a session and a role while no picker is open sends in the m
       )
     );
     expect(listAgents).not.toHaveBeenCalled();
+    expect(states).not.toHaveBeenCalled();
   } finally {
     view.unmount();
     states.mockRestore();
@@ -1696,12 +1693,15 @@ test("a draft naming a session and a role while no picker is open sends in the m
   }
 });
 
-// An address typed by hand is a draft's name: the registry reads it once the typing rests on it
-// (`useSettled`, as the pills read the draft), not once for each prefix the address passes
-// through, and the draft holds it only while it names it (`keep: false`). Once the draft lets
-// it go, nothing of it stays in the page's set: the next chunk the page reads names only what the
-// page itself draws. The clock is the test's, so no keystroke can fall behind the rest by chance.
-test("a role typed a letter at a time is read once, as the typing left it, and nothing of it stays in the page's set once the draft lets it go", async () => {
+// An address typed by hand names a party from the first letters that read as one, and the
+// composer holds the view of every session from that render on, with no wait: one subscribe
+// however many prefixes the typing passes through, and while it is held no scoped read names any
+// of them. The page's set takes the address as the typing left it (`useSettled`), held only while
+// the draft names it (`keep: false`). Once the draft lets it go, the view of every session goes
+// with it, and nothing of the address stays in the page's set: the next chunk the page reads names
+// only what the page itself draws. The clock is the test's, so no keystroke can fall behind the
+// rest by chance.
+test("a role typed a letter at a time holds the view of every session once, from its first party, and nothing of it stays once the draft lets it go", async () => {
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const { listAgentStates: states, views } = answerRegistry([planner]);
@@ -1711,6 +1711,10 @@ test("a role typed a letter at a time is read once, as the typing left it, and n
       const query = new URLSearchParams(view.query);
       return [{ roles: query.getAll("role"), sessions: query.getAll("id") }];
     });
+  const everySession = () =>
+    views.agents
+      .subscribes()
+      .filter(({ view }) => view.kind === "agents" && "all" in view && view.seen !== true);
   function PageNames({ sessions }: { readonly sessions: readonly string[] }): null {
     useAgentRegistry({ sessions });
     return null;
@@ -1725,11 +1729,15 @@ test("a role typed a letter at a time is read once, as the typing left it, and n
     await user.keyboard("dispatch://role/implementer");
     await settleRefPickerSearch("fake");
     await tick(20);
-    expect(reads().filter(({ roles }) => roles.length > 0)).toEqual([
-      { roles: ["implementer"], sessions: ["A"] },
-    ]);
+    expect(everySession().map(({ view }) => view)).toEqual([{ kind: "agents", all: true }]);
+    expect(reads().filter(({ roles }) => roles.length > 0)).toEqual([]);
     await user.clear(field);
     await tick(20);
+    const released = views.sockets
+      .latest()
+      .unsubscribes()
+      .map(({ sub }) => sub);
+    expect(released).toContain(everySession()[0]?.sub);
     // The page names one more session: its chunk's read names the set as it stands now.
     rerender({
       beside: (
@@ -1745,6 +1753,143 @@ test("a role typed a letter at a time is read once, as the typing left it, and n
     realClock();
     view.unmount();
     states.mockRestore();
+  }
+});
+
+// A party pasted and sent at once: the view of every session the composer holds for it has not
+// answered yet, so Send waits rather than going in Send, the mode a draft whose party no row lists
+// would take. The composer says so and holds the draft as a send that is out holds it, and once
+// the view answers, the press goes by itself, once, in the mode the answer's rows give.
+test("Send pressed before the view of every session answers waits, then goes once in the mode its rows give, never in Send", async () => {
+  const user = userEvent.setup();
+  const views = serveListViews();
+  views.agents.serve([{ ...planner, capabilities: ["aside", "btw"] }]);
+  views.agents.hold();
+  const listAgents = spyOn(api, "listAgents");
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer();
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("[@Planner](dispatch://agent/A) please look");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(COMPOSER_WORDS.waitingForSessions);
+    expect(composerHeld()).toBe(true);
+    expect(createComment).not.toHaveBeenCalled();
+
+    await views.agents.release();
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body: "[@Planner](dispatch://agent/A) please look", delivery: "aside" },
+        keyedAttempt
+      )
+    );
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(COMPOSER_WORDS.waitingForSessions)).toBeNull();
+    expect(listAgents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+// A process of an older build refuses the view of every session (`INVALID_FRAME`), and its list
+// reads `GET /api/v1/agents` once in its place (`api/live-list-projection.ts`): that read's answer
+// ends a waiting press as the view's first frame would, and the press goes in the mode its rows
+// give.
+test("Send pressed before a refused view of every session answers goes once the route read in its place answers, in the mode its rows give", async () => {
+  // The socket the refusal closes reconnects at the least of its draw: at once.
+  const random = spyOn(Math, "random").mockReturnValue(0);
+  const user = userEvent.setup();
+  const views = serveListViews();
+  views.agents.hold();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
+    { ...planner, capabilities: ["aside", "btw"] },
+  ]);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer();
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("[@Planner](dispatch://agent/A) please look");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(COMPOSER_WORDS.waitingForSessions);
+    const full = views.agents
+      .subscribes()
+      .find(({ view }) => view.kind === "agents" && "all" in view && view.seen !== true);
+    if (full === undefined) throw new Error("the composer held no view of every session");
+    expect(createComment).not.toHaveBeenCalled();
+
+    await act(async () =>
+      views.sockets.latest().receive({
+        type: "error",
+        sub: full.sub,
+        code: "INVALID_FRAME",
+        message: "view kind agents is unknown",
+      })
+    );
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body: "[@Planner](dispatch://agent/A) please look", delivery: "aside" },
+        keyedAttempt
+      )
+    );
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(listAgents).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    random.mockRestore();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+// A host that moves the composer to another address while a press waits - a Reply on another
+// comment - ends the wait with nothing sent: the press was for the address it left, so once the
+// view answers, nothing goes to the address the composer shows now, though its draft names a
+// party there too.
+test("a press that waits for the view of every session sends nothing once its host moves the composer to another address", async () => {
+  const user = userEvent.setup();
+  const views = serveListViews();
+  views.agents.serve([{ ...planner, capabilities: ["aside", "btw"] }]);
+  views.agents.hold();
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { queryClient, rerender, view } = renderComposer();
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("[@Planner](dispatch://agent/A) please look");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(COMPOSER_WORDS.waitingForSessions);
+
+    rerender({
+      replyTo: {
+        actor: plannerAuthor,
+        excerpt: "And the deploy?",
+        id: "comment-2",
+        mentions: [{ target: "session:A", title: "Planner" }],
+      },
+    });
+    await waitFor(() => expect(screen.queryByText(COMPOSER_WORDS.waitingForSessions)).toBeNull());
+    expect(composerHeld()).toBe(false);
+
+    await views.agents.release();
+    await waitFor(() =>
+      expect(queryClient.getQueryState(["agent-states", "all"])?.status).toBe("success")
+    );
+    await act(async () => {});
+    // A press that went would hold Send busy from its own commit on.
+    expect(screen.getByRole("button", { name: "Send" })).toBeTruthy();
+    expect(createComment).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
   }
 });
 

@@ -3,7 +3,7 @@ import type { AgentText } from "../refs/AgentName";
 import { partyOfAddress } from "../refs/party-mention";
 import type { MentionOption } from "../refs/party-options";
 import type { DraftParties } from "../refs/party-references";
-import type { ComposerOwner, ReplyTarget } from "./composer-model";
+import type { ComposerKind, ComposerOwner, ReplyTarget } from "./composer-model";
 import { deliveryModesOf, plainDelivery } from "./delivery";
 import { type DeliveryPlan, deliveryPlan } from "./send-request";
 
@@ -27,6 +27,29 @@ export function effectiveTargetsOf(
     return [replyTo.thread.target];
   }
   return parties.targets;
+}
+
+/** Whether a send of the draft goes in a mode read from the parties it names
+ *  (`resolvePlainDelivery`), and the draft names one that a send is delivered to: a comment or a
+ *  suggestion, never an edit or a question, which carry no mode, nor a message in a session's own
+ *  thread, whose one party is fixed, or a reply to a message, which goes in its thread's mode. A
+ *  person is delivered nothing, so a draft that names only people names no such party. */
+export function modeFromDraftParties(
+  send: {
+    readonly edit: unknown;
+    readonly kind: ComposerKind;
+    readonly owner: ComposerOwner;
+    readonly replyTo: DeliveryReply;
+  },
+  parties: Pick<DraftParties, "targets">
+): boolean {
+  return (
+    send.edit === undefined &&
+    send.kind !== "ask" &&
+    send.owner.kind !== "session" &&
+    send.replyTo?.parentKind !== "message" &&
+    parties.targets.length > 0
+  );
 }
 
 /** A message with no command goes as Send, or in the mode every addressed session takes. */

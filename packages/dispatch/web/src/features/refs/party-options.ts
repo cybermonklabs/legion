@@ -17,8 +17,10 @@ import { recordedRoles, roleHolders } from "./role-holders";
  * cannot read these from the field without the two importing each other (`noImportCycles`).
  *
  * It costs no read of its own: the pair of sources is a registry read the host holds - the full
- * list while a picker or the mention options are open (`useAgentRows`), else the states of the
- * parties a draft names (`useAgentStates`) - and the issue's collaborators, both already fetched.
+ * list while a picker is open (`useAgentRows`), the view of every session without `seen` while a
+ * composer's draft names a party it delivers to (`useAgentStateRows`), else the states of the
+ * parties a draft names or a thread delivers to (`useAgentStates`) - and the issue's
+ * collaborators, both already fetched.
  */
 export interface MentionOption {
   readonly capabilities: readonly string[];

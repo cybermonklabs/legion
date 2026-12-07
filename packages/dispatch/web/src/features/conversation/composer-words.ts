@@ -31,7 +31,9 @@ type WordsLike<T> = { readonly [K in keyof T]: T[K] extends string ? string : Wo
  * - `refusals`: why Send refuses an empty draft, a delivery command with nothing after it, and
  *   an edit that waits beside a newer body;
  * - `refused`: a send Dispatch refused, before its words, or the words where it gave none;
- * - `stoppedUpload`: what a file the reader stopped uploading is, and what it may have been.
+ * - `stoppedUpload`: what a file the reader stopped uploading is, and what it may have been;
+ * - `waitingForSessions`: a press of Send that waits for the list of every session to answer
+ *   before it goes, since the mode it goes in is read from that list (`useWaitingSend`).
  */
 export const COMPOSER_WORDS = {
   deletedReply: {
@@ -70,6 +72,7 @@ export const COMPOSER_WORDS = {
   },
   refused: { before: "Couldn't send — ", unanswered: "network error" },
   stoppedUpload: STOPPED_UPLOAD_WORDS,
+  waitingForSessions: "Waiting for the list of sessions before sending…",
 } as const;
 
 /** The words of `COMPOSER_WORDS` with any strings, as a host gives some (`OutlineAnswers`). */

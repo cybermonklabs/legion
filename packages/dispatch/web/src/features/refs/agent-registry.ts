@@ -45,11 +45,12 @@ import { roleHolders } from "./role-holders";
  * its place its cursor, and the view at that place resumes from it, again with one delta.
  *
  * A reader of every session - the Agents page, the machines' pages, the pickers, the compose
- * dialogs and the broadcast page - holds the view of every session while it is open: with `seen`
- * where it draws a seen time, an activity time, a count of open asks or a tmux place, whose maps
- * are joined into the full rows of `GET /api/v1/agents` (`useAgentRows`), and else without it, as
- * the state rows alone (`useAgentStateRows`). An agent's conversation page holds a scoped view of
- * its session with `seen` (`useAgentSeen`).
+ * dialogs, the broadcast page, and a composer from its draft's first party it delivers to until
+ * the draft names none (`MentionComposer.tsx`) - holds the view of every session while it reads
+ * it: with `seen` where it draws a seen time, an activity time, a count of open asks or a tmux
+ * place, whose maps are joined into the full rows of `GET /api/v1/agents` (`useAgentRows`), and
+ * else without it, as the state rows alone (`useAgentStateRows`). An agent's conversation page
+ * holds a scoped view of its session with `seen` (`useAgentSeen`).
  * While a full-list view is open, names use its answer immediately, as before the cutover, so a
  * seeded draft can choose its delivery mode before its naming debounce settles; the chunks' views
  * are let go meanwhile, and each resumes with the cursor it left when the full-list view closes,
@@ -1190,7 +1191,8 @@ export function useAgentRows(enabled = true): AgentList<SeenAgentRow> {
 }
 
 /** Every session's state row, for a reader of every session that draws none of the values `seen`
- *  adds - the compose dialog's recipients and the broadcast page - while it is mounted and
+ *  adds - the compose dialog's recipients, the broadcast page, and a composer while its draft
+ *  names a party it delivers to, whose delivery mode those rows give - while it is mounted and
  *  `enabled`: the view of every session without `seen`. */
 export function useAgentStateRows(enabled = true): AgentList<AgentStateRow> {
   return useRosterList(stateRowsList, enabled);

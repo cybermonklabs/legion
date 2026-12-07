@@ -222,9 +222,10 @@ function ReplyThread({
           parentKind={parentKind}
         />
       ) : (
-        // The composer reads the registry rows of the parties its draft names or its thread
-        // delivers to, and the full list only while its picker is open: drawing it sends no
-        // full list read (R8).
+        // The composer holds the view of every session without `seen` while its draft names a
+        // party it delivers to, and its picker holds the full list while it is open; otherwise it
+        // reads the state rows of what it delivers to - its thread's target - from the scoped
+        // views. Drawing it with a draft that names nobody sends no full list read (R8).
         <MentionComposer
           agentNames="cache"
           box="inbox-thread-reply"

@@ -1,8 +1,14 @@
 import { hashKey, type MutationKey } from "@tanstack/react-query";
-import { useEffect, useId, useMemo, useRef } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 
 import { type HeldDraft, type HeldSend, useHeldSend, useHeldSends } from "./held-sends";
-import type { Address, CarriedAddress, SentDraft, SentRequest } from "./send-request";
+import {
+  type Address,
+  type CarriedAddress,
+  type SentDraft,
+  type SentRequest,
+  sameAddress,
+} from "./send-request";
 
 /** A composer's send, read and written through the held-send store (`held-sends.ts`). */
 export interface ComposerSend {
@@ -86,5 +92,53 @@ export function useComposerSend(
     sending: held !== undefined && held.status !== "refused",
     sendingNow: () => store.sendingNow(key),
     stop: () => store.stop(key),
+  };
+}
+
+/** A press of Send the composer took but holds back (`useWaitingSend`). */
+interface WaitingSend {
+  /** Takes `press`, made at the address the composer shows, to go once nothing is awaited. */
+  readonly hold: (press: Event | undefined) => void;
+  /** Whether a press waits at the address the composer shows, as of the last render. */
+  readonly waiting: boolean;
+  /** Whether a press waits now, from the press's own task on, before React has rendered it. */
+  readonly waitingNow: () => boolean;
+}
+
+/**
+ * A press of Send held back while `awaiting` - while the list of every session that the mode of
+ * its send is read from has not given its first answer, a failed one included - which goes by
+ * itself once nothing is awaited: `release` is handed the press in the commit of the first render
+ * that awaits nothing, so it builds the send from that render's answered rows. A press waits at
+ * the address it was made at: a host that moves the composer to another address while it waits
+ * ends the wait with nothing sent, and the draft goes where a host's move takes it
+ * (`useKeptDrafts`).
+ */
+export function useWaitingSend(
+  address: Address,
+  awaiting: boolean,
+  release: (press: Event | undefined) => void
+): WaitingSend {
+  const [held, setHeld] = useState<{
+    readonly address: Address;
+    readonly press: Event | undefined;
+  }>();
+  const now = useRef(false);
+  const releaseNow = useRef(release);
+  releaseNow.current = release;
+  const here = held !== undefined && sameAddress(held.address, address);
+  useEffect(() => {
+    if (held === undefined || (here && awaiting)) return;
+    now.current = false;
+    setHeld(undefined);
+    if (here) releaseNow.current(held.press);
+  }, [awaiting, held, here]);
+  return {
+    hold: (press) => {
+      now.current = true;
+      setHeld({ address, press });
+    },
+    waiting: here,
+    waitingNow: () => now.current,
   };
 }

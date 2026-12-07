@@ -798,3 +798,85 @@ test("web: opening the issue's @ picker holds every session only until the picke
     await context.close();
   }
 });
+
+// SLOW(>=2s): the issue loads, the @ picker mounts and releases its own full-list view, and the
+// party it picks holds the composer's view of every session until the draft is emptied.
+test("web: a party picked into the issue's draft holds every session's states until the draft names nobody", async ({
+  browser,
+}) => {
+  test.setTimeout(40_000);
+  const issue = await seedPage();
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.clock.install();
+    const requests = requestsOf(page);
+    const frames = listFrames(page);
+    const sockets = frames.sockets;
+    await page.goto(`/issues/${issue.key}/conversation`);
+    await loaded(page);
+    await byDeadline(
+      "UNKNOWN: the issue holds a scoped agents view",
+      Date.now(),
+      LOAD_MS,
+      () => frames.of("agents").filter(({ frame }) => frame.type === "snapshot").length,
+      (count) => count > 0
+    );
+    // The view of every session with `seen` is the picker's own; the one without is the
+    // composer's, which only a draft naming a party holds.
+    const fullViews = (seen: boolean) =>
+      sockets.sent.filter(
+        (frame) =>
+          frame.type === "subscribe" &&
+          frame.view.kind === "agents" &&
+          "all" in frame.view &&
+          (frame.view.seen === true) === seen
+      );
+    const released = (sub: string) =>
+      sockets.sent.some((frame) => frame.type === "unsubscribe" && frame.sub === sub);
+    const field = commentField(page);
+    const picker = await openRefPicker(field, "@");
+    const option = picker.getByRole("option", { name: /^Original worker/ }).first();
+    await expect(option).toBeVisible();
+    // `@` alone names nobody: the picker's is the only view of every session the tab holds.
+    expect(fullViews(false)).toEqual([]);
+    const pickers = fullViews(true).at(-1);
+    if (pickers?.type !== "subscribe")
+      throw new Error("UNKNOWN: the @ picker subscribed no full agents view");
+    await option.click();
+    await expect(field).toHaveValue(`[@${initial.title}](dispatch://agent/${initial.session_id})`);
+    await expect(picker).toHaveCount(0);
+    const held = await byDeadline(
+      "the picked party holds the composer's view of every session",
+      Date.now(),
+      INBOX_MS,
+      () => fullViews(false).at(-1),
+      (frame) => frame !== undefined
+    );
+    if (held?.type !== "subscribe") throw new Error("no subscribe of the composer's view");
+    await byDeadline(
+      "the closed picker releases its own view of every session",
+      Date.now(),
+      INBOX_MS,
+      () => released(pickers.sub),
+      Boolean
+    );
+    await quietFor(
+      "the draft naming the party keeps the composer's view of every session after the picker",
+      1_000,
+      () => released(held.sub),
+      (gone) => !gone
+    );
+    await field.fill("");
+    await byDeadline(
+      "the emptied draft releases the composer's view of every session",
+      Date.now(),
+      INBOX_MS,
+      () => released(held.sub),
+      Boolean
+    );
+    expect(requests.filter((url) => LIST_ROUTES.test(url.pathname)).map(String)).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});

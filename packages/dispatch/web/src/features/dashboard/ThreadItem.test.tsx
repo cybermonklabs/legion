@@ -236,11 +236,11 @@ test("a reply kept for a deleted root names its author from the cache and reads 
   }
 });
 
-// The reply control reads the states of the parties its draft names, and the full list only while
-// its picker is open: drawn, and reached by focus, with a draft that names nobody, it sends no
-// agents read (R8); once its draft names a party, it reads that party's state, and still no full
-// list.
-test("the reply control sends no agents read while its draft names nobody, and reads the state of a party it names", async () => {
+// The reply control reads the full list only while its draft names a party or its picker is open:
+// drawn, and reached by focus, with a draft that names nobody, it sends no agents read (R8); once
+// its draft names a party, it holds the view of every session without `seen`, whose rows give the
+// mode that party takes, and reads no route.
+test("the reply control sends no agents read while its draft names nobody, and holds the view of every session once its draft names a party", async () => {
   const user = userEvent.setup();
   const read: CommentRead = {
     comment: comment("c-reach", "Root words.", BEFORE, PLANNER),
@@ -259,16 +259,10 @@ test("the reply control sends no agents read while its draft names nobody, and r
     await user.click(box);
     await user.paste(`[@Planner](dispatch://agent/${PLANNER.id}) `);
     await waitFor(() =>
-      expect(
-        views.agents
-          .subscribes()
-          .some(
-            ({ view }) =>
-              view.kind === "agents" &&
-              "query" in view &&
-              new URLSearchParams(view.query).getAll("id").includes(PLANNER.id)
-          )
-      ).toBe(true)
+      expect(views.agents.subscribes().map(({ view }) => view)).toContainEqual({
+        kind: "agents",
+        all: true,
+      })
     );
     expect(listAgentStates).not.toHaveBeenCalled();
     expect(listAgents).not.toHaveBeenCalled();

@@ -54,8 +54,9 @@ export function CommentBox({
     () => ({ actor: parent.author, excerpt: "", id: parent.id, parentKind }),
     [parent.author, parent.id, parentKind]
   );
-  // The composer reads the registry rows of the parties its draft names, and the full list only
-  // while its picker is open: drawing the box names nobody and sends no agents read (R8).
+  // The composer reads the registry only for the parties its draft names: the view of every
+  // session without `seen` while it names one it delivers to, and the full list while its picker
+  // is open. Drawing the box names nobody and sends no agents read (R8).
   return (
     <MentionComposer
       agentNames="cache"
