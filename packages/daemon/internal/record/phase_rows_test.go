@@ -17,8 +17,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
-// The row of a role where a task stands, with its place and how it was found (RoleRowAt), which
-// PhaseRowAt answers the row of: the row of the role's step there where that step is the role's;
+// The row of a role where a task stands, with its place and how it was found (RoleRowAt): the row
+// of the role's step there where that step is the role's;
 // else the row of the role's latest place before it, the retro and the merge standing after every
 // step; else the row of its first step after it, so a read or a write before the role's first
 // step reaches that step's row, which that step's entry raises. A row that does not stand yet is
@@ -27,7 +27,7 @@ import (
 // every role of an issue with no plan rows, has its row now (PhaseRowOf), and where it has no row,
 // the zero row of no step, the row its entry raises. Each task here stands where its issue does
 // (PhaseAt).
-func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
+func TestRoleRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 	t.Parallel()
 	steps := []PlanStep{{Task: "t", Position: 1, Role: "implementer"}, {Task: "t", Position: 2, Role: "reviewer"}, {Task: "t", Position: 3, Role: "implementer"}}
 	rows := []PhaseRow{
@@ -45,40 +45,37 @@ func TestPhaseRowAtIsTheRowOfARolesStepWhereTheTaskStands(t *testing.T) {
 		at    TaskPlace
 		rows  []PhaseRow
 		want  PhaseRow
-		place int
+		place TaskPlace
 		found RowFound
 	}{
-		{"the implementer at its first step", claim.RoleImplementer, step(1), rows, rows[0], 1, RowOfTheStep},
-		{"the implementer while the reviewer's step runs", claim.RoleImplementer, step(2), rows, rows[0], 1, RowOfTheStep},
-		{"the implementer at its second step", claim.RoleImplementer, step(3), rows, rows[2], 3, RowOfTheStep},
+		{"the implementer at its first step", claim.RoleImplementer, step(1), rows, rows[0], step(1), RowOfTheStep},
+		{"the implementer while the reviewer's step runs", claim.RoleImplementer, step(2), rows, rows[0], step(1), RowOfTheStep},
+		{"the implementer at its second step", claim.RoleImplementer, step(3), rows, rows[2], step(3), RowOfTheStep},
 		{"the implementer's second step before its row stands", claim.RoleImplementer, step(3), rows[:2],
-			PhaseRow{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3}, 3, NoRowOfTheStep},
-		{"the implementer at the retro", claim.RoleImplementer, retro, rows, rows[3], 0, RowOfTheStep},
-		{"the implementer at the merge reads the retro's row", claim.RoleImplementer, merge, rows, rows[3], 0, RowOfTheStep},
-		{"the implementer at no act in admitted reads its first step's row", claim.RoleImplementer, TaskPlace{}, rows, rows[0], 1, RowOfTheStep},
-		{"the reviewer before its step", claim.RoleReviewer, step(1), rows, rows[1], 2, RowOfTheStep},
-		{"the reviewer after its step", claim.RoleReviewer, step(3), rows, rows[1], 2, RowOfTheStep},
-		{"the merger before the merge", claim.RoleMerger, step(2), rows, PhaseRow{Role: claim.RoleMerger, StepTask: "t"}, 0, NoRowOfTheStep},
-		{"a role the task gives no place, with no row, has the zero row of no step", claim.RoleTester, step(2), rows, PhaseRow{}, 0, RowNow},
+			PhaseRow{Role: claim.RoleImplementer, StepTask: "t", StepPlace: 3}, step(3), NoRowOfTheStep},
+		{"the implementer at the retro", claim.RoleImplementer, retro, rows, rows[3], retro, RowOfTheStep},
+		{"the implementer at the merge reads the retro's row", claim.RoleImplementer, merge, rows, rows[3], retro, RowOfTheStep},
+		{"the implementer at no act in admitted reads its first step's row", claim.RoleImplementer, TaskPlace{}, rows, rows[0], step(1), RowOfTheStep},
+		{"the reviewer before its step", claim.RoleReviewer, step(1), rows, rows[1], step(2), RowOfTheStep},
+		{"the reviewer after its step", claim.RoleReviewer, step(3), rows, rows[1], step(2), RowOfTheStep},
+		{"the merger before the merge", claim.RoleMerger, step(2), rows, PhaseRow{Role: claim.RoleMerger, StepTask: "t"}, merge, NoRowOfTheStep},
+		{"a role the task gives no place, with no row, has the zero row of no step", claim.RoleTester, step(2), rows, PhaseRow{}, TaskPlace{}, RowNow},
 		{"a role the task no longer gives a place reads its row now", claim.RoleTester, step(1),
 			[]PhaseRow{{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 5}, {Role: claim.RoleTester, StepTask: "t", StepPlace: 4, Entry: 3}},
-			PhaseRow{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 5}, 0, RowNow},
-		{"a row of no step stands for the step's", claim.RoleImplementer, step(1), []PhaseRow{rows[1], rows[4]}, rows[4], 1, RowOfNoStep},
+			PhaseRow{Role: claim.RoleTester, StepTask: "t", StepPlace: 2, Entry: 5}, TaskPlace{}, RowNow},
+		{"a row of no step stands for the step's", claim.RoleImplementer, step(1), []PhaseRow{rows[1], rows[4]}, rows[4], step(1), RowOfNoStep},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			standsIn := PhaseAt(Line(steps, true), tc.at, TaskRunning)
 			row, place, found := RoleRowAt(tc.rows, tc.role, "t", tc.at, steps, true, standsIn)
 			if !reflect.DeepEqual(row, tc.want) || place != tc.place || found != tc.found {
-				t.Fatalf("RoleRowAt(%s, %+v) = %+v at place %d, found %d; want %+v at place %d, found %d", tc.role, tc.at, row, place, found, tc.want, tc.place, tc.found)
-			}
-			if got := PhaseRowAt(tc.rows, tc.role, "t", tc.at, steps, true, standsIn); !reflect.DeepEqual(got, row) {
-				t.Fatalf("PhaseRowAt(%s, %+v) = %+v, want RoleRowAt's row %+v", tc.role, tc.at, got, row)
+				t.Fatalf("RoleRowAt(%s, %+v) = %+v at place %+v, found %d; want %+v at place %+v, found %d", tc.role, tc.at, row, place, found, tc.want, tc.place, tc.found)
 			}
 		})
 	}
-	if row, place, found := RoleRowAt(rows[3:], claim.RoleImplementer, "", step(2), nil, true, phase.Reviewing); !reflect.DeepEqual(row, rows[4]) || place != 0 || found != RowNow {
-		t.Fatalf("RoleRowAt with no plan rows = %+v at place %d, found %d; want the role's row now, %+v, at place 0, found %d", row, place, found, rows[4], RowNow)
+	if row, place, found := RoleRowAt(rows[3:], claim.RoleImplementer, "", step(2), nil, true, phase.Reviewing); !reflect.DeepEqual(row, rows[4]) || place != (TaskPlace{}) || found != RowNow {
+		t.Fatalf("RoleRowAt with no plan rows = %+v at place %+v, found %d; want the role's row now, %+v, at the zero place, found %d", row, place, found, rows[4], RowNow)
 	}
 }
 
@@ -110,8 +107,8 @@ func TestARolesRowIsReadAtTheTasksPlaceOrItsIssuesPhaseOnTheLine(t *testing.T) {
 		{"a task at no act in admitted", claim.RoleImplementer, TaskPlace{}, phase.Admitted, rows[0]},
 		{"a task at no act in a phase its line does not hold", claim.RoleImplementer, TaskPlace{}, phase.Testing, rows[0]},
 	} {
-		if got, place, found := RoleRowAt(rows, tc.role, "t", tc.at, steps, true, tc.standsIn); !reflect.DeepEqual(got, tc.want) || place != tc.want.StepPlace || found != RowOfTheStep {
-			t.Errorf("%s: RoleRowAt(%s, %+v, %s) = %+v at place %d, found %d; want %+v, the row of its step", tc.name, tc.role, tc.at, tc.standsIn, got, place, found, tc.want)
+		if got, place, found := RoleRowAt(rows, tc.role, "t", tc.at, steps, true, tc.standsIn); !reflect.DeepEqual(got, tc.want) || place.Position != tc.want.StepPlace || found != RowOfTheStep {
+			t.Errorf("%s: RoleRowAt(%s, %+v, %s) = %+v at place %+v, found %d; want %+v, the row of its step", tc.name, tc.role, tc.at, tc.standsIn, got, place, found, tc.want)
 		}
 	}
 }

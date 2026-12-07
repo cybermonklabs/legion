@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 )
@@ -271,9 +270,8 @@ func (l *fakeRoleListener) free(role string) {
 
 // heldTopicsOptions is how heldTopicsRig builds its daemon: launched is `controller: daemon`,
 // roleHolder the supervisor's listener lookup (nil asks none), log the outbox's (nil is quiet),
-// and controllerSession the project's registered controller session, which the rig records in a
-// store of its own and names the controller role's live holder at its publisher ("" records none,
-// and the outbox has no store).
+// and controllerSession the project's registered controller session, which the rig records in the
+// outbox's store and names the controller role's live holder at its publisher ("" records none).
 type heldTopicsOptions struct {
 	launched          bool
 	roleHolder        func(ctx context.Context, role string) (string, string, error)
@@ -303,10 +301,12 @@ func heldTopicsRig(t *testing.T, opts heldTopicsOptions, claims []supervise.Clai
 		}
 	}
 	publisher := &outboxPublisher{}
-	var pool *store.Pool
-	var records record.Store
+	// The runner always has a store, as the daemon's outbox does. Of the executors these tests run,
+	// only the controller notice reads it, for the registered controller (controllerHolds): a role
+	// message publishes to the claim its row names, and a hook prompt to the claim its row names,
+	// else its role's own token (record.ClaimOrOwn), and neither reads a claim from the record.
+	pool, records := isolatedOutboxPool(t), record.Store(record.NewStore())
 	if opts.controllerSession != "" {
-		pool, records = isolatedOutboxPool(t), record.NewStore()
 		registerProjectControllerAs(t, pool.Config().ConnString(), "LEGION", opts.controllerSession)
 		publisher.holds(legionController, opts.controllerSession)
 	}
