@@ -1919,9 +1919,9 @@ jobs whose scopes differ declare them in blocks of their own: pr-title (what che
 and find-pr-payload.sh read, and neither of the two above, since it posts nothing),
 priority-conflicts (its read of the priority pull requests beside the ci-ok-report step's two),
 ci-images (the ghcr.io push its copy makes), worker-image (the image
-push and its attestation's scopes) and the Go test jobs (`id-token: write` beside the three
-scopes, for the results step's token: the next section). docs-pages.yaml publishes the site to
-GitHub Pages.
+push and its attestation's scopes) and the Go test jobs and the model jobs (`id-token: write`
+beside the three scopes, for the results step's token: the next section). docs-pages.yaml
+publishes the site to GitHub Pages.
 
 ## Why each Go test job ends by reporting the results of its spec checks
 
@@ -1932,15 +1932,26 @@ Each job that uploads go test events (.github/actions/go-test-events-upload) run
 files, with the job's own GitHub Actions token: a job reports what it ran itself, and Dispatch
 takes such a result only for the job and the commit the token names. Its `if:` is
 `!cancelled()`, so a job whose tests failed still writes its failures and its passes.
-model-fixture, model-airlock and formal-models-deep (.github/workflows/ci-job-models.yaml) have no
-such step: they upload no go test events, and none of their go test steps passes -json.
+model-fixture, model-airlock and formal-models-deep (.github/workflows/ci-job-models.yaml), which
+upload no go test events, end with the same step, given `outcomes` in place of `report`: the lines
+that the step before it, .github/scripts/model-outcomes.sh, writes from the job's steps context.
+Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
+selector is `<model id> <check id>`, and its line is `<check id>=<outcome>`, a skipped step's
+outcome written could_not_run; success gives a pass and failure a fail. The script fails the job,
+after it writes the lines, where a check step that ran has no check or a check of the job has no
+step. Each leg of formal-models-deep runs it with `--leg <part>`, so it takes the leg's one check
+step, `check-<part>`, and none of the other legs', which the leg skips and whose lines would write
+could_not_run over the results of the legs that ran them; a skipped step of no check of the leg is
+passed over. The step hands the script the steps context in its env: as STEPS, a name
+`.github/scripts/ci_filter_coverage.py#ENV_ALLOWED` holds, since each model gate holds a Run of the
+script's build of spec-check, and every step's env: of such a job could move what it compiles.
 
 It is `continue-on-error: true`: a write Dispatch refuses, a tailnet that does not answer or a
 secret that is not set shows as a red step on the run, and never fails the job or blocks a
 merge, since the job's verdict is its tests'. The calling jobs of ci.yaml grant `id-token: write`
 for the token and pass the secret DISPATCH_RESULTS, the action's config, never `secrets:
 inherit`. Their scopes and the secret are one YAML anchor each, `go_test_permissions` and
-`dispatch_results_secret` on daemon-go, the first of them, which the others name as aliases: 17
+`dispatch_results_secret` on daemon-go, the first of them, which the others name as aliases: 20
 blocks written out would take ci.yaml over check-workflow-files.sh's 64,000 bytes.
 
 A job no check names pays the token request, one read of its check run from GitHub's API, and a
@@ -4549,13 +4560,18 @@ the script keeps TLC's trace of it. It does not go through `quint verify --backe
 breaks would pass a step that must find a violation of the invariant. The simulator runs take the
 seed 0x51a7, 10000 samples, 12 steps and one thread, so two runs at one commit give the same
 verdicts.
+Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
+test.job names this job's check run, and the job ends with the outcomes step, which writes one line
+for each, and the results step, before its ci-ok report
+(#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
 
-hold-tlc is the script's `tlc` kind, TLC's own command on the module Quint transpiles, which
-formal-models-deep's fixture-tlc part runs too, and not `quint verify --backend=tlc --invariants`.
-Both pass only where TLC exits 0; the `tlc` kind also prints TLC's output and keeps TLC's trace of
-a violation, where Quint's TLC path prints nothing under `--out` and deletes its output. And a
-change to the script selects this job, which a merge waits for, so a change that breaks the `tlc`
-kind fails its own pull request rather than the next deep run.
+check-fixture-mutex-holds-in-tlc is the script's `tlc` kind, TLC's own command on the module Quint
+transpiles, which formal-models-deep's fixture-tlc part runs too, and not
+`quint verify --backend=tlc --invariants`. Both pass only where TLC exits 0; the `tlc` kind also
+prints TLC's output and keeps TLC's trace of a violation, where Quint's TLC path prints nothing
+under `--out` and deletes its output. And a change to the script selects this job, which a merge
+waits for, so a change that breaks the `tlc` kind fails its own pull request rather than the next
+deep run.
 
 Each of the script's TLC runs passes on one exit status of TLC alone, the one for the kind of
 property it checks: 0 for a run that must hold; 12, VIOLATION_SAFETY, for one that must break an
@@ -4603,6 +4619,10 @@ an AIRLOCK_MODEL that names none, since a test that finds no model skips. The jo
 elan home (ci-caches.md#the-elan-home) and the fuzz corpus formal-models-deep's fuzz part keeps
 (ci-caches.md#the-fuzz-corpus-family), and saves nothing; its fuzz step starts from the committed
 seeds and that corpus.
+Each check step's id is `check-<check id>`, the id of a check of .dispatch/spec/models.yaml whose
+test.job names this job's check run, and the job ends with the outcomes step, which writes one line
+for each, and the results step, before its ci-ok report
+(#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
 
 The job runs in no legs: its checks took 3 min 37 s in a pod, 2 min 20 s of it the fuzz step, within
 the five minutes a model's fast check has on the CI runner. Its timeout-minutes is 10, room for the
@@ -4664,7 +4684,14 @@ rather than a seed. A failed leg fails the job and so the run, and that
 failed run is the alert: the Envoy listener publishes each completed workflow run of the default
 branch on a topic of its own
 (`packages/envoy/internal/contracts/normalize.go#githubDefaultBranchWorkflowCopy`), so a failed
-scheduled run reaches Envoy as an event. The run has no Slack step and no secret.
+scheduled run reaches Envoy as an event. The run has no Slack step, and its one secret is
+DISPATCH_RESULTS, the config of its results step.
+Each part's one check step is `check-<part>`. Its check in .dispatch/spec/models.yaml has the
+part's name as its id and, as its test.job, the job's check run with no leg,
+`formal-models-deep / formal-models-deep`. Each leg ends with the outcomes step, which takes that
+leg's check step alone (`--leg <part>`), and the results step
+(#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks); every leg installs the Go
+that packages/envoy/go.mod names, since both steps build commands of it.
 
 Each leg's timeout-minutes is its own, read off the part by name, since a matrix value beside the
 part would join the part in the check run's name: 15 for `fixture-simulate`, whose 200000 samples

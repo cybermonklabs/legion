@@ -13,9 +13,19 @@ name: CI job models
 # ci.yaml job of its own, and its deep parts as legs of formal-models-deep
 # (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 #
-# Each check step is one check with an id of its own, and the model's README gives the same line: the
-# checker's own command, or for a Quint model one call of .github/scripts/quint-check.sh, which runs
-# Quint or TLC and reads its verdict, since Quint exits 1 for a violation and for an error alike.
+# Each check step is one check, and the model's README gives the same line: the checker's own
+# command, or for a Quint model one call of .github/scripts/quint-check.sh, which runs Quint or TLC
+# and reads its verdict, since Quint exits 1 for a violation and for an error alike.
+#
+# Each check step's id is `check-<check id>`, and no other step's id begins `check-`: the check id
+# is a check of .dispatch/spec/models.yaml whose selector is `<model id> <check id>` and whose
+# test.job names the job's check run with no leg. Each job ends with two steps, before a fast job's
+# ci-ok report: the step outcomes, .github/scripts/model-outcomes.sh, which reads the job's steps
+# and writes one line `<check id>=<outcome>` for each check step (in formal-models-deep, with
+# --leg, for the leg's own) and fails the job where a check step that ran has no check or a check
+# has no step; and .github/actions/dispatch-results, which writes the result of each line to
+# Dispatch
+# (.github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks).
 #
 # Each fast job's last step reports ci-ok for its caller. On a merge-group run that job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -50,6 +60,12 @@ on:
           exactly refs/heads/main, the one run whose fuzz part saves its corpus.
         type: string
         default: ''
+    secrets:
+      dispatch_results:
+        description: >-
+          ci.yaml's DISPATCH_RESULTS, the config of .github/actions/dispatch-results (its README.md),
+          which reports each job's results of its spec checks to Dispatch.
+        required: false
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -99,23 +115,23 @@ jobs:
           exit 1
       # Each Quint check is one call of .github/scripts/quint-check.sh from the model's directory, whose
       # header says what each kind runs and passes on.
-      - id: typecheck
+      - id: check-fixture-model-typechecks
         name: Typecheck the fixture model
         working-directory: tests/models/fixture
         run: ../../../.github/scripts/quint-check.sh typecheck fixture.qnt
-      - id: test
+      - id: check-fixture-model-tests-pass
         name: Run the fixture model's tests
         working-directory: tests/models/fixture
         run: ../../../.github/scripts/quint-check.sh test fixture.qnt --seed 0x51a7 --samples 10000
-      - id: hold
+      - id: check-fixture-mutex-holds-in-the-simulator
         name: Hold mutex in the simulator
         working-directory: tests/models/fixture
         run: ../../../.github/scripts/quint-check.sh hold fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 mutex
-      - id: bothEntered
+      - id: check-fixture-both-clients-can-hold-the-lock-in-turn
         name: Reach the witness bothEntered
         working-directory: tests/models/fixture
         run: ../../../.github/scripts/quint-check.sh violate fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 --tlc-fallback --heap 2G --workers 1 'not(bothEntered)'
-      - id: acquire-without-guard
+      - id: check-fixture-mutex-catches-acquire-without-guard
         name: Catch the planted fault acquire-without-guard
         working-directory: tests/models/fixture
         run: |
@@ -123,15 +139,29 @@ jobs:
           trap 'git apply -R faults/acquire-without-guard.patch' EXIT
           ../../../.github/scripts/quint-check.sh violate fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 --tlc-fallback --heap 2G --workers 1 mutex
       # why: .github/ci-notes/ci.md#what-model-fixture-runs
-      - id: hold-tlc
+      - id: check-fixture-mutex-holds-in-tlc
         name: Hold mutex in TLC
         working-directory: tests/models/fixture
         run: ../../../.github/scripts/quint-check.sh tlc --heap 2G --workers 1 hold fixture.qnt "$RUNNER_TEMP/traces/fixture-hold-tlc.json" mutex
       # Replays the traces the pinned Quint writes against packages/envoy/modelreplay/fixturelock;
       # -v prints the PASS row and each trace the test read.
-      - id: lockAgrees
+      - id: check-fixture-go-lock-agrees-with-the-model
         name: Hold the Go lock to the fixture model
         run: go -C packages/envoy test -count=1 -run '^TestTheLockAgreesWithTheFixtureModel$' -v ./modelreplay/fixturelock
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - id: outcomes
+        name: List the outcome of each check step for its check
+        if: ${{ !cancelled() }}
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: .github/scripts/model-outcomes.sh fixture 'model-fixture / model-fixture'
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          outcomes: ${{ steps.outcomes.outputs.outcomes }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -180,27 +210,27 @@ jobs:
           path: ${{ runner.temp }}/elan
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}
       - uses: ./.github/actions/install-elan
-      - id: build
+      - id: check-airlock-model-builds-and-proves-its-theorems
         name: Build the airlock model
         run: (cd packages/envoy/internal/cipher/proxyrules/lean && lake build)
-      - id: axioms
+      - id: check-airlock-theorems-rest-on-leans-three-axioms
         name: Hold the theorems to Lean's three axioms
         run: packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
       # A test that finds no model skips, so the step refuses an AIRLOCK_MODEL that names none.
-      - id: comparison
+      - id: check-airlock-go-agrees-with-the-model-on-the-seeds
         name: Compare the Go airlock with the model
         run: |
           test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
           go -C packages/envoy test -count=1 -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules
       # why: .github/ci-notes/ci.md#the-lean-model-of-the-airlock-and-why-its-fuzz-run-is-two-minutes
-      - id: fuzz
+      - id: check-airlock-go-agrees-with-the-model-under-fuzzing
         name: Fuzz the comparison for two minutes
         run: |
           test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
           go -C packages/envoy test -run '^$' -fuzz '^FuzzAirlock$' -fuzztime 120s ./internal/cipher/proxyrules
       # Each mutant whose `# caught-by:` line names the comparison, applied alone and reverted: the
       # comparison must fail on a test of its own, not on a build that failed.
-      - id: go-mutants
+      - id: check-airlock-comparison-catches-each-go-mutant
         name: Catch each Go mutant with the comparison
         run: |
           test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
@@ -231,7 +261,7 @@ jobs:
       # must fail, and every error it names must be in Airlock/Proofs.lean, inside a theorem, one of
       # them the theorem named. An error anywhere else is a mutant that does not build, which
       # catches nothing. Last, since the model it leaves built is the last mutant's.
-      - id: lean-mutants
+      - id: check-airlock-proofs-catch-each-lean-mutant
         name: Catch each Lean mutant with lake build
         run: |
           failed=0
@@ -264,6 +294,20 @@ jobs:
             fi
           done
           exit "$failed"
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - id: outcomes
+        name: List the outcome of each check step for its check
+        if: ${{ !cancelled() }}
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: .github/scripts/model-outcomes.sh airlock 'model-airlock / model-airlock'
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          outcomes: ${{ steps.outcomes.outputs.outcomes }}
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
         uses: ./.github/actions/ci-ok-report
@@ -302,6 +346,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # Every leg: airlock-fuzz runs go test, and the outcomes and results steps at the end build
+      # their commands with the Go that packages/envoy/go.mod names.
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: packages/envoy/go.mod
+          go-download-base-url: https://go.dev/dl
+          token: ''
+          cache: false
 
       # fixture-simulate and fixture-tlc: Quint and its evaluator on PATH, and for TLC the JRE and
       # Apalache, each from its pinned row.
@@ -312,17 +364,17 @@ jobs:
           java: ${{ matrix.part == 'fixture-tlc' }}
       # The hold kind at a new seed, which quint-check.sh draws, prints and writes to GITHUB_OUTPUT
       # with the path of the trace it keeps on a violation; one thread, so the seed alone replays it.
-      - id: fixture-simulate
+      - id: check-fixture-simulate
         if: matrix.part == 'fixture-simulate'
         name: Hold the fixture's hold properties in the simulator at a new seed
         working-directory: tests/models/fixture
         run: ../../../.github/scripts/quint-check.sh hold fixture.qnt --samples 200000 --steps 30 mutex
-      - if: failure() && steps.fixture-simulate.outcome == 'failure' && steps.fixture-simulate.outputs.itf != ''
+      - if: failure() && steps.check-fixture-simulate.outcome == 'failure' && steps.check-fixture-simulate.outputs.itf != ''
         name: Keep the simulator's counterexample
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: fixture-hold-${{ steps.fixture-simulate.outputs.seed }}
-          path: ${{ steps.fixture-simulate.outputs.itf }}
+          name: fixture-hold-${{ steps.check-fixture-simulate.outputs.seed }}
+          path: ${{ steps.check-fixture-simulate.outputs.itf }}
       # Quint uses the Apalache server that answers on localhost:8822 for the transpile, and a server
       # it started itself would write its log into the TLA+ Quint prints.
       - if: matrix.part == 'fixture-tlc'
@@ -338,12 +390,12 @@ jobs:
           exit 1
       # The tlc kind, TLC's own command on the module Quint transpiles, since Quint's TLC path keeps
       # no trace: -dumpTrace writes TLC's trace of a violation at the path the call gives.
-      - id: fixture-tlc
+      - id: check-fixture-tlc
         if: matrix.part == 'fixture-tlc'
         name: Hold the fixture's hold properties in TLC
         working-directory: tests/models/fixture
         run: ../../../.github/scripts/quint-check.sh tlc --heap 4G --workers 2 hold fixture.qnt "$RUNNER_TEMP/traces/fixture-hold-tlc.json" mutex
-      - if: failure() && steps.fixture-tlc.outcome == 'failure'
+      - if: failure() && steps.check-fixture-tlc.outcome == 'failure'
         name: Keep TLC's trace of the violation
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -351,13 +403,6 @@ jobs:
           path: ${{ runner.temp }}/traces/fixture-hold-tlc.json
 
       # airlock-fuzz
-      - if: matrix.part == 'airlock-fuzz'
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version-file: packages/envoy/go.mod
-          go-download-base-url: https://go.dev/dl
-          token: ''
-          cache: false
       - id: fuzz-cache
         if: matrix.part == 'airlock-fuzz'
         name: Locate the Go fuzz cache
@@ -388,7 +433,7 @@ jobs:
         run: (cd packages/envoy/internal/cipher/proxyrules/lean && lake build)
       # A test that finds no model skips, so the step refuses an AIRLOCK_MODEL that names none. Go
       # writes an input that fails to testdata/fuzz/FuzzAirlock, named by its hash.
-      - id: airlock-fuzz
+      - id: check-airlock-fuzz
         if: matrix.part == 'airlock-fuzz'
         name: Fuzz the comparison for 1800 seconds
         run: |
@@ -405,7 +450,7 @@ jobs:
           path: ${{ steps.fuzz-cache.outputs.path }}
           key: ${{ steps.fuzz-corpus.outputs.cache-primary-key }}
       - id: failing-input
-        if: failure() && steps.airlock-fuzz.outcome == 'failure'
+        if: failure() && steps.check-airlock-fuzz.outcome == 'failure'
         name: Name the input FuzzAirlock failed on
         run: |
           input=$(git ls-files --others --exclude-standard -- packages/envoy/internal/cipher/proxyrules/testdata/fuzz/FuzzAirlock)
@@ -416,3 +461,22 @@ jobs:
         with:
           name: airlock-FuzzAirlock-${{ steps.failing-input.outputs.input }}
           path: packages/envoy/internal/cipher/proxyrules/testdata/fuzz/FuzzAirlock/${{ steps.failing-input.outputs.input }}
+      # Each leg's one check step is check-<part>, so --leg takes that step alone, and no check step
+      # of another leg, which this leg skips; the model id is the part's, read off the map.
+      # why: .github/ci-notes/ci.md#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks
+      - id: outcomes
+        name: List the outcome of each check step for its check
+        if: ${{ !cancelled() }}
+        env:
+          STEPS: ${{ toJSON(steps) }}
+        run: >-
+          .github/scripts/model-outcomes.sh
+          '${{ fromJSON('{"fixture-simulate":"fixture","fixture-tlc":"fixture","airlock-fuzz":"airlock"}')[matrix.part] }}'
+          'formal-models-deep / formal-models-deep' --leg '${{ matrix.part }}'
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.dispatch_results }}
+          outcomes: ${{ steps.outcomes.outputs.outcomes }}

@@ -2129,6 +2129,11 @@ ENV_ALLOWED = frozenset({
     # postgres-roundtrips.sh selects measurements with these, not what go builds.
     "ROUND_TRIPS_EVERY",
     "ROUND_TRIPS_MODE",
+    # The job's steps context as JSON, which each outcomes step of ci-job-models.yaml sets in its own
+    # env: for .github/scripts/model-outcomes.sh, which reads each check step's outcome from it; a
+    # Run of each model gate names that script, and around_job reads the env of every step of the
+    # job. go reads it nowhere.
+    "STEPS",
     "TESTCONTAINERS_RYUK_DISABLED",
     # .github/scripts/check-private-names.sh's public-only switch. ci-job-lint.yaml's private-names
     # job and docs-site.yaml's build job set it, since a pull request's own workflow files run them

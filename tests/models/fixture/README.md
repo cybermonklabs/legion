@@ -46,7 +46,7 @@ It needs the pinned Quint on `PATH` and `QUINT_HOME` exported, and fails, never 
 
 The deep parts check the hold properties alone, `mutex`, at the deep bounds above: the fast job decides the witness and the planted fault.
 They run on the daily schedule on `main` and on `gh workflow run ci.yaml --ref <branch> -f formal-models-deep=true -f formal-models-models=fixture`, and no merge waits for them.
-Each block below is the step of its leg with the same id or name, line for line; run it as the "Run it" section below says.
+Each block below is the step of its leg with the id `check-<leg>`, line for line, and the check `<leg>` of [`.dispatch/spec/models.yaml`](../../../.dispatch/spec/models.yaml); run it as the "Run it" section below says.
 
 1. `fixture-simulate`, the simulator part, at a new seed each run.
    The script's `hold` kind draws the seed, prints it and hands it to `--seed`, since Quint 0.35.0 prints a run's seed only where the run finds a violation; on one thread, that seed alone replays the run.
@@ -69,15 +69,15 @@ Each block below is the step of its leg with the same id or name, line for line;
 ## Run it
 
 Install the pinned tools as [`tests/models/README.md`](../README.md#run-a-model) says, from the repository root, with `RUNNER_TEMP` and `GITHUB_OUTPUT` set as its step 2 says (CI sets both).
-Then run each block below from this directory, `tests/models/fixture`, the working directory of every step but `lockAgrees`, which runs from the repository root.
-Each block below is the step of the CI job with the same id, line for line.
-The TLC commands (`hold-tlc`, the start of the Apalache server, the TLC half of `bothEntered` and `acquire-without-guard`, and the deep part `fixture-tlc`) run only in CI or in a build Job, since a pod has no JDK: in a pod the `tlc` kind, and `--tlc-fallback` where the simulator gives no verdict, refuse with exit 2, naming what the environment lacks.
+Then run each block below from this directory, `tests/models/fixture`, the working directory of every step but `check-fixture-go-lock-agrees-with-the-model`, which runs from the repository root.
+Each block below is the step of the CI job with the id `check-<check id>`, line for line, and the check of that id of [`.dispatch/spec/models.yaml`](../../../.dispatch/spec/models.yaml).
+The TLC commands (`check-fixture-mutex-holds-in-tlc`, the start of the Apalache server, the TLC half of `check-fixture-both-clients-can-hold-the-lock-in-turn` and `check-fixture-mutex-catches-acquire-without-guard`, and the deep part `fixture-tlc`) run only in CI or in a build Job, since a pod has no JDK: in a pod the `tlc` kind, and `--tlc-fallback` where the simulator gives no verdict, refuse with exit 2, naming what the environment lacks.
 The simulator breaks `not(bothEntered)` and, with the fault applied, `mutex` at the fast bounds, so those two steps pass in a pod too.
 
 Each Quint step is one call of [`.github/scripts/quint-check.sh`](../../../.github/scripts/quint-check.sh), whose header says what each kind runs and passes on.
 Quint exits 1 for a violation and for an error alike, so the script reads the `status` of Quint's `--out` JSON: `hold` passes only on `ok`, and `violate` only on `violation`.
 Where the simulator gives `violate` an `ok`, it found no trace, and with `--tlc-fallback` TLC decides at the fast bounds, `--heap 2G --workers 1`: the script transpiles the model with the same invariant, which Quint writes as `q_inv`, runs TLC's own command on it, passes only on TLC's exit 12, and keeps TLC's trace at `$RUNNER_TEMP/traces/fixture-violate-<property>-tlc.json`.
-`hold-tlc` is the `tlc` kind, as the deep part `fixture-tlc` runs it at the fast bounds: it passes only on TLC's exit 0, and keeps TLC's trace of a violation at the path the call gives.
+`check-fixture-mutex-holds-in-tlc` is the `tlc` kind, as the deep part `fixture-tlc` runs it at the fast bounds: it passes only on TLC's exit 0, and keeps TLC's trace of a violation at the path the call gives.
 
 Before the TLC steps, the step "Start the pinned Apalache server", which is no check:
 
@@ -92,31 +92,31 @@ echo "::error::the Apalache server did not answer on localhost:8822 within 120 s
 exit 1
 ```
 
-`typecheck`:
+`check-fixture-model-typechecks`:
 
 ```bash
 ../../../.github/scripts/quint-check.sh typecheck fixture.qnt
 ```
 
-`test`:
+`check-fixture-model-tests-pass`:
 
 ```bash
 ../../../.github/scripts/quint-check.sh test fixture.qnt --seed 0x51a7 --samples 10000
 ```
 
-`hold`:
+`check-fixture-mutex-holds-in-the-simulator`:
 
 ```bash
 ../../../.github/scripts/quint-check.sh hold fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 mutex
 ```
 
-`bothEntered`:
+`check-fixture-both-clients-can-hold-the-lock-in-turn`, the witness `bothEntered`:
 
 ```bash
 ../../../.github/scripts/quint-check.sh violate fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 --tlc-fallback --heap 2G --workers 1 'not(bothEntered)'
 ```
 
-`acquire-without-guard`:
+`check-fixture-mutex-catches-acquire-without-guard`, the planted fault `acquire-without-guard`:
 
 ```bash
 git apply faults/acquire-without-guard.patch
@@ -124,13 +124,13 @@ trap 'git apply -R faults/acquire-without-guard.patch' EXIT
 ../../../.github/scripts/quint-check.sh violate fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 --tlc-fallback --heap 2G --workers 1 mutex
 ```
 
-`hold-tlc`:
+`check-fixture-mutex-holds-in-tlc`:
 
 ```bash
 ../../../.github/scripts/quint-check.sh tlc --heap 2G --workers 1 hold fixture.qnt "$RUNNER_TEMP/traces/fixture-hold-tlc.json" mutex
 ```
 
-`lockAgrees`, from the repository root:
+`check-fixture-go-lock-agrees-with-the-model`, the property `lockAgrees`, from the repository root:
 
 ```bash
 go -C packages/envoy test -count=1 -run '^TestTheLockAgreesWithTheFixtureModel$' -v ./modelreplay/fixturelock

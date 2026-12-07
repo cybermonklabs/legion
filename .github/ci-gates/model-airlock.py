@@ -2,7 +2,7 @@
 # the airlock (packages/envoy/internal/cipher/proxyrules/lean/README.md gives its commands). Its
 # Lean steps read the model's directory, the axioms script and the mutants; its go commands are the
 # comparison of the code paths the model's README names, airlock.go and internal/fold, which the
-# proxyrules package's test closure holds.
+# proxyrules package's test closure holds, and the outcomes step's build of spec-check.
 job = "model-airlock"
 model = f"{ENVOY}/internal/cipher/proxyrules/lean"
 comparison = "go -C packages/envoy test -count=1 -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules"
@@ -33,7 +33,7 @@ done
 exit "$failed"
 """
 proxyrules = (ENVOY, ["./internal/cipher/proxyrules"])
-GATE = gate("model_airlock", job, exact=[
+GATE = gate("model_airlock", job, runs=[model_outcomes_run(job)], exact=[
     pinned_step(job, "Compare the Go airlock with the model", ".", f"{guard}\n{comparison}",
                 [(*proxyrules, "go test -run of the three tests that compare the Go airlock with the model", {})]),
     pinned_step(job, "Fuzz the comparison for two minutes", ".",
@@ -53,4 +53,4 @@ GATE = gate("model_airlock", job, exact=[
                               "of elan-aarch64 on an arm64 runner"),
     (".github/scripts/ci-tools.sh", "`.github/actions/install-elan/install.sh#source` sources it, and ci_tools_fetch "
                                     "reads that row's two sources"),
-) + setup_go(job, f"{ENVOY}/go.mod"))
+) + setup_go(job, f"{ENVOY}/go.mod") + model_outcomes_reads(job))

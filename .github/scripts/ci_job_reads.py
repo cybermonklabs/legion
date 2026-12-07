@@ -453,9 +453,33 @@ def go_test_events(job, workflow=""):
 
 
 def dispatch_results(job, workflow=""):
-    """The results step of a Go test job, after its go test events' upload: the action that writes
-    the results of the job's spec checks to Dispatch (.github/actions/dispatch-results)."""
+    """The results step of a Go test job, after its go test events' upload, and of a model job,
+    after its outcomes step (model_outcomes_reads): the action that writes the results of the job's
+    spec checks to Dispatch (.github/actions/dispatch-results)."""
     return reads((".github/actions/dispatch-results/**", at(job, "Report the results of this job's spec checks", workflow)))
+
+
+# The step of each job of ci-job-models.yaml that holds its check steps to their checks of
+# .dispatch/spec and hands the results step their outcomes, and the build its script runs.
+MODEL_OUTCOMES = ".github/scripts/model-outcomes.sh"
+MODEL_OUTCOMES_STEP = "List the outcome of each check step for its check"
+
+
+def model_outcomes_run(job):
+    """The build of spec-check that MODEL_OUTCOMES runs in `job`'s step of it."""
+    return script_run(MODEL_OUTCOMES, 'go -C "$root/packages/envoy" build -o "$bin" ./cmd/spec-check',
+                      f"run by {at(job, MODEL_OUTCOMES_STEP)}", ENVOY, ["./cmd/spec-check"], mode="build")
+
+
+def model_outcomes_reads(job):
+    """What a model job's last two steps read: MODEL_OUTCOMES, the spec files whose checks of the
+    job its spec-check lists, and the results action (dispatch_results)."""
+    step = at(job, MODEL_OUTCOMES_STEP)
+    return reads(
+        (MODEL_OUTCOMES, step),
+        (".dispatch/spec/**", f"{step}: {MODEL_OUTCOMES} lists the checks of the job with spec-check checks, which "
+                              "reads every spec file of the directory"),
+    ) + dispatch_results(job)
 
 
 # Every job reads ci.yaml, where its `if:` is: a change to it reaches every job. The docs and

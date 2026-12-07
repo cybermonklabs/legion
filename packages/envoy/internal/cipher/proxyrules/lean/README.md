@@ -102,7 +102,7 @@ The model's deep part, `airlock-fuzz`, is the fuzz run of `FuzzAirlock` for 1800
 It runs on the daily schedule on `main` and on `gh workflow run ci.yaml --ref <branch> -f formal-models-deep=true -f formal-models-models=airlock`, and no merge waits for it.
 Before its builds the leg restores the newest corpus under `formal-models-fuzz-<os>-<arch>-airlock:` into Go's fuzz cache, `$(go env GOCACHE)/fuzz`, and on `main` it saves the corpus there after a run that passed ([the CI notes](../../../../../../.github/ci-notes/ci-caches.md#the-fuzz-corpus-family)).
 Go writes an input that fails to `testdata/fuzz/FuzzAirlock/<hash>`, and a failed run keeps it as its artifact `airlock-FuzzAirlock-<hash>`.
-Its check step, with the id `airlock-fuzz`, is the block below, line for line; run it as the "Run it" section below says, after `build`, which the leg runs as the fast job does:
+Its check step, with the id `check-airlock-fuzz`, is the check `airlock-fuzz` of [`.dispatch/spec/models.yaml`](../../../../../../.dispatch/spec/models.yaml) and the block below, line for line; run it as the "Run it" section below says, after `build`, which the leg runs as the fast job runs its step `check-airlock-model-builds-and-proves-its-theorems`:
 
 ```bash
 test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
@@ -118,36 +118,36 @@ Install elan as [`tests/models/README.md`](../../../../../../tests/models/README
 export AIRLOCK_MODEL=$PWD/packages/envoy/internal/cipher/proxyrules/lean/.lake/build/bin/airlock-model
 ```
 
-Each block below is the step of the CI job with the same id, line for line.
+Each block below is the step of the CI job with the id `check-<check id>`, line for line, and the check of that id of [`.dispatch/spec/models.yaml`](../../../../../../.dispatch/spec/models.yaml).
 Run a multi-line block as a script (`bash -e`), as CI does.
 
-`build`:
+`check-airlock-model-builds-and-proves-its-theorems`:
 
 ```bash
 (cd packages/envoy/internal/cipher/proxyrules/lean && lake build)
 ```
 
-`axioms`:
+`check-airlock-theorems-rest-on-leans-three-axioms`:
 
 ```bash
 packages/envoy/scripts/airlock-lean-axioms.sh packages/envoy/internal/cipher/proxyrules/lean
 ```
 
-`comparison`:
+`check-airlock-go-agrees-with-the-model-on-the-seeds`, the comparison:
 
 ```bash
 test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
 go -C packages/envoy test -count=1 -run '^(FuzzAirlock|TestModelAgreesOnHostShapes|TestTheModelRefusesAHostlessEntry)$' ./internal/cipher/proxyrules
 ```
 
-`fuzz`:
+`check-airlock-go-agrees-with-the-model-under-fuzzing`, the fuzz run:
 
 ```bash
 test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
 go -C packages/envoy test -run '^$' -fuzz '^FuzzAirlock$' -fuzztime 120s ./internal/cipher/proxyrules
 ```
 
-`go-mutants`:
+`check-airlock-comparison-catches-each-go-mutant`, the Go mutants:
 
 ```bash
 test -x "$AIRLOCK_MODEL" || { echo "::error::AIRLOCK_MODEL names no built airlock-model: $AIRLOCK_MODEL"; exit 1; }
@@ -176,7 +176,7 @@ done
 exit "$failed"
 ```
 
-`lean-mutants`, last, since it leaves the last mutant's model built:
+`check-airlock-proofs-catch-each-lean-mutant`, the Lean mutants, last, since it leaves the last mutant's model built:
 
 ```bash
 failed=0

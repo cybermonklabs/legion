@@ -82,7 +82,7 @@ The command applies the rules in `packages/envoy/internal/dispatch/specgraph`.
   `go doc ./internal/dispatch/specgraph Validate` in `packages/envoy` lists each rule.
 
 - **Model selectors.**
-  A program check whose runner is `models` names a model and one of its properties, `<model id> <property>`, and `bad-selector` refuses a selector of another form.
+  A program check whose runner is `models` names a model and one of its properties or checks, `<model id> <property>`, the second word a letter or `_` and then letters, digits, `_` and `-`, and `bad-selector` refuses a selector of another form.
 
 ## What it does not check
 
