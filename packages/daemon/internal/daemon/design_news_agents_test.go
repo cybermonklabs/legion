@@ -211,6 +211,12 @@ func TestANewsOnlyStartOfATaskInAnotherPhaseNamesItsTasksBranch(t *testing.T) {
 	revToken := r.stepToken(claim.RoleReviewer)
 	const taskBBranch = "legion/" + reconcileRoot + ".b"
 	r.inTx(func(tx pgx.Tx) error {
+		if _, err := tx.Exec(r.ctx, `delete from plan_branches where issue = $1`, reconcileRoot); err != nil {
+			return err
+		}
+		if err := r.records.DeleteTasks(r.ctx, tx, reconcileRoot, 1, []string{"default"}); err != nil {
+			return err
+		}
 		v := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 		tasks := []record.PlanTask{
