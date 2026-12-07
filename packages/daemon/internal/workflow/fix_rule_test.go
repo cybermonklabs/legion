@@ -360,21 +360,35 @@ func TestASecondFailureAtTheEndJoinsTheRunningFix(t *testing.T) {
 	}
 }
 
-// A task with no implementation step takes no fix: held for CI at its end, its check failing
-// there in two events, its owner is told once, by one ci-failed notice naming the check and the
-// head, and the failure is the owner's.
-func TestATaskWithNoImplementationStepTellsItsOwnerOnce(t *testing.T) {
+// A task with no implementation step takes no fix, and a check that a CI job runs that fails at
+// its end stops it, as R7 stops a task with no step to return to (stopUnreturned): held for CI at
+// its end, its check failing there in two events, the task stops at its retro with the failure as
+// its reason, the failure is the owner's, and the owner is told once, by the stop's one
+// task-stopped notice, which names the check, the head and the stop, and by no ci-failed notice. A
+// later version of the plan that changes the task then starts it again at its first step
+// (restartTask). Its red is the stop taken out of the end's branch (endFailure): the task then
+// waits after its one ci-failed notice, held for its CI, neither stopped nor done.
+func TestATaskWithNoImplementationStepStopsAtAFailedCheckAtItsEnd(t *testing.T) {
 	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"tester", "reviewer"}, TriggerTesterPassed)
 	r.ciRunsAtTheEnd()
 	r.approves()
+	r.assertEndHold(record.HoldForCI)
 
 	r.fails(fixHead, "k-ci")
 	r.fails(fixHead, "k-ci")
 
 	assertStrings(t, "the fixes", r.fixes(), nil)
 	assertStrings(t, "the failures", r.failures(), []string{failureOf("k-ci", "owner", 0)})
-	r.assertToldOwnerOnce("k-ci")
+	r.assertStoppedAtItsCheck("k-ci")
+
+	later := ownersPlan(t, "LEGION-208", 1, 3, givenTask(t, "Build the widget.", "implementer", "tester", "reviewer"))
+	later.Plan.ArtifactID = "plan-artifact"
+	r.applyTaken("version 3", later)
+	assertWalksAt(t, r.pool, r.engine, "LEGION-208", phase.Implementing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
+	if starts := roleStartsOf(t, r.pool, "LEGION-208", claim.RoleImplementer); len(starts) != 1 || starts[0].Phase != phase.Implementing {
+		t.Fatalf("the implementer's starts after version 3 = %+v, want one in implementing: the task starts again at its first step", starts)
+	}
 }
 
 // keptByTheImplementer is LEGION-208 on `implementer tester`, its implementer told of k-ci
@@ -461,6 +475,95 @@ func TestAFailureInTheRetroGoesToTheMerger(t *testing.T) {
 	assertStrings(t, "the merger's messages", r.told(claim.RoleMerger), nil)
 }
 
+// A failure while Legion runs the merge of a task with no implementation step starts no fix and
+// stops nothing: the failure is the merger's, which decides (R13), and the task stands in its
+// merge. On a task that takes a fix, the merger's return of the task then ends in the stop of a
+// task with no step to return to (stopUnreturned), whether it names implementing, as the merger's
+// prompt says, or a step of the task's line: the task stops at its merge, the issue is held from
+// merging for the stop, the merger's process is stopped with its session kept (step_stop), no step
+// starts, no return is counted, and the owner is told once, by the stop's one task-stopped notice
+// from the merger, which names the merger's return and the stop. A task that takes no fix, as the
+// release before ran it, moves as it did: the return to a step of its line returns there, one
+// return counted, and a return to implementing, which its line does not hold, is refused. Its reds
+// are the merger's move back taken as any move back, which refuses implementing and returns the
+// task to its tester, and the stop taken for a task that takes no fix, which stops the unmarked
+// task's return to its tester.
+func TestTheMergersReturnOfATaskWithNoImplementationStepStopsIt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		takeFix bool
+		to      phase.Phase
+		want    string
+	}{
+		{"a task that takes a fix, sent back to implementing", true, phase.Implementing, "stops"},
+		{"a task that takes a fix, sent back to its tester", true, phase.Testing, "stops"},
+		{"a task that takes no fix, sent back to its tester", false, phase.Testing, "returns"},
+		{"a task that takes no fix, sent back to implementing", false, phase.Implementing, "refused"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newFixRig(t, returnEngine(), []string{"tester", "reviewer"}, TriggerTesterPassed)
+			if !row.takeFix {
+				r.releaseBefore()
+			}
+			r.at(fixHead, noCIJob("k-unit"), ciPassing("k-ci2"), ciPassing("k-ci"))
+			r.move(TriggerReviewApproved, "", r.reviewerReported())
+			assertPhase(t, r.pool, phase.Retro)
+			r.move(TriggerRetroCompleted, "", record.PhaseRow{})
+			assertPhase(t, r.pool, phase.Merging)
+
+			r.fails(fixHead, "k-ci")
+
+			assertStrings(t, "the fixes in the merge", r.fixes(), nil)
+			assertStrings(t, "the failures in the merge", r.failures(), []string{failureOf("k-ci", "merger", 0)})
+			assertWalksAt(t, r.pool, r.engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+			if stopped := noticesOf(t, r.pool, "LEGION-208", "task-stopped"); len(stopped) != 0 {
+				t.Fatalf("the task-stopped notices in the merge = %+v, want none: Legion does not stop the task at the failure", stopped)
+			}
+			testerStarts := len(roleStartsOf(t, r.pool, "LEGION-208", claim.RoleTester))
+
+			back := intake.BackwardMove{Issue: "LEGION-208", Requester: claim.RoleMerger, To: row.to, Reason: "k-ci fails at the head, and the change is the cause"}
+			result := r.apply("merger-back", back)
+
+			switch row.want {
+			case "refused":
+				if result.Refusal == nil || result.Refusal.Code != "BACKWARD_REFUSED" {
+					t.Fatalf("the merger's move back to %s = %+v, want it refused BACKWARD_REFUSED: the task's line holds no %s", row.to, result, row.to)
+				}
+				assertWalksAt(t, r.pool, r.engine, "LEGION-208", phase.Merging, record.TaskPlace{Kind: record.PlaceMerge})
+			case "returns":
+				if result.Refusal != nil {
+					t.Fatalf("the merger's move back to %s was refused: %+v", row.to, result.Refusal)
+				}
+				assertWalksAt(t, r.pool, r.engine, "LEGION-208", phase.Testing, record.TaskPlace{Kind: record.PlaceStep, Position: 1})
+				if got := len(roleStartsOf(t, r.pool, "LEGION-208", claim.RoleTester)); got != testerStarts+1 {
+					t.Fatalf("the merger's return started the tester %d times, want once", got-testerStarts)
+				}
+				if counts := r.counts(); counts.Pass != 1 {
+					t.Fatalf("the task counts %+v after the return, want one return", counts)
+				}
+			default:
+				if result.Refusal != nil {
+					t.Fatalf("the merger's move back to %s was refused: %+v", row.to, result.Refusal)
+				}
+				r.assertStoppedFrom(phase.Merging, record.TaskPlace{Kind: record.PlaceMerge}, claim.RoleMerger, "merger")
+				if got := len(roleStartsOf(t, r.pool, "LEGION-208", claim.RoleTester)); got != testerStarts {
+					t.Fatalf("the merger's return started the tester %d times, want none", got-testerStarts)
+				}
+				assertStrings(t, "the step_stops", r.stepStops(), []string{string(claim.RoleMerger)})
+				if counts := r.counts(); counts.Pass != 0 {
+					t.Fatalf("the task counts %+v after the stop, want no return", counts)
+				}
+				return
+			}
+			if stopped := noticesOf(t, r.pool, "LEGION-208", "task-stopped"); len(stopped) != 0 {
+				t.Fatalf("the task-stopped notices = %+v, want none: a task that takes no fix moves as it did", stopped)
+			}
+		})
+	}
+}
+
 // A task whose run is not marked as one that takes a fix (fixes_ci false, as the migration that adds
 // the mark leaves every task it finds) takes no fix: a failure while its review runs writes no
 // failure and starts no fix, and the listener's settlement tells the owner, the reviewer and the
@@ -488,11 +591,11 @@ func TestATaskOfTheReleaseBeforeStartsNoFix(t *testing.T) {
 // The fix rule runs at the tail of every fact of an issue, a review among them, which names the
 // issue only through its pull request. The reviewer's approval of X moves a task with no
 // implementation step, whose k-ci fails at X, into its retro, so the task is held there for its
-// CI — no step of it can run as a fix — and in the same transaction the rule tells the owner
-// once, by one ci-failed notice naming the check and X. The control is the state before the
-// review: the failure alone, at such a task in reviewing, tells the owner nothing and starts no
-// fix.
-func TestAReviewThatHoldsATaskForItsCITellsTheOwnerAtOnce(t *testing.T) {
+// CI — no step of it can run as a fix — and in the same transaction the rule stops the task, its
+// owner told once, by the stop's one task-stopped notice naming the check, X and the stop. The
+// control is the state before the review: the failure alone, at such a task in reviewing, tells
+// the owner nothing, stops nothing and starts no fix.
+func TestAReviewThatHoldsATaskForItsCIStopsItAtOnce(t *testing.T) {
 	t.Parallel()
 	r := newFixRig(t, returnEngine(), []string{"tester", "reviewer"}, TriggerTesterPassed)
 	seedClaimSession(t, r.pool, reviewClaim, "ses-reviewer")
@@ -501,12 +604,12 @@ func TestAReviewThatHoldsATaskForItsCITellsTheOwnerAtOnce(t *testing.T) {
 	if told := r.ciFailed(); len(told) != 0 {
 		t.Fatalf("the ci-failed notices before the review = %+v, want none", told)
 	}
+	assertPhase(t, r.pool, phase.Reviewing)
 
 	r.reviewOf(1, "approved", fixHead)
 
-	r.assertEndHold(record.HoldForCI)
 	assertStrings(t, "the fixes after the review", r.fixes(), nil)
-	r.assertToldOwnerOnce("k-ci")
+	r.assertStoppedAtItsCheck("k-ci")
 }
 
 // planningFix is LEGION-208 in reviewing on `planner implementer tester reviewer`, k-ci failed at
@@ -565,6 +668,43 @@ func (r *fixRig) assertToldOwnerOnce(check string) {
 		r.t.Fatalf("the ci-failed notices = %+v, want one to the owner", told)
 	}
 	assertNames(r.t, "the ci-failed notice", told[0].Reason, []string{check, fixHead})
+}
+
+// assertStoppedAtItsCheck fails unless LEGION-208's task stopped at its end for check failing at
+// fixHead, as a task with no step to return to stops (assertStoppedFrom, from its retro, the
+// notice the implementer's, whose retro the stop holds), and no retro started.
+func (r *fixRig) assertStoppedAtItsCheck(check string) {
+	r.t.Helper()
+	r.assertStoppedFrom(phase.Retro, record.TaskPlace{Kind: record.PlaceRetro}, claim.RoleImplementer, check, fixHead)
+	if starts := startsIn(r.t, r.pool, "LEGION-208", claim.RoleImplementer, phase.Retro); len(starts) != 0 {
+		r.t.Fatalf("the retro's starts = %+v under the stop, want none", starts)
+	}
+}
+
+// assertStoppedFrom fails unless LEGION-208's task stopped at place as a task with no step to
+// return to stops (stopUnreturned): the issue held from from for the stopped task, the task stopped
+// at place for a reason that names each of names, and the owner told once, by the stop's one
+// task-stopped notice of role in from, which names the stop and each of names, and by no ci-failed
+// notice.
+func (r *fixRig) assertStoppedFrom(from phase.Phase, place record.TaskPlace, role claim.Role, names ...string) {
+	r.t.Helper()
+	issue := issueOf(r.t, r.pool, r.engine, "LEGION-208")
+	if issue.Phase != phase.Held || issue.Hold == nil || *issue.Hold != (record.Hold{From: from, Reason: record.HoldTaskStopped}) {
+		r.t.Fatalf("LEGION-208 stands in %s with hold %+v, want held from %s for the stopped task", issue.Phase, issue.Hold, from)
+	}
+	task := taskOf(r.t, r.pool, r.engine, "LEGION-208")
+	if task.State != record.TaskStopped || task.Place != place {
+		r.t.Fatalf("task a is %s at %+v, want stopped at %+v", task.State, task.Place, place)
+	}
+	assertNames(r.t, "the stopped task's reason", task.StoppedReason, names)
+	if told := r.ciFailed(); len(told) != 0 {
+		r.t.Fatalf("the ci-failed notices = %+v, want none: the stop's notice is the one", told)
+	}
+	stopped := noticesOf(r.t, r.pool, "LEGION-208", "task-stopped")
+	if len(stopped) != 1 || stopped[0].Role != role || stopped[0].Phase != from {
+		r.t.Fatalf("the task-stopped notices = %+v, want one of the %s in %s", stopped, role, from)
+	}
+	assertNames(r.t, "the task-stopped notice", stopped[0].Reason, append([]string{"task a of LEGION-208 was stopped"}, names...))
 }
 
 // assertNames fails unless text names each of named and none of unnamed, what naming the text.

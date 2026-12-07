@@ -33,7 +33,7 @@ import (
 // issue's Verification document holds k1, which its tester records, and k-ci, which the CI job
 // unit proves.
 
-// fixEndIssues are the issues of TestVFixEnd, tasks A to F in order, each on a pull request of its
+// fixEndIssues are the issues of TestVFixEnd, tasks A to G in order, each on a pull request of its
 // own; no two titles share a word that counts (walkTitles says why).
 var fixEndIssues = []fixRigIssue{
 	{title: "Alpha cache keeps entries warm", number: 11, verification: fixRigVerification},
@@ -42,6 +42,7 @@ var fixEndIssues = []fixRigIssue{
 	{title: "Delta logger rotates files", number: 14, verification: fixRigVerification},
 	{title: "Echo router trims slashes", number: 15, verification: fixRigVerification},
 	{title: "Foxtrot scheduler retries jobs", number: 16, verification: fixRigVerification},
+	{title: "Golf mailer queues digests", number: 17, verification: fixRigVerification},
 }
 
 // fixEnd is one issue the test walks: its key, its head X, the next run id of its job unit, and
@@ -95,12 +96,13 @@ func (e *fixEnd) planAndGate(first phase.Phase, steps ...string) {
 	r.openGate(first)
 }
 
-// testerAloneAndGate is the plan of one task whose one step is the tester's, and the person
-// approving the spec, after which the task stands in testing. The registration route refuses a
-// task with no implementer step (plan.Supported), so the owner's plan.md is put in Dispatch and
-// its rows are written into the daemon's store as the route's fact writes an owner's plan (the
-// engine's writeVersion): they stand for a stored plan the route cannot write.
-func (e *fixEnd) testerAloneAndGate() {
+// testerAloneAndGate is the plan of one task whose one step is the tester's, which merges where
+// merges says, and the person approving the spec, after which the task stands in testing. It
+// answers the id of the plan's document. The registration route refuses a task with no
+// implementer step (plan.Supported), so the owner's plan.md is put in Dispatch and its rows are
+// written into the daemon's store as the route's fact writes an owner's plan (the engine's
+// writeVersion): they stand for a stored plan the route cannot write.
+func (e *fixEnd) testerAloneAndGate(merges bool) string {
 	r := e.at()
 	r.t.Helper()
 	artifact := r.document("plan.md", planOf("tester"))
@@ -108,14 +110,57 @@ func (e *fixEnd) testerAloneAndGate() {
 		version := record.PlanVersion{Issue: e.key, Generation: 1, Version: 1, ArtifactID: artifact, Source: record.PlanSourceOwner,
 			GivenBy: r.token(claim.RoleArchitect), GivenAt: time.Now().UTC()}
 		task := record.PlanTask{Issue: e.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Make the change the issue asks for.",
-			State: record.TaskWaiting}
+			Merges: merges, State: record.TaskWaiting}
 		steps := []record.PlanStep{{Issue: e.key, Generation: 1, Task: "a", Position: 1, Role: "tester", Type: "testing"}}
 		return r.records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps)
 	}); err != nil {
 		r.t.Fatalf("write the plan rows of %s's tester alone: %v", e.key, err)
 	}
-	r.fact("plan-seeded", "%s's plan.md %s takes the step tester alone, its rows written into the daemon's store", e.key, artifact)
+	r.fact("plan-seeded", "%s's plan.md %s takes the step tester alone, merges %t, its rows written into the daemon's store", e.key, artifact, merges)
 	r.openGate(phase.Testing)
+	return artifact
+}
+
+// testerAloneToItsEnd is a task of the tester alone walking to its end, which merges where merges
+// says: the plan and the gate (testerAloneAndGate), the pull request opening at X with unit
+// running there, and the tester recording k1 and completing at X, unit passing there first where
+// passes says. It answers the plan's document.
+func (e *fixEnd) testerAloneToItsEnd(merges, passes bool) string {
+	e.r.t.Helper()
+	artifact := e.testerAloneAndGate(merges)
+	e.opensAtX()
+	e.testerRecordsK1()
+	if passes {
+		e.unitPasses()
+	}
+	e.testerCompletes()
+	return artifact
+}
+
+// assertStoppedOnce fails unless the issue stands held for its stopped task, no fix ever started,
+// and its owner got one notice: one task-stopped notice that names each of names, and no
+// ci-failed notice.
+func (e *fixEnd) assertStoppedOnce(t *testing.T, names ...string) {
+	t.Helper()
+	e.awaitRowsFinished(record.OutboxKindNotice)
+	if stands := e.standing(); stands.Phase != phase.Held || stands.HoldReason != string(record.HoldTaskStopped) {
+		t.Fatalf("%s stands in %s held for %q, want held for %q", e.key, stands.Phase, stands.HoldReason, record.HoldTaskStopped)
+	}
+	if fixes := e.fixes(); len(fixes) != 0 {
+		t.Fatalf("the fixes of %s = %+v, want none: its task has no implementation step", e.key, fixes)
+	}
+	if told := e.toldOwner("ci-failed"); len(told) != 0 {
+		t.Fatalf("the ci-failed notices of %s's owner = %+v, want none: the stop's notice is the one", e.key, told)
+	}
+	told := e.toldOwner("task-stopped")
+	if len(told) != 1 {
+		t.Fatalf("the task-stopped notices of %s's owner = %+v, want one", e.key, told)
+	}
+	for _, name := range append([]string{"was stopped"}, names...) {
+		if !strings.Contains(told[0].Reason, name) {
+			t.Fatalf("the task-stopped notice of %s's owner = %q, want it to name %q", e.key, told[0].Reason, name)
+		}
+	}
 }
 
 // opensAtX is the pull request opening at X with unit running there, as CI starts on the push that
@@ -569,10 +614,28 @@ func fixEndCommitOrEmpty(value *string) string {
 	return *value
 }
 
-// retroAndMerge is the implementer's retro rating the plan at head, the merger's launch, GitHub's
-// merge of the pull request at head and its closed event; it returns once Dispatch holds the issue
-// done with its closed_at.
+// retroAndMerge is the retro at head and the merger's launch (retroToTheMerge), GitHub's merge of
+// the pull request at head and its closed event; it returns once Dispatch holds the issue done
+// with its closed_at.
 func (e *fixEnd) retroAndMerge(head string) {
+	r := e.at()
+	r.t.Helper()
+	e.retroToTheMerge(head)
+	merged := r.tick()
+	mergeSHA := scratchCIHead(e.key, "merge")
+	r.pulls.merge(r.number, mergeSHA, merged)
+	r.awaitProcessed(r.publishPullRequest("closed", head, merged, map[string]string{"merged": "true", "merge_commit_sha": mergeSHA}))
+	r.waitPhase(phase.Done)
+	r.await(e.key+" done in Dispatch with its closed_at", func() bool {
+		status, closed := r.dispatchIssue()
+		return status == record.DoneStatus && closed != nil
+	})
+}
+
+// retroToTheMerge is the implementer's retro rating the plan at head, which the implementer has
+// taken, and the merger's launch; it returns once the issue stands in merging with its merger
+// launched.
+func (e *fixEnd) retroToTheMerge(head string) {
 	r := e.at()
 	r.t.Helper()
 	implementer := e.worker(claim.RoleImplementer)
@@ -583,15 +646,6 @@ func (e *fixEnd) retroAndMerge(head string) {
 	implementer.endTurn()
 	r.waitPhase(phase.Merging)
 	r.awaitLaunch(r.token(claim.RoleMerger))
-	merged := r.tick()
-	mergeSHA := scratchCIHead(e.key, "merge")
-	r.pulls.merge(r.number, mergeSHA, merged)
-	r.awaitProcessed(r.publishPullRequest("closed", head, merged, map[string]string{"merged": "true", "merge_commit_sha": mergeSHA}))
-	r.waitPhase(phase.Done)
-	r.await(e.key+" done in Dispatch with its closed_at", func() bool {
-		status, closed := r.dispatchIssue()
-		return status == record.DoneStatus && closed != nil
-	})
 }
 
 // walkToTheEndWhileTheJobRuns walks task A's or B's form, `implementer tester`, to its end while
@@ -614,16 +668,23 @@ func (e *fixEnd) walkToTheEndWhileTheJobRuns() api.Issue {
 //     at X: no second fix starts, and the owner gets one ci-failed notice naming k-ci.
 //   - B: the same, and then unit passes at X: the task is done only then, and its fix counts no
 //     return.
-//   - C (`tester` alone): unit fails at its end: no fix starts, and its owner gets one notice.
+//   - C (`tester` alone): unit fails at its end: no fix starts, Legion stops C as a task with no
+//     step to return to, and its owner gets one notice, the stop's, naming k-ci and the stop. A
+//     later version of the plan that changes C (`implementer tester`) starts it again at its first
+//     step.
 //   - D (`implementer tester`): unit passed at X before the tester completed, so the retro runs;
 //     unit fails at X while it does: no fix starts, and the failure is the merger's.
-//   - E (`implementer tester reviewer`): unit fails at X while the reviewer's turn is open, and the
+//   - E (`tester` alone, merging by itself): unit passed at X, so the retro and the merge run; unit
+//     fails at X while Legion runs the merge: no fix starts, the failure is the merger's, and
+//     Legion does not stop E at it. The merger returns E to implementing, as its prompt names it,
+//     and E stops as a task with no step to return to: its owner gets one notice, the stop's.
+//   - F (`implementer tester reviewer`): unit fails at X while the reviewer's turn is open, and the
 //     fix's task reaches the implementer while it stays open, its adoption naming the fix's commit
 //     and the fix's own branch; the fix pushes Y and ends there.
-//   - F: the same, with the implementer's task held by its own turn while the daemon restarts: after
+//   - G: the same, with the implementer's task held by its own turn while the daemon restarts: after
 //     the restart its adoption names the fix's commit and the fix's own branch.
 //   - The records: each record of each task holds its start and end commits, each fix's record
-//     names k-ci, the record of E's fix ends at Y, and the project's read gives each finished
+//     names k-ci, the record of F's fix ends at Y, and the project's read gives each finished
 //     issue's fixes, B's one among them.
 func TestVFixEnd(t *testing.T) {
 	t.Parallel()
@@ -631,7 +692,7 @@ func TestVFixEnd(t *testing.T) {
 	// The hold of the fix's task is told from the holds of the implementer's other tasks by the
 	// outbox rows of the fix's start (fixHoldLine), which the rig's log of the outbox keeps.
 	r.logOutbox()
-	a, b, c, d, e, f := r.walking(0), r.walking(1), r.walking(2), r.walking(3), r.walking(4), r.walking(5)
+	a, b, c, d, e, f, g := r.walking(0), r.walking(1), r.walking(2), r.walking(3), r.walking(4), r.walking(5), r.walking(6)
 
 	t.Run("A is not done while its job runs, and its fix ends at its one notice", func(t *testing.T) {
 		stands := a.walkToTheEndWhileTheJobRuns()
@@ -708,21 +769,24 @@ func TestVFixEnd(t *testing.T) {
 		b.retroAndMerge(b.x)
 	})
 
-	t.Run("C, a tester alone, starts no fix, and its owner is told once", func(t *testing.T) {
-		c.testerAloneAndGate()
-		c.opensAtX()
-		c.testerRecordsK1()
-		c.testerCompletes()
+	t.Run("C, a tester alone, starts no fix, stops with one notice, and a later plan starts it again", func(t *testing.T) {
+		artifact := c.testerAloneToItsEnd(false, false)
 		if stands := c.awaitEndOrHold(); stands.Phase != phase.Held || stands.HoldReason != string(record.HoldForCI) {
 			t.Fatalf("%s stands in %s held for %q while unit runs at X, want held for %q", c.key, stands.Phase, stands.HoldReason, record.HoldForCI)
 		}
 		c.unitFails()
-		c.awaitRowsFinished(record.OutboxKindNotice)
-		if fixes := c.fixes(); len(fixes) != 0 {
-			t.Fatalf("the fixes of %s = %+v, want none: its task has no implementation step", c.key, fixes)
+		c.assertStoppedOnce(t, scratchCICheck, c.x)
+
+		cr := c.at()
+		cr.editPlan(artifact, map[string]any{"op": "retype", "block": "a", "type": "plan_task",
+			"attributes": map[string]any{"steps": "implementer tester"}}, 2)
+		if status, body := cr.registerPlan(artifact, 2); status != http.StatusOK {
+			t.Fatalf("register_plan of version 2 of %s's plan, `implementer tester`, = %d %s, want 200", c.key, status, body)
 		}
-		if told := c.toldOwner("ci-failed"); len(told) != 1 || !strings.Contains(told[0].Reason, scratchCICheck) {
-			t.Fatalf("the ci-failed notices of %s's owner = %+v, want one naming %s", c.key, told, scratchCICheck)
+		cr.waitPhase(phase.Implementing)
+		cr.awaitLaunch(cr.token(claim.RoleImplementer))
+		if told := c.toldOwner("task-stopped"); len(told) != 1 {
+			t.Fatalf("the task-stopped notices of %s's owner after the restart = %+v, want the stop's one", c.key, told)
 		}
 	})
 
@@ -749,44 +813,43 @@ func TestVFixEnd(t *testing.T) {
 		d.retroAndMerge(d.x)
 	})
 
-	t.Run("E's fix task reaches the implementer while the reviewer's turn is open", func(t *testing.T) {
-		e.planAndGate(phase.Implementing, "implementer", "tester", "reviewer")
-		e.implementsAtX()
-		e.testerRecordsK1()
-		e.unitPasses()
-		e.testerCompletes()
+	t.Run("E's job fails while its merge runs: no fix, no stop, and the merger's return stops E", func(t *testing.T) {
+		e.testerAloneToItsEnd(true, true)
 		er := e.at()
-		er.waitPhase(phase.Reviewing)
-		reviewer := e.worker(claim.RoleReviewer)
-		reviewer.take()
-		run := e.unitFails()
-		prompt, held := e.fixStarts(t, run)
-		e.assertFixTask(t, prompt, held, run)
-		if state := er.d.claim(reviewer.token).State; state != string(supervise.StateWorking) {
-			t.Fatalf("%s's reviewer is %s when the fix's task reached the implementer, want its turn still open", e.key, state)
+		er.waitPhase(phase.Retro)
+		e.worker(claim.RoleImplementer).take()
+		e.retroToTheMerge(e.x)
+		merger := e.worker(claim.RoleMerger)
+		merger.take()
+		e.unitFails()
+		if fixes := e.fixes(); len(fixes) != 0 {
+			t.Fatalf("the fixes of %s after unit failed in its merge = %+v, want none", e.key, fixes)
 		}
-		e.assertFixAdopted(t)
-		if adoptions := e.fixAdoptions(); len(adoptions) != 1 {
-			t.Fatalf("the fix adoptions of %s's implementer = %+v, want one", e.key, adoptions)
+		if failures, want := e.failures(), []string{scratchCICheck + "@" + e.x + " merger 0"}; !slices.Equal(failures, want) {
+			t.Fatalf("the failures of %s = %q, want %q: a failure in the merge is the merger's", e.key, failures, want)
 		}
-		implementer := e.worker(claim.RoleImplementer)
-		implementer.answer()
-		implementer.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
-		implementer.waitState(supervise.StateWorking)
-		y := e.pushesY()
-		handoff, version := er.writeHandoff(implementer.session, "implement")
-		if status, body := er.complete(implementer, api.HandoffCompleteRequest{Summary: "the fix of unit", Commit: y, HandoffID: handoff,
-			HandoffVersion: version}); status != http.StatusOK {
-			t.Fatalf("the fix's completion at Y = %d %s, want 200", status, body)
+		e.awaitRowsFinished(record.OutboxKindNotice)
+		if stands := e.standing(); stands.Phase != phase.Merging {
+			t.Fatalf("%s stands in %s held for %q once unit failed in its merge, want its merge: Legion does not stop it at the failure", e.key,
+				stands.Phase, stands.HoldReason)
 		}
-		implementer.endTurn()
-		er.await(e.key+"'s fix ended at Y", func() bool {
-			fixes := e.fixes()
-			return len(fixes) == 1 && fixes[0].state == string(record.FixEnded) && fixes[0].endHead == y
-		})
+		if told := e.toldOwner("task-stopped"); len(told) != 0 {
+			t.Fatalf("the task-stopped notices of %s's owner in its merge = %+v, want none", e.key, told)
+		}
+
+		status, body := er.d.request(http.MethodPost, "/legion/v1/phase/backward", api.PhaseBackwardRequest{GrantID: merger.grant(), To: phase.Implementing,
+			Reason: "k-ci fails at the head, and the change is its cause"}, false)
+		if status != http.StatusOK {
+			t.Fatalf("the merger's request_backward_move of %s to implementing, as its prompt names it, = %d %s, want 200", e.key, status, body)
+		}
+		merger.endTurn()
+		e.assertStoppedOnce(t, "merger")
+		if returns := e.returns(); returns != 0 {
+			t.Fatalf("%s's task counts %d returns, want none: it stopped", e.key, returns)
+		}
 	})
 
-	t.Run("F's fix task, pending across a restart, adopts from the fix's commit", func(t *testing.T) {
+	t.Run("F's fix task reaches the implementer while the reviewer's turn is open", func(t *testing.T) {
 		f.planAndGate(phase.Implementing, "implementer", "tester", "reviewer")
 		f.implementsAtX()
 		f.testerRecordsK1()
@@ -794,32 +857,69 @@ func TestVFixEnd(t *testing.T) {
 		f.testerCompletes()
 		fr := f.at()
 		fr.waitPhase(phase.Reviewing)
-		f.worker(claim.RoleReviewer).take()
+		reviewer := f.worker(claim.RoleReviewer)
+		reviewer.take()
+		run := f.unitFails()
+		prompt, held := f.fixStarts(t, run)
+		f.assertFixTask(t, prompt, held, run)
+		if state := fr.d.claim(reviewer.token).State; state != string(supervise.StateWorking) {
+			t.Fatalf("%s's reviewer is %s when the fix's task reached the implementer, want its turn still open", f.key, state)
+		}
+		f.assertFixAdopted(t)
+		if adoptions := f.fixAdoptions(); len(adoptions) != 1 {
+			t.Fatalf("the fix adoptions of %s's implementer = %+v, want one", f.key, adoptions)
+		}
 		implementer := f.worker(claim.RoleImplementer)
+		implementer.answer()
+		implementer.send(shimwire.AgentStart{DeliveryID: prompt.DeliveryID})
+		implementer.waitState(supervise.StateWorking)
+		y := f.pushesY()
+		handoff, version := fr.writeHandoff(implementer.session, "implement")
+		if status, body := fr.complete(implementer, api.HandoffCompleteRequest{Summary: "the fix of unit", Commit: y, HandoffID: handoff,
+			HandoffVersion: version}); status != http.StatusOK {
+			t.Fatalf("the fix's completion at Y = %d %s, want 200", status, body)
+		}
+		implementer.endTurn()
+		fr.await(f.key+"'s fix ended at Y", func() bool {
+			fixes := f.fixes()
+			return len(fixes) == 1 && fixes[0].state == string(record.FixEnded) && fixes[0].endHead == y
+		})
+	})
+
+	t.Run("G's fix task, pending across a restart, adopts from the fix's commit", func(t *testing.T) {
+		g.planAndGate(phase.Implementing, "implementer", "tester", "reviewer")
+		g.implementsAtX()
+		g.testerRecordsK1()
+		g.unitPasses()
+		g.testerCompletes()
+		gr := g.at()
+		gr.waitPhase(phase.Reviewing)
+		g.worker(claim.RoleReviewer).take()
+		implementer := g.worker(claim.RoleImplementer)
 		// The implementer is in a turn of its own, so the daemon sends it no task until the turn ends
 		// (supervise's sendPending): the fix's task waits as a pending delivery.
 		implementer.send(shimwire.AgentStart{})
 		implementer.waitState(supervise.StateWorking)
-		run := f.unitFails()
-		if fixes := f.fixes(); len(fixes) != 1 || fixes[0].check != scratchCICheck || fixes[0].head != f.x {
-			t.Fatalf("the fixes of %s = %+v, want fix 1 for k-ci at %s", f.key, fixes, f.x)
+		run := g.unitFails()
+		if fixes := g.fixes(); len(fixes) != 1 || fixes[0].check != scratchCICheck || fixes[0].head != g.x {
+			t.Fatalf("the fixes of %s = %+v, want fix 1 for k-ci at %s", g.key, fixes, g.x)
 		}
-		fr.await(f.key+"'s implementer's pending delivery of fix 1", func() bool {
-			fix, _, _ := f.pendingFix()
+		gr.await(g.key+"'s implementer's pending delivery of fix 1", func() bool {
+			fix, _, _ := g.pendingFix()
 			return fix == 1
 		})
-		if fix, from, branch := f.pendingFix(); fix != 1 || from != f.x || branch != f.fixBranch() {
-			t.Fatalf("the pending delivery of %s's implementer names fix %d from %q on %q, want fix 1 from X %s on %s", f.key, fix, from, branch,
-				f.x, f.fixBranch())
+		if fix, from, branch := g.pendingFix(); fix != 1 || from != g.x || branch != g.fixBranch() {
+			t.Fatalf("the pending delivery of %s's implementer names fix %d from %q on %q, want fix 1 from X %s on %s", g.key, fix, from, branch,
+				g.x, g.fixBranch())
 		}
 		// The pane's turn ends while the daemon restarts, so no daemon reads its end: the new
 		// daemon's probe finds the shim in no turn, and sends the pending task.
 		implementer.endTurnUnseen()
-		fr.restart()
-		fr.on(f.key)
+		gr.restart()
+		gr.on(g.key)
 		prompt := implementer.receive()
-		f.assertFixTask(t, prompt, "", run)
-		f.assertFixAdopted(t)
+		g.assertFixTask(t, prompt, "", run)
+		g.assertFixAdopted(t)
 	})
 
 	t.Run("each record names its commits, each fix's record its check, and the project's read the fixes", func(t *testing.T) {
@@ -833,8 +933,9 @@ func TestVFixEnd(t *testing.T) {
 			{e: b, want: [][3]string{{"1/1", "none", b.x}, {"2/1", b.x, b.x}, {"1/2", b.x, b.x}}},
 			{e: c, want: [][3]string{{"1/1", "none", c.x}}},
 			{e: d, want: [][3]string{{"1/1", "none", d.x}, {"2/1", d.x, d.x}}},
-			{e: e, want: [][3]string{{"1/1", "none", e.x}, {"2/1", e.x, e.x}, {"3/1", e.x, "none"}, {"1/2", e.x, scratchCIHead(e.key, "y")}}},
-			{e: f, want: [][3]string{{"1/1", "none", f.x}, {"2/1", f.x, f.x}, {"3/1", f.x, "none"}, {"1/2", f.x, "none"}}},
+			{e: e, want: [][3]string{{"1/1", "none", e.x}}},
+			{e: f, want: [][3]string{{"1/1", "none", f.x}, {"2/1", f.x, f.x}, {"3/1", f.x, "none"}, {"1/2", f.x, scratchCIHead(f.key, "y")}}},
+			{e: g, want: [][3]string{{"1/1", "none", g.x}, {"2/1", g.x, g.x}, {"3/1", g.x, "none"}, {"1/2", g.x, "none"}}},
 		} {
 			records := tc.e.records()
 			for _, want := range tc.want {

@@ -142,22 +142,6 @@ func TestACheckOfNoCIJobDoesNotHoldTheEnd(t *testing.T) {
 	r.assertRetroStarted()
 }
 
-// A task with no implementation step is held for its CI as every task is, and a failure there
-// starts no fix, since no step of it can run as one.
-func TestATaskWithNoImplementationStepIsHeldForCI(t *testing.T) {
-	t.Parallel()
-	r := newFixRig(t, returnEngine(), []string{"tester", "reviewer"}, TriggerTesterPassed)
-	assertPhase(t, r.pool, phase.Reviewing)
-	r.ciRunsAtTheEnd()
-
-	r.approves()
-	r.assertEndHold(record.HoldForCI)
-
-	r.fails(fixHead, "k-ci")
-	r.assertEndHold(record.HoldForCI)
-	assertStrings(t, "the fixes", r.fixes(), nil)
-}
-
 // noPlanRows is LEGION-208 with no plan rows in accepting, today's line, its pull request #42 open
 // at fixHead and the review's report on the reviewer's row, through engine.
 func noPlanRows(t *testing.T, engine *Engine) *fixRig {

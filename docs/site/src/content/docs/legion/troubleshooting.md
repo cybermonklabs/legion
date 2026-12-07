@@ -952,9 +952,11 @@ legion state --config legion.yaml --json | jq '.issues["<KEY>"] | {phase, holdRe
 claim's `state` is `failed` with its `failure` beside it. A phase worker held for its failure is
 its architect's to retry or escalate, and `holdReason: "escalated"` means it went to the
 controller. A hold whose `holdReason` is `task-stopped` (its owner stopped its task, or a step
-failed with no earlier step of the type implementation to take its work back, which stops the
-task) or `children` (a parent waits, before its retro, for the issues beneath it, the roots that
-rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
+failed with no earlier step of the type implementation to take its work back, or a check a CI job
+runs failed at the end of a task that has no implementation step, or the merger sent such a task
+back from its merge, each of which stops the task) or `children` (a parent waits, before its
+retro, for the issues beneath it, the roots that rest on its approval or its open Dispatch
+children, and the refusal names which) is no failure,
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. So is `fix` (a fix of its
 task runs, or a step failed beside one) or `ci` (its last step passed and a check a CI job runs has
 not passed at its head), refused with `FIX_RUNNING` or `CI_PENDING`: the fix's end, or each such

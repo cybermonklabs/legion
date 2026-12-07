@@ -50,13 +50,16 @@ func (e *Engine) ciReceivers(ctx context.Context, tx pgx.Tx, issue record.Issue)
 // ciNextOf is what Legion itself does next for a task, as one receiver of a settlement is told it
 // (ciNext): Next, "" for nothing, the task, and the fix, check and head the act is of; Tested is the
 // head the tester's completion reported where Next is testing-move and that head is not the pull
-// request's, and testedHoldsSet whether the daemon holds a set of checks there.
+// request's, and testedHoldsSet whether the daemon holds a set of checks there; stops, where Next
+// is end-hold-ci, whether a failure there stops the task, which has no implementation step
+// (noStepTakesTheWork).
 type ciNextOf struct {
 	Next                record.CINext
 	Task                string
 	Fix                 int
 	Check, Head, Tested string
 	testedHoldsSet      bool
+	stops               bool
 }
 
 // ciNext is what Legion itself does next for issue's task, w being the walk of its run, as to, a
@@ -85,7 +88,9 @@ func (e *Engine) ciNext(ctx context.Context, tx pgx.Tx, issue record.Issue, w Wa
 	case fix != nil && (to == claim.RoleImplementer || !atTaskEnd(issue)):
 		next.Next = record.CINextFixRuns
 	case atTaskEnd(issue) && record.HeldFor(issue, record.HoldForCI):
-		next.Next = record.CINextEndHoldCI
+		// A task held for its CI takes a fix (retroHold), so one with no implementation step
+		// stops at a failure there.
+		next.Next, next.stops = record.CINextEndHoldCI, noStepTakesTheWork(w)
 		return next, nil
 	case atTaskEnd(issue):
 		next.Next = record.CINextEndHoldFix
@@ -134,8 +139,12 @@ func (e *Engine) testingNext(ctx context.Context, tx pgx.Tx, issue record.Issue,
 func nextSentence(next ciNextOf) string {
 	switch next.Next {
 	case record.CINextEndHoldCI:
-		return fmt.Sprintf("Legion holds task %s before its retro until each check that a CI job runs reads yes at %s in Dispatch. "+
-			"A failure there starts a fix where the task takes one; otherwise Legion tells the owner once. Nothing is asked of you now.", next.Task, next.Head)
+		failure := "A failure there starts a fix where the task takes one; otherwise Legion tells the owner once."
+		if next.stops {
+			failure = fmt.Sprintf("Task %s has no implementation step, so a failure there stops it, and Legion tells the owner once.", next.Task)
+		}
+		return fmt.Sprintf("Legion holds task %s before its retro until each check that a CI job runs reads yes at %s in Dispatch. %s Nothing is asked of you now.",
+			next.Task, next.Head, failure)
 	case record.CINextEndHoldFix:
 		return fmt.Sprintf("Legion holds task %s before its retro while fix %d runs for check %s at %s. Nothing is asked of you now.",
 			next.Task, next.Fix, strconv.Quote(next.Check), next.Head)

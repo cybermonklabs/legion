@@ -67,8 +67,10 @@ const (
 	// of an issue its hold stopped, and unclassified says that no rule names what the issue waits
 	// for, where this word names it.
 	HeldChildrenBeforeRetro HeldReason = "children_before_retro"
-	// HeldTaskStopped is an issue whose task was stopped, by its owner or by a failed step with no
-	// step to return to (HoldTaskStopped), and that keeps no slot where it stands: one held from
+	// HeldTaskStopped is an issue whose task was stopped (HoldTaskStopped): by its owner's
+	// stop_task, or as a task no step can take the work back to, by a failed step with no step to
+	// return to, by a check a CI job runs failing at the end of a task with no implementation step,
+	// or by the merger's return of such a task; and that keeps no slot where it stands: one held from
 	// accepting, retro or merging (KeepsSlot). No issue holds it, so heldBy is empty. A later
 	// version of the plan from its owner that changes the stopped task, or a person's todo on the
 	// root, ends the hold (workflow's restartTask and waitForFirstStep). A task stopped at a step keeps
@@ -88,8 +90,10 @@ const (
 	// until each check a CI job runs passes at its task's head (HoldForCI). heldBy is no issue: it
 	// is each such check that has not passed at the head yet, in the order of the head's set
 	// (LineFacts.EndHolds), and nothing while the daemon holds no set of checks at that head. Those
-	// checks passing at the head end this hold; a failure starts a fix where the task has one, and
-	// the issue then reads fix_running. Both words stand beside task_stopped, for the reasons
+	// checks passing at the head end this hold; a failure starts a fix where the task has an
+	// implementation step and no fix ran for that check at that head, and the issue then reads
+	// fix_running; on a task with no implementation step it stops the task, which then reads
+	// task_stopped. ci_at_head and fix_running stand beside task_stopped, for the reasons
 	// children_before_retro gives; an issue holds one hold reason, so no two of the four are true
 	// of one issue.
 	HeldCIAtHead HeldReason = "ci_at_head"

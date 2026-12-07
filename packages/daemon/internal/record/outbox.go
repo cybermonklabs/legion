@@ -4067,11 +4067,13 @@ func designReview(decision DecisionKind) bool {
 // `task-stopped` is a task stopped where it stands, its issue held: by its owner's stop_task
 // (workflow's taskStopped), whose notice names the architect that made the call (StoppedBy) and
 // reaches the issue's architect only when that is another claim (the daemon's deliverNotice);
-// or by a failed step that no step before it of the type implementation can take the work back
-// from (workflow's stopUnreturned); or by a stop that ends a fix of the task (workflow's
-// fixStopped), told to the owner with no StoppedBy, so it reaches an owner that made the stop too,
-// its reason naming the fix and the branches where the work beside it stands. The task's owner
-// reads which task, and which step, fix or architect, in its reason.
+// or, where no step of the type implementation can take the work back (workflow's
+// stopUnreturned), by a failed step with none before it, by the merger's return of a task that has
+// none from its merge, or by a check that a CI job runs failing at the end of such a task, which no
+// fix can take; or by a stop that ends a fix of the task (workflow's fixStopped), told to the owner
+// with no StoppedBy, so it reaches an owner that made the stop too, its reason naming the fix and
+// the branches where the work beside it stands. The task's owner reads which task, and which step,
+// check, merger, fix or architect, in its reason.
 //
 // `retro-held` is a task held before its retro, each such notice written by the workflow through
 // one writer (workflow's retroHeldFor), which names the retro and the implementer whose work the

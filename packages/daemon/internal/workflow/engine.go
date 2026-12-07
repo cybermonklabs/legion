@@ -2764,9 +2764,16 @@ func (e *Engine) backward(ctx context.Context, tx pgx.Tx, fact intake.BackwardMo
 	// role acting on a phase that is not its own.
 	//
 	// The table is the one of the issue's walk, so a move back to a phase its task's line does not
-	// hold is served by no row.
+	// hold is served by no row. The merger's return of a task with no implementation step is the one
+	// exception: it stops the task (mergerReturnStops), so implementing, which the merger's prompt
+	// names and such a line does not hold, is served too.
 	from, _ := backwardFrom(*issue)
 	_, served := w.row(from, TriggerBackward, fact.To, Snapshot{Phase: from})
+	if !served && fact.Requester == claim.RoleMerger {
+		if served, err = e.mergerReturnStops(ctx, tx, *issue, w, TriggerBackward, fact.To); err != nil {
+			return intake.Result{}, err
+		}
+	}
 	if why := backwardRefusal(*issue, fact, served); why != "" {
 		return refused("BACKWARD_REFUSED", why), nil
 	}
@@ -3160,7 +3167,14 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	snapshot := Snapshot{Phase: issue.Phase, HasOpenOrMergedPR: record.LetsImplementationMove(pr)}
 	row, ok := w.row(issue.Phase, trigger, target, snapshot)
-	if !ok {
+	// The merger's return of a task with no implementation step stops it, whether it names
+	// implementing or a step of the task's line, so no row of the line need serve its target
+	// (mergerReturnStops).
+	mergerStops, err := e.mergerReturnStops(ctx, tx, issue, w, trigger, target)
+	if err != nil {
+		return err
+	}
+	if !ok && !mergerStops {
 		return nil
 	}
 	if lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree); err != nil || lingers {
@@ -3168,13 +3182,13 @@ func (e *Engine) transition(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 	}
 	// A failed step of a task with plan rows that names no step to return to returns its work to
 	// the step its plan reads, or its task stops where no step before it can take the work
-	// (returnOf).
+	// (returnOf), as the merger's return above stops it.
 	row, stops, err := w.returnOf(issue, trigger, target, row, snapshot)
 	if err != nil {
 		return err
 	}
-	if stops {
-		return e.stopUnreturned(ctx, tx, issue, w, endOfTransition(w, trigger, record.StandsAt(issue), "", handoff))
+	if stops || mergerStops {
+		return e.stopUnreturned(ctx, tx, issue, w, unreturnedWhy(issue, w, target, reason), endOfTransition(w, trigger, record.StandsAt(issue), "", handoff))
 	}
 	// A move of a task beside its fix, or after its fix ended while another step ran, waits for
 	// the way after the fix: besideFix takes the move in place of the row where it applies.

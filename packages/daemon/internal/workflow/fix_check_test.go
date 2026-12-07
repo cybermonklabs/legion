@@ -6,9 +6,12 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
@@ -333,10 +336,11 @@ func runRow(t *testing.T, row vfixRow) {
 //   - 19: the review names the planner, and the check fails while the planner runs: no fix starts,
 //     and the implementer's task names the failed check.
 //
-// Cases 9, 11 and 17, and case 16's wait for a busy agent, need a task in which one agent holds two
-// steps, a role holds two places, or a second task: each subtest names the change that brings it.
-// Its red is the fix rule taken out of the tail of every fact (applyAndFix): case 1's check then
-// fails, since its implementer starts only after the review ended.
+// Case 9 needs one agent on the implementation steps of two tasks, and case 11, case 16's wait
+// for a busy agent and case 17 a role at two places or a second task: each skips until the issue
+// whose work brings it, which it names. Its red is the fix rule taken out of the tail of every
+// fact (applyAndFix): case 1's check then fails, since its implementer starts only after the review
+// ended.
 func TestVFix(t *testing.T) {
 	t.Parallel()
 	for _, row := range vfixRows {
@@ -518,14 +522,74 @@ func TestVFix(t *testing.T) {
 		assertNames(t, "the implementer's task", starts[len(starts)-1].Task, []string{"k-ci", fixHead}, "k-ci2")
 	})
 
-	for _, other := range []struct{ name, change string }{
-		{"case 9: one agent holds the implementation step and the review, and the review requests changes", "#5156"},
-		{"case 11: the check fails while a second implementation step runs", "#5157"},
-		{"case 16 with the fix waiting for its agent", "#5156"},
-		{"case 17: the implementer's agent does a step of another task", "#5156, and whole with tasks at one time"},
+	t.Run("case 9: the implementer's agent does the implementer's step of another task, and the review requests changes", func(t *testing.T) {
+		t.Skip("task a's implementer and the implementer of task b hold the key r, one agent in one session (R6), and this base " +
+			"walks one task of a plan with an agent for each step; the case skips until INFRA-4112")
+		r := newVFix(t, "implementer:r", "tester", "reviewer")
+		r.toReview()
+		seedClaimSession(t, r.pool, "implementer-claim", "ses-r")
+		r.otherTaskOn("r", "implementer:r", "tester", "reviewer")
+
+		r.ciFails(fixHead, "k-ci")
+		r.jobRead()
+		if starts := r.fixStarts(); len(starts) != 0 {
+			t.Fatalf("the starts of a fix while r does task b's implementer step = %+v, want none: the fix waits for its agent", starts)
+		}
+		r.reviewOf(1, "changes_requested", fixHead)
+		if fix := r.latestFix(); fix.Check != "k-ci" || fix.Head != fixHead || !fix.GotReport || fix.State == record.FixEnded {
+			t.Fatalf("the fix after the request for changes = %+v, want it waiting for r for k-ci at %s, with the review's report", fix, fixHead)
+		}
+		r.assertHeldForTheFix(phase.Reviewing)
+		if starts := r.fixStarts(); len(starts) != 0 {
+			t.Fatalf("the starts of a fix once the review requested changes = %+v, want none while r does task b's step", starts)
+		}
+
+		// r's one session ends its step of task b: the key's agent does one step at a time.
+		r.completes(claim.RoleImplementer, fixHead, "implement-record-b", 0)
+
+		starts := r.fixStarts()
+		if len(starts) != 1 {
+			t.Fatalf("the starts of a fix once r ended task b's step = %+v, want one", starts)
+		}
+		if err := r.fixStartError(starts[0]); err != nil {
+			t.Fatal(err)
+		}
+		if starts[0].FreshSession {
+			t.Fatalf("the fix's start = %+v, want it in r's session, not a fresh one", starts[0])
+		}
+		assertNames(t, "the fix's task", starts[0].Task, []string{"k-ci", fixHead, "unit", fixPage})
+		if fix := r.latestFix(); !fix.GotReport {
+			t.Fatalf("the fix once it started = %+v, want it holding the review's report", fix)
+		}
+		if counts := r.counts(); counts.Pass != 1 {
+			t.Fatalf("the task counts %+v, want one return: the review's request and the fix are one return", counts)
+		}
+	})
+
+	for _, other := range []struct{ name, waitsFor string }{
+		{"case 11: the check fails while a second implementation step runs", "INFRA-4377"},
+		{"case 16 with the fix waiting for its agent", "INFRA-4112"},
+		{"case 17: the implementer's agent does a step of another task", "INFRA-4112 and INFRA-4113"},
 	} {
 		t.Run(other.name, func(t *testing.T) {
-			t.Skipf("a task of this branch has one agent for each step and one place for each role; this case runs with %s", other.change)
+			t.Skipf("a task of this base has one agent for each step and one place for each role; this case skips until %s", other.waitsFor)
 		})
 	}
+}
+
+// otherTaskOn gives LEGION-208's plan, at version 3, task b beside task a, whose steps are words:
+// task b's one step is the implementer on key, running there, so the agent of key does that step
+// (R6: the steps of one key have one agent, in one session, in any tasks of the plan).
+func (r *vfixRig) otherTaskOn(key string, words ...string) {
+	r.t.Helper()
+	a := taskOf(r.t, r.pool, r.engine, "LEGION-208")
+	b := record.PlanTask{Issue: "LEGION-208", Generation: 1, Task: "b", PlanVersion: 3, BlockText: "Document the widget.", FixesCI: a.FixesCI,
+		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
+	steps := append(stepsPlanRows("LEGION-208", 1, words...), record.PlanStep{Issue: "LEGION-208", Generation: 1, Task: "b", Position: 1,
+		Role: "implementer", Type: plan.TypeImplementation, AgentKey: key})
+	v := record.PlanVersion{Issue: "LEGION-208", Generation: 1, Version: 3, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+		GivenBy: claim.Token(treeRoleToken(r.t, "LEGION-208", claim.RoleArchitect)), GivenAt: stepClock}
+	seedRecord(r.t, r.pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlan(r.t.Context(), tx, v, []record.PlanTask{a, b}, steps)
+	})
 }

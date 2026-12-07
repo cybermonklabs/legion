@@ -33,15 +33,17 @@ func firstImplementation(w Walk) (int, bool) {
 }
 
 // fixPass is what one run of the fix rule read of an issue: its record, its walk, its pull request
-// (nil for none), its task's head, the task's open fix (nil for none) and whether its run takes a
-// fix.
+// (nil for none), its task's head, the task's open fix (nil for none), whether its run takes a
+// fix, and each check failing at the head that stops the task at its end, which no fix can take
+// (endFailure, stopAtFailedChecks).
 type fixPass struct {
-	issue   record.Issue
-	w       Walk
-	pr      *record.PullRequest
-	head    string
-	open    *record.TaskFix
-	fixesCI bool
+	issue      record.Issue
+	w          Walk
+	pr         *record.PullRequest
+	head       string
+	open       *record.TaskFix
+	fixesCI    bool
+	stopChecks []string
 }
 
 // fixRule is the one place a failure of a check that a CI job runs at the task's head is decided,
@@ -67,8 +69,9 @@ func (e *Engine) fixRule(ctx context.Context, tx pgx.Tx, key string) error {
 //   - the task stands at its retro or its merge: the failure goes to the merger, which reads
 //     GitHub, and nothing else is done.
 //   - the task is held at its end (atTaskEnd): where no fix ran for the check at that head and
-//     the task takes a fix and has an implementation step, a fix starts (openFix); else its owner
-//     is told once (endFailure).
+//     the task takes a fix and has an implementation step, a fix starts (openFix); a task with no
+//     implementation step stops, once for all the checks that fail there (stopAtFailedChecks);
+//     else its owner is told once (endFailure).
 //   - before the task's end, for a task that takes a fix (a stored walk, record.PlanTask.FixesCI),
 //     a failure no one was given yet: where the task's implementation step runs, it goes to that
 //     step, whose implementer gets it as a repair assignment of that step (assignRepair); where a
@@ -121,7 +124,7 @@ func (e *Engine) fixFailures(ctx context.Context, tx pgx.Tx, key string) error {
 			return err
 		}
 	}
-	return nil
+	return e.stopAtFailedChecks(ctx, tx, pass)
 }
 
 // fixFailure takes the failure of state's check at the pass's head to the first branch of the
@@ -176,15 +179,22 @@ func (e *Engine) fixFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 // head, and the end is judged by the row's fix and whether its owner was told, never by whether a
 // row exists, so a row of the implementer's or the merger's blocks neither: where no fix ran for
 // the check at the head (no row, or a row of no fix) and the task takes a fix and has an
-// implementation step, a fix starts there (openFix), the row taking its number; else its owner is
-// told once, by one ci-failed notice (record.Store.TellOwnerOnce, ciFailedNotice), the row the
-// owner's where none was written. A row that says its owner was told asks nothing more of the
-// store: the tell would change no row and answer false.
+// implementation step, a fix starts there (openFix), the row taking its number. A task with plan
+// rows and no implementation step can take no fix: its check is kept for the stop of the task
+// after the pass (stopAtFailedChecks), whose one notice tells the owner. Else its owner is told
+// once, by one ci-failed notice (record.Store.TellOwnerOnce, ciFailedNotice). Either way the row is
+// the owner's where none was written, and it is marked told. A row that says its owner was told
+// asks nothing more of the store: the tell would change no row and answer false.
 func (e *Engine) endFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state record.CheckState, row *record.CIFailure, failure record.CIFailure) error {
 	issue, w := pass.issue, pass.w
 	fixed := row != nil && row.Fix > 0
-	if first, hasImplementation := firstImplementation(w); !fixed && w.Stored && pass.fixesCI && hasImplementation {
+	first, hasImplementation := firstImplementation(w)
+	if !fixed && w.Stored && pass.fixesCI && hasImplementation {
 		return e.openFix(ctx, tx, pass, first, failure, row)
+	}
+	stops := w.Stored && !hasImplementation
+	if stops {
+		pass.stopChecks = append(pass.stopChecks, state.Check)
 	}
 	switch {
 	case row == nil:
@@ -196,7 +206,7 @@ func (e *Engine) endFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 		return nil
 	}
 	told, err := e.store.TellOwnerOnce(ctx, tx, issue.Key, issue.Generation, w.Task, state.Check, pass.head)
-	if err != nil || !told {
+	if err != nil || !told || stops {
 		return err
 	}
 	e.logOnCommit(ctx, "workflow: a failed CI check at a task's end that no fix takes is told to its owner", "issue", issue.Key, "task", w.Task,
@@ -210,6 +220,37 @@ func (e *Engine) endFailure(ctx context.Context, tx pgx.Tx, pass *fixPass, state
 		why += ": its one fix ended"
 	}
 	return e.notice(ctx, tx, issue.Key, ciFailedNotice(issue, w, state.Check, pass.head, why, acts))
+}
+
+// stopAtFailedChecks stops the task of the pass where checks that a CI job runs fail at its head
+// at its end and it has no implementation step to take them (pass.stopChecks, endFailure): no fix
+// can start, so Legion stops the task as R7 stops a task with no step to return to
+// (stopUnreturned), held from its retro for the stop, and tells its owner once, by the stop's one
+// task-stopped notice, which names the checks, the head and the stop. A later version of the plan
+// that changes the task starts it again at its first step (afterVersion, restartTask). The checks
+// are quoted, as tellChecks quotes a check's name (quotedList). A pass that keeps no check stops
+// nothing.
+func (e *Engine) stopAtFailedChecks(ctx context.Context, tx pgx.Tx, pass *fixPass) error {
+	if len(pass.stopChecks) == 0 {
+		return nil
+	}
+	issue, w := pass.issue, pass.w
+	e.logOnCommit(ctx, "workflow: a failed CI check at the end of a task with no implementation step stops the task", "issue", issue.Key, "task", w.Task,
+		"checks", pass.stopChecks, "head", pass.head)
+	noun, verb := "check", "fails"
+	if len(pass.stopChecks) > 1 {
+		noun, verb = "checks", "fail"
+	}
+	why := fmt.Sprintf("%s %s %s at %s, and no step of the type implementation can take the work", noun, quotedList(pass.stopChecks), verb, pass.head)
+	return e.stopUnreturned(ctx, tx, issue, w, why, stepStopped)
+}
+
+// noStepTakesTheWork says whether w's task has plan rows and no implementation step, so that no
+// step of it can take its work back: a check that a CI job runs failing at its end stops it
+// (endFailure), and so does the merger's return of it from its merge (mergerReturnStops).
+func noStepTakesTheWork(w Walk) bool {
+	_, hasImplementation := firstImplementation(w)
+	return w.Stored && !hasImplementation
 }
 
 // ciFailedNotice is the ci-failed notice to the owner of issue, on w, the walk of its run, of

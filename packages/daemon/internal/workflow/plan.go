@@ -494,8 +494,8 @@ func (e *Engine) planHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Is
 // endHoldRefusal is the refusal of a release of issue's hold for its fix or for its CI
 // (fixOrCIHold), on w, the walk of its run, which names what ends the hold: FIX_RUNNING, the
 // fix's end, which moves the task on (fixRunningReason); CI_PENDING, the CI at its task's head
-// (ciWaits), each check of which starts the retro by passing, or a fix or the owner's notice by
-// failing, and the owner's acts before then (ciActsOf, ciPendingReason).
+// (ciWaits), each check of which starts the retro by passing, and what a failure does
+// (ciFailureClause), and the owner's acts before then (ciActsOf, ciPendingReason).
 func (e *Engine) endHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Issue, w Walk) (*intake.Refusal, error) {
 	if record.HeldFor(issue, record.HoldForFix) {
 		fix, err := e.store.LatestFix(ctx, tx, issue.Key, issue.Generation, w.Task)
@@ -516,7 +516,7 @@ func (e *Engine) endHoldRefusal(ctx context.Context, tx pgx.Tx, issue record.Iss
 	if err != nil {
 		return nil, err
 	}
-	return refused("CI_PENDING", ciPendingReason(issue.Key, head, waits, acts)).Refusal, nil
+	return refused("CI_PENDING", ciPendingReason(issue.Key, head, waits, ciFailureClause(w), acts)).Refusal, nil
 }
 
 // fixRunningReason is the reason of the FIX_RUNNING refusal of a release of key's hold for the fix
@@ -529,12 +529,11 @@ func fixRunningReason(key, task, check, head string) string {
 
 // ciPendingReason is the reason of the CI_PENDING refusal of a release of key's hold for its CI at
 // head, where waits is what of that CI has not passed (ciWaits), each quoted (quotedList) as
-// fixRunningReason quotes the fix's check, and acts the owner's acts before then.
-func ciPendingReason(key, head string, waits []string, acts ciActs) string {
-	return fmt.Sprintf(
-		"%s passed its last step and waits for CI at %s: %s. Legion starts its retro when each passes; a failure starts a fix where the task has one, else Legion tells you once. "+
-			"%s This retry changed nothing.",
-		key, head, quotedList(waits), acts.before())
+// fixRunningReason quotes the fix's check, failure what a failure there does (ciFailureClause),
+// and acts the owner's acts before then.
+func ciPendingReason(key, head string, waits []string, failure string, acts ciActs) string {
+	return fmt.Sprintf("%s passed its last step and waits for CI at %s: %s. Legion starts its retro when each passes; %s. %s This retry changed nothing.",
+		key, head, quotedList(waits), failure, acts.before())
 }
 
 // pastReport is the run that a completion of a phase its issue no longer stands in reports, which

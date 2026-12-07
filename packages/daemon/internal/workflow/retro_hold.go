@@ -111,9 +111,9 @@ func (e *Engine) ciWaits(ctx context.Context, tx pgx.Tx, key string) (head strin
 // endHoldNotice is the retro-held notice of issue, on w, the walk of its run, held before its
 // retro for its fix or its CI (reason, record.HoldForFix or record.HoldForCI) with detail
 // (retroHold), at the head of pr's: what holds it and what ends the hold, and, for a hold for CI,
-// the owner's acts before then (acts, ciActsOf). A parent held for its children is told by its own
-// notice (retroHeldNotice, tellRetroHeld). Each check it names is quoted, as tellChecks quotes a
-// check's name (strconv.Quote, quotedList).
+// what a failure there does (ciFailureClause) and the owner's acts before then (acts, ciActsOf).
+// A parent held for its children is told by its own notice (retroHeldNotice, tellRetroHeld). Each
+// check it names is quoted, as tellChecks quotes a check's name (strconv.Quote, quotedList).
 func endHoldNotice(issue record.Issue, w Walk, pr *record.PullRequest, reason record.HoldReason, detail []string, acts ciActs) record.Notice {
 	if reason == record.HoldForFix {
 		check, head := "", ""
@@ -125,8 +125,19 @@ func endHoldNotice(issue record.Issue, w Walk, pr *record.PullRequest, reason re
 	}
 	_, head := taskHead(pr)
 	return retroHeldFor(fmt.Sprintf("%s passed its last step, and Legion holds it before its retro until each check a CI job runs passes at %s: %s. "+
-		"Nothing is asked of you now: a failure starts a fix where the task has one, else Legion tells you once (ci-failed). ",
-		issue.Key, head, quotedList(detail)) + acts.before())
+		"Nothing is asked of you now: %s. ", issue.Key, head, quotedList(detail), ciFailureClause(w)) + acts.before())
+}
+
+// ciFailureClause is what a failure of a check that a CI job runs does to w's task held at its end
+// for its CI, as its owner is told it: the retro-held notice's clause (endHoldNotice) and the
+// CI_PENDING refusal's (ciPendingReason). A task held for its CI takes a fix (retroHold), so a task
+// with no implementation step (noStepTakesTheWork) stops at a failure, its owner told once by the
+// stop's notice; any other starts a fix, or its owner is told once.
+func ciFailureClause(w Walk) string {
+	if noStepTakesTheWork(w) {
+		return fmt.Sprintf("task %s has no implementation step, so a failure stops it, and Legion tells you once (task-stopped)", w.Task)
+	}
+	return "a failure starts a fix where the task has one, else Legion tells you once (ci-failed)"
 }
 
 // retroHeldFor is the retro-held notice whose reason is reason, naming the retro and the

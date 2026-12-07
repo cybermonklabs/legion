@@ -15,7 +15,7 @@ func TestTheEndHoldRefusalsQuoteEachCheck(t *testing.T) {
 	const head = "c0de000000000000000000000000000000000001"
 	for _, tc := range []struct{ name, text string }{
 		{"FIX_RUNNING", fixRunningReason("LEGION-208", "a", hostileCheck, head)},
-		{"CI_PENDING", ciPendingReason("LEGION-208", head, []string{"lint", hostileCheck}, ciActs{})},
+		{"CI_PENDING", ciPendingReason("LEGION-208", head, []string{"lint", hostileCheck}, ciFailureClause(Walk{}), ciActs{})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if strings.Contains(tc.text, "\n") || !strings.Contains(tc.text, strconv.Quote(hostileCheck)) {
