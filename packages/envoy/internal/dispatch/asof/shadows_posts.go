@@ -131,7 +131,8 @@ var CommentAnchorsOrphanedNotGivenStatement = `select c.id::text from public.com
 var CommentAnchorBlocksNotGivenStatement = anchorBlocksNotGiven("comments", commentStateEvents)
 
 // commentStateEvents is the read of the state events of the comment whose id the expression id
-// gives (postEvents), for the anchors of a comment at a cut.
+// gives (postEvents), for the anchors of a comment at a cut (anchorsAroundTheCut) and for the two
+// tests of CommentCreatedAndUnchanged.
 func commentStateEvents(id string) string { return postEvents(id, commentStateList) }
 
 // anchorsAroundTheCut is the two lateral reads of an item's anchor that the statements of an
@@ -273,23 +274,21 @@ func commentsShadow(cut string) string {
 // present row: two writes change a comment's anchor with no event
 // (CommentAnchorsOrphanedNotGivenStatement, CommentAnchorBlocksNotGivenStatement). So a reader
 // that takes a column of the present row in place of the shadow's where unchanged holds says why
-// that column is the newest payload's (api's searchAsOfWrittenSince, for edited_at).
+// that column is the newest payload's (api's searchAsOfMeaningCommentEditedAt).
 //
-// It reads the comment's state events through events_comment_state alone, one probe of the
-// comment's id, which answers both booleans, where the shadow reads that index three times, and
-// once more for the body that an edit after the cut replaced. Its where clause names the comment's
-// id and its state types alone, which the index serves, and tests no time (ownEvents says why).
-// It tests each event's time inside the aggregate, with bool_or and bool_and, never as
-// max(created_at) against the cut: PostgreSQL answers a max alone from events_created_at, read
-// from the newest event of the whole log down until one of the post's, which for the asks of
-// TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's corpus read 327 blocks for each ask. An
-// aggregate with no group by answers one row, of no event as of many, so a lateral join of it
-// keeps each comment, and the reader tests created.
+// It reads the comment's state events through commentStateEvents, one probe of
+// events_comment_state by the comment's id, which answers both booleans, where the shadow reads
+// that index three times, and once more for the body that an edit after the cut replaced. It tests
+// each event's time outside that read (ownEvents says why), inside the aggregate, with bool_or and
+// bool_and, never as max(created_at) against the cut: PostgreSQL answers a max alone from
+// events_created_at, read from the newest event of the whole log down until one of the post's,
+// which for the asks of TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's corpus read 327
+// blocks for each ask. An aggregate with no group by answers one row, of no event as of many, so a
+// lateral join of it keeps each comment, and the reader tests created.
 func CommentCreatedAndUnchanged(comment, cut string) string {
-	return `select coalesce(bool_or(e.type in ` + commentCreatedList + ` and e.created_at <= ` + cut + `), false) as created,
-                         coalesce(bool_and(e.created_at <= ` + cut + `) and bool_or(e.type in ` + commentCreatedList + `), false) as unchanged
-                    from public.events e
-                   where e.payload->>'id' = ` + comment + `.id::text and e.type in ` + commentStateList
+	return `select coalesce(bool_or(r.type in ` + commentCreatedList + ` and r.created_at <= ` + cut + `), false) as created,
+                         coalesce(bool_and(r.created_at <= ` + cut + `) and bool_or(r.type in ` + commentCreatedList + `), false) as unchanged
+                    from (` + commentStateEvents(comment+".id") + `) r`
 }
 
 // messagesShadow is decision 2's messages: each message whose creating event (message.created, or

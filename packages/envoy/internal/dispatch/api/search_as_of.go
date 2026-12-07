@@ -401,13 +401,13 @@ const (
 var searchAsOfPostArms = [...]string{
 	"\n" + searchAsOfCommentArm + `, q
    where c.kind = 'comment' and ($2 = '' or coalesce(i.project_key, p.key) = $2)` +
-		searchAsOfPostRowFilters("i.status", "comments", "c"),
+		searchAsOfPostRowFilters("i.status", "c", searchAsOfEditedAt("comments", "c.id")),
 	"\n" + searchAsOfAskArm + `, q
    where k.kind = 'ask' and ($2 = '' or ` + searchAsOfAskProject + ` = $2)` +
-		searchAsOfPostRowFilters("i.status", "asks", "k"),
+		searchAsOfPostRowFilters("i.status", "k", searchAsOfEditedAt("asks", "k.id")),
 	"\n" + searchAsOfMessageArm + `, q
    where m.kind = 'message' and ($2 = '' or i.project_key = $2)` +
-		searchAsOfPostRowFilters("i.status", "messages", "m"),
+		searchAsOfPostRowFilters("i.status", "m", searchAsOfEditedAt("messages", "m.id")),
 }
 
 // searchAsOfBoundedPostArms reads posts at or above their kind's boundary.
@@ -441,7 +441,17 @@ func searchAsOfEditedAt(table, id string) string {
 // searchAsOfWrittenSince, of the comment whose present row the alias c names, beside the lateral
 // s of its events (asof.CommentCreatedAndUnchanged): the present row's where s.unchanged holds,
 // and the comments shadow's (searchAsOfEditedAt) where it does not, which the case reads only in
-// its else. searchAsOfWrittenSince says why the present row's is the one at the cut.
+// its else.
+//
+// The present row's edited_at is the comments shadow's at the cut where s.unchanged holds: no
+// state event of the comment began after the cut, and one that creates it began at or before it.
+// The shadow reads edited_at from the comment's newest state payload at the cut, which with no
+// state event after the cut is the comment's newest of all, and that payload's edited_at is the
+// row's: each write of a comment's edited_at is an edit, which appends comment.edited carrying the
+// comment as the edit leaves it; every payload shape of a comment's state events carries
+// edited_at but one of comment.created, whose comment has none; and the two writes that change a
+// comment's anchor with no event (asof.CommentAnchorsOrphanedNotGivenStatement,
+// asof.CommentAnchorBlocksNotGivenStatement) leave its edited_at.
 var searchAsOfMeaningCommentEditedAt = `(case when s.unchanged then c.edited_at else ` + searchAsOfEditedAt("comments", "c.id") + ` end)`
 
 // searchAsOfWrittenSince is the updated_since filter at the cut of the post whose edited_at at the
@@ -449,9 +459,7 @@ var searchAsOfMeaningCommentEditedAt = `(case when s.unchanged then c.edited_at 
 // of its present row, which no write changes after the insert, or the created_at a post window's
 // map entry carries (searchAsOfEntryCreatedAt). It keeps the post where coalesce(edited, created)
 // >= q.updated_since, the time its text was last written at the cut, as searchWrittenFilter keeps
-// a row by its written time. The keyword arms (searchAsOfPostRowFilters) and the ask and message
-// arms (searchAsOfPostFilters) give the read of the post's shadow (searchAsOfEditedAt), and the
-// meaning comment arm gives searchAsOfMeaningCommentEditedAt.
+// a row by its written time.
 //
 // It reads edited only for a post created before q.updated_since. An edit is never earlier than
 // its post's creation, so a post created at or after q.updated_since passes whatever its
@@ -467,18 +475,6 @@ var searchAsOfMeaningCommentEditedAt = `(case when s.unchanged then c.edited_at 
 //   - The shadows read a post's edited_at from its newest state payload at the cut, which carries
 //     the edited_at its write read back from the row, or none.
 //
-// The meaning comment arm reads the edited_at of the comment's present row where s.unchanged
-// holds (asof.CommentCreatedAndUnchanged): no state event of the comment began after the cut, and
-// one that creates it began at or before the cut. That is the comments shadow's edited_at at the
-// cut. The shadow reads it from the comment's newest state payload at the cut, which with no state
-// event after the cut is the comment's newest of all, and that payload's edited_at is the row's:
-// each write of a comment's edited_at is an edit, which appends comment.edited carrying the
-// comment as the edit leaves it; every payload shape of a comment's state events carries
-// edited_at but one of comment.created, whose comment has none; and the two writes that change a
-// comment's anchor with no event (asof.CommentAnchorsOrphanedNotGivenStatement,
-// asof.CommentAnchorBlocksNotGivenStatement) leave its edited_at. Where s.unchanged does not hold,
-// the arm reads the shadow.
-//
 // The test is a case, whose order PostgreSQL keeps: it reads edited, and so a shadow, only in its
 // else. An or, whose operands the planner may reorder, would not hold that. The created_at test is
 // the start of the window alone. No statement at a cut reads updated_to (searchUntil), and the
@@ -490,14 +486,12 @@ func searchAsOfWrittenSince(edited, created string) string {
                else coalesce(` + edited + `, ` + created + `) >= q.updated_since end)`
 }
 
-// searchAsOfPostRowFilters is searchRowFilters at the cut for the post aliased post, of table
-// (comments, asks or messages), whose issue's status at the cut the expression status gives: the
-// status and author filters, and the updated_since filter over the post's written time at the cut
-// (searchAsOfWrittenSince, over the post's shadow's edited_at, searchAsOfEditedAt) in place of
-// searchWrittenFilter.
-func searchAsOfPostRowFilters(status, table, post string) string {
-	return searchStatusFilter(status) + searchAuthorFilter(post+".author") +
-		searchAsOfWrittenSince(searchAsOfEditedAt(table, post+".id"), post+".created_at")
+// searchAsOfPostRowFilters is searchRowFilters at the cut for the post aliased post, whose issue's
+// status at the cut the expression status gives, and whose edited_at at the cut the expression
+// edited gives: the status and author filters, and the updated_since filter over the post's
+// written time at the cut (searchAsOfWrittenSince) in place of searchWrittenFilter.
+func searchAsOfPostRowFilters(status, post, edited string) string {
+	return searchStatusFilter(status) + searchAuthorFilter(post+".author") + searchAsOfWrittenSince(edited, post+".created_at")
 }
 
 // searchAsOfAskProject is the project the ask aliased k (a row of text_posts) belongs to at the
@@ -772,10 +766,16 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 	// at or before the cut is required (s.created), since a seeded or retained comment can get an
 	// edit version without one, and the updated_since filter takes the present row's edited_at
 	// where no state event of the comment is after the cut (s.unchanged,
-	// searchAsOfMeaningCommentEditedAt). The issue's present row is read once, by one join, for
-	// both its project, which no write changes (searchAsOfIssueProject), and its status at the cut
-	// (searchAsOfIssueStatus). Owner, author and creation time never change; the page reads the
-	// shown anchor.
+	// searchAsOfMeaningCommentEditedAt). The issue's present row is read once, for both its project,
+	// which no write changes (searchAsOfIssueProject), and its status at the cut
+	// (searchAsOfIssueStatus), and only where the project test or the status filter needs it: the
+	// lateral present_issue is gated on the search naming a project ($2) or a status. The gate names
+	// no column of the arm's rows, so PostgreSQL plans it as a one-time filter above the scan of
+	// issues_pkey; OFFSET 0 keeps the subquery from being flattened into the join, where the gate
+	// would be a join condition and no one-time filter. The answers stay the same: where the gate is
+	// false, present_issue is null, and $2 = '' passes the project test and status_filter = '' the
+	// status filter whatever present_issue holds. Owner, author and creation time never change; the
+	// page reads the shown anchor.
 	comment := searchAsOfKeptIssues("comment", cut, `w.kept->>'issue_key' as issue_key, (w.kept->>'artifact_id')::uuid as artifact_id,
          w.kept->'anchor' as anchor, w.item as id, w.window_id, w.covers, w.kept->>'owner_project' as owner_project,
          w.kept->>'owner_slug' as owner_slug, w.kept->>'owner_name' as owner_name`,
@@ -790,13 +790,17 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
                   offset 0
                 ) c
                 cross join lateral (`+asof.CommentCreatedAndUnchanged("c", cut)+`) s
-                left join public.issues present_issue on present_issue.key = c.issue_key
+                left join lateral (
+                  select present_issue.key, present_issue.project_key, present_issue.status, present_issue.updated_at
+                    from public.issues present_issue
+                   where present_issue.key = c.issue_key and ($2 <> '' or (select q.status_filter from q) <> '')
+                  offset 0
+                ) present_issue on true
                 left join artifacts a on a.id = c.artifact_id
                 left join meaning_projects p on p.key = a.project_key, q
                where s.created`+
 				project("coalesce(present_issue.project_key, p.key)")+
-				searchStatusFilter(searchAsOfIssueStatus("present_issue", cut))+searchAuthorFilter("c.author")+
-				searchAsOfWrittenSince(searchAsOfMeaningCommentEditedAt, "c.created_at"), searchWindowLimit)) + `,
+				searchAsOfPostRowFilters(searchAsOfIssueStatus("present_issue", cut), "c", searchAsOfMeaningCommentEditedAt), searchWindowLimit)) + `,
 ` + searchMeaningCommentJoinedProjection + ",\n"
 	askProject := " and " + searchAsOfAsksOfEveryProject
 	messageProject := project(searchAsOfIssueProject("m.issue_key"))
