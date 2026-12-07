@@ -43,7 +43,12 @@ import { fileURLToPath } from "node:url";
 import { issueClaimEventPayloadFields } from "@legion/contracts";
 import { Ajv2020, type ValidateFunction } from "ajv/dist/2020";
 
-import { pairField, TREE_HOLDERS, TREE_PAIRS } from "../../web/src/__tests__/tree-pairs";
+import {
+  pairField,
+  TREE_HOLDERS,
+  TREE_PAIR_KINDS,
+  TREE_PAIRS,
+} from "../../web/src/__tests__/tree-pairs";
 import { recordedOrigin } from "../stub/origin";
 import { bodyUnread, type Har } from "../stub/recording";
 import {
@@ -147,6 +152,11 @@ interface TreePair {
  *  each text has its own tree at its own index is the Go rows' to hold
  *  (`api/chosen_label_trees_test.go`): a schema cannot compare two lists' lengths.
  *
+ *  A pair whose tree its schema carries for some kinds of member alone (`TREE_PAIR_KINDS`, a
+ *  reference target's name) is demanded of a member of those kinds alone, and a member of any
+ *  other kind must carry no tree of it, so a kind the server starts or stops reading that tree
+ *  for fails every recording that holds a member of it.
+ *
  *  Every pair demanded is appended to `demanded`, named by the node that declared it, which for
  *  every pair this contract holds today is a schema of `components.schemas`. The canary below
  *  asserts that list, so what the rows validate against and what a reader is told they cover are
@@ -174,10 +184,15 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
     if (!one && !Object.hasOwn(properties, `${field}_trees`)) continue;
     demanded.push({ schema: name, field });
     const trees = one ? `${field}_tree` : `${field}_trees`;
+    const pair = `${name}.${field}`;
+    const kinds = Object.hasOwn(TREE_PAIR_KINDS, pair) ? TREE_PAIR_KINDS[pair] : undefined;
+    // The kinds are read where the member names one: a member that names no kind, or a schema
+    // that stopped declaring one, is demanded the tree as any other pair's member is.
     demands.push({
       if: {
         properties: {
           [field]: one ? { type: "string", minLength: 1 } : { type: "array", minItems: 1 },
+          ...(kinds === undefined ? {} : { kind: { enum: kinds } }),
         },
         required: [field],
       },
@@ -192,6 +207,13 @@ function demandingTrees(node: unknown, name: string, demanded: TreePair[]): unkn
         required: [trees],
       },
     });
+    if (kinds !== undefined) {
+      demands.push({
+        if: { properties: { kind: { not: { enum: kinds } } }, required: ["kind"] },
+        // biome-ignore lint/suspicious/noThenProperty: the JSON Schema keyword, as above
+        then: { not: { required: [trees] } },
+      });
+    }
   }
   if (demands.length === 0) return copied;
   const held = Array.isArray(copied.allOf) ? copied.allOf : [];
