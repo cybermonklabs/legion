@@ -273,10 +273,10 @@ func staleExemption(file, location string, entry lockWaitExemption) string {
 // TestEveryLockOnlyStatementWaitsThroughTheLockWaitHelpers holds every statement of the Dispatch
 // server whose only work is to take a lock to the rule that such a statement lifts only the
 // session's default statement_timeout for its wait and keeps any bound its transaction set of its
-// own: it reaches Postgres through a lock-wait helper (store.ExecLockWait, store.QueueLockWait,
-// WriteBatch.QueueLockWait), or by hand, as a Queue after a Queue of
-// store.LiftDefaultStatementTimeout or a store.QueueLiftDefaultStatementTimeout, on a connection
-// that holds no transaction (docs' lockRoom and stepConn.lock).
+// own: it reaches Postgres through a lock-wait helper (lockWaitHelperNames), or by hand, as a
+// Queue after a Queue of store.LiftDefaultStatementTimeout or a
+// store.QueueLiftDefaultStatementTimeout, on a connection that holds no transaction (docs'
+// lockRoom and stepConn.lock).
 //
 // The inventory reads every non-test Go file under lockWaitScopeRoots but test support
 // (inLockWaitScope), and the SQL functions of the server's migrations (lockFunctionsIn). Its sites

@@ -16,10 +16,9 @@ import (
 
 // Each lock-only statement of the store's writers waits for its holder past the role's default
 // statement_timeout and gives its transaction back the bound in force before
-// (store.ExecLockWait, store.WriteBatch.QueueLockWait, store.QueueLiftDefaultStatementTimeout): a
-// writer ahead holds the lock through its whole transaction
-// (storetest.RequireLockWaitsPastTheRolesDefault). The nodes are one issue node, one interaction
-// node and one lens node the test writes first:
+// (store.ExecLockWait, store.ExecLockWaitTag, store.WriteBatch.QueueLockWait): a writer ahead
+// holds the lock through its whole transaction (storetest.RequireLockWaitsPastTheRolesDefault).
+// The nodes are one issue node, one interaction node and one lens node the test writes first:
 //   - the scope fill's lock of the nodes whose scope it fills (FillScopes, lockScopeNodes);
 //   - a run's interaction node (LockInteraction), which frames and the sweep take first;
 //   - the node whose pointer a retarget moves (planRetarget), which then reads the node's
