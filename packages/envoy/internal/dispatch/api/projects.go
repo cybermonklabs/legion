@@ -203,6 +203,18 @@ func (s *server) createProjectFrom(w http.ResponseWriter, r *http.Request, input
 		s.writeHandlerError(w, r, err)
 		return createdProject{}, false
 	}
+	// The project's row of project_rank_orders is inserted in the create's transaction, so a create
+	// whose row fails leaves no project and no event. The row names only the key; no read of this
+	// release reads it. The table has no foreign key, so a row stored by hand for a key no project
+	// held refuses the create.
+	if _, err := tx.Exec(r.Context(), `insert into project_rank_orders (project_key) values ($1)`, created.Key); err != nil {
+		if isUniqueViolation(err) {
+			writeError(w, r, apicode.ProjectExists, "a delivery-rank setting is already stored for this key, which no project held")
+			return createdProject{}, false
+		}
+		s.writeHandlerError(w, r, err)
+		return createdProject{}, false
+	}
 	event, err := s.appendEvent(r.Context(), tx, projectOwner(created.Key).event("project.created", actor, created.Project))
 	if err != nil {
 		s.writeHandlerError(w, r, err)

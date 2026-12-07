@@ -10,7 +10,7 @@ import (
 // A v2 project PATCH that names rank_order changes nothing by it, as the release before answers
 // it: beside gated_steps it writes the steps alone and answers no rank_order member, and alone it
 // names no field the route writes and is 400 INVALID_PROJECT. The one project.updated appended is
-// the steps', and the column keeps what it held.
+// the steps', and the project's row of project_rank_orders keeps what the create stored.
 func TestV2ProjectPatchNamingRankOrderChangesNothingByIt(t *testing.T) {
 	t.Parallel()
 	handler, database := newTestHandlerWithStore(t)
@@ -38,11 +38,20 @@ func TestV2ProjectPatchNamingRankOrderChangesNothingByIt(t *testing.T) {
 	if updates := projectUpdates(t, database, "RANK"); updates != 1 {
 		t.Errorf("patches appended %d project.updated events, want one for gated_steps", updates)
 	}
+	var rows int
 	var stored *string
-	if err := database.Pool.QueryRow(t.Context(), `select rank_order, gated_steps from projects where key = 'RANK'`).Scan(&stored, &steps); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `
+		select (select count(*) from project_rank_orders where project_key = 'RANK'),
+			(select rank_order from project_rank_orders where project_key = 'RANK'), gated_steps
+		from projects where key = 'RANK'
+	`).Scan(&rows, &stored, &steps); err != nil {
 		t.Fatal(err)
 	}
-	if stored != nil || !slices.Equal(steps, []string{"spec"}) {
-		t.Errorf("stored rank_order is %v and gated_steps is %v, want null and [spec]", stored, steps)
+	if rows != 1 || stored != nil {
+		t.Errorf("project_rank_orders holds %d rows for RANK and the setting %q (null: %t), want the create's one row holding null: no route writes the setting",
+			rows, deref(stored), stored == nil)
+	}
+	if !slices.Equal(steps, []string{"spec"}) {
+		t.Errorf("gated_steps is %v, want [spec]", steps)
 	}
 }

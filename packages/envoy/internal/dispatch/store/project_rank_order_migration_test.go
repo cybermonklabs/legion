@@ -3,10 +3,84 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
+	"testing/fstest"
 
 	"github.com/jackc/pgx/v5/pgconn"
 )
+
+// The two migrations of a project's delivery-rank setting: the table project_rank_orders
+// (rankOrderVersion), and the carry into it of what a database that ran that version's first text
+// holds in projects.rank_order (rankOrderCarryVersion).
+const (
+	rankOrderVersion      = 20261201141645
+	rankOrderCarryVersion = 20261206233626
+)
+
+// rankOrderFiles and rankOrderCarryFiles are the files of each of the two, as the embedded set
+// names them, the forward migration first.
+var (
+	rankOrderFiles = []string{
+		"migrations/20261201141645_project_rank_order.up.sql",
+		"migrations/20261201141645_project_rank_order.census.sql",
+	}
+	rankOrderCarryFiles = []string{
+		"migrations/20261206233626_project_rank_orders_carry.up.sql",
+		"migrations/20261206233626_project_rank_orders_carry.census.sql",
+	}
+)
+
+// rankOrderFirstText is the first text of 20261201141645, which added projects.rank_order, byte for
+// byte as main held it before the file was edited in place. The runner accepts the row a database
+// records of that text only while this tree's file of the version names the text's sha256 in its
+// replaces line.
+const rankOrderFirstText = "-- 20261201141645_project_rank_order.up.sql — the project's delivery-rank setting.\n" +
+	"--\n" +
+	"-- priority_first uses an issue's resolved priority, then its board rank.\n" +
+	"-- board_rank_alone uses only its board rank. Dispatch reads null as priority_first.\n" +
+	"-- No route writes the setting in this release.\n" +
+	"--\n" +
+	"-- The release before this one still inserts projects by naming its own columns.\n" +
+	"-- Existing rows take null without a rewrite, and the check accepts null.\n" +
+	"alter table projects\n" +
+	"  add column rank_order text\n" +
+	"  check (rank_order in ('priority_first', 'board_rank_alone'));\n"
+
+// openBeforeTheRankOrderSetting returns a store on a database of the test's own as a release that
+// does not hold this tree's two migrations of the setting left it. It applies every embedded
+// migration but the carry's and, of rankOrderVersion, either none (first false), as production
+// holds it, having never run that version though it ran versions after it, or the first text
+// (first true, rankOrderFirstText), as a database that ran the column holds it. A test writes the
+// rows that release wrote, then calls Migrate, as the next release's boot does. The store is a
+// clone of the template at the version before rankOrderVersion (openMigratedTestStore), to which
+// it applies that set. It fails t when the embedded set holds no file of the two migrations to
+// leave out or replace, since a set made from it would not be the one that release ran.
+func openBeforeTheRankOrderSetting(t *testing.T, first bool) *Store {
+	t.Helper()
+	set := migrationsThrough(t, latestVersion)
+	both := slices.Concat(rankOrderFiles, rankOrderCarryFiles)
+	for _, name := range both {
+		if set[name] == nil {
+			t.Fatalf("the embedded set holds no %s", name)
+		}
+	}
+	leftOut := rankOrderCarryFiles
+	if !first {
+		leftOut = both
+	}
+	for _, name := range leftOut {
+		delete(set, name)
+	}
+	if first {
+		set[rankOrderFiles[0]] = &fstest.MapFile{Data: []byte(rankOrderFirstText)}
+	}
+	database := openMigratedTestStore(t, rankOrderVersion-1)
+	if err := database.migrate(context.Background(), set); err != nil {
+		t.Fatalf("migrate the database as the release before left it: %v", err)
+	}
+	return database
+}
 
 // oneBoardOrderVersion is the migration that widens projects.rank_order's check to take the value
 // of the delivery-rank cutover (20261206234136_project_rank_order_one_board_order).

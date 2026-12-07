@@ -347,8 +347,8 @@ func TestTheV2ProjectListAnswersAStoredListWithoutTheDecisionsStep(t *testing.T)
 	}
 }
 
-// No project read or project event carries a rank_order, whatever the column holds while it stays
-// for the release before: not the create's answer in v1 or v2, not GET /api/v1/projects or GET
+// No project read or project event carries a rank_order, whatever the project's row of
+// project_rank_orders holds: not the create's answer in v1 or v2, not GET /api/v1/projects or GET
 // /api/v2/projects, and not the project.updated a gated-steps PUT appends, which ignores the
 // rank_order its body names and still publishes the steps.
 func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
@@ -367,12 +367,9 @@ func TestNoProjectReadOrEventCarriesARankOrder(t *testing.T) {
 			t.Errorf("create %s at %s answered rank_order %s, want no such member", row.key, row.path, got)
 		}
 	}
-	if _, err := database.Pool.Exec(t.Context(), `
-		update projects set rank_order = case key when 'RANK' then 'board_rank_alone' else 'one_board_order' end,
-			default_repo = case key when 'RANK' then 'acme/widgets' end
-		where key in ('RANK', 'BARE')`); err != nil {
-		t.Fatal(err)
-	}
+	seedExec(t, database, "RANK's default repository", `update projects set default_repo = 'acme/widgets' where key = 'RANK'`)
+	storeRankOrder(t, database, "RANK", "board_rank_alone")
+	storeRankOrder(t, database, "BARE", "one_board_order")
 
 	response := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/RANK/gated-steps",
 		map[string]any{"steps": []string{"spec"}, "rank_order": "priority_first", "actor": sessionActor()}, "agent-token")

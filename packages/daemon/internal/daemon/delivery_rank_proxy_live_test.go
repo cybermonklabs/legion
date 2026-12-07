@@ -319,7 +319,7 @@ func rankRequestBody(issues ...string) map[string][]string {
 
 // projectWrite is c-compat's write step: a project PATCH that names rank_order beside gated_steps
 // writes the steps and changes nothing by rank_order. It answers no rank_order member, and the
-// project's stored column does not take the value the PATCH named.
+// project's row of project_rank_orders does not take the value the PATCH named.
 func (p *deliveryRankProof) projectWrite() {
 	board := p.board()
 	r := board.project("A", 1)
@@ -334,7 +334,7 @@ func (p *deliveryRankProof) projectWrite() {
 		p.t.Fatalf("project write answered rank_order %s, want no such member", got)
 	}
 	var stored *string
-	if err := board.pool.QueryRow(p.t.Context(), `select rank_order from projects where key = $1`, r.cfg.Project).Scan(&stored); err != nil {
+	if err := board.pool.QueryRow(p.t.Context(), `select rank_order from project_rank_orders where project_key = $1`, r.cfg.Project).Scan(&stored); err != nil {
 		p.t.Fatal(err)
 	}
 	if stored != nil && *stored == written {
@@ -344,7 +344,7 @@ func (p *deliveryRankProof) projectWrite() {
 	if stored != nil {
 		shown = *stored
 	}
-	p.note("PATCH named rank_order %s and changed gated_steps; it answered no rank_order, and the column holds %s", written, shown)
+	p.note("PATCH named rank_order %s and changed gated_steps; it answered no rank_order, and the project's row of project_rank_orders holds %s", written, shown)
 }
 
 func (p *deliveryRankProof) requireUnreadBoot(r *rankProject) api.State {
