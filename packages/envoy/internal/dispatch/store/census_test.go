@@ -1434,6 +1434,48 @@ func TestCensusAdmitsTheBackfillIndexes(t *testing.T) {
 	requireCensusAdmitsLateIndexes(t, 20261119020700, 20261119020800, 20261119020900, 20261119021000, 20261206200000)
 }
 
+// The node marker of the issues and the documents (dispatch://INFRA-7740/spec R3): its columns,
+// and the partial index on null markers of each table.
+const (
+	objectMarkerVersion             = 20261207024205
+	issuesNullMarkerIndexVersion    = 20261207024206
+	artifactsNullMarkerIndexVersion = 20261207024207
+)
+
+// The census admits the three migrations of the issues' and the documents' node marker at any size
+// of the two tables. objectMarkerVersion adds two nullable columns with no default and a NOT VALID
+// foreign key to each of issues and artifacts, which change the catalog alone (pgmigrate's
+// catalogOnlyColumn), and each partial index on null markers is one marked, non-unique CREATE INDEX
+// CONCURRENTLY IF NOT EXISTS (concurrentIndexOf). Over a database at the version before them,
+// with the limit at one byte, so every table they touch is over it, none of the three has a
+// refusal: the columns' migration, its `set local lock_timeout` and its two ALTERs, carries the
+// catalog-only exemption over issues and artifacts, and each index migration the concurrent
+// build's over its own table. Only each entry is read, never the verdict of the whole set, for
+// the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
+func TestCensusAdmitsTheObjectMarkerMigrationsAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	report, _, columns := pendingCensus(t, migrationBefore(t, objectMarkerVersion), artifactsNullMarkerIndexVersion, objectMarkerVersion,
+		pgmigrate.CensusOptions{TableLimit: 1})
+	if len(columns.Refusals) != 0 || columns.TableSizeExemption != "set and alter table" {
+		t.Errorf("%s at a table limit of 1 byte: refusals %q, exemption %q; want no refusal and the catalog-only exemption as set and alter table",
+			columns.Migration.Name, columns.Refusals, columns.TableSizeExemption)
+	}
+	for _, table := range []string{"issues", "artifacts"} {
+		if !slices.ContainsFunc(columns.Tables, func(touched pgmigrate.TableCensus) bool {
+			return touched.Name == table && touched.Exists && touched.Bytes > 1
+		}) {
+			t.Errorf("%s touches %+v, want %s among them above the 1 byte limit; report:\n%s", columns.Migration.Name, columns.Tables, table, reportText(report))
+		}
+	}
+	for version, table := range map[int]string{issuesNullMarkerIndexVersion: "issues", artifactsNullMarkerIndexVersion: "artifacts"} {
+		_, entries := indexCensus(t, table, migrationBefore(t, objectMarkerVersion), artifactsNullMarkerIndexVersion, version)
+		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
+			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
+				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
+		}
+	}
+}
+
 // requireCensusAdmitsLateIndexes holds the census to admitting each of versions, the ascending
 // versions of migrations that each build one concurrent, non-unique index, over a database that
 // holds every other migration of the shipped set. That is production once a release without them

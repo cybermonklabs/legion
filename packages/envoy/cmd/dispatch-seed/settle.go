@@ -175,12 +175,23 @@ const staleExcerptCountsBeforeFreshness = `
 // is not there fails whole.
 const searchItemsOwed = `select count(*) from search_items_queue`
 
+// unmarkedObjectRows is the issues and the documents whose row names no node (node_kind is null,
+// 20261207024205), each of which the block-index tick's object pass reads and marks, or writes the
+// node of, on a server's first tick (graphcensus.WriteOwedObjectNodes): the seed names every
+// row's node as it writes the row, so both are 0. Each count reads through its table's partial
+// index on null markers. It is a statement of its own for the reason searchItemsOwed is: a
+// schema migrated from the release before has no such column (seedRun.objectMarkers).
+const unmarkedObjectRows = `
+	select (select count(*) from issues where node_kind is null),
+	       (select count(*) from artifacts where node_kind is null)`
+
 // checkNoOwedWork holds the database to the counts of owedWorkCounts, to staleExcerptCounts or,
 // where the run found no reference_excerpt_freshness (seedRun.excerptFreshness),
-// staleExcerptCountsBeforeFreshness, and to searchItemsOwed where the run found the search table's
-// queue (seedRun.searchItems).
+// staleExcerptCountsBeforeFreshness, to searchItemsOwed where the run found the search table's
+// queue (seedRun.searchItems), and to unmarkedObjectRows where it found the marker of an issue's
+// and a document's node (seedRun.objectMarkers).
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search int
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, unmarkedIssues, unmarkedDocuments int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
@@ -196,9 +207,14 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 			return fmt.Errorf("count the items owed a search table row: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version and %d items owed a search table row",
-			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search)
+	if r.objectMarkers {
+		if err := r.database.Pool.QueryRow(ctx, unmarkedObjectRows).Scan(&unmarkedIssues, &unmarkedDocuments); err != nil {
+			return fmt.Errorf("count the issues and documents whose row names no node: %w", err)
+		}
+	}
+	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search|unmarkedIssues|unmarkedDocuments != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row, and %d issues and %d documents whose row names no node, which the object pass would read",
+			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, unmarkedIssues, unmarkedDocuments)
 	}
 	return nil
 }

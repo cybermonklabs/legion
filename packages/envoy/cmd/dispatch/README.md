@@ -1528,6 +1528,7 @@ The default data set's seed migrates the database itself with `store.Migrate`, a
 `--no-migrate` skips that step for a database somebody else migrated from another commit, which is what a before-and-after measurement across two commits needs.
 Seed replies inherit their parent's owner and ask thread.
 The writer stores the comment each reply answers when `comments.answers` is present, and can seed the schema before that column with `--no-migrate`.
+Each issue and document row names its node (`node_kind` and `node_address`) where the schema carries those columns, and the seed counts a row that names none as owed work; on the schema before them, with `--no-migrate`, it names none and counts none.
 It refuses a database that already holds a `projects` or an `issues` row, naming what it found:
 it writes fixed keys, so a second run over the same rows would fail halfway through.
 
@@ -1700,7 +1701,7 @@ The bounds are the table `shapeBounds` in `cmd/dispatch-seed/shapeline.go`, on t
 | --- | --- | --- | --- |
 | `ci` | 2 minutes | 30 s | 1 GB |
 | `production` | 15 minutes | 2 minutes | 2 GB |
-| `production-10x` | 60 minutes | 5 minutes | 5 GB |
+| `production-10x` | 60 minutes | 5 minutes | 19 GB |
 | `empty` | 2 minutes | 30 s | 1 GB |
 
 `empty` holds two rows and takes `ci`'s bounds, the smallest of the table.
@@ -5590,8 +5591,10 @@ No writer of this build commits a node before its row: each writes it in the tra
 A tick writes at most 4 batches and states at most 20 nodes gone, and a kind that fails holds back neither the other kinds nor the sweep; a pass that fails or stops with work left keeps the debt, which only a pass that finishes clears, so whichever process of the build holds the lease next runs it again, and the tick's line carries `object_nodes=` and `orphans_gone=`.
 A row whose node the store holds in another project, live or gone, which no writer makes since a node's project never moves, is left by the pass and the backfill alike while every other row is written; it holds back no debt, the tick logs it at error, and the census names the row for a person to read.
 Such a row, and a row between a party the store refuses, spends none of the 4 batches and opens no transaction: the pass leaves it before it writes the batch it falls in, and each pass reads it again, two index reads for each 200 of them.
-The pass reads the four tables whole and the document nodes through `artifacts`' and `issues`' unique keys: at the measured row counts (2,000 issues, 4,000 documents, 8,000 asks and 6,000 messages, a tenth of `dispatch-seed --scale 1`'s) a write pass with nothing to write took 97 to 190 ms and the orphan read 7 to 8 ms, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s, and 30 to 35 ms.
-The check that a removable document's node belongs to it (`ownLiveStatement`) and the issue-owned document's create-event lookup (`ownCreateEvent`) probe `events_artifact_created` (migration `20261206200000`) by the document's id, rather than reading every event of its issue (`TestTheObjectPassReadsEachCreateEventThroughItsIndex`).
+The pass reads the asks and the messages whole, and of the issues and the documents only the rows that name no node (`node_kind is null`, migration `20261207024205`), through each table's partial index on null markers (`issues_node_unmarked` and `artifacts_node_unmarked`, migrations `20261207024206` and `20261207024207`), so with nothing owed it reads no issue or document row whole (`TestTheObjectPassReadsNoIssueOrDocumentWhole`); it reads the document nodes through `artifacts`' and `issues`' unique keys.
+Each writer of this build names an issue's or a document's node (`node_kind` and `node_address`) in the statement that inserts its row, after the node; a row a build before this one, or a fixture loader no request reaches, wrote names none, and the pass fills that marker on each such row whose own node stands, in batches of 200 and at most 4 batches a tick beside the 4 of nodes, and leaves it null on a row it owes a node or leaves, which every pass then reads again.
+Before those markers, at the measured row counts (2,000 issues, 4,000 documents, 8,000 asks and 6,000 messages, a tenth of `dispatch-seed --scale 1`'s) a write pass with nothing to write took 97 to 190 ms and the orphan read 7 to 8 ms, and at ten times them 0.9 to 1.8 s, with one run of seven at 8.6 s, and 30 to 35 ms.
+The check that a removable document's node belongs to it (`ownLiveStatement`) and the issue-owned document's create-event lookup (`ownCreateEvent`) read the document's create event by its id, through `events_artifact_created` (migration `20261206200000`), and never through `events_issue_activity`, which reads every event of its issue (`TestTheObjectPassReadsEachCreateEventThroughItsIndex`).
 So each process that holds the lease spends one such pass every 10 minutes while this build serves alone, and one on every tick while a process of another build serves.
 The marking rule versions what a block-index pass and the tick owe: which documents a build marks and which comments its tick writes.
 The code declares it once, `refs.BlockIndexMarkingRule`, which is 1, the first rule this code ships, and raises it whenever what a pass owes changes; `TestTheMarkingRuleNamesTheStatementsItMarksWith` pins a digest of the statements that decide it for each value of the rule, so a change to one of them that keeps the rule fails.

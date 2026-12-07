@@ -100,10 +100,12 @@ func assertSettledForServerStart(t *testing.T, database *store.Store) {
 
 // settledRecords reads every owed-state and completion record a server's start reads, before any
 // pass or fill runs, and answers each that stands owed, naming the record: the tables a pass
-// drains holding no row, the decisions step owing no backfill, restore or conversion, no issue's
-// task count drifted (docs.TaskProgressDrift, an issue with no primary document among them), the five
-// fills' records done, the display tree fill done at this build's version, the keyword fill's
-// cursor at the newest event under this build's rules, and the coverage counts filled.
+// drains holding no row, the decisions step owing no backfill, restore or conversion, no issue or
+// document whose row names no node (unmarkedObjectRows), which the block-index tick's object pass
+// reads on a server's first tick, no issue's task count drifted (docs.TaskProgressDrift, an issue
+// with no primary document among them), the five fills' records done, the display tree fill done
+// at this build's version, the keyword fill's cursor at the newest event under this build's rules,
+// and the coverage counts filled.
 func settledRecords(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -130,6 +132,14 @@ func settledRecords(t *testing.T, database *store.Store) []string {
 		t.Fatalf("graphcensus.AsksOwed: %v", err)
 	} else if asks {
 		owed = append(owed, "graphcensus.AsksOwed answers true: an asks or ask_followers row names no node, which docs.DecisionStep.Boot states before the server listens")
+	}
+	var unmarkedIssues, unmarkedDocuments int
+	if err := pool.QueryRow(ctx, unmarkedObjectRows).Scan(&unmarkedIssues, &unmarkedDocuments); err != nil {
+		t.Fatalf("count the issues and documents whose row names no node: %v", err)
+	}
+	if unmarkedIssues != 0 || unmarkedDocuments != 0 {
+		owed = append(owed, fmt.Sprintf("%d issues and %d documents name no node (node_kind is null) before any pass runs, want 0 and 0: the block-index tick's object pass (graphcensus.WriteOwedObjectNodes) reads and marks each on a server's first tick",
+			unmarkedIssues, unmarkedDocuments))
 	}
 	for _, record := range []struct{ name, query string }{
 		{"decisions_documents()", `select count(*) from decisions_documents()`},

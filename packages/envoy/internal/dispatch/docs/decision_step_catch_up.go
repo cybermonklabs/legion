@@ -128,14 +128,24 @@ const askNodeMigration = 20261125163550
 // catchUpWindowOpens is the read of where the catch-up's window opens (catchUp): the newest event
 // created before the newest server_build_announcements row announced before the migration $1
 // (askNodeMigration) was applied, 0 where there is none.
+//
+// Where no announcement precedes the migration, as on a database a build of this release made,
+// the bound is null, no event is created before it, and the read answers 0 without reading
+// events: the bound is read once (the bound CTE), and the read of events stands under a test of
+// that bound alone, which Postgres runs once before the scan (a One-Time Filter) and which holds
+// the scan back where the bound is null. Read as a condition on each event alone, a null bound
+// let the read walk events_pkey backward from the newest event and drop every one, 28.9 s at
+// production-10x (TestTheCatchUpWindowReadsNoEventWithoutAnAnnouncement).
 // kept for one release: catch-up
 const catchUpWindowOpens = `
+	with bound (announced_at) as (
+		select a.announced_at from server_build_announcements a
+		where a.announced_at < (select m.applied_at from schema_migrations m where m.version = $1)
+		order by a.seq desc limit 1)
 	select coalesce((
 		select e.id from events e
-		where e.created_at < (
-			select a.announced_at from server_build_announcements a
-			where a.announced_at < (select m.applied_at from schema_migrations m where m.version = $1)
-			order by a.seq desc limit 1)
+		where (select bound.announced_at from bound) is not null
+		  and e.created_at < (select bound.announced_at from bound)
 		order by e.id desc limit 1), 0)`
 
 // catchUp is phase 2, and reports whether an ask failed. Its window opens at the newest

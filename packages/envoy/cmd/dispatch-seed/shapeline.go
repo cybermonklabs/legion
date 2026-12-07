@@ -52,7 +52,7 @@ var shapeBounds = map[string]shapeBound{
 	"empty":          {seed: 2 * time.Minute, clone: 30 * time.Second, templateBytes: 1_000_000_000},
 	"ci":             {seed: 2 * time.Minute, clone: 30 * time.Second, templateBytes: 1_000_000_000},
 	"production":     {seed: 15 * time.Minute, clone: 2 * time.Minute, templateBytes: 2_000_000_000},
-	"production-10x": {seed: 60 * time.Minute, clone: 5 * time.Minute, templateBytes: 5_000_000_000},
+	"production-10x": {seed: 60 * time.Minute, clone: 5 * time.Minute, templateBytes: 19_000_000_000},
 }
 
 // shapeNames is the shapes of shapeBounds, in order, for a refusal to name.

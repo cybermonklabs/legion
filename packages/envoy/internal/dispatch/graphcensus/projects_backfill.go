@@ -34,7 +34,8 @@ type objectKind struct {
 	// document or an ask on one; the root columns are a message's on no issue alone: the author and
 	// the target of its thread's root, its parties (graphstore.ThreadParties). own event is a
 	// document's own create event (ownCreateEvent), null for the other kinds and for a row that has
-	// none; the row's node is stated under it.
+	// none; the row's node is stated under it. For an issue and a document it reads only the rows
+	// whose node column is null (nodeColumns), through that kind's partial index on null markers.
 	read string
 	// rows answers each address of ids $1 with its stable row identity. A document's UUID
 	// distinguishes replacements even when their created_at values are equal.
@@ -44,19 +45,88 @@ type objectKind struct {
 	// else (api's removeArtifact takes its document's issue's). It is empty for a kind no writer
 	// deletes a row of.
 	owners string
+	// mark and markLeft are, for a kind whose rows name their node in a column of their own
+	// (nodeColumns), the pass's marking of one batch and its read of whether a row is left to mark
+	// (markStatements, markObjectKind); both are empty for an ask and a message.
+	mark, markLeft string
 }
 
 // unmarked is the backfill's marker for these kinds, unset: the store holds no node of kind at the
-// address id, at a state but gone, that names a project or parties. The node is the marker, since
-// no row of these kinds names its node in a column of its own; one not gone, since a row whose node
-// is gone is one a build before this one created at an address this build's removal stated gone,
-// and is owed a live node as much as a row with none (classGone), while a state a later release
-// adds, such as a requirement's proposed, is a node there as live is; and one naming a project or
-// parties, since a node naming neither is the census's unscoped class, which this pass cures by
-// stating them.
+// address id, at a state but gone, that names a project or parties. The node is the marker: an
+// ask's and a message's row names no node in a column of its own, and an issue's and a document's
+// names it (nodeColumns) only once its writer or the pass has, so the pass reads only the rows of
+// those two whose column is null and tests each of them by its node too. One not gone, since a
+// row whose node is gone is one a build before this one created at an address this build's
+// removal stated gone, and is owed a live node as much as a row with none (classGone), while a
+// state a later release adds, such as a requirement's proposed, is a node there as live is; and
+// one naming a project or parties, since a node naming neither is the census's unscoped class,
+// which this pass cures by stating them.
 func unmarked(kind, id string) string {
 	return `not exists (select 1 from graph_nodes n where n.kind = '` + kind + `' and n.id = ` + id +
 		` and n.state <> '` + graphstore.StateGone + `' and ` + scopedNode + `)`
+}
+
+// nodeColumns is the marker an issue's and a document's row hold of their own node
+// (20261207024205): node_kind and node_address, the node's kind and id, null until a writer that
+// states the node in the transaction that inserts the row names it there (api's createIssueFrom,
+// docs' QueueNewArtifact, the seed's writers), or until the pass marks a row whose own node stands
+// (markObjectKind). A row an older build or a fixture loader writes keeps them null. The pass
+// reads only such rows, through the kind's partial index on null markers (20261207024206,
+// 20261207024207), whose predicate is this test word for word, so with nothing owed it reads no
+// issue or document whole.
+func nodeColumns(alias string) string {
+	return alias + `.node_kind is null`
+}
+
+// marking answers kind with the two statements of the pass's marking (objectKind.mark and
+// markLeft) over table, aliased alias, for a kind whose rows hold their node's marker
+// (nodeColumns): its node is kind.kind at the row's key, the column the walk keys and orders by in
+// the order of the kind's partial index on null markers, and owed is the backfill's test of a row
+// owed its node (unmarked, unmarkedDocument), the one kind.read reads by.
+//
+// mark takes one batch of the rows whose marker is null after the key $1, at most $2 of them,
+// through that index, and fills the marker of each of them whose own node stands: one the pass
+// treats as owing nothing (not owed), whose node the store holds, at any state - a retired
+// document's node is gone on purpose and still its own - and in no project other than the row's.
+// Every other row keeps its null marker, so every later pass reads it as this one did: a row owed
+// its node, which the pass writes; one between a party the store refuses, which it skips; one
+// whose node the store holds in another project, live or gone, which no writer makes and the pass
+// leaves and answers in Moved where it reads it (writableRows, graphstore.ErrProjectMoved); and one
+// whose address is past the store's bound, which has no node. It answers the batch's last key
+// (null for none), how many rows it read and how many it marked.
+//
+// The marking takes, without waiting (SKIP LOCKED), each row it marks `for no key update` and the
+// node the row's marker names `for key share`, the lock the marker's foreign key takes as the
+// update checks it; a row or a node another transaction holds is left for the next pass. So it
+// never waits for a lock while it holds one, and it takes no owner lock: it names a node that
+// stands and states nothing in the store.
+//
+// markLeft answers whether a row after the key $1 is left that mark would mark.
+func marking(kind objectKind, table, alias, key, owed string) objectKind {
+	column := alias + "." + key
+	standing := `
+		from ` + table + ` ` + alias + `
+		join graph_nodes node on node.kind = '` + kind.kind + `' and node.id = ` + column + `
+		where ` + nodeColumns(alias) + ` and not (` + owed + `)
+		  and (node.project_key is null or ` + alias + `.project_key is null or node.project_key = ` + alias + `.project_key)`
+	kind.mark = `
+		with batch as (
+			select ` + column + ` as key from ` + table + ` ` + alias + `
+			where ` + nodeColumns(alias) + ` and ` + column + ` > $1
+			order by ` + column + ` limit $2
+		), standing as (
+			select ` + column + ` as key` + standing + `
+			  and ` + column + ` in (select batch.key from batch)
+			for no key update of ` + alias + ` skip locked
+			for key share of node skip locked
+		), marked as (
+			update ` + table + ` ` + alias + ` set node_kind = '` + kind.kind + `', node_address = ` + column + `
+			from standing where ` + column + ` = standing.key
+			returning 1
+		)
+		select (select max(batch.key) from batch), (select count(*) from batch), (select count(*) from marked)`
+	kind.markLeft = `select exists (select 1` + standing + ` and ` + column + ` > $1)`
+	return kind
 }
 
 // scopedNode is, for the node n, whether it names a project or parties.
@@ -98,20 +168,20 @@ func ownCreateEvent(a string) string {
 
 // objectKinds are the kinds the backfill writes a node for from their rows.
 var objectKinds = []objectKind{
-	{kind: graphstore.KindIssue, read: `
+	marking(objectKind{kind: graphstore.KindIssue, read: `
 		select i.key, i.created_at, i.created_by, i.project_key, null::text, null::jsonb, null::text, null::bigint, i.key
 		from issues i
-		where i.key > $1 and ` + unmarked(graphstore.KindIssue, "i.key") + `
+		where ` + nodeColumns("i") + ` and i.key > $1 and ` + unmarked(graphstore.KindIssue, "i.key") + `
 		order by i.key limit $2`,
-		rows: `select key, key from issues where key = any($1::text[])`},
-	{kind: graphstore.KindArtifact, read: `
+		rows: `select key, key from issues where key = any($1::text[])`}, "issues", "i", "key", unmarked(graphstore.KindIssue, "i.key")),
+	marking(objectKind{kind: graphstore.KindArtifact, read: `
 		select a.ref_key, a.created_at, a.created_by, a.project_key, a.session_id, null::jsonb, null::text, ` + ownCreateEvent("a") + `, a.id::text
 		from artifacts a
-		where a.ref_key > $1 and octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `
+		where ` + nodeColumns("a") + ` and a.ref_key > $1 and octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `
 		  and ` + unmarkedDocument("a") + `
 		order by a.ref_key limit $2`,
 		rows:   `select ref_key, id::text from artifacts where ref_key = any($1::text[])`,
-		owners: `select coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`},
+		owners: `select coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`}, "artifacts", "a", "ref_key", unmarkedDocument("a")),
 	{kind: graphstore.KindAsk, start: zeroUUID, read: `
 		select k.id::text, k.created_at, k.author, coalesce(i.project_key, a.project_key),
 		       case when coalesce(i.project_key, a.project_key) is null then a.session_id end, null::jsonb, null::text, null::bigint, k.id::text
@@ -205,6 +275,9 @@ const zeroUUID = "00000000-0000-0000-0000-000000000000"
 // written again one row at a time. No writer makes such a node - a document's address holds its
 // issue's key and an issue's project never changes - so it is a store a person has to read. The
 // run answers every such row joined, after writing all the others.
+//
+// After each kind's nodes it marks, with no bound, every issue and document row whose own node
+// stands and whose marker is null (markObjectKind), the rows it just wrote a node for among them.
 func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBackfill, error) {
 	var done []KindBackfill
 	var moved []error
@@ -214,6 +287,9 @@ func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBack
 			return done, err
 		}
 		moved = append(moved, refused...)
+		if _, _, err := markObjectKind(ctx, database, kind, nil); err != nil {
+			return done, err
+		}
 		var remaining int64
 		if err := database.Pool.QueryRow(ctx, `select count(*) from (`+kind.read+`) as remaining`, kind.start, nil).Scan(&remaining); err != nil {
 			return done, fmt.Errorf("count the %s rows their marker does not mark: %w", kind.kind, err)
@@ -225,14 +301,15 @@ func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBack
 	return done, errors.Join(moved...)
 }
 
-// ObjectPass is what one run of WriteOwedObjectNodes did: how many rows it wrote a node for,
-// whether it stopped at its batch budget with rows of its kinds still to read (More), and every
-// row it left because the store holds its node in another project (Moved, nil where there is
-// none).
+// ObjectPass is what one run of WriteOwedObjectNodes did: how many rows it wrote a node for, how
+// many issue and document rows whose own node stands it marked (Marked), whether it stopped at its
+// batch budget with rows of its kinds still to read or to mark (More), and every row it left
+// because the store holds its node in another project (Moved, nil where there is none).
 type ObjectPass struct {
-	Rows  int64
-	More  bool
-	Moved error
+	Rows   int64
+	Marked int64
+	More   bool
+	Moved  error
 }
 
 // WriteOwedObjectNodes is the backfill's object pass (backfillObjectNodes) without its count of
@@ -243,23 +320,29 @@ type ObjectPass struct {
 // and once a process has finished no pass for docs' objectPassInterval. That build
 // creates an issue, a document, an ask and a message with no node, and a conversation's file with
 // no event either, so the pass reads rows, not events: it writes, through writeObjectBatch alone,
-// the node of every row its marker does not mark, as the backfill does.
+// the node of every row its marker does not mark, as the backfill does. It reads the issues and
+// the documents whose row names no node (nodeColumns) alone, through their partial indexes on
+// null markers, and after each kind's nodes it marks each such row whose own node stands
+// (markObjectKind), so with nothing owed it reads no issue or document whole.
 //
 // It writes at most batches batches across the four kinds, zero being no bound, so one tick never
 // holds the block-index lease for the whole backlog a first deploy leaves: it answers More where it
 // stopped with rows left, and the next run reads on, from the start of each kind's key, past the
-// rows the last one marked. A kind that fails holds back none of the others: the run goes on to
-// them and answers every failure joined, and the next run reads the failed kind's rows again. A
-// row the store refuses because it holds the row's node in another project is left, before any
-// transaction opens, and answered in Moved, and every other row of its batch is written
-// (writeObjectKind): no second run cures it, so it holds back no run, and the census names that
-// row until a person reads it.
+// rows the last one marked. It marks at most batches batches more across the two kinds that hold a
+// marker, a bound of their own, so the rows a first deploy of 20261207024205 leaves unmarked take
+// no batch of the nodes owed, and it answers More where it stopped with rows left to mark too. A
+// kind that fails holds back none of the others: the run goes on to them and answers every failure
+// joined, and the next run reads the failed kind's rows again. A row the store refuses because it
+// holds the row's node in another project is left, before any transaction opens, and answered in
+// Moved, and every other row of its batch is written (writeObjectKind): no second run cures it, so
+// it holds back no run, and the census names that row until a person reads it.
 func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches int) (ObjectPass, error) {
 	var pass ObjectPass
 	var failed, moved []error
-	budget := &batches
+	marks := batches
+	budget, markBudget := &batches, &marks
 	if batches <= 0 {
-		budget = nil
+		budget, markBudget = nil, nil
 	}
 	for _, kind := range objectKinds {
 		report, more, refused, err := writeObjectKind(ctx, database, kind, budget)
@@ -269,9 +352,50 @@ func WriteOwedObjectNodes(ctx context.Context, database *store.Store, batches in
 		if err != nil {
 			failed = append(failed, err)
 		}
+		marked, unmarkedLeft, err := markObjectKind(ctx, database, kind, markBudget)
+		pass.Marked += marked
+		pass.More = pass.More || unmarkedLeft
+		if err != nil {
+			failed = append(failed, err)
+		}
 	}
 	pass.Moved = errors.Join(moved...)
 	return pass, errors.Join(failed...)
+}
+
+// markObjectKind fills, one batch at a time from the start of kind's key, the marker of each row
+// of kind whose marker is null and whose own node stands (objectKind.mark, marking), answering how
+// many rows it marked; a kind whose rows hold no marker of their own (an ask, a message) marks
+// nothing. Each batch that marks a row spends one of budget's batches, nil being no bound, and a
+// batch that marks none spends nothing, as a batch of writeObjectKind that writes no node spends
+// nothing; once budget is spent it reads whether a row it would mark is left for the next run
+// (more). It runs no transaction of its own beyond each batch's one statement.
+func markObjectKind(ctx context.Context, database *store.Store, kind objectKind, budget *int) (marked int64, more bool, err error) {
+	if kind.mark == "" {
+		return 0, false, nil
+	}
+	after := kind.start
+	for {
+		if budget != nil && *budget == 0 {
+			if err := database.Pool.QueryRow(ctx, kind.markLeft, after).Scan(&more); err != nil {
+				return marked, false, fmt.Errorf("read whether a %s row whose node stands is left to mark: %w", kind.kind, err)
+			}
+			return marked, more, nil
+		}
+		var last *string
+		var read, batch int64
+		if err := database.Pool.QueryRow(ctx, kind.mark, after, backfillBatch).Scan(&last, &read, &batch); err != nil {
+			return marked, false, fmt.Errorf("mark a batch of the %s rows whose node stands: %w", kind.kind, err)
+		}
+		marked += batch
+		if budget != nil && batch > 0 {
+			*budget--
+		}
+		if last == nil || read < backfillBatch {
+			return marked, false, nil
+		}
+		after = *last
+	}
 }
 
 // writeObjectKind walks kind's rows its marker does not mark, one batch at a time from the

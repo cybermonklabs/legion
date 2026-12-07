@@ -350,7 +350,9 @@ func (s *Service) readEventsAfterCursor(ctx context.Context, tick *BlockIndexTic
 // later. At the backfill's batch size of 200 it writes the nodes of up to 800 rows a tick. Rows no
 // pass can write - a refused party, a node held in another project, live or gone - spend none of
 // it and open no transaction: each pass leaves them before it writes a batch, and reads them
-// again, two index reads for each 200 of them (graphcensus's writeObjectKind).
+// again, two index reads for each 200 of them (graphcensus's writeObjectKind). It also bounds, apart
+// from those, the batches of issue and document rows whose own node stands that the pass marks a
+// tick (graphcensus's markObjectKind): up to 800 rows of what a first deploy of their marker leaves.
 const objectPassBatches = 4
 
 // orphanedNodesSwept bounds the orphaned document nodes one tick states gone, each in a
@@ -364,9 +366,11 @@ const orphanedNodesSwept = 20
 // long has passed since the process's last pass finished (Service.objectPassFinished). A
 // conversation's file that a build before this one uploads appends no event, so no event a tick
 // reads names it: while that build serves, every tick owes the pass, and once none does, the file
-// waits for its node this long and one tick at most. A pass with nothing to write reads the four
-// tables whole, 97 to 190 ms at production's row counts, so each process spends that once in this
-// interval while this build serves alone, and on every tick while another build serves.
+// waits for its node this long and one tick at most. A pass with nothing to write reads the asks
+// and the messages whole, and of the issues and the documents only the rows that name no node,
+// through their partial indexes on null markers (graphcensus's nodeColumns), so each process
+// spends that once in this interval while this build serves alone, and on every tick while
+// another build serves.
 const objectPassInterval = 10 * time.Minute
 
 // objectPassDebt is what a block-index tick owes of the object pass (readEventsAfterCursor): owed

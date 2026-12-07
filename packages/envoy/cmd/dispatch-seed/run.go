@@ -56,7 +56,16 @@ type seedRun struct {
 	// migrations (writeDocument, recordExcerptsBeforeOwed), which writes the freshness and deletes
 	// no owed row, and counts its stale mentions by the rule of a schema with the freshness table
 	// (checkNoOwedWork, staleExcerptCounts), which reads no owed row.
-	searchItems, excerptFreshness, excerptOwed bool
+	//
+	// objectMarkers is whether issues and artifacts carry the marker of their node, node_kind and
+	// node_address (20261207024205, which adds both tables' columns), read the same way
+	// (schemaCarriesColumn): where they do, the default data set's issues and documents name the
+	// node the run writes for each in the statement that writes the row (writeIssues,
+	// writeDocument), as the server's writers do, and checkNoOwedWork counts the rows that name
+	// none (unmarkedObjectRows); where they do not, the run names nothing and counts nothing. A
+	// --counts shape's own writers name it whatever this says, since that seed refuses a database
+	// the migrations of its build have not reached.
+	searchItems, excerptFreshness, excerptOwed, objectMarkers bool
 
 	// subjects are the named rows the measurements take: filled as the run writes them.
 	subject subjects
@@ -271,10 +280,10 @@ func (r *seedRun) do(ctx context.Context) error {
 	return r.report(ctx)
 }
 
-// readSchemaTables sets searchItems, excerptFreshness and excerptOwed from the catalogue, before
-// the run writes anything: both the default data set (do) and a --counts shape (seedCounts)
-// settle their owed work and record excerpts by the schema the database carries (settleOwedWork,
-// writeDocument).
+// readSchemaTables sets searchItems, excerptFreshness, excerptOwed and objectMarkers from the
+// catalogue, before the run writes anything: both the default data set (do) and a --counts shape
+// (seedCounts) settle their owed work, record excerpts and name their rows' nodes by the schema
+// the database carries (settleOwedWork, writeDocument, writeIssues).
 func (r *seedRun) readSchemaTables(ctx context.Context) error {
 	var err error
 	if r.searchItems, err = schemaCarriesTable(ctx, r.database, "search_items_queue"); err != nil {
@@ -283,7 +292,10 @@ func (r *seedRun) readSchemaTables(ctx context.Context) error {
 	if r.excerptFreshness, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_freshness"); err != nil {
 		return err
 	}
-	r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed")
+	if r.excerptOwed, err = schemaCarriesTable(ctx, r.database, "reference_excerpt_owed"); err != nil {
+		return err
+	}
+	r.objectMarkers, err = schemaCarriesColumn(ctx, r.database, "issues", "node_kind")
 	return err
 }
 

@@ -532,6 +532,38 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	assertNoOwedWork(t, database, staleExcerptCounts)
 }
 
+// TestSeedOnTheSchemaBeforeTheObjectMarkers seeds a database whose issues and artifacts carry no
+// node marker, the schema of a release before 20261207024205, which the measurement protocol seeds
+// with --no-migrate for the "before" side of a two-commit measurement (cmd/dispatch's README, "A
+// large test database"). The run reads the catalogue for the marker (seedRun.objectMarkers), finds
+// none, writes its issues and documents naming no node, counts no unmarked row (checkNoOwedWork),
+// and runs to its end owing nothing. As TestSeedOnTheSchemaBeforeTheExcerptOwedTable does, the test
+// drops what that migration made from a database migrated to the head, since a test process has no
+// checkout of that release to migrate from: the two columns of each table, whose foreign keys and
+// partial indexes on null markers (20261207024206, 20261207024207) go with them.
+//
+// Negative control: with writeIssues naming each issue's node whatever the schema holds, the seed
+// fails on the node_kind column the database does not hold.
+func TestSeedOnTheSchemaBeforeTheObjectMarkers(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(ctx, `
+		alter table issues drop column node_kind, drop column node_address;
+		alter table artifacts drop column node_kind, drop column node_address`); err != nil {
+		t.Fatalf("drop what 20261207024205 made: %v", err)
+	}
+	seedAtOnce(t, oldSchemaScale, database)
+	var issues, documents int
+	if err := database.Pool.QueryRow(ctx, `select (select count(*) from issues), (select count(*) from artifacts)`).Scan(&issues, &documents); err != nil {
+		t.Fatalf("count the seeded issues and documents: %v", err)
+	}
+	if issues == 0 || documents == 0 {
+		t.Fatalf("the seed wrote %d issues and %d documents on the schema before the node marker, want some of each", issues, documents)
+	}
+	assertNoOwedWork(t, database, staleExcerptCounts)
+}
+
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 	t.Parallel()
 	plan := newPlan(newSizes(testScale))

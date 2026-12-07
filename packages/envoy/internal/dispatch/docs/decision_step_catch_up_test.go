@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -484,6 +485,118 @@ func TestTheCatchUpReadsItsWindowThroughIndexes(t *testing.T) {
 		if !probed {
 			t.Errorf("%s reads no graph_tuples index, want each event's tuples probed through one:\n%s", read.name, plan)
 		}
+	}
+}
+
+// catchUpWindowEvents is how many events TestTheCatchUpWindowReadsNoEventWithoutAnAnnouncement
+// seeds, all after the announcement it dates before the migration, so a read of events that walks
+// them has rows to drop.
+const catchUpWindowEvents = 200
+
+// The catch-up's window read (catchUpWindowOpens) reads no event where no build announcement
+// precedes the migration that gives the asks rows their marker, as on a database a build of this
+// release made: its bound is null, and it answers 0 with no read of events that runs. Where an
+// announcement precedes the migration, it still answers the newest event created before that
+// announcement.
+//
+// The database holds catchUpWindowEvents events of one issue and an announcement made after the
+// migration, as every database a build of this release made holds. Under each plan-cache mode the
+// read is explained with ANALYZE and BUFFERS, and every node of its plan that reads events must be
+// one that never ran; the read must answer 0. Then the release before is announced an hour before
+// the migration was applied, and one event is dated before that announcement and one after it,
+// each appended after the rest: the read must answer the one dated before, which is the newest
+// event created before the announcement and not the newest event.
+//
+// Its control is the read as main has it, which tests the null bound against each event: it walks
+// events_pkey backward from the newest event, drops every one, and the row fails naming that read.
+func TestTheCatchUpWindowReadsNoEventWithoutAnAnnouncement(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := context.Background()
+	for _, statement := range []struct {
+		what, sql string
+		args      []any
+	}{
+		{what: "store project CUW and its issue", sql: `
+			insert into projects (key, name, default_assignee) values ('CUW', 'Catch-up window', 'alice');
+			insert into issues (key, project_key, number, title, created_by, rank)
+			values ('CUW-1', 'CUW', 1, 'One', '{"kind":"user","id":"alice"}', 'U')`},
+		{what: "append the issue's events", sql: `
+			insert into events (issue_key, seq, type, actor, payload, notify)
+			select 'CUW-1', g, 'issue.updated', '{"kind":"user","id":"alice"}', jsonb_build_object('n', g), false
+			from generate_series(1, $1::int) g`, args: []any{catchUpWindowEvents}},
+		{what: "announce this build after the migration", sql: `insert into server_build_announcements (commit) values ($1)`,
+			args: []any{catchUpCommit}},
+		{what: "analyze the tables the read plans over", sql: `analyze events, server_build_announcements, schema_migrations`},
+	} {
+		if _, err := database.Pool.Exec(ctx, statement.sql, statement.args...); err != nil {
+			t.Fatalf("%s: %v", statement.what, err)
+		}
+	}
+
+	statement := explaintest.Statement{SQL: catchUpWindowOpens, Args: []any{askNodeMigration}}
+	for _, mode := range explaintest.PlanCacheModes {
+		plan := explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "json")
+		var planned, ran []string
+		for _, node := range explaintest.Nodes(t, plan) {
+			if node.Relation != "events" {
+				continue
+			}
+			read := fmt.Sprintf("%s ran %.0f time(s), %.0f row(s) and %.0f removed by its filter each, %.0f shared buffers hit and %.0f read",
+				node, node.Loops, node.Rows, node.RowsRemovedByFilter, node.SharedHitBlocks, node.SharedReadBlocks)
+			planned = append(planned, read)
+			if node.Loops > 0 {
+				ran = append(ran, read)
+			}
+		}
+		if len(ran) > 0 {
+			t.Errorf("the window's read under %s, with no announcement before migration %d, reads events:\n  %s\nplan:\n%s",
+				mode, askNodeMigration, strings.Join(ran, "\n  "), explaintest.ExplainBuffered(t, ctx, database.Pool, statement, mode, "text"))
+		} else {
+			t.Logf("the window's read under %s, with no announcement before migration %d, plans %d read(s) of events and runs none:\n  %s",
+				mode, askNodeMigration, len(planned), strings.Join(planned, "\n  "))
+		}
+	}
+	var opens int64
+	if err := database.Pool.QueryRow(ctx, catchUpWindowOpens, askNodeMigration).Scan(&opens); err != nil {
+		t.Fatalf("read where the window opens: %v", err)
+	}
+	if opens != 0 {
+		t.Errorf("the window opens at event %d with no announcement before migration %d, want 0", opens, askNodeMigration)
+	}
+
+	var before, after int64
+	if err := database.Pool.QueryRow(ctx, `
+		with announced as (
+			insert into server_build_announcements (commit, announced_at)
+			select $2, m.applied_at - interval '1 hour' from schema_migrations m where m.version = $1
+			returning announced_at
+		), earlier as (
+			insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+			select 'CUW-1', $3::int + 1, 'issue.updated', '{"kind":"user","id":"alice"}', '{"dated":"before"}', false,
+			       announced.announced_at - interval '1 minute'
+			from announced
+			returning id
+		)
+		select id from earlier
+	`, askNodeMigration, previousReleaseCommit, catchUpWindowEvents).Scan(&before); err != nil {
+		t.Fatalf("announce the release before ahead of migration %d with an event dated before it: %v", askNodeMigration, err)
+	}
+	if err := database.Pool.QueryRow(ctx, `
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+		select 'CUW-1', $1::int + 2, 'issue.updated', '{"kind":"user","id":"alice"}', '{"dated":"after"}', false,
+		       a.announced_at + interval '1 minute'
+		from server_build_announcements a where a.commit = $2
+		returning id
+	`, catchUpWindowEvents, previousReleaseCommit).Scan(&after); err != nil {
+		t.Fatalf("append an event dated after the release before's announcement: %v", err)
+	}
+	if err := database.Pool.QueryRow(ctx, catchUpWindowOpens, askNodeMigration).Scan(&opens); err != nil {
+		t.Fatalf("read where the window opens after the announcement: %v", err)
+	}
+	if opens != before {
+		t.Errorf("with the release before announced ahead of migration %d the window opens at event %d, want %d, the newest event dated before that announcement (event %d is newer and dated after it)",
+			askNodeMigration, opens, before, after)
 	}
 }
 
