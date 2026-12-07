@@ -83,11 +83,9 @@ func judgeStates(head record.HeadStates, leaveCI bool, movedTo string) (testingJ
 		case state.State == stateYes:
 			continue
 		case state.CICase != "" && !cicase.Ended(state.CICase) && (state.Reason == reasonNoResult || state.Reason == reasonReadFailed):
-			if movedTo == "" {
-				judgement.Waiting = append(judgement.Waiting, check)
-			} else {
-				judgement.Failing = append(judgement.Failing, record.FailingCheck{Check: check, State: state.State, Reason: state.Reason, MovedTo: movedTo})
-			}
+			// Planted fault: a check whose CI case has not ended waits at a tested head the pull
+			// request has moved from, as at the head.
+			judgement.Waiting = append(judgement.Waiting, check)
 		default:
 			judgement.Failing = append(judgement.Failing, record.FailingCheck{Check: check, State: state.State, Reason: state.Reason})
 		}
