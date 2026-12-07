@@ -1,12 +1,14 @@
 package api
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 )
@@ -70,9 +72,11 @@ type legionEpochRaised struct {
 // it waited for. The raise and its drain work for at most 25 seconds (legionEpochRaiseBound): a
 // drain that passes it answers 503 EPOCH_DRAIN_INCOMPLETE, naming the writes still open, with the
 // fence already moved, and a retry with the same epoch waits for them again; a raise that passes it
-// before its drain is a 500, which a retry repeats safely. Each raise is logged at Info, naming the
-// service, the account, the project, the epoch, what it revoked and ended and how many writes it
-// waited for, and a drain that passed the bound at Warn, naming the writes still open.
+// before its drain is a 500, which a retry repeats safely. A raise or a drain whose caller went
+// away first is 503 REQUEST_ENDED, writes no line and is counted cancelled
+// (answer.Recorder.NoteCallerEnded), as on every other route. Each raise is logged at Info, naming
+// the service, the account, the project, the epoch, what it revoked and ended and how many writes
+// it waited for, and a drain that passed the bound at Warn, naming the writes still open.
 //
 // From the raise's commit on, each of the daemon's five fenced writes that sends a lower epoch of
 // the project is refused 409 STALE_EPOCH and writes nothing (readEpoch, writeEpochRefusal): a
@@ -90,8 +94,8 @@ func (s *server) raiseLegionEpoch(w http.ResponseWriter, r *http.Request, caller
 		writeError(w, http.StatusBadRequest, "EPOCH_INPUT", "a raise names the epoch it raises to in one Legion-Epoch field line of <project>/<epoch>")
 		return
 	}
-	account, ok := epochfence.Account(caller.Subject)
-	if !ok {
+	account := epochfence.Account(caller.Subject)
+	if account == "" {
 		writeError(w, http.StatusBadRequest, "EPOCH_INPUT", fmt.Sprintf("the login %s proved no Kubernetes ServiceAccount, so it holds no Legion epoch fence", caller.Subject))
 		return
 	}
@@ -102,6 +106,10 @@ func (s *server) raiseLegionEpoch(w http.ResponseWriter, r *http.Request, caller
 	switch {
 	case errors.As(err, &refusal):
 		writeError(w, http.StatusConflict, "STALE_EPOCH", refusal.Error())
+		return
+	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
+		answer.FromContext(r.Context()).NoteCallerEnded()
+		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the raise finished; send it again")
 		return
 	case err != nil:
 		writeInternal(w, "raise the Legion epoch", err)
@@ -115,6 +123,10 @@ func (s *server) raiseLegionEpoch(w http.ResponseWriter, r *http.Request, caller
 			"project", raised.Project, "epoch", raised.Epoch, "retry", raised.Retry, "open", incomplete.Open)
 		writeError(w, http.StatusServiceUnavailable, "EPOCH_DRAIN_INCOMPLETE", incomplete.Error())
 		return
+	case err != nil && errors.Is(r.Context().Err(), context.Canceled):
+		answer.FromContext(r.Context()).NoteCallerEnded()
+		writeError(w, http.StatusServiceUnavailable, "REQUEST_ENDED", "the request ended before the drain finished; send it again")
+		return
 	case err != nil:
 		writeInternal(w, "drain the airlock's writes of the older epochs", err)
 		return
@@ -123,8 +135,8 @@ func (s *server) raiseLegionEpoch(w http.ResponseWriter, r *http.Request, caller
 		"retry", raised.Retry, "grants_revoked", len(raised.GrantsRevoked), "requests_ended", len(raised.RequestsEnded), "waited_for", len(waited))
 	writeJSON(w, http.StatusOK, legionEpochRaised{
 		Project: raised.Project, Epoch: raised.Epoch,
-		GrantsRevoked: append([]string{}, raised.GrantsRevoked...), RequestsEnded: append([]string{}, raised.RequestsEnded...),
-		WaitedFor: append([]string{}, waited...),
+		GrantsRevoked: nonNil(raised.GrantsRevoked), RequestsEnded: nonNil(raised.RequestsEnded),
+		WaitedFor: nonNil(waited),
 	})
 }
 

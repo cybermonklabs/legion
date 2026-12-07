@@ -2561,10 +2561,10 @@ WARN, and one that reaches it before writes `broker: raise the Legion epoch fail
 `500` ([The Legion epoch fence](#the-legion-epoch-fence)). The reread a call with no proof is
 answered `202` for runs after that answer, under its own 45 seconds. A caller whose own timeout is
 shorter than its route's bound still gives up first: its request ends as its leaving, writes no
-line and is counted `cancelled`, as every request whose caller went away is, but for a raise, whose
-caller's leaving ends its transaction or its drain as a failure: a `500`, counted `failed`, with
-its `broker: raise the Legion epoch failed` or
-`broker: drain the airlock's writes of the older epochs failed` line.
+line and is counted `cancelled`, as every request whose caller went away is. A raise whose caller
+leaves during its transaction or its drain is `503 REQUEST_ENDED`, counted `cancelled`, and writes
+neither `broker: raise the Legion epoch failed` nor
+`broker: drain the airlock's writes of the older epochs failed`.
 
 Each read of Dispatch a route makes under its bound ends at a limit of its own, or early enough to
 leave the rest of the request its reserve, whichever comes first. A read cut short is one Dispatch

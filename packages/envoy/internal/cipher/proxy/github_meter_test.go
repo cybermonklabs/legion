@@ -221,7 +221,7 @@ func requireCounted(t *testing.T, line meterLine, window proxyrulestest.GitHubWi
 }
 
 // TestAirlockCallsAreCountedUnderTheirConsumer: the airlock's transport to GitHub's API hosts is
-// the meter's (githubmeter.Meter.AirlockTransport), below every other transport of the chain, and
+// the meter's (githubmeter.Meter.Transport), below every other transport of the chain, and
 // each call it carries goes out under the consumer airlock:<name>:<runner>, the runner a pod's
 // ServiceAccount name. A POST to the API host counts one call and one write under
 // airlock:GITHUB_WRITE:legion-implementer. A GET the conditional store revalidates is answered

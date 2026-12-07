@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -593,7 +594,7 @@ func airlockRunner(enr enrollmentRow) string {
 	if enr.Subject == nil {
 		return ""
 	}
-	rest, account := strings.CutPrefix(*enr.Subject, "system:serviceaccount:")
+	rest, account := strings.CutPrefix(*enr.Subject, oauthwire.AccountSubjectPrefix)
 	_, name, named := strings.Cut(rest, ":")
 	if !account || !named {
 		return ""
@@ -688,7 +689,7 @@ func (m *Machine) AirlockConnection(ctx context.Context, presented string) (Airl
 		return AirlockConnection{}, m.endGrant(ctx, conn.GrantID, restrictedMember())
 	}
 	conn.Issue, conn.Runner = record.IssueKeyInReason(reason), airlockRunner(enr)
-	conn.Account, conn.Epoch = fenceAccount(deref(enr.LoginSubject)), storedEpoch(project, epoch)
+	conn.Account, conn.Epoch = epochfence.Account(deref(enr.LoginSubject)), storedEpoch(project, epoch)
 	held, err := placeholdersOf(ctx, m.Store.Pool, conn.GrantID)
 	if err != nil {
 		return AirlockConnection{}, err
@@ -841,7 +842,7 @@ func (m *Machine) ProxyGrantsOfEnrollment(ctx context.Context, enrollmentID, exc
 		return nil, err
 	}
 	var answered []AirlockConnection
-	runner, account := airlockRunner(enr), fenceAccount(deref(enr.LoginSubject))
+	runner, account := airlockRunner(enr), epochfence.Account(deref(enr.LoginSubject))
 	for _, g := range grants {
 		g.conn.Issue, g.conn.Runner, g.conn.Account = record.IssueKeyInReason(g.reason), runner, account
 		g.conn.Names, err = m.proxyNamesOf(ctx, g.conn.GrantID, g.decidedBy, g.held, withheld, enr)

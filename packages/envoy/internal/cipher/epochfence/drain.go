@@ -36,7 +36,7 @@ type Registration struct {
 // registerWrite writes one row of legion_epoch_writes: $1 the account, $2 and $3 the project and
 // epoch, $4 the grant; cut_by CutAfter past the transaction's now().
 const registerWrite = `insert into legion_epoch_writes (id, account, project, epoch, grant_id, cut_by)
-	values (gen_random_uuid(), $1, $2, $3, $4, now() + interval '10 seconds')
+	values (gen_random_uuid(), $1, $2, $3, $4, now() + make_interval(secs => $5))
 	returning id::text, cut_by`
 
 // Register registers one airlock write of grantID, a grant of account at e, before the airlock
@@ -59,7 +59,7 @@ func Register(ctx context.Context, pool *pgxpool.Pool, grantID, account string, 
 		return Registration{}, err
 	}
 	var r Registration
-	if err := tx.QueryRow(ctx, registerWrite, account, e.Project, e.Value, grantID).Scan(&r.ID, &r.CutBy); err != nil {
+	if err := tx.QueryRow(ctx, registerWrite, account, e.Project, e.Value, grantID, CutAfter.Seconds()).Scan(&r.ID, &r.CutBy); err != nil {
 		return Registration{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -70,7 +70,7 @@ func Register(ctx context.Context, pool *pgxpool.Pool, grantID, account string, 
 
 // renewWrite moves a registered write's cut_by to CutAfter past the transaction's now(), while
 // GitHub has not answered it.
-const renewWrite = `update legion_epoch_writes set cut_by = now() + interval '10 seconds' where id = $1 and not answered`
+const renewWrite = `update legion_epoch_writes set cut_by = now() + make_interval(secs => $2) where id = $1 and not answered`
 
 // Renew moves the cut_by of the write id, of account at e, to CutAfter past the database's now(),
 // in one short transaction that reads the account's fence row for e's project FOR SHARE first and
@@ -88,7 +88,7 @@ func Renew(ctx context.Context, pool *pgxpool.Pool, id, account string, e Epoch)
 	if err != nil || fence != e.Value {
 		return false, err
 	}
-	moved, err := tx.Exec(ctx, renewWrite, id)
+	moved, err := tx.Exec(ctx, renewWrite, id, CutAfter.Seconds())
 	if err != nil {
 		return false, err
 	}
@@ -111,7 +111,7 @@ func End(ctx context.Context, pool *pgxpool.Pool, id string) error {
 // came for, so the table holds the open writes alone between raises (requests.Sweeper). It
 // answers how many it deleted.
 func Sweep(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
-	deleted, err := pool.Exec(ctx, `delete from legion_epoch_writes where answered or cut_by + interval '10 seconds' <= now()`)
+	deleted, err := pool.Exec(ctx, `delete from legion_epoch_writes where answered or cut_by + make_interval(secs => $1) <= now()`, pastCut.Seconds())
 	return deleted.RowsAffected(), err
 }
 
@@ -119,14 +119,18 @@ func Sweep(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
 // raise to $3 waits for.
 const olderWrites = `select id::text from legion_epoch_writes where account = $1 and project = $2 and epoch < $3 order by id`
 
-// openWrites is olderWrites still open at the moment $4: unanswered and before cut_by + pastCut.
-const openWrites = `select id::text from legion_epoch_writes where account = $1 and project = $2 and epoch < $3
-	and not answered and $4 < cut_by + interval '10 seconds' order by id`
+// openWrites is the moment a drain reads at, $4 or the database's clock_timestamp() where $4 is
+// null, and the ids of olderWrites still open then: unanswered and before cut_by + pastCut ($5).
+const openWrites = `with moment as (select coalesce($4::timestamptz, clock_timestamp()) as at)
+	select moment.at, coalesce(array_agg(w.id::text order by w.id) filter (where w.id is not null), '{}')
+	from moment left join legion_epoch_writes w on w.account = $1 and w.project = $2 and w.epoch < $3
+		and not w.answered and moment.at < w.cut_by + make_interval(secs => $5)
+	group by moment.at`
 
 // deleteEnded deletes olderWrites ended at the moment $4: answered, or at or past cut_by +
 // pastCut.
 const deleteEnded = `delete from legion_epoch_writes where account = $1 and project = $2 and epoch < $3
-	and (answered or cut_by + interval '10 seconds' <= $4)`
+	and (answered or cut_by + make_interval(secs => $5) <= $4)`
 
 // Clock is what a drain waits on and judges the writes' cuts by.
 type Clock struct {
@@ -143,17 +147,6 @@ type Clock struct {
 // fit it.
 type Waits interface {
 	Sleep(ctx context.Context, d time.Duration) error
-}
-
-// now is the moment c judges the writes' cuts by, read from pool's clock_timestamp() where c
-// names no Now.
-func (c Clock) now(ctx context.Context, pool *pgxpool.Pool) (time.Time, error) {
-	if c.Now != nil {
-		return c.Now(), nil
-	}
-	var now time.Time
-	err := pool.QueryRow(ctx, `select clock_timestamp()`).Scan(&now)
-	return now, err
 }
 
 // DrainIncomplete is a drain whose context's deadline passed while writes it waits for were
@@ -192,16 +185,18 @@ func Drain(ctx context.Context, pool *pgxpool.Pool, account string, e Epoch, clo
 		if err := ctx.Err(); err != nil {
 			return nil, drainEnded(ctx, e, open, err)
 		}
-		now, err := clock.now(ctx, pool)
-		if err != nil {
-			return nil, drainEnded(ctx, e, open, err)
+		var moment *time.Time
+		if clock.Now != nil {
+			moment = new(clock.Now())
 		}
-		still, err := writeIDs(ctx, pool, openWrites, account, e.Project, e.Value, now)
+		var now time.Time
+		var still []string
+		err := pool.QueryRow(ctx, openWrites, account, e.Project, e.Value, moment, pastCut.Seconds()).Scan(&now, &still)
 		if err != nil {
 			return nil, drainEnded(ctx, e, open, err)
 		}
 		if open = still; len(open) == 0 {
-			if _, err := pool.Exec(ctx, deleteEnded, account, e.Project, e.Value, now); err != nil {
+			if _, err := pool.Exec(ctx, deleteEnded, account, e.Project, e.Value, now, pastCut.Seconds()); err != nil {
 				return nil, drainEnded(ctx, e, open, err)
 			}
 			return waited, nil

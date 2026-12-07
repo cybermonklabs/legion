@@ -527,6 +527,15 @@ type Machine struct {
 	testLandedRead func(backend uint32) error
 }
 
+// The stages of a decision attempt at which it calls Machine.DecisionHook.
+const (
+	// DecisionBeforeRequestLock is just before the attempt's transaction locks the request's row.
+	DecisionBeforeRequestLock = "before the request lock"
+	// DecisionRequestLocked is once the attempt holds the request's row lock, before it writes the
+	// decision or its grant.
+	DecisionRequestLocked = "request locked"
+)
+
 // logger is the logger of every line the machine writes (Machine.Log): Log, or slog.Default() when
 // nil, read at each call, so such a machine's lines follow the process's default logger.
 func (m *Machine) logger() *slog.Logger {
@@ -905,10 +914,7 @@ func (m *Machine) create(ctx context.Context, enrollmentID, compactRequest, sess
 	// createChecked reuses, ends or mints anything, so a refused epoch writes no row and asks
 	// GitHub nothing; createChecked's transaction reads it again, and that read decides. A login
 	// that proved no ServiceAccount is served as before, its epoch not stored.
-	account := fenceAccount(deref(enr.LoginSubject))
-	if account == "" {
-		epoch = nil
-	}
+	account, epoch := fencedEpoch(deref(enr.LoginSubject), epoch)
 	if err := epochfence.Peek(ctx, m.Store.Pool, account, epoch); err != nil {
 		return Request{}, err
 	}
@@ -1058,10 +1064,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	}
 	// The fence's deciding read, FOR SHARE in this transaction before its first write, under the
 	// account of the launcher login the enrollment's lock has just read (CreateWithEpoch).
-	account := fenceAccount(loginSubject)
-	if account == "" {
-		epoch = nil
-	}
+	account, epoch := fencedEpoch(loginSubject, epoch)
 	if err := epochfence.Check(ctx, tx, account, epoch); err != nil {
 		return Request{}, err
 	}

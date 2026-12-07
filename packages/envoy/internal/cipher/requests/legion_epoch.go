@@ -10,27 +10,22 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// The stages of a decision attempt at which it calls Machine.DecisionHook.
-const (
-	// DecisionBeforeRequestLock is just before the attempt's transaction locks the request's row.
-	DecisionBeforeRequestLock = "before the request lock"
-	// DecisionRequestLocked is once the attempt holds the request's row lock, before it writes the
-	// decision or its grant.
-	DecisionRequestLocked = "request locked"
-)
-
 // legionEpochActor is who a raise of project's Legion epoch to epoch records as having revoked,
 // ended and raised: legion-epoch:<project>/<epoch>, on each row it writes and each line it logs.
 func legionEpochActor(project string, epoch int64) string {
 	return "legion-epoch:" + epochfence.Epoch{Project: project, Value: epoch}.String()
 }
 
-// fenceAccount is the fence's account of a request whose enrollment a launcher login of subject
-// made (epochfence.Account), "" for a subject that is no ServiceAccount and for none: a login a
-// person approved, whose requests are served as before whatever epoch they carry.
-func fenceAccount(subject string) string {
-	account, _ := epochfence.Account(subject)
-	return account
+// fencedEpoch is the fence's account of a request whose enrollment a launcher login of subject
+// made (epochfence.Account), and epoch, which the request is fenced at and stores: "" and nil for a
+// subject that is no ServiceAccount and for none, a login a person approved, whose requests are
+// served as before whatever epoch they carry.
+func fencedEpoch(subject string, epoch *epochfence.Epoch) (string, *epochfence.Epoch) {
+	account := epochfence.Account(subject)
+	if account == "" {
+		epoch = nil
+	}
+	return account, epoch
 }
 
 // storedEpoch is the Legion epoch a request row stores in legion_project and legion_epoch, nil for

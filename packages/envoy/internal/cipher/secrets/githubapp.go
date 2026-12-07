@@ -345,7 +345,7 @@ func (m GitHubApp) revokeToken(ctx context.Context, mint *mintRetry, token strin
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}
-	_, err = mintCall(mint, m.tokenClient(), request, what, "GitHub", http.StatusNoContent, mintResponseLimit, true, nil, nil)
+	_, err = mintCall(mint, m.tokenClient(), request, what, upstreamGitHub, http.StatusNoContent, mintResponseLimit, true, mintHooks{})
 	// GitHub answers a request made as a token it has revoked 401, and one made as a token it no
 	// longer knows 404. Nothing in this revoke can have revoked a token minted moments before, so
 	// either status at the first attempt is GitHub refusing the request, and stays the refusal
@@ -382,7 +382,7 @@ func (m GitHubApp) register(token, appID string, installationID int64, owner str
 	m.Meter.Register(token, strconv.FormatInt(installationID, 10), appID, owner)
 }
 
-// giveBackHook is the mintCall hook a token request passes (mintCall's answered): each attempt
+// giveBackHook is the mintCall hook a token request passes (mintHooks.answered): each attempt
 // whose answer came with GitHub's 201 but could not be read whole, cut off part of the way or past
 // accessTokensResponseLimit, minted a token this call will never hold, and the hook gives it back
 // before the request is sent again or the call answers (giveBackUnusable).
@@ -756,7 +756,7 @@ func (m GitHubApp) installations(ctx context.Context, mint *mintRetry, jwt strin
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 		}
-		payload, err := mintCall(mint, m.HTTP, request, what, "GitHub", http.StatusOK, mintResponseLimit, true, nil, nil)
+		payload, err := mintCall(mint, m.HTTP, request, what, upstreamGitHub, http.StatusOK, mintResponseLimit, true, mintHooks{})
 		if err != nil {
 			return nil, err
 		}
@@ -797,8 +797,10 @@ func (m GitHubApp) installationToken(ctx context.Context, mint *mintRetry, jwt, 
 	if err != nil {
 		return githubInstallationToken{}, fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}
-	payload, err := mintCall(mint, m.HTTP, request, what, "GitHub", http.StatusCreated, accessTokensResponseLimit, !check,
-		m.giveBackHook(ctx, mint, appID, installationID, owner), func() { m.Meter.Minted(strconv.FormatInt(installationID, 10)) })
+	payload, err := mintCall(mint, m.HTTP, request, what, upstreamGitHub, http.StatusCreated, accessTokensResponseLimit, !check, mintHooks{
+		answered:  m.giveBackHook(ctx, mint, appID, installationID, owner),
+		attempted: func() { m.Meter.Minted(strconv.FormatInt(installationID, 10)) },
+	})
 	if err != nil {
 		return githubInstallationToken{}, err
 	}

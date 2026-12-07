@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -177,6 +178,19 @@ func TestARateCounterCountsAMintedTokensCallsUnderItsInstallationAndKind(t *test
 	}
 	if core, graphql := counter.Own("7"); fmt.Sprint(core) != "map[api:2]" || fmt.Sprint(graphql) != "map[other:1]" {
 		t.Errorf("the Counter holds core %v and GraphQL %v for installation 7, want what OwnCalls answers", core, graphql)
+	}
+	ownCore, ownGraphQL := client.OwnCounts(7)
+	if !maps.Equal(ownCore.Own, core) || !maps.Equal(ownGraphQL.Own, graphql) ||
+		ownCore.OwnWrites == nil || ownGraphQL.OwnWrites == nil {
+		t.Errorf("OwnCounts = core %+v GraphQL %+v, want the same calls and non-nil write maps", ownCore, ownGraphQL)
+	}
+	for _, noCounter := range []*Client{nil, {}} {
+		core, graphQL := noCounter.OwnCounts(7)
+		for _, bucket := range []githubrate.Bucket{core, graphQL} {
+			if bucket.Own == nil || bucket.OwnWrites == nil || len(bucket.Own) != 0 || len(bucket.OwnWrites) != 0 {
+				t.Errorf("OwnCounts without a Counter = %+v, want empty, non-nil call and write maps", bucket)
+			}
+		}
 	}
 }
 

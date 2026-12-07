@@ -410,8 +410,10 @@ func (r *rateReader) readInstallation(ctx context.Context, app rateApp, installa
 	defer cancel()
 	core, graphQL, err := r.readCounters(ctx, app, installation, state)
 	if err == nil {
-		core.Own, graphQL.Own = r.counter.Own(installation.ID)
-		core.OwnWrites, graphQL.OwnWrites = r.counter.OwnWrites(installation.ID)
+		// One snapshot keeps calls and writes together across resets and concurrent calls.
+		ownCore, ownGraphQL := r.counter.OwnCounts(installation.ID)
+		core.Own, core.OwnWrites = ownCore.Own, ownCore.OwnWrites
+		graphQL.Own, graphQL.OwnWrites = ownGraphQL.Own, ownGraphQL.OwnWrites
 	}
 	at := r.now()
 	state.core = state.core.readAt(core.Reset, at)

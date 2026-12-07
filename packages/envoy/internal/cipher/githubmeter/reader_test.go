@@ -311,11 +311,11 @@ func (r *rig) mint(appID string, installation int64, owner string) string {
 }
 
 // airlockCall is one call the airlock carries for consumer with token: through the meter's
-// AirlockTransport over the stand's Answer, with the consumer on its context, as the airlock tags
+// Transport over the stand's Answer, with the consumer on its context, as the airlock tags
 // each call it carries. It answers the status.
 func (r *rig) airlockCall(consumer, token, method, path, body string) int {
 	r.t.Helper()
-	return r.send(r.meter.AirlockTransport(r.airlock), consumer, token, method, path, body)
+	return r.send(r.meter.Transport(r.airlock), consumer, token, method, path, body)
 }
 
 // cipherdCall is one of cipherd's own calls with token, such as a minter's give-back: through the
@@ -440,7 +440,7 @@ func orNone(counts map[string]int) map[string]int {
 // installation each, and a third github-app secret of the first App, behind the GitHub stand,
 // which counts each call and each write by installation, and a github-installations secret beside
 // them whose one stored installation is of a third App. Calls go out under two consumers: the
-// airlock's, through Meter.AirlockTransport with each call's consumer on its context, and
+// airlock's, through Meter.Transport with each call's consumer on its context, and
 // cipherd's own, through Meter.Transport. One pass, a githubrate.Interval after Run starts, writes
 // exactly one line for each installation, the two secrets of the first App giving one: its
 // core_used, core_limit, core_reset, graphql_used, graphql_limit and graphql_reset are the
@@ -451,7 +451,7 @@ func orNone(counts map[string]int) map[string]int {
 // stand answered for it: the row's own and the meter's own metadata token. The stored
 // installation's line is read with its stored token: mints 0, app_id and app_slug empty, owner
 // the stored account, and own counts the calls sent with that token. A meter whose
-// AirlockTransport left out the counter fails the airlock rows.
+// Transport left out the counter fails the airlock rows.
 func TestEachInstallationOfTwoAppsGetsItsOwnLine(t *testing.T) {
 	key := testKey(t)
 	testwait.Bubble(t, func(t testing.TB) {
@@ -628,7 +628,7 @@ func TestTheReadingRunsEveryIntervalAndBeforeEachReset(t *testing.T) {
 				token := r.mint("1001", 11, "acme-org")
 				r.airlockCall(writer, token, http.MethodGet, "/repos/acme-org/proofs", "")
 				sleepUntil(start.Add(minutes(59, 30)))
-				r.send(r.meter.AirlockTransport(drift{next: r.airlock, by: time.Second}), writer, token, http.MethodGet, "/repos/acme-org/proofs", "")
+				r.send(r.meter.Transport(drift{next: r.airlock, by: time.Second}), writer, token, http.MethodGet, "/repos/acme-org/proofs", "")
 			},
 			until: minutes(75, 0),
 			want: []pass{{at: minutes(10, 0)}, {at: minutes(20, 0)}, {at: minutes(30, 0)}, {at: minutes(40, 0)}, {at: minutes(50, 0)},
@@ -665,6 +665,84 @@ func TestTheReadingRunsEveryIntervalAndBeforeEachReset(t *testing.T) {
 			})
 		})
 	}
+}
+
+// TestAnUnlistedUnservedInstallationSchedulesNoExtraPass: installation 22's stored token is read
+// at the first pass, which teaches the meter its reset, an hour after the row's start; then its
+// github-installations secret drops it, and the broker never minted or served a token of it, so no
+// later pass writes a line of it. Its reset then schedules no pass: installation 11, whose reset is
+// the same, gets its one pass in the last minute and the next an interval later. A second pass at
+// one instant of the bubble's clock cancels Run, so a meter that runs passes back to back fails
+// the row rather than holding that clock still. Its control: without unread's skip of an
+// installation neither listed nor served (meter.go), the passes run back to back at 59:15.
+func TestAnUnlistedUnservedInstallationSchedulesNoExtraPass(t *testing.T) {
+	key := testKey(t)
+	testwait.Bubble(t, func(t testing.TB) {
+		r := newRig(t, key, proxyrulestest.GitHubOptions{
+			AppInstallations: map[string]map[string]int64{"1001": {"acme-org": 11}, "1002": {"other-org": 22}},
+			DistinctTokens:   true,
+		})
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		var previous time.Time
+		var repeated bool
+		r.meter = githubmeter.New(githubmeter.Options{
+			Base: api,
+			Sources: func(context.Context) (githubmeter.Sources, error) {
+				now := time.Now()
+				if now.Equal(previous) {
+					repeated = true
+					cancel()
+				}
+				previous = now
+				r.mu.Lock()
+				defer r.mu.Unlock()
+				return r.sources, nil
+			},
+			Transport: r.minter,
+			Log:       slog.New(slog.NewJSONHandler(r.log, nil)),
+		})
+		token := r.requestToken("1002", 22)
+		// A call of 22's own, past the meter, so the quota the first pass reads is no idle answer
+		// and the meter's counter holds 22's window and its reset.
+		r.send(r.airlock, installed, token, http.MethodGet, "/repos/other-org/proofs", "")
+		served := r.mint("1001", 11, "acme-org")
+		r.airlockCall(writer, served, http.MethodGet, "/repos/acme-org/proofs", "")
+		apps := []githubmeter.App{{ID: "1001", Key: key}}
+		r.setSources(githubmeter.Sources{
+			Apps: apps,
+			Installations: []githubmeter.InstallationsSecret{{Installations: []githubmeter.StoredInstallation{{
+				Account: "other-org", InstallationID: 22, Token: token,
+			}}}},
+		})
+		start := time.Now()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			r.meter.Run(ctx)
+		}()
+		t.Cleanup(func() { cancel(); <-done })
+		sleepUntil(start.Add(minutes(10, 30)))
+		lineOf(t, r.log.readings(), "22") // the first pass read 22 with its stored token
+		r.setSources(githubmeter.Sources{Apps: apps})
+		sleepUntil(start.Add(minutes(75, 0)))
+		cancel()
+		<-done
+		var got []pass
+		for _, logged := range r.log.readings() {
+			if logged.InstallationID == "11" {
+				got = append(got, pass{at: logged.Time.Sub(start), beforeReset: logged.BeforeReset})
+			}
+		}
+		want := []pass{{at: minutes(10, 0)}, {at: minutes(20, 0)}, {at: minutes(30, 0)}, {at: minutes(40, 0)},
+			{at: minutes(50, 0)}, {at: minutes(59, 15), beforeReset: true}, {at: minutes(69, 15)}}
+		if !slices.Equal(got, want) {
+			t.Errorf("the passes ran at %v; want %v, with no pass for the unlisted installation's reset", got, want)
+		}
+		if repeated {
+			t.Error("the meter ran passes back to back after the unlisted installation's reset entered its last minute")
+		}
+	})
 }
 
 // TestNoCallIsLostAtAReset: on the bubble's clock, which the stand shares, the stand begins an

@@ -542,16 +542,16 @@ func (s *server) readSelf(w http.ResponseWriter, r *http.Request, id string) {
 		LeaseExpiresAt: enr.LeaseExpires,
 		Operator:       enr.Operator,
 		Slot:           strPtr(enr.Slot),
-		Projects:       nonNilProjects(enr.Projects),
+		Projects:       nonNil(enr.Projects),
 	})
 }
 
-// nonNilProjects is projects, or an empty list for none, so the answer always carries an array.
-func nonNilProjects(projects []string) []string {
-	if projects == nil {
+// nonNil is values, or an empty list for none, so the answer always carries an array.
+func nonNil(values []string) []string {
+	if values == nil {
 		return []string{}
 	}
-	return projects
+	return values
 }
 
 func derefOr(s *string, def string) string {

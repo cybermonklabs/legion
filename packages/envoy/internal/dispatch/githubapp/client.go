@@ -1362,6 +1362,17 @@ func (c *Client) OwnWrites(installationID int64) (core, graphql map[string]int) 
 	return c.rate.OwnWrites(strconv.FormatInt(installationID, 10))
 }
 
+// OwnCounts is the calls and content writes on both of installationID's counters in one snapshot
+// (githubrate.Counter.OwnCounts), so neither a reset nor a counted write can separate them.
+// Every Own and OwnWrites map is empty, never nil, for a client built without a Counter.
+func (c *Client) OwnCounts(installationID int64) (core, graphql githubrate.Bucket) {
+	if c == nil || c.rate == nil {
+		return githubrate.Bucket{Own: map[string]int{}, OwnWrites: map[string]int{}},
+			githubrate.Bucket{Own: map[string]int{}, OwnWrites: map[string]int{}}
+	}
+	return c.rate.OwnCounts(strconv.FormatInt(installationID, 10))
+}
+
 // SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation
 // id's tokens with, as the client's Counter noted it from GitHub's answer
 // (githubrate.Counter.SecondaryUntil), and the zero time when none was or the client has no

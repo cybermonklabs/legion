@@ -43,7 +43,7 @@ type PrivateUpstream struct {
 // destination is one private destination as the proxy holds it: the setting's entry, the
 // transport every request to its bound host goes out on and nothing else does, and carrier, what
 // serveBound hands that transport through: the transport itself, or, for one of GitHub's API hosts
-// (gitHubHost), the transport under the meter's count (githubmeter.Meter.AirlockTransport), as
+// (gitHubHost), the transport under the meter's count (githubmeter.Meter.Transport), as
 // gitHubUpstream counts the proxy's own transport.
 type destination struct {
 	upstream  PrivateUpstream
@@ -78,7 +78,7 @@ func (s *Server) setPrivateUpstreams(upstreams []PrivateUpstream, meter *githubm
 		}
 		d.carrier = d.transport
 		if s.gitHubHost(upstream.Host) {
-			d.carrier = meter.AirlockTransport(d.transport)
+			d.carrier = meter.Transport(d.transport)
 		}
 		if s.destinations == nil {
 			s.destinations = map[string]*destination{}

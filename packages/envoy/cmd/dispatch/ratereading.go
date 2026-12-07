@@ -377,8 +377,10 @@ func (r *rateReading) read(ctx context.Context, installation int64, reading *git
 	accepted, conflict = r.client.RateBucket(installation, githubrate.GraphQL, graphql)
 	githubrate.WriteConflict(r.log, reading, githubrate.GraphQL, &graphql, conflict)
 	graphql = accepted
-	core.Own, graphql.Own = r.client.OwnCalls(installation)
-	core.OwnWrites, graphql.OwnWrites = r.client.OwnWrites(installation)
+	// One snapshot keeps calls and writes together across resets and concurrent calls.
+	ownCore, ownGraphQL := r.client.OwnCounts(installation)
+	core.Own, core.OwnWrites = ownCore.Own, ownCore.OwnWrites
+	graphql.Own, graphql.OwnWrites = ownGraphQL.Own, ownGraphQL.OwnWrites
 	if at := r.clock.Now(); !at.Before(core.Reset) || !at.Before(graphql.Reset) {
 		return core, graphql, errors.New("a counter reset before its own-call snapshot; the reading spans two rate windows")
 	}

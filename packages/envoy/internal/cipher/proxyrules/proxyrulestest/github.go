@@ -8,7 +8,6 @@ package proxyrulestest
 
 import (
 	"bufio"
-	"bytes"
 	"crypto"
 	"crypto/rsa"
 	"crypto/sha256"
@@ -21,6 +20,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,9 +39,9 @@ type GitHubOptions struct {
 	// for a stand that serves several Apps, as one GitHub does: GET /app/installations answers,
 	// and POST /app/installations/{id}/access_tokens mints for, the installations of the App
 	// whose JWT names it as its issuer (iss), and Installations to a call whose JWT names no App
-	// here and to a call with no JWT, so a stand given Installations alone answers as it always
-	// has. A token of one of these installations carries its installation id, since two Apps may
-	// be installed on one owner.
+	// here and to a call with no JWT, so a stand given Installations alone answers every call
+	// from Installations, whatever App its JWT names. A token of one of these installations
+	// carries its installation id, since two Apps may be installed on one owner.
 	AppInstallations map[string]map[string]int64
 	// Clock is the clock the stand keeps its rate-limit windows by, and nil is the wall clock. A
 	// test that moves a fake clock past a reset gives the stand that same clock.
@@ -446,7 +446,7 @@ func (g *GitHubStand) AnswerCipherd(w http.ResponseWriter, _ *http.Request, seen
 	return true
 }
 
-// serve answers one call, held whole (bufferedAnswer) until the stand has read what GitHub would
+// serve answers one call, held whole in a recorder until the stand has read what GitHub would
 // count of it: a token request counts as a mint of its installation, and a call made with a token
 // the stand minted, read before the route answers since a revoke forgets that token, is counted
 // on its installation's window with the limit headers of that window, unless it is a 304 or GET
@@ -465,13 +465,13 @@ func (g *GitHubStand) serve(w http.ResponseWriter, seen Request, cipherd bool) {
 		resource = githubrate.GraphQL
 	}
 	call := GitHubCall{Method: seen.Method, Path: seen.Path, Resource: resource, Write: githubrate.ContentWrite(seen.Method, seen.Path, []byte(seen.Body)), Cipherd: cipherd}
-	answer := &bufferedAnswer{header: http.Header{}}
-	answer.header.Set("Content-Type", "application/json")
+	answer := httptest.NewRecorder()
+	answer.Header().Set("Content-Type", "application/json")
 	switch {
 	case installation != "" && g.holding():
 		window := g.countCall(installation, call, route.name != "rate-limit")
-		writeLimitHeaders(answer.header, window, resource)
-		answer.header.Set("Retry-After", "60")
+		writeLimitHeaders(answer.Header(), window, resource)
+		answer.Header().Set("Retry-After", "60")
 		answer.WriteHeader(http.StatusTooManyRequests)
 		_, _ = answer.Write([]byte("{}\n"))
 	case route.name == "rate-limit" && installation == "":
@@ -479,24 +479,24 @@ func (g *GitHubStand) serve(w http.ResponseWriter, seen Request, cipherd bool) {
 		_ = json.NewEncoder(answer).Encode(map[string]string{"message": "Bad credentials"})
 	case route.name == "rate-limit":
 		window := g.countCall(installation, call, false)
-		writeLimitHeaders(answer.header, window, githubrate.Core)
+		writeLimitHeaders(answer.Header(), window, githubrate.Core)
 		_ = json.NewEncoder(answer).Encode(rateLimitsOf(window))
 	default:
 		g.answerRoute(answer, seen, route)
-		if g.options.ETags && seen.Method == http.MethodGet && answer.status() == http.StatusOK {
-			etag := etagOf(answer.body.Bytes())
-			answer.header.Set("ETag", etag)
+		if g.options.ETags && seen.Method == http.MethodGet && answer.Code == http.StatusOK {
+			etag := etagOf(answer.Body.Bytes())
+			answer.Header().Set("ETag", etag)
 			if etagNamed(seen.Header.Get("If-None-Match"), etag) {
-				answer.code = http.StatusNotModified
-				answer.body.Reset()
+				answer.Code = http.StatusNotModified
+				answer.Body.Reset()
 			}
 		}
 		if installation != "" {
-			window := g.countCall(installation, call, answer.status() != http.StatusNotModified)
-			writeLimitHeaders(answer.header, window, resource)
+			window := g.countCall(installation, call, answer.Code != http.StatusNotModified)
+			writeLimitHeaders(answer.Header(), window, resource)
 		}
 	}
-	answer.send(w)
+	send(w, answer)
 }
 
 // answerRoute is the answer of one of the routes whose answer does not depend on the counts.
@@ -1287,41 +1287,14 @@ func etagNamed(ifNoneMatch, etag string) bool {
 	return false
 }
 
-// bufferedAnswer is an answer held whole before any of it is sent, so the stand reads its status
-// and body - for the ETag of a GET and whether a 304 is counted - and adds the limit headers of
-// the window the call was counted in after the route has answered.
-type bufferedAnswer struct {
-	header http.Header
-	code   int
-	body   bytes.Buffer
-}
-
-func (a *bufferedAnswer) Header() http.Header { return a.header }
-
-func (a *bufferedAnswer) WriteHeader(code int) {
-	if a.code == 0 {
-		a.code = code
-	}
-}
-
-func (a *bufferedAnswer) Write(p []byte) (int, error) {
-	a.WriteHeader(http.StatusOK)
-	return a.body.Write(p)
-}
-
-func (a *bufferedAnswer) status() int {
-	if a.code == 0 {
-		return http.StatusOK
-	}
-	return a.code
-}
-
-// send writes the answer to w: its headers, its status and its body, which a 204 and a 304 do not
-// carry.
-func (a *bufferedAnswer) send(w http.ResponseWriter) {
-	maps.Copy(w.Header(), a.header)
-	w.WriteHeader(a.status())
-	if a.body.Len() > 0 {
-		_, _ = w.Write(a.body.Bytes())
+// send writes answer to w: its headers, its status and its body, which a 204 and a 304 do not
+// carry. serve holds each answer whole in a recorder first, so the stand reads its status and
+// body - for the ETag of a GET and whether a 304 is counted - and adds the limit headers of the
+// window the call was counted in after the route has answered.
+func send(w http.ResponseWriter, answer *httptest.ResponseRecorder) {
+	maps.Copy(w.Header(), answer.Header())
+	w.WriteHeader(answer.Code)
+	if answer.Body.Len() > 0 {
+		_, _ = w.Write(answer.Body.Bytes())
 	}
 }

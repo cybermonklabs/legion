@@ -259,8 +259,8 @@ type Options struct {
 	// and the App's JSON Web Token. An empty value uses api.github.com. A local stack can
 	// name its stand-in with BROKER_AIRLOCK_TEST_GITHUB_API_HOST.
 	GitHubAPIHost string
-	// GitHubMeter is the process's meter of its GitHub calls (githubmeter), whose
-	// AirlockTransport is the transport every request to GitHub's API hosts (GitHubAPIHost and
+	// GitHubMeter is the process's meter of its GitHub calls (githubmeter), whose Transport over
+	// upstream is the transport every request to GitHub's API hosts (GitHubAPIHost and
 	// uploads.github.com) goes out on, below every other transport of serveBound's chain, each
 	// under its consumer, airlock:<the name it is carried under>:<its grant's runner>; the one just
 	// above it is a write's deadline check (epochWriteTransport), which sends nothing past the
@@ -342,8 +342,8 @@ type Server struct {
 	upstream *http.Transport
 	forward  *http.Transport
 	// gitHubUpstream carries every request to GitHub's API hosts (gitHubHost): upstream under
-	// Options.GitHubMeter's AirlockTransport, which counts each call by its consumer, and upstream
-	// itself where the proxy was given no meter (New).
+	// Options.GitHubMeter's Transport, which counts each call by its consumer, and upstream itself
+	// where the proxy was given no meter (New).
 	gitHubUpstream http.RoundTripper
 	// githubCache is shared by every connection and stream, after the credential swap.
 	githubCache githubConditionalCache
@@ -493,11 +493,12 @@ func New(o Options) *Server {
 		MaxIdleConnsPerHost: upstreamIdleConns,
 		IdleConnTimeout:     upstreamIdleTimeout,
 	}
-	// The transport to GitHub's API hosts, the meter's (githubmeter.Meter.AirlockTransport, the
-	// one place it is built) over upstream, so its counter sits below every other transport of
-	// serveBound's chain: it reads GitHub's own 304, which it counts no call for, and never an
-	// answer githubConditionalTransport serves from its store. A nil meter answers upstream.
-	s.gitHubUpstream = o.GitHubMeter.AirlockTransport(s.upstream)
+	// The transport to GitHub's API hosts, the meter's (githubmeter.Meter.Transport) over upstream,
+	// below every other transport of the airlock's chain to GitHub, so its counter reads GitHub's
+	// own 304, which it counts no call for, and never an answer githubConditionalTransport serves
+	// from its store. Each call carries its consumer on its context (githubrate.WithCaller). A nil
+	// meter answers upstream.
+	s.gitHubUpstream = o.GitHubMeter.Transport(s.upstream)
 	// The transport an absolute-URL request is forwarded on, built here rather than cloned from
 	// upstream so that nothing of upstream's can make it speak HTTP/2: dialled by dialForwarded,
 	// which writes the line of each socket it opens, with upstream's TLS configuration, keeping

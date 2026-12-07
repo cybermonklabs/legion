@@ -11,12 +11,14 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/epochfence"
@@ -27,8 +29,10 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secrets"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 // wireLegionEpochRaised is POST /v1/legion-epoch/raise's answer as a daemon reads it.
@@ -148,6 +152,77 @@ func TestTheRaiseRouteRefusesAPersonAndAMalformedEpoch(t *testing.T) {
 	if refusal := decode[wireError](t, body); status != http.StatusConflict || refusal.Code != "STALE_EPOCH" ||
 		!strings.Contains(refusal.Error, "INFRA/4") || !strings.Contains(refusal.Error, "epoch 5") {
 		t.Errorf("a raise to INFRA/4 over the fence at 5 = %d %s; want 409 STALE_EPOCH naming INFRA/4 and the fence's epoch 5", status, body)
+	}
+}
+
+// TestARaiseWhoseCallerEndedIsCountedCancelled: a raise to INFRA/6 whose caller goes away while
+// its transaction waits on the fence row a test transaction holds FOR UPDATE, or while its drain
+// waits on the writes table a test transaction holds, is answered 503 REQUEST_ENDED and counted
+// cancelled in broker_answers_total, as every route counts a caller that went away. The machine's
+// store is a pool of one connection, so the row watches that backend wait on the lock
+// (lockwaittest.Waiting) before it cancels.
+//
+// The named control: answer a raise's and a drain's error as before, whatever the request's
+// context, and both rows are 500 INTERNAL, counted failed.
+func TestARaiseWhoseCallerEndedIsCountedCancelled(t *testing.T) {
+	t.Parallel()
+	for _, stage := range []string{"raise", "drain"} {
+		t.Run(stage, func(t *testing.T) {
+			t.Parallel()
+			var pid uint32
+			ts := newTestServerWith(t, func(d *api.Deps) {
+				config := d.Machine.Store.Pool.Config()
+				config.MaxConns, config.MinConns = 1, 0
+				pool, err := pgxpool.NewWithConfig(testwait.Context(t), config)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(pool.Close)
+				if err := pool.QueryRow(testwait.Context(t), `select pg_backend_pid()`).Scan(&pid); err != nil {
+					t.Fatal(err)
+				}
+				d.Machine.Store = &store.Store{Pool: pool}
+			})
+			ts.raised(t, daemonAccount, "INFRA/5")
+			holder, err := ts.Store.Pool.Begin(testwait.Context(t))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(context.Background())
+			statement, args := `select 1 from legion_epoch_fences where account = $1 and project = 'INFRA' for update`, []any{epochfence.Account(daemonAccount)}
+			if stage == "drain" {
+				statement, args = `lock table legion_epoch_writes in access exclusive mode`, nil
+			}
+			if _, err := holder.Exec(testwait.Context(t), statement, args...); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(testwait.Context(t))
+			defer cancel()
+			request := httptest.NewRequest(http.MethodPost, ts.URL+"/v1/legion-epoch/raise", nil).WithContext(ctx)
+			request.Header.Set("Authorization", "Bearer "+ts.accountToken(t, daemonAccount, "", time.Hour))
+			request.Header.Set(epochfence.Header, "INFRA/6")
+			got, done := httptest.NewRecorder(), make(chan struct{})
+			go func() {
+				defer close(done)
+				ts.handler.ServeHTTP(got, request)
+			}()
+			testwait.Until(t, "the "+stage+" backend to wait on the held lock", func() (bool, bool) {
+				var waiting bool
+				if err := holder.QueryRow(testwait.Context(t), `select exists (select 1 from pg_stat_activity where pid = $1 and `+lockwaittest.Waiting+`)`, pid).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				return waiting, waiting
+			})
+			cancel()
+			testwait.Receive(t, "the cancelled "+stage+" to finish", done)
+			const cancelled, failed = `outcome="cancelled",code="HTTP_503",caller_class="service"`, `outcome="failed",code="HTTP_500",caller_class="service"`
+			if n := ts.endedCounted(t, "service", cancelled); n != 1 {
+				t.Errorf("broker_answers_total{%s} = %d and {%s} = %d, want 1 and 0 for the %s its caller ended", cancelled, n, failed, ts.answersCounted(t, failed), stage)
+			}
+			if got.Code != http.StatusServiceUnavailable || decode[wireError](t, got.Body.Bytes()).Code != "REQUEST_ENDED" {
+				t.Errorf("the %s its caller ended = %d %s, want 503 REQUEST_ENDED", stage, got.Code, got.Body.String())
+			}
+		})
 	}
 }
 
@@ -630,7 +705,7 @@ func TestARequestMadeWithAnEpochStoresItOnItsGrant(t *testing.T) {
 			}
 			return conn
 		}
-		account, _ := epochfence.Account(daemonAccount)
+		account := epochfence.Account(daemonAccount)
 		atFive := connectionOf(t, "INFRA/5")
 		if want := (epochfence.Epoch{Project: "INFRA", Value: 5}); atFive.Account != account || atFive.Epoch == nil || *atFive.Epoch != want {
 			t.Errorf("the connection of the grant at INFRA/5 carries account %q and epoch %v, want %q and %v", atFive.Account, atFive.Epoch, account, want)

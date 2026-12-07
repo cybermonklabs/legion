@@ -5,11 +5,11 @@
 // serves (githubrate.Write).
 //
 // The minters register each token they mint or read (Register) and count each token request that
-// may have reached GitHub (Minted); the airlock's transport to GitHub's API hosts is built on
-// AirlockTransport, and cipherd's own calls with an installation token, a minter's give-back among
-// them, go out on Transport under the consumer Cipherd. Every token the airlock puts into a request
-// comes from one of those minters in the same process, and no table keeps a minted token, so the
-// Counter knows every token the process sends.
+// may have reached GitHub (Minted); the airlock's transport to GitHub's API hosts and cipherd's own
+// calls with an installation token, a minter's give-back among them, go out on Transport, the
+// airlock's under each call's consumer and cipherd's under the consumer Cipherd. Every token the
+// airlock puts into a request comes from one of those minters in the same process, and no table
+// keeps a minted token, so the Counter knows every token the process sends.
 //
 // Run reads every githubrate.Interval and in the last minute before each reset its Counter holds
 // (githubrate.Next), whichever the airlock's calls or its own readings taught it, until its context
@@ -130,8 +130,7 @@ type StoredInstallation struct {
 
 // Meter is one cipherd process's meter of its GitHub calls: its Counter, what it holds of each
 // installation from line to line, and its incarnation. Its methods are safe for concurrent use.
-// A nil Meter counts nothing: Register and Minted do nothing, and Transport and AirlockTransport
-// answer their base.
+// A nil Meter counts nothing: Register and Minted do nothing, and Transport answers its base.
 type Meter struct {
 	base        string
 	sources     func(context.Context) (Sources, error)
@@ -257,23 +256,15 @@ func (m *Meter) Minted(installation string) {
 	h.mints++
 }
 
-// Transport is base counting through the meter's Counter (githubrate.Counter.Transport): the
-// transport cipherd's own calls with an installation token go out on, under the consumer Cipherd
-// on their context.
+// Transport is base counting through the meter's Counter (githubrate.Counter.Transport), under the
+// consumer each call carries on its context (githubrate.WithCaller): the transport cipherd's own
+// calls with an installation token go out on, under the consumer Cipherd, and the airlock's
+// transport to GitHub's API hosts, under each call's airlock consumer.
 func (m *Meter) Transport(base http.RoundTripper) http.RoundTripper {
 	if m == nil {
 		return base
 	}
 	return m.counter.Transport(base)
-}
-
-// AirlockTransport is the airlock's transport to GitHub's API hosts, the one place it is built:
-// Transport over base, the airlock's upstream, below every other transport of the airlock's chain
-// to GitHub, so the Counter sees GitHub's own 304, which it does not count, and never an answer
-// the airlock's conditional store serves. Each call carries its consumer on its context
-// (githubrate.WithCaller).
-func (m *Meter) AirlockTransport(base http.RoundTripper) http.RoundTripper {
-	return m.Transport(base)
 }
 
 // Run reads every installation every githubrate.Interval and in the last minute before each reset
@@ -351,15 +342,18 @@ func (m *Meter) next(now time.Time) time.Time {
 	return at
 }
 
-// unread is each reset ahead of now that the Counter holds of an installation the meter holds,
-// but one a line was written in the last minute before: a reset less than githubrate.Interval
-// after the one marked is that window's, drifted, since the next window of a counter resets an
-// hour after the last ended.
+// unread is each reset ahead of now of an installation a pass writes a line for, but one a line
+// was written in the last minute before: a reset less than githubrate.Interval after the one
+// marked is that window's, drifted, since the next window of a counter resets an hour after the
+// last ended.
 func (m *Meter) unread(now time.Time) []time.Time {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var resets []time.Time
 	for installation, h := range m.held {
+		if _, listed := m.listed[installation]; !listed && !h.served {
+			continue
+		}
 		core, graphql := m.counter.Resets(installation)
 		for i, reset := range [2]time.Time{core, graphql} {
 			if reset.IsZero() || !reset.After(now) {

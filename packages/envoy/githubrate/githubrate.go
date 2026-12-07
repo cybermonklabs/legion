@@ -270,14 +270,10 @@ func contentWrite(request *http.Request) (*http.Request, bool) {
 		// No token the Counter can have registered, so no count reads the answer.
 		return request, true
 	}
-	body := request.Body
-	head, err := io.ReadAll(io.LimitReader(body, GraphQLPeek))
+	head, body, err := peek(request.Body, GraphQLPeek)
 	sent := new(http.Request)
 	*sent = *request
-	sent.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), body), body}
+	sent.Body = body
 	if err != nil {
 		return sent, true
 	}
@@ -325,15 +321,23 @@ func peekBody(response *http.Response) []byte {
 	if response.Body == nil {
 		return nil
 	}
-	head, err := io.ReadAll(io.LimitReader(response.Body, limitPeek))
-	response.Body = struct {
-		io.Reader
-		io.Closer
-	}{io.MultiReader(bytes.NewReader(head), response.Body), response.Body}
+	head, body, err := peek(response.Body, limitPeek)
+	response.Body = body
 	if err != nil {
 		return nil
 	}
 	return head
+}
+
+// peek reads at most limit bytes of body and answers them (head), a body that gives those bytes
+// and then the rest of body and closes body, so a caller can still send or read all of it, and the
+// read's error.
+func peek(body io.ReadCloser, limit int64) (head []byte, rebuilt io.ReadCloser, err error) {
+	head, err = io.ReadAll(io.LimitReader(body, limit))
+	return head, struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(head), body), body}, err
 }
 
 // SecondaryUntil is the end of the latest secondary limit GitHub answered one of installation's
@@ -498,14 +502,8 @@ func (c *Counter) Own(installation string) (core, graphql map[string]int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	return c.own(installation, Core, now), c.own(installation, GraphQL, now)
-}
-
-func (c *Counter) own(installation, counter string, now time.Time) map[string]int {
-	if counts := c.live(window{installation: installation, counter: counter}, now); counts != nil {
-		return maps.Clone(counts.byKind)
-	}
-	return map[string]int{}
+	return own(c.live(window{installation: installation, counter: Core}, now), calls),
+		own(c.live(window{installation: installation, counter: GraphQL}, now), calls)
 }
 
 // OwnWrites is installation's content writes on each counter by caller kind in its established
@@ -515,15 +513,45 @@ func (c *Counter) OwnWrites(installation string) (core, graphql map[string]int) 
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
-	return c.ownWrites(installation, Core, now), c.ownWrites(installation, GraphQL, now)
+	return own(c.live(window{installation: installation, counter: Core}, now), writes),
+		own(c.live(window{installation: installation, counter: GraphQL}, now), writes)
 }
 
-func (c *Counter) ownWrites(installation, counter string, now time.Time) map[string]int {
-	if counts := c.live(window{installation: installation, counter: counter}, now); counts != nil {
-		return maps.Clone(counts.writes)
-	}
-	return map[string]int{}
+// OwnCounts is one snapshot of installation's calls and content writes, by caller kind, on core
+// and GraphQL: all four maps are read under one lock at one moment, so a reset or a counted write
+// cannot put the writes in a different window from the calls. Every map is empty, never nil,
+// where that counter has no live counts. It fills Own, OwnWrites and OwnReset alone.
+func (c *Counter) OwnCounts(installation string) (core, graphql Bucket) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	return ownCounts(c.live(window{installation: installation, counter: Core}, now)),
+		ownCounts(c.live(window{installation: installation, counter: GraphQL}, now))
 }
+
+// ownCounts is a live window's calls and writes for OwnCounts and Fill. The caller holds c.mu.
+func ownCounts(counts *counted) Bucket {
+	b := Bucket{Own: own(counts, calls), OwnWrites: own(counts, writes)}
+	if len(b.Own) > 0 {
+		b.OwnReset = counts.reset
+	}
+	return b
+}
+
+// own is a copy of what pick takes of counts, a window that still counts: its calls (calls) or the
+// content writes among them (writes). It is empty, never nil, for nil, a window that no longer
+// counts or none. The caller holds c.mu.
+func own(counts *counted, pick func(*counted) map[string]int) map[string]int {
+	if counts == nil {
+		return map[string]int{}
+	}
+	return maps.Clone(pick(counts))
+}
+
+// calls and writes are what own takes of a window: its calls by caller kind, and the content
+// writes among them.
+func calls(counts *counted) map[string]int  { return counts.byKind }
+func writes(counts *counted) map[string]int { return counts.writes }
 
 // Resets is the reset of installation's core and GraphQL windows the Counter holds, as GitHub's
 // answers to the counted calls and the readings it observed (Observe) named them, and the zero
@@ -606,10 +634,8 @@ func (c *Counter) Fill(installation string, r *Reading) {
 // fill is Fill of one counter. The caller holds c.mu.
 func (c *Counter) fill(key window, b *Bucket, now time.Time) {
 	b.Ended = c.takeEnded(key, now)
-	b.Own, b.OwnWrites, b.OwnReset = map[string]int{}, map[string]int{}, time.Time{}
-	if counts := c.live(key, now); counts != nil && len(counts.byKind) > 0 {
-		b.Own, b.OwnWrites, b.OwnReset = maps.Clone(counts.byKind), maps.Clone(counts.writes), counts.reset
-	}
+	counts := ownCounts(c.live(key, now))
+	b.Own, b.OwnWrites, b.OwnReset = counts.Own, counts.OwnWrites, counts.OwnReset
 }
 
 // Bucket is one counter of one installation as a reading reads it: GitHub's used count, limit and

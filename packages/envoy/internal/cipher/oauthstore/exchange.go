@@ -629,7 +629,7 @@ func (s *Store) RegisterPodSession(ctx context.Context, registrar, podUID, sessi
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	txCtx := WithTx(ctx, tx)
-	err = epochfence.Check(txCtx, s.db(txCtx), fenceAccount(registrar), epoch)
+	err = epochfence.Check(txCtx, s.db(txCtx), epochfence.Account(registrar), epoch)
 	if err == nil {
 		err = s.bindPodSessionName(txCtx, registrar, session)
 	}
@@ -901,7 +901,7 @@ func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessio
 		return 0, fmt.Errorf("release the pod session names: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	err = epochfence.Check(ctx, tx, fenceAccount(registrar), epoch)
+	err = epochfence.Check(ctx, tx, epochfence.Account(registrar), epoch)
 	if err == nil && len(names) > 0 {
 		_, err = tx.Exec(ctx, `update oauth_pod_sessions set released_at = now()
 			where registrar = $1 and session = any($2) and expires_at > now() and released_at is null`, registrar, names)
@@ -917,14 +917,6 @@ func (s *Store) ReleasePodSessions(ctx context.Context, registrar string, sessio
 		return 0, fmt.Errorf("release the pod session names: %w", err)
 	}
 	return released, nil
-}
-
-// fenceAccount is the Legion epoch fence's account of registrar, the login account of a
-// registration or a release (epochfence.Account): "" for one that is no ServiceAccount, whose
-// epoch the fence does not check.
-func fenceAccount(registrar string) string {
-	account, _ := epochfence.Account(registrar)
-	return account
 }
 
 // SetTokenExchangeCustomJWT remembers a subject token's jti until exp plus jtiRetentionMargin and

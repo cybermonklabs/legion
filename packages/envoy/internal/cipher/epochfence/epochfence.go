@@ -13,9 +13,9 @@
 // still written and the fence still holds its epoch (Renew), GitHub's status line ends it (End),
 // and a raise waits for each write of a lower epoch to end before it answers (Drain).
 //
-// It imports only pgx and internal/contracts, so each package whose transaction makes a fenced
-// write can import it; the revocation a raise makes is the request machine's, which it reaches
-// through Revoker.
+// It imports only pgx, internal/contracts and oauthwire (which imports only the standard library
+// and internal/contracts), so each package whose transaction makes a fenced write can import it;
+// the revocation a raise makes is the request machine's, which it reaches through Revoker.
 package epochfence
 
 import (
@@ -29,6 +29,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
@@ -92,25 +93,21 @@ func FromHeader(h http.Header) (*Epoch, error) {
 	return nil, fmt.Errorf("%w; got %d field lines", ErrInput, len(values))
 }
 
-// serviceAccountPrefix opens every Kubernetes ServiceAccount subject,
-// system:serviceaccount:<namespace>:<name>.
-const serviceAccountPrefix = "system:serviceaccount:"
-
 // Account is the fence's account of a login's subject: <namespace>/<name> of the Kubernetes
 // ServiceAccount system:serviceaccount:<namespace>:<name>, with neither part empty nor holding a
-// colon or a slash. Any other subject, a person's machine login's among them, gives false: that
+// colon or a slash. Any other subject, a person's machine login's among them, gives "": that
 // login's writes are served as before. Every fenced route and the raise take the account from this
 // one function, so one daemon's writes and its raise meet one row.
-func Account(subject string) (string, bool) {
-	rest, ok := strings.CutPrefix(subject, serviceAccountPrefix)
+func Account(subject string) string {
+	rest, ok := strings.CutPrefix(subject, oauthwire.AccountSubjectPrefix)
 	if !ok {
-		return "", false
+		return ""
 	}
 	namespace, name, ok := strings.Cut(rest, ":")
 	if !ok || !accountPart(namespace) || !accountPart(name) {
-		return "", false
+		return ""
 	}
-	return namespace + "/" + name, true
+	return namespace + "/" + name
 }
 
 // accountPart reports whether part can be one half of an account: not empty, with no colon and no
@@ -122,7 +119,7 @@ func accountPart(part string) bool {
 // Subject is the ServiceAccount subject whose account is account: Account's inverse, for a store
 // that reads an account's rows by the launcher login subject it stored.
 func Subject(account string) string {
-	return serviceAccountPrefix + strings.Replace(account, "/", ":", 1)
+	return oauthwire.AccountSubjectPrefix + strings.Replace(account, "/", ":", 1)
 }
 
 // The codes of a Refusal.

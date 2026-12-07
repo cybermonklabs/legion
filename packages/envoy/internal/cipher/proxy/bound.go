@@ -18,6 +18,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1217,7 +1218,7 @@ func (s *Server) registerEpochWrite(w http.ResponseWriter, r *http.Request, info
 	return &epochWrite{
 		s: s, grant: info.grant, id: registration.ID, deadline: start.Add(epochfence.CutAfter), stopped: make(chan struct{}),
 		why: &cutCall{http.StatusGatewayTimeout, codeEpochWriteCut, "this write of Legion epoch " + info.grant.Epoch.String() +
-			" was cut at its deadline, 10 s after its registration or its last renewal, before its service answered: it may have reached the service, so whether it took effect there is unknown"},
+			" was cut at its deadline, " + strconv.Itoa(int(epochfence.CutAfter/time.Second)) + " s after its registration or its last renewal, before its service answered: it may have reached the service, so whether it took effect there is unknown"},
 	}, true
 }
 

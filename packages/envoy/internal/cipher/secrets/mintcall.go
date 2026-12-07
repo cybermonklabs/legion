@@ -125,6 +125,10 @@ func answeredStatus(err error) int {
 	return 0
 }
 
+// upstreamGitHub is the upstream every GitHub call of a minter names in its errors (mintCall's
+// who), which answerLimit reads GitHub's answers by.
+const upstreamGitHub = "GitHub"
+
 // answerLimit reads an answer of a status the call did not want by who answered it (mintCall's
 // who): whether it is a rate limit, and the wait it names before the next attempt, read against
 // now, and whether it names one. GitHub's answer, to any of the three GitHub calls, is read by
@@ -136,7 +140,7 @@ func answeredStatus(err error) int {
 // Anthropic's, is a rate limit by that upstream's own reasons (upstreamRateLimited), and its wait
 // is serverWait's.
 func answerLimit(who string, response *http.Response, body []byte, now time.Time) (limited bool, wait time.Duration, named bool) {
-	if who == "GitHub" {
+	if who == upstreamGitHub {
 		kind, limitWait := githubrate.ClassifyLimit(response.StatusCode, response.Header, body, now)
 		if kind != githubrate.NoLimit {
 			return true, min(limitWait, serverwait.MaxWait), true
@@ -172,6 +176,21 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 	return 0, false
 }
 
+// mintHooks is what a mintCall tells its caller of its attempts besides its answer; the zero value
+// tells nothing. answered, where it is not nil, is called with each attempt's answer that came
+// with the wanted status but could not be read whole, cut off part of the way or past the call's
+// limit, and that attempt's error, before the call is sent again or answers: the upstream did what
+// was asked, and a call that makes something, as a token request does, gives back what that
+// answer made, which the next attempt's answer would otherwise leave behind
+// (GitHubApp.giveBackHook). attempted, where it is not nil, is called for each attempt that may
+// have reached the upstream, every one but an attempt known to have failed before a connection
+// (mintTransportError.sent), as a token request counts each attempt that may have made GitHub
+// count it (GitHubApp.installationToken).
+type mintHooks struct {
+	answered  func([]byte, error)
+	attempted func()
+}
+
 // mintCall sends request with client (ownClient, the minters' own, when nil) and reads at most
 // limit bytes of its answer, attempting it again as mint's Retry allows: classify decides which
 // failures are retried, and mintRetry.again how long the call waits first and whether it may.
@@ -187,20 +206,12 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 // carried, so a failed call is named by its class alone (TransportFailure). A status other than
 // want is a *mintStatusError, returned with the body, so a caller can read the upstream's own
 // reason from it; an answer whose body was read in part, or past limit, is returned with as much
-// of it as was read; every other failure wraps ErrMintUpstream. answered, where it is not nil,
-// is called with each attempt's answer that came with want but could not be read whole, cut off
-// part of the way or past limit, and that attempt's error, before the call is sent again or
-// answers: the upstream did what was asked, and a call that makes something, as a token request
-// does, gives back what that answer made, which the next attempt's answer would otherwise leave
-// behind (GitHubApp.giveBackHook). attempted, where it is not nil, is called for each attempt
-// that may have reached the upstream, every one but an attempt known to have failed before a
-// connection (mintTransportError.sent), as a token request counts each attempt that may have
-// made GitHub count it (GitHubApp.installationToken). The error of a failed call is its last
-// attempt's, and carries the number of attempts made (MintAttempts). The first attempt is made
-// whatever time the caller's deadline leaves, and a deadline that ends it fails the call as
-// upstream; a retry is made only when that deadline leaves its wait and a whole attempt after it
-// (retryFits).
-func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, answered func([]byte, error), attempted func()) ([]byte, error) {
+// of it as was read; every other failure wraps ErrMintUpstream. hooks tells the caller of its
+// attempts (mintHooks). The error of a failed call is its last attempt's, and carries the number
+// of attempts made (MintAttempts). The first attempt is made whatever time the caller's deadline
+// leaves, and a deadline that ends it fails the call as upstream; a retry is made only when that
+// deadline leaves its wait and a whole attempt after it (retryFits).
+func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, hooks mintHooks) ([]byte, error) {
 	if client == nil {
 		client = ownClient
 	}
@@ -212,14 +223,14 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 		mint.count(outcome, attempt)
 		var transport *mintTransportError
 		failedBeforeConnection := errors.As(err, &transport) && !transport.sent
-		if attempted != nil && !failedBeforeConnection {
-			attempted()
+		if hooks.attempted != nil && !failedBeforeConnection {
+			hooks.attempted()
 		}
 		if err == nil {
 			return body, nil
 		}
-		if answered != nil && answeredStatus(err) == want {
-			answered(body, err)
+		if hooks.answered != nil && answeredStatus(err) == want {
+			hooks.answered(body, err)
 		}
 		served := transport != nil && transport.sent
 		if !retry || !resendable || served && !resendLost || !mint.again(ctx, attempt, err) {

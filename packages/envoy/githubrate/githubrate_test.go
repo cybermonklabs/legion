@@ -1087,6 +1087,51 @@ func TestTheCounterCountsContentWritesByKind(t *testing.T) {
 	})
 }
 
+// TestOwnCountsKeepsCallsAndWritesInOneWindow: the clock crosses the reset at its second read.
+// One snapshot reads that clock once and returns both counters' calls and writes together;
+// separate OwnWrites and Own reads would return old writes beside empty calls. The next snapshot
+// is at the reset and returns neither. The returned maps belong to the caller, not the Counter.
+func TestOwnCountsKeepsCallsAndWritesInOneWindow(t *testing.T) {
+	reset := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	reads := 0
+	counter := NewCounterWithClock(func() time.Time {
+		reads++
+		if reads == 1 {
+			return reset.Add(-time.Nanosecond)
+		}
+		return reset
+	})
+	for _, resource := range []string{Core, GraphQL} {
+		counter.counts[window{installation: "101", counter: resource}] = &counted{
+			reset: reset, byKind: map[string]int{"writer": 2}, writes: map[string]int{"writer": 1},
+		}
+	}
+	core, graphQL := counter.OwnCounts("101")
+	for _, bucket := range []Bucket{core, graphQL} {
+		wantCounts(t, "the calls before the reset", bucket.Own, map[string]int{"writer": 2})
+		wantCounts(t, "the writes before the reset", bucket.OwnWrites, map[string]int{"writer": 1})
+		for caller, writes := range bucket.OwnWrites {
+			if writes > bucket.Own[caller] {
+				t.Errorf("%s's %d writes exceed its %d calls", caller, writes, bucket.Own[caller])
+			}
+		}
+		bucket.Own["writer"], bucket.OwnWrites["writer"] = 99, 99
+	}
+	if reads != 1 {
+		t.Errorf("one snapshot read the clock %d times, want once", reads)
+	}
+	for key, held := range counter.counts {
+		if held.byKind["writer"] != 2 || held.writes["writer"] != 1 {
+			t.Errorf("changing the snapshot changed %s's counts to %v writes %v", key.counter, held.byKind, held.writes)
+		}
+	}
+	core, graphQL = counter.OwnCounts("101")
+	for _, bucket := range []Bucket{core, graphQL} {
+		wantCounts(t, "the calls at the reset", bucket.Own, map[string]int{})
+		wantCounts(t, "the writes at the reset", bucket.OwnWrites, map[string]int{})
+	}
+}
+
 // A Counter says on ResetLearned each time a counted answer moves a window's reset later: the
 // first answer of a window, and one that names its reset a second later, as GitHub's drift does.
 // An answer that names the reset the window holds, or a second earlier, says nothing, and neither

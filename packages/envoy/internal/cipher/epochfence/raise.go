@@ -68,15 +68,15 @@ func Raise(ctx context.Context, pool *pgxpool.Pool, account string, e Epoch, rev
 	if err != nil {
 		return Raised{}, err
 	}
-	var fence int64
-	if err := tx.QueryRow(ctx, fenceRead+` for update`, account, e.Project).Scan(&fence); err != nil {
+	fence, err := read(ctx, tx, fenceRead+` for update`, account, e.Project)
+	if err != nil {
+		return Raised{}, err
+	}
+	if err := judge(e, fence); err != nil {
 		return Raised{}, err
 	}
 	raised := Raised{Project: e.Project, Epoch: e.Value}
-	switch {
-	case fence > e.Value:
-		return Raised{}, &Refusal{Code: StaleEpoch, Project: e.Project, Sent: e.Value, Fence: fence}
-	case moved.RowsAffected() == 0:
+	if moved.RowsAffected() == 0 {
 		raised.Retry = true
 		return raised, nil
 	}
