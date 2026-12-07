@@ -801,6 +801,7 @@ func openOwningStreamRegistry(t *testing.T, name string) (*bus.Client, *session.
 	if err != nil {
 		t.Fatalf("open %s's registry: %v", name, err)
 	}
+	t.Cleanup(reg.StopWatch)
 	return client, reg
 }
 
