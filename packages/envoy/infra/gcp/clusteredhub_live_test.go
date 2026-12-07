@@ -423,6 +423,7 @@ type hubServer struct {
 	// through a proxy.
 	routeURLs []string
 	proc      *cmdtest.Process
+	reloader  *cmdtest.Process
 }
 
 // newHubServer is a server named name of the pods r renders, on natsConf and r's auth.conf, as the
@@ -1570,24 +1571,22 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		return p
 	}
 	pids := make([]int, len(servers))
-	reloaders := make([]*cmdtest.Process, len(servers))
 	for i, s := range servers {
 		pids[i] = s.proc.Cmd.Process.Pid
-		reloaders[i] = startReloader(s)
+		s.reloader = startReloader(s)
 	}
-	restartPod := func(i int) {
+	restartPod := func(s *hubServer) {
 		t.Helper()
-		s, p := servers[i], reloaders[i]
 		// An annotation change rolls the pod's reloader too. nack v0.24.0's reload rereads the
 		// PID file on every attempt, so a delayed file event or retry can signal a later server.
 		// Reap the old reloader before stopping its server. The fresh reloader starts only once
 		// the new server listens; its ready line confirms the current PID and config hashes.
-		p.Terminate(t)
-		p.WaitExit(t, "SIGTERM before the pod's server stops")
+		s.reloader.Terminate(t)
+		s.reloader.WaitExit(t, "SIGTERM before the pod's server stops")
 		s.proc.Terminate(t)
 		s.proc.WaitExit(t, "SIGTERM")
 		s.start(t)
-		reloaders[i] = startReloader(s)
+		s.reloader = startReloader(s)
 	}
 	var disconnects atomic.Int64
 	throughout := connectHub(t, urls[:1], r.keys.operatorSeed,
@@ -1705,7 +1704,7 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		t.Logf("(e) %s still makes a client with no credential the previous session user %s and admits live-host", s.name, r.keys.sessionKey)
 	}
 	restarted := servers[0]
-	restartPod(0)
+	restartPod(restarted)
 	var user string
 	within(t, 30*time.Second, restarted.name+" admits a client with no credential after its restart", func() error {
 		conn, err := testnats.ConnectSeed(t, restarted.url(), "")
@@ -1745,13 +1744,24 @@ func TestClusteredNatsHubCluster(t *testing.T) {
 		}
 		return nil
 	})
+	// The first refusal may be from an automatic reload between the two file replacements.
+	// nats-server v2.15.1 handles SIGHUP reloads serially (server/signal.go: handleSignals),
+	// so require another refusal after both files are in place before checking the users change.
+	storeRefusals = restarted.count(storeRefusal)
+	require.NoError(t, restarted.proc.Cmd.Process.Signal(syscall.SIGHUP))
+	within(t, 30*time.Second, restarted.name+" refuses the lower max_file_store with both files replaced", func() error {
+		if restarted.count(storeRefusal) <= storeRefusals {
+			return errors.New("no later refusal yet")
+		}
+		return nil
+	})
 	conn, err := testnats.ConnectSeed(t, restarted.url(), addedSeed)
 	if err == nil {
 		conn.Close()
 	}
 	require.ErrorIs(t, err, natsgo.ErrAuthorization, "the users change written beside the lower store is not applied")
 	t.Logf("(f) %s refused the reload of a lower max_file_store (%q) and with it the users change beside it: live-added is refused", restarted.name, storeRefusal)
-	restartPod(0)
+	restartPod(restarted)
 	within(t, 30*time.Second, restarted.name+" admits live-added after its restart", func() error {
 		conn, err := testnats.ConnectSeed(t, restarted.url(), addedSeed)
 		if err != nil {
