@@ -137,6 +137,11 @@ const otherClaude = "1.2.4";
 // from what docker and the server reported.
 const reportedPgPort = "15432";
 const reportedNatsPort = "14222";
+// The loopback address the stand-in claim_nats_host claims for start_nats, as
+// packages/envoy/scripts/lib/nats-host.sh claims one of the run's own, and the one a row that runs
+// no start_nats names as claimed. Nothing listens there: a row reads it back where the script
+// starts NATS on nats_host and builds its URLs from it, so it passes only where the script reads it.
+const natsHost = "127.9.9.9";
 // The Claude Code platform package the script installs on this host, by `uname -m`.
 const platform = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
 
@@ -487,6 +492,7 @@ root=${JSON.stringify(root)} timeout_hook=
 note() { printf 'note: %s\\n' "$*"; }
 fail() { printf 'fail: %s\\n' "$*" >&2; exit 1; }
 fact() { printf '%s=%s\\n' "$1" "$2"; }
+claim_nats_host() { nats_host=${natsHost}; }
 . ${JSON.stringify(rig)}
 until_true_deadline=$((SECONDS + ${waits.secondsLeft()}))
 run=$(realpath -e -- "$(mktemp -d "$SCRATCH/run.XXXXXX")")
@@ -602,7 +608,7 @@ fact dispatch_dsn "$(start_held() { printf '%s' "$DATABASE_URL"; }; await_start(
 // service's PATH is the last PATH= its command sets, its env's, or with none the driver's own, which
 // it would inherit; each prints as the fact <service>_path.
 const services = `realbin=$work/realbin omp_home=$work/omp-home profile=stand-in claude_bin=$work/claude
-pg_url=postgres://stand-in@127.0.0.1:1 port_daemon=1 port_nats=2 port_listener=3 port_dispatch=4
+pg_url=postgres://stand-in@127.0.0.1:1 port_daemon=1 nats_host=${natsHost} port_nats=2 port_listener=3 port_dispatch=4
 daemon_pid= listener_pid= dispatch_pid= app_key_unsets=() dispatch_identity_listener_env=() dispatch_identity_dispatch_env=()
 printf 'stand-in\\n' >"$work/envoy-token"
 printf 'stand-in\\n' >"$work/dispatch-token"
@@ -666,7 +672,7 @@ await_gone "$nats_server" "the nats-server go run ran"`,
       // the port the server logged.
       expect(records(r, "go")).toEqual([
         `-C ${root}/packages/envoy list -m -f {{.Version}} github.com/nats-io/nats-server/v2`,
-        `run github.com/nats-io/nats-server/v2@${natsVersion} -js -a 127.0.0.1 -p -1 -sd ${work}/nats-store`,
+        `run github.com/nats-io/nats-server/v2@${natsVersion} -js -a ${natsHost} -p -1 -sd ${work}/nats-store`,
       ]);
       expect(r.facts.get("port_nats")).toBe(reportedNatsPort);
       expect(r.facts.get("rig")).toBe(
@@ -725,7 +731,7 @@ stop_rig_services`,
         `port ${pg} 5432/tcp`,
         `exec ${pg} pg_isready -h 127.0.0.1 -p 5432 -U legion -d dispatch`,
         `exec ${pg} createdb -U legion legion`,
-        `run -d --name ${nats} --cpus 1 --memory 512m -p 127.0.0.1::4222 ${natsImage()} -js`,
+        `run -d --name ${nats} --cpus 1 --memory 512m -p ${natsHost}::4222 ${natsImage()} -js`,
         `port ${nats} 4222/tcp`,
         `logs ${nats}`,
         `rm -f -v ${pg} ${nats}`,
@@ -1278,7 +1284,7 @@ fact review_default "$default_review_app_id"`;
     const withApps = `. "$root/scripts/e2e/lib/github-apps.sh"\n${route}`;
     const withWorkflow = `. "$root/scripts/e2e/lib/workflow.sh"\n${route}`;
     // write_legion_config's other inputs, as dsns gives them, with MODEL_BASE_URL the model base URL.
-    const configInputs = `project=CC1 port_daemon=1 state=$work/state pin=0 port_listener=2 port_nats=3 port_dispatch=4
+    const configInputs = `project=CC1 port_daemon=1 state=$work/state pin=0 port_listener=2 nats_host=${natsHost} port_nats=3 port_dispatch=4
 pg_url=postgres://stand-in@127.0.0.1:5 model_base_url=\${MODEL_BASE_URL-}`;
     const writeConfig = `${configInputs}\nwrite_legion_config`;
     // start_daemon with the keeper and the wait stubbed, as services stubs them, and start_kept
