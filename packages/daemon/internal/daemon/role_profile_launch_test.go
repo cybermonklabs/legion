@@ -12,8 +12,10 @@ import (
 )
 
 func TestRoleProfileReachesControllerAndWorkerLaunches(t *testing.T) {
+	t.Parallel()
 	for _, profile := range []config.RoleProfile{"", config.RoleProfileLegacy, config.RoleProfileRebuilt} {
 		t.Run(strconv.Quote(string(profile)), func(t *testing.T) {
+			t.Parallel()
 			state := t.TempDir()
 			composer, err := prompts.New(state, profile)
 			if err != nil {
