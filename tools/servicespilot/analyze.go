@@ -47,12 +47,12 @@ type measurement struct {
 	unrelatedSkips []string
 }
 
-// own is true for a result that measured the start of every service its target moves: a
-// Postgres target's own Postgres (and its NATS beside it), a NATS target's NATS, or, for a target
-// that starts its servers itself, a server it started. A Postgres target that kept the job's
-// Postgres and ran only its NATS or its processes in its test is no such result. The servers that
-// a result of a Postgres or NATS target started as processes are in its start, and its start does
-// not need them: its selected tests may start none.
+// own is true for a result that measured the start of the services its target moves: a Postgres
+// target's own Postgres, with its NATS beside it only where that result started a NATS server
+// (natsOwn), a NATS target's NATS, or, for a target that starts its servers itself, a server it
+// started. A Postgres target that kept the job's Postgres and ran only its NATS or its processes in
+// its test is no such result. The servers that a result of a Postgres or NATS target started as
+// processes are in its start, and its start does not need them: its selected tests may start none.
 func (m *measurement) own() bool {
 	switch {
 	case m.member.postgres():
@@ -433,7 +433,10 @@ func cpuOf(bep *bepFile, configID string) string {
 // readStart reads the parts of a result's start, and answers each part that a result which ran a
 // service on its own misses. A Postgres member that ran wrapped in a service_test holds initdb,
 // start and healthy (a target that makes no template has no template line, which reads as 0), and,
-// when it is a NATS member too, nats-start and nats-ready. A NATS member whose file holds a line of
+// when it is a NATS member too whose file holds a line of an embedded NATS server, nats-start and
+// nats-ready: the testnats helpers write both on each embedded server's first launch, so one whose
+// file holds no such line and no nats-server process's pair started no NATS server, and measured
+// its own Postgres start alone, never a NATS start of 0. A NATS member whose file holds a line of
 // an embedded NATS server holds both of those, and one whose test started nats-server processes
 // (the infra/gcp cluster tests) has their pairs as its NATS start: so does a Postgres member that
 // kept the job's Postgres and ran its NATS in its process (retained), whose NATS start counts and
@@ -478,10 +481,10 @@ func readStart(meas *measurement, where string) []string {
 	switch {
 	case m.postgres() && meas.moved:
 		needs("ran on its own Postgres server (a service_test)", "initdb", "start", "healthy")
-		if m.natsLike() {
+		if m.natsLike() && s.natsLines() {
 			needs("ran its NATS server in its own process beside its own Postgres", "nats-start", "nats-ready")
 		}
-		meas.pgOwn, meas.natsOwn = true, m.natsLike()
+		meas.pgOwn, meas.natsOwn = true, m.natsLike() && (s.natsLines() || s.started("nats"))
 	case m.natsLike() && s.natsLines():
 		if m.postgres() {
 			needs("ran its NATS server in its own process beside the job's Postgres", "nats-start", "nats-ready")

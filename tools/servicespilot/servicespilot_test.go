@@ -752,6 +752,33 @@ func TestAMissingStartPartFailsNamingTheTarget(t *testing.T) {
 	r.wantStderr(t, pgTarget, "no initdb line", "no start line", "no healthy line")
 }
 
+// A moved Postgres target that is also a NATS member and whose tests started no NATS server: the
+// testnats helpers write nats-start and nats-ready on each embedded server's first launch, so its
+// file holds its Postgres lines alone. Its result measured its own Postgres start, which the record
+// shows and S counts, and no NATS start, not one of 0.
+func TestAMovedTargetWhoseTestsStartNoNATSServerMeasuresItsPostgresStartAlone(t *testing.T) {
+	own := func(seconds float64) fakeResult {
+		return fakeResult{label: bothTarget, seconds: seconds, timing: "postgres.jsonl"}
+	}
+	r := read(t, []fakeRun{
+		daemonRun(1, 600, 0, nil, []fakeResult{{label: bothTarget, seconds: 15}}, nil),
+		withCPUs(daemonRun(2, 640, 0, moved(bothTarget), []fakeResult{own(20)}, nil), 4),
+		withCPUs(daemonRun(3, 650, 0, moved(bothTarget), []fakeResult{own(30)}, nil), 4),
+	}, []string{bothTarget + "\tpostgres,nats"}, nil)
+	r.wantCode(t, 0)
+	if got := r.decision(t, bothTarget); !strings.HasPrefix(got, "| `"+bothTarget+"` | postgres, nats | moves | — |") {
+		t.Errorf("decision %s, want it to move with no bar", got)
+	}
+	// postgres.jsonl: initdb 1.402311, start 0.731554, healthy 0.912007 and template 2.513408372, its
+	// start 1.402311 + 0.912007 + 2.513408372 = 4.827726372, with no NATS part; S = 4.827726372, and
+	// B = S / 4 + 4.827726372 = 6.035.
+	r.wantRecord(t,
+		"| `"+bothTarget+"` | — | postgres, nats | medium | 300 | plain@x86-64 | daemon-go | 1, 2, 3 | 3 | 2 | 15.000 | 25.000 | 4.828 | 1.402 | 0.732 | 0.912 | 2.513 | — | — | — | — | — | linux-sandbox | — | — | — | — |",
+		"| daemon-go | 2 | daemon-go / daemon-go (leg 1) | 4.828 | 4 | 4.828 | 6.035 |",
+		"| daemon-go | 3 | daemon-go / daemon-go (leg 1) | 4.828 | 4 | 4.828 | 6.035 |",
+	)
+}
+
 // A target that makes no template (pgmigrate, roundtrips, Envoy's testdb_test) records its template
 // part as 0.
 func TestATargetThatMakesNoTemplateRecordsItsTemplateAsZero(t *testing.T) {
