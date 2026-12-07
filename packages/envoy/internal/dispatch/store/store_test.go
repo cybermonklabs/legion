@@ -314,6 +314,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_grammar_owed",
 		"refs_grammar_owed",
 		"refs_forms_owed",
+		"refs_store_forms_owed",
 		"refs_decisions_forms_owed",
 		"refs_decisions_forms_seed_owed",
 		"comment_blocks",
@@ -370,6 +371,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"block_grammar_owed_enqueued",
 		"refs_grammar_owed_enqueued",
 		"refs_forms_owed_enqueued",
+		"refs_store_forms_owed_enqueued",
 		"refs_decisions_forms_owed_enqueued",
 		"refs_decisions_forms_seed_owed_enqueued",
 		"comment_blocks_node_id",
@@ -1490,7 +1492,6 @@ func copyOfTemplate(t *testing.T, admin url.URL, name, template string) string {
 	create := testdbcost.Start(t, "create", "store.copyOfTemplate", testdbcost.String("database", "test"),
 		testdbcost.String("from", "template"), testdbcost.DB(name))
 	adminExec(t, admin, "create database "+name+" template "+template+" strategy file_copy")
-	// `with (force)` ends any backend still attached, as testdb.DatabaseOn's drop does.
 	t.Cleanup(func() {
 		drop := testdbcost.Start(t, "drop", "store.copyOfTemplate", testdbcost.String("database", "test"), testdbcost.DB(name))
 		adminExec(t, admin, "drop database if exists "+name+" with (force)")

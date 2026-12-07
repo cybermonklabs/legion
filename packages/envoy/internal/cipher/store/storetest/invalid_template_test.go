@@ -47,7 +47,7 @@ func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 		testdbcost.String("from", "empty"), testdbcost.DB(name))
 	for _, statement := range []string{
 		"create database " + quoted + " strategy file_copy",
-		testdb.WithoutJIT(quoted),
+		testdb.WithoutJIT(name),
 		"alter database " + quoted + " with allow_connections false",
 	} {
 		if _, err := admin.Exec(ctx, statement); err != nil {

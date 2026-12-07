@@ -22,13 +22,29 @@ var databaseSitesExempt = map[string]exemptSite{
 	},
 }
 
+// siteDelegates are the functions that run one database site for their callers, by their
+// package's directory relative to packages/envoy and their name, each with the kind of that site:
+// a closed list, which no rule extends. Each call of one, in any Go file of the module, through the
+// file's import of its package under any name or bare inside the package, and wherever its value
+// goes, is a site of the calling function's, which records a span of that kind for each call, from
+// before it takes the admin connection the call runs on to the call's error. A listed function
+// holds exactly one site and starts no span, so each call is timed once; an entry that names no
+// function of the module, or one that no file calls, fails as an exemption no function uses does.
+var siteDelegates = map[string]string{
+	// Drop tries its drop again until its context ends, on a connection its caller hands it:
+	// databaseOn's cleanup, the broker storetest's sweep of unfinished builds and testdb's tests.
+	"internal/testpg/testdb.Drop": "drop",
+}
+
 // Every database a Go file of this module creates is timed: a string literal that opens a
 // database's creation is a site, and the function holding it records a testdbcost.Start span of
 // kind "create" for each such site it holds, so a function that makes two databases records two
 // spans. A function whose body only returns a statement built from such a literal is a builder
-// (storetest's cloneStatement), and each call of it is a site of its caller's. The check reads
-// every Go file of the module, tests included, so a new helper written without its span, or an
-// edit that drops one, fails here naming its file and function, with no database needed.
+// (storetest's cloneStatement), and each call of it is a site of its caller's, but for one whose
+// value a statement binds or the code reads as text, where a literal is no site either. Each call
+// of a function siteDelegates lists is a site of its caller's too. The check reads every Go file
+// of the module, tests included, so a new helper written without its span, or an edit that drops
+// one, fails here naming its file and function, with no database needed.
 func TestEveryCreatedDatabaseIsRecorded(t *testing.T) {
 	t.Parallel()
 	requireRecorded(t, "create")
@@ -36,7 +52,7 @@ func TestEveryCreatedDatabaseIsRecorded(t *testing.T) {
 
 // Every database a Go file of this module drops is timed, as TestEveryCreatedDatabaseIsRecorded
 // holds its creations: a literal that opens a drop of a database is a site, recorded by a span of
-// kind "drop".
+// kind "drop", and so is each call of testdb.Drop (siteDelegates).
 func TestEveryDroppedDatabaseIsRecorded(t *testing.T) {
 	t.Parallel()
 	requireRecorded(t, "drop")
@@ -51,8 +67,9 @@ func TestEveryRenamedDatabaseIsRecorded(t *testing.T) {
 }
 
 // requireRecorded fails t naming each function under packages/envoy whose sites of kind record
-// fewer spans of it than they number, each exemption no function uses, and each exempt function
-// of that kind whose variable a file of the repository names.
+// fewer spans of it than they number, each exemption no function uses, each function siteDelegates
+// lists for kind that breaks its listing or that the module does not declare or call, and each
+// exempt function of that kind whose variable a file of the repository names.
 func requireRecorded(t *testing.T, kind string) {
 	t.Helper()
 	inventory, err := databaseWork()

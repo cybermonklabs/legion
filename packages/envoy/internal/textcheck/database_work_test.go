@@ -32,8 +32,9 @@ import (
 //
 //   - M2 (TestEveryCreatedDatabaseIsRecorded, TestEveryDroppedDatabaseIsRecorded,
 //     TestEveryRenamedDatabaseIsRecorded): each string literal that opens a create, a drop or a
-//     rename of a database is a site, and the function holding it records a testdbcost.Start span
-//     of that kind for each site it holds.
+//     rename of a database is a site, and so is each call of a builder that returns one and each
+//     call of a function siteDelegates lists, which runs one for its caller; the function holding
+//     it records a testdbcost.Start span of that kind for each site it holds.
 //   - M2c (TestEveryShippedMigrationATestRunsIsTimed): test code that runs a migration's
 //     statements itself does it inside testdbcost.Migration.
 //   - M2d (TestEveryServerATestStartsIsRead): a function that starts a Postgres server reads its
@@ -74,9 +75,9 @@ var textReaders = map[string]bool{
 
 // statementParameters are the calls of a statement whose arguments after the statement are its
 // parameters: Exec(<ctx>, <statement>, <parameter>...), and Query and QueryRow the same way. A
-// literal among the parameters is no site (testdb_test.go's
-// TestOnlyExplicitAdminPoolCallsReuseConnections finds its drop in pg_stat_activity by the drop's
-// text).
+// literal among the parameters, or a call of a builder there, is no site (testdb_test.go's
+// TestOnlyExplicitAdminPoolCallsReuseConnections finds its drop in pg_stat_activity by the text
+// dropStatement builds).
 var statementParameters = map[string]bool{"Exec": true, "Query": true, "QueryRow": true}
 
 // migrationReaderCalls are the calls that answer shipped migration text: the dispatch store's
@@ -124,11 +125,14 @@ type exemptSite struct {
 }
 
 // workExemptions are the listings each inventory reads, by file relative to the walk's root and
-// function name ("<file> <function>"), and the Report point files, relative to the root.
+// function name ("<file> <function>"), the functions that run one database site for their callers
+// by their package's directory relative to the root and their name ("<dir>.<function>",
+// siteDelegates), each with that site's kind, and the Report point files, relative to the root.
 type workExemptions struct {
 	sites        map[string]exemptSite
 	migrations   map[string]string
 	preparers    map[string]string
+	delegates    map[string]string
 	reportPoints []string
 }
 
@@ -145,7 +149,7 @@ type workInventory struct {
 // databaseWork is the walk of every Go file under packages/envoy, made once for the test binary:
 // the four inventories read the same 100 MB of source.
 var databaseWork = sync.OnceValues(func() (*workInventory, error) {
-	return readDatabaseWork("../..", workExemptions{sites: databaseSitesExempt, migrations: migrationReadersExempt, preparers: serverPreparers, reportPoints: reportPoints})
+	return readDatabaseWork("../..", workExemptions{sites: databaseSitesExempt, migrations: migrationReadersExempt, preparers: serverPreparers, delegates: siteDelegates, reportPoints: reportPoints})
 })
 
 // readDatabaseWork walks root, passing over node_modules, vendor, testdata and dot directories,
@@ -169,13 +173,15 @@ func readDatabaseWork(root string, exempt workExemptions) (*workInventory, error
 		return nil, fmt.Errorf("walk %s: %w", root, err)
 	}
 	walk := &workWalk{
-		root:        root,
-		exempt:      exempt,
-		inventory:   &workInventory{unrecorded: map[string][]string{}, exemptUsed: map[string][]string{}},
-		usedSites:   map[string]bool{},
-		usedReaders: map[string]bool{},
-		usedPrep:    map[string]bool{},
-		reported:    map[string]bool{},
+		root:          root,
+		exempt:        exempt,
+		inventory:     &workInventory{unrecorded: map[string][]string{}, exemptUsed: map[string][]string{}},
+		usedSites:     map[string]bool{},
+		usedReaders:   map[string]bool{},
+		usedPrep:      map[string]bool{},
+		reported:      map[string]bool{},
+		declared:      map[string]bool{},
+		delegateCalls: map[string]int{},
 	}
 	for _, dir := range dirs {
 		if err := walk.directory(dir); err != nil {
@@ -186,16 +192,19 @@ func readDatabaseWork(root string, exempt workExemptions) (*workInventory, error
 	return walk.inventory, nil
 }
 
-// workWalk is one walk's state: the listings, which of them a function used, and which Report
-// point files call their reporting helper.
+// workWalk is one walk's state: the listings, which of them a function used, which Report point
+// files call their reporting helper, and which listed delegates the walk found declared and how
+// often called.
 type workWalk struct {
-	root        string
-	exempt      workExemptions
-	inventory   *workInventory
-	usedSites   map[string]bool
-	usedReaders map[string]bool
-	usedPrep    map[string]bool
-	reported    map[string]bool
+	root          string
+	exempt        workExemptions
+	inventory     *workInventory
+	usedSites     map[string]bool
+	usedReaders   map[string]bool
+	usedPrep      map[string]bool
+	reported      map[string]bool
+	declared      map[string]bool
+	delegateCalls map[string]int
 }
 
 // funcFacts is what one function does that the inventories judge, read from its body.
@@ -212,10 +221,18 @@ type funcFacts struct {
 	// statement its callers run, and each call of it is a site of theirs.
 	sites   map[string][]int
 	builder string
-	// spans counts the testdbcost.Start calls of the body by their kind, a literal.
+	// spans counts the testdbcost.Start calls of the body by their kind, "" where the kind is no
+	// literal.
 	spans map[string]int
-	// calls counts each name the body calls, by the name a callee is called by.
-	calls map[string]int
+	// calls counts each name the body calls, by the name a callee is called by, and quoted those
+	// of them made where a literal is no site (factWalk.inText): a builder called there builds a
+	// value the statement binds, or text the code reads, and no statement the body runs.
+	calls, quoted map[string]int
+	// delegated are the lines of the body's calls of each function siteDelegates lists, by its
+	// entry, each a site of the body's; delegate is the entry that lists this function itself, ""
+	// where none does (workWalk.judgeDelegate).
+	delegated map[string][]int
+	delegate  string
 
 	// reads names how the body reads shipped migration text, with the line (M2c), and readsText
 	// whether one of those reads answers a file's text (a ReadFile, MigrationText), which only an
@@ -279,6 +296,7 @@ func (w *workWalk) directory(dir string) error {
 			fileSet: fileSet, at: filepath.ToSlash(at), relative: relative, pkg: file.Name.Name,
 			test:   strings.HasSuffix(entry.Name(), "_test.go"),
 			dbcost: importNames(file, testdbcostImport), testpg: importNames(file, testpgImport),
+			delegates: w.delegateForms(relativeDir, file),
 		}
 		for _, decl := range file.Decls {
 			switch decl := decl.(type) {
@@ -307,11 +325,18 @@ func (w *workWalk) directory(dir string) error {
 // function, where no span can time it, and a constant or variable whose value names a migrations
 // directory is kept, with the names its value refers to (migrationConstants).
 func (w *workWalk) packageLevel(read fileReader, decl *ast.GenDecl, constants map[string][]string) {
-	outside := &funcFacts{sites: map[string][]int{}, spans: map[string]int{}, calls: map[string]int{}, readIdents: map[string]int{}, aliases: map[string]string{}}
+	outside := &funcFacts{sites: map[string][]int{}, spans: map[string]int{}, calls: map[string]int{}, quoted: map[string]int{}, delegated: map[string][]int{}, readIdents: map[string]int{}, aliases: map[string]string{}}
 	ast.Walk(factWalk{read: read, f: outside}, decl)
 	for _, kind := range siteKinds {
 		for _, line := range outside.sites[kind] {
 			w.inventory.unrecorded[kind] = append(w.inventory.unrecorded[kind], fmt.Sprintf("%s:%d: a %s site outside every function, which no span can time", read.at, line, kind))
+		}
+	}
+	for entry, lines := range outside.delegated {
+		w.delegateCalls[entry] += len(lines)
+		kind := w.exempt.delegates[entry]
+		for _, line := range lines {
+			w.inventory.unrecorded[kind] = append(w.inventory.unrecorded[kind], fmt.Sprintf("%s:%d: a %s site outside every function, a call of %s, which no span can time", read.at, line, kind, entry))
 		}
 	}
 	if decl.Tok != token.CONST && decl.Tok != token.VAR {
@@ -362,14 +387,45 @@ func migrationConstants(constants map[string][]string) map[string]bool {
 	return found
 }
 
-// fileReader is what reading one file's functions needs: where it is, its package, and the names
-// it imports testdbcost and testpg under.
+// fileReader is what reading one file's functions needs: where it is, its package, the names
+// it imports testdbcost and testpg under, and the entry of each function siteDelegates lists by
+// the form a call of it takes in the file (workWalk.delegateForms).
 type fileReader struct {
 	fileSet        *token.FileSet
 	at, relative   string
 	pkg            string
 	test           bool
 	dbcost, testpg map[string]bool
+	delegates      map[string]string
+}
+
+// delegateForms is how a call in file, of the directory dir, reaches each function siteDelegates
+// lists, mapped to its entry: "<name>.<function>" for each name the file imports the function's
+// package under (the package's path is its directory under envoyModule), and ".<function>" for a
+// bare call, inside that package itself (not its external tests') or under a dot import.
+func (w *workWalk) delegateForms(dir string, file *ast.File) map[string]string {
+	forms := map[string]string{}
+	for entry := range w.exempt.delegates {
+		pkgDir, name := delegateName(entry)
+		names := importNames(file, envoyModule+"/"+pkgDir)
+		if dir == pkgDir && !strings.HasSuffix(file.Name.Name, "_test") {
+			names[""] = true
+		}
+		for qualifier := range names {
+			forms[strings.TrimPrefix(qualifier, ".")+"."+name] = entry
+		}
+	}
+	return forms
+}
+
+// delegateName splits an entry of siteDelegates into its package's directory and its function's
+// name; an entry with no "." names no function.
+func delegateName(entry string) (dir, name string) {
+	at := strings.LastIndex(entry, ".")
+	if at < 0 {
+		return entry, ""
+	}
+	return entry[:at], entry[at+1:]
 }
 
 // function reads decl's facts.
@@ -378,7 +434,12 @@ func (r fileReader) function(decl *ast.FuncDecl) *funcFacts {
 		file: r.at, relative: r.relative, plain: decl.Name.Name, name: decl.Name.Name,
 		line: r.fileSet.Position(decl.Pos()).Line, test: r.test,
 		exported: ast.IsExported(decl.Name.Name), method: decl.Recv != nil,
-		sites: map[string][]int{}, spans: map[string]int{}, calls: map[string]int{}, readIdents: map[string]int{}, aliases: map[string]string{},
+		sites: map[string][]int{}, spans: map[string]int{}, calls: map[string]int{}, quoted: map[string]int{}, delegated: map[string][]int{}, readIdents: map[string]int{}, aliases: map[string]string{},
+	}
+	if entry, ok := r.delegates["."+decl.Name.Name]; ok && decl.Recv == nil {
+		if dir, _ := delegateName(entry); dir == path.Dir(r.relative) {
+			f.delegate = entry
+		}
 	}
 	if decl.Recv != nil && len(decl.Recv.List) > 0 {
 		f.name = receiverName(decl.Recv.List[0].Type) + "." + decl.Name.Name
@@ -431,9 +492,9 @@ func receiverName(expr ast.Expr) string {
 
 // factWalk visits one function's body (or a declaration outside every function), keeping what
 // the inventories judge in f. Its flags hold for the node it visits and those below: inText under
-// a textReaders call and among a statement's parameters (statementParameters), whose literals are
-// no site; inConcat under a + concatenation, which is judged as a rename once, at its top;
-// inMigration under a testdbcost.Migration call.
+// a textReaders call and among a statement's parameters (statementParameters), whose literals,
+// and calls of builders, are no site; inConcat under a + concatenation, which is judged as a
+// rename once, at its top; inMigration under a testdbcost.Migration call.
 type factWalk struct {
 	read                          fileReader
 	f                             *funcFacts
@@ -520,12 +581,20 @@ func (w factWalk) call(call *ast.CallExpr) ast.Visitor {
 	}
 	f := w.f
 	f.calls[name]++
+	if w.inText {
+		f.quoted[name]++
+	}
+	// A listed function runs its site wherever its value goes, a text reader's argument included.
+	if qualifier != "" || bareName(call.Fun) {
+		if entry, ok := w.read.delegates[qualifier+"."+name]; ok {
+			f.delegated[entry] = append(f.delegated[entry], w.line(call))
+		}
+	}
 	switch {
 	case w.read.dbcost[qualifier] && name == "Start":
 		if len(call.Args) >= 2 {
-			if kind, ok := stringLiteral(call.Args[1]); ok {
-				f.spans[kind]++
-			}
+			kind, _ := stringLiteral(call.Args[1])
+			f.spans[kind]++
 		}
 	case w.read.dbcost[qualifier] && name == "Migration":
 		f.migrationSpan = true
@@ -647,6 +716,20 @@ func callee(fun ast.Expr) (name, qualifier string) {
 	return "", ""
 }
 
+// bareName is whether fun is a plain name, with or without type arguments, rather than one
+// selected from another.
+func bareName(fun ast.Expr) bool {
+	switch fun := fun.(type) {
+	case *ast.Ident:
+		return true
+	case *ast.IndexExpr:
+		return bareName(fun.X)
+	case *ast.IndexListExpr:
+		return bareName(fun.X)
+	}
+	return false
+}
+
 // literalText is a string literal's text, lower-cased.
 func literalText(lit *ast.BasicLit) string {
 	text, err := strconv.Unquote(lit.Value)
@@ -766,28 +849,32 @@ func (f *funcFacts) key() string { return f.relative + " " + f.name }
 func (f *funcFacts) at(line int) string { return fmt.Sprintf("%s:%d %s", f.file, line, f.name) }
 
 // judgeSites holds each function of a directory to M2: for each kind, the sites it holds, its
-// literals and its calls of the directory's builders of that kind, are no more than the spans
-// of that kind it records.
+// literals, its calls of the directory's builders of that kind outside a text position (a
+// statement's parameters, a textReaders call) and its calls of the functions siteDelegates lists
+// for that kind, are no more than the spans of that kind it records. A listed function is held to
+// its listing instead (judgeDelegate).
 func (w *workWalk) judgeSites(facts []*funcFacts) {
 	builders := map[string]string{}
 	for _, f := range facts {
-		if f.builder != "" {
+		if f.builder != "" && f.delegate == "" {
 			builders[f.plain] = f.builder
 		}
 	}
 	for _, f := range facts {
+		for entry, lines := range f.delegated {
+			w.delegateCalls[entry] += len(lines)
+		}
+		if f.delegate != "" {
+			w.judgeDelegate(f, builders)
+			continue
+		}
 		if f.builder != "" {
 			continue
 		}
 		for _, kind := range siteKinds {
 			lines := slices.Clone(f.sites[kind])
-			built := 0
-			for name, builderKind := range builders {
-				if builderKind == kind {
-					built += f.calls[name]
-				}
-			}
-			n := len(lines) + built
+			built, delegated := w.sitesOf(f, builders, kind)
+			n := len(lines) + built + len(delegated)
 			if n == 0 {
 				continue
 			}
@@ -802,13 +889,69 @@ func (w *workWalk) judgeSites(facts []*funcFacts) {
 				continue
 			}
 			line := f.line
-			if len(lines) > 0 {
+			switch {
+			case len(lines) > 0:
 				line = lines[0]
+			case len(delegated) > 0:
+				line = slices.Min(delegated)
 			}
 			w.inventory.unrecorded[kind] = append(w.inventory.unrecorded[kind], fmt.Sprintf(
-				"%s: %d %s site(s) (%d literal, %d built by a call of a builder) and %d testdbcost.Start span(s) of kind %q",
-				f.at(line), n, kind, len(lines), built, f.spans[kind], kind))
+				"%s: %d %s site(s) (%d literal, %d built by a call of a builder, %d run by a call of a listed function) and %d testdbcost.Start span(s) of kind %q",
+				f.at(line), n, kind, len(lines), built, len(delegated), f.spans[kind], kind))
 		}
+	}
+}
+
+// sitesOf is what f holds of kind beside its literals: its calls of the directory's builders of
+// that kind outside a text position, and the lines of its calls of the functions siteDelegates
+// lists for that kind.
+func (w *workWalk) sitesOf(f *funcFacts, builders map[string]string, kind string) (built int, delegated []int) {
+	for name, builderKind := range builders {
+		if builderKind == kind {
+			built += f.calls[name] - f.quoted[name]
+		}
+	}
+	for entry, lines := range f.delegated {
+		if w.exempt.delegates[entry] == kind {
+			delegated = append(delegated, lines...)
+		}
+	}
+	return built, delegated
+}
+
+// judgeDelegate holds a function siteDelegates lists to its listing: it holds exactly one
+// database site, of the kind listed, since each of its callers counts each call of it as one, and
+// it starts no span, since those callers time it.
+func (w *workWalk) judgeDelegate(f *funcFacts, builders map[string]string) {
+	w.declared[f.delegate] = true
+	kind := w.exempt.delegates[f.delegate]
+	held, listed := 0, 0
+	for _, each := range siteKinds {
+		built, delegated := w.sitesOf(f, builders, each)
+		n := len(f.sites[each]) + built + len(delegated)
+		held += n
+		if each == kind {
+			listed = n
+		}
+	}
+	if held != 1 || listed != 1 {
+		w.inventory.unrecorded[kind] = append(w.inventory.unrecorded[kind], fmt.Sprintf(
+			"%s: listed in siteDelegates as running one %s site for its callers, each of whose calls of it is that site, but it holds %d database site(s), %d of kind %q",
+			f.at(f.line), kind, held, listed, kind))
+	}
+	spans := 0
+	for _, n := range f.spans {
+		spans += n
+	}
+	if spans > 0 {
+		w.inventory.unrecorded[kind] = append(w.inventory.unrecorded[kind], fmt.Sprintf(
+			"%s: listed in siteDelegates, whose callers time each call of it, but it starts %d testdbcost.Start span(s) of its own, which would time its site twice",
+			f.at(f.line), spans))
+	}
+	if f.migrationSpan {
+		w.inventory.unrecorded[kind] = append(w.inventory.unrecorded[kind], fmt.Sprintf(
+			"%s: listed in siteDelegates, whose callers time each call of it, but it calls testdbcost.Migration, which starts a span of its own",
+			f.at(f.line)))
 	}
 }
 
@@ -970,14 +1113,22 @@ func seedName(name string) bool {
 	return false
 }
 
-// finish adds each listing no function used, and each Report point that reports nothing, then
-// sorts every list.
+// finish adds each listing no function used, each listed delegate the walk found no declaration
+// or call of, and each Report point that reports nothing, then sorts every list.
 func (w *workWalk) finish() {
 	for key := range w.exempt.sites {
 		if !w.usedSites[key] {
 			for _, kind := range siteKinds {
 				w.inventory.unrecorded[kind] = append(w.inventory.unrecorded[kind], key+": exempt, but it holds no database site any more; take it out of the exemptions")
 			}
+		}
+	}
+	for entry, kind := range w.exempt.delegates {
+		switch {
+		case !w.declared[entry]:
+			w.inventory.unrecorded[kind] = append(w.inventory.unrecorded[kind], entry+": listed in siteDelegates, but no function of the module has that name; take it out of the listing")
+		case w.delegateCalls[entry] == 0:
+			w.inventory.unrecorded[kind] = append(w.inventory.unrecorded[kind], entry+": listed in siteDelegates, but no Go file of the module calls it any more; take it out of the listing")
 		}
 	}
 	for key := range w.exempt.migrations {

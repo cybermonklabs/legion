@@ -61,6 +61,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"net"
 	"net/url"
@@ -122,11 +123,12 @@ func Open(t testing.TB) *store.Store {
 	return openTemplate(t, openKey, makeOpen, resolveOpen)
 }
 
-// migrateWithThisTree migrates the database databaseURL names with this tree's runner, and then
-// runs each of templateSteps on it, in order: a build of Open's template. It closes its pool
-// before it returns, so the build is left with no connection. Both are timed as one migrate span
-// of the build's, in which each migration the runner applies is a store run of its own. The
-// runner's timers run on the real clock (migrateWithThisTreeOn).
+// migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
+// embedded set (store.Migrations), and then runs each of templateSteps on it, in order: a build of
+// Open's template (migrateOver). It closes its pool before it returns, so the build is left with
+// no connection. Both are timed as one migrate span of the build's, in which each migration the
+// runner applies is a store run of its own. The runner's timers run on the real clock
+// (migrateWithThisTreeOn).
 func migrateWithThisTree(databaseURL string) error { return migrateWithThisTreeOn(databaseURL, nil) }
 
 // migrateWithThisTreeOn is migrateWithThisTree with the runner's timers on c
@@ -140,22 +142,42 @@ func migrateWithThisTreeOn(databaseURL string, c clock.Clock) error {
 		}
 		span := testdbcost.Start(nil, "migrate", "storetest.migrateWithThisTree", testdbcost.DB(database.Pool.Config().ConnConfig.Database))
 		defer func() { span.End(err) }()
-		if err := database.Migrate(ctx); err != nil {
-			return err
-		}
-		for _, step := range templateSteps {
-			if _, err := database.Pool.Exec(ctx, step); err != nil {
-				return fmt.Errorf("run the template step %q: %w", step, err)
-			}
-		}
-		return nil
+		return migrateOver(ctx, database, store.Migrations())
 	})
+}
+
+// migrateWith migrates the database databaseURL names with this tree's runner over set, a
+// directory laid out as the embedded one (store.Store.MigrateSet), and then runs each of
+// templateSteps on it, in order (migrateOver): a build of OpenAtSendRequestKeyColumn's template
+// and of the question revision templates, over the sets of their database histories. Each is an
+// OpenFrom template, so its prepare span times this, and each migration the runner applies is a
+// store run of its own. It closes its pool before it returns, so the database is left with no
+// connection.
+func migrateWith(databaseURL string, set fs.FS) error {
+	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
+		return migrateOver(ctx, database, set)
+	})
+}
+
+// migrateOver migrates database with this tree's runner over set (store.Store.MigrateSet), and
+// then runs each of templateSteps on it, in order: the build of migrateWithThisTreeOn, over the
+// embedded set, and of migrateWith, over the set it is given.
+func migrateOver(ctx context.Context, database *store.Store, set fs.FS) error {
+	if err := database.MigrateSet(ctx, set); err != nil {
+		return err
+	}
+	for _, step := range templateSteps {
+		if _, err := database.Pool.Exec(ctx, step); err != nil {
+			return fmt.Errorf("run the template step %q: %w", step, err)
+		}
+	}
+	return nil
 }
 
 // throughStore runs write on a store opened on the database databaseURL names, and closes the
 // store's pool before it returns, so write leaves the database with no connection of the store's:
-// a template's migrate (migrateWithThisTree), and a Filled's Fill, which runs on a second store
-// opened beside this one (fillThroughStore).
+// a template's migrate (migrateWithThisTreeOn, migrateWith), and a Filled's Fill, which runs on a
+// second store opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
@@ -460,9 +482,11 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 // (search_index_test.go, docs' block_index_test.go).
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
-// templateSteps are the statements storetest runs on Open's template after the migrations, each
-// in turn, in this order (migrateWithThisTree). The list also names the template (templateForm),
-// so a step added here changes the template's name.
+// templateSteps are the statements migrateOver runs, each in turn and in this order, on each
+// template it migrates, after the migrations: Open's template (migrateWithThisTree) and the two
+// question revision templates (migrateWith, question_map_revisions.go). The list also names Open's
+// template alone (templateForm, server_template.go), so a step added here changes that template's
+// name.
 var templateSteps = []string{embeddingsStatistics}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
@@ -900,7 +924,7 @@ const leftOpenQueryShown = 200
 // is the binary's deadline less testwait's margin) until none of them is listed, for a backend
 // whose wait gave up; any session listed then is one the Fill left open, and it fails at once.
 //
-// Only a Fill is checked. A migrate, this tree's runner (migrateWithThisTree) or an OpenFrom
+// Only a Fill is checked. A migrate, this tree's runner (migrateOver) or an OpenFrom
 // caller's, closes connections no pool records: the runner closes the ones it takes out of its
 // pool for a migration that runs outside a transaction, and an OpenFrom caller's migrate opens its
 // own from the URL. The check could not tell their backends, still ending, from a session left

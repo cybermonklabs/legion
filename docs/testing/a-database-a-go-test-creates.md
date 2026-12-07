@@ -191,6 +191,23 @@ Cleanups run last-in, first-out, so database cleanups start the background drops
 The wait finishes before Divert copies the completed spans and removes its directory.
 
 Each module's `internal/textcheck` inventories fail when a database site, a migration runner, a shared seed or a test-started server has no span or no reading: `TestEveryCreatedDatabaseIsRecorded`, `TestEveryDroppedDatabaseIsRecorded`, `TestEveryRenamedDatabaseIsRecorded`, `TestEveryShippedMigrationATestRunsIsTimed`, `TestEveryServerATestStartsIsRead`, and, in Envoy, `TestEverySharedSeedIsTimed`.
+A database site is a string literal that opens a database creation, drop or rename.
+A builder only returns a statement made from such a literal.
+Each builder call is also a site.
+A literal read as text, for example by `strings.Contains` or `fmt.Errorf`, is not a site.
+In Envoy, this exclusion also covers builder calls used as text, and literals or builder calls used as bound statement parameters.
+These parameters follow the SQL argument of `Exec`, `Query` or `QueryRow`.
+
+Envoy's `siteDelegates` list currently contains only `internal/testpg/testdb.Drop` (`packages/envoy/internal/textcheck/database_sites_test.go`).
+Each call of a listed function is a drop site of its caller, in any Go file of the module.
+The inventory resolves calls through imports under any name, and bare calls inside the listed function's package.
+A listed call remains a site even inside a text reader or a bound parameter.
+The caller starts one drop span before it takes the admin connection and ends it with `Drop`'s error.
+If the caller already holds that connection, its span brackets `Drop` itself.
+
+The listed function must contain exactly one site of its listed kind and start no span.
+This keeps each drop timed once.
+An entry fails if its function is absent or no Go file calls it.
 
 A helper's span changes no value, error, statement or order of the helper's database work, so the helper does the same work with the recorder set and unset.
 `packages/envoy/testdbcost/setunset` proves that from a test in the helper's own package: `setunset.Run` runs the test again in two copies of its binary, one with `DATABASE_COST_DIR` naming a fresh directory and one with `DATABASE_COST_DIR` and `RUNNER_TEMP` empty, each with the package's database URLs pointing at a PostgreSQL wire-protocol proxy of the test's own.
