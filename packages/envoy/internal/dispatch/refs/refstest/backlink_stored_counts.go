@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -151,10 +150,11 @@ func wantBacklinkParts(t testing.TB, q Queryer, issue string, authors []string) 
 // BacklinkReads is what of refs RequireBacklinkCountsAreQ reads a reader's counts through, which
 // the check hands in: Credential is the credential every visibility predicate binds for who
 // (refs.VisibilityArg), and Stored the stored read of issue's count under definition for who
-// (refs.ReadStoredBacklinkCount), with whether a count is stored.
-type BacklinkReads struct {
-	Credential func(who model.Actor) any
-	Stored     func(ctx context.Context, issue, definition string, who model.Actor) (count int, stored bool, err error)
+// (refs.ReadStoredBacklinkCount), with whether a count is stored. R is the caller's actor type,
+// model.Actor at every caller, which this package takes as a type argument rather than importing.
+type BacklinkReads[R any] struct {
+	Credential func(who R) any
+	Stored     func(ctx context.Context, issue, definition string, who R) (count int, stored bool, err error)
 }
 
 // RequireBacklinkCountsAreQ holds what definition stores to the oracle, read through q, for each of
@@ -162,8 +162,9 @@ type BacklinkReads struct {
 // part of: an issue the store holds has its first part Q(NULL) and, for each author of a node
 // reserved for its author, a part Q(a) − Q(NULL) where that is not 0 and none where it is, and no
 // other part; the stored read for each of readers is that reader's Q; an issue the store does not
-// hold has no part and no stored count.
-func RequireBacklinkCountsAreQ(t testing.TB, q storedQueryer, reads BacklinkReads, definition string, readers []model.Actor, issues ...string) {
+// hold has no part and no stored count. R, each reader's type, is the caller's actor type,
+// model.Actor at every caller.
+func RequireBacklinkCountsAreQ[R any](t testing.TB, q storedQueryer, reads BacklinkReads[R], definition string, readers []R, issues ...string) {
 	t.Helper()
 	ctx := context.Background()
 	if len(issues) == 0 {

@@ -96,7 +96,7 @@ func TestADocumentVersionKeepsQ(t *testing.T) {
 		t.Fatalf("the version left DOC-3's Q(NULL) at %d: the check would hold nothing the version moved", before)
 	}
 	settle()
-	refstest.RequireBacklinkCountsAreQ(t, database.Pool, refstest.BacklinkReads{
+	refstest.RequireBacklinkCountsAreQ(t, database.Pool, refstest.BacklinkReads[model.Actor]{
 		Credential: refs.VisibilityArg,
 		Stored: func(ctx context.Context, issue, definition string, who model.Actor) (int, bool, error) {
 			read, err := refs.ReadStoredBacklinkCount(ctx, database.Pool, issue, definition, who)

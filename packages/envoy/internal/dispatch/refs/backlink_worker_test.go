@@ -192,8 +192,8 @@ func backlinkPartOf(t *testing.T, q Queryer, who model.Actor) string {
 
 // backlinkReads is what refstest's checks read a reader's counts through over q: the credential
 // VisibilityArg binds and the stored read, ReadStoredBacklinkCount.
-func backlinkReads(q Queryer) refstest.BacklinkReads {
-	return refstest.BacklinkReads{
+func backlinkReads(q Queryer) refstest.BacklinkReads[model.Actor] {
+	return refstest.BacklinkReads[model.Actor]{
 		Credential: VisibilityArg,
 		Stored: func(ctx context.Context, issue, definition string, who model.Actor) (int, bool, error) {
 			read, err := ReadStoredBacklinkCount(ctx, q, issue, definition, who)

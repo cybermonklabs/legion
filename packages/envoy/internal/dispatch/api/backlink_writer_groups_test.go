@@ -98,7 +98,7 @@ func (r *backlinkWriterRig) requireKept(t *testing.T, issue string, who model.Ac
 		t.Fatalf("the write left %s's Q(%+v) at %d: the check would hold nothing the write moved", issue, who, before)
 	}
 	r.settle(t)
-	refstest.RequireBacklinkCountsAreQ(t, r.database.Pool, refstest.BacklinkReads{
+	refstest.RequireBacklinkCountsAreQ(t, r.database.Pool, refstest.BacklinkReads[model.Actor]{
 		Credential: refs.VisibilityArg,
 		Stored: func(ctx context.Context, issue, definition string, who model.Actor) (int, bool, error) {
 			read, err := refs.ReadStoredBacklinkCount(ctx, r.database.Pool, issue, definition, who)
