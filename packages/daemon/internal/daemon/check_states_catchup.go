@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
@@ -238,8 +239,44 @@ func (w *workflowRuntime) catchUpStatesPage(ctx context.Context, key string, pro
 // boot reads after the cursor, at a boot, before any consumer applies a fact.
 func (w *workflowRuntime) applyCheckStateCatchUp(ctx context.Context, issue string, seq int64, fact intake.Fact) error {
 	id := fmt.Sprintf("check-states-catch-up:%s:%d:%s", issue, seq, w.bootID)
-	if _, err := intake.ApplyFact(ctx, w.pool, catchUpSource, id, fact, w.handlers...); err != nil {
+	// Planted fault: the catch-up applies the held states without deciding the testing move again:
+	// in the engine's place, a handler holds the set, the state and the serial alone.
+	handlers := make([]intake.Handler, 0, len(w.handlers))
+	for _, handler := range w.handlers {
+		if handler == intake.Handler(w.engine) {
+			handler = statesHeldOnly{records: w.records}
+		}
+		handlers = append(handlers, handler)
+	}
+	if _, err := intake.ApplyFact(ctx, w.pool, catchUpSource, id, fact, handlers...); err != nil {
 		return fmt.Errorf("apply %s: %w", id, err)
 	}
 	return nil
+}
+
+// statesHeldOnly is the planted fault's handler: it holds a check state event's set, state and
+// serial as the engine's checkState does, and decides no testing move.
+type statesHeldOnly struct{ records record.Store }
+
+func (h statesHeldOnly) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
+	state, ok := fact.(intake.DispatchCheckState)
+	if !ok {
+		return intake.Result{}, nil
+	}
+	issue, err := h.records.Issue(ctx, tx, state.Key)
+	if err != nil || issue == nil {
+		return intake.Result{}, err
+	}
+	if state.Unreadable == "" {
+		if _, err := h.records.PutCheckSet(ctx, tx, state.Key, state.Repo, state.Head, state.Checks, state.Mark.Seq); err != nil {
+			return intake.Result{}, err
+		}
+		if state.Check != "" {
+			if _, err := h.records.PutCheckState(ctx, tx, record.HeldCheckState{Issue: state.Key, Repo: state.Repo, Head: state.Head, Check: state.Check,
+				State: state.State, Reason: state.Reason, CICase: state.CICase, Roles: state.Roles, Seq: state.Mark.Seq}); err != nil {
+				return intake.Result{}, err
+			}
+		}
+	}
+	return intake.Result{}, h.records.PutCheckStateSerial(ctx, tx, state.Key, state.Serial)
 }
