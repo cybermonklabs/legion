@@ -532,6 +532,7 @@
   - TestTheDaemonLogsARegistrationItNeverMadeAsForeign  # 0.0 s
   - TestTheDaemonSaysItsControllerIsNotRegisteredWhileItsLaunchHangs  # 1.1 s
   - TestTheDaemonSaysWhenNoControllerIsRegistered  # 4.4 s
+  - TestTheDaemonWiresTheTestingMoveToReadEveryCheck
   - TestTheDaemonsClientNamesTheSessionItsTokenProves  # 0.1 s
   - TestTheDaemonsOwnCloseLandsOnScratchDispatchAfterAnEventOvertakesItsRead  # 17.4 s
   - TestTheEngineAndTheDaemonReadThePodTablesUnderOneProject  # 0.1 s
