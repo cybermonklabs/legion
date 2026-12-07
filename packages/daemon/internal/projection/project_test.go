@@ -588,16 +588,17 @@ func TestProjectShowsTheReviewRoundsDecisionOnThePullRequest(t *testing.T) {
 }
 
 // An issue's set of pull requests is served under `pullRequests`, each with its task, whether the
-// issue links it and the decision of its own review round, and `pullRequest` is the newest open one
-// of the set (dispatch://INFRA-5910 D2, D6 and D8). LEGION-208's one task, a, holds its branch, on
-// which stand its own acme/widgets#40 onto main, its merge, whose decision is the reviewer's row's,
-// and acme/widgets#41 onto another base, which the issue does not link and no round reviews; the
-// issue links acme/gadgets#7, which holds its own approval and which GitHub changed last. The set of
-// LEGION-209 holds its merge alone, closed unmerged: it serves that merge as its pull request.
+// issue links it and the decision of its own review round, and `pullRequest` is the task's own, its
+// merge, with the decision of its own round (dispatch://INFRA-5910 D2, D6 and D8). LEGION-208's one
+// task, a, holds its branch, on which stand its own acme/widgets#40 onto main, its merge, whose
+// decision is the reviewer's row's, and acme/widgets#41 onto another base, which the issue does not
+// link and no round reviews; the issue links acme/gadgets#7, which holds its own approval and which
+// GitHub changed last. The set of LEGION-209 holds its merge alone, closed unmerged: it serves that
+// merge as its pull request.
 //
-// The faults it catches: the merge served as `pullRequest` while a newer pull request of the set is
-// open, the reviewer's decision served on every pull request of the set, and a set served without
-// its task or its link.
+// The faults it catches: a newer open pull request of the set served as `pullRequest` in place of
+// the merge, the reviewer's decision served on every pull request of the set, and a set served
+// without its task or its link.
 func TestTheStateServesEachPullRequestOfTheSetWithItsOwnDecision(t *testing.T) {
 	issue := func(key string) record.Issue {
 		return record.Issue{Key: key, Project: "LEGION", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: key,
@@ -626,8 +627,10 @@ func TestTheStateServesEachPullRequestOfTheSetWithItsOwnDecision(t *testing.T) {
 		t.Fatalf("Project: %v", err)
 	}
 	newest := api.PullRequestView{Repo: "acme/gadgets", Number: 7, Head: "head-7", State: "open", ReviewDecision: "approved"}
-	if pr := got.Issues["LEGION-208"].PullRequest; pr == nil || !reflect.DeepEqual(*pr, newest) {
-		t.Errorf("LEGION-208's pull request = %+v, want the newest open one of its set, %+v, with its own decision", pr, newest)
+	ownView := api.PullRequestView{Repo: "acme/widgets", Number: 40, Head: "head-40", State: "open", MergeState: "blocked",
+		ReviewDecision: "changes_requested"}
+	if pr := got.Issues["LEGION-208"].PullRequest; pr == nil || !reflect.DeepEqual(*pr, ownView) {
+		t.Errorf("LEGION-208's pull request = %+v, want its task's own, its merge, %+v, with its own round's decision", pr, ownView)
 	}
 	wantSet := []api.SetPullRequestView{
 		{PullRequestView: newest, Linked: true},

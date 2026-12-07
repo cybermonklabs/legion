@@ -206,8 +206,9 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 	// the branch of its plan's task and each pull request it links, in any repository
 	// (dispatch://INFRA-5910 D2), which the issue serves under `pullRequests`. The merge is the own
 	// pull request of the task that merges, or of the issue where it has no plan rows: what the
-	// issue serves as its own pull request where none of its set is open (issuePullRequest), and
-	// the one pull request of the set whose decision is the reviewer's row's (reviewerOn).
+	// issue serves as its own pull request, open or merged, the pull request whose round's wait it
+	// serves where none of its set is open (issuePullRequest), and the one pull request of the set
+	// whose decision is the reviewer's row's (reviewerOn).
 	sets, merges, err := in.Store.PullRequestSetsAndMergesOf(ctx, in.Tx, keys)
 	if err != nil {
 		return api.State{}, err
@@ -420,20 +421,27 @@ func Project(ctx context.Context, in Inputs) (api.State, error) {
 			view.EntryQueuedAt, view.EntryConfirmedAt = handshakeTimes(workerEntry(handshakeRole).handshake, issue.Generation)
 		}
 
-		// The issue's own pull request is the newest open one of its set, else its merge
-		// (issuePullRequest), and what its review round waits on from GitHub is that pull request's.
-		// Each pull request of the set is served under `pullRequests`, each with the decision of its
-		// own review round (reviewerOn).
+		// The issue's own pull request is its merge, open or merged, and where it has none the
+		// newest open pull request of its set (issuePullRequest), served with the decision of its
+		// own review round (reviewerOn): the plugin reads it as the task's own, and its exception
+		// for a branch GitHub deleted once that pull request merged holds only where it is merged
+		// (packages/pi-shared/src/handoff-record.ts). What the review round waits on from GitHub is
+		// that of the newest open pull request of the set, else of the merge (issuePullRequest).
+		// Each pull request of the set is served under `pullRequests`, each with the decision of
+		// its own review round (reviewerOn).
 		var merge *record.PullRequest
 		if recorded, found := merges[issue.Key]; found {
 			merge = &recorded
 		}
 		set := sets[issue.Key]
 		pr := issuePullRequest(set, merge)
-		bearing := reviewerOn(reviewer, pr, merge)
-		view.PullRequest = pullRequestView(pr, bearing)
+		own := merge
+		if own == nil {
+			own = pr
+		}
+		view.PullRequest = pullRequestView(own, reviewerOn(reviewer, own, merge))
 		view.PullRequests = setPullRequestViews(set, reviewer, merge)
-		view.MergeWait = mergeWaitView(issue, bearing, pr)
+		view.MergeWait = mergeWaitView(issue, reviewerOn(reviewer, pr, merge), pr)
 
 		gates := gatesOf[issue.Key]
 		gate := record.SpecGate(gates)
@@ -1112,9 +1120,9 @@ func checkView(check record.ProductionCheck) *api.CheckView {
 	return view
 }
 
-// mergeWaitView is what the review round of pr, the issue's own pull request as the state serves
-// it (issuePullRequest), waits on from GitHub (api.MergeWaitView), and nil for a round that waits
-// on nothing there; reviewer is the reviewer's row as it bears on pr (reviewerOn). The rule is
+// mergeWaitView is what the review round of pr, the newest open pull request of the issue's set
+// else its merge (issuePullRequest), waits on from GitHub (api.MergeWaitView), nil for a round that
+// waits on nothing there; reviewer is the reviewer's row as it bears on pr (reviewerOn). The rule is
 // classify.RoundWaitsOnMergeState, the one the engine reads to decide whether this round waits on
 // a read of GitHub (workflow's reviewRound and mergeStateOwed), so the view carries the object for
 // exactly the rounds the daemon is reading for.
@@ -1174,10 +1182,12 @@ func pullRequestView(pr *record.PullRequest, reviewer record.PhaseRow) *api.Pull
 	return view
 }
 
-// issuePullRequest is the pull request an issue serves as its own (api.Issue.PullRequest): of set,
-// its set of pull requests, the newest open one, the one GitHub changed last
+// issuePullRequest is the pull request whose review round's wait on GitHub an issue serves
+// (api.Issue.MergeWait), and the one it serves as its own (api.Issue.PullRequest) where it has no
+// merge: of set, its set of pull requests, the newest open one, the one GitHub changed last
 // (record.PullRequest.ChangedAfter: the later HeadUpdatedAt, a pull request with none the oldest,
 // then the higher number); where none of set is open, merge, the issue's merge; nil for neither.
+// An issue with a merge serves that merge as its own, open or merged.
 func issuePullRequest(set []record.PullRequest, merge *record.PullRequest) *record.PullRequest {
 	var newest *record.PullRequest
 	for at := range set {

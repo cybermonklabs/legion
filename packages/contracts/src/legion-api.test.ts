@@ -2897,8 +2897,9 @@ const PULL_REQUESTS = [
 
 // Entry 20261204221307 (pull-requests): each issue carries each pull request of its set under
 // `pullRequests`, each the pull request view with its task and whether the issue links it, and
-// `pullRequest` is the newest open one of them. That parses, a pull request of the set outside the
-// three words of `state` is refused, and so is a `linked` that is no boolean.
+// `pullRequest` is the task's own, else the newest open one of them. That parses, a pull request
+// of the set outside the three words of `state` is refused, and so is a `linked` that is no
+// boolean.
 test("an issue's pullRequests carry each pull request of its set", () => {
   const state = fixture("state.json") as { issues: Record<string, Record<string, unknown>> };
   const issue = state.issues["LEGION-208"];
@@ -3937,8 +3938,8 @@ test("a reader at contract 152 parses the repositories block served below 202", 
   // reads them (`belowDeploymentRoles`); the slots-reading entry's, which takes off
   // `admission.slots`, `rank`, `rootRank`, and each slot's `state` and `since`; and the
   // pull-requests entry's (dispatch://INFRA-5910), entry 20261204221307's, which serves each issue
-  // without its `pullRequests` (`withoutPullRequests`) and leaves `pullRequest`, the newest open
-  // one, as it is.
+  // without its `pullRequests` (`withoutPullRequests`) and leaves `pullRequest`, the task's own,
+  // else the newest open one, as it is.
   // So the golden's issues, rows, claim views and daemon block are compared without them. One
   // value strip stands above 199 as well: `caches`, the source of the repository-cache-room row,
   // arrived at contract 213, so that row is served here without its `source`, every other field of

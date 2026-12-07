@@ -1134,9 +1134,10 @@ const legionIssue = z.object({
    * is the issue's own or none. */
   priorityFrom: issueKey.optional(),
   workers: z.partialRecord(z.string(), legionPhaseView).optional(),
-  /** The newest open pull request of the issue's set, the one GitHub changed last, then the
-   * higher number, and the issue's merge where none of the set is open (entry 20261204221307
-   * (pull-requests)); `mergeWait` describes it. */
+  /** The task's own pull request (the issue's merge), open or merged, with the decision of its own
+   * round, and where the issue has none, the newest open pull request of its set, the one GitHub
+   * changed last, then the higher number (entry 20261204221307 (pull-requests)). `mergeWait`
+   * describes the round of the newest open pull request of the set, else of the merge. */
   pullRequest: legionPullRequestView.optional(),
   /** Each pull request of the issue's set, each pull request on its task's branch and each pull
    * request the issue links, in any repository, in the order of their repositories and numbers

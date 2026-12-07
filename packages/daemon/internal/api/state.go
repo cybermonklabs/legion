@@ -942,13 +942,14 @@ type Issue struct {
 	// `internal/claim`, which the runtime, the worker stream, and the supervisor all speak
 	// without importing this package.
 	Workers map[claim.Role]PhaseView `json:"workers"`
-	// PullRequest is the newest open pull request of the issue's set (PullRequests): the one GitHub
-	// changed last (record.PullRequest.ChangedAfter: the later HeadUpdatedAt, a pull request with
-	// none the oldest), then the higher number, and where none of the set is open, the issue's
-	// merge, the own pull request of the task that merges (record.Store.PullRequestsOf). Every
-	// caller is served it so, a caller below the contract entry that added PullRequests among them,
-	// which reads it as the issue's one pull request (dispatch://INFRA-5910 D8). MergeWait is what
-	// its review round waits on. Absent where the record holds neither.
+	// PullRequest is the task's own pull request, the issue's merge, the own pull request of the
+	// task that merges (record.Store.PullRequestsOf), open or merged, with the decision of its own
+	// review round, and where the issue has none, the newest open pull request of the issue's set
+	// (PullRequests): the one GitHub changed last (record.PullRequest.ChangedAfter: the later
+	// HeadUpdatedAt, a pull request with none the oldest), then the higher number. Every caller is
+	// served it so, a caller below the contract entry that added PullRequests among them, which
+	// reads it as the issue's one pull request (dispatch://INFRA-5910 D8). Absent where the record
+	// holds neither.
 	PullRequest *PullRequestView `json:"pullRequest,omitempty"`
 	// PullRequests is each pull request of the issue's set (record.Store.PullRequestSetsOf,
 	// dispatch://INFRA-5910 D2): each pull request on the branch of its plan's task, its own and
@@ -989,9 +990,9 @@ type Issue struct {
 	// Check is the issue's open production check, the work after its close (record.ProductionCheck):
 	// present only while the check is open, and absent once it closed or while none was opened.
 	Check *CheckView `json:"check,omitempty"`
-	// MergeWait is what the review round of PullRequest waits on from GitHub, present only while it
-	// waits on GitHub's merge state for that pull request's head and absent for every other round
-	// (MergeWaitView).
+	// MergeWait is what the review round of the newest open pull request of the issue's set, else
+	// of its merge, waits on from GitHub, present only while it waits on GitHub's merge state for
+	// that pull request's head and absent for every other round (MergeWaitView).
 	MergeWait *MergeWaitView `json:"mergeWait,omitempty"`
 	// MemoryGroup is the memory group of the issue's tree, read off the assignment of the
 	// experiment named `memory`, whichever spelling declared it (config.Project.ExperimentsDeclared),
@@ -1707,8 +1708,9 @@ type HandoffRecordView struct {
 }
 
 // PullRequestView is a pull request of the issue as the daemon observes it from GitHub: on the
-// issue the newest open pull request of its set (Issue.PullRequest), and under Issue.PullRequests
-// each pull request of that set. ReviewDecision is the latest review round's decision for this pull
+// issue the task's own pull request, else the newest open one of its set (Issue.PullRequest), and
+// under Issue.PullRequests each pull request of that set.
+// ReviewDecision is the latest review round's decision for this pull
 // request (changes_requested or approved), the one the workflow ends the round on when the
 // reviewer completes: for the issue's own pull request, its task's own (record.Store.PullRequestsOf),
 // the decision on the reviewer's row; for a pull request the issue links that is not its own, the

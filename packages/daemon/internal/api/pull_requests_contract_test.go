@@ -62,21 +62,32 @@ func pullRequestsEntry(t *testing.T) int {
 }
 
 // servedPullRequests is what one served issue carries of its pull requests: `pullRequest` as
-// owner/name#number, and each of `pullRequests` the same way with its task and whether the issue
-// links it, nil where the issue carries no `pullRequests` key.
+// owner/name#number with its state and review decision, each of `pullRequests` the same way with
+// its task and whether the issue links it, nil where the issue carries no `pullRequests` key, and
+// the head its `mergeWait` waits on, "" where it carries no `mergeWait`.
 type servedPullRequests struct {
 	pullRequest string
 	set         []string
+	waitsOn     string
+}
+
+// equal says whether s and other serve the same pull requests, an empty set apart from no
+// `pullRequests` key.
+func (s servedPullRequests) equal(other servedPullRequests) bool {
+	return s.pullRequest == other.pullRequest && slices.Equal(s.set, other.set) && (s.set == nil) == (other.set == nil) &&
+		s.waitsOn == other.waitsOn
 }
 
 // pullRequestsOf reads servedPullRequests off one served issue.
 func pullRequestsOf(t *testing.T, issue map[string]json.RawMessage) servedPullRequests {
 	t.Helper()
 	type pull struct {
-		Repo   string `json:"repo"`
-		Number int    `json:"number"`
-		Task   string `json:"task"`
-		Linked *bool  `json:"linked"`
+		Repo           string `json:"repo"`
+		Number         int    `json:"number"`
+		State          string `json:"state"`
+		ReviewDecision string `json:"reviewDecision"`
+		Task           string `json:"task"`
+		Linked         *bool  `json:"linked"`
 	}
 	var served servedPullRequests
 	var one pull
@@ -84,7 +95,16 @@ func pullRequestsOf(t *testing.T, issue map[string]json.RawMessage) servedPullRe
 		if err := json.Unmarshal(raw, &one); err != nil {
 			t.Fatalf("decode the pull request %s: %v", raw, err)
 		}
-		served.pullRequest = fmt.Sprintf("%s#%d", one.Repo, one.Number)
+		served.pullRequest = fmt.Sprintf("%s#%d %s decision=%q", one.Repo, one.Number, one.State, one.ReviewDecision)
+	}
+	if raw, ok := issue["mergeWait"]; ok {
+		var wait struct {
+			WaitsOn string `json:"waitsOn"`
+		}
+		if err := json.Unmarshal(raw, &wait); err != nil {
+			t.Fatalf("decode the merge wait %s: %v", raw, err)
+		}
+		served.waitsOn = wait.WaitsOn
 	}
 	raw, carried := issue["pullRequests"]
 	if !carried {
@@ -99,7 +119,8 @@ func pullRequestsOf(t *testing.T, issue map[string]json.RawMessage) servedPullRe
 		if pr.Linked == nil {
 			t.Fatalf("the pull request %s#%d of the set carries no `linked`, which every pull request of it carries", pr.Repo, pr.Number)
 		}
-		served.set = append(served.set, fmt.Sprintf("%s#%d task=%q linked=%t", pr.Repo, pr.Number, pr.Task, *pr.Linked))
+		served.set = append(served.set, fmt.Sprintf("%s#%d %s task=%q linked=%t decision=%q", pr.Repo, pr.Number, pr.State, pr.Task, *pr.Linked,
+			pr.ReviewDecision))
 	}
 	return served
 }
@@ -119,22 +140,42 @@ func stateServedAt(t *testing.T, handler http.Handler, target string, contract i
 	return recorder.Body.Bytes()
 }
 
-// A caller below the contract entry that added `pullRequests` (dispatch://INFRA-5910 D8) reads the
-// newest open pull request of an issue's set as `pullRequest`, as every caller does, and is served
-// no `pullRequests`, a key its strict reader does not name. The state is the daemon's own
-// projection over a real store, served through the route each plugin reads.
+// `pullRequest` is the task's own pull request, open or merged, for every caller, a caller below
+// the contract entry that added `pullRequests` among them, which reads it as the issue's one pull
+// request and is served no `pullRequests`, a key its strict reader does not name. Only an issue
+// with no pull request of its own serves as `pullRequest` the newest open one of its set. The
+// plugin's completion reads it as the task's own: its exception for a branch GitHub deleted once
+// the task's pull request merged holds only where `pullRequest` is merged
+// (packages/pi-shared/src/handoff-record.ts). The state is the daemon's own projection over a real
+// store, served through the route each plugin reads, and the record route serves each issue as the
+// state does.
 //
-// LEGION-401 has no plan rows and two open pull requests: acme/widgets#40 on its own branch, the
-// issue's merge, and acme/gadgets#7, which the issue links, which GitHub changed after #40 and whose
-// number is the lower. Each caller reads acme/gadgets#7 as `pullRequest`: the newest by GitHub's
-// clock (record.PullRequest.ChangedAfter), neither the issue's merge nor the higher number. A
-// caller at the entry reads both under `pullRequests`, in the set's order of repositories and
-// numbers, each marked linked or not, with no task, since the issue has no plan rows. The record
-// route serves the issue as the state does.
+// No issue below has plan rows, so the pull request on its own branch is its task's own, its merge,
+// and each pull request of another repository is one it links:
+//   - LEGION-401's own acme/widgets#40 is open beside acme/gadgets#7, which GitHub changed after #40
+//     and whose number is the lower. Its `pullRequest` is #40.
+//   - LEGION-403's own acme/widgets#43 merged and GitHub deleted its branch, which the record holds
+//     nothing of, while acme/gadgets#9 is open. Its `pullRequest` is #43, merged.
+//   - LEGION-404 has no pull request of its own, and acme/gadgets#12 and acme/gizmos#3 are open:
+//     the set's order of repositories and numbers puts #12 first, and #12 has the higher number,
+//     but GitHub changed #3 last. Its `pullRequest` is acme/gizmos#3, the newest by GitHub's clock
+//     (record.PullRequest.ChangedAfter).
+//   - LEGION-405 is in reviewing. Its own acme/widgets#45 merged, and its reviewer has decided
+//     nothing; acme/gadgets#14 is open, approved at its head, and blocked by GitHub there, so its
+//     round waits on GitHub's next answer about that head. Its `pullRequest` is #45, merged, with
+//     no decision, its `mergeWait` waits on #14's head, and its set serves each pull request with
+//     the decision of its own round: #14 approved, #45 none.
 //
-// The faults it catches are a body below the entry that carries `pullRequests`, which that reader
-// refuses whole, and a `pullRequest` that is the issue's merge while a newer one of its set is open.
-func TestACallerBelowTheContractSeesTheNewestOpenPullRequest(t *testing.T) {
+// A caller at the entry reads each issue's set under `pullRequests`, in the order of repositories
+// and numbers, each marked linked or not, with no task, since no issue has plan rows.
+//
+// The faults it catches are a `pullRequest` that is a newer open pull request of the set in place of
+// the task's own, open (LEGION-401) or merged (LEGION-403); one that is the first open pull request
+// of the set rather than the newest, where the issue has none of its own (LEGION-404); a
+// `pullRequest` and a `mergeWait` built from one pull request, or the task's own served with the
+// decision of the round of the pull request the wait is on (LEGION-405); and a body below the entry
+// that carries `pullRequests`, which that reader refuses whole.
+func TestACallerBelowTheContractSeesTheTasksOwnPullRequest(t *testing.T) {
 	entry := pullRequestsEntry(t)
 	ctx := context.Background()
 	st := testpg.CloneStore(t, "legion_api_test")
@@ -143,32 +184,92 @@ func TestACallerBelowTheContractSeesTheNewestOpenPullRequest(t *testing.T) {
 	if err != nil {
 		t.Fatalf("project token of %s: %v", pullRequestsProject, err)
 	}
-	const open = "LEGION-401"
+	merged := pullRequestsNow.Add(-30 * time.Minute)
+	issues := []struct {
+		key    string
+		phase  phase.Phase
+		status string
+		pulls  []record.PullRequest
+		want   servedPullRequests
+	}{
+		{key: "LEGION-401", phase: phase.Implementing, status: "in_progress",
+			pulls: []record.PullRequest{
+				{Issue: "LEGION-401", Repo: "acme/widgets", Number: 40, Branch: claim.IssueBranch("LEGION-401"), Base: "main",
+					HeadSHA: "4040404040404040404040404040404040404040", State: record.PullRequestOpen, HeadUpdatedAt: pullRequestsNow.Add(-2 * time.Hour),
+					Generation: 1, Failing: []string{}},
+				{Issue: "LEGION-401", Repo: "acme/gadgets", Number: 7, Branch: "fix/widgets-401", Base: "main", Linked: true,
+					HeadSHA: "0707070707070707070707070707070707070707", State: record.PullRequestOpen, HeadUpdatedAt: pullRequestsNow.Add(-time.Hour),
+					Generation: 1, Failing: []string{}},
+			},
+			want: servedPullRequests{pullRequest: `acme/widgets#40 open decision=""`, set: []string{
+				`acme/gadgets#7 open task="" linked=true decision=""`, `acme/widgets#40 open task="" linked=false decision=""`}}},
+		{key: "LEGION-403", phase: phase.Implementing, status: "in_progress",
+			pulls: []record.PullRequest{
+				{Issue: "LEGION-403", Repo: "acme/widgets", Number: 43, Branch: claim.IssueBranch("LEGION-403"), Base: "main",
+					HeadSHA: "4343434343434343434343434343434343434343", State: record.PullRequestMerged, HeadUpdatedAt: merged,
+					MergedAt: merged, MergeSHA: "a343434343434343434343434343434343434343", MergedAsOwn: true, Generation: 1, Failing: []string{}},
+				{Issue: "LEGION-403", Repo: "acme/gadgets", Number: 9, Branch: "fix/widgets-403", Base: "main", Linked: true,
+					HeadSHA: "0909090909090909090909090909090909090909", State: record.PullRequestOpen, HeadUpdatedAt: pullRequestsNow.Add(-time.Hour),
+					Generation: 1, Failing: []string{}},
+			},
+			want: servedPullRequests{pullRequest: `acme/widgets#43 merged decision=""`, set: []string{
+				`acme/gadgets#9 open task="" linked=true decision=""`, `acme/widgets#43 merged task="" linked=false decision=""`}}},
+		{key: "LEGION-404", phase: phase.Implementing, status: "in_progress",
+			pulls: []record.PullRequest{
+				{Issue: "LEGION-404", Repo: "acme/gadgets", Number: 12, Branch: "fix/widgets-404", Base: "main", Linked: true,
+					HeadSHA: "1212121212121212121212121212121212121212", State: record.PullRequestOpen, HeadUpdatedAt: pullRequestsNow.Add(-2 * time.Hour),
+					Generation: 1, Failing: []string{}},
+				{Issue: "LEGION-404", Repo: "acme/gizmos", Number: 3, Branch: "fix/widgets-404", Base: "main", Linked: true,
+					HeadSHA: "0303030303030303030303030303030303030303", State: record.PullRequestOpen, HeadUpdatedAt: pullRequestsNow.Add(-time.Hour),
+					Generation: 1, Failing: []string{}},
+			},
+			want: servedPullRequests{pullRequest: `acme/gizmos#3 open decision=""`, set: []string{
+				`acme/gadgets#12 open task="" linked=true decision=""`, `acme/gizmos#3 open task="" linked=true decision=""`}}},
+		{key: "LEGION-405", phase: phase.Reviewing, status: "needs_review",
+			pulls: []record.PullRequest{
+				{Issue: "LEGION-405", Repo: "acme/widgets", Number: 45, Branch: claim.IssueBranch("LEGION-405"), Base: "main",
+					HeadSHA: "4545454545454545454545454545454545454545", State: record.PullRequestMerged, HeadUpdatedAt: merged,
+					MergedAt: merged, MergeSHA: "a545454545454545454545454545454545454545", MergedAsOwn: true, Generation: 1, Failing: []string{}},
+				{Issue: "LEGION-405", Repo: "acme/gadgets", Number: 14, Branch: "fix/widgets-405", Base: "main", Linked: true,
+					HeadSHA: "1414141414141414141414141414141414141414", State: record.PullRequestOpen, MergeState: record.MergeStateBlocked,
+					HeadUpdatedAt: pullRequestsNow.Add(-time.Hour), Generation: 1, Failing: []string{},
+					ReviewDecision: &record.ReviewDecision{State: "approved", Head: "1414141414141414141414141414141414141414"}},
+			},
+			want: servedPullRequests{pullRequest: `acme/widgets#45 merged decision=""`, set: []string{
+				`acme/gadgets#14 open task="" linked=true decision="approved"`, `acme/widgets#45 merged task="" linked=false decision=""`},
+				waitsOn: "1414141414141414141414141414141414141414"}},
+	}
 	if err := store.Transact(ctx, st.Pool(), func(_ context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: open, Tree: open, Project: pullRequestsProject, Title: open, Phase: phase.Implementing,
-			Generation: 1, Status: "in_progress", Rank: "A", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets", DefaultBranch: "main",
-			GitHubRepo: "acme/widgets"}); err != nil {
-			return err
-		}
-		if _, err := records.OpenTreeLifecycle(ctx, tx, token, open, treelifecycle.AuthorityWorkflow); err != nil {
-			return err
-		}
-		// The person's approval of the root's spec, so its tree is not held by its gate.
-		if err := records.PutGate(ctx, tx, record.DesignGate{Issue: open, Step: record.DesignStepSpec, ArtifactID: "artifact-" + open,
-			LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true}); err != nil {
-			return err
-		}
-		for _, pr := range []record.PullRequest{
-			{Issue: open, Repo: "acme/widgets", Number: 40, Branch: claim.IssueBranch(open), Base: "main", HeadSHA: "4040404040404040404040404040404040404040",
-				State: record.PullRequestOpen, HeadUpdatedAt: pullRequestsNow.Add(-2 * time.Hour), Generation: 1, Failing: []string{}},
-			{Issue: open, Repo: "acme/gadgets", Number: 7, Branch: "fix/widgets-401", Base: "main", HeadSHA: "0707070707070707070707070707070707070707",
-				State: record.PullRequestOpen, HeadUpdatedAt: pullRequestsNow.Add(-time.Hour), Generation: 1, Failing: []string{}},
-		} {
-			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+		for _, issue := range issues {
+			if err := records.PutIssue(ctx, tx, record.Issue{Key: issue.key, Tree: issue.key, Project: pullRequestsProject, Title: issue.key,
+				Phase: issue.phase, Generation: 1, Status: issue.status, Rank: "A", HandedOver: true, LastDispatchSeq: 1, Repo: "acme/widgets",
+				DefaultBranch: "main", GitHubRepo: "acme/widgets"}); err != nil {
+				return err
+			}
+			if _, err := records.OpenTreeLifecycle(ctx, tx, token, issue.key, treelifecycle.AuthorityWorkflow); err != nil {
+				return err
+			}
+			// The person's approval of the root's spec, so its tree is not held by its gate.
+			if err := records.PutGate(ctx, tx, record.DesignGate{Issue: issue.key, Step: record.DesignStepSpec, ArtifactID: "artifact-" + issue.key,
+				LatestVersion: 1, ApprovedVersion: new(1), EverOpened: true}); err != nil {
+				return err
+			}
+			// A link is the issue's record, which PutPullRequest writes nothing of, so the pull
+			// requests marked Linked are linked here.
+			var links []record.PullRequestLink
+			for _, pr := range issue.pulls {
+				if err := records.PutPullRequest(ctx, tx, pr); err != nil {
+					return err
+				}
+				if pr.Linked {
+					links = append(links, record.PullRequestLink{Issue: issue.key, Repo: pr.Repo, Number: pr.Number})
+				}
+			}
+			if err := records.ReplacePullRequestLinks(ctx, tx, issue.key, links); err != nil {
 				return err
 			}
 		}
-		return records.ReplacePullRequestLinks(ctx, tx, open, []record.PullRequestLink{{Issue: open, Repo: "acme/gadgets", Number: 7}})
+		return nil
 	}); err != nil {
 		t.Fatalf("record the issues: %v", err)
 	}
@@ -177,10 +278,9 @@ func TestACallerBelowTheContractSeesTheNewestOpenPullRequest(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		contract int
-		set      []string
+		set      bool
 	}{
-		{name: "a caller stating the entry", contract: entry,
-			set: []string{`acme/gadgets#7 task="" linked=true`, `acme/widgets#40 task="" linked=false`}},
+		{name: "a caller stating the entry", contract: entry, set: true},
 		{name: "a caller stating the contract before it", contract: entry - 1},
 	} {
 		var body struct {
@@ -189,18 +289,23 @@ func TestACallerBelowTheContractSeesTheNewestOpenPullRequest(t *testing.T) {
 		if err := json.Unmarshal(stateServedAt(t, handler, "/legion/v1/state", tc.contract), &body); err != nil {
 			t.Fatalf("%s: decode the state: %v", tc.name, err)
 		}
-		want := servedPullRequests{pullRequest: "acme/gadgets#7", set: tc.set}
-		if got := pullRequestsOf(t, body.Issues[open]); got.pullRequest != want.pullRequest || !slices.Equal(got.set, want.set) || (got.set == nil) != (want.set == nil) {
-			t.Errorf("%s: the state serves %s the pull request %s and the set %q (key carried %t), want %s and %q (key carried %t)",
-				tc.name, open, got.pullRequest, got.set, got.set != nil, want.pullRequest, want.set, want.set != nil)
-		}
-		var issueRecord map[string]json.RawMessage
-		if err := json.Unmarshal(stateServedAt(t, handler, "/legion/v1/issues/"+open+"/record", tc.contract), &issueRecord); err != nil {
-			t.Fatalf("%s: decode the record of %s: %v", tc.name, open, err)
-		}
-		if got := pullRequestsOf(t, issueRecord); got.pullRequest != want.pullRequest || !slices.Equal(got.set, want.set) || (got.set == nil) != (want.set == nil) {
-			t.Errorf("%s: the record of %s serves the pull request %s and the set %q (key carried %t), want what the state serves, %s and %q",
-				tc.name, open, got.pullRequest, got.set, got.set != nil, want.pullRequest, want.set)
+		for _, issue := range issues {
+			want := issue.want
+			if !tc.set {
+				want.set = nil
+			}
+			if got := pullRequestsOf(t, body.Issues[issue.key]); !got.equal(want) {
+				t.Errorf("%s: the state serves %s the pull request %s, the set %q (key carried %t) and a merge wait on %q, want %s, %q (key carried %t) and %q",
+					tc.name, issue.key, got.pullRequest, got.set, got.set != nil, got.waitsOn, want.pullRequest, want.set, want.set != nil, want.waitsOn)
+			}
+			var issueRecord map[string]json.RawMessage
+			if err := json.Unmarshal(stateServedAt(t, handler, "/legion/v1/issues/"+issue.key+"/record", tc.contract), &issueRecord); err != nil {
+				t.Fatalf("%s: decode the record of %s: %v", tc.name, issue.key, err)
+			}
+			if got := pullRequestsOf(t, issueRecord); !got.equal(want) {
+				t.Errorf("%s: the record of %s serves the pull request %s, the set %q (key carried %t) and a merge wait on %q, want what the state should serve, %s, %q and %q",
+					tc.name, issue.key, got.pullRequest, got.set, got.set != nil, got.waitsOn, want.pullRequest, want.set, want.waitsOn)
+			}
 		}
 	}
 }

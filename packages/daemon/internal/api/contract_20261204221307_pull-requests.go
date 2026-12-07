@@ -14,11 +14,12 @@ package api
 // reviewer's; for a pull request the issue links that is not the issue's own, the one it holds
 // itself (record.PullRequest.ReviewDecision); and none for another pull request on the task's
 // branch that the issue does not link, which no round reviews. `pullRequest` keeps its key, and
-// for every caller it is the newest open pull request of the set, the one GitHub changed last
-// (record.PullRequest.ChangedAfter: the later HeadUpdatedAt, a pull request with none the oldest),
-// then the higher number, and the issue's merge where none of the set is open. So a caller below
-// this entry reads, as the issue's one pull request, the newest that is open (D8). `mergeWait`
-// describes that pull request, as it described the one `pullRequest` named before. `repo` of a
+// for every caller it is the task's own pull request, the issue's merge, open or merged, with the
+// decision of its own round, and where the issue has none, the newest open pull request of the
+// set, the one GitHub changed last (record.PullRequest.ChangedAfter: the later HeadUpdatedAt, a
+// pull request with none the oldest), then the higher number. So a caller below this entry reads,
+// as the issue's one pull request, the task's own (D8). `mergeWait` describes the review round of
+// the newest open pull request of the set, else of the merge. `repo` of a
 // pull request is its own repository, which for a pull request the issue links can be any
 // repository. A pull request a correction of the issue's repository left open on the repository
 // the issue left is in neither the set nor the merge, so no view serves it, and the issue's next
