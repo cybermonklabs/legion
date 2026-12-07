@@ -16,7 +16,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
+// databaseNow is the moment a row hands LoadWindowSnapshot: the database's clock, which stamps the
+// repository's last complete read (mergewindowtest.NewHarness writes its merge_window_repositories
+// row with now(), and a pass stamps read_at with the database's clock_timestamp()), so the
+// snapshot's bound on that read's age (mergewindow.GitHubReadBound) compares two readings of one
+// clock. The harness's own clock (h.Clock, clocktest.Held) is the process's wall clock.
+func databaseNow(t *testing.T, h *mergewindowtest.Harness) time.Time {
+	t.Helper()
+	var now time.Time
+	if err := h.Store.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&now); err != nil {
+		t.Fatalf("read the database's clock: %v", err)
+	}
+	return now
+}
+
 func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 3, "A")
 	h.Issue("ACME-2", "ACME", 1, "B")
@@ -28,7 +43,7 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 	h.Settle(1, base)
 	h.Approve(2, localHead)
 	h.Settle(2, localHead)
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,6 +166,7 @@ func TestWindowSnapshotReadsEachEffectiveRankAcrossProjects(t *testing.T) {
 
 // Negative control: a loader that drops pull_request_window_facts.queue_head gives QueueHead "".
 func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "A")
 	base := h.Origin.SHA("main")
@@ -166,7 +182,7 @@ func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
 		"draft": "false", "issue_key": "ACME-1", "title": "feat: pull request 1",
 		"head_repo": mergewindowtest.Repo,
 	})
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,6 +202,7 @@ func TestWindowSnapshotCarriesTheQueueHead(t *testing.T) {
 // Negative control: with windowSubject keeping only an approved, queued or reviews-unread pull
 // request, #2 is not in the snapshot, Needed asks nothing about it, and #1 passes.
 func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "0020")
 	h.Issue("ACME-2", "ACME", 3, "0040")
@@ -211,7 +228,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 		"draft": "false", "issue_key": "ACME-2", "title": "feat: pull request 2",
 		"head_repo": mergewindowtest.Repo,
 	})
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -264,6 +281,7 @@ func TestTheSnapshotHoldsAPullRequestWithAPendingQueueMove(t *testing.T) {
 // GitHub's queue can take #2 on, landing #1's change unjudged, and #3 Free; one that ignores
 // mallory's approval judges #1 and the shared head Free before the refresh.
 func TestAReapprovalNoWritersOnlyReadReturnedLeavesItsHeadNotJudged(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 1, "A")
 	h.Issue("ACME-2", "ACME", 2, "C")

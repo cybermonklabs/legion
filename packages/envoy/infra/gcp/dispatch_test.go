@@ -910,6 +910,9 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 			a.ServedOrigins = []string{"https://b.example.com", "https://" + lower + ".example.com"}
 		}},
 		{"a seed inside a former address", "formerOrigins[0]", func(a *gcp.DispatchArgs) { a.FormerOrigins = []string{"https://" + lower + ".example.test"} }},
+		{"a seed inside a site that may frame the conversation page", "conversationFrameOrigins[1]", func(a *gcp.DispatchArgs) {
+			a.ConversationFrameOrigins = []string{"https://evals.example", "https://" + lower + ".example.com"}
+		}},
 		{"a seed in the database version", "databaseVersion", func(a *gcp.DispatchArgs) { a.DatabaseVersion = pulumi.StringRef(seed) }},
 		{"a seed in the database tier", "databaseTier", func(a *gcp.DispatchArgs) { a.DatabaseTier = pulumi.StringRef(seed) }},
 		{"a seed as the database availability type", "databaseAvailabilityType", func(a *gcp.DispatchArgs) { a.DatabaseAvailabilityType = pulumi.StringRef(seed) }},

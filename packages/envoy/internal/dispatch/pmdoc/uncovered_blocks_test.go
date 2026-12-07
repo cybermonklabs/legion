@@ -13,7 +13,7 @@ func blocksByName(doc *Node) map[string]string {
 	ids := map[string]string{}
 	counts := map[string]int{}
 	Walk(doc, func(node *Node) bool {
-		id, _ := node.Attrs[BlockIDAttr].(string)
+		id := node.ID()
 		switch {
 		case id == "" || node.Type == "doc":
 		case node.Type == "paragraph":

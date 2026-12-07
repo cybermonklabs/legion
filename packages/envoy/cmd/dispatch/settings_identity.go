@@ -3,8 +3,8 @@ package main
 var _ = declareSettingGroup(settingGroup{
 	Order: 20,
 	Settings: []setting{
-		{Name: "DISPATCH_AGENT_TOKEN", Required: "yes",
-			Description: "Shared bearer token an agent may authenticate with: one value, or several separated by whitespace while it rotates, the first the current one, all accepted. Personal tokens minted in Settings are the usual agent credential."},
+		{Name: "DISPATCH_AGENT_TOKEN", Required: "no",
+			Description: "Shared bearer token an agent may authenticate with: one value, or several separated by whitespace while it rotates, the first the current one, all accepted. Unset or empty, Dispatch accepts no shared agent token, and every caller presents a credential of its own. Personal tokens minted in Settings are the usual agent credential."},
 		{Name: "DISPATCH_IDENTITY", Default: "`cookie`", Required: "no",
 			Description: "How a browser request names its person: `cookie` (a signed session cookie, issued by Google sign-in through a Cognito sign-in pool or with Google directly where the `DISPATCH_SIGNIN_*` settings configure one, and issued by nothing where they are unset, so no person signs in and the server serves its agent-token API alone), `iap` (behind Google Cloud's Identity-Aware Proxy: the assertion IAP signs for each request in `X-Goog-IAP-JWT-Assertion`, verified against IAP's published keys for `DISPATCH_IAP_AUDIENCE`, names the person by its `email`, and only an account of `DISPATCH_SIGNIN_DOMAIN` is admitted; IAP's unsigned identity headers are never read) or `header:X-Dispatch-User` (tests and local harnesses only: the `X-Dispatch-User` header names the person by email; any other header name is refused, so header identity never reads a credential header such as `Authorization` or `Cookie`)."},
 		{Name: "DISPATCH_IAP_AUDIENCE", Required: "when `DISPATCH_IDENTITY` is `iap`, and refused otherwise",

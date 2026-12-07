@@ -134,12 +134,8 @@ test(
 
     // Every project of the configuration owns at least one row of those listings. The question
     // is asked of the rows and never of `listedProjects(report)`: Playwright reports every
-    // project of the resolved configuration whatever the command selected - this head's
-    // wall-clock listing names three projects and reports all fifteen - so an assertion over
-    // the project list could not fail, and would pass with the wall-clock listing missing
-    // altogether. Measured at this head, the two listings hold 1,427 rows and every project
-    // owns some: the smallest is `firefox-download-navigation` with one, and the wall-clock
-    // three hold 23, 14 and 17.
+    // project of the resolved configuration whatever the command selected. An assertion over
+    // the project list alone would pass even with the wall-clock listing missing.
     const projectsWithRows = new Set(rows.map((row) => row.project));
     const namedProjects = (realConfig.projects ?? [])
       .map((project) => project.name)
@@ -152,6 +148,15 @@ test(
         "passes are `clockProjectNames`' and `busProjectNames`' (e2e/configurations.ts): write " +
         "the project's name in the one its rows belong to. Otherwise its selectors match no file."
     ).toEqual([]);
+
+    if (harnessProcessCount === 1) {
+      expect(
+        rows
+          .filter((row) => row.file.endsWith("inbox-dismissed-timing.e2e.ts"))
+          .map((row) => row.project),
+        "the Dismissed timing runs once, only in Chromium on its own worker"
+      ).toEqual(["chromium-alone"]);
+    }
 
     // The config as it stands has no repeat - that is what this run found when it was first
     // written - so this assertion proves nothing about the change that brought it. It is the
