@@ -818,9 +818,13 @@ func windowApprovalCheck(p WindowPullRequest, check mergewindow.ApprovalCheck) (
 // (WindowReconcile.writePull). The record also keeps only the newest run id of each name, so where
 // another App's run of the name is newer than run, the checks name run no longer: no settlement
 // asks a read of a later change of run, so the window takes the stored read until a read of the
-// pull request reads run from GitHub, the next complete pass at the latest. The bound is one
-// complete pass, which starts every WindowReconcileInterval (5 minutes) and ends within
-// windowPassTimeout (4 minutes).
+// pull request reads run from GitHub, at the latest the next pass that reads the repository
+// whole. The bound is that pass: a pass starts every WindowReconcileInterval (5 minutes) and
+// ends within windowPassTimeout (4 minutes), but a pass that stops at an earlier read of the
+// repository (such as a rate limit on its installation, the deadline, or a listed pull request
+// whose read fails) never reaches readRetained, and where no pass reads the repository whole the
+// window gives way on the repository once its last complete read began more than
+// mergewindow.GitHubReadBound (15 minutes) ago.
 func windowApprovalCheckOvertaken(f *WindowFacts, head, name string, run *mergewindow.ApprovalCheckRun) bool {
 	if f.ChecksHead != head {
 		return false
