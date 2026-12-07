@@ -45,12 +45,12 @@ This reference does not repeat them.
   For CI: a `ci_check` check has not passed at the task's head, and nothing is asked of you.
   A failure there starts a fix where the task has an implementation step and no fix ran for that check at that head.
   On a task with no implementation step it stops the task, and a `task-stopped` notice comes in place of a `ci-failed` notice.
-  Else, where a fix already ran for that check at that head, a `ci-failed` notice comes.
+  Else a `ci-failed` notice comes: a fix already ran for that check at that head, or none can open, and its reason says which.
   To act before CI passes, send it back with `request_backward_move`, or stop its task with `stop_task`, which an issue whose experiment's group runs the default steps refuses (`PLAN_NOT_TAKEN`).
   `retry_or_escalate` refuses either hold (`409 FIX_RUNNING`, `409 CI_PENDING`), and a `todo` on the root leaves it held.
   The retro starts once nothing holds it.
 
-- **`ci-failed`:** a `ci_check` check fails at the head of a task held before its retro, where a fix already ran for that check at that head.
+- **`ci-failed`:** a `ci_check` check fails at the head of a task and no fix takes it: one already ran for that check at that head, or none can open; its reason says which.
   It comes once for that check at that head.
   Decide with the person, then send the task back with `request_backward_move`, or stop it with `stop_task`, unless its experiment's group runs the default steps (`PLAN_NOT_TAKEN`).
 

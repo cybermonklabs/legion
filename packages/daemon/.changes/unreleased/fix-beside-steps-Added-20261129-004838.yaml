@@ -14,9 +14,10 @@ body: |-
   and is held for neither. `retry_or_escalate` and `legion claims retry` answer either hold
   `409 FIX_RUNNING` or `409 CI_PENDING` and change nothing. On a task that takes a fix and has an
   implementation step, a check that fails at the task's end starts a fix where none ran for it at
-  that head; where a fix already ran for that check at that head, the owner gets one `ci-failed`
-  notice. On a task that takes a fix and has no implementation step, such as one whose only step is
-  a tester's, no fix can start: Legion stops the task, as it stops a task whose failed step has no
+  that head; where a fix already ran for that check at that head, or none can open because Legion
+  cannot name its branch, the owner gets one `ci-failed` notice, whose reason says which. On a
+  task that takes a fix and has no implementation step, such as one whose only step is a tester's,
+  no fix can start: Legion stops the task, as it stops a task whose failed step has no
   step to return to, holds its issue `task-stopped` from the retro, and tells the owner once, by a
   `task-stopped` notice that names the check, the head and the stop. A later version of the plan
   that changes the task starts it again at its first step. During the retro and the merge, a
