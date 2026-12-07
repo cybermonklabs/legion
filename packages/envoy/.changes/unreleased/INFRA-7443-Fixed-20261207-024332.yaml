@@ -1,0 +1,15 @@
+kind: Fixed
+body: |-
+  The keyword fill (`textversions`) now ends a batch at 130,000 entries of the keyword table's
+  index as well as at 2 MB of text. The index takes each distinct word of each row as the insert
+  writes it, so the work of a batch grows with its distinct words, not with its bytes: a batch of
+  2 MB of words that do not repeat wrote about 405,000 entries in one statement, four times the
+  most a batch of production's text writes, and could run past its statement_timeout on a loaded
+  server every time it was tried, which stopped the fill. Each version's entries are counted in Go
+  before the insert, at least as many as Postgres's english parser gives, and an issue's spec
+  counts the lexemes of its stored vector. 130,000 is the largest batch of a sample of production's
+  text, rounded up, so production's batches are cut as before. Each batch's line, and each re-read
+  batch's, logs `entries` beside `bytes`.
+time: 2026-12-07T02:43:32Z
+custom:
+    Issue: INFRA-7443
