@@ -8,4 +8,4 @@ body: |-
   empty markdown still reads as an empty document.
 time: 2026-12-07T04:56:11Z
 custom:
-  Issue: as-of-typeless-version
+  Issue: pr7718

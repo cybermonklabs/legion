@@ -5,4 +5,4 @@ body: |-
   or hash: 500 FILE_MISSING, or 503 FILE_STORE_UNAVAILABLE without a file store.
 time: 2026-12-07T07:13:30Z
 custom:
-  Issue: as-of-version-storage
+  Issue: pr7718
