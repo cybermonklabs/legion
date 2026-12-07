@@ -59,8 +59,8 @@ inputs:
       "Fill the module cache the host go of the job's Go tests reads" puts in the module cache
       every module their packages and tests load, with no build tag and with every tag of
       //BUILD.bazel's gazelle:build_tags line, that the cache does not hold yet.
-      bazel/go/defs.bzl gives each go_test GOPROXY=off, so such a test can fetch nothing itself.
-      Needs export-go-env 'true'. Empty fills nothing.
+      bazel/go/defs.bzl gives each go_test GOPROXY=off unless it inherits GOPROXY, so such a
+      test can fetch nothing itself. Needs export-go-env 'true'. Empty fills nothing.
     required: false
     default: ""
   restore-cache:
@@ -230,8 +230,9 @@ runs:
         restore-keys: bazel-disk-${{ runner.os }}-${{ runner.arch }}-[${{ inputs.job }}]-
 
     # The module cache the host go of the job's Go tests reads (inputs.go-modules). A test cannot
-    # fill it: bazel/go/defs.bzl gives each go_test GOPROXY=off, so a module the cache lacks fails
-    # the test at once, naming the module, and the sandbox mounts the cache read-only. So this step
+    # fill it: bazel/go/defs.bzl gives each go_test GOPROXY=off unless it inherits GOPROXY, so a
+    # module the cache lacks fails the test at once, naming the module, and the sandbox mounts
+    # the cache read-only. So this step
     # loads what such a go loads: in each module go-modules names, every package and its tests
     # with their dependencies (go list -deps -test ./...), once with no build tag and once with
     # every tag of //BUILD.bazel's gazelle:build_tags line. It loads each first with GOPROXY=off, as

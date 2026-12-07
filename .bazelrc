@@ -90,9 +90,10 @@ test:ci --test_env=BROKER_TEST_DATABASE_URL
 # (.github/actions/setup-bazel's export-go-env), and a GOPATH a job sets. Inside the sandbox the
 # build cache is writable (.github/actions/bazel-test passes it to --sandbox_writable_path) and the
 # module cache is not:
-# each go_test runs with GOPROXY=off (bazel/go/defs.bzl), so the job fills that cache before Bazel
-# runs (setup-bazel's go-modules), and a module it lacks fails the test, naming the module. A Bun
-# suite whose host go fetches what the cache lacks takes the job's GOPROXY by env_inherit.
+# a go_test runs with GOPROXY=off (bazel/go/defs.bzl), so the job fills that cache before Bazel
+# runs (setup-bazel's go-modules), and a module it lacks fails the test, naming the module. A suite
+# whose host go fetches what the cache lacks, a Bun suite or a go_test outside the sandbox, takes
+# the job's GOPROXY by env_inherit instead.
 test:ci --test_env=GOMODCACHE
 test:ci --test_env=GOCACHE
 test:ci --test_env=GOPATH

@@ -10,8 +10,8 @@ go_test also holds its package's `all_files` and //:bazel_pins (.bazelversion an
 data. rules_go puts no source of the package in a test's runfiles, and a test runs in its package's
 directory of them, so a test that reads a file beside it (its own sources, a fixture, an extract)
 finds it there only through data. Bazel reads neither pin as a label, so this is how a change to
-either reaches every Go test. Its env holds GOPROXY=off unless it gives GOPROXY itself, so a test
-that runs the host go fails at once, naming the module, where it would download one.
+either reaches every Go test. Its env holds GOPROXY=off unless it gives GOPROXY itself or inherits
+it, so a test that runs the host go fails at once, naming the module, where it would download one.
 
 go_test with `services` starts its servers in the target (rules_itest). It writes three targets:
 `<name>_inner`, rules_go's go_test, tagged manual; `<name>_run`, an sh_test tagged manual that runs
@@ -140,7 +140,12 @@ def go_test(name, data = [], **kwargs):
 def _test(name, data, env = {}, services = [], tags = [], args = [], env_inherit = [], visibility = None, inherited = [], **kwargs):
     """go_test, its data already holding the package's all_files and //:bazel_pins. `inherited`
     names the attributes go_test_part copied from its `of`."""
-    env = {"GOPROXY": "off"} | env
+    if "GOPROXY" not in env_inherit:
+        env = {"GOPROXY": "off"} | env
+    elif "env" in inherited:
+        # A part that inherits GOPROXY takes no GOPROXY from the env it copied from `of`: where
+        # `of` does not inherit it, that env holds `of`'s GOPROXY=off.
+        env = {key: value for key, value in env.items() if key != "GOPROXY"}
     if NO_TEST_SERVICES in tags:
         given = no_services_env(_label(name), services, env, env_inherit, inherited)
         if given.error:
