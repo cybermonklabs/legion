@@ -18,7 +18,7 @@ export const LIST_KINDS = ["bullet", "numbered", "task"] as const;
 type Lists = Record<(typeof LIST_KINDS)[number], string>;
 
 /** A list item's words, and the words of the item it is nested under (null at the first level). */
-type Item = [words: string, parent: string | null];
+export type Item = [words: string, parent: string | null];
 
 /** The words of the paragraph that holds the caret, and the caret's offset in them. */
 type Caret = [words: string, offset: number];
@@ -142,7 +142,7 @@ export const LIST_KEYS: readonly ListKeyCase[] = [
   },
 ];
 
-function itemsOf(doc: Node): Item[] {
+export function itemsOf(doc: Node): Item[] {
   const items: Item[] = [];
   const walk = (node: Node, parent: string | null): void => {
     node.forEach((child) => {

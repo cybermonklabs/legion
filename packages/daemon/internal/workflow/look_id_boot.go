@@ -133,12 +133,12 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 // the worker on the step of the check's role (record.WorkerClaim), whose delivery holds its id
 // and which the send drops where the id does not hold. A task that gives the current id reaches
 // the claim and takes the place of any other, as the boot's new task would, so a second boot
-// before such a row runs gives the look no other id. A task of no look, of another look or of the
-// check a later merge replaced counts for neither: it gives no id of the current look, and the
-// release before writes a look's task only for the current look of the check (its start fence),
-// so such a task changes nothing of what the claim holds of the current look. A claim the store
-// does not hold holds no task, and a key or a role that makes no claim token has no claim, as
-// admission's resumeSlottedWorkers passes one over.
+// before such a row runs gives the look no other id. A task of no look, of another look or of
+// another check of the issue (no check at that opening) counts for neither: it gives no id of the
+// current look, and the release before writes a look's task only for the current look of the
+// check (its start fence), so such a task changes nothing of what the claim holds of the current
+// look. A claim the store does not hold holds no task, and a key or a role that makes no claim
+// token has no claim, as admission's resumeSlottedWorkers passes one over.
 func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *record.Issue, check *record.ProductionCheck) (bool, error) {
 	starts, err := e.store.QueuedLookStarts(ctx, tx, issue.Key, check.Role)
 	if err != nil {
