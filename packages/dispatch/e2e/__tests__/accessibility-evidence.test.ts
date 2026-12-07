@@ -346,6 +346,23 @@ test("focus summary identities and uniqueness are held to their own report row",
   );
 });
 
+test("a focus summary's drop count is read where its line carries one, and null on an older line", () => {
+  const report = captured("cover-report.json");
+  const list = captured("cover-list.json");
+  expect(readFocusEvidence(report, list).rows.map((row) => row.dropped)).toEqual([null]);
+  const result = final(specs(report)[0]);
+  const summary = result.stdout.find((entry) => "text" in entry && entry.text.startsWith("FOCUS "));
+  if (!summary || !("text" in summary)) throw new Error("missing real FOCUS summary");
+  summary.text = summary.text.replace("unseen=0", "unseen=0 dropped=2");
+  const measured = readFocusEvidence(report, list);
+  expect(measured.errors).toEqual([]);
+  expect(measured.rows.map((row) => row.dropped)).toEqual([2]);
+  summary.text = summary.text.replace("dropped=2", "dropped=two");
+  expect(readFocusEvidence(report, list).errors.join("\n")).toContain(
+    "chromium inbox: corrupt or swapped FOCUS identity"
+  );
+});
+
 test("an empty report is UNKNOWN, but an empty exclusion array is a known zero", () => {
   expect(head({ suites: [] }).status).toBe("UNKNOWN");
   const report = captured("head-report.json");

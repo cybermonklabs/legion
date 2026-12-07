@@ -59,6 +59,8 @@ interface FocusReading {
   covered: number;
   coverLines: number;
   unseen: number;
+  /** Null on a line printed before the walk counted its drops. */
+  dropped: number | null;
 }
 
 interface ScanReading {
@@ -272,14 +274,14 @@ function focusOf(rows: Row[], errors: string[]): FocusReading[] {
     }
     for (const line of summaries) {
       const match =
-        /^FOCUS route=(\S+) state=(\S+) presses=(\d+) focused=(\d+) stop=(left the page|came back|state closed|bound) covered=(\d+) unseen=(\d+)$/.exec(
+        /^FOCUS route=(\S+) state=(\S+) presses=(\d+) focused=(\d+) stop=(left the page|came back|state closed|bound) covered=(\d+) unseen=(\d+)(?: dropped=(\d+))?$/.exec(
           line
         );
       if (!match || match[1] !== row.route || match[2] !== row.state) {
         errors.push(`${row.label}: corrupt or swapped FOCUS identity: ${line}`);
         continue;
       }
-      const [, , , presses, focused, stop, covered, unseen] = match;
+      const [, , , presses, focused, stop, covered, unseen, dropped] = match;
       if (Number(covered) !== coverLines) {
         errors.push(`${row.label}: FOCUS covered=${covered}, FOCUS-COVERED lines=${coverLines}`);
       }
@@ -293,6 +295,7 @@ function focusOf(rows: Row[], errors: string[]): FocusReading[] {
         covered: Number(covered),
         coverLines,
         unseen: Number(unseen),
+        dropped: dropped === undefined ? null : Number(dropped),
       });
     }
   }

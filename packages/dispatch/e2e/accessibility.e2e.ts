@@ -22,6 +22,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { accessibilityExclusions } from "./accessibility-exclusions";
 import { exclusionKey, judgeAxe, SETTLED, staleExclusions } from "./accessibility-gate";
 import { evaluateWithBoxClip } from "./box-clip";
+import { withElementDescriber } from "./element-description";
 import { expectTimeout } from "./expect-timeout";
 import { routeStateCovers, scannedRouteStates } from "./review-routes";
 import { seedReviewRoutes } from "./review-seed";
@@ -93,134 +94,66 @@ function hasOwnFixedParts(page: Page): Promise<boolean> {
  *  `false`, with `aria-expanded`, or a `<summary>`; a picker field is any visible element with
  *  `data-picker-field`, read once per picker token its value lists, covered only by a selector
  *  naming `data-picker-field` and that token. Every selector of `covers` is parsed first through
- *  `Element.matches`, so a malformed selector throws and fails the row. */
+ *  `Element.matches`, so a malformed selector throws and fails the row. Each finding names its
+ *  element through the shared describer (`e2e/element-description.ts`): its role, else its tag,
+ *  its accessible name and its selector, to which a picker field's finding adds its token. */
 function uncoveredOpeners(page: Page, covers: readonly string[]): Promise<readonly string[]> {
-  return page.evaluate((selectors) => {
-    for (const selector of selectors) {
-      document.documentElement.matches(selector);
-    }
+  return withElementDescriber(page, () =>
+    page.evaluate((selectors) => {
+      const describe = window.__dispatchDescribeElement;
+      if (describe === undefined) {
+        throw new Error(
+          "the element describer is not installed: run this read through withElementDescriber"
+        );
+      }
+      for (const selector of selectors) {
+        document.documentElement.matches(selector);
+      }
 
-    const visible = (element: Element): boolean => {
-      if (!element.checkVisibility({ checkVisibilityCSS: true })) return false;
-      const rect = element.getBoundingClientRect();
-      return rect.width > 0 && rect.height > 0;
-    };
+      const visible = (element: Element): boolean => {
+        if (!element.checkVisibility({ checkVisibilityCSS: true })) return false;
+        const rect = element.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      };
 
-    const roleOf = (element: Element): string => {
-      const explicit = element.getAttribute("role");
-      if (explicit !== null && explicit.trim() !== "") return explicit.trim();
-      const tag = element.tagName.toLowerCase();
-      if (tag === "button" || tag === "summary") return tag;
-      if (tag === "a" && element.hasAttribute("href")) return "link";
-      if (tag === "textarea") return "textbox";
-      if (tag === "input") return element.getAttribute("type") ?? "textbox";
-      if (element.getAttribute("contenteditable") === "true") return "textbox";
-      return tag;
-    };
+      const missing: string[] = [];
 
-    const nameOf = (element: Element): string => {
-      const label = element.getAttribute("aria-label");
-      if (label !== null && label.trim() !== "") return label.trim();
-      const labelledBy = element.getAttribute("aria-labelledby");
-      if (labelledBy !== null && labelledBy.trim() !== "") {
-        const joined = labelledBy
+      for (const element of document.querySelectorAll(
+        '[aria-haspopup]:not([aria-haspopup="false"]), [aria-expanded], summary'
+      )) {
+        if (element.tagName === "SELECT" || !visible(element)) continue;
+        if (selectors.some((selector) => element.matches(selector))) continue;
+        const named = describe(element);
+        missing.push(
+          `opener ${named.role ?? named.tag} ${JSON.stringify(named.name)} at ${named.selector}`
+        );
+      }
+
+      for (const element of document.querySelectorAll("[data-picker-field]")) {
+        if (!visible(element)) continue;
+        const pickers = (element.getAttribute("data-picker-field") ?? "")
           .trim()
           .split(/\s+/u)
-          .map((id) => document.getElementById(id)?.textContent?.trim() ?? "")
-          .filter((text) => text !== "")
-          .join(" ");
-        if (joined !== "") return joined;
-      }
-      if (element instanceof HTMLTextAreaElement || element instanceof HTMLInputElement) {
-        const fromLabels = [...(element.labels ?? [])]
-          .map((item) => item.textContent?.trim() ?? "")
-          .filter((text) => text !== "")
-          .join(" ");
-        if (fromLabels !== "") return fromLabels;
-      }
-      const text = (
-        element instanceof HTMLElement ? element.innerText : (element.textContent ?? "")
-      )
-        .replace(/\s+/gu, " ")
-        .trim();
-      if (text !== "") return text.slice(0, 80);
-      return element.getAttribute("title")?.trim() ?? "";
-    };
-
-    const selectorOf = (element: Element): string => {
-      const parts: string[] = [];
-      let current: Element | null = element;
-      for (let depth = 0; current !== null && depth < 4; depth += 1) {
-        const tag = current.tagName.toLowerCase();
-        if (current.id !== "") {
-          parts.unshift(`${tag}#${CSS.escape(current.id)}`);
-          break;
-        }
-        const testId = current.getAttribute("data-testid");
-        if (testId !== null) {
-          parts.unshift(`${tag}[data-testid="${CSS.escape(testId)}"]`);
-          break;
-        }
-        let step = tag;
-        if (depth === 0) {
-          const ariaLabel = current.getAttribute("aria-label");
-          const haspopup = current.getAttribute("aria-haspopup");
-          const picker = current.getAttribute("data-picker-field");
-          if (ariaLabel !== null) step += `[aria-label="${CSS.escape(ariaLabel)}"]`;
-          else if (haspopup !== null) step += `[aria-haspopup="${CSS.escape(haspopup)}"]`;
-          if (picker !== null) step += `[data-picker-field="${CSS.escape(picker)}"]`;
-        }
-        const parentEl: Element | null = current.parentElement;
-        if (parentEl !== null) {
-          const sameTag = [...parentEl.children].filter(
-            (child) => child.tagName === current?.tagName
+          .filter((token) => token !== "");
+        for (const picker of pickers) {
+          const covered = selectors.some(
+            (selector) =>
+              selector.includes("data-picker-field") &&
+              selector.includes(picker) &&
+              element.matches(selector)
           );
-          if (sameTag.length > 1) {
-            step += `:nth-of-type(${sameTag.indexOf(current) + 1})`;
-          }
+          if (covered) continue;
+          const named = describe(element);
+          missing.push(
+            `picker field (${picker}) ${named.role ?? named.tag} ${JSON.stringify(named.name)} at ` +
+              `${named.selector}[data-picker-field~=${JSON.stringify(picker)}]`
+          );
         }
-        parts.unshift(step);
-        current = parentEl;
       }
-      return parts.join(" > ");
-    };
 
-    const missing: string[] = [];
-
-    for (const element of document.querySelectorAll(
-      '[aria-haspopup]:not([aria-haspopup="false"]), [aria-expanded], summary'
-    )) {
-      if (element.tagName === "SELECT" || !visible(element)) continue;
-      if (selectors.some((selector) => element.matches(selector))) continue;
-      const role = roleOf(element);
-      const name = nameOf(element);
-      const selector = selectorOf(element);
-      missing.push(`opener ${role} ${JSON.stringify(name)} at ${selector}`);
-    }
-
-    for (const element of document.querySelectorAll("[data-picker-field]")) {
-      if (!visible(element)) continue;
-      const pickers = (element.getAttribute("data-picker-field") ?? "")
-        .trim()
-        .split(/\s+/u)
-        .filter((token) => token !== "");
-      for (const picker of pickers) {
-        const covered = selectors.some(
-          (selector) =>
-            selector.includes("data-picker-field") &&
-            selector.includes(picker) &&
-            element.matches(selector)
-        );
-        if (covered) continue;
-        const role = roleOf(element);
-        const name = nameOf(element);
-        const selector = selectorOf(element);
-        missing.push(`picker field (${picker}) ${role} ${JSON.stringify(name)} at ${selector}`);
-      }
-    }
-
-    return missing;
-  }, covers);
+      return missing;
+    }, covers)
+  );
 }
 
 for (const item of scannedRouteStates) {

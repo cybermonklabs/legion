@@ -6,7 +6,9 @@
  *
  *  Each row prints one `FOCUS …` line to stdout and fails where `focused` is 0, where any element
  *  is persistently wholly covered by fixed or sticky parts painted above it, where any focused
- *  element has no visible box (`unseen`), or where the walk reaches `FOCUS_BOUND`.
+ *  element has no visible box (`unseen`), where a press dropped the focus partway (`dropped`:
+ *  it left the focus on no element, and the next press went on down the page or the element
+ *  before it had left the document), or where the walk reaches `FOCUS_BOUND`.
  *
  *  @stack real three of its scanned routes wait on the live document's connected status, which the
  *  Yjs socket alone gives, and its review states open live writes and server-computed state
@@ -53,7 +55,7 @@ for (const item of scannedRouteStates) {
       console.log(
         `FOCUS route=${route.name} state=${stateName} presses=${result.presses} ` +
           `focused=${result.focused} stop=${result.stop} covered=${result.covered.length} ` +
-          `unseen=${result.unseen.length}`
+          `unseen=${result.unseen.length} dropped=${result.dropped.length}`
       );
       await testInfo.attach(`focus ${key}.json`, {
         body: JSON.stringify(result, null, 2),
@@ -88,6 +90,10 @@ for (const item of scannedRouteStates) {
           result.unseen.map((entry) => formatFocusElement(entry.element)),
           `${key}: focused elements with no visible box`
         )
+        .toEqual([]);
+      const drops = result.dropped.map((element) => formatFocusElement(element));
+      expect
+        .soft(drops, `${key}: the focus was dropped partway, after ${drops.join("; ")}`)
         .toEqual([]);
     });
   });

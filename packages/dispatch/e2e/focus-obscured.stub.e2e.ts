@@ -13,12 +13,14 @@
  *  no answer at all: no recording, no server and no seed */
 import { expect, type Page } from "@playwright/test";
 
-import { BOX_CLIP_MISSING_MESSAGE, evaluateWithBoxClip } from "./box-clip";
+import { BOX_CLIP_MISSING_MESSAGE, ensureBoxClip } from "./box-clip";
+import { ELEMENT_DESCRIBER_MISSING_MESSAGE } from "./element-description";
 import {
   FOCUS_BOUND,
   type FocusCoverReading,
   formatFocusElement,
   readFocusCover,
+  sampleFocusCover,
   walkFocus,
 } from "./focus-obscured";
 import { stubbed } from "./stub/stub-test";
@@ -36,17 +38,17 @@ async function drawPage(page: Page, body: string, head = ""): Promise<void> {
   );
 }
 
-/** Focuses `selector` and takes one `readFocusCover` reading through `evaluateWithBoxClip`. */
+/** Focuses `selector` and takes one `readFocusCover` reading through `sampleFocusCover`. */
 async function readFocused(page: Page, selector: string): Promise<FocusCoverReading> {
   await page.locator(selector).focus();
-  const sample = await evaluateWithBoxClip(page, readFocusCover);
+  const sample = await sampleFocusCover(page);
   return sample.reading;
 }
 
 // SLOW(>=2s): draws and reads a page for each cover and visible-box case; walks 401 buttons to
-// test FOCUS_BOUND = 400 alongside the witness, sentinel and modal cases; and tests the 500 ms
-// per-frame recheck across one persistent cover, several persistent covers in one walk and
-// transient cards.
+// test FOCUS_BOUND = 400 alongside the witness, sentinel, modal and drop cases; and tests the
+// 500 ms per-frame recheck across one persistent cover, several persistent covers in one walk
+// and transient cards.
 test("focus-obscured instrument: the cover read, the walk and the timing @pr", async ({ page }) => {
   await test.step("the cover read (what covers: paint order, opacity, transparency, pointer-events, top layer, own content; the visible box: viewport, clips, sr-only, clip-path)", async () => {
     await test.step("An opaque fixed bar with pointer-events: none whose box holds the focused button's whole box", async () => {
@@ -120,7 +122,7 @@ test("focus-obscured instrument: the cover read, the walk and the timing @pr", a
           btn.focus({ preventScroll: true });
         }
       });
-      const sample = await evaluateWithBoxClip(page, readFocusCover);
+      const sample = await sampleFocusCover(page);
       expect.soft(sample.reading.covered, "sticky header covers focused row").toBe(true);
       expect
         .soft(sample.reading.parts.map((part) => formatFocusElement(part.description)).join(", "))
@@ -406,7 +408,7 @@ test("focus-obscured instrument: the cover read, the walk and the timing @pr", a
       await page
         .locator("#target")
         .evaluate((node) => (node as HTMLElement).focus({ preventScroll: true }));
-      const sample = await evaluateWithBoxClip(page, readFocusCover);
+      const sample = await sampleFocusCover(page);
       expect.soft(sample.reading.unseen).toBe(true);
     });
 
@@ -474,19 +476,19 @@ test("focus-obscured instrument: the cover read, the walk and the timing @pr", a
           btn.focus({ preventScroll: true });
         }
       });
-      const sample = await evaluateWithBoxClip(page, readFocusCover);
+      const sample = await sampleFocusCover(page);
       expect
         .soft(sample.reading.unseen, "button scrolled out of ancestor scroller is unseen")
         .toBe(true);
     });
 
-    await test.step("Unsupported clip-path and missing clip walk each fail by name", async () => {
+    await test.step("Unsupported clip-path, a missing clip walk and a missing element describer each fail by name", async () => {
       await drawPage(
         page,
         `<button id="circle-btn" style="margin: 40px; width: 80px; height: 40px; clip-path: circle(50%)">Circle</button>`
       );
       await page.locator("#circle-btn").focus();
-      await expect.soft(evaluateWithBoxClip(page, readFocusCover)).rejects.toThrow(/circle\(50%\)/);
+      await expect.soft(sampleFocusCover(page)).rejects.toThrow(/circle\(50%\)/);
 
       await page.goto("about:blank");
       await drawPage(page, `<button id="plain">Plain</button>`);
@@ -494,10 +496,14 @@ test("focus-obscured instrument: the cover read, the walk and the timing @pr", a
       await expect
         .soft(page.evaluate(readFocusCover, {}))
         .rejects.toThrow(BOX_CLIP_MISSING_MESSAGE);
+      await ensureBoxClip(page);
+      await expect
+        .soft(page.evaluate(readFocusCover, {}))
+        .rejects.toThrow(ELEMENT_DESCRIBER_MISSING_MESSAGE);
     });
   });
 
-  await test.step("the walk (start, stops, return, bound, witness)", async () => {
+  await test.step("the walk (start, stops, drops, return, bound, witness)", async () => {
     await test.step("A state whose witness is a region drawn apart, the focus left on a checkbox outside it, and a fixed bar over a button inside the region", async () => {
       await drawPage(
         page,
@@ -537,8 +543,84 @@ test("focus-obscured instrument: the cover read, the walk and the timing @pr", a
       const result = await walkFocus(page);
       expect.soft(result.focused).toBe(3);
       expect.soft(result.stop).toBe("left the page");
+      expect.soft(result.dropped).toEqual([]);
       expect.soft(result.covered).toEqual([]);
       expect.soft(result.unseen).toEqual([]);
+    });
+
+    await test.step("A walk that starts inside an open state on B of four buttons A, B, C, D reads B, C, D, no element, then A, which comes before D, and stops as left the page with no drop", async () => {
+      await drawPage(
+        page,
+        `<section id="state" aria-label="Open state"><button>A</button><button id="b">B</button><button>C</button><button>D</button></section>`
+      );
+      await page.locator("#b").focus();
+      await expect.soft(page.locator("#b"), "the walk starts with the focus on B").toBeFocused();
+      const result = await walkFocus(page, { witness: page.locator("#state") });
+      expect.soft(result.elements.map((element) => element.name)).toEqual(["B", "C", "D"]);
+      expect.soft(result.presses, "C, D, no element and A each take a press").toBe(4);
+      expect.soft(result.stop).toBe("left the page");
+      expect.soft(result.dropped).toEqual([]);
+    });
+
+    await test.step("A walk from the start of the page over four buttons A, B, C, D, whose C's own Tab press leaves the focus on no element, reads A, B, C, no element, then D, which comes after C, records a drop naming C and reads D", async () => {
+      await drawPage(
+        page,
+        `<button>A</button><button>B</button><button id="c">C</button><button>D</button>`
+      );
+      await page.locator("#c").evaluate((node) => {
+        node.addEventListener("keydown", (event) => {
+          if ((event as KeyboardEvent).key !== "Tab") return;
+          event.preventDefault();
+          node.blur();
+        });
+      });
+      await page.locator("#c").focus();
+      await page.keyboard.press("Tab");
+      expect
+        .soft(
+          await page.evaluate(() => document.activeElement?.tagName.toLowerCase()),
+          "C's own Tab press leaves the focus on no element"
+        )
+        .toBe("body");
+      const result = await walkFocus(page);
+      expect.soft(result.elements.map((element) => element.name)).toEqual(["A", "B", "C", "D"]);
+      expect.soft(result.dropped.map((element) => element.name)).toEqual(["C"]);
+      expect.soft(result.stop).toBe("left the page");
+    });
+
+    await test.step("A walk over three buttons A, B, C, whose B's own Tab press takes B out of the document and leaves the focus on no element, records a drop naming B", async () => {
+      const drawSelfRemoving = async () => {
+        await drawPage(page, `<button>A</button><button id="b">B</button><button>C</button>`);
+        await page.locator("#b").evaluate((node) => {
+          node.addEventListener("keydown", (event) => {
+            if ((event as KeyboardEvent).key !== "Tab") return;
+            event.preventDefault();
+            node.remove();
+          });
+        });
+      };
+      await drawSelfRemoving();
+      await page.locator("#b").focus();
+      await page.keyboard.press("Tab");
+      expect
+        .soft(
+          await page.evaluate(() => ({
+            inDocument: document.getElementById("b") !== null,
+            focus: document.activeElement?.tagName.toLowerCase(),
+          })),
+          "B's own Tab press takes B out of the document and leaves the focus on no element"
+        )
+        .toEqual({ inDocument: false, focus: "body" });
+      await drawSelfRemoving();
+      const result = await walkFocus(page);
+      expect
+        .soft(
+          result.elements.map((element) => element.name).slice(0, 2),
+          "the walk reads A, then B before B's own press"
+        )
+        .toEqual(["A", "B"]);
+      expect.soft(result.dropped.map((element) => element.name)).toEqual(["B"]);
+      expect.soft(result.stop).toBe("left the page");
     });
 
     await test.step("The walk over a date input between two buttons", async () => {

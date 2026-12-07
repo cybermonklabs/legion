@@ -12,11 +12,13 @@
  *    `pointer-events`.
  *
  *  `readFocusCover` is self-contained (no closure over this module) so Playwright evaluates it in
- *  the page through `evaluateWithBoxClip` (`e2e/box-clip.ts`). */
+ *  the page through `sampleFocusCover`, with the clip walk of `e2e/box-clip.ts` and the element
+ *  describer of `e2e/element-description.ts` installed where the page lacks either. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { SETTLED } from "./accessibility-gate";
 import { type Edges, evaluateWithBoxClip } from "./box-clip";
+import { type ElementDescription, withElementDescriber } from "./element-description";
 import { settledValue } from "./settled";
 
 /** Maximum Tab presses `walkFocus` takes before stopping and failing the row.
@@ -35,18 +37,10 @@ export const COVER_RECHECK_MS = 500;
 /** What stopped a `walkFocus` run. */
 export type FocusStopReason = "left the page" | "came back" | "state closed" | "bound";
 
-/** Identifies a focused element or a covering part in reports and failures. */
-export interface FocusElementDescription {
-  readonly tag: string;
-  readonly role: string | null;
-  readonly name: string;
-  readonly selector: string;
-}
-
 /** A fixed or sticky element whose drawn boxes paint above the focused element and intersect its
  *  visible box. */
 export interface CoveringPart {
-  readonly description: FocusElementDescription;
+  readonly description: ElementDescription;
   readonly position: "fixed" | "sticky";
   readonly boxes: readonly Edges[];
 }
@@ -55,7 +49,7 @@ export interface CoveringPart {
 export interface FocusCoverReading {
   readonly active: boolean;
   readonly id: number | null;
-  readonly description: FocusElementDescription | null;
+  readonly description: ElementDescription | null;
   readonly visibleBox: Edges | null;
   readonly unseen: boolean;
   readonly covered: boolean;
@@ -84,7 +78,7 @@ export interface FocusCoverSample {
 /** A persistently covered focused element recorded by `walkFocus`. */
 export interface CoveredFocusEntry {
   readonly id: number;
-  readonly element: FocusElementDescription;
+  readonly element: ElementDescription;
   readonly visibleBox: Edges;
   readonly parts: readonly CoveringPart[];
 }
@@ -92,7 +86,7 @@ export interface CoveredFocusEntry {
 /** A focused element whose visible box had zero area. */
 export interface UnseenFocusEntry {
   readonly id: number;
-  readonly element: FocusElementDescription;
+  readonly element: ElementDescription;
 }
 
 /** Options for `walkFocus`. */
@@ -110,21 +104,27 @@ export interface WalkFocusResult {
   readonly stop: FocusStopReason;
   readonly covered: readonly CoveredFocusEntry[];
   readonly unseen: readonly UnseenFocusEntry[];
-  readonly elements: readonly FocusElementDescription[];
+  readonly elements: readonly ElementDescription[];
+  /** The element that held the focus before each press that dropped it partway: a press that
+   *  left the focus on no element, after which the next press brought it to an element later in
+   *  the document, or after which that element was no longer in the document. */
+  readonly dropped: readonly ElementDescription[];
 }
 
 declare global {
   interface Window {
-    /** Per-page identity marks assigned to focused elements by `readFocusCover`. */
+    /** Per-page identity marks assigned to focused elements by `readFocusCover`, and each mark's
+     *  element, by which the walk finds again the element that held the focus before a drop. */
     __dispatchFocusIds?: {
       readonly map: WeakMap<Element, number>;
+      readonly elements: Map<number, WeakRef<Element>>;
       next: number;
     };
   }
 }
 
-/** Formats a `FocusElementDescription` for log lines and assertion messages. */
-export function formatFocusElement(description: FocusElementDescription): string {
+/** Formats an `ElementDescription` for log lines and assertion messages. */
+export function formatFocusElement(description: ElementDescription): string {
   const rolePart = description.role ? ` role=${description.role}` : "";
   const namePart = description.name ? ` "${description.name}"` : "";
   return `<${description.tag}${rolePart}>${namePart} (${description.selector})`;
@@ -139,7 +139,7 @@ export function focusCoveredLine({
 }: {
   readonly route: string;
   readonly state: string;
-  readonly element: FocusElementDescription;
+  readonly element: ElementDescription;
   readonly parts: readonly CoveringPart[];
 }): string {
   const partNames = parts.map((part) => formatFocusElement(part.description)).join(", ");
@@ -147,12 +147,14 @@ export function focusCoveredLine({
 }
 
 /**
- * Reads `document.activeElement` in the page: assigns an identity mark in a page-side `WeakMap`,
- * computes its visible box through `window.__dispatchBoxClip` (`e2e/box-clip.ts`), finds every
- * `fixed` or `sticky` part painted above it, and checks by exact rectangle subtraction whether
- * their union covers the whole visible box.
+ * Reads `document.activeElement` in the page: assigns an identity mark in a page-side registry
+ * (`window.__dispatchFocusIds`), names it and each part over it through
+ * `window.__dispatchDescribeElement` (`e2e/element-description.ts`), computes its visible box
+ * through `window.__dispatchBoxClip` (`e2e/box-clip.ts`), finds every `fixed` or `sticky` part
+ * painted above it, and checks by exact rectangle subtraction whether their union covers the whole
+ * visible box.
  *
- * Self-contained with no closure over this module; evaluate through `evaluateWithBoxClip`.
+ * Self-contained with no closure over this module; evaluate through `sampleFocusCover`.
  */
 export async function readFocusCover(options?: ReadFocusCoverOptions): Promise<FocusCoverSample> {
   const boxClip = window.__dispatchBoxClip;
@@ -161,9 +163,19 @@ export async function readFocusCover(options?: ReadFocusCoverOptions): Promise<F
       "the clip walk is not installed: evaluate this read through evaluateWithBoxClip"
     );
   }
+  const describe = window.__dispatchDescribeElement;
+  if (describe === undefined) {
+    throw new Error(
+      "the element describer is not installed: run this read through withElementDescriber"
+    );
+  }
 
   if (window.__dispatchFocusIds === undefined) {
-    window.__dispatchFocusIds = { map: new WeakMap<Element, number>(), next: 1 };
+    window.__dispatchFocusIds = {
+      map: new WeakMap<Element, number>(),
+      elements: new Map<number, WeakRef<Element>>(),
+      next: 1,
+    };
   }
   const registry = window.__dispatchFocusIds;
 
@@ -172,89 +184,9 @@ export async function readFocusCover(options?: ReadFocusCoverOptions): Promise<F
     if (existing !== undefined) return existing;
     const assigned = registry.next++;
     registry.map.set(element, assigned);
+    registry.elements.set(assigned, new WeakRef(element));
     return assigned;
   };
-
-  const escapeIdent = (value: string): string =>
-    typeof CSS !== "undefined" && typeof CSS.escape === "function"
-      ? CSS.escape(value)
-      : value.replace(/([^\w-])/g, "\\$1");
-
-  const selectorOf = (element: Element): string => {
-    // In the page, where this function runs: DOM attribute read for naming this element's selector.
-    const testId = element.getAttribute("data-testid");
-    if (testId) return `[data-testid=${JSON.stringify(testId)}]`;
-    if (element.id) return `#${escapeIdent(element.id)}`;
-    // In the page, where this function runs: DOM attribute read for naming this element's selector.
-    const ariaLabel = element.getAttribute("aria-label");
-    const tag = element.tagName.toLowerCase();
-    if (ariaLabel) return `${tag}[aria-label=${JSON.stringify(ariaLabel)}]`;
-    const parts: string[] = [];
-    for (
-      let at: Element | null = element;
-      at !== null && at !== document.body && at !== document.documentElement;
-      at = at.parentElement
-    ) {
-      const name = at.tagName.toLowerCase();
-      if (at.id) {
-        parts.unshift(`#${escapeIdent(at.id)}`);
-        break;
-      }
-      const parent = at.parentElement;
-      if (parent === null) {
-        parts.unshift(name);
-        break;
-      }
-      const sameTag = [...parent.children].filter((child) => child.tagName === at.tagName);
-      const nth = sameTag.length > 1 ? `:nth-of-type(${sameTag.indexOf(at) + 1})` : "";
-      parts.unshift(`${name}${nth}`);
-    }
-    return parts.join(" > ") || tag;
-  };
-
-  const accessibleNameOf = (element: Element): string => {
-    // In the page, where this function runs: DOM attribute read for the element's accessible name.
-    const labelledBy = element.getAttribute("aria-labelledby");
-    if (labelledBy) {
-      const text = labelledBy
-        .trim()
-        .split(/\s+/)
-        .map((id) => document.getElementById(id)?.textContent?.trim() ?? "")
-        .filter((part) => part.length > 0)
-        .join(" ");
-      if (text.length > 0) return text.slice(0, 80);
-    }
-    // In the page, where this function runs: DOM attribute read for the element's accessible name.
-    const ariaLabel = element.getAttribute("aria-label")?.trim();
-    if (ariaLabel) return ariaLabel.slice(0, 80);
-    if (
-      element instanceof HTMLInputElement ||
-      element instanceof HTMLTextAreaElement ||
-      element instanceof HTMLSelectElement
-    ) {
-      if (element.labels && element.labels.length > 0) {
-        const labelText = [...element.labels]
-          .map((label) => label.textContent?.trim() ?? "")
-          .filter((part) => part.length > 0)
-          .join(" ");
-        if (labelText.length > 0) return labelText.slice(0, 80);
-      }
-      if ("placeholder" in element && element.placeholder) {
-        return element.placeholder.trim().slice(0, 80);
-      }
-    }
-    // In the page, where this function runs: DOM attribute read for the element's fallback title.
-    const title = element.getAttribute("title")?.trim();
-    const text = (element.textContent ?? "").replace(/\s+/g, " ").trim();
-    return (text || title || "").slice(0, 80);
-  };
-
-  const describe = (element: Element): FocusElementDescription => ({
-    tag: element.tagName.toLowerCase(),
-    role: element.getAttribute("role"),
-    name: accessibleNameOf(element),
-    selector: selectorOf(element),
-  });
 
   const nonEmpty = (box: Edges): boolean => box.right - box.left > 0 && box.bottom - box.top > 0;
 
@@ -692,6 +624,15 @@ export async function readFocusCover(options?: ReadFocusCoverOptions): Promise<F
   return { reading, settled: true, stayedCovered: reading.covered };
 }
 
+/** One `readFocusCover` sample of `page`, evaluated with the clip walk and the element describer,
+ *  each installed where the page lacks it. */
+export function sampleFocusCover(
+  page: Page,
+  options?: ReadFocusCoverOptions
+): Promise<FocusCoverSample> {
+  return withElementDescriber(page, () => evaluateWithBoxClip(page, readFocusCover, options));
+}
+
 /** Reads `document.activeElement` through `readFocusCover` until two readings two animation
  *  frames apart agree, bounded by Playwright's expect timeout. When `witness` is provided, also
  *  checks whether `witness` is still visible so a closed menu/picker stops the walk cleanly. */
@@ -707,7 +648,7 @@ async function readSettledFocus(
         if (witness !== undefined) {
           const firstVisible = await witness.isVisible();
           if (!firstVisible) {
-            const sample = await evaluateWithBoxClip(page, readFocusCover, { settleFrames: 2 });
+            const sample = await sampleFocusCover(page, { settleFrames: 2 });
             const secondVisible = await witness.isVisible();
             if (!secondVisible) {
               latest = sample.reading;
@@ -717,7 +658,7 @@ async function readSettledFocus(
             return false;
           }
         }
-        const sample = await evaluateWithBoxClip(page, readFocusCover, { settleFrames: 2 });
+        const sample = await sampleFocusCover(page, { settleFrames: 2 });
         if (witness !== undefined && !(await witness.isVisible())) {
           return false;
         }
@@ -821,6 +762,34 @@ function focusIsOnlyModalTabStop(): boolean {
   return true;
 }
 
+/** Where the element a press brought the focus to after a drop stands against the element that
+ *  held the focus before the drop, both found by their marks in the registry `readFocusCover`
+ *  keeps (`window.__dispatchFocusIds`): `gone` where the element before the drop is no longer in
+ *  the document, `follows` where the reached element comes after it in the document, and `does
+ *  not follow` where the reached element comes before it or holds it, or where the press reached
+ *  no element (`reached` null). Evaluated in the page with no closure over this module. */
+function placeAfterDrop({
+  before,
+  reached,
+}: {
+  readonly before: number;
+  readonly reached: number | null;
+}): "gone" | "follows" | "does not follow" {
+  const marked = window.__dispatchFocusIds?.elements;
+  const held = marked?.get(before)?.deref();
+  if (held === undefined || !held.isConnected) return "gone";
+  if (reached === null) return "does not follow";
+  const next = marked?.get(reached)?.deref();
+  if (next === undefined || !next.isConnected) {
+    throw new Error(
+      "the element the focus reached after a drop left the document before the walk placed it"
+    );
+  }
+  return (held.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING) !== 0
+    ? "follows"
+    : "does not follow";
+}
+
 /**
  * Walks keyboard focus through `page` with Tab up to `bound` presses (`FOCUS_BOUND` by default).
  *
@@ -834,10 +803,18 @@ function focusIsOnlyModalTabStop(): boolean {
  *   keyboard user can reach).
  * - Rechecks every covered reading on every animation frame for `COVER_RECHECK_MS` (500 ms),
  *   counting only covers that persist throughout, and prints a `FOCUS-COVERED` line for each.
- * - Stops when focus leaves the page (`body` or none), returns to an already-seen element by
- *   identity, when `witness` closes, or at `bound`. Staying on the same element, such as a date
- *   input's segments, is not a return unless it is the open modal's only Tab stop. That return
- *   still reads the element's visible box and covers after the press.
+ * - Stops when focus returns to an already-seen element by identity, when `witness` closes, or
+ *   at `bound`. Staying on the same element, such as a date input's segments, is not a return
+ *   unless it is the open modal's only Tab stop. That return still reads the element's visible
+ *   box and covers after the press.
+ * - Where a press leaves the focus on no element (`body` or none), presses once more, a press
+ *   `bound` counts, and the element that held the focus before that press decides. The next
+ *   press bringing the focus to no element again, to an element reached before, or to an element
+ *   before that element in the document went past the end of the page and came round, and the
+ *   walk stops as `left the page`. The next press bringing it to an element after that element
+ *   in the document, or that element no longer in the document, dropped the focus partway: the
+ *   walk records that element in `dropped` and goes on from the element reached, so the rest of
+ *   the page is read. A first reading with no element, an empty page, stops as `left the page`.
  */
 export async function walkFocus(
   page: Page,
@@ -849,14 +826,30 @@ export async function walkFocus(
   const state = options.state ?? SETTLED;
 
   const seenIds = new Set<number>();
-  const elements: FocusElementDescription[] = [];
+  const elements: ElementDescription[] = [];
   const covered: CoveredFocusEntry[] = [];
   const unseen: UnseenFocusEntry[] = [];
+  const dropped: ElementDescription[] = [];
 
+  type Walked = { readonly id: number; readonly element: ElementDescription };
   let presses = 0;
-  let lastId: number | null = null;
+  // The element the focus last moved to.
+  let last: Walked | null = null;
+  // The element that held the focus before a press that left the focus on no element, set until
+  // the reading of the press after it, which decides whether the focus was dropped there.
+  let beforeDrop: Walked | null = null;
 
-  // R3 start rule: keep the current focus when it lies inside the state's witness (moving focus
+  const result = (stop: FocusStopReason): WalkFocusResult => ({
+    presses,
+    focused: elements.length,
+    stop,
+    covered,
+    unseen,
+    elements,
+    dropped,
+  });
+
+  // The start rule: keep the current focus when it lies inside the state's witness (moving focus
   // out of a menu or picker closes it) or inside an open modal dialog (`aria-modal="true"`, or a
   // `<dialog>` matching `:modal`, since a keyboard user in a modal cannot reach the page behind
   // it); otherwise reset to the top of `body` through the sentinel. The choice is read until two
@@ -876,10 +869,30 @@ export async function walkFocus(
   const startFromCurrentFocus = start === true;
 
   const recordReading = async (reading: FocusCoverReading): Promise<FocusStopReason | null> => {
-    if (!reading.active || reading.id === null || reading.description === null) {
-      return "left the page";
+    const held = beforeDrop;
+    beforeDrop = null;
+    const reached =
+      reading.active && reading.id !== null && reading.description !== null
+        ? { id: reading.id, element: reading.description }
+        : null;
+    if (held !== null) {
+      // One read of where the two elements stand, taken after this press's reading held across
+      // two frames, decides whether the focus was dropped: the element reached is where that
+      // settled reading found it, and the element before the drop is where the page left it.
+      const place = await page.evaluate(placeAfterDrop, {
+        before: held.id,
+        reached: reached === null ? null : reached.id,
+      });
+      const cameRound = reached === null || seenIds.has(reached.id) || place === "does not follow";
+      if (place === "gone" || !cameRound) dropped.push(held.element);
+      if (reached === null || cameRound) return "left the page";
+    } else if (reached === null) {
+      if (last === null) return "left the page";
+      beforeDrop = last;
+      return null;
     }
-    const sameElement = reading.id === lastId;
+
+    const sameElement = reached.id === last?.id;
     // One read of the modal's Tab stops, taken after this press's reading held across two
     // frames, decides whether the press wrapped: the stops are the modal's DOM as it stands
     // after the press, which the settled reading of the same element already waited for.
@@ -888,16 +901,16 @@ export async function walkFocus(
       // A date input's segments, or a broken trap with other controls, is not a return.
       return null;
     }
-    if (!sameElement && seenIds.has(reading.id)) return "came back";
+    if (!sameElement && seenIds.has(reached.id)) return "came back";
     if (!sameElement) {
-      seenIds.add(reading.id);
-      lastId = reading.id;
-      elements.push(reading.description);
+      seenIds.add(reached.id);
+      last = reached;
+      elements.push(reached.element);
     }
 
     if (reading.unseen) {
-      if (!unseen.some((entry) => entry.id === reading.id)) {
-        unseen.push({ id: reading.id, element: reading.description });
+      if (!unseen.some((entry) => entry.id === reached.id)) {
+        unseen.push({ id: reached.id, element: reached.element });
       }
       return singleModalReturn ? "came back" : null;
     }
@@ -905,9 +918,7 @@ export async function walkFocus(
     if (reading.covered) {
       // Every covered reading is rechecked on each animation frame for `COVER_RECHECK_MS`,
       // independent of earlier covers in the walk, so transient timed cards do not count.
-      const recheck = await evaluateWithBoxClip(page, readFocusCover, {
-        recheckMs: COVER_RECHECK_MS,
-      });
+      const recheck = await sampleFocusCover(page, { recheckMs: COVER_RECHECK_MS });
       if (
         recheck.stayedCovered &&
         recheck.reading.active &&
@@ -915,7 +926,7 @@ export async function walkFocus(
         recheck.reading.visibleBox !== null
       ) {
         const entry: CoveredFocusEntry = {
-          id: reading.id,
+          id: reached.id,
           element: recheck.reading.description,
           visibleBox: recheck.reading.visibleBox,
           parts: recheck.reading.parts,
@@ -939,38 +950,26 @@ export async function walkFocus(
 
   if (startFromCurrentFocus) {
     const initial = await readSettledFocus(page, witness);
-    if (!initial.witnessVisible) {
-      return { presses, focused: elements.length, stop: "state closed", covered, unseen, elements };
-    }
+    if (!initial.witnessVisible) return result("state closed");
     const stop = await recordReading(initial.reading);
-    if (stop !== null) {
-      return { presses, focused: elements.length, stop, covered, unseen, elements };
-    }
+    if (stop !== null) return result(stop);
   } else {
     presses++;
     await tabFromPageStart(page);
     const first = await readSettledFocus(page, witness);
-    if (witness !== undefined && !first.witnessVisible) {
-      return { presses, focused: elements.length, stop: "state closed", covered, unseen, elements };
-    }
+    if (witness !== undefined && !first.witnessVisible) return result("state closed");
     const stop = await recordReading(first.reading);
-    if (stop !== null) {
-      return { presses, focused: elements.length, stop, covered, unseen, elements };
-    }
+    if (stop !== null) return result(stop);
   }
 
   while (presses < bound) {
     presses++;
     await page.keyboard.press("Tab");
     const step = await readSettledFocus(page, witness);
-    if (witness !== undefined && !step.witnessVisible) {
-      return { presses, focused: elements.length, stop: "state closed", covered, unseen, elements };
-    }
+    if (witness !== undefined && !step.witnessVisible) return result("state closed");
     const stop = await recordReading(step.reading);
-    if (stop !== null) {
-      return { presses, focused: elements.length, stop, covered, unseen, elements };
-    }
+    if (stop !== null) return result(stop);
   }
 
-  return { presses, focused: elements.length, stop: "bound", covered, unseen, elements };
+  return result("bound");
 }
