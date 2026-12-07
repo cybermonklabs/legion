@@ -1,15 +1,16 @@
 /** `e2e/playwright-argv.ts`'s classification, against the help of the Playwright this checkout
  *  installs.
  *
- *  Two readers in this tree take their rule from that classification, both in
+ *  Three readers in this tree take their rule from that classification, all in
  *  `e2e/configurations.ts`. `projectsOnCommandLine` asks about a DASH token - is this
  *  `--project` an option of the run or another option's value? `clockFileOnCommandLine` asks
  *  the same of a `--ui` and of a `--`, and asks of a NON-DASH token whether it is a positional
- *  filter or some option's value. A raise of Playwright that adds, renames, drops or
- *  reclassifies an option that takes a value moves both readings silently, and each answers
- *  wrongly in a direction nobody looks at: a run given the stubbed layer's answer meets no
- *  stack, and a command that names a wall-clock file with no project is refused or let through
- *  on the wrong token.
+ *  filter or some option's value, and `filesOnCommandLine` asks that of every token. A raise of
+ *  Playwright that adds, renames, drops or reclassifies an option that takes a value moves all
+ *  three readings silently, and each answers wrongly in a direction nobody looks at: a run given
+ *  the stubbed layer's answer meets no stack, a command that names a wall-clock file with no
+ *  project is refused or let through on the wrong token, and a run starts the real secrets
+ *  broker it cannot reach, or leaves out the one a spec it runs needs.
  *
  *  Which options take a value is a fact about another program's interface, so this checkout
  *  cannot derive it - it can only read it where that program states it and keep the reading

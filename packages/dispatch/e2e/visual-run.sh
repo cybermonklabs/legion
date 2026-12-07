@@ -107,7 +107,12 @@ trap 'exit 143' TERM
 # is made for this user alone: under a umask of 022 a plain mkfifo would make it prw-r--r--, and any
 # user of the machine could open it and read those lines.
 mkfifo -m 600 "$exports_fifo"
-bun e2e/harness-up.ts > "$exports_fifo" &
+# The stack starts without the real secrets broker and its dev OIDC issuer, so it builds no
+# cipherd: a harness with no `playwright test` command line of its own starts both unless
+# DISPATCH_E2E_REAL_BROKER is 0 (e2e/harness-real-broker.ts), and the run below names the
+# `visual` and `visual-phone` projects alone, which select visual.e2e.ts and so never reach
+# e2e/broker-approval.e2e.ts, the one spec that drives the pair (e2e/playwright.config.ts).
+DISPATCH_E2E_REAL_BROKER=0 bun e2e/harness-up.ts > "$exports_fifo" &
 harness=$!
 # Opened for the rest of the script, not for the loop alone: the harness writes nothing on
 # stdout after the last line below, and a reader that closed the pipe would kill it with SIGPIPE
