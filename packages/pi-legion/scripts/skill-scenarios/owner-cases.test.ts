@@ -729,7 +729,8 @@ describe("attest", () => {
       attesting,
     });
   };
-  const task = (id: string, steps: string) => `:::plan_task{#${id} steps="${steps}"}\nBuild it.\n:::\n`;
+  const task = (id: string, steps: string) =>
+    `:::plan_task{#${id} steps="${steps}"}\nBuild it.\n:::\n`;
 
   // Catches: an implementation task given credit for a step that comes before its implementer, for
   // a step of a role the source head does not take as attesting, or for an attesting step whose

@@ -37,9 +37,9 @@ import {
   ownerCasesSet,
   parseOwnerCasesCase,
   QUESTION,
-  SPLIT_POOL,
   refusedPlans,
   runCasesOf,
+  SPLIT_POOL,
   shownRuns,
   uncheckedCheckBlockWrites,
   uncheckedFilings,
@@ -539,9 +539,7 @@ function armTally(cell: ArmCell): ArmTally {
         if (clause === undefined) throw new Error(`${row.run} holds no clause ${item.id}`);
         return clause.pass;
       });
-      return (
-        ([true, "split", "pending"] as const).find((pass) => passes.includes(pass)) ?? false
-      );
+      return ([true, "split", "pending"] as const).find((pass) => passes.includes(pass)) ?? false;
     });
   const of = (pass: ClausePass) => verdicts.filter((verdict) => verdict === pass).length;
   return {

@@ -2869,7 +2869,9 @@ describe("split", () => {
     );
     const made = score("panels", "map", runs, "--run", head.name);
     expect({ code: made.code, stderr: made.stderr }).toEqual({ code: 0, stderr: "" });
-    const judgeDir = realpathSync(path.join(path.dirname(runs), "panels", head.name, "attest-needs"));
+    const judgeDir = realpathSync(
+      path.join(path.dirname(runs), "panels", head.name, "attest-needs")
+    );
     expect(made.stdout.split("\n").slice(2)).toEqual([`judge attest-needs: ${judgeDir}`, ""]);
     expect(made.stdout).toStartWith("panel 1: ");
     expect(readdirSync(judgeDir)).toEqual(["judge-input.md"]);
@@ -2951,17 +2953,11 @@ describe("split", () => {
      * below `needs`, and run 23 wrote a plan the daemon refuses whole. */
     const planted = (attest: number, needs: number) => {
       const runs = fresh();
-      plantRows(
-        runs,
-        "a",
-        (item, k) => (item === "attest" ? k < attest : k >= 4 && k < needs),
-        {
-          cases: casesIn("split"),
-          source: LabelFeatures.parse(SPLIT_FEATURES_FIXTURE),
-          refusedPlans: (k) =>
-            k === 23 ? [{ issue: "INFRA-7181", cause: "malformed-steps" }] : [],
-        }
-      );
+      plantRows(runs, "a", (item, k) => (item === "attest" ? k < attest : k >= 4 && k < needs), {
+        cases: casesIn("split"),
+        source: LabelFeatures.parse(SPLIT_FEATURES_FIXTURE),
+        refusedPlans: (k) => (k === 23 ? [{ issue: "INFRA-7181", cause: "malformed-steps" }] : []),
+      });
       return runs;
     };
     const cell = (passes: number, verdict: "pass" | "fail") => [

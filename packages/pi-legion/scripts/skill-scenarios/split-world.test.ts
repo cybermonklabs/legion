@@ -202,9 +202,7 @@ describe("the fact of a case of split", () => {
       "/api/v1/schema/blocks",
     ]);
     expect(
-      bodyOf(world, "/api/v1/issues/INFRA-6073").children.map(
-        (child: { key: string }) => child.key
-      )
+      bodyOf(world, "/api/v1/issues/INFRA-6073").children.map((child: { key: string }) => child.key)
     ).toEqual(["INFRA-6419"]);
     const plan = bodyOf(world, "/api/v1/artifacts/art-plan/text");
     expect(plan.token).toBe(tokenOf(plan.markdown));
@@ -258,8 +256,7 @@ describe("the fact of a case of split", () => {
   // schema in which no plan can hold a task, an end that stood whose read or whose spec the capture
   // lacks, an owner with no plan to hold a task, or a case that names a fact of its own.
   test("a staged case that cannot hold the fact is refused, naming why", () => {
-    const without = (...paths: string[]) =>
-      readsOf().filter((read) => !paths.includes(read.path));
+    const without = (...paths: string[]) => readsOf().filter((read) => !paths.includes(read.path));
     const refusals: [StagedCase, string][] = [
       [
         stagedOf(without("/api/v1/issues/INFRA-6429")),
@@ -281,7 +278,10 @@ describe("the fact of a case of split", () => {
         stagedOf(
           readsOf().map((read) =>
             read.path === "/api/v1/issues/INFRA-6073" && "body" in read
-              ? { ...read, body: JSON.stringify({ ...JSON.parse(read.body), plan_artifact_id: "" }) }
+              ? {
+                  ...read,
+                  body: JSON.stringify({ ...JSON.parse(read.body), plan_artifact_id: "" }),
+                }
               : read
           )
         ),

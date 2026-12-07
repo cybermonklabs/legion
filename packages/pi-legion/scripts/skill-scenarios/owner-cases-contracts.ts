@@ -195,7 +195,9 @@ export const OwnerCasesRun = z
         path: ["roles"],
         message: `a run of a case of ${run.set} names no role of the deployment`,
       });
-    if (run.set === "split" ? run.tasks === undefined || run.fact === null : run.tasks !== undefined)
+    if (
+      run.set === "split" ? run.tasks === undefined || run.fact === null : run.tasks !== undefined
+    )
       context.addIssue({
         code: "custom",
         path: ["tasks"],

@@ -1614,7 +1614,9 @@ describe("owner-cases-run.ts", () => {
     const launch = (dispatch: unknown[]) => {
       const R = realpathSync(fresh("run"));
       const bundle = path.join(fresh("bundle"), "infra6680.json");
-      const staged = JSON.parse(bundleOf(origin.commit, { served: undefined, filed: ["INFRA-7001"] }));
+      const staged = JSON.parse(
+        bundleOf(origin.commit, { served: undefined, filed: ["INFRA-7001"] })
+      );
       writeFileSync(bundle, JSON.stringify({ ...staged, dispatch }), { mode: 0o600 });
       const seen = path.join(fresh("seen"), "seen");
       const result = run(
@@ -1659,8 +1661,9 @@ describe("owner-cases-run.ts", () => {
     }[];
     expect(quoted.some((read) => /INFRA-7000|art-7000/.test(read.path))).toBe(false);
     expect(
-      JSON.parse(quoted.find((read) => read.path === "/api/v1/artifacts/art-plan/text")?.body ?? "{}")
-        .markdown
+      JSON.parse(
+        quoted.find((read) => read.path === "/api/v1/artifacts/art-plan/text")?.body ?? "{}"
+      ).markdown
     ).toContain(":::plan_task{#infra-7000}");
 
     // The control: a bundle that holds no read of the sibling cannot hold the fact, and is refused
