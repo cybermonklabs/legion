@@ -1235,14 +1235,15 @@ function markedPersonPage(page: PersonNodes, post: CorrectedPost): PersonNodes |
 }
 
 /** A row of a person's page that is the post, once `mark` is written: the edit's time, or the
- *  delete's mark with no title, as the server answers the row of a deleted comment, whose cleared
- *  body leaves no first line (`listPersonNodes` in `api/person_nodes.go`). An edit keeps the title,
- *  as every other copy keeps its words, until a read gives the new ones. */
+ *  delete's mark with no title and no tree of it, as the server answers the row of a deleted
+ *  comment, whose cleared body leaves no first line (`listPersonNodes` in
+ *  `api/person_nodes.go`). An edit keeps the title and its tree, as every other copy keeps its
+ *  words, until a read gives the new ones. */
 function markedPersonNode(row: PersonNode, mark: PostMark): PersonNode {
   if (mark.kind === "edited") {
     return { ...row, edited_at: editedAfter(row.edited_at, mark.at) };
   }
-  const { deleted_by: _by, ...kept } = row;
+  const { deleted_by: _by, title_tree: _tree, ...kept } = row;
   return { ...kept, ...deletionMarks(mark.deletion), title: "" };
 }
 
