@@ -2912,10 +2912,11 @@ function block(source: string, opening: RegExp, close: string): string {
 
 /**
  * The package files the reference rows' targets hold in their `data`, read from `REFERENCE_BUILD`:
- * the shard legs' list names the `full` lane and holds `:e2e_data` for every leg, with no `if` in
- * it, and that list holds `:all_files`, which is every file of the package (`glob(["**"])`). A
- * chain the reading cannot follow reads as no data, so the guard row below fails rather than this
- * passing over nothing.
+ * the shard comprehension binds the `full` lane and each `e2e_<lane>_shard_<n>` name. Its data
+ * list holds `:e2e_data` for every leg and appends the suite script from `_E2E_BROWSER_SUITES`,
+ * with no conditional selection. `:e2e_data` holds `:all_files`, which is every file of the
+ * package (`glob(["**"])`). A chain the reading cannot follow reads as no data, so the guard
+ * row below fails rather than this passing over nothing.
  */
 function referenceData(): { readonly globs: readonly Bun.Glob[] } {
   let source = "";
@@ -2924,14 +2925,20 @@ function referenceData(): { readonly globs: readonly Bun.Glob[] } {
   } catch {
     return { globs: [] };
   }
-  const legs = block(source, /^\[\n {4}step_test\(\n {8}name = "e2e_%s_shard_%d" %/mu, "\n]");
+  const legs = block(source, /^\[\n {4}step_test\(\n {8}name = name,$/mu, "\n]");
   const data = block(source, /^ {4}name = "e2e_data",$/mu, "\n)");
   const everyFile = block(source, /^ {4}name = "all_files",$/mu, "\n)");
-  const legsData = /\n {8}data = \[\n([^\]]*)\n {8}\],/u.exec(legs)?.[1] ?? "";
+  const legsData =
+    /\n {8}data = \[\n([^\]]*)\n {8}\] \+ \["\/\/\.github\/scripts:" \+ _E2E_BROWSER_SUITES\[name\]\],/u.exec(
+      legs
+    )?.[1] ?? "";
   if (
-    !legs.includes('"full",') ||
+    !/\n {4}for lane in \[\n {8}"full",\n {4}\]/u.test(legs) ||
+    !/\n {4}for name in \["e2e_%s_shard_%d" % \(\n {8}lane\.replace\("-", "_"\),\n {8}shard,\n {4}\)\]$/u.test(
+      legs
+    ) ||
     !legsData.includes('":e2e_data"') ||
-    /\bif\b/u.test(legsData) ||
+    /\bif\b/u.test(legs) ||
     !data.includes('":all_files"') ||
     !/srcs = glob\(\["\*\*"\]\)/u.test(everyFile)
   ) {

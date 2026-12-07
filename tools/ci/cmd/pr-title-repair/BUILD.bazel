@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "pr-title-repair_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/ci/cmd/pr-title-repair",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/ci/internal/prtitle",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_binary(
+    name = "pr-title-repair",
+    embed = [":pr-title-repair_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "pr-title-repair_test",
+    srcs = ["main_test.go"],
+    embed = [":pr-title-repair_lib"],
+    deps = ["//tools/ci/internal/prtitle"],
+)

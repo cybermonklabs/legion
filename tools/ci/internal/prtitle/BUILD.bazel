@@ -1,0 +1,23 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "prtitle",
+    srcs = [
+        "client.go",
+        "cutover.go",
+        "repair.go",
+        "resources.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/ci/internal/prtitle",
+    visibility = ["//tools/ci:__subpackages__"],
+)
+
+go_test(
+    name = "prtitle_test",
+    srcs = [
+        "fake_test.go",
+        "repair_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":prtitle"],
+)

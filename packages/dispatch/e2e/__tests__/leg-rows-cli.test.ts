@@ -74,7 +74,9 @@ const faults = [
   {
     name: "a row outside the selection is named",
     ran: [row("B"), row("outside")],
-    messages: ["1 rows ran that the selection does not hold: [chromium] › outside.spec.ts › outside"],
+    messages: [
+      "1 rows ran that the selection does not hold: [chromium] › outside.spec.ts › outside",
+    ],
   },
 ];
 for (const fault of faults) {
