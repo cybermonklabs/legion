@@ -4,16 +4,24 @@
 # role_profile selects, read from each launch's first model request. The whole daemon, booted as
 # `legion start` boots it (its loader,
 # boot's own Sandbox runtime factory and image probe), runs a project with role_profile omitted,
-# then one with role_profile: rebuilt, then that project again with role_profile: legacy, each
-# launch a pod Agent Sandbox v1.0.3's controller runs under gVisor on the worker image of this
-# checkout's commit, every role on Oh My Pi. Every model request reaches the driver's own Anthropic
-# stand-in, which records each request whole; the issues' repository is a public one cloned by
-# git, with GitHub's API stood in by the driver, which also serves the repository's own
-# .legion/roles/<role>.md for every role but the merger. The driver is
+# then one with role_profile: rebuilt, then that project again with role_profile: legacy, then
+# four more projects with role_profile: rebuilt (c-repo-roles): one whose repository's role files
+# say `mode: replace` in their front matter, one whose files say `mode: overlay`, one whose
+# repository holds no role file, which reads the controller and the sub-architect its boot starts,
+# and one whose repository holds this checkout's own .legion/roles/*.md, which reads the
+# controller, both architects, the planner, the implementer and the reviewer.
+# Each launch is a pod Agent Sandbox v1.0.3's controller runs under gVisor on the worker image of
+# this checkout's commit, every role on Oh My Pi. Every model request reaches the driver's own
+# Anthropic stand-in, which records each request whole; the issues' repository is a public one
+# cloned by git, with GitHub's API stood in by the driver, which serves the leg's copy of a scratch
+# repository of git objects of its own: the repository's own .legion/roles/<role>.md for every role
+# but the merger, and a skill with a reference file under each of .omp/skills/ and
+# .claude/skills/, which the rebuilt controller is offered and reads. The driver is
 # packages/daemon/internal/daemon/role_profile_live_test.go (-tags e2e), run in a container on the
 # kind network beside the node; scripts/e2e/README.md lists its checks. Each check prints
 # `== <name>`, what it observed and `ok <name> (<s>s)`, or `FAIL <name>`; the run passes only when
-# the driver exits 0 and prints its test's own `--- PASS` line (lib/go-tests-passed.sh).
+# the driver exits 0 and prints its test's own `--- PASS` line (lib/go-tests-passed.sh). Its
+# negative controls are role-profile-tmux.sh's.
 #
 # Run it from a checkout on an amd64 (x86_64) Linux host — the gVisor release, kind's binary and
 # the static binaries it builds are amd64 only — as
@@ -170,7 +178,7 @@ docker run --rm --name "$driver" --cpus 4 --memory 6g --network kind --user "$(i
   -e LEGION_TEST_PG_DSN="postgres://postgres:p@$pg:5432/postgres?sslmode=disable" \
   -e LEGION_E2E_NATS_BIN="$work/bin/nats-server" -e LEGION_E2E_LISTENER_BIN="$work/bin/envoy-listener" \
   -e LEGION_E2E_REPOSITORY="$repository" -e LEGION_E2E_DEFAULT_BRANCH="$default_branch" -e LEGION_E2E_REVIEW_HEAD="$review_head" \
-  "$kind_busybox" sh -c 'LEGION_E2E_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=150m -test.v -test.run "^$1\$"' \
+  "$kind_busybox" sh -c 'LEGION_E2E_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=300m -test.v -test.run "^$1\$"' \
   "$work/role-profile.test" "$test_name" 2>&1 | tee "$evidence/proof.log" ||
   fail "the driver failed; every FAIL line is in $evidence/proof.log, each request in $evidence/requests and each leg's daemon log in $evidence/legs"
 missing=$(go_tests_passed "$evidence/proof.log" "$test_name") ||

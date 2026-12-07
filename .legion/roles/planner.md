@@ -4,7 +4,6 @@
 | --- | --- |
 | Any change | `skill://legion-fast-feedback` for each task's loop, then `skill://writing-plans`, and `skill://legion-plan-review` for each version |
 | A change to a role prompt, a skill or a task agent | name `skill://writing-skills` on each task that writes the text |
-| A change to a launch, a pod or the daemon's run | name the live proof of `scripts/e2e/` as the task's full check |
 
 - **The component map** is the root `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each package that the plan touches, and their `.dispatch/architecture/<id>.md` notes.
   Name the owning component of each new responsibility from them.
@@ -17,6 +16,8 @@
 
 - **Each task's fast loop** is a targeted command, such as `go -C packages/daemon test ./internal/<package> -run '^TestName$'` or `(cd packages/<package> && bun test <file> -t '<test name>')`.
   CI runs the whole-module runs.
+
+- **A change to a launch, a pod or the daemon's run** names the live proof of `scripts/e2e/` as the task's full check.
 
 - **CI lanes.**
   A step that needs a slow suite on the pull request names its `lane:<output>` label.

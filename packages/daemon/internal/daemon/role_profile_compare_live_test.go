@@ -1,153 +1,32 @@
 //go:build e2e
 
-// The two reads of the role-profile live proofs (role_profile_live_test.go) that look past
-// Legion's own catalogs:
-//
-//   - the repository's own role files: the stand-in GitHub serves the issues' repository's
-//     `.legion/roles/<role>.md` for every role but one, each with a marker of its own, and each
-//     launch of the project whose setting selects the rebuilt roles holds the daemon's preamble
-//     (runtime.RepositoryRolePreamble) and its role's file after Legion's role text and before its
-//     addressing, while the role with no file, and every launch of a project with no setting or the
-//     legacy one, holds no part of any. The daemon composes the file in before the pane or pod
-//     exists, read through GitHub's contents API at the repository's default branch (the
-//     controller's from its project's default repository, which Dispatch's project list names).
-//   - main's launches (tmux alone): each launch of the project with no setting is held, byte for
-//     byte, to the same launch from main: its system prompt, its tools and its first message. The
-//     main leg runs the launches on main's pi-envoy, pi-legion and claude-envoy, built from main's
-//     tree, under this checkout's daemon; the daemon's text in each of its requests is composed
-//     again from main's role texts, part for part (the legacy catalog's snapshot names each part
-//     by its path in main's tree), so main's request is main's plugins' and main's role texts'.
-//     Every run of lines that differs is written to the evidence with the part files it comes
-//     from: a run of the system prompt passes only where each of main's lines in it is one that a
-//     line diff of a part's file on main and its copy in this checkout removes, and each of this
-//     checkout's lines one that such a diff adds, and any other run fails the check.
+// The read of the role-profile live proofs (role_profile_live_test.go) that holds each launch to
+// main's: each launch of the project with no setting is held, byte for byte, to the same launch
+// from main (tmux alone): its system prompt, its tools and its first message. The main leg runs
+// the launches on main's pi-envoy, pi-legion and claude-envoy, built from main's tree, under this
+// checkout's daemon; the daemon's text in each of its requests is composed again from main's role
+// texts, part for part (the legacy catalog's snapshot names each part by its path in main's tree),
+// so main's request is main's plugins' and main's role texts'. Every run of lines that differs is
+// written to the evidence with the part files it comes from: a run of the system prompt passes
+// only where each of main's lines in it is one that a line diff of a part's file on main and its
+// copy in this checkout removes, and each of this checkout's lines one that such a diff adds, and
+// any other run fails the check. The reads of the repository's own role files and skills are
+// role_profile_repository_live_test.go's.
 
 package daemon
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
-	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
-
-// ---- the repository's own role files -------------------------------------------------------------
-
-// roleProfileRepoRoles is every role a launch of the proof takes, and roleProfileRepoRoleMissing
-// the one whose file the repository does not hold: its launch shows that a role with no file gets
-// no part of another's.
-var roleProfileRepoRoles = []claim.Role{
-	claim.RoleController, claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer,
-	claim.RoleTester, claim.RoleReviewer, claim.RoleMerger,
-}
-
-const roleProfileRepoRoleMissing = claim.RoleMerger
-
-// repoRole is the repository's .legion/roles/<role>.md, and false where it holds none.
-func (r *roleProfileRun) repoRole(role claim.Role) (string, bool) {
-	if role == roleProfileRepoRoleMissing || !slices.Contains(roleProfileRepoRoles, role) {
-		return "", false
-	}
-	return "# The " + string(role) + " in this repository\n\n" + r.repoRoleMarker(role) +
-		": this repository's own guidance for its " + string(role) + ".\n", true
-}
-
-// repoRoleMarker is the line that tells role's file from every other text a request carries.
-func (r *roleProfileRun) repoRoleMarker(role claim.Role) string {
-	return "role-profile-repo-role " + string(role) + " " + r.repoSuffix
-}
-
-// serveRepoRole answers GitHub's contents API for the repository's .legion/roles/<file>: the
-// file's raw bytes where the request asks for the raw media type, its JSON with the bytes in
-// base64 otherwise, and 404 for a role with no file or a ref other than the default branch's
-// resolved head commit SHA. Each read is recorded.
-func (r *roleProfileRun) serveRepoRole(w http.ResponseWriter, req *http.Request, file string) {
-	role, isMarkdown := strings.CutSuffix(file, ".md")
-	body, held := r.repoRole(claim.Role(role))
-	ref := req.URL.Query().Get("ref")
-	held = held && isMarkdown && ref == r.head
-	r.mu.Lock()
-	r.repoReads = append(r.repoReads, fmt.Sprintf("%s ref=%q accept=%q served=%t", file, ref, req.Header.Get("Accept"), held))
-	r.mu.Unlock()
-	if !held {
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = io.WriteString(w, `{"message":"Not Found"}`)
-		return
-	}
-	if strings.Contains(req.Header.Get("Accept"), "raw") {
-		w.Header().Set("Content-Type", "application/vnd.github.raw+json")
-		_, _ = io.WriteString(w, body)
-		return
-	}
-	_ = json.NewEncoder(w).Encode(map[string]any{
-		"type": "file", "name": file, "path": ".legion/roles/" + file, "encoding": "base64",
-		"size": len(body), "content": base64.StdEncoding.EncodeToString([]byte(body)),
-	})
-}
-
-// checkRepositoryRoles holds where the repository's role files reach each first request: under the
-// rebuilt setting a launch whose role has a file holds that file whole between Legion's role text
-// and its addressing, beside a line of the composition's own (what the file does not change), and
-// no other file's marker; the launch of the role with no file holds nothing there; and under the
-// legacy catalog no launch holds any part of any file.
-func (l *roleProfileLeg) checkRepositoryRoles(c *roleProfileCheck) {
-	r := l.run
-	reads := l.spec.profile == config.RoleProfileRebuilt
-	for _, w := range l.claims {
-		first := w.first()
-		if first == nil || w.contribution == nil {
-			c.failFor(w, "%s has no first request whose daemon text the prompt check found, so where its repository role file stands cannot be read", w.token)
-			continue
-		}
-		body, held := r.repoRole(w.role)
-		owned := reads && held
-		repository := w.contribution.repository
-		w.result.Prompt["repositoryFile"] = repository
-		var stray []string
-		for _, role := range roleProfileRepoRoles {
-			if owned && role == w.role {
-				continue
-			}
-			if marker := r.repoRoleMarker(role); strings.Contains(string(first.body), marker) {
-				stray = append(stray, marker)
-			}
-		}
-		if len(stray) > 0 {
-			c.failFor(w, "%s's first request holds %q, of a repository role file the %s profile gives this launch no part of", w.token, stray, l.spec.profile.Word())
-		}
-		switch {
-		case owned:
-			// The daemon's preamble, which says what the file does not change, then the file.
-			want := w.sent(runtime.RepositoryRolePreamble + "\n\n" + strings.TrimRight(body, "\n"))
-			if repository != want {
-				c.failFor(w, "%s's prompt holds %s between Legion's %s text and its addressing, where the daemon's preamble and the repository's .legion/roles/%s.md go (%s)",
-					w.token, promptShown(repository), w.role, w.role, promptShown(want))
-				continue
-			}
-			c.note("%s holds the daemon's preamble and .legion/roles/%s.md after Legion's text and before its addressing", w.slug, w.role)
-		case repository != "":
-			c.failFor(w, "%s's prompt holds %s between Legion's text and its addressing, where the %s profile, for the %s, reads no repository role file",
-				w.token, promptShown(repository), l.spec.profile.Word(), w.role)
-		default:
-			c.note("%s holds nothing between Legion's text and its addressing (%s profile, the repository's file for the %s: %t)", w.slug, l.spec.profile.Word(), w.role, held)
-		}
-	}
-	r.mu.Lock()
-	served := slices.Clone(r.repoReads)
-	r.mu.Unlock()
-	c.note("the daemon's reads of the repository's role files so far (%d): %s", len(served), strings.Join(served, "; "))
-}
 
 // ---- main's launches -------------------------------------------------------------------------------
 

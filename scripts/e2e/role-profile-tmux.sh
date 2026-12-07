@@ -8,10 +8,17 @@
 # other role on Oh My Pi with this checkout's pi-envoy and pi-legion. Between the first two it runs
 # the project with no setting once more on main's pi-envoy, pi-legion and claude-envoy, built from
 # the tree of this checkout's fork point from main, and holds each launch of the first leg to it
-# line by line (a-repo-roles). Every model request reaches the driver's own Anthropic stand-in,
-# which records each request whole; the issues' repository is a public one cloned by git, with
-# GitHub's API stood in by the driver, which also serves the repository's own
-# .legion/roles/<role>.md for every role but the merger. The driver is
+# line by line (a-repo-roles). Then it runs four more projects with role_profile: rebuilt
+# (c-repo-roles): one whose repository's role files say `mode: replace` in their front matter, one
+# whose files say `mode: overlay`, one whose repository holds no role file, which reads the
+# controller and the sub-architect its boot starts, and one whose repository holds this checkout's
+# own .legion/roles/*.md, which reads the controller, both architects, the planner, the implementer
+# and the reviewer. Every model request reaches the driver's own Anthropic stand-in, which records
+# each request whole; the issues' repository is a public one cloned by git, with GitHub's API stood
+# in by the driver, which serves the leg's copy of a scratch repository of git objects of its own:
+# the repository's own .legion/roles/<role>.md for every role but the merger, and a skill with a
+# reference file under each of .omp/skills/ and .claude/skills/, which the rebuilt controller is
+# offered and reads. The driver is
 # packages/daemon/internal/daemon/role_profile_live_test.go (-tags e2e), run through
 # lib/live-daemon-proof.sh, which starts the run's nats-server and requires the driver's own
 # `--- PASS` line; scripts/e2e/README.md lists its checks.
@@ -21,7 +28,7 @@
 #
 # Run it from a checkout in a Legion issue pod, or a devbox, as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     bash scripts/e2e/role-profile-tmux.sh [--control hidden-skill|unread-setting]
+#     bash scripts/e2e/role-profile-tmux.sh [--control <control>]
 # on an amd64 (x86_64) Linux host with go, git, jj 0.38 or later, bun, npm, jq, awk, tar, python3
 # and tmux (built under TMPDIR by lib/build-tmux.sh where none is on PATH). No model route and no
 # secret: every model is the stand-in.
@@ -41,34 +48,57 @@
 # - LEGION_E2E_NATS_BIN names a nats-server; with none, lib/live-daemon-proof.sh installs the
 #   pinned one.
 # - LIVE_RIG_PREBUILT optionally names a directory built from this checkout in a build Job:
-#   envoy-listener, legion and driver, or driver-unread-setting for --control unread-setting.
-#   Missing files refuse the run; the unread-setting control never takes the normal driver.
+#   envoy-listener, legion and driver, or driver-<control> for a --control whose driver is built
+#   from a changed copy of the checkout (control_mutation, below). Missing files refuse the run;
+#   such a control never takes the normal driver.
 # - ROLE_PROFILE_TMUX_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps
 #   the transcripts, every build's log, the driver's output, every captured request, each leg's
-#   daemon log and diffs against main, and report.json.
-# --control runs a negative control, which must fail at its own check: hidden-skill hides the
-# structure audit's SKILL.md from the reviewer's catalog, so the reviewer's load of it fails
-# (omitted-the-reviewer-loads-the-structure-audit-through-its-own-tool); unread-setting builds the
-# driver from a scratch copy of the checkout whose loader drops role_profile, so the rebuilt project
-# gets today's roles (rebuilt-each-prompt-is-the-selected-composition). Every directory the run
-# makes is under TMPDIR and removed on any exit, and every process carrying the run's mark
-# (LEGION_E2E_RUN) is killed then, a tmux server a timed-out driver left among them.
+#   daemon log and diffs against main, each copy of the scratch repository, and report.json.
+# --control runs a negative control, which must end the driver's run with its check's FAIL line:
+# - hidden-skill hides the structure audit's SKILL.md from the reviewer's catalog, so the
+#   reviewer's load of it fails (omitted-the-reviewer-loads-the-structure-audit-through-its-own-tool);
+# - skill-without-reference serves each repository skill's SKILL.md without its reference file, so
+#   the controller's read of it fails
+#   (rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference);
+# - legion-role-file-omitted serves the leg of Legion's own role files none of them, so its
+#   repository guidance is missing
+#   (rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file);
+# - each other builds the driver from a scratch copy of the checkout with one change:
+#   unread-setting's loader drops role_profile, so the rebuilt project gets today's roles
+#   (rebuilt-each-prompt-is-the-selected-composition); unread-role-file's launches read no
+#   repository role file, so each marker is missing, and role-file-first's composition puts the
+#   repository's text before Legion's (both
+#   rebuilt-each-role-holds-its-repository-role-file-as-its-setting-says); precedence-reversed's
+#   line before the file says Legion's text applies over it
+#   (rebuilt-each-repository-role-file-follows-the-precedence-line); replace-keeps-role-text's
+#   replace launch keeps Legion's role text, and replace-drops-working-with-legion's keeps no
+#   Working with Legion section (both rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text);
+#   overlay-differs reads `mode: overlay` as replace
+#   (rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter); unread-controller-skills
+#   gives the controller none of its repository's skills
+#   (rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference);
+#   and guidance-in-generic-prompt puts the CI-lane rule of Legion's own files into the shipped
+#   implementer role text, so the layer check fails
+#   (rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file).
+# Every directory the run makes is under TMPDIR and removed on any exit, and every process carrying
+# the run's mark (LEGION_E2E_RUN) is killed then, a tmux server a timed-out driver left among them.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 test_name=TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive
 
+controls='hidden-skill skill-without-reference legion-role-file-omitted unread-setting unread-role-file role-file-first precedence-reversed replace-keeps-role-text replace-drops-working-with-legion overlay-differs unread-controller-skills guidance-in-generic-prompt'
 control=''
 expected_failure=''
 while [ $# -gt 0 ]; do
   case $1 in
     --control)
-      [ $# -ge 2 ] || { echo "--control names hidden-skill or unread-setting" >&2; exit 2; }
+      [ $# -ge 2 ] || { echo "--control names one of: $controls" >&2; exit 2; }
       control=$2
       shift 2
       ;;
     *)
-      echo "unknown argument '$1'; the script takes --control hidden-skill|unread-setting alone" >&2
+      echo "unknown argument '$1'; the script takes --control <control> alone, one of: $controls" >&2
       exit 2
       ;;
   esac
@@ -77,11 +107,85 @@ case $control in
   '') ;;
   hidden-skill) expected_failure=omitted-the-reviewer-loads-the-structure-audit-through-its-own-tool ;;
   unread-setting) expected_failure=rebuilt-each-prompt-is-the-selected-composition ;;
+  unread-role-file | role-file-first) expected_failure=rebuilt-each-role-holds-its-repository-role-file-as-its-setting-says ;;
+  precedence-reversed) expected_failure=rebuilt-each-repository-role-file-follows-the-precedence-line ;;
+  replace-keeps-role-text | replace-drops-working-with-legion) expected_failure=rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text ;;
+  overlay-differs) expected_failure=rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter ;;
+  unread-controller-skills | skill-without-reference)
+    expected_failure=rebuilt-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference
+    ;;
+  legion-role-file-omitted | guidance-in-generic-prompt)
+    expected_failure=rebuilt-legion-role-files-each-role-takes-its-repository-guidance-from-its-legion-file
+    ;;
   *)
-    echo "--control names hidden-skill or unread-setting, not '$control'" >&2
+    echo "--control names one of: $controls; not '$control'" >&2
     exit 2
     ;;
 esac
+
+# control_mutation sets the one change a negative control's driver is built with, in a scratch
+# copy of the checkout, and fails for a control that runs the proof's own driver: mutation_file,
+# below the checkout, is rewritten by the sed script mutation_sed, after which mutation_count of
+# its lines hold mutation_mark. scripts/e2e/README.md's bundle recipe makes the same changes.
+control_mutation() {
+  case $1 in
+    unread-setting)
+      mutation_file=packages/daemon/internal/config/stage3.go
+      mutation_sed='s|^\t\tproject\.RoleProfile = RoleProfile(word)$|\t\t_ = word // the negative control: the setting is read and dropped|'
+      mutation_mark='_ = word // the negative control'
+      mutation_count=1
+      ;;
+    unread-role-file)
+      mutation_file=packages/daemon/internal/daemon/specs.go
+      mutation_sed='s#^\tif s\.roleProfile != config\.RoleProfileRebuilt {$#\tif true || s.roleProfile != config.RoleProfileRebuilt { // the negative control: no launch reads its repository role file#'
+      mutation_mark='// the negative control: no launch reads its repository role file'
+      mutation_count=1
+      ;;
+    role-file-first)
+      mutation_file=packages/daemon/internal/runtime/systemprompt.go
+      mutation_sed='s#^\t\tfragments = append(fragments, RepositoryRolePreamble+"\\n\\n"+strings\.TrimRight(parts\.RepositoryRole, "\\n"))$#\t\tfragments = append([]string{RepositoryRolePreamble + "\\n\\n" + strings.TrimRight(parts.RepositoryRole, "\\n")}, fragments...) // the negative control: the repository text before the role text#'
+      mutation_mark='// the negative control: the repository text before the role text'
+      mutation_count=1
+      ;;
+    precedence-reversed)
+      mutation_file=packages/daemon/internal/runtime/systemprompt.go
+      mutation_sed="s#work it applies over the text above, \" +\$#work the text above applies over it, \" + // the negative control: the precedence reversed#"
+      mutation_mark='// the negative control: the precedence reversed'
+      mutation_count=1
+      ;;
+    replace-keeps-role-text)
+      mutation_file=packages/daemon/internal/daemon/specs.go
+      mutation_sed='s#^\tif mode == prompts\.Replace {$#\tif false \&\& mode == prompts.Replace { // the negative control: replace keeps the role text#'
+      mutation_mark='// the negative control: replace keeps the role text'
+      mutation_count=2
+      ;;
+    replace-drops-working-with-legion)
+      mutation_file=packages/daemon/internal/prompts/sections.go
+      mutation_sed='s#text\.render(workingWithLegion)#text.render(len(roleSections)) /* the negative control: replace keeps no Working with Legion section */#'
+      mutation_mark='/* the negative control: replace keeps no Working with Legion section */'
+      mutation_count=1
+      ;;
+    overlay-differs)
+      mutation_file=packages/daemon/internal/prompts/repository_role.go
+      mutation_sed='s#{"overlay": Overlay, "replace": Replace}$#{"overlay": Replace, "replace": Replace} // the negative control: overlay reads as replace#'
+      mutation_mark='// the negative control: overlay reads as replace'
+      mutation_count=1
+      ;;
+    unread-controller-skills)
+      mutation_file=packages/daemon/internal/daemon/repository_role.go
+      mutation_sed='s#^\tif role == claim\.RoleController {$#\tif false \&\& role == claim.RoleController { // the negative control: the controller is given no repository skill#'
+      mutation_mark='// the negative control: the controller is given no repository skill'
+      mutation_count=1
+      ;;
+    guidance-in-generic-prompt)
+      mutation_file=packages/daemon/internal/prompts/roles/implementer.md
+      mutation_sed='$s#$#\n\n- **CI lanes (the negative control).** Add a `lane:<output>` label only for a need that the body names.#'
+      mutation_mark='- **CI lanes (the negative control).**'
+      mutation_count=1
+      ;;
+    *) return 1 ;;
+  esac
+}
 
 # lib/live-daemon-proof.sh holds the run the driver gets (live_daemon_proof), which this script
 # calls in a subshell of its own, and the helpers its checks share.
@@ -124,7 +228,9 @@ begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the proof runs on amd64 (x86_64) only, since the Claude Code it installs is linux-x64; this host is $(uname -m)"
 prebuilt=${LIVE_RIG_PREBUILT:-}
 prebuilt_driver=driver
-[ "$control" != unread-setting ] || prebuilt_driver=driver-unread-setting
+if control_mutation "$control"; then
+  prebuilt_driver=driver-$control
+fi
 if [ -n "$prebuilt" ]; then
   for name in envoy-listener legion "$prebuilt_driver"; do
     [ -s "$prebuilt/$name" ] || refuse "LIVE_RIG_PREBUILT names $prebuilt, which holds no $name"
@@ -257,16 +363,17 @@ if [ -n "$prebuilt" ]; then
   cp "$prebuilt/$prebuilt_driver" "$driver" && chmod 0755 "$driver" ||
     fail "could not take the prebuilt $prebuilt_driver from $prebuilt"
   note "took $prebuilt_driver from $prebuilt"
-elif [ "$control" = unread-setting ]; then
-  # The negative control's driver: a scratch copy of the checkout whose loader reads role_profile
-  # and drops it, so every project loads as one with no setting.
-  mkdir "$prep/reverted"
-  tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy | tar -C "$prep/reverted" -xf -
-  read_file=$prep/reverted/packages/daemon/internal/config/stage3.go
-  sed -i 's|^\t\tproject\.RoleProfile = RoleProfile(word)$|\t\t_ = word // the negative control: the setting is read and dropped|' "$read_file"
-  grep -qF '_ = word // the negative control' "$read_file" || fail "the scratch copy's config/stage3.go has no role_profile assignment to drop"
-  note "reverted: $(diff "$root/packages/daemon/internal/config/stage3.go" "$read_file" | tr '\n' ' ')"
-  go -C "$prep/reverted/packages/daemon" test -c -tags e2e -o "$driver" ./internal/daemon || fail "the negative control's driver did not build"
+elif control_mutation "$control"; then
+  # The negative control's driver: a scratch copy of the checkout with the one change the control
+  # names (control_mutation), so the daemon it boots is that change's.
+  mkdir "$prep/mutated"
+  tar -C "$root" --exclude=node_modules -cf - go.work go.work.sum packages/daemon packages/envoy | tar -C "$prep/mutated" -xf -
+  mutated=$prep/mutated/$mutation_file
+  sed -i "$mutation_sed" "$mutated"
+  [ "$(grep -cF -- "$mutation_mark" "$mutated")" = "$mutation_count" ] ||
+    fail "the scratch copy's $mutation_file holds no line the $control control changes ($mutation_count lines must hold '$mutation_mark')"
+  note "the $control control's change: $(diff "$root/$mutation_file" "$mutated" | tr '\n' ' ')"
+  go -C "$prep/mutated/packages/daemon" test -c -tags e2e -o "$driver" ./internal/daemon || fail "the negative control's driver did not build"
 else
   build_daemon_driver "$driver" || fail "the driver did not build"
 fi

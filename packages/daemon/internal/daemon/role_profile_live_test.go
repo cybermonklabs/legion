@@ -8,17 +8,30 @@
 //
 // What it proves, for every role the daemon starts: the first main model request each role sends
 // carries the prompt, the skills, the task agents and the tools its project's role_profile selects.
-// It boots the whole daemon (run, the function `legion start` calls, startDaemonLoggingFor) three
-// times, four under tmux, each on a legion.yaml the loader `legion start` runs reads
-// (role_profile_config_test.go):
+// It boots the whole daemon (run, the function `legion start` calls, startDaemonLoggingFor) seven
+// times, eight under tmux, each on a legion.yaml the loader `legion start` runs reads
+// (role_profile_config_test.go), while the stand-in GitHub serves the issues' repository as the leg
+// names one copy of the scratch repository (role_profile_repository_live_test.go):
 //
 //   - `omitted`: a project whose file sets no role_profile;
 //   - `main` (tmux alone): a second project whose file sets no role_profile, its panes on main's
 //     plugins, the launches compareWithMain holds `omitted`'s to (role_profile_compare_live_test.go);
-//   - `rebuilt`: a project whose file sets `role_profile: rebuilt`;
+//   - `rebuilt`: a project whose file sets `role_profile: rebuilt`, its repository's role files
+//     with no front matter;
 //   - `legacy-after-rebuilt`: the rebuilt project's own state directory and claims, booted again on
 //     a file that now sets `role_profile: legacy`, each claim relaunched: the switch back, named
-//     explicitly.
+//     explicitly;
+//   - `rebuilt-replace` and `rebuilt-overlay`: a project each, whose file sets
+//     `role_profile: rebuilt`, its repository's role files under front matter that says
+//     `mode: replace`, and `mode: overlay`;
+//   - `rebuilt-no-role-files`: a project whose file sets `role_profile: rebuilt`, its repository
+//     holding no role file and no skill, which reads only the two launches its boot starts, the
+//     controller and the sub-architect;
+//   - `rebuilt-legion-role-files`: a project whose file sets `role_profile: rebuilt`, its
+//     repository holding this checkout's own `.legion/roles/*.md`, which reads the controller,
+//     the two architects, the planner, the implementer and the reviewer, and holds each one's
+//     author-verification, CI-lane and architecture-record guidance to the file's part of its
+//     request.
 //
 // Each fresh leg seeds one tree through the daemon's own start path (startRoles, the
 // workflow engine's StartArchitect and StartPromotedWorker, as admission's promotion starts them):
@@ -51,22 +64,31 @@
 //     composition; the harness's own text around it is reported and compared with nothing;
 //   - under rebuilt it holds its repository's .legion/roles/<role>.md, which the stand-in GitHub
 //     serves for every role but the merger, after Legion's role text and before its addressing,
-//     and under legacy no part of any (role_profile_compare_live_test.go);
+//     under a line that says the file applies except for the task, the handoff and the `legion`
+//     operations, and under legacy no part of any; a file that says `mode: replace` stands in
+//     place of all of Legion's role text but its Working with Legion section, and one that says
+//     `mode: overlay` gives the launch the file with no front matter gives
+//     (role_profile_repository_live_test.go);
 //   - the skills it lists that are Legion's or a community package's are exactly the role's row
 //     (rebuilt) or the legacy catalog (legacy), less each skill whose SKILL.md hides it; each other
-//     skill is the same across the run's launches of one harness;
+//     skill but the controller's repository skills is the same across the run's launches of one
+//     harness;
 //   - its task tool offers each agent definition the profile selects, known by the description of
 //     the file it is read from, and no definition the profile leaves out;
 //   - it offers no `ask` (Oh My Pi) or `AskUserQuestion` (Claude Code), holds no superpowers start
 //     text, and holds the dispatch-first text under each profile.
 //
 // And beyond those: the reviewer loads thermonuclear-code-quality through its own `read` tool in
-// its launched session, the stand-in answering its first turn with that call; a peer message sent
-// through the real listener from another role's session to the controller reaches a legacy
-// controller's model and is dropped by a rebuilt one, which a person's message sent after it on
-// the same route does reach; legacy and rebuilt offer each role the same tools; and, under tmux,
-// two controls show the reads are not blind: an ordinary session with superpowers' own extension
-// holds its start text, and a session with the default tools in a terminal offers `ask`.
+// its launched session, the stand-in answering its first turn with that call; the rebuilt
+// controller is offered its default repository's skills from `.omp/skills/` and `.claude/skills/`
+// and reads each one's reference file through its own `read` tool, the stand-in answering its first
+// turns with those calls; a peer message sent through the real listener from another role's
+// session to the controller reaches a legacy controller's model and is dropped by a rebuilt one,
+// which a person's message sent after it on the same route does reach; legacy and rebuilt offer
+// each role the same tools; no file or setting of the run's deployment names `.legion/roles`;
+// each of Legion's own `.legion/roles/*.md` maps kinds of issue to workflow skills; and, under
+// tmux, two controls show the reads are not blind: an ordinary session with superpowers' own
+// extension holds its start text, and a session with the default tools in a terminal offers `ask`.
 package daemon
 
 //ci:reads packages/pi-shared/src/role-skills.json newRoleProfileExpectations reads each role's row of the skill table
@@ -159,13 +181,29 @@ type roleProfileLegSpec struct {
 	// main runs the leg's launches on main's plugins rather than this checkout's (tmux alone): the
 	// launches compareWithMain reads as main's.
 	main bool
+	// copy is the copy of the scratch repository the stand-in GitHub serves the leg's daemon
+	// (role_profile_repository_live_test.go).
+	copy roleProfileCopy
+	// readsSkills has the stand-in answer the controller's first turns with its reads of its
+	// repository skills' reference files (controllerSkills).
+	readsSkills bool
+	// launches names the launches the leg reads, nil for every one of roleProfileRoles; every
+	// other start stays held. The controller and the sub-architect start at the boot, so a list
+	// names both.
+	launches []string
 }
 
 var roleProfileLegs = []roleProfileLegSpec{
-	{name: "omitted", profile: config.RoleProfileLegacy, switchCheck: true, loadSkill: true},
-	{name: "main", profile: config.RoleProfileLegacy, main: true},
-	{name: "rebuilt", setting: "rebuilt", profile: config.RoleProfileRebuilt, switchCheck: true, loadSkill: true},
-	{name: "legacy-after-rebuilt", setting: "legacy", profile: config.RoleProfileLegacy, after: "rebuilt"},
+	{name: "omitted", profile: config.RoleProfileLegacy, switchCheck: true, loadSkill: true, copy: roleProfileCopyPlain},
+	{name: "main", profile: config.RoleProfileLegacy, main: true, copy: roleProfileCopyPlain},
+	{name: "rebuilt", setting: "rebuilt", profile: config.RoleProfileRebuilt, switchCheck: true, loadSkill: true, copy: roleProfileCopyPlain, readsSkills: true},
+	{name: "legacy-after-rebuilt", setting: "legacy", profile: config.RoleProfileLegacy, after: "rebuilt", copy: roleProfileCopyPlain},
+	{name: "rebuilt-replace", setting: "rebuilt", profile: config.RoleProfileRebuilt, copy: roleProfileCopyReplace},
+	{name: "rebuilt-overlay", setting: "rebuilt", profile: config.RoleProfileRebuilt, copy: roleProfileCopyOverlay},
+	{name: "rebuilt-no-role-files", setting: "rebuilt", profile: config.RoleProfileRebuilt, copy: roleProfileCopyNoFiles,
+		launches: []string{"controller", "sub-architect"}},
+	{name: "rebuilt-legion-role-files", setting: "rebuilt", profile: config.RoleProfileRebuilt, copy: roleProfileCopyLegion,
+		launches: []string{"controller", "sub-architect", "root-architect", "planner", "implementer", "reviewer"}},
 }
 
 // roleProfileRole is one launch of a leg: its name in the report, the issue it is on (1 is the
@@ -198,19 +236,29 @@ func TestEveryRoleSendsTheFirstRequestItsRoleProfileSelectsLive(t *testing.T) {
 	r := newRoleProfileRun(t)
 	defer r.writeReport()
 	legs := map[string]*roleProfileLeg{}
+	var booted []*roleProfileLeg
 	for _, spec := range roleProfileLegs {
 		if spec.main && !r.tmux {
 			continue
 		}
 		leg := r.newLeg(spec, legs[spec.after])
 		legs[spec.name] = leg
+		booted = append(booted, leg)
 		leg.drive()
 	}
 	if main := legs["main"]; main != nil {
 		r.check("omitted-launch-inputs-are-main-but-the-changed-part-lines", func(c *roleProfileCheck) { r.compareWithMain(c, legs["omitted"], main) })
 	}
 	r.check("legacy-and-rebuilt-offer-each-role-the-same-tools", func(c *roleProfileCheck) { r.toolParity(c, legs["omitted"], legs["rebuilt"]) })
+	r.check("rebuilt-replace-each-role-holds-its-file-in-place-of-legions-role-text", func(c *roleProfileCheck) {
+		r.replaceHoldsItsFile(c, legs["rebuilt-replace"], legs["rebuilt"])
+	})
+	r.check("rebuilt-overlay-each-launch-is-the-launch-with-no-front-matter", func(c *roleProfileCheck) {
+		r.overlayIsPlain(c, legs["rebuilt-overlay"], legs["rebuilt"])
+	})
 	r.check("every-other-source-gives-each-launch-the-same-skills", r.otherSkills)
+	r.check("no-deployment-file-or-setting-names-the-repository-role-files", func(c *roleProfileCheck) { r.noDeploymentPointer(c, booted) })
+	r.check("legions-own-role-files-map-kinds-of-issue-to-skills-and-send-to-no-other-file", r.legionRoleFiles)
 	if r.tmux {
 		r.check("the-start-text-and-ask-reads-see-what-a-control-holds", r.controls)
 	}
@@ -243,10 +291,18 @@ type roleProfileRun struct {
 	repo       ghrepo.Repository
 	branch     string
 	head       string
-	// repoSuffix tells this run's repository role files (repoRole) from any other run's, and
-	// repoReads is each read of one the daemon made, under mu.
+	// repoSuffix tells this run's repository role files (repoRole) and skills from any other
+	// run's; repoReads is each read of a role file the daemon made, and treeReads each of a tree
+	// or a blob, under mu.
 	repoSuffix string
 	repoReads  []string
+	treeReads  []string
+	// The scratch repository (role_profile_repository_live_test.go): its skills, its objects, each
+	// copy of it, and the copy the stand-in GitHub serves now, under mu.
+	skills  []roleProfileRepoSkill
+	scratch *roleProfileScratch
+	copies  map[roleProfileCopy]roleProfileCopyTree
+	serving roleProfileCopy
 	// instructions is the deployment's instructions file every leg's legion.yaml names.
 	instructions      string
 	operatorTokenFile string
@@ -276,7 +332,8 @@ type roleProfileRun struct {
 	mu sync.Mutex
 	// registered is each claim the leg running now holds, by token, and controller its
 	// controller: what the stand-in attributes a request to. controllerTexts is the controller's
-	// composition under each profile, which tells its request from a host's side request.
+	// composition under each profile, and the rebuilt one's cut for a repository file that says
+	// `mode: replace`, which tells its request from a host's side request.
 	registered      map[string]*roleProfileClaim
 	controller      *roleProfileClaim
 	controllerTexts []string
@@ -348,6 +405,7 @@ func newRoleProfileRun(t *testing.T) *roleProfileRun {
 	r.controllerTexts = r.expect.controllerTexts
 	r.standin = serveRoleProfileStandin(t, r, r.bind, r.host)
 	r.front = serveRoleProfileDispatch(t, r)
+	r.buildScratch()
 	r.github = r.serveGitHub()
 	if r.tmux {
 		if r.natsURL = os.Getenv(liveNATSURLEnv); r.natsURL == "" {
@@ -492,10 +550,12 @@ func (r *roleProfileRun) startListener() {
 }
 
 // serveGitHub is GitHub's REST root as the daemon reads it: the issues' one repository, at its
-// default branch's head; each issue branch the workflow creates there is taken; the GraphQL root
-// knows no pull request; and, under kubernetes, the shared leak check's tarball every pod's
-// launcher installs (liveLeakCheckMembers). Nothing else is answered, and nothing reaches
-// github.com through it: the workspaces' clones are git's own, of the public repository.
+// default branch's head, holding the files, trees and blobs of the copy of the scratch repository
+// the running leg is served (serveRepoRole, serveTree, serveBlob); each issue branch the workflow
+// creates there is taken; the GraphQL root knows no pull request; and, under kubernetes, the shared
+// leak check's tarball every pod's launcher installs (liveLeakCheckMembers). Nothing else is
+// answered, and nothing reaches github.com through it: the workspaces' clones are git's own, of
+// the public repository.
 func (r *roleProfileRun) serveGitHub() string {
 	t := r.t
 	repo := "/repos/" + r.repo.String()
@@ -520,9 +580,9 @@ func (r *roleProfileRun) serveGitHub() string {
 		case req.Method == http.MethodGet && strings.HasPrefix(path, repo+"/git/ref/heads/"):
 			_, _ = fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+strings.TrimPrefix(path, repo+"/git/ref/heads/"), r.head)
 		case req.Method == http.MethodGet && strings.HasPrefix(path, repo+"/git/trees/"):
-			// The controller's read of its repository's skills (repositoryRoles.fetchSkills): the
-			// scratch repository holds no `.omp/` or `.claude/`, so each tree holds nothing.
-			_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":[],"truncated":false}`, strings.TrimPrefix(path, repo+"/git/trees/"))
+			r.serveTree(w, req, strings.TrimPrefix(path, repo+"/git/trees/"))
+		case req.Method == http.MethodGet && strings.HasPrefix(path, repo+"/git/blobs/"):
+			r.serveBlob(w, strings.TrimPrefix(path, repo+"/git/blobs/"))
 		case req.Method == http.MethodPost && path == repo+"/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)
@@ -738,6 +798,8 @@ type roleProfileLeg struct {
 	// project (config.WriteDeploymentInstructions: a heading naming the project, a blank line and
 	// the file), which every launch's prompt ends with, and deployment that copy's text.
 	instructions, deployment string
+	// configPath is the leg's legion.yaml.
+	configPath string
 }
 
 // roleProfileClaim is one launch of a leg.
@@ -807,6 +869,9 @@ func (r *roleProfileRun) newLeg(spec roleProfileLegSpec, before *roleProfileLeg)
 	writeProofFile(t, l.instructions, l.deployment+"\n")
 	l.expected, l.other = roleProfileComposer(t, spec.profile), roleProfileComposer(t, otherProfile(spec.profile))
 	for _, role := range roleProfileRoles {
+		if spec.launches != nil && !slices.Contains(spec.launches, role.slug) {
+			continue
+		}
 		c := &roleProfileClaim{leg: l, roleProfileRole: role, tree: l.issue(1), backend: runtime.BackendOmp}
 		if role.role == claim.RoleController {
 			c.token = claim.ControllerToken(l.ptoken)
@@ -854,6 +919,11 @@ func (l *roleProfileLeg) claim(slug string) *roleProfileClaim {
 	return nil
 }
 
+// reads is whether the leg reads its launch named slug (roleProfileLegSpec.launches).
+func (l *roleProfileLeg) reads(slug string) bool {
+	return slices.ContainsFunc(l.claims, func(c *roleProfileClaim) bool { return c.slug == slug })
+}
+
 // drive is the leg, check by check.
 func (l *roleProfileLeg) drive() {
 	r := l.run
@@ -872,6 +942,12 @@ func (l *roleProfileLeg) drive() {
 	}
 	r.check(name+"-each-prompt-is-the-selected-composition", l.checkPrompts)
 	r.check(name+"-each-role-holds-its-repository-role-file-as-its-setting-says", l.checkRepositoryRoles)
+	if l.spec.profile == config.RoleProfileRebuilt && l.spec.copy != roleProfileCopyNoFiles {
+		r.check(name+"-each-repository-role-file-follows-the-precedence-line", l.checkPrecedence)
+	}
+	if l.spec.copy == roleProfileCopyLegion {
+		r.check(name+"-each-role-takes-its-repository-guidance-from-its-legion-file", l.checkLegionGuidance)
+	}
 	r.check(name+"-each-role-lists-its-selected-skills", l.checkSkills)
 	r.check(name+"-each-role-offers-its-selected-task-agents", l.checkAgents)
 	r.check(name+"-no-role-offers-ask-or-holds-a-start-text-its-profile-drops", l.checkTools)
@@ -908,12 +984,14 @@ func (l *roleProfileLeg) boot(c *roleProfileCheck) {
 		}
 	}
 	path := writeRoleProfileConfig(t, f)
+	l.configPath = path
 	l.cfg = loadRoleProfileConfig(t, path)
 	if got := l.cfg.Projects[l.cfg.Project].RoleProfile.Word(); got != l.spec.profile.Word() {
 		c.fail("%s loads the %s catalog, where its role_profile %q names %s", path, got, l.spec.setting, l.spec.profile.Word())
 	}
 	c.note("project %s, role_profile %q in %s, which the loader reads as the %s catalog; state %s",
 		l.project, l.spec.setting, path, l.cfg.Projects[l.cfg.Project].RoleProfile.Word(), l.stateDir)
+	c.note("the stand-in GitHub serves %s as the scratch repository's %s copy, root tree %s", r.repo, l.spec.copy, r.serve(l.spec.copy))
 	r.front.use(l.board, l.project)
 	if l.spec.after == "" {
 		l.seed(c)
@@ -1174,12 +1252,14 @@ func (r *roleProfileRun) register(l *roleProfileLeg) {
 // ---- reading each launch ------------------------------------------------------------------------
 
 // captureFresh reads each launch of a seeded leg in turn: the controller and the sub-architect,
-// which start at the boot, then each held start let through alone, the switch while the root's
-// architect runs, and the reviewer's load.
+// which start at the boot, the controller's reads of its repository skills, then each held start
+// let through alone, the switch while the root's architect runs, and the reviewer's load. A leg
+// reads only the launches it names (roleProfileLegSpec.launches); one that names no root architect
+// stops after the first two.
 func (l *roleProfileLeg) captureFresh() {
 	r := l.run
 	name := l.spec.name
-	controller, sub, root := l.claim("controller"), l.claim("sub-architect"), l.claim("root-architect")
+	controller, sub := l.claim("controller"), l.claim("sub-architect")
 	r.check(name+"-the-controller-and-the-sub-architect-send-their-first-requests", func(c *roleProfileCheck) {
 		l.awaitFirst(c, controller, 0)
 		if l.awaitState(c, sub, "ready", "idle") {
@@ -1188,7 +1268,17 @@ func (l *roleProfileLeg) captureFresh() {
 			l.awaitFirst(c, sub, mark)
 		}
 		l.suspend(c, sub)
+		if !l.reads("root-architect") {
+			l.suspend(c, controller)
+		}
 	})
+	if l.spec.readsSkills {
+		r.check(name+"-the-controller-is-offered-its-default-repositorys-skills-and-reads-each-reference", l.controllerSkills)
+	}
+	if !l.reads("root-architect") {
+		return
+	}
+	root := l.claim("root-architect")
 	r.check(name+"-the-root-architect-sends-its-first-request", func(c *roleProfileCheck) {
 		l.release(root)
 		l.awaitFirst(c, root, 0)
@@ -1199,6 +1289,9 @@ func (l *roleProfileLeg) captureFresh() {
 	r.check(name+"-each-phase-worker-sends-its-first-request", func(c *roleProfileCheck) {
 		l.suspend(c, root)
 		for _, slug := range []string{"planner", "implementer", "tester", "reviewer", "merger", "retro"} {
+			if !l.reads(slug) {
+				continue
+			}
 			w := l.claim(slug)
 			l.release(w)
 			l.awaitFirst(c, w, 0)
@@ -1607,8 +1700,10 @@ func (l *roleProfileLeg) composed(paths []string) string {
 }
 
 // checkPrompts holds each first request's system prompt to the composition of its role under the
-// leg's profile, its backend's part, its addressing and the deployment's instructions, as
-// runtime.ComposePrompt joins them, and finds no composition of the other profile in it.
+// leg's profile (cut to its Working with Legion section where its file says `mode: replace`,
+// launchPaths), its backend's part, its repository role file, its addressing and the deployment's
+// instructions, as runtime.ComposePrompt joins them, and finds no composition of the other profile
+// in it.
 func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 	r := l.run
 	for _, w := range l.claims {
@@ -1617,7 +1712,7 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 			c.failFor(w, "no first request to read")
 			continue
 		}
-		paths := l.rolePaths(w, l.expected)
+		paths := l.launchPaths(w)
 		// What the daemon composes, as the launch's harness puts it in its request (sent).
 		rolePart, otherPart := w.sent(l.composed(paths)), w.sent(l.composed(l.rolePaths(w, l.other)))
 		blocks := first.req.systemBlocks()
@@ -1639,9 +1734,9 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 			continue
 		}
 		// Under rebuilt the daemon composes the repository's role file in (runtime.PromptParts's
-		// RepositoryRole); under legacy it reads none.
+		// RepositoryRole), where the copy the leg is served holds one; under legacy it reads none.
 		var repositoryRole string
-		if body, held := r.repoRole(w.role); held && l.spec.profile == config.RoleProfileRebuilt {
+		if body, held := l.roleFile(w.role); held && l.spec.profile == config.RoleProfileRebuilt {
 			repositoryRole = body
 		}
 		composed, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths, RepositoryRole: repositoryRole, Addressing: found.addressing, DeploymentInstructionsPath: l.instructions})
@@ -1677,7 +1772,9 @@ func otherProfile(profile config.RoleProfile) config.RoleProfile {
 }
 
 // checkSkills holds the skills each first request lists that are Legion's or a community
-// package's to the leg's selection for the role's row, less each its SKILL.md hides.
+// package's to the leg's selection for the role's row, less each its SKILL.md hides. The scratch
+// repository's skills, which the controller of its default repository is offered
+// (controllerSkills), are kept apart from the other sources' (otherSkills).
 func (l *roleProfileLeg) checkSkills(c *roleProfileCheck) {
 	e := l.run.expect
 	for _, w := range l.claims {
@@ -1701,7 +1798,9 @@ func (l *roleProfileLeg) checkSkills(c *roleProfileCheck) {
 			}
 			ours, want = intersect(listed, e.ours), e.ompRow(l.spec.profile, w.row)
 		}
-		w.result.Skills = map[string]any{"listed": listed, "selected": ours, "want": want, "others": subtract(listed, ours)}
+		others := subtract(listed, ours)
+		repository := intersect(others, l.run.skillNames())
+		w.result.Skills = map[string]any{"listed": listed, "selected": ours, "want": want, "repository": repository, "others": subtract(others, repository)}
 		if !slices.Equal(ours, want) {
 			c.failFor(w, "%s lists %v of Legion's and the community packages' skills, where the %s %s row is %v", w.token, ours, l.spec.profile.Word(), w.row, want)
 			continue
@@ -1715,7 +1814,7 @@ func (l *roleProfileLeg) checkSkills(c *roleProfileCheck) {
 // skill the request lists.
 func (l *roleProfileLeg) searchable(w *roleProfileClaim, first *roleProfileRequest) string {
 	system := first.req.systemText()
-	if found, err := locateContribution(first.req.systemBlocks(), l.composed(l.rolePaths(w, l.expected)), l.deployment, l.addressingPrefix(w)); err == nil {
+	if found, err := locateContribution(first.req.systemBlocks(), l.composed(l.launchPaths(w)), l.deployment, l.addressingPrefix(w)); err == nil {
 		system = strings.Replace(system, found.text, "", 1)
 	}
 	var text strings.Builder
@@ -1822,9 +1921,10 @@ func (r *roleProfileRun) toolParity(c *roleProfileCheck, legacy, rebuilt *rolePr
 	}
 }
 
-// otherSkills holds the skills of every other source (pi-envoy's, the repository's, the
-// deployment's, a harness's own) to one list per harness. Claude's comparison reads every name
-// of its skill listing, unqualified and plugin-qualified (claudeListedSkills).
+// otherSkills holds the skills of every other source (pi-envoy's, a workspace's, the
+// deployment's, a harness's own) to one list per harness; the controller's skills of its default
+// repository are controllerSkills' (checkSkills keeps them apart). Claude's comparison reads every
+// name of its skill listing, unqualified and plugin-qualified (claudeListedSkills).
 func (r *roleProfileRun) otherSkills(c *roleProfileCheck) {
 	reference := map[string][]string{}
 	for _, result := range r.results {
@@ -1939,8 +2039,7 @@ func (r *roleProfileRun) awaitControl(name string, mark int) *roleProfileRequest
 // ---- the stand-in's attribution and the evidence ----------------------------------------------------
 
 // attribute names the launch or control a request came from and records a main request on its
-// launch, and answers the tool call the stand-in scripts for it: the reviewer's first turn, under
-// a leg that holds the load, is answered with a call of its own `read` on the structure audit.
+// launch, and answers the tool call the stand-in scripts for it (scripted).
 func (r *roleProfileRun) attribute(request *roleProfileRequest) *anthropicBlock {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -1967,7 +2066,23 @@ func (r *roleProfileRun) attribute(request *roleProfileRequest) *anthropicBlock 
 	}
 	request.main = true
 	c.requests = append(c.requests, request)
-	if c.slug != "reviewer" || !c.leg.spec.loadSkill || len(c.requests) != 1 {
+	return r.scripted(c, request)
+}
+
+// scripted is the tool call the stand-in answers c's main request with, nil for none: the
+// reviewer's first turn, under a leg that holds the load, is answered with a call of its own
+// `read` on the structure audit; and the controller's first turns, under a leg that reads its
+// repository skills, each with a call of its own `read` on one skill's reference file, in the
+// order of r.skills (controllerSkills). Each is answered so only where the request offers a `read`
+// tool taking a path. attribute calls it under r.mu.
+func (r *roleProfileRun) scripted(c *roleProfileClaim, request *roleProfileRequest) *anthropicBlock {
+	var path string
+	switch n := len(c.requests); {
+	case c.slug == "reviewer" && c.leg.spec.loadSkill && n == 1:
+		path = "skill://" + roleProfileStructureAudit
+	case c.slug == "controller" && c.leg.spec.readsSkills && n <= len(r.skills):
+		path = r.skills[n-1].url()
+	default:
 		return nil
 	}
 	read, ok := request.req.tool("read")
@@ -1975,7 +2090,7 @@ func (r *roleProfileRun) attribute(request *roleProfileRequest) *anthropicBlock 
 		return nil
 	}
 	request.toolUse = "toolu_role_profile_" + strconv.Itoa(request.seq)
-	block := anthropicToolUse(request.toolUse, "read", map[string]any{"path": "skill://" + roleProfileStructureAudit})
+	block := anthropicToolUse(request.toolUse, "read", map[string]any{"path": path})
 	return &block
 }
 
@@ -2001,27 +2116,28 @@ func (r *roleProfileRun) writeRequest(request *roleProfileRequest) {
 
 // roleProfileResult is what the report says of one launch.
 type roleProfileResult struct {
-	Runtime       string              `json:"runtime"`
-	Leg           string              `json:"leg"`
-	Setting       string              `json:"setting"`
-	Profile       string              `json:"profile"`
-	Slug          string              `json:"launch"`
-	Role          string              `json:"role"`
-	Row           string              `json:"row"`
-	Backend       string              `json:"backend"`
-	Claim         string              `json:"claim"`
-	Issue         string              `json:"issue,omitempty"`
-	Request       string              `json:"firstRequest,omitempty"`
-	Prompt        map[string]any      `json:"prompt,omitempty"`
-	Skills        map[string]any      `json:"skills,omitempty"`
-	Agents        []map[string]string `json:"agents,omitempty"`
-	Tools         []string            `json:"tools,omitempty"`
-	StartText     bool                `json:"superpowersStartText"`
-	DispatchFirst bool                `json:"dispatchFirstText"`
-	SkillLoad     map[string]any      `json:"structureAuditLoad,omitempty"`
-	Switch        map[string]any      `json:"switch,omitempty"`
-	Main          map[string]any      `json:"main,omitempty"`
-	Failures      []string            `json:"failures,omitempty"`
+	Runtime          string              `json:"runtime"`
+	Leg              string              `json:"leg"`
+	Setting          string              `json:"setting"`
+	Profile          string              `json:"profile"`
+	Slug             string              `json:"launch"`
+	Role             string              `json:"role"`
+	Row              string              `json:"row"`
+	Backend          string              `json:"backend"`
+	Claim            string              `json:"claim"`
+	Issue            string              `json:"issue,omitempty"`
+	Request          string              `json:"firstRequest,omitempty"`
+	Prompt           map[string]any      `json:"prompt,omitempty"`
+	Skills           map[string]any      `json:"skills,omitempty"`
+	Agents           []map[string]string `json:"agents,omitempty"`
+	Tools            []string            `json:"tools,omitempty"`
+	StartText        bool                `json:"superpowersStartText"`
+	DispatchFirst    bool                `json:"dispatchFirstText"`
+	SkillLoad        map[string]any      `json:"structureAuditLoad,omitempty"`
+	RepositorySkills map[string]any      `json:"repositorySkills,omitempty"`
+	Switch           map[string]any      `json:"switch,omitempty"`
+	Main             map[string]any      `json:"main,omitempty"`
+	Failures         []string            `json:"failures,omitempty"`
 }
 
 // writeReport writes report.json, every launch's result, to the evidence.
@@ -2160,7 +2276,8 @@ func (d *roleProfileDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request
 // roleProfileExpectations is every expectation the proof reads from the files that ship it: the
 // role skill table and the legacy catalog, which skills a SKILL.md hides, the task agent
 // definitions of each profile, the two start texts' markers, the structure audit's lines, the
-// controller's composition under each profile, and, under tmux, Claude Code's generated plugins.
+// controller's composition under each profile (and the rebuilt one's cut for `mode: replace`), and,
+// under tmux, Claude Code's generated plugins.
 type roleProfileExpectations struct {
 	rows        map[string]map[string][]string
 	legacy      []string
@@ -2268,6 +2385,16 @@ func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectati
 		}
 		// Oh My Pi's controller holds it as its template's post-render pass leaves it.
 		e.controllerTexts = append(e.controllerTexts, text, ompPromptForm(text))
+		if profile != config.RoleProfileRebuilt {
+			continue
+		}
+		// A rebuilt controller whose repository's file says `mode: replace` holds the composition's
+		// title and its Working with Legion section alone (workingWithLegionOf).
+		cut, err := workingWithLegionOf(text)
+		if err != nil {
+			t.Fatalf("the controller's composition: %v", err)
+		}
+		e.controllerTexts = append(e.controllerTexts, cut, ompPromptForm(cut))
 	}
 	return e
 }
