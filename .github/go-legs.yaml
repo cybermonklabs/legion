@@ -416,7 +416,7 @@ packages/envoy:
       - natsversion                             # 1 s
       - internal/oidc/oidctest
       - internal/contracts
-      - internal/openapifiles
+      - internal/dispatch/openapifiles
       - internal/testtmp
       - going
       - internal/cmdtest

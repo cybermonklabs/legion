@@ -35,7 +35,8 @@ Change the source and regenerate; never edit these by hand.
   `go run ./cmd/dispatch openapi --check` refuses a changed, missing or extra entry.
   Every root `bun install` and `bun run gen:api` assembles the ignored
   `schemas/dispatch-openapi.json` and `schemas/dispatch-openapi-v2.json` from them.
-  The assembled bytes match the Go emitter. Go contract tests assemble entries directly.
+  The assembled bytes match the Go emitter.
+  Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
 - `src/dispatch-api.generated.ts` and `src/dispatch-api-v2.generated.ts` are rendered from those
   documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add
   a route never edit one generated file. Every `bun install` renders both, and so does the

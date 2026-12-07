@@ -10,7 +10,7 @@ function ordered(entries: [string, string][]): [string, string][] {
   return entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-// Matches internal/openapifiles. Keep raw entry values: JSON.stringify would move
+// Matches internal/dispatch/openapifiles. Keep raw entry values: JSON.stringify would move
 // numeric response codes before the emitter's default response, changing its bytes.
 export function openAPISource(path: string): string {
   const directory = path.replace(/\.json$/, "");

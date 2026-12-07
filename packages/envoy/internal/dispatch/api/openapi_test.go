@@ -21,7 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/openapifiles"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
 )
 
 // openAPIVersions are the versions of the API a document is emitted for (RenderOpenAPI).
