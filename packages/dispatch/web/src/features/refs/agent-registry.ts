@@ -288,12 +288,12 @@ export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
   const client = useQueryClient();
   const { ledger, page } = registryOf(client);
   const draft = useContext(DraftNaming);
-  const names = useMemo(() => new TextNames(), [draft, page, ...sources]);
+  const names = useMemo(() => new TextNames(page), [draft, page, ...sources]);
   const name = useSyncExternalStore(names.subscribe, names.snapshot, names.snapshot);
   const keep = draft === undefined;
   const counted = !useContext(CachedNaming);
   useEffect(() => {
-    names.hold(page, keep, counted);
+    names.hold(name, keep, counted);
   });
   useEffect(() => {
     const unsubscribe = page.onRestart(names.restart);

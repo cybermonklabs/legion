@@ -2178,6 +2178,42 @@ function expectStatesReads(gets: readonly ApiRequest[], drawn: readonly string[]
   ).toEqual([]);
 }
 
+/**
+ * The states reads of a window in which a row opens, as R6 of the spec lets a page send them. The
+ * list stays drawn, so each read names every session of `drawn` and no other session, and no role
+ * but `roles`, those the opened record draws a value the registry answers for; the window reads no
+ * full agents list. A read that leaves out a session the list still draws is a read of a smaller
+ * set that the page then reads whole again.
+ */
+function expectOpeningStatesReads(
+  gets: readonly ApiRequest[],
+  drawn: readonly string[],
+  roles: readonly string[],
+  what: string
+) {
+  const urls = gets.map((sent) => new URL(sent.path, "http://dispatch"));
+  expect(
+    urls.filter((url) => url.pathname === "/api/v1/agents").map((url) => url.search),
+    `${what} reads the full agents list`
+  ).toEqual([]);
+  for (const url of urls.filter((one) => one.pathname === "/api/v1/agents/states")) {
+    const at = `${what}: a states read (${url.search})`;
+    const ids = url.searchParams.getAll("id");
+    expect(
+      ids.filter((id) => !drawn.includes(id)),
+      `${at} names a session the page does not draw`
+    ).toEqual([]);
+    expect(
+      drawn.filter((id) => !ids.includes(id)),
+      `${at} leaves out a session the list still draws`
+    ).toEqual([]);
+    expect(
+      url.searchParams.getAll("role").filter((role) => !roles.includes(role)),
+      `${at} names a role the page does not draw`
+    ).toEqual([]);
+  }
+}
+
 // SLOW(>=2s): the whole seed, then a cold load of /plan and one of /threads, each read until it
 // settles, and two rows opened, each read until its read mark is answered.
 test("opening Threads sends six reads and none for each row", async ({ browser }) => {
@@ -2249,7 +2285,9 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
       `a cold load of /threads sent more than ${COLD_LOAD_AT_MOST} requests under /api/: ${JSON.stringify(reads.byRoute())}`
     ).toBeLessThanOrEqual(COLD_LOAD_AT_MOST);
 
-    // The first row opened sends the read mark's read and its PUT, and the second its PUT alone.
+    // The first row opened sends the read mark's read and its PUT, and the second its PUT alone,
+    // beside the states reads judged apart. The first row is a message to `role:planner`, and its
+    // reply box draws whether that role's holder takes a message, a value the registry answers.
     // Each window opens once the page has gone quiet, so the reads a mark that landed sets off -
     // its own refresh of the unread threads and its event's - fall before the next press.
     for (const [at, thread] of [seed.messages.first, seed.comments.remark].entries()) {
@@ -2263,8 +2301,15 @@ test("opening Threads sends six reads and none for each row", async ({ browser }
         window.filter((sent) => sent.method === "PUT").map((sent) => sent.path),
         `opening row ${at + 1} sends other than its one read mark`
       ).toEqual([`/api/v1/me/threads/${thread}/read`]);
+      const gets = window.filter((sent) => sent.method === "GET");
+      expectOpeningStatesReads(
+        gets,
+        [PLANNER.id, TESTER.id, REVIEWER.id],
+        at === 0 ? ["planner"] : [],
+        `opening row ${at + 1}`
+      );
       expect(
-        window.filter((sent) => sent.method === "GET").map(readKey),
+        gets.filter((sent) => !isStatesRead(sent)).map(readKey),
         `opening row ${at + 1} sends other reads than the read mark's`
       ).toEqual(at === 0 ? [`GET /api/v1/me/replies?issue=${key}&limit=200`] : []);
       await cold.goBack();

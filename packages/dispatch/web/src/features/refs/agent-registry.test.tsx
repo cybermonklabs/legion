@@ -7,7 +7,14 @@ import {
 } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { type ReactNode, StrictMode, useMemo } from "react";
-import { MemoryRouter, type NavigateFunction, Route, Routes, useNavigate } from "react-router-dom";
+import {
+  MemoryRouter,
+  type NavigateFunction,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+} from "react-router-dom";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { seedChunk, statesOf } from "../../__tests__/registry-states";
 import { ApiError, api, NetworkError } from "../../api/client";
@@ -271,6 +278,66 @@ test("the route changes: the set starts again from the names the page draws now"
     expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-3"]);
     await tick(AGENT_REGISTRY_POLL_MS);
     expect(view.reads.at(-1)?.sessions).toEqual(["s-1", "s-3"]);
+  } finally {
+    view.end();
+  }
+});
+
+test("the route changes: a text reader still naming its session keeps it in the set, so the change sends one read", async () => {
+  const listed = [session("s-1"), session("s-2"), session("s-3")];
+  const view = page(() => listed);
+  try {
+    await view.show(
+      <>
+        <Citation name="cite" sessions={["s-1"]} />
+        <Routes>
+          <Route element={<Reader name="b" sessions={["s-2"]} />} path="/issues/CORE-1" />
+          <Route element={<Reader name="c" sessions={["s-3"]} />} path="/issues/CORE-2" />
+        </Routes>
+      </>
+    );
+    expect(text("cite")).toBe("Title of s-1");
+    const before = view.reads.length;
+    await act(async () => {
+      await navigateTo?.("/issues/CORE-2");
+    });
+    await tick(0);
+    expect(text("c")).toBe("s-3:running:-");
+    expect(view.reads.slice(before).map(({ sessions }) => sessions)).toEqual([["s-1", "s-3"]]);
+  } finally {
+    view.end();
+  }
+});
+
+test("the route changes: the first read at the new route names no session a mounted text reader drew only at the route before", async () => {
+  const listed = [session("s-1"), session("s-2"), session("s-3")];
+  const view = page(() => listed);
+  function RouteCitation(): ReactNode {
+    const text = useAgentText("one source at every route");
+    const id = useLocation().pathname === "/issues/CORE-2" ? "s-2" : "s-1";
+    return <p data-testid="route-cite">{text.author({ id, kind: "session" })}</p>;
+  }
+  try {
+    await view.show(
+      <>
+        <RouteCitation />
+        <Routes>
+          <Route element={<Reader name="b" sessions={["s-1"]} />} path="/issues/CORE-1" />
+          <Route element={<Reader name="c" sessions={["s-3"]} />} path="/issues/CORE-2" />
+        </Routes>
+      </>
+    );
+    expect(text("route-cite")).toBe("Title of s-1");
+    const before = view.reads.length;
+    await act(async () => {
+      await navigateTo?.("/issues/CORE-2");
+    });
+    await tick(0);
+    expect(text("route-cite")).toBe("Title of s-2");
+    expect(text("c")).toBe("s-3:running:-");
+    expect(view.reads.slice(before).map(({ sessions }) => [...sessions].sort())).toEqual([
+      ["s-2", "s-3"],
+    ]);
   } finally {
     view.end();
   }

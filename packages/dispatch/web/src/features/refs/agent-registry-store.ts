@@ -72,7 +72,8 @@ function countDown(counts: Map<string, number>, value: string): void {
 /**
  * Kept names survive unmounts to avoid changing requests when rows scroll away.
  * Draft names leave with their last reader, so typed prefixes do not accumulate.
- * A route restart retains only mounted readers' names.
+ * A route restart retains only mounted readers' names, and cuts no new set until each restarted
+ * text reader has named what it draws at the new route (`awaitHold`).
  * Batch notifications in a microtask so one commit adds all its names before a read begins.
  */
 class RegistryPage extends Subscribed {
@@ -82,8 +83,11 @@ class RegistryPage extends Subscribed {
   #values: string[] = [];
   #at = new Map<string, number>();
   #chunks: readonly (readonly string[])[] = [];
+  // The chunk each value of the last cut is in: what `chunksOf` answers while a cut waits.
+  #chunkOf = new Map<string, number>();
   #stale = false;
   #telling = false;
+  #awaiting = 0;
   // Stable chunk arrays prevent external-store readers from seeing a change on every snapshot.
   #views = new Map<string, readonly (readonly string[])[]>();
   // Readers of the polling mode must not subscribe to every change in page membership.
@@ -100,9 +104,23 @@ class RegistryPage extends Subscribed {
   }
 
   readonly pollState = (): PollState => {
-    this.#cut();
+    if (this.#awaiting === 0) this.#cut();
     return this.#poll;
   };
+
+  /** A text reader restarted at a route change: the page cuts no new set until it has named what
+   *  it draws at the new route or let its names go, so the first set read after the change holds
+   *  each name still drawn and no name drawn only at the route before. */
+  awaitHold(): () => void {
+    this.#awaiting += 1;
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      this.#awaiting -= 1;
+      if (this.#awaiting === 0 && this.#stale) this.#tell();
+    };
+  }
 
   name(values: readonly string[], keep: boolean): () => void {
     let grew = false;
@@ -152,11 +170,11 @@ class RegistryPage extends Subscribed {
   }
 
   chunksOf(values: readonly string[]): readonly (readonly string[])[] {
-    this.#cut();
+    if (this.#awaiting === 0) this.#cut();
     const indices = new Set<number>();
     for (const value of values) {
-      const at = this.#at.get(value);
-      if (at !== undefined) indices.add(Math.floor(at / KNOWN_SESSIONS_MAX));
+      const index = this.#chunkOf.get(value);
+      if (index !== undefined) indices.add(index);
     }
     const ordered = [...indices].sort((left, right) => left - right);
     const view = ordered.join(",");
@@ -188,6 +206,10 @@ class RegistryPage extends Subscribed {
 
   #changed(): void {
     this.#stale = true;
+    this.#tell();
+  }
+
+  #tell(): void {
     if (this.#telling) return;
     this.#telling = true;
     queueMicrotask(() => {
@@ -208,6 +230,7 @@ class RegistryPage extends Subscribed {
     const kept = chunks.length === this.#chunks.length;
     if (kept && chunks.every((chunk, index) => chunk === this.#chunks[index])) return;
     this.#chunks = chunks;
+    this.#chunkOf = new Map(chunks.flatMap((chunk, index) => chunk.map((value) => [value, index])));
     this.#views = new Map();
     this.#poll = { ...this.#poll, chunks };
   }
@@ -538,11 +561,21 @@ export async function readAgentStates(
 
 // Restart generations only for changed sources or routes, so memoized text recollects names once.
 class TextNames extends Subscribed {
+  readonly #page: RegistryPage;
   readonly #pending = new Set<string>();
   readonly #held = new Set<string>();
   #releases: (() => void)[] = [];
+  // The names of the generation before a route restart, held (not kept) until the reader's next
+  // hold has named what it draws at the new route, and the page's cut that waits on that hold.
+  #retired: (() => void)[] = [];
+  #awaited: (() => void) | undefined;
   #uncount: (() => void) | undefined;
   #name = this.#makeName();
+
+  constructor(page: RegistryPage) {
+    super();
+    this.#page = page;
+  }
 
   readonly snapshot = (): ((sessionId: string) => void) => this.#name;
 
@@ -552,26 +585,48 @@ class TextNames extends Subscribed {
     };
   }
 
+  /** A route change: the names held so far stay in the page's set, no longer kept, and the page
+   *  cuts no new set until the reader's next hold names what it draws now. A name it still draws
+   *  so never leaves the set, which would send a read of the smaller set and then one of the whole
+   *  set again; a name it no longer draws leaves at that hold, before any read can name it. */
   readonly restart = (): void => {
-    this.release();
+    this.#awaited ??= this.#page.awaitHold();
+    const values = namesValues({ sessions: [...this.#held] });
+    if (values.length > 0) this.#retired.push(this.#page.name(values, false));
+    for (const release of this.#releases) release();
+    this.#releases = [];
+    this.#held.clear();
     this.#pending.clear();
     this.#name = this.#makeName();
     this.notify();
   };
 
-  hold(page: RegistryPage, keep: boolean, counted: boolean): void {
+  /** Holds what the render that used `name` collected. A render before the latest restart used the
+   *  name of the generation before: its hold leaves the count and that restart's wait as they are,
+   *  for the render with the new name to settle. */
+  hold(name: (sessionId: string) => void, keep: boolean, counted: boolean): void {
     if (this.#pending.size > 0) {
       const sessions = [...this.#pending];
       this.#pending.clear();
       for (const session of sessions) this.#held.add(session);
       const values = namesValues({ sessions });
-      if (values.length > 0) this.#releases.push(page.name(values, keep));
+      if (values.length > 0) this.#releases.push(this.#page.name(values, keep));
     }
-    if (counted && this.#releases.length > 0) this.#uncount ??= page.count("states");
+    if (name !== this.#name) return;
+    if (counted && this.#releases.length > 0) this.#uncount ??= this.#page.count("states");
     else {
       this.#uncount?.();
       this.#uncount = undefined;
     }
+    this.#settle();
+  }
+
+  /** Ends the wait of a restart: the names before it go, and the page may cut again. */
+  #settle(): void {
+    for (const release of this.#retired) release();
+    this.#retired = [];
+    this.#awaited?.();
+    this.#awaited = undefined;
   }
 
   /** Lets every name and the count go, to be held and counted again by a mount that follows
@@ -581,6 +636,7 @@ class TextNames extends Subscribed {
     this.#uncount = undefined;
     for (const release of this.#releases) release();
     this.#releases = [];
+    this.#settle();
     for (const session of this.#held) this.#pending.add(session);
     this.#held.clear();
   }
