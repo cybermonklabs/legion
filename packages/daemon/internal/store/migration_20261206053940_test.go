@@ -244,8 +244,20 @@ func TestSignOffWakeBackfillsOnlyTheSignOffsTheRecordsEstablish(t *testing.T) {
 		execAll(t, st, wayBack,
 			`update issues set phase = 'held', held_from = 'merging', hold_reason = 'children' where key = 'LEGION-331'`,
 			`update issues set phase = 'retro' where key = 'LEGION-332'`)
-		if applied, err := st.Migrate(t.Context()); err != nil || applied != 2 {
-			t.Fatalf("the roll forward applied %d migrations, %v; want the roll forward of step_starts and this one", applied, err)
+		// The roll forward also applies each migration stamped above this one, which the store
+		// migrated only below it never held.
+		all, err := migrations.All()
+		if err != nil {
+			t.Fatal(err)
+		}
+		later := 0
+		for _, migration := range all {
+			if migration.Version > signOffWakeVersion {
+				later++
+			}
+		}
+		if applied, err := st.Migrate(t.Context()); err != nil || applied != 2+later {
+			t.Fatalf("the roll forward applied %d migrations, %v; want the roll forward of step_starts, this one and the %d above it", applied, err, later)
 		}
 		if got := rowsAsText(t, st, `select issue || ' ' || run from step_starts where kind = 'step' order by issue`); !slices.Equal(got,
 			[]string{"LEGION-331 ended", "LEGION-332 ended"}) {

@@ -164,11 +164,15 @@ func (s *refusableCheckLaunchStore) CheckLaunch(ctx context.Context, c Claim) er
 // so the refusal is met where the relaunch now runs — at the turn's end, the refused attempt
 // leaving the claim idle on the stale contract — and the post that found it mid-turn refuses
 // nothing, because it only records that the relaunch waits. Once the refusal clears, the sweep's
-// re-post (refreshStalePlugins in internal/daemon) relaunches it for real.
+// re-post (refreshStalePlugins in internal/daemon) relaunches it for real. The claim is restored
+// with its turn's result recorded (Delivery.Ran), so that end retires the task and runs the held
+// relaunch: a restored confirmation with no recorded result would hold both for that result
+// first.
 func TestAStalePluginRefusedByTheLaunchPathChangesNothing(t *testing.T) {
 	h := newBareHarness(t)
 	c := fixture(StateWorking)
 	c.PluginContract = 1
+	c.Pending.Ran = true
 	if err := h.store.PutClaim(h.ctx, c); err != nil {
 		t.Fatal(err)
 	}

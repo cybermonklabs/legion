@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -652,6 +653,99 @@ func TestAReviewCloneHoldsNoBlobTheReviewDidNotRead(t *testing.T) {
 	}
 }
 
+// No git that runs in the reviewer's own clone starts git's automatic maintenance, whatever the
+// clone's own configuration says: the provision's git reads gc.auto=0 and maintenance.auto=false
+// among the runner's pins (pinnedGitConfig), and the reviewer's own git after every file
+// (ReviewGitConfig). The clone is a repository of its own, which neither the shared clone's
+// configuration nor the pins reach, and the reviewer's first read of a blob the clone lacks
+// fetches it from the shared clone: that fetch would otherwise start `git maintenance run --auto`,
+// whose `git gc --auto` repacks the clone and takes its ref locks while jj exports refs. Here the
+// clone's own configuration asks for it at every fetch: gc.auto=1 and gc.autoPackLimit=1 make a gc
+// due, and maintenance.auto=true is what the pairs overrule. git's trace2 event target, a file of
+// the test's own, records every git the refresh to a later head starts, those its jj starts among
+// them, and every git the reviewer's read of the base's blob starts, with every child each of them
+// starts: no child runs git maintenance or git gc, and each of the two traced a fetch, else the
+// trace says nothing. The reviewer's git reads gc.auto as 0 and maintenance.auto as false, and its
+// lazy fetch brought the blob. The reviewer's environment is ReviewGitEnv of the pack settings and
+// then ReviewGitConfig, as the runtime builds it but for the runtime's other pairs (sandbox's
+// gitConfigPairs, which this package cannot import, and which name neither key).
+func TestNoGitOfTheReviewCloneStartsAutomaticMaintenance(t *testing.T) {
+	t.Parallel()
+	f := newReviewFixture(t)
+	f.provision(t, f.request)
+	review := f.request.Dir
+	planted := [][2]string{{"gc.auto", "1"}, {"gc.autoPackLimit", "1"}, {"maintenance.auto", "true"}}
+	for _, pair := range planted {
+		f.setup.Run(review, f.git, "config", pair[0], pair[1])
+	}
+	f.request.Head = f.commit(t, "base\nfirst\nsecond\n")
+	f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+
+	// The trace goes through the environment of the provision's runner and of the reviewer's git,
+	// never the process's, so the test runs beside the others.
+	trace := filepath.Join(t.TempDir(), "trace2.json")
+	traced := f.setup.With("GIT_TRACE2_EVENT=" + trace)
+	f.run = NewRunnerIn(procgroup.NoReaper, traced.Env, testTimeout, map[string]string{"git": f.git, "jj": f.jj})
+	f.provision(t, f.request)
+	refreshed, err := os.Stat(trace)
+	if err != nil {
+		t.Fatalf("the refresh wrote no git trace: %v", err)
+	}
+	for _, pair := range planted {
+		if got := f.setup.Run(review, f.git, "config", "--local", pair[0]); got != pair[1] {
+			t.Fatalf("after the refresh the review clone's own %s = %q, want the planted %q: this test would say nothing", pair[0], got, pair[1])
+		}
+	}
+	baseBlob := f.setup.Run(f.origin, f.git, "rev-parse", f.base+":notes.txt")
+	if !slices.Contains(f.lacking(t, review), baseBlob) {
+		t.Fatalf("the refreshed review clone holds the base's blob %s, so no read of it fetches", baseBlob)
+	}
+	reviewer := traced.With(ReviewGitEnv(slices.Concat(PackWindowConfig(), ReviewGitConfig()))...)
+	if read, err := reviewer.Try(review, f.git, "cat-file", "-p", baseBlob); err != nil || read != "base\n" {
+		t.Fatalf("the reviewer's read of the base's blob printed %q (%v), want the base's notes.txt", read, err)
+	}
+	if slices.Contains(f.lacking(t, review), baseBlob) {
+		t.Errorf("the review clone still lacks the base's blob %s after the reviewer read it", baseBlob)
+	}
+	for key, want := range map[string]string{"gc.auto": "0", "maintenance.auto": "false"} {
+		if got := reviewer.Run(review, f.git, "config", "--get", key); got != want {
+			t.Errorf("the reviewer's git in its clone reads %s=%s, want %s", key, got, want)
+		}
+	}
+
+	body, err := os.ReadFile(trace)
+	if err != nil {
+		t.Fatalf("read the git trace: %v", err)
+	}
+	for _, part := range []struct{ name, events string }{
+		{"the refresh to a later head", string(body[:refreshed.Size()])},
+		{"the reviewer's read", string(body[refreshed.Size():])},
+	} {
+		fetched := false
+		for line := range strings.SplitSeq(part.events, "\n") {
+			if line == "" {
+				continue
+			}
+			var event struct {
+				Event string   `json:"event"`
+				Argv  []string `json:"argv"`
+			}
+			if err := json.Unmarshal([]byte(line), &event); err != nil {
+				t.Fatalf("decode the git trace event %q: %v", line, err)
+			}
+			if event.Event == "start" && slices.Contains(event.Argv, "fetch") {
+				fetched = true
+			}
+			if event.Event == "child_start" && (slices.Contains(event.Argv, "maintenance") || slices.Contains(event.Argv, "gc")) {
+				t.Errorf("%s started %q: git's automatic maintenance ran in the review clone", part.name, strings.Join(event.Argv, " "))
+			}
+		}
+		if !fetched {
+			t.Errorf("%s traced no git fetch, so the trace says nothing of a fetch's maintenance", part.name)
+		}
+	}
+}
+
 // A review clone holds the history the review reads, here every commit of the shared clone, and, of
 // the trees, only those of the commits jj's reads of the review read. jj fetches no object a clone
 // lacks, and a merge's diff, and the log's `(empty)` mark of it, read the trees of its parents and
@@ -1271,6 +1365,37 @@ func TestAReviewCloneStandsOnTheHeadTheDaemonGives(t *testing.T) {
 		if err := ProvisionReviewClone(context.Background(), f.run, f.request); err == nil || !strings.Contains(err.Error(), "full commit id") {
 			t.Errorf("a provision at head %q = %v, want a refusal of a head that is no full commit id", head, err)
 		}
+	}
+}
+
+// A refresh puts the working copy on the head by its id, not on a ref named with it: jj reads a
+// bare word as a tag or a bookmark before it reads it as a commit id. Here the reviewer's jj has put
+// a bookmark or a tag named with the next head on the head its clone stands on, whose files the
+// clone holds, and the refresh to the next head still stands the clone on that head itself.
+func TestARefreshStandsOnTheHeadNotARefNamedWithIt(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"bookmark", "tag"} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			f := newReviewFixture(t)
+			review := f.request.Dir
+			f.provision(t, f.request)
+			second := f.commit(t, "base\nfirst\nsecond\n")
+			f.setup.Run(f.request.Clone, f.git, "fetch", "--quiet", "origin")
+			f.setup.Run(review, f.jj, ref, "set", second, "-r", f.first, "-R", review, "--ignore-working-copy")
+			if got := strings.TrimSpace(f.setup.Out(review, f.jj, "log", "-R", review, "--ignore-working-copy", "-r", second, "--no-graph", "-T", "commit_id")); got != f.first {
+				t.Fatalf("a bare %s reads as %q, want the %s's commit %s", second, got, ref, f.first)
+			}
+
+			f.request.Head = second
+			f.provision(t, f.request)
+			if at := f.setup.Run(review, f.git, "rev-parse", "HEAD"); at != second {
+				t.Errorf("the review clone's HEAD is %s, want the head given %s, not the %s's commit %s", at, second, ref, f.first)
+			}
+			if at := strings.TrimSpace(f.setup.Out(review, f.jj, "log", "-R", review, "--ignore-working-copy", "-r", "@-", "--no-graph", "-T", "commit_id")); at != second {
+				t.Errorf("the review clone's working copy stands on %s, want the head given %s", at, second)
+			}
+		})
 	}
 }
 

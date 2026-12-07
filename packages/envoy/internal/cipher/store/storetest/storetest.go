@@ -251,8 +251,18 @@ func makeTemplate(raw string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("list unfinished template builds: %w", err)
 	}
+	// testdb.Drop tries again while a session keeps the build, until its context ends. makeTemplate
+	// has no t, so the sweep's drops end where takeTemplateLock's wait gives up, at the test
+	// binary's deadline less the margin (testwait.MainGiveUpAt), and a build a client never stops
+	// reconnecting to fails the test that asked for the template, naming its backends, before go
+	// test's alarm. Under -timeout 0 they have no end, as that wait has none.
+	sweep, cancel := ctx, func() {}
+	if end, bounded := testwait.MainGiveUpAt(); bounded {
+		sweep, cancel = context.WithDeadline(ctx, end)
+	}
+	defer cancel()
 	for _, leftover := range leftovers {
-		if err := drop(leftover); err != nil {
+		if err := testdb.Drop(sweep, conn, leftover); err != nil {
 			return "", fmt.Errorf("drop the unfinished template build %s: %w", leftover, err)
 		}
 	}
