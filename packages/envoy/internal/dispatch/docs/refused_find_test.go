@@ -1062,7 +1062,8 @@ func TestAFindOverTheWholeTextOfALinkWrittenAsItsOwnTextWritesTheNewLink(t *test
 			pmdoc.Walk(liveTree(t, service, artifactID), func(node *pmdoc.Node) bool {
 				for _, mark := range node.Marks {
 					if mark.Type == "link" {
-						links = append(links, fmt.Sprintf("%q to %v", node.Text, mark.Attrs["href"]))
+						link, _ := mark.Attrs.Core.(pmdoc.LinkAttrs)
+						links = append(links, fmt.Sprintf("%q to %v", node.Text, link.Href.Value()))
 					}
 				}
 				return true
@@ -1104,8 +1105,8 @@ func documentLinks(tree *pmdoc.Node) []documentLink {
 				hasLink := false
 				for _, mark := range children[index].Marks {
 					if mark.Type == "link" {
-						href, _ = mark.Attrs["href"].(string)
-						title, _ = mark.Attrs["title"].(string)
+						link, _ := mark.Attrs.Core.(pmdoc.LinkAttrs)
+						href, title = link.Href.Value(), link.Title.Value()
 						hasLink = true
 						break
 					}
@@ -1119,8 +1120,8 @@ func documentLinks(tree *pmdoc.Node) []documentLink {
 					same := false
 					for _, mark := range children[index].Marks {
 						if mark.Type == "link" {
-							nextHref, _ := mark.Attrs["href"].(string)
-							nextTitle, _ := mark.Attrs["title"].(string)
+							link, _ := mark.Attrs.Core.(pmdoc.LinkAttrs)
+							nextHref, nextTitle := link.Href.Value(), link.Title.Value()
 							same = nextHref == href && nextTitle == title
 							break
 						}

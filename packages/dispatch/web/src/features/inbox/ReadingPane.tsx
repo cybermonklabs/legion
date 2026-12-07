@@ -16,7 +16,7 @@ import type { AskApproval, InboxRow } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { borderDefault } from "../../theme/shell-classes";
 import { versionsNewestFirst } from "../artifacts/ArtifactHeader";
-import { getAskThread } from "../ask-body/ask-writes";
+import { type AskAnswered, getAskThread } from "../ask-body/ask-writes";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CHANGED_BLOCK_CLASS } from "../doc/change-marks";
 import { liveTextQueryOptions, ownerAsksQueryOptions } from "../doc/ProofDocument";
@@ -70,7 +70,7 @@ function subjectOf(ask: InboxRow): PaneSubject {
 
 export interface ReadingPaneProps {
   /** The reader's own answer landed; the list selects the next row. */
-  onAnswered: (askId: string) => void;
+  onAnswered: AskAnswered;
   openTiming?: InboxOpenTiming | undefined;
   /** The selected row: an open ask, or a thread of the reader's own. */
   row: InboxListRow;
@@ -80,7 +80,7 @@ export interface ReadingPaneProps {
 /** What every flow's head is given; each adds the controls that are its own. */
 interface PaneFlowProps {
   ask: InboxRow;
-  onAnswered: (askId: string) => void;
+  onAnswered: AskAnswered;
   viewer: string | undefined;
 }
 

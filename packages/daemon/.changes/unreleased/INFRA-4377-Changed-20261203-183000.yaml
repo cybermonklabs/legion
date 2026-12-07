@@ -1,0 +1,44 @@
+kind: Changed
+body: |-
+    A release, its cancel and a pod wake now key the claim they act on by its token, not by its
+    role, so a second claim of one role is neither read as woken nor resumed by the wrong claim. A
+    release's mark and its record name the claims it suspended by their tokens
+    (issue_releases.suspended, pod_releases.claims), a pod resume names the claim its wake brought
+    back (pod_resumes.claim, one open resume per claim in place of one per role), and the cancel
+    resumes, holds and retells each claim by its token. The pod-wake backstop stays keyed by role.
+    Every walk that acts on an issue's claims now reaches a second claim of a role: the idle
+    release's and the left pod close's stops, a role worker's suspend and a stopped step's stop each
+    name the claim they act on, so a numbered agent's claim beside the role's own is suspended or released
+    with it. A production check's look starts, retires and closes on the claim that worked the
+    checking role's step, a second agent's among them, and the issue's close at the merge keeps that
+    claim open for the looks.
+    A step whose role an earlier agent of the issue holds now runs as a second agent of that role,
+    `<role>-2`: its start runs on the claim of that agent (`record.PlanStep.RunsAsAgent`,
+    `record.PlaceClaim`, `claim.AgentToken`) and in a session of its own from the moment its entry is
+    raised, and its phases row names that claim from the entry on, so every read of the step's
+    worker reaches it (`record.StepWorkerAt`) and a completion from another claim of the role is
+    refused as the step's worker's (`intake.StepWorkerFence`), where the release before refused the
+    version that named it. The step's design news is kept under the name of the claim the step runs
+    on (`record.PlaceAgents`, `record.RunningStep.RunsAsAgent`).
+    The launch of a claim whose role the deployment no longer defines is refused, naming that role,
+    where the pod it would keep lacks the role's slot and the role names no App, so the pod can
+    never be built with its slot: a keyed agent's process never starts holding another role's App
+    lease.
+    The daemon publishes each issue's role sessions to Dispatch at
+    `PUT /api/v2/issues/{key}/role-holder-session-set` in place of the `/api/v1` route, so deploy
+    Dispatch first (`docs/kubernetes.md`); a daemon deployed first waits and loses nothing. Every
+    daemon on one database moves to this release together: `issue_releases.suspended` now holds the
+    tokens of the claims a release suspended, not their roles, which the release before reads as
+    roles, and a pod resume names its claim (`pod_resumes.claim`). With every daemon on the database
+    stopped, a rollback first runs `20261203182606_release_suspends_claims`, which writes each suspended
+    set back as roles and drops `pod_releases.claims`, then `20261203182604_pod_resume_claim`, which
+    drops `pod_resumes.claim`, then `20261203131223_step_suspension_and_delivery_agent`.
+    `20261207001429_production_check_of_each_merge`, `20261205212853_claim_launch_failure_times`,
+    release holds, claim start, cap prompt and the older
+    releases' ways back follow in the guide's order. Newest means the newest to reach main, not the
+    largest migration stamp
+    (`docs/rollbacks/20261203182606_release_suspends_claims.md`,
+    `docs/rollbacks/20261203182604_pod_resume_claim.md`).
+time: 2026-12-03T18:30:00.000000000Z
+custom:
+    Issue: INFRA-4377
