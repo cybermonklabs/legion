@@ -1469,62 +1469,6 @@ func stuckMergeStateReason(pr record.PullRequest, outcome classify.MergeOutcome)
 		pr.HeadSHA, prName(pr.Repo, pr.Number), pr.MergeState, held, headChecks(pr))
 }
 
-// reviewRound is what issue's review round comes to, row being its reviewer's and pr its pull
-// request as a fact left them. The review event decides it, and the reviewer's handoff records its
-// findings (dispatch://INFRA-714/spec R1): a request for changes ends the round whether or not the
-// reviewer has completed, and the completion that follows is recorded on the reviewer's own row
-// (engine's leftItsPhase). An approval ends it once it approves the head's code
-// (classify.ApprovalStands) and the merge state the record holds for that head is one the round
-// ends on (classify.MergeOutcomeOf, the one place that rule is written, with why `blocked` can end
-// it). An approval ends it too once the pull request has merged at that head: a merged pull
-// request has nothing left to merge, GitHub answers `unknown` for it for good, and the daemon
-// never reads its state again (mergeStateOwed), so nothing it could wait on would ever come.
-// An approval of a head the record holds in a confirmed conflict with its base
-// (classify.ConflictRound) ends the round too, whatever GitHub's merge state for it
-// (dispatch://INFRA-4374 R0): nothing GitHub answers about that head changes until the base is
-// merged forward, and that merge is the merger's once the issue reaches merging, so the move into
-// merging asks the merger for it (transition, mergeForwardOnEntry, record.ConflictMergeNext,
-// cybermonklabs/legion#4979). A step of the task that follows the review goes on at that head
-// first, as the conflict's confirmed read decided (classify.ConflictNeedsMerge). While the first
-// conflicting read of the head waits for its second (classify.FirstConflictReadWaits), the
-// approval waits where it stands, whatever state GitHub answers, and is never reported stuck:
-// GitHub's `dirty` is not yet a conflict the daemon holds, and the second read decides it.
-// An approval that stands on the head of a pull request closed without merging keeps the round
-// open: the architect has the pr-closed-unmerged notice and decides what comes next, and a
-// reopen asks GitHub for the head's merge state again (the opened handler, then askMergeState).
-// An approval that stands on an open pull request's head with any other answer waits on GitHub's
-// next answer about that head, which is classify.RoundWaitsOnMergeState - the rule the state
-// build reads too, so the two never drift - and it waits quietly or is told as
-// classify.MergeOutcomeOf says. A round waits quietly while GitHub has given no answer it can
-// decide on - no read, `unknown`, a `blocked` answer missing its rollup or its count of review
-// requests - and while a check of the head runs: the head's own check runs
-// (classify.ChecksConcludedOnHead) and, for `blocked`, the read's own rollup. A settlement of an
-// earlier head never satisfies the first, and must not: the push that left this head starts CI of
-// its own, and GitHub answers `blocked` while it runs. Read off an earlier head's settlement, the
-// round would end on the head before its own checks had run, or a stuck head be marked told before
-// the checks that would clear it had finished. A round told of (stuckMergeState) tells the
-// architect and the reviewer once for each head and finding (record.ReviewDecision.ToldStuck),
-// since the checks that would have cleared it are over and nothing else is on its way to move the
-// issue.
-// A person's approval (record.ReviewDecision.Person) ends the round only once the reviewer has
-// completed it at the approved head, whatever the pull request's state: an agent can submit an
-// approval on a person's account, and nothing in the review tells it from the person's own, so a
-// round it ended could take a head the reviewer never approved to acceptance, or to the retro and
-// the merge where no acceptance step follows. Until the completion the round waits, and the
-// reviewer's own review, submitted after the person's, is the newest deciding review and decides
-// the round in its place (review). A completion that names the approved head
-// (record.PhaseRow.HandoffCommit) with no review of the reviewer's own ends the round on the
-// person's approval, by the rules above. A completion at another head, or at none, leaves the
-// round stuck (stuckApprovedOtherCode, personApprovalUnreadReason): the reviewer has not read the
-// approved code, so the architect asks it for a review of the head. While the round waits for the
-// completion, the merge-state reads of the head go on as for any approval of it.
-// The round reads no CI verdict: what a check concluded moves nothing and
-// decides no round - only whether every check reported has concluded, which is what GitHub's own
-// state is waiting for - and the reviewer reads the head's checks on GitHub itself. A completed round
-// that nothing on its way would end is stuck, its reason naming the
-// head, since the decision it needs is of the head: no review decided it (stuckUndecided), or its
-// approval is of other code than the head's (stuckApprovedOtherCode). An approval of a head that
-// code is on its way from keeps the round open, and classify.CodeOnItsWay says when that is.
 // reviewRound is what issue's review round comes to, row being its reviewer's and pulls the pull
 // requests the round judges (roundPulls): the issue's own, and each open pull request the issue
 // links (dispatch://INFRA-5910 decisions 6 and 7). Each is judged by its own decision (pullRound):

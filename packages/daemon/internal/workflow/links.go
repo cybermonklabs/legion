@@ -15,9 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// prName is pull request number of repo as a notice of a pull request of an issue's set names it,
-// owner/name#number: the set holds pull requests of several repositories, so a number alone names
-// none of them (dispatch://INFRA-5910 decision 10).
+// prName names a pull request with its repository, since an issue's set spans repositories.
 func prName(repo string, number int) string {
 	return fmt.Sprintf("%s#%d", repo, number)
 }
@@ -30,47 +28,7 @@ func sameLink(link record.PullRequestLink) func(record.PullRequestLink) bool {
 	}
 }
 
-// takeLinks writes links, the pull requests an event of issue that names its links shows the issue
-// linking (intake.DispatchIssue.Links), as the whole of the issue's links
-// (record.Store.ReplacePullRequestLinks): Dispatch is the source, and the record keeps its copy
-// (dispatch://INFRA-5910 decision 4). A link Dispatch no longer shows is removed (linkRemoved,
-// decision 18), and a link it shows that the record did not hold is added (linkAdded, decision 8).
-// A link that stays keeps its row as it stands, its refusal and its told mark with it, and links
-// that are the ones the record holds write nothing. Where a link went or came, the links that hold
-// the issue's merge (setHolds) may have changed, so the wait of its merge is judged again
-// (judgeMergeWait, decision 9): a link that went may have held it, and one that came holds it while
-// its read is owed, which the judge tells the architect of where the merge waits, and in verifying,
-// where the close holds the set's condition too (judgeVerifyingSet). It answers whether that judge
-// moved the issue on (into verifying, where its close waits for its checks, or done), so its caller
-// applies nothing more of the event to the record it read before.
-// It moves no phase of its own and writes no status: a link changes which pull requests are the
-// issue's, never where its work stands, so a link to a done issue reopens nothing (D10), and a link
-// added in verifying holds the close there rather than moving the issue back.
-//
-// A link of the issue's own repository that names it by the other name of a configured rename,
-// as a URL GitHub shows after a transfer does, is written in the issue's spelling
-// (issueNameOf, record.Issue.GitHubRepo), the name the record keeps that repository's pull
-// requests under (putPullRequest), so the link and its pull request's row name one repository:
-// the record's join of a row to its link (record.PullRequest.Linked), which puts the pull request
-// in the issue's set, the link's told and refused marks, and the links that hold the close
-// (setHolds) all read one link. Two links that name one pull request by the pair's two names are
-// one link. Every other link keeps the name its URL carries.
-//
-// A link that came may be a link another issue held: Dispatch lets one URL link one issue alone
-// (EXTERNAL_LINK_TAKEN), so that issue's link went in Dispatch before this one came, and the
-// replace moves the link's row to issue, untold and taken. The two issues' events can reach the
-// record in either order, and the boot takes the issues' links in the order of their keys
-// (takeBootLinks), so the issue that held the link may not have let it go yet. It lets it go here,
-// before this issue's link is added, as the removal of its link would (linkRemoved): the pull
-// request leaves its set and its row goes, unless a task's branch of that issue holds it, where it
-// stays that issue's and this issue's link is refused as that issue's (linkAdded); and that issue's
-// wait is judged again, as the removal would judge it, since the link may have held it alone.
-//
-// When queueReads is true, a new link whose row the record does not hold yet, and any link held
-// refused as unserved or unreadable when the issue's links change (decision 8), queues a
-// PullRequestLinkRead row to read the pull request from GitHub in its own repository. At boot
-// (takeBootLinks), the boot has already read each linked pull request and applies those reads
-// right after, so queueReads is false.
+// takeLinks writes links, the ones Dispatch shows, as issue's links, and answers whether the issue moved on.
 func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, links []intake.PullRequestLink, queueReads bool) (bool, error) {
 	before, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
 	if err != nil {

@@ -45,17 +45,8 @@ import (
 // read belongs with those three; every write that changes what the record knows of the pull
 // request belongs here.
 //
-// The row the write replaces is read first, by its own key in the caller's transaction
-// (record.Store.PullRequestRowOnBranch), so the test has both sides. That read is the cost of
-// never mistaking a repeat for news: GitHub redelivers a webhook, and the daemon's own passes
-// rebuild a push or a settlement whose webhook was lost, so the same fact reaches this code twice
-// as a matter of course. It is read as its row alone, with none of what the pull request remembers
-// of its settled heads: the test reads none of that, and the record written is pr, never this one.
-//
-// The issue and its branch are the row's own (record.PullRequest.Issue and Branch, the table's
-// key), so the helper needs no second argument and cannot be handed the wrong key. The moment is
-// the engine's clock, as every other site's is: the fact is being applied now, whatever clock
-// GitHub stamped it with, and the mark says when the daemon saw the issue move.
+// The moment is the engine's clock, as every other site's is: the fact is being applied now,
+// whatever clock GitHub stamped it with, and the mark says when the daemon saw the issue move.
 func (e *Engine) putPullRequest(ctx context.Context, tx pgx.Tx, pr record.PullRequest) error {
 	to, err := e.issueSpelling(ctx, tx, pr)
 	if err != nil {
