@@ -49,12 +49,15 @@ const (
 	// seconds while readers read, page after page and each at the admitted page rate, a period
 	// that holds one 8-MiB audit row. They change with a new measurement of that and not
 	// otherwise: at 3, the 25,000-row drain of CI job 146732359759 (fd0cc609) took 140.7 s, past
-	// its two minutes, and 2 is the next one measured. The bound is at least 1 and at most
-	// store.WorkPoolSize-1, which newGrantLogPages holds it to, so pages never take every work
-	// connection from the exporter. A page holds its place until its answer is written, so the
-	// bound also bounds the memory of the pages being encoded and written. They are exported for
-	// the audit check's driver, which sizes its page load and its held pages from them.
-	GrantLogPageBound = 2
+	// its two minutes. At 2, the drain of CI job 146772164892 (613c8b7e) took 99.248 s, but that
+	// job failed, its page gauge reading zero as each broker's timed case began and other cases
+	// failing beside it, so it settles nothing. 1 is the next one measured, and no measurement
+	// has chosen it yet. The bound is at least 1 and at most store.WorkPoolSize-1, which
+	// newGrantLogPages holds it to, so pages never take every work connection from the exporter.
+	// A page holds its place until its answer is written, so the bound also bounds the memory of
+	// the pages being encoded and written. They are exported for the audit check's driver, which
+	// sizes its page load and its held pages from them.
+	GrantLogPageBound = 1
 	GrantLogPageWait  = 2 * time.Second
 )
 
