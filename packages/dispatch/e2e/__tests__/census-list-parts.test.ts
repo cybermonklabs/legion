@@ -34,6 +34,7 @@ type Part = {
   forms: string[];
   signals: { module: string; names: string[] | "*" }[];
   privateNames?: string[];
+  words?: { module: string; names: string[] | "*" }[];
   drawing?: string[];
 };
 type Exception = {
@@ -560,6 +561,82 @@ const cases: {
     source: "export const holding = claim => claim.actor && claim.live;",
   },
   {
+    name: "a status member that draws status words in an intrinsic element fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <span>{statusLabel(status)}</span>;',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
+  {
+    name: "a status member's status words inside StatusPill or in an attribute are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <section aria-label={statusLabel(status)}><StatusPill>{statusLabel(status)}</StatusPill></section>;',
+  },
+  {
+    name: "a status member's status words in a native select's option are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const Pick = ({statuses}) => <select>{statuses.map(status => <option key={status} value={status}>{statusLabel(status)}</option>)}</select>;',
+  },
+  {
+    name: "status words drawn through an aliased statusLabel import fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel as words} from "../project/board-model"; export const Head = ({status}) => <b>{words(status)}</b>;',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <b>",
+  },
+  {
+    name: "status words drawn through a namespace import inside a fragment fail",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import * as model from "../project/board-model"; export const Item = ({status, count}) => <li><>{model.statusText(status)} {count}</></li>;',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <li>",
+  },
+  {
+    name: "status words drawn by a view file that is no status member are no hit",
+    file: "features/project/issues-table-page.tsx",
+    source:
+      'import {statusLabel} from "./board-model"; export const Counts = ({status, count}) => <span>{statusLabel(status)} {count}</span>;',
+  },
+  {
+    name: "a status member that binds status words to a const and draws it in an intrinsic element fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export function Head({status}) { const label = statusLabel(status); return <span className="rounded-full">{label}</span>; }',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  },
+  ...[
+    ["let", "let label = statusLabel(status);"],
+    ["an object pattern", "const {label} = {count: 1, label: statusLabel(status)};"],
+    ["an array pattern", "const [label] = [statusLabel(status)];"],
+    ["a parenthesised initializer", "const label = (statusLabel(status) as string);"],
+    ["a name bound to another", "const words = statusLabel(status); const label = words;"],
+  ].map(([form, binding]) => ({
+    name: `status words bound through ${form} and drawn in an intrinsic element fail`,
+    file: "features/consumer/Consumer.tsx",
+    source: `import {statusLabel} from "../project/board-model"; export function Head({status}) { ${binding} return <span>{label}</span>; }`,
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <span>",
+  })),
+  {
+    name: "a status member's const inside a block-bodied map callback drawn in an intrinsic element fails",
+    file: "features/consumer/Consumer.tsx",
+    source:
+      'import {statusLabel} from "../project/board-model"; export const List = ({statuses}) => <ul>{statuses.map((status) => { const label = statusLabel(status); return <li key={status}>{label}</li>; })}</ul>;',
+    hits: ["outside-the-set status"],
+    outputHas: "outside-the-set status: status words drawn in <li>",
+  },
+  {
+    name: "a status member's bound status words passed to a component or an attribute are no hit",
+    file: "features/consumer/Consumer.tsx",
+    source: `import {StatusRail} from "../../components/list/status"; import {statusLabel} from "../project/board-model"; export function Rail({status}) { const label = statusLabel(status); const {count} = {count: 2, label}; const pill = <StatusPill>{label}</StatusPill>; return <section aria-label={\`\${label} (collapsed)\`}><StatusRail>{label}</StatusRail><span>{pill}</span><span>{count}</span></section>; }`,
+  },
+  {
     name: "a LabelPill labels map resolves aliases",
     source:
       'import {LabelPill as Pill} from "../../components/Pill"; export const Wrong = ({labels}) => labels.map(label => <Pill>{label}</Pill>);',
@@ -950,3 +1027,54 @@ test(
   },
   rowLimit("short")
 );
+
+test(
+  "status words drawn through a renamed re-export of statusLabel fail",
+  async () => {
+    const built = fixture();
+    built.files["features/consumer/words.ts"] =
+      'export {statusLabel as statusWords} from "../project/board-model";';
+    built.files["features/consumer/Consumer.tsx"] +=
+      'import {statusWords} from "./words"; export const Head = ({status}) => <span>{statusWords(status)}</span>;\n';
+    const result = await census(treeOf(built));
+    expect(result.code, result.output).toBe(1);
+    expect(
+      result.hits.some(
+        (line) =>
+          line.startsWith("hit features/consumer/Consumer.tsx:") &&
+          line.includes("outside-the-set status: status words drawn in <span>")
+      ),
+      result.output
+    ).toBe(true);
+  },
+  rowLimit("short")
+);
+
+// The status words rule runs only where the table's status part names the `words` drawing, as
+// the labels rules run only where the labels part names theirs; a `words` drawing with no words
+// source is a table the census cannot read.
+for (const [name, dropped] of [
+  ["a table whose status part names no words drawing does not refuse status words", "drawing"],
+  ["a status part whose words drawing has no words source is a malformed table", "words"],
+] as const)
+  test(
+    name,
+    async () => {
+      const built = fixture();
+      const status = built.table.parts.find((part) => part.part === "status");
+      if (!status) throw new Error("fixture needs status");
+      delete status[dropped];
+      built.files["features/consumer/Consumer.tsx"] +=
+        'import {statusLabel} from "../project/board-model"; export const Head = ({status}) => <span>{statusLabel(status)}</span>;\n';
+      const result = await census(treeOf(built));
+      if (dropped === "drawing") {
+        expect(result.hits).toEqual([]);
+        expect(result.code, result.output).toBe(0);
+      } else {
+        expect(result.code).toBe(1);
+        expect(result.output).toContain("UNKNOWN:");
+        expect(result.output).toContain("fields of status");
+      }
+    },
+    rowLimit("short")
+  );

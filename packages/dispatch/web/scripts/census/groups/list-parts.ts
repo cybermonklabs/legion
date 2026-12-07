@@ -7,6 +7,10 @@
  *  It also refuses private urgency maps, claim.actor drawings, intrinsic time elements, private
  *  labels-array JSX maps, CappedGroup name="labels", data-header-label definitions and feature
  *  chip-shape props. Canonical labels composition and measurement selectors are not drawings.
+ *  In an inventory member held to a part whose drawing names `words` (the status mark), it
+ *  refuses a call to one of that part's words sources, or a local name bound to a value that
+ *  holds one, drawn as the text of an intrinsic element other than an <option>, whose words its
+ *  native control draws; an attribute and a component's children are no such text.
  *  view-draws-frame refuses intrinsic overflow-auto/overflow-y-auto and ViewportAnchor in a
  *  view; view-draws-control refuses non-checkbox inputs, selects and picker/menu roles;
  *  view-draws-age-words refuses formatter calls in a view, even from the canonical age part.
@@ -18,6 +22,8 @@
  *  A view reaches a part only through its own files, components/** and other views' files.
  *  A member also reaches a part through inventory members held to that same part, never through
  *  an arbitrary feature helper or a member held only to other parts. Each chain witnesses that reach.
+ *  It witnesses no more: a member that takes a part through such a delegate is refused its own
+ *  drawing of the part as any other file is.
  *  A copy under a new name, outside every view, with none of a part's private signals (for
  *  example a hand-written <span>P1</span>) is invisible to this census. The inventory names
  *  today's such drawings; the clone gate refuses a copy of 50 tokens and 5 lines. */
@@ -52,6 +58,7 @@ const drawingKinds = [
   "data-header-label",
   "chip-shape",
   "time",
+  "words",
 ];
 
 type Signal = { module: string; names: string[] | "*" };
@@ -63,6 +70,8 @@ type Part = {
   privateNames?: string[];
   forms: string[];
   signals: Signal[];
+  /** The functions that turn a value into the part's words, which only its marks draw. */
+  words?: Signal[];
   drawing?: string[];
 };
 type View = { view: string; files: string[]; expected: string[] };
@@ -86,6 +95,23 @@ function strings(value: unknown, nonempty = false): value is string[] {
     (!nonempty || value.length > 0) &&
     value.every((item) => typeof item === "string" && item.length > 0) &&
     new Set(value).size === value.length
+  );
+}
+function signal(value: unknown): value is Signal {
+  return (
+    record(value) &&
+    typeof value.module === "string" &&
+    value.module.length > 0 &&
+    pathIsRelative(value.module) &&
+    (value.names === "*" || strings(value.names, true))
+  );
+}
+/** Whether `binding` is a name one of `signals` lists ("*" lists every name of its module). */
+function named(signals: Signal[], binding: Origin): boolean {
+  return signals.some(
+    (listed) =>
+      listed.module === binding.module &&
+      (listed.names === "*" || listed.names.includes(binding.name))
   );
 }
 function pathIsRelative(path: string): boolean {
@@ -139,7 +165,10 @@ function tableOf(text: string): Table {
       !Array.isArray(part.signals) ||
       (part.privateNames !== undefined && !strings(part.privateNames)) ||
       (part.drawing !== undefined &&
-        (!strings(part.drawing) || !part.drawing.every((kind) => drawingKinds.includes(kind))))
+        (!strings(part.drawing) || !part.drawing.every((kind) => drawingKinds.includes(kind)))) ||
+      (part.words !== undefined &&
+        (!Array.isArray(part.words) || part.words.length === 0 || !part.words.every(signal))) ||
+      (strings(part.drawing) && part.drawing.includes("words") && part.words === undefined)
     )
       return refuse(`fields of ${part.part}`);
     for (const file of part.files) {
@@ -162,16 +191,7 @@ function tableOf(text: string): Table {
       !(part.privateNames as string[]).every((name) => (part.names as string[]).includes(name))
     )
       return refuse(`private names of ${part.part}`);
-    for (const signal of part.signals) {
-      if (
-        !record(signal) ||
-        typeof signal.module !== "string" ||
-        !pathIsRelative(signal.module) ||
-        signal.module.length === 0 ||
-        !(signal.names === "*" || strings(signal.names, true))
-      )
-        return refuse(`signals of ${part.part}`);
-    }
+    if (!part.signals.every(signal)) return refuse(`signals of ${part.part}`);
   }
   if (ids.size !== partIds.length) return refuse("the table must name all eleven parts");
   const views = new Set<string>();
@@ -450,7 +470,44 @@ function bindingReader(sources: Map<string, ts.SourceFile>, canonical: Set<strin
     }
     return undefined;
   };
-  return origin;
+  /** The expressions a local name may hold: its variable's initializer, or for a name a pattern
+   *  binds, the part of the initializer the pattern picks (the whole value from the first level
+   *  not written out as a literal) and the name's default. A parameter's name holds none. */
+  const bound = (name: ts.Identifier): ts.Expression[] => {
+    const declaration = checker.getSymbolAtLocation(name)?.declarations?.[0];
+    if (declaration && ts.isVariableDeclaration(declaration))
+      return declaration.initializer ? [declaration.initializer] : [];
+    if (!declaration || !ts.isBindingElement(declaration)) return [];
+    const path: ts.BindingElement[] = [];
+    let owner: ts.Node = declaration;
+    for (; ts.isBindingElement(owner); owner = owner.parent.parent) path.unshift(owner);
+    if (!ts.isVariableDeclaration(owner) || !owner.initializer) return [];
+    let value: ts.Expression = owner.initializer;
+    for (const element of path) {
+      const written = unwrapped(value);
+      const pattern = element.parent;
+      let picked: ts.Expression | undefined;
+      if (ts.isObjectBindingPattern(pattern) && ts.isObjectLiteralExpression(written)) {
+        const name = element.propertyName ?? element.name;
+        const key = literal(name) || name.getText();
+        const property = written.properties.find(
+          (property) => property.name && (literal(property.name) || property.name.getText()) === key
+        );
+        if (property && ts.isPropertyAssignment(property)) picked = property.initializer;
+        else if (property && ts.isShorthandPropertyAssignment(property)) picked = property.name;
+      } else if (
+        ts.isArrayBindingPattern(pattern) &&
+        ts.isArrayLiteralExpression(written) &&
+        !element.dotDotDotToken &&
+        !written.elements.some(ts.isSpreadElement)
+      )
+        picked = written.elements[pattern.elements.indexOf(element)];
+      if (!picked) break;
+      value = picked;
+    }
+    return declaration.initializer ? [value, declaration.initializer] : [value];
+  };
+  return { origin, bound };
 }
 
 function labelsArray(input: ts.Expression): boolean {
@@ -501,6 +558,21 @@ function within(node: ts.Node, name: string): boolean {
     if (declared(parent) === name) return true;
   return false;
 }
+/** The tag of the intrinsic element that draws `node` as its text: the nearest element around it,
+ *  through fragments and expression-bodied callbacks, but not through a tag, an attribute or a
+ *  block. A component's children are no such text, nor an <option>'s, whose words its native
+ *  control draws. */
+function textTag(node: ts.Node): string | undefined {
+  for (let parent = node.parent; parent && !ts.isBlock(parent); parent = parent.parent) {
+    if (ts.isJsxAttribute(parent) || ts.isJsxSpreadAttribute(parent) || opening(parent))
+      return undefined;
+    if (ts.isJsxElement(parent)) {
+      const tag = parent.openingElement.tagName.getText();
+      return /^[a-z][^.]*$/.test(tag) && tag !== "option" ? tag : undefined;
+    }
+  }
+  return undefined;
+}
 
 const group: CensusGroup = {
   name: "list-parts",
@@ -529,7 +601,25 @@ const group: CensusGroup = {
     const owner = new Map(
       table.parts.flatMap((part) => part.files.map((file) => [moduleKey(file), part.part] as const))
     );
-    const origin = bindingReader(sources, new Set(owner.keys()));
+    const { origin, bound } = bindingReader(sources, new Set(owner.keys()));
+    /** Whether `node` is a call to one of `words`, or a local name bound to a value that holds
+     *  one: such a call or name written in it outside any block and any JSX, whose own words are
+     *  judged where that JSX draws them. */
+    const spoken = (node: ts.Node, words: Signal[], seen = new Set<ts.Node>()): boolean => {
+      if (ts.isCallExpression(node)) {
+        const binding = origin(node.expression);
+        return binding !== undefined && named(words, binding);
+      }
+      if (!ts.isIdentifier(node) || !reference(node) || seen.has(node)) return false;
+      seen.add(node);
+      const holds = (value: ts.Node): boolean =>
+        !ts.isBlock(value) &&
+        !ts.isJsxElement(value) &&
+        !ts.isJsxSelfClosingElement(value) &&
+        !ts.isJsxFragment(value) &&
+        (spoken(value, words, seen) || ts.forEachChild(value, holds) === true);
+      return bound(node).some(holds);
+    };
     const viewFiles = new Map(
       table.views.map((view) => {
         const patterns = view.files.map(glob);
@@ -546,6 +636,7 @@ const group: CensusGroup = {
       faults.push({ file, node, rule, part, detail });
     };
     const edges = new Map<string, string[]>();
+    const memberParts = new Map(table.inventory.map((member) => [member.file, member.parts]));
     const byModule = new Map([...sources.keys()].map((file) => [moduleKey(file), file]));
     const declarations = new Map<string, { file: string; node: ts.Node }[]>();
     const nameParts = new Map(
@@ -564,17 +655,18 @@ const group: CensusGroup = {
         ),
       ]);
       const isView = allViewFiles.has(file);
+      // The parts whose words this member may draw only through their marks, however it takes them.
+      const wordParts = table.parts.filter(
+        (part) =>
+          part.drawing?.includes("words") &&
+          !part.files.includes(file) &&
+          memberParts.get(file)?.includes(part.part)
+      );
       const raw = (node: ts.Node, binding: Origin | undefined): void => {
         if (!binding || owner.has(binding.module)) return;
         for (const part of table.parts) {
           if (part.files.includes(file)) continue;
-          if (
-            part.signals.some(
-              (signal) =>
-                signal.module === binding.module &&
-                (signal.names === "*" || signal.names.includes(binding.name))
-            )
-          )
+          if (named(part.signals, binding))
             add(file, node, "outside-the-set", part.part, `${binding.module}#${binding.name}`);
         }
       };
@@ -589,6 +681,22 @@ const group: CensusGroup = {
             if (!part.files.includes(file) || part.retiredNames.includes(name))
               add(file, node, "second-definition", part.part, name);
           }
+        }
+        if (
+          wordParts.length > 0 &&
+          (ts.isCallExpression(node) || (ts.isIdentifier(node) && reference(node)))
+        ) {
+          const tag = textTag(node);
+          if (tag)
+            for (const part of wordParts)
+              if (spoken(node, part.words ?? []))
+                add(
+                  file,
+                  node,
+                  "outside-the-set",
+                  part.part,
+                  `${part.part} words drawn in <${tag}>`
+                );
         }
         if (ts.isIdentifier(node) && reference(node)) {
           let site: ts.Node = node;
@@ -858,7 +966,6 @@ const group: CensusGroup = {
           });
       }
     }
-    const memberParts = new Map(table.inventory.map((member) => [member.file, member.parts]));
     /** Breadth-first chains do not walk through arbitrary feature helpers. */
     const takes = (starts: string[], delegatedPart?: string): Map<string, string[]> => {
       const found = new Map<string, string[]>();

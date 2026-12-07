@@ -33,6 +33,7 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 - A list part (the controls, the list frame, the Inbox row frame, the issue row and card, and the marks for status, priority, urgency, holder, labels and age) has its one definition in `components/list/`, which `components/list/parts.json` lists.
   `bun run census:structure --group list-parts` refuses a second one, a view that draws a part it does not take from there, and a drawing of a mark outside the set.
+  In a file `parts.json` lists as a member of the status mark, it also refuses status words (`statusLabel`, `statusText`, `issueStatusWord`), called there or bound to a local name, drawn as the text of an HTML element other than an `<option>`, even where the file takes the mark through another member: a status mark draws them.
 
 - `lib/page-address.ts`: the module that reads and writes a page's narrowing in the address, for the seven features in `ADDRESS_FEATURES`; `features/architecture/` still reads the router itself.
 

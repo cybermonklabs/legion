@@ -82,7 +82,12 @@
         { "module": "theme/classes", "names": ["statusPill", "statusPillDot"] },
         { "module": "components/StatusGlyph", "names": "*" },
         { "module": "components/status-glyph", "names": "*" }
-      ]
+      ],
+      "words": [
+        { "module": "features/project/board-model", "names": ["statusLabel", "statusText"] },
+        { "module": "features/issue-page/page-words", "names": ["issueStatusWord"] }
+      ],
+      "drawing": ["words"]
     },
     {
       "part": "priority",
