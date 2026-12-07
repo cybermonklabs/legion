@@ -39,9 +39,9 @@ func TestMarkQuoteWritesMarkAndReturnsCoveredText(t *testing.T) {
 	if !ok || got != "brown" || r != (pmdoc.Range{From: 11, To: 16}) {
 		t.Fatalf("FindMark = %v %q %v", r, got, ok)
 	}
-	attrs, _ := pmdoc.MarkAttrs(tree, "dispatchAsk", "ask-1")
-	if attrs["by"] != "session:s1" {
-		t.Fatalf("by = %v", attrs["by"])
+	attrs, _ := pmdoc.FindMarkAttrs(tree, "dispatchAsk", "ask-1")
+	if by := attrs.By().Value(); by != "session:s1" {
+		t.Fatalf("by = %q", by)
 	}
 	if text, _ := service.Text(context.Background(), artifactID); text != "The quick brown fox\n" {
 		t.Fatalf("marks must not render: %q", text)
@@ -275,8 +275,8 @@ func TestVerifyMarkFindsEachOfTwoCommentsOverOneWord(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
-	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick brown", pmdoc.Attrs{"id": "c1", "by": "user:bob"})
-	browserMarkWithAttrs(t, service, artifactID, "proofComment", "brown", pmdoc.Attrs{"id": "c2", "by": "user:alice"})
+	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick brown", testRecordMarkAttrs("c1", "user:bob"))
+	browserMarkWithAttrs(t, service, artifactID, "proofComment", "brown", testRecordMarkAttrs("c2", "user:alice"))
 	for id, want := range map[string]string{"c1": "quick brown", "c2": "brown"} {
 		anchored, err := service.VerifyMark(context.Background(), artifactID, MarkComment, id)
 		if err != nil || anchored.Quote != want {
@@ -310,9 +310,7 @@ func TestSuggestionKindReadsBrowserMark(t *testing.T) {
 	t.Parallel()
 	service, artifactID := newTestService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
-	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick", pmdoc.Attrs{
-		"id": "insert-1", "by": "user:alice", "kind": "insert",
-	})
+	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick", testInsertMarkAttrs("insert-1", "user:alice"))
 	kind, err := service.SuggestionKind(context.Background(), artifactID, "insert-1")
 	if err != nil || kind != "insert" {
 		t.Fatalf("SuggestionKind = %q, %v, want insert", kind, err)
@@ -377,9 +375,7 @@ func TestRejectSuggestionInCodeGivesBackTheCode(t *testing.T) {
 	service, artifactID := newTestService(t)
 	service.settle = time.Hour
 	seedServiceText(t, service, artifactID, ":::callout{#c1 kind=\"note\" title=\"T\"}\n```\nabc added\n```\n:::\n")
-	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", " added", pmdoc.Attrs{
-		"id": "ins", "by": "user:bob", "kind": "insert",
-	})
+	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", " added", testInsertMarkAttrs("ins", "user:bob"))
 	if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("reject: %v", err)
 	}
@@ -422,9 +418,7 @@ func TestRejectSuggestionDeletesTheInsertsText(t *testing.T) {
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.spec)
 			for _, run := range test.runs {
-				browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, pmdoc.Attrs{
-					"id": "ins", "by": "user:bob", "kind": "insert",
-				})
+				browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, testInsertMarkAttrs("ins", "user:bob"))
 			}
 			if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 				t.Fatalf("reject: %v", err)
@@ -463,9 +457,7 @@ func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.spec)
 			for _, run := range []string{"QQ", "ZZ"} {
-				browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, pmdoc.Attrs{
-					"id": "ins", "by": "user:bob", "kind": "insert",
-				})
+				browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", run, testInsertMarkAttrs("ins", "user:bob"))
 			}
 			before, err := service.Text(context.Background(), artifactID)
 			if err != nil {
@@ -497,9 +489,7 @@ func TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem(t *testing.T
 			service, artifactID := newTestService(t)
 			service.settle = time.Hour
 			seedServiceText(t, service, artifactID, test.spec)
-			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "QQ", pmdoc.Attrs{
-				"id": "ins", "by": "user:bob", "kind": "insert",
-			})
+			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "QQ", testInsertMarkAttrs("ins", "user:bob"))
 			if err := joinedRejectSuggestion(service, artifactID, "ins", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 				t.Fatalf("reject: %v", err)
 			}
@@ -520,11 +510,7 @@ func TestRejectSuggestionIsKindAware(t *testing.T) {
 	}, "this", nil); err != nil {
 		t.Fatal(err)
 	}
-	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "that", pmdoc.Attrs{
-		"id":   "ins",
-		"by":   "user:bob",
-		"kind": "insert",
-	})
+	browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "that", testInsertMarkAttrs("ins", "user:bob"))
 	if err := joinedRejectSuggestion(service, artifactID, "rep", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatal(err)
 	}
@@ -571,10 +557,51 @@ func TestProjectMarkWritesProofStoredMark(t *testing.T) {
 
 func browserMark(t *testing.T, service *Service, artifactID, markType, id, quote string) {
 	t.Helper()
-	browserMarkWithAttrs(t, service, artifactID, markType, quote, pmdoc.Attrs{"id": id, "by": "user:bob"})
+	browserMarkWithAttrs(t, service, artifactID, markType, quote, testRecordMarkAttrs(id, "user:bob"))
 }
 
-func browserMarkWithAttrs(t *testing.T, service *Service, artifactID, markType, quote string, attrs pmdoc.Attrs) {
+func testRecordMarkAttrs(id, by string) pmdoc.MarkAttrs {
+	return pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(id), By: pmdoc.Some(by)}}
+}
+
+func testInsertMarkAttrs(id, by string) pmdoc.MarkAttrs {
+	return pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{ID: pmdoc.Some(id), By: pmdoc.Some(by), Kind: pmdoc.Some("insert")}}
+}
+
+// readYjsMark takes the browser's raw attribute object through the live decoder.
+func readYjsMark(markType string, attributes map[string]any) (pmdoc.Mark, error) {
+	doc := crdt.New()
+	fragment := doc.GetXmlFragment(fragmentName)
+	paragraph := crdt.NewYXmlElement("paragraph")
+	text := crdt.NewYXmlText()
+	text.Insert(nil, 0, "Text", crdt.Attributes{markType: attributes})
+	paragraph.InsertText(nil, 0, text)
+	doc.Transact(func(txn *crdt.Transaction) {
+		fragment.InsertElement(txn, 0, paragraph)
+	})
+	tree, err := pmdoc.Read(fragment)
+	if err != nil {
+		return pmdoc.Mark{}, err
+	}
+	return tree.Children[0].Children[0].Marks[0], nil
+}
+
+func TestSuggestionKindRefusesNonStringBrowserValues(t *testing.T) {
+	t.Parallel()
+	for _, value := range []any{nil, true} {
+		mark, err := readYjsMark("proofSuggestion", map[string]any{"id": "s1", "kind": value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		kind, err := suggestionKind(mark.Attrs, "s1")
+		want := fmt.Sprintf("%v: suggestion mark %q kind is %T", ErrDocSchema, "s1", value)
+		if kind != "" || !errors.Is(err, ErrDocSchema) || err.Error() != want {
+			t.Errorf("suggestion kind for %v: %q, %v; want empty kind and %q", value, kind, err, want)
+		}
+	}
+}
+
+func browserMarkWithAttrs(t *testing.T, service *Service, artifactID, markType, quote string, attrs pmdoc.MarkAttrs) {
 	t.Helper()
 	err := service.srv.Apply(context.Background(), artifactID, func(doc *crdt.Doc, transact func(func(*crdt.Transaction))) {
 		fragment := doc.GetXmlFragment(fragmentName)
@@ -673,7 +700,7 @@ func TestSettleSweepsUnrecordedMarksAfterTTL(t *testing.T) {
 	service, artifactID, age := newUnrecordedMarkService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	browserMark(t, service, artifactID, "proofComment", "dangling", "quick")
-	browserMarkWithAttrs(t, service, artifactID, "proofAuthored", "fox", pmdoc.Attrs{"id": "auth", "by": "user:bob"})
+	browserMarkWithAttrs(t, service, artifactID, "proofAuthored", "fox", testRecordMarkAttrs("auth", "user:bob"))
 	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "carol"})
 	resolvedCommentID := insertAnchoredComment(t, service, artifactID, "brown")
 	if _, err := service.store.Pool.Exec(context.Background(), `update comments set resolved = true where id = $1`, resolvedCommentID); err != nil {
@@ -712,7 +739,7 @@ func TestAnUnrecordedMarkOfAConnectedAuthorIsKept(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			service, artifactID, age := newUnrecordedMarkService(t)
 			seedServiceText(t, service, artifactID, "The quick brown fox")
-			browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", pmdoc.Attrs{"id": "composing", "by": test.by})
+			browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", testRecordMarkAttrs("composing", test.by))
 			service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
 
 			settleCurrentGeneration(t, service, artifactID)
@@ -733,7 +760,7 @@ func TestAnUnrecordedMarkIsSweptOneTTLAfterItsAuthorDisconnects(t *testing.T) {
 	t.Parallel()
 	service, artifactID, age := newUnrecordedMarkService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
-	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", pmdoc.Attrs{"id": "abandoned", "by": "bob"})
+	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", testRecordMarkAttrs("abandoned", "bob"))
 	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
 	settleCurrentGeneration(t, service, artifactID)
 	age(2 * markSweepTTL)
@@ -761,7 +788,7 @@ func TestAnUnrecordedMarkOutlivesASweepRunJustAfterItsAuthorDropped(t *testing.T
 	t.Parallel()
 	service, artifactID, age := newUnrecordedMarkService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
-	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", pmdoc.Attrs{"id": "composing", "by": "bob"})
+	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", testRecordMarkAttrs("composing", "bob"))
 	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
 	age(markSweepTTL)
 	settleCurrentGeneration(t, service, artifactID)
@@ -791,7 +818,7 @@ func TestAnUnrecordedMarkOutlivesItsDropDeadlineWhenItsAuthorComesBack(t *testin
 	t.Parallel()
 	service, artifactID, age := newUnrecordedMarkService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
-	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", pmdoc.Attrs{"id": "composing", "by": "bob"})
+	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", testRecordMarkAttrs("composing", "bob"))
 	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
 	settleCurrentGeneration(t, service, artifactID)
 
@@ -815,7 +842,7 @@ func TestAnUnrecordedMarkAgesFromItsAuthorsLastBrowserNotTheFirstToClose(t *test
 	t.Parallel()
 	service, artifactID, age := newUnrecordedMarkService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
-	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", pmdoc.Attrs{"id": "composing", "by": "bob"})
+	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", testRecordMarkAttrs("composing", "bob"))
 	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
 	service.addConnection(artifactID, 2, model.Actor{Kind: "user", ID: "bob"})
 	settleCurrentGeneration(t, service, artifactID)
@@ -843,7 +870,7 @@ func TestAnUnrecordedMarkWithNoAuthorIsSweptAtItsTTL(t *testing.T) {
 	t.Parallel()
 	service, artifactID, age := newUnrecordedMarkService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
-	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", pmdoc.Attrs{"id": "anonymous"})
+	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("anonymous")}})
 	service.addConnection(artifactID, 1, model.Actor{Kind: "user", ID: "bob"})
 
 	settleCurrentGeneration(t, service, artifactID)
@@ -927,9 +954,7 @@ func TestCompactionRetainsContentClassificationAcrossMarkUpdates(t *testing.T) {
 			}
 			waitForPersistedProofText(t, service.store, artifactID, "after\n")
 			for index := 0; index <= keep; index++ {
-				browserMarkWithAttrs(t, service, artifactID, "proofAuthored", "after", pmdoc.Attrs{
-					"id": fmt.Sprintf("mark-%d", index), "by": "user:alice",
-				})
+				browserMarkWithAttrs(t, service, artifactID, "proofAuthored", "after", testRecordMarkAttrs(fmt.Sprintf("mark-%d", index), "user:alice"))
 			}
 			waitForPersistedUpdates(t, service, artifactID, keep+2)
 			persist := service.persistence.(*PgVersioned)
@@ -960,9 +985,7 @@ func TestCompactionDoesNotCarryCoveredContentClassificationPastCursor(t *testing
 	}
 	alignLatestVersionWithUpdates(t, service, artifactID)
 	for index := range 2 {
-		browserMarkWithAttrs(t, service, artifactID, "proofAuthored", "one|two", pmdoc.Attrs{
-			"id": fmt.Sprintf("covered-mark-%d", index), "by": "user:alice",
-		})
+		browserMarkWithAttrs(t, service, artifactID, "proofAuthored", "one|two", testRecordMarkAttrs(fmt.Sprintf("covered-mark-%d", index), "user:alice"))
 	}
 	waitForPersistedUpdates(t, service, artifactID, 3)
 	compactAged(t, service.persistence.(*PgVersioned), service.store, artifactID)
@@ -985,9 +1008,7 @@ func TestCompactionRetainsUncoveredContentBeyondVersionCursor(t *testing.T) {
 	seedServiceText(t, service, artifactID, "before")
 	alignLatestVersionWithUpdates(t, service, artifactID)
 	for index := range 2 {
-		browserMarkWithAttrs(t, service, artifactID, "proofAuthored", "before", pmdoc.Attrs{
-			"id": fmt.Sprintf("before-mark-%d", index), "by": "user:alice",
-		})
+		browserMarkWithAttrs(t, service, artifactID, "proofAuthored", "before", testRecordMarkAttrs(fmt.Sprintf("before-mark-%d", index), "user:alice"))
 	}
 	waitForPersistedUpdates(t, service, artifactID, 3)
 	if _, err := joinedReplaceText(service, artifactID, "after", model.Actor{Kind: "user", ID: "alice"}); err != nil {
@@ -995,9 +1016,7 @@ func TestCompactionRetainsUncoveredContentBeyondVersionCursor(t *testing.T) {
 	}
 	waitForPersistedProofText(t, service.store, artifactID, "after\n")
 	for index := range 2 {
-		browserMarkWithAttrs(t, service, artifactID, "proofAuthored", "after", pmdoc.Attrs{
-			"id": fmt.Sprintf("after-mark-%d", index), "by": "user:alice",
-		})
+		browserMarkWithAttrs(t, service, artifactID, "proofAuthored", "after", testRecordMarkAttrs(fmt.Sprintf("after-mark-%d", index), "user:alice"))
 	}
 	waitForPersistedUpdates(t, service, artifactID, 6)
 	compactAged(t, service.persistence.(*PgVersioned), service.store, artifactID)
@@ -1379,7 +1398,7 @@ func askTree(t *testing.T, markdown string, ids ...string) *pmdoc.Node {
 	next := 0
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "ask" {
-			node.Attrs[pmdoc.BlockIDAttr] = ids[next]
+			node.Attrs.BlockID = pmdoc.Some(ids[next])
 			next++
 		}
 		return true
@@ -1454,7 +1473,7 @@ func repeatLiveBlockID(t *testing.T, service *Service, artifactID string) {
 			t.Errorf("read live tree: %v", err)
 			return
 		}
-		tree.Children[1].Attrs[pmdoc.BlockIDAttr] = tree.Children[0].Attrs[pmdoc.BlockIDAttr]
+		tree.Children[1].Attrs.BlockID = tree.Children[0].Attrs.BlockID
 		transact(func(txn *crdt.Transaction) {
 			if err := pmdoc.Update(txn, fragment, tree); err != nil {
 				t.Errorf("repeat a live block id: %v", err)
@@ -1477,7 +1496,9 @@ func TestAcceptSuggestionBesideABlockTheParserAlreadyRefuses(t *testing.T) {
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
 		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 			if node.Type == "callout" {
-				node.Children = []*pmdoc.Node{{Type: "footnote_definition", Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: "moved", "label": "n"}, Children: node.Children}}
+				node.Children = []*pmdoc.Node{{Type: "footnote_definition", Attrs: pmdoc.Attrs{
+					BlockID: pmdoc.Some("moved"), Core: pmdoc.FootnoteAttrs{Label: pmdoc.Some("n")},
+				}, Children: node.Children}}
 				return false
 			}
 			return true
@@ -1547,7 +1568,9 @@ func TestAcceptSuggestionLeavesCodeItDoesNotWrite(t *testing.T) {
 		return func(tree *pmdoc.Node) *pmdoc.Node {
 			pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 				if node.Type == "code_block" {
-					node.Children = []*pmdoc.Node{{Type: "text", Text: text}, {Type: "text", Text: "\n", Marks: []pmdoc.Mark{{Type: "proofComment", Attrs: pmdoc.Attrs{"id": "c1"}}}}}
+					node.Children = []*pmdoc.Node{{Type: "text", Text: text}, {Type: "text", Text: "\n", Marks: []pmdoc.Mark{{
+						Type: "proofComment", Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("c1")}},
+					}}}}
 					return false
 				}
 				return true
@@ -1597,7 +1620,10 @@ func TestAcceptSuggestionLeavesASiblingItemsSpread(t *testing.T) {
 		return found
 	}
 	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
-		sibling(tree).Attrs["spread"] = true
+		item := sibling(tree)
+		attrs, _ := item.Attrs.Core.(pmdoc.ListItemAttrs)
+		attrs.Spread = pmdoc.Some(true)
+		item.Attrs.Core = attrs
 		return tree
 	})
 	spec := MarkSpec{Kind: MarkSuggestion, ID: "s1", By: model.Actor{Kind: "session", ID: "s1"}}
@@ -1607,7 +1633,8 @@ func TestAcceptSuggestionLeavesASiblingItemsSpread(t *testing.T) {
 	if err := joinedAcceptSuggestion(service, artifactID, "s1", "Changed.", model.Actor{Kind: "user", ID: "alice"}); err != nil {
 		t.Fatalf("accept: %v", err)
 	}
-	if spread := sibling(liveTree(t, service, artifactID)).Attrs["spread"]; spread != true {
+	attrs, _ := sibling(liveTree(t, service, artifactID)).Attrs.Core.(pmdoc.ListItemAttrs)
+	if spread := attrs.Spread.Value(); !spread {
 		t.Fatalf("the item beside the accepted text holds spread %v after the accept, want the true it held", spread)
 	}
 }
@@ -1667,7 +1694,7 @@ func TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell(t *test
 			if !errors.As(err, &invalid) || invalid.Field != "replace_with" {
 				t.Fatalf("accept = %v, want an invalid op on replace_with", err)
 			}
-			for _, says := range []string{fmt.Sprintf("table %q %s", blockID(before.Children[0]), test.says), "reject the suggestion, or reply asking for text the cell can hold"} {
+			for _, says := range []string{fmt.Sprintf("table %q %s", before.Children[0].ID(), test.says), "reject the suggestion, or reply asking for text the cell can hold"} {
 				if !strings.Contains(invalid.Reason, says) {
 					t.Errorf("accept refused with %q, want it to say %q", invalid.Reason, says)
 				}
@@ -1713,9 +1740,7 @@ func TestWritesBesideALiveRepeatedBlockIDAreTaken(t *testing.T) {
 				return strings.Replace(before, "The quick brown fox\n", ":::callout{#fresh kind=\"note\" title=\"\"}\nA note.\n:::\n", 1)
 			}},
 		{name: "the reject of a browser insert", act: func(t *testing.T, service *Service, artifactID string) error {
-			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick ", pmdoc.Attrs{
-				"id": "ins", "by": "user:bob", "kind": "insert",
-			})
+			browserMarkWithAttrs(t, service, artifactID, "proofSuggestion", "quick ", testInsertMarkAttrs("ins", "user:bob"))
 			return joinedRejectSuggestion(service, artifactID, "ins", alice)
 		}, want: func(before string) string { return strings.Replace(before, "quick brown", "brown", 1) }},
 		{name: "an upload of the document's own text", act: func(t *testing.T, service *Service, artifactID string) error {
@@ -1961,7 +1986,7 @@ func TestRefreshAnchorsFollowsAMarkRemovedRestoredAndRemovedAgain(t *testing.T) 
 	restore := func(tree *pmdoc.Node) *pmdoc.Node {
 		paragraph := tree.Children[0]
 		paragraph.Children = append(paragraph.Children, &pmdoc.Node{Type: "text", Text: "lazy", Marks: []pmdoc.Mark{{
-			Type: string(MarkComment), Attrs: pmdoc.Attrs{"id": "c1", "by": "user:alice"},
+			Type: string(MarkComment), Attrs: testRecordMarkAttrs("c1", "user:alice"),
 		}}})
 		return tree
 	}
@@ -2090,7 +2115,7 @@ func TestRefreshAnchorsAnnouncesEveryKindInRowOrder(t *testing.T) {
 func TestMarkQuoteReturnsTheWrittenMarksAnchor(t *testing.T) {
 	t.Parallel()
 	idOf := func(node *pmdoc.Node) string {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if id == "" {
 			t.Fatalf("%s carries no block id", node.Type)
 		}
