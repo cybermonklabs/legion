@@ -582,7 +582,7 @@ test("an --out inside a checkout exits 2, names the rule and reads nothing", asy
   expect(code).toBe(2);
   expect(sent).toEqual([]);
   expect(run.stderr).toEqual([
-    `label-comments: --out ${out} is inside the checkout ${checkout}. Production text must stay out of a checkout, where git or jj can record it. Name a directory outside every checkout.`,
+    `label-comments: Output directory ${out} is inside the checkout ${checkout}. Production text must stay out of a checkout, where git or jj can record it. Name a directory outside every checkout.`,
   ]);
 });
 

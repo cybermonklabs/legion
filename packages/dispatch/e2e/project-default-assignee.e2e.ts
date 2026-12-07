@@ -1,3 +1,6 @@
+/** @stack real which person a question reaches is the server's own expression over three tables,
+ *  and each of the two writes that move it must reach the open Inboxes, issue page and document
+ *  page over the live socket with no reload */
 import {
   createArtifactAsk,
   createAsk,
@@ -95,7 +98,7 @@ test("a question without an explicit recipient on an unassigned issue follows it
 
     // 1. The question is in the list of the person CORE names, and in no list of the other's.
     await expect(inboxRow(alicePage, ask.id)).toBeVisible();
-    await expect(alicePage.getByText(/^Blocked on you: 1 item/)).toBeVisible();
+    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expectInboxCount(alicePage, 1);
     await expect(inboxRow(bobPage, ask.id)).toHaveCount(0);
     await expect(bobPage.locator("[data-inbox-row]")).toHaveCount(0);
@@ -106,7 +109,7 @@ test("a question without an explicit recipient on an unassigned issue follows it
     await nameDefaultFromSettings(await bob.newPage(), "alice", "bob");
 
     await expect(inboxRow(bobPage, ask.id)).toBeVisible();
-    await expect(bobPage.getByText(/^Blocked on you: 1 item/)).toBeVisible();
+    await expect(bobPage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expectInboxCount(bobPage, 1);
     await expect(inboxRow(alicePage, ask.id)).toHaveCount(0);
     await expect(alicePage.getByText("Nothing needs you")).toBeVisible();
@@ -123,7 +126,7 @@ test("a question without an explicit recipient on an unassigned issue follows it
     // write.
     await patchIssue(issue.key, { assignee: "alice" }, asker);
     await expect(inboxRow(alicePage, ask.id)).toBeVisible();
-    await expect(alicePage.getByText(/^Blocked on you: 1 item/)).toBeVisible();
+    await expect(alicePage.getByRole("button", { name: /^Blocked on you: 1 item/ })).toBeVisible();
     await expectInboxCount(alicePage, 1);
     await expect(inboxRow(bobPage, ask.id)).toHaveCount(0);
     await expect(bobPage.getByText("Nothing needs you")).toBeVisible();

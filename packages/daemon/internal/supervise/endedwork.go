@@ -250,7 +250,7 @@ type EndedWork struct {
 	Reported bool `json:"reported"`
 	// Told is whether the record has been told to a later process, and ToldBy the delivery whose
 	// confirmation told it, as confirmCarrying states, or "" for an old session's record the
-	// abandonment of that session ended (forgetSession), for a record told at its making
+	// abandonment of that session ended (forgetStored), for a record told at its making
 	// (FromOutside, Displaced), for the record of a death a running verdict ended (Outlived), and
 	// for the record a judgement typed over such a record (retype), which keeps its told state.
 	// A record not yet told is replaced by a newer one only as the union of the two (joined), so
@@ -452,10 +452,12 @@ func endNeverReady(never string) string { return "its agent " + never + ", so th
 // (endState): while a compaction runs with no turn started under it, since compactStart puts the
 // claim in working in no turn; once a gone verdict has dropped such a compaction with its process
 // (compactionLostProcess), until the let-go, which a parked relaunch makes a wake's turn after the
-// death or the displacement that calls this first; and while a held suspension runs at the end of
-// the turn or the compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts
-// off no turn: the record is not Turn, its task is in no turn cut off unless the let-go's own
-// decision takes it back (above), and whether the process ran a turn is read from the state that
+// death or the displacement that calls this first, a turn's start or end over the claim
+// (turnStarted, turnStartedWhileBusy, turnEnded), or a running verdict that gives it back
+// (returnDroppedCompaction); and while a held suspension runs at the end of the turn or the
+// compaction the claim was working for (suspendHeldAtEnd). The let-go there cuts off no
+// turn: the record is not Turn, its task is in no turn cut off unless the let-go's own decision
+// takes it back (above), and whether the process ran a turn is read from the state that
 // compaction or that end gives the claim back in, ready or idle. A turn Oh My Pi started under
 // the compaction (compacting.inTurn) is a turn as any other.
 //

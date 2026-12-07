@@ -1,9 +1,11 @@
 import { useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, useState } from "react";
 import { useNavigate } from "react-router-dom";
 
 import { api, apiErrorMessage } from "../../api/client";
 import type { Artifact } from "../../api/types";
+import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
+import { PLUS_GLYPH } from "../../components/bar-look";
 import { RefusableButton } from "../../components/RefusableButton";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
@@ -12,6 +14,8 @@ import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
 import { refreshOwnerArtifacts } from "./ArtifactUpload";
 import { TitleForm } from "./TitleForm";
+
+export const NEW_DOCUMENT_LABEL = "New document";
 
 /** Why a closed issue takes no new document. The issue's upload control says it too, so one
  *  sentence covers both ways of adding a document there; the repair upload of a document already
@@ -51,32 +55,42 @@ function documentHolding(documents: readonly Artifact[], title: string): Artifac
   );
 }
 
+/** What makes a document, for a host to draw: `start` opens the form, `close` shuts it as
+ *  **Cancel** does, `open` says whether it stands open, and `form` draws the strip with `idle`, the
+ *  control the strip holds while the form is closed, or none where that control stands outside
+ *  the strip (`opener`, the Artifacts tab's control bar). */
+interface DocumentCreate {
+  readonly close: () => void;
+  readonly form: (idle: ReactNode, opener?: () => HTMLElement | null) => ReactNode;
+  readonly open: boolean;
+  readonly start: () => void;
+}
+
 /**
- * The one control that makes a document, on an issue's Documents tab and on a project's document
- * list: a `New document` button, then a title and a submit. It writes under an idempotency key, so
+ * The one way a document is made, on an issue's Artifacts tab and on a project's document list:
+ * a `New document` control, then a title and a submit. It writes under an idempotency key, so
  * two presses make one document, and it sends the title alone - no content - so the document holds
  * nothing and the person writes the first word in it. When it is made the person is taken to it,
  * which on an issue is the artifacts panel of the page they are already on.
  *
  * A title the owner already holds is refused here, before the write, in the words of the list the
  * control was given; every other refusal is the server's own sentence, shown as it came. With a
- * `refusal` - the issue is closed - nothing can be made, and the button says why: on the line the
- * host already shows it on (`refusalShownBy`, the one line a closed issue's strip shows for every
- * control in it), or on a hidden line of the button's own.
+ * `refusal` - the issue is closed - nothing can be made, and the submit says why: on the line the
+ * host already shows it on (`refusalShownBy`, the one line a closed issue's tab shows for every
+ * control of its bar), or on a hidden line of its own.
  */
-export function CreateDocument({
+function useDocumentCreate({
   documents,
   owner,
-  refusal = null,
+  refusal,
   refusalShownBy,
 }: {
   readonly documents: readonly Artifact[];
   readonly owner: DocumentOwner;
-  readonly refusal?: string | null;
-  readonly refusalShownBy?: string;
-}): ReactNode {
+  readonly refusal: string | null;
+  readonly refusalShownBy: string | undefined;
+}): DocumentCreate {
   const [creating, setCreating] = useState(false);
-  const [title, setTitle] = useState("");
   const [takenBy, setTakenBy] = useState<Artifact | undefined>();
   const queryClient = useQueryClient();
   const submitGuard = useSubmitGuard();
@@ -89,7 +103,6 @@ export function CreateDocument({
     onSettled: () => submitGuard.release(),
     onSuccess: (made) => {
       setCreating(false);
-      setTitle("");
       void refreshOwnerArtifacts(queryClient, owner);
       // Made, with no answer to open: the form closes, so a second press makes nothing, and the
       // control says what was made (`create.unanswered`).
@@ -97,9 +110,7 @@ export function CreateDocument({
       navigate(documentPath(owner, made.artifact.slug));
     },
   });
-  const submit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const name = title.trim();
+  const submit = (name: string) => {
     if (name === "" || refusal !== null) {
       return;
     }
@@ -130,47 +141,99 @@ export function CreateDocument({
           : apiErrorMessage(create.error, "Could not create the document.")
         : undefined;
 
-  return (
-    <TitleForm
-      busyLabel="Creating…"
-      formLabel="New document"
-      idle={
-        <RefusableButton
-          look="secondary-compact"
-          onPress={() => {
-            setCreating(true);
-            setTakenBy(undefined);
-            create.forgetUnanswered();
-          }}
-          refusal={refusal}
-          refusalShownBy={refusalShownBy}
-        >
-          New document
-        </RefusableButton>
-      }
-      onCancel={() => {
-        setCreating(false);
-        setTitle("");
-        setTakenBy(undefined);
-      }}
-      onSubmit={submit}
-      onTitleChange={(typed) => {
-        setTitle(typed);
-        setTakenBy(undefined);
-      }}
-      open={creating}
-      pending={create.isPending}
-      problem={problem}
-      refusal={refusal}
-      refusalShownBy={refusalShownBy}
-      submitLabel="Create"
-      title={title}
-    >
-      {create.unanswered === undefined ? null : (
-        <div className="w-full">
-          <LandedWithoutAnswer what={`Document ${create.unanswered.variables}`} />
-        </div>
-      )}
-    </TitleForm>
+  const close = () => {
+    if (create.isPending) return;
+    setCreating(false);
+    setTakenBy(undefined);
+  };
+
+  return {
+    close,
+    form: (idle, opener) => (
+      <TitleForm
+        busyLabel="Creating…"
+        formLabel={NEW_DOCUMENT_LABEL}
+        idle={idle}
+        onCancel={close}
+        onTitleChange={takenBy === undefined ? undefined : () => setTakenBy(undefined)}
+        onTitleSubmit={submit}
+        open={creating}
+        opener={opener}
+        pending={create.isPending}
+        problem={problem}
+        refusal={refusal}
+        refusalShownBy={refusalShownBy}
+        submitLabel="Create"
+      >
+        {create.unanswered === undefined ? null : (
+          <div className="w-full">
+            <LandedWithoutAnswer what={`Document ${create.unanswered.variables}`} />
+          </div>
+        )}
+      </TitleForm>
+    ),
+    open: creating,
+    start: () => {
+      setCreating(true);
+      setTakenBy(undefined);
+      create.forgetUnanswered();
+    },
+  };
+}
+
+/**
+ * **New document** in an issue's Artifacts tab's control bar: the action the bar draws (a quiet
+ * button of its line, and an item of **More** below 640 px of the bar's width), refused with the
+ * tab's one line on a closed issue (`refusal`), and the form it opens, which the tab draws under
+ * the bar, outside it. A press while the form stands open shuts it, as **Cancel** does, unless
+ * its create is still out. The form hands the focus back to the action as it closes, or to
+ * **More** where the action is its item (`opener`).
+ */
+export function useNewDocument({
+  documents,
+  opener,
+  owner,
+  refusal,
+}: {
+  readonly documents: readonly Artifact[];
+  readonly opener: () => HTMLElement | null;
+  readonly owner: DocumentOwner;
+  /** The closed issue's refusal and the id of the line under the bar that shows it, or
+   *  undefined while a document can be made. */
+  readonly refusal: BarActionRefusal | undefined;
+}): { action: BarActionProps; form: ReactNode } {
+  const create = useDocumentCreate({
+    documents,
+    owner,
+    refusal: refusal?.words ?? null,
+    refusalShownBy: refusal?.id,
+  });
+  return {
+    action: {
+      icon: PLUS_GLYPH,
+      label: NEW_DOCUMENT_LABEL,
+      onPress: create.open ? create.close : create.start,
+      refusal,
+    },
+    form: create.form(null, opener),
+  };
+}
+
+/**
+ * The control that makes a document on a project's document list (`useDocumentCreate`): a
+ * `New document` button, which the form takes the place of while it stands open.
+ */
+export function CreateDocument({
+  documents,
+  owner,
+}: {
+  readonly documents: readonly Artifact[];
+  readonly owner: DocumentOwner;
+}): ReactNode {
+  const create = useDocumentCreate({ documents, owner, refusal: null, refusalShownBy: undefined });
+  return create.form(
+    <RefusableButton look="secondary-compact" onPress={create.start} refusal={null}>
+      {NEW_DOCUMENT_LABEL}
+    </RefusableButton>
   );
 }

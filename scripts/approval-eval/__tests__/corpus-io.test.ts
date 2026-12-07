@@ -29,16 +29,6 @@ import { RecipeError } from "../recipes";
 import { LeakError } from "../render";
 import { ArmsError, ProbeError, RoundError } from "../run-round";
 
-/**
- * The helpers every command of this directory shares, held at their one home.
- *
- * Each case here was two or three functions before, in two or three files, and what it asserts
- * is the reading that was kept: the formatter that prints to the places it is given, the flag
- * readers that carry their own command's usage, the fields a case is read by, and the one base
- * class that says a command cannot run.
- */
-
-/** One approval case, with only the fields these helpers read named. */
 function caseRow(overrides: Partial<CaseRow> = {}): CaseRow {
   return {
     caseId: "case-1",
@@ -79,7 +69,6 @@ function caseRow(overrides: Partial<CaseRow> = {}): CaseRow {
   };
 }
 
-/** One approval case over the documents given, in the order the request named them. */
 function overDocuments(documents: readonly ApprovalDocument[]): CaseRow {
   return caseRow({
     approval: { documents: [...documents], artifactSlug: null, artifactPrimary: null },

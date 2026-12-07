@@ -60,13 +60,10 @@ for_target() {
   CGO_ENABLED=0 GOOS="${target%/*}" GOARCH="${target#*/}" "$@"
 }
 
-# release_ldflags <revision> <release> <pi-legion version> <pi-envoy version> <stamp>: the -ldflags
-# value that links those into the binary, the stamp as api.contractOrder.
 release_ldflags() {
   printf '%s' "-X main.revision=$1 -X main.release=$2 -X main.piLegionVersion=$3 -X main.piEnvoyVersion=$4 -X github.com/sjawhar/legion/daemon/internal/api.contractOrder=$5"
 }
 
-# go_build <os>/<arch> <ldflags> <output>: the release's go build of ./cmd/legion for that target.
 go_build() {
   for_target "$1" go -C packages/daemon build -buildvcs=false -ldflags "$2" -o "$3" ./cmd/legion
 }
@@ -76,7 +73,6 @@ build() {
   local -a each
   # The stamp, here and not at the top: the modes, which lint runs, have none and need none.
   : "${LEGION_CONTRACT_ORDER:?is unset or empty: set it to the stamp scripts/daemon-contract-order.sh --stamp prints for this commit}"
-  # release-push.sh's failure is the assignment's, so the build stops on a list it refuses.
   list=$("$(dirname -- "${BASH_SOURCE[0]}")/release-push.sh" legion-targets)
   flags=$(release_ldflags "$GITHUB_SHA" "v$VERSION" "$PI_LEGION_VERSION" "$PI_ENVOY_VERSION" "$LEGION_CONTRACT_ORDER")
   mkdir -p out assets
