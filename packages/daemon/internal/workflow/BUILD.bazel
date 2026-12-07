@@ -161,6 +161,7 @@ go_test(
         "conflict_notice_test.go",
         "conflict_round_rule_test.go",
         "conflict_round_test.go",
+        "conflict_running_checks_test.go",
         "cyber_policy_notice_test.go",
         "decisions_gate_row_test.go",
         "deployment_step_test.go",

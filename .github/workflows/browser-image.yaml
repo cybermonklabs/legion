@@ -244,11 +244,12 @@ jobs:
 
       # The builder is the build's and the image target's, so it runs where either does: on
       # `publish=true`, and where ci.yaml's call lists this job's unit. The registry login is the
-      # push's alone and runs on `publish=true`. Skipped, they save 9 s of the measured sample,
-      # and 5 s more in the post step that stops the builder.
+      # push's alone and runs on `publish=true`. Skipped, they save 9 s of the measured sample.
       - if: steps.decide.outputs.publish == 'true' || fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['browser-image']['browser-image'] != null
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
         with:
+          # why: .github/ci-notes/ci-job-lint.md#why-every-buildx-step-skips-the-builders-teardown
+          cleanup: false
           # provenance-add-gha (true by default on the docker-container driver) stages
           # $GITHUB_EVENT_PATH's full JSON into any provenance predicate a build below computes —
           # the mechanism behind the job-log leak the env block below already guards against.
@@ -450,23 +451,25 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       # This job's result, and ci-ok itself when this job is that run's last, from the step every
-      # ci.yaml job ends with. ci.yaml calls this workflow on every event it runs on, and ci-ok is
-      # required on a pull request and a merge group, so this reports on every call rather than
-      # on pull requests alone. This step and the checkout below run
-      # on every call, whether or not this run built anything: a call that reported nothing
-      # would leave ci-ok waiting on a job of its `needs:` that never answered. The build
+      # ci.yaml job ends with. ci.yaml calls this workflow on every event it runs on and always
+      # passes `ci-ok-changes`, and ci-ok is required on a pull request and a merge group, so this
+      # reports on every call of ci.yaml rather than on pull requests alone. This step and the
+      # checkout below run on every such call, whether or not this run built anything: a call that
+      # reported nothing would leave ci-ok waiting on a job of its `needs:` that never answered. A
+      # dispatch of this workflow passes no `ci-ok-changes`, belongs to no ci.yaml run and so
+      # reports nothing, as worker-image.yaml's report step does. The build
       # checked out the pull request's head, which may predate that step, so the workspace is
       # first checked out again, .github only, at the commit the run itself checked out
       # (github.sha), whose ci.yaml and report step the rest of the run reads. The image is
       # pushed by now, so nothing reads the build's tree.
-      - if: always()
+      - if: always() && inputs.ci-ok-changes != ''
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           sparse-checkout: .github
           persist-credentials: false
       - name: Report ci-ok when this is the run's last job
-        if: always()
+        if: always() && inputs.ci-ok-changes != ''
         uses: ./.github/actions/ci-ok-report
         with:
           job: browser-image

@@ -4,7 +4,7 @@ Derivations of `.github/workflows/ci-job-envoy-go.yaml`.
 The `# why:` lines that point here name the sections below that hold the derivations of those steps.
 The workflow's other `# why:` lines name `.github/ci-notes/ci.md`.
 A value's own arithmetic stays beside the value.
-The legs themselves, and the rows that run alone, are `.github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs`.
+The legs themselves, and the rows that run alone, are .github/ci-notes/ci.md#why-envoys-go-tests-run-in-legs.
 
 ## What the unit step counts and skips
 
@@ -16,7 +16,7 @@ feeds the combined events to `packages/envoy/scripts/database-skips.sh --report`
 database broker suites (`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`)
 to run with `BROKER_TEST_DATABASE_URL` set and to skip nothing, failing on any
 skip there except the airlock's model comparisons named in `EXPECTED_SKIPS` (each needs a built
-Lean model of the airlock, and the airlock-lean job runs them). The auth service's `natscallout`
+Lean model of the airlock, and the formal-models job runs them). The auth service's `natscallout`
 is included in `envoy-go/legs` as well as in `envoy-go-race`, since its hold rows open the
 broker's Postgres and skip without it: this step counts their skips. A report that shows no run of
 a reached table package prints `database_skips=UNKNOWN` and fails too, a run that reached none of

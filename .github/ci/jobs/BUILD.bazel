@@ -401,19 +401,6 @@ filegroup(
 )
 
 # One target a job: its actions, the step files the walk finds, and the files named above.
-# airlock-lean: .github/workflows/ci-job-airlock-lean.yaml.
-job_steps_test(
-    name = "airlock-lean_steps",
-    data = [
-        ":action_bazel_test",
-        ":action_ci_ok_report",
-        ":action_install_elan",
-        ":action_setup_bazel",
-        "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
-        "//packages/envoy/scripts:airlock-lean-axioms.sh",
-    ],
-)
-
 # broker-client: .github/workflows/ci-job-broker-client.yaml.
 job_steps_test(
     name = "broker-client_steps",
@@ -820,6 +807,8 @@ job_steps_test(
         ":pg_connection_ceiling",
         "//:bun_install_inputs",
         "//packages/contracts:api_documents",
+        # The PostgreSQL 18 client step of leg 2 reads ARG PGDG_KEY_SHA256 from it.
+        "//packages/daemon:docker/worker.Dockerfile",
         "//packages/envoy:go.mod",
         "//packages/envoy/scripts:database-skips.sh",
     ],
@@ -917,6 +906,49 @@ job_steps_test(
         "//packages/envoy:docker/Dockerfile",
         "//packages/envoy:go.mod",
         "//packages/envoy/internal/testnats:nats.go",
+    ],
+)
+
+# formal-models: .github/workflows/ci-job-formal-models.yaml. Its unit is the selection's alone: no
+# step runs it with bazel test, and the models command runs every model, one leg each, once the
+# tool reaches a target of the unit. So this target holds what that command reads beside the steps'
+# own files, each named in tests/models/manifest.json, the manifest itself among them:
+# - the manifest and every file of the fixture model's directory, tests/models/fixture, its fault
+#   patch included (//tests/models:tree);
+# - every file of the airlock model's directory, internal/cipher/proxyrules/lean, with the code
+#   path it lists, airlock.go, its fuzz input (testdata/fuzz/FuzzAirlock) and its fault patches
+#   (testdata/mutants), all of them the proxyrules package's (its all_files);
+# - the other code paths the manifest lists: modelreplay/fixturelock/lock.go (that package's
+#   all_files) and the whole package internal/fold (its all_files);
+# - the airlock's axioms script, its Lean toolchain pin, which the elan cache key hashes, and the
+#   models command's Go sources, module files and the root workspace it runs a model's Go
+#   comparison under.
+# The unit's Go comparison targets (fixturelock_test, proxyrules_airlock_test and
+# proxyrules_fuzz_test) hold the closure of each package a comparison compiles.
+go_srcs(
+    name = "formal_models_go_srcs",
+    deps = ["//tools/models/cmd/models"],
+)
+
+job_steps_test(
+    name = "formal-models_steps",
+    data = [
+        ":action_ci_ok_report",
+        ":action_go_test_events_upload",
+        ":action_install_elan",
+        ":action_install_model_tools",
+        ":action_setup_bun",
+        ":formal_models_go_srcs",
+        ":postgres_service_settings",
+        "//:go_work",
+        "//packages/envoy/internal/cipher/proxyrules:all_files",
+        "//packages/envoy/internal/cipher/proxyrules:lean/lean-toolchain",
+        "//packages/envoy/internal/fold:all_files",
+        "//packages/envoy/modelreplay/fixturelock:all_files",
+        "//packages/envoy/scripts:airlock-lean-axioms.sh",
+        "//tests/models:tree",
+        "//tools:go.mod",
+        "//tools:go.sum",
     ],
 )
 
@@ -1232,6 +1264,9 @@ job_steps_test(
         "//:.github/envoy-infra-targets.json",
         "//:.github/go-release-targets.json",
         "//.github/scripts:go-release-notices.sh",
+        # The step queues the script through the harness pool and its line stamper.
+        "//.github/scripts:harness-pool.sh",
+        "//.github/scripts:harness_line_times.py",
         "//.github/scripts:release-build-legion.sh",
         "//:go_work",
         # go-third-party-notices.sh copies the LICENSE of internal/natschart, and each NOTICE file
@@ -1251,6 +1286,8 @@ job_steps_test(
         "//:.github/go-release-targets.json",
         "//:.github/workflows/release.yaml",
         "//.github/scripts:check-legion-release-paths.sh",
+        "//.github/scripts:harness-pool.sh",
+        "//.github/scripts:harness_line_times.py",
         "//.github/scripts:release-build-legion.sh",
         "//:go_work",
         "//packages/daemon:legion_go_srcs",

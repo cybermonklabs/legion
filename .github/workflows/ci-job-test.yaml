@@ -82,7 +82,7 @@ jobs:
       # Every target of .github/scripts and of bazel/ (the selector's and the coverage list's own
       # harnesses) but those another job runs: lint's citation check,
       # private-names-port's harness, tooling-checks' fragment fold, ci-images' package check and
-      # ci-filters' four checks. //bazel/postgres:server_test is the PostgreSQL services' own
+      # ci-filters' three checks. //bazel/postgres:server_test is the PostgreSQL services' own
       # test, which starts its servers itself, and part_test its part on a server of its own (the
       # go_test macro's services): here they prove the arm64 tree, and daemon-go's legs run them
       # on x86-64.
@@ -100,7 +100,6 @@ jobs:
         -//.github/scripts:check_workflow_files
         -//.github/scripts:actionlint
         -//.github/scripts:testcontainers_links
-        -//.github/scripts:check_workflow_secrets
         //.github/actions/architecture-check:check_test
         //scripts:daemon_contract_order_test
         //scripts:red_at_base_test

@@ -144,6 +144,7 @@ go_test(
         "session_reread_test.go",
         "signin_off_test.go",
         "signin_status_test.go",
+        "test_time_unit_refusal_test.go",
         "testmain_test.go",
         "token_exchange_test.go",
         "token_revocation_test.go",

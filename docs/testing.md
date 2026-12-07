@@ -171,6 +171,10 @@ Moved to [`docs/testing/containers-a-test-starts.md`](testing/containers-a-test-
 
 Moved to [`docs/testing/a-ci-job-that-failed-with-no-log-at-all.md`](testing/a-ci-job-that-failed-with-no-log-at-all.md#a-ci-job-that-failed-with-no-log-at-all).
 
+## When each shell harness ran its cases
+
+Moved to [`docs/testing/when-each-shell-harness-ran-its-cases.md`](testing/when-each-shell-harness-ran-its-cases.md#when-each-shell-harness-ran-its-cases).
+
 ## Which tests a CI job ran
 
 Moved to [`docs/testing/which-tests-a-ci-job-ran.md`](testing/which-tests-a-ci-job-ran.md#which-tests-a-ci-job-ran).

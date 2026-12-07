@@ -44,7 +44,6 @@ jobs:
         //.github/scripts:check_workflow_files
         //.github/scripts:actionlint
         //.github/scripts:testcontainers_links
-        //.github/scripts:check_workflow_secrets
         //.github/ci/jobs:ci-filters_steps
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -61,15 +60,14 @@ jobs:
         with:
           job: ci-filters
           export-go-env: 'true'
-      # The job's four checks, each a target: every workflow file GitHub can read and its size
+      # The job's three checks, each a target: every workflow file GitHub can read and its size
       # (check-workflow-files.sh); actionlint 1.7.12, the copy .github/ci-images.yaml's actionlint
       # row names, passed to its target below, with .github/actionlint.yaml, whose shellcheck reads
-      # each inline run: body at warning severity; no command and no self-starting test binary
+      # each inline run: body at warning severity; and no command and no self-starting test binary
       # links testcontainers-go, whose package init reads every process on the machine at each
       # start of a binary that links it (testcontainers_links.py, over both modules with the module
       # cache go fills as it needs, since a chain through a third-party package is part of what it
-      # reads); and no job a pull request can change names a stored secret
-      # (check-workflow-secrets.py).
+      # reads).
       - name: Run the reached workflow checks with Bazel
         uses: ./.github/actions/bazel-test
         with:

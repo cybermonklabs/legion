@@ -24,6 +24,7 @@ go_library(
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/model",
@@ -54,6 +55,7 @@ go_test(
         "released_hold_test.go",
         "session_title_test.go",
         "setting_write_test.go",
+        "state_message_rank_test.go",
         "state_message_step_role_test.go",
         "tree_test.go",
         "waiting_line_test.go",
@@ -69,6 +71,8 @@ go_test(
     services = ["postgres"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/model",
@@ -78,6 +82,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/lockwaittest",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_nats_io_nats_go//:nats_go",
     ],

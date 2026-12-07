@@ -24,9 +24,10 @@
 #       with those labels, none for `[]` (.github/ci-notes/ci.md#a-dispatch-that-selects-as-a-pull-request),
 #       and its pull_request field holds them, with no number and no base. This verb is the one
 #       reader of that input.
-#       It refuses an input that is no JSON array of label names, and one given beside every-job
-#       or two-builds-previous, on main, or on a ref that is no branch: each of those selects
-#       every job or the two-build job alone, which no pull request does. Where $GITHUB_OUTPUT is
+#       It refuses an input that is no JSON array of label names, and one given beside every-job,
+#       two-builds-previous or formal-models-deep, on main, or on a ref that is no branch: each of
+#       those selects every job, the two-build job alone or formal-models alone, which no pull
+#       request does. Where $GITHUB_OUTPUT is
 #       set it writes `pull_request` (true, or empty) and `labels` (the labels as JSON, [] on a run
 #       that does not select as a pull request) there: the outputs that ci.yaml's label terms and
 #       its pull-request gates read.
@@ -39,6 +40,10 @@
 #       they are tested:
 #         two-builds   TWO_BUILDS_ALONE is set (a workflow_dispatch naming two-builds-previous):
 #                      the two-build job alone, whole, and no Bazel at all.
+#         formal-models
+#                      FORMAL_MODELS_ALONE is set (a workflow_dispatch of a branch or of main with
+#                      formal-models-deep): the formal-models job alone, whole, and no Bazel at
+#                      all (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth).
 #         every-job    EVERY_JOB is set (schedule, a dispatch of main, every-job, a dispatch of a
 #                      ref that is no branch): every job, whole, and no Bazel at all.
 #         no-workspace the base holds no MODULE.bazel (a base older than the Bazel workspace):
@@ -62,7 +67,8 @@
 #       The workflow rule reads the change's file list under .github/workflows/ alone: a workflow
 #       is no input of the targets that run the job it defines.
 #       Env: EVENT_FIELDS (the file event-fields wrote), BASE, HEAD, EVERY_JOB,
-#       TWO_BUILDS_ALONE. BASE is the commit ci.yaml's base step found: on a merge group main's
+#       TWO_BUILDS_ALONE, FORMAL_MODELS_ALONE. BASE is the commit ci.yaml's base step found: on a
+#       merge group main's
 #       commit under the group, never the event's base_sha, the head of the group ahead, so a
 #       group's change holds every entry ahead of it
 #       (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against). The base is fetched
@@ -146,6 +152,8 @@ case "$verb" in
              refused("and every-job are given together: a pull request never selects every job")
            elif ($inputs["two-builds-previous"] // "" | tostring) != "" then
              refused("and two-builds-previous are given together: a pull request never runs the two-build job alone")
+           elif ($inputs["formal-models-deep"] | tostring) == "true" then
+             refused("and formal-models-deep are given together: a pull request never runs formal-models alone")
            elif $ref == "refs/heads/main" then
              refused("is given on a dispatch of main, which selects every job: dispatch a branch")
            elif ($ref | startswith("refs/heads/") | not) then
@@ -413,12 +421,15 @@ def plan():
     fields = json.loads(Path(os.environ["EVENT_FIELDS"]).read_text())
     event = fields.get("event_name") or ""
     two_builds = bool(os.environ.get("TWO_BUILDS_ALONE"))
+    formal_models = bool(os.environ.get("FORMAL_MODELS_ALONE"))
     every_job = bool(os.environ.get("EVERY_JOB"))
     base = os.environ.get("BASE", "")
     head = os.environ.get("HEAD", "")
     record = {"event": event, "base": base, "head": head, "whole_jobs": {}, "changed_workflows": []}
     if two_builds:
         record.update(mode="two-builds", why="two-builds-previous runs the two-build job alone")
+    elif formal_models:
+        record.update(mode="formal-models", why="formal-models-deep runs the formal-models job alone")
     elif every_job:
         record.update(mode="every-job", why="this run selects every job")
     else:
@@ -465,6 +476,11 @@ def plan():
 
 
 # ------------------------------------------------------------------ answer
+# The modes that run one job alone, whole, each with the output that selects that job: the
+# two-build job for two-builds-previous, and formal-models for formal-models-deep.
+ALONE = {"two-builds": "dispatch_two_builds", "formal-models": "formal_models"}
+
+
 def outcomes():
     found = {}
     for word in os.environ.get("OUTCOMES", "").split():
@@ -498,8 +514,8 @@ def answer():
         failure = f"the plan step ended {outcomes()['plan']}"
     mode = record["mode"] if record else "failed"
     if failure is None:
-        if mode == "two-builds":
-            wanted = {job for name, jobs in jobs_by_output.items() for job in jobs if name == "dispatch_two_builds"}
+        if mode in ALONE:
+            wanted = {job for name, jobs in jobs_by_output.items() for job in jobs if name == ALONE[mode]}
             missing = sorted(wanted - set(units))
         else:
             missing = sorted({job for jobs in jobs_by_output.values() for job in jobs} - set(units))
@@ -569,8 +585,8 @@ def answer():
                                 ran.setdefault(job, {})[unit] = hit
             except Failed as error:
                 failure = str(error)
-    elif failure is None and mode == "two-builds":
-        for job in {job for job in jobs_by_output.get("dispatch_two_builds", [])}:
+    elif failure is None and mode in ALONE:
+        for job in {job for job in jobs_by_output.get(ALONE[mode], [])}:
             whole[job] = record["why"]
     elif failure is None:
         whole = {job: record["why"] for job in units}

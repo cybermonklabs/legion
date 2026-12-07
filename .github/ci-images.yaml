@@ -181,9 +181,11 @@ images:
   # actionlint, the workflow-file checker two steps run in a `run:` that names this copy by
   # digest: the `ci-filters` job of .github/workflows/ci.yaml, and
   # .github/workflows/workflow-files.yaml. A third step names it the same way and runs the
-  # shellcheck it carries: the lint job's step "Check every shell file the change adds or edits
-  # with ShellCheck at error severity", in .github/workflows/ci-job-lint.yaml, and the quality
-  # report's ShellCheck runs it too, through `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`.
+  # shellcheck it carries: the lint job's step "Check the daemon API contract: no numbered entry
+  # is added or renumbered, an entry and its fixture stay, and no file commits a number; then
+  # every shell file the change adds or edits with ShellCheck at error severity", in
+  # .github/workflows/ci-job-lint.yaml, and the quality report's ShellCheck runs it too, through
+  # `tools/quality/internal/tools/shellcheck.go#ShellCheckImage`.
   # rhysd publishes it, and with sqruff it is one of the two images of this file a step runs as a
   # command rather than a service, a base or a builder. It carries the shellcheck actionlint hands
   # each inline `run:` body, 0.11.0 in this image, so the shellcheck version CI runs moves only
@@ -239,5 +241,5 @@ images:
   # and pushes it, and nothing copies it. Every CI job that can launch WebKit or Firefox runs in
   # it, pinned at this digest by each `.github/workflows/dispatch-browser.yaml#container:`.
   - built: .github/docker/browser.Dockerfile
-    tag: browser-718dff02
-    digest: sha256:718dff026657de429c20c62ffb35fed7601554a5bd6de695cc54f5a20c750444
+    tag: browser-4d65e0d6
+    digest: sha256:4d65e0d6fd76719446a698f8cf301c3c5d7dd0aad3854c0ea97ec2b0ebb946fb

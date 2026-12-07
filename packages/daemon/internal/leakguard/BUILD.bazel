@@ -18,6 +18,7 @@ go_library(
         "json.go",
         "leakguard.go",
         "local.go",
+        "mergefiles.go",
         "objects.go",
         "parent.go",
         "push.go",
@@ -58,6 +59,8 @@ go_library(
 go_test(
     name = "leakguard_test",
     srcs = [
+        "bytecode_install_test.go",
+        "bytecode_test.go",
         "cause_test.go",
         "check_test.go",
         "commitfiles_test.go",
@@ -73,6 +76,7 @@ go_test(
         "leakguard_test.go",
         "local_test.go",
         "main_test.go",
+        "mergefiles_test.go",
         "objects_test.go",
         "parent_held_test.go",
         "parent_read_test.go",

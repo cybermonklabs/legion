@@ -38,6 +38,7 @@ go_library(
         "//packages/daemon/internal/claudelaunch",
         "//packages/daemon/internal/ghconfig",
         "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/lookpath",
         "//packages/daemon/internal/memoryguard",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/procgroup",
@@ -53,12 +54,10 @@ go_library(
         "@org_golang_x_sys//unix",
     ] + select({
         "@rules_go//go/platform:android": [
-            "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
             "//packages/envoy/programfile",
         ],
         "@rules_go//go/platform:linux": [
-            "//packages/daemon/internal/lookpath",
             "//packages/daemon/internal/podsafety",
             "//packages/envoy/programfile",
         ],
