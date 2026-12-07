@@ -28,8 +28,8 @@ func TestATemplateBuildWaitsOutALockHolderPastTheRunnersAttempts(t *testing.T) {
 	t.Parallel()
 	t.Run("one wait outlasts production attempts", func(t *testing.T) {
 		t.Parallel()
-		const hold = 21 * time.Second
-		production := pgmigrate.LockTimeoutAttempts*pgmigrate.LockTimeout + (pgmigrate.LockTimeoutAttempts-1)*pgmigrate.LockTimeoutRetryPause
+		const hold = 23 * time.Second
+		production := pgmigrate.LockTimeoutAttempts*pgmigrate.LockTimeout + ((1<<(pgmigrate.LockTimeoutAttempts-1))-1)*pgmigrate.LockTimeoutRetryPause
 		if hold <= production {
 			t.Fatalf("the holder releases after %s of waiting, which does not outlast production's %s of attempts and pauses", hold, production)
 		}

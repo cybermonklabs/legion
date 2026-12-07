@@ -125,12 +125,16 @@ func Open(t testing.TB) *store.Store {
 // templateClock; its lock_timeout ends there too, testdb.LockTimeoutUntil). It closes its pool
 // before it returns, so the build is left with no connection.
 //
-// With production's 5 s lock_timeout, the runner gives up after three waits and two pauses,
-// about 19 s. A holder slowed by load can outlast that, and a failed template build fails every
-// Postgres-backed test of the binary. The span to the give-up is read once as the migration
-// begins: a lock wait that starts later ends later by as much. It still ends within the 30 s the
-// binary keeps past the give-up if it starts within 30 s of the migration starting. A retry pause
-// past the give-up ends at once (templateMigrationClock.Sleep).
+// With production's 5 s lock_timeout, the runner gives up after three waits, with pauses of 2 s
+// and then 4 s between them, about 21 s. A holder slowed by load can outlast that, and a failed
+// template build fails every Postgres-backed test of the binary. The span to the give-up is read
+// once as the migration begins: a lock wait that starts later ends later by as much. It still ends
+// within the 30 s the binary keeps past the give-up if it starts within 30 s of the migration
+// starting. A retry pause past the give-up ends at once (templateMigrationClock.Sleep). The
+// runner's first lock on a transactional migration's tables (pgmigrate.FirstLockTimeout) waits at
+// most 2 s an attempt in the build too, and in a build only autovacuum can hold a lock it waits
+// for, which Postgres cancels after deadlock_timeout (1 s), since each build migrates a database of
+// its own name under the build lock (server_template.go).
 func migrateWithThisTree(databaseURL string) error {
 	end, bounded := testwait.MainGiveUpAt()
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
