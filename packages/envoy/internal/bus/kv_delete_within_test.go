@@ -48,6 +48,7 @@ func (kv *inFlightDeletes) Delete(ctx context.Context, key string, opts ...jetst
 // the caller gave up and land once the stream takes the key, and the row fails with
 // `the given-up delete removed the key`.
 func TestAFencedDeleteWhoseCallerGaveUpChangesNothingLater(t *testing.T) {
+	t.Parallel()
 	counted, legacy, js, config := countedBucket(t, "envoy_no_stream_fenced_delete_test")
 	fenced, err := counted.Put("key", []byte("kept"))
 	if err != nil {

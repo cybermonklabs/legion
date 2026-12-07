@@ -28,6 +28,7 @@ import (
 // `s.kv.Create(key, nil)` in CheckAndSetDPoPProofUsed; the held send goes on, stores the record
 // after the request answered, and the proof presented again reads as spent.
 func TestASpentProofCreateItsRequestGaveUpOnWritesNothingLater(t *testing.T) {
+	t.Parallel()
 	client := setupPublishTestClient(t)
 	js, err := client.Conn.JetStream()
 	if err != nil {

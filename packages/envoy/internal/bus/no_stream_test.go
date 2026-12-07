@@ -55,6 +55,7 @@ func (s *scriptedWrite) streamGone(context.Context) bool {
 // The loop sends a write again after each "no response from stream" while the stream is there,
 // and returns the first other answer: here two such answers, then the write is taken.
 func TestAWriteNoStreamTookIsSentAgainUntilAStreamTakesIt(t *testing.T) {
+	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse, nats.ErrNoStreamResponse}}
 	value, err := sentAgainWhileNoStream(rowWait(t), write.send, write.streamGone)
 	if err != nil || value != 3 || write.sends != 3 || write.reads != 2 {
@@ -65,6 +66,7 @@ func TestAWriteNoStreamTookIsSentAgainUntilAStreamTakesIt(t *testing.T) {
 // The loop returns at once, without sending again or reading the stream, an answer that is not
 // "no response from stream": here a timeout, which may have reached a stream.
 func TestAWriteAnsweredOtherwiseIsSentOnce(t *testing.T) {
+	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrTimeout}}
 	if _, err := sentAgainWhileNoStream(rowWait(t), write.send, write.streamGone); !errors.Is(err, nats.ErrTimeout) || write.sends != 1 || write.reads != 0 {
 		t.Fatalf("a write that timed out = %v after %d sends and %d reads, want the timeout after one send and no read", err, write.sends, write.reads)
@@ -74,6 +76,7 @@ func TestAWriteAnsweredOtherwiseIsSentOnce(t *testing.T) {
 // The loop returns "no response from stream" at once when the stream is gone: sending again could
 // not reach it.
 func TestAWriteToAStreamFoundGoneIsSentOnce(t *testing.T) {
+	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse, nats.ErrNoStreamResponse}, gone: true}
 	if _, err := sentAgainWhileNoStream(rowWait(t), write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
 		t.Fatalf("a write to a stream found gone = %v after %d sends, want nats.ErrNoStreamResponse after one send", err, write.sends)
@@ -83,6 +86,7 @@ func TestAWriteToAStreamFoundGoneIsSentOnce(t *testing.T) {
 // When its context ends, the loop returns the last send's "no response from stream", not the
 // context's end: that answer says nothing was stored.
 func TestAWriteNoStreamTakesReturnsThatAnswerWhenItsContextEnds(t *testing.T) {
+	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -101,6 +105,7 @@ func (pastDeadline) Deadline() (time.Time, bool) { return time.Now().Add(-time.M
 // deadline rather than from the context's end: here a context past its deadline that has not
 // ended, after one "no response from stream".
 func TestAWriteNoStreamTookIsNotSentAgainPastItsDeadline(t *testing.T) {
+	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
 	ctx := pastDeadline{context.Background()}
 	if ctx.Err() != nil {
@@ -130,6 +135,7 @@ func (c *nearDeadline) Deadline() (time.Time, bool) {
 // The loop sends nothing again within noStreamMargin of its context's deadline: here 99 ms away,
 // before the pause, after one "no response from stream". A margin under 99 ms sends it again.
 func TestAWriteNoStreamTookIsNotSentAgainWithinTheMarginOfItsDeadline(t *testing.T) {
+	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
 	ctx := &nearDeadline{Context: context.Background()}
 	if _, err := sentAgainWhileNoStream(ctx, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
@@ -141,6 +147,7 @@ func TestAWriteNoStreamTookIsNotSentAgainWithinTheMarginOfItsDeadline(t *testing
 // it within noStreamMargin: here the deadline is an hour away when read before the pause and 99 ms
 // away when read after it.
 func TestAWriteNoStreamTookIsNotSentAgainWhenThePauseBringsItsDeadlineNear(t *testing.T) {
+	t.Parallel()
 	write := &scriptedWrite{script: []error{nats.ErrNoStreamResponse}}
 	ctx := &nearDeadline{Context: context.Background(), far: 1}
 	if _, err := sentAgainWhileNoStream(ctx, write.send, write.streamGone); !errors.Is(err, nats.ErrNoStreamResponse) || write.sends != 1 {
@@ -154,6 +161,7 @@ func TestAWriteNoStreamTookIsNotSentAgainWhenThePauseBringsItsDeadlineNear(t *te
 // The pause between two sends grows with each send and stops growing at 2 s: drawn at its top, it
 // is 50 ms after the first send, then 250 ms, 500 ms, 1 s, 2 s and 2 s.
 func TestThePauseBetweenSendsGrowsUpToTwoSeconds(t *testing.T) {
+	t.Parallel()
 	top := func(n int64) int64 { return n - 1 }
 	var got []time.Duration
 	for sent := 1; sent <= 6; sent++ {
@@ -221,6 +229,7 @@ func countedBucket(t *testing.T, bucket string) (KeyValue, *countedLegacy, nats.
 // again and stored: here the stream is deleted, and made again inside the first send that draws
 // that answer, before the handle reads it.
 func TestAPutNoStreamTookIsSentAgainOnceTheStreamIsThere(t *testing.T) {
+	t.Parallel()
 	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_put_test")
 	if err := js.DeleteStream("KV_" + config.Bucket); err != nil {
 		t.Fatalf("delete the bucket's stream: %v", err)
@@ -249,6 +258,7 @@ func TestAPutNoStreamTookIsSentAgainOnceTheStreamIsThere(t *testing.T) {
 // A put to a bucket whose stream is gone fails with nats.ErrNoStreamResponse after one send: the
 // read after the answer finds no stream.
 func TestAPutToABucketWhoseStreamIsGoneIsSentOnce(t *testing.T) {
+	t.Parallel()
 	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_gone_test")
 	if err := js.DeleteStream("KV_" + config.Bucket); err != nil {
 		t.Fatalf("delete the bucket's stream: %v", err)
@@ -294,6 +304,7 @@ func awaitMessagesSent(t *testing.T, conn *nats.Conn, before, n uint64, what str
 // drawn "no response from stream" (nats.go's three requests and the bus's read of the stream, four
 // messages), and the put, sent again, is stored.
 func TestABoundPutNoStreamTookIsSentAgainAndStored(t *testing.T) {
+	t.Parallel()
 	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_bound_put_test")
 	serve := keyUnserved(t, js, config)
 	before := legacy.conn.Stats().OutMsgs
@@ -324,6 +335,7 @@ func TestABoundPutNoStreamTookIsSentAgainAndStored(t *testing.T) {
 // given-up put has answered. The legacy handle's put went on sending after its caller gave up and
 // could land after that delete.
 func TestAPutWhoseCallerGaveUpLandsNothingAfterItsNextWrite(t *testing.T) {
+	t.Parallel()
 	kv, legacy, js, config := countedBucket(t, "envoy_no_stream_caller_test")
 	serve := keyUnserved(t, js, config)
 	caller, giveUp := context.WithCancel(context.Background())
@@ -356,6 +368,7 @@ func TestAPutWhoseCallerGaveUpLandsNothingAfterItsNextWrite(t *testing.T) {
 // answers that context's end, context.DeadlineExceeded, as PutWithin answers a context that has
 // ended. Without the margin it would go out and be stored.
 func TestAPutWhoseCallerHasLessThanTheMarginLeftSendsNothing(t *testing.T) {
+	t.Parallel()
 	kv, legacy, _, _ := countedBucket(t, "envoy_no_stream_margin_test")
 	before := legacy.conn.Stats().OutMsgs
 	_, err := kv.PutWithin(&nearDeadline{Context: context.Background()}, "key", []byte("value"))
@@ -371,6 +384,7 @@ func TestAPutWhoseCallerHasLessThanTheMarginLeftSendsNothing(t *testing.T) {
 // A write the stream refuses is not sent again: here an update at a revision the key has moved
 // past, which the stream answers with its conflict at once.
 func TestAConflictingUpdateIsSentOnce(t *testing.T) {
+	t.Parallel()
 	kv, legacy, _, _ := countedBucket(t, "envoy_no_stream_conflict_test")
 	first, err := kv.Put("key", []byte("one"))
 	if err != nil {
@@ -481,6 +495,7 @@ var offSubjectEnvelope = contracts.Envelope{
 // publish's context (Bounded), so a context that ended inside a send could answer that send with
 // its own end, a send that may have stored the message.
 func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *testing.T) {
+	t.Parallel()
 	client, counted, _ := offSubjectClient(t)
 	ctx, end := context.WithCancel(rowWait(t))
 	defer end()
@@ -502,6 +517,7 @@ func TestAStoredPublishNoStreamTakesSendsOneRequestEachSendAndStoresNothing(t *t
 // again and stored: here the stream is moved back onto the publish's subject inside the first send
 // that draws that answer.
 func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
+	t.Parallel()
 	client, counted, restore := offSubjectClient(t)
 	var restored error
 	counted.after = func(n int, err error) {
@@ -523,6 +539,7 @@ func TestAStoredPublishNoStreamTookIsSentAgainAndStored(t *testing.T) {
 // its context and without ErrUnacknowledged, after one send of one message: the read after the
 // answer finds no stream, so it is not sent again, and no send of it reached a stream.
 func TestAStoredPublishToAStreamThatIsGoneIsSentOnceAndStoresNothing(t *testing.T) {
+	t.Parallel()
 	client, counted, _ := offSubjectClient(t)
 	if err := client.JS().DeleteStream(Stream); err != nil {
 		t.Fatalf("delete the stream: %v", err)
@@ -586,6 +603,7 @@ func (c *afterReconnectDeadline) Deadline() (time.Time, bool) {
 // answer, nothing is sent again and nothing is stored. A rule read before the reconnect, while the
 // deadline was still an hour away, sends again and stores the message.
 func TestAStoredPublishIsNotSentAgainWhenItsReconnectBringsItsDeadlineNear(t *testing.T) {
+	t.Parallel()
 	client, err := ConnectOwningStream([]string{testnats.URL(t)}, WithKeepInterval(time.Hour))
 	if err != nil {
 		t.Fatalf("connect: %v", err)

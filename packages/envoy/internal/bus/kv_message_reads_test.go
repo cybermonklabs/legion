@@ -117,6 +117,7 @@ func TestAClientWithStreamMessageReadsReadsAndCreatesWithNoDirectGet(t *testing.
 // (createFromLeader), where nats.go's jetstream Create would read it with a direct get. The
 // control is a plain client's CreateWithin over a marker, which sends one.
 func TestABoundCreateOnAClientWithStreamMessageReadsSendsNoDirectGet(t *testing.T) {
+	t.Parallel()
 	const bucket = "kv_message_reads_bound"
 	const key = "ses_bound"
 	stream := "KV_" + bucket
@@ -256,6 +257,8 @@ func liveBucket(t *testing.T, bucket, key string) KeyValue {
 // read the server holds ends with the caller and the Create answers nats.ErrKeyExists. A read sent
 // with no context would run on its own 10 s.
 func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
+	// Not parallel: the marker read must start before the caller's 1 s deadline less
+	// noStreamMargin.
 	const key = "ses_live"
 	kv := liveBucket(t, "kv_marker_read_ctx", key)
 	gets := markerGetsOn(t, &kv, false)
@@ -287,6 +290,7 @@ func TestABoundCreatesMarkerReadTakesTheCallersContext(t *testing.T) {
 // binary's deadline. A read whose context kept the caller's deadline but not its cancel would run
 // on until that deadline.
 func TestABoundCreatesMarkerReadEndsWhenTheCallerCancels(t *testing.T) {
+	t.Parallel()
 	const key = "ses_live"
 	kv := liveBucket(t, "kv_marker_read_cancel", key)
 	gets := markerGetsOn(t, &kv, false)
@@ -320,6 +324,7 @@ func TestABoundCreatesMarkerReadEndsWhenTheCallerCancels(t *testing.T) {
 // holds its live value. A spent-proof create that answered a stored create here would report a
 // proof spent with nothing written.
 func TestABoundCreateWhoseMarkerReadFailsAnswersTheRefusedWrite(t *testing.T) {
+	t.Parallel()
 	const key = "ses_live"
 	kv := liveBucket(t, "kv_marker_read_fails", key)
 	gets := markerGetsOn(t, &kv, true)
@@ -345,6 +350,7 @@ func TestABoundCreateWhoseMarkerReadFailsAnswersTheRefusedWrite(t *testing.T) {
 // key stays deleted. A write over the marker sent with a context that does not end with the
 // caller's would store the value after the caller gave up.
 func TestABoundCreateWritesNothingOverAMarkerAfterItsCallerCancels(t *testing.T) {
+	t.Parallel()
 	const key = "ses_deleted"
 	kv := liveBucket(t, "kv_marker_write_cancel", key)
 	if err := kv.Delete(key); err != nil {
@@ -371,6 +377,7 @@ func TestABoundCreateWritesNothingOverAMarkerAfterItsCallerCancels(t *testing.T)
 // nothing: its first write must not go out. The Create answers the caller's context.Canceled and
 // the key stays absent.
 func TestABoundCreateByACancelledCallerWritesNothing(t *testing.T) {
+	t.Parallel()
 	const key = "ses_fresh"
 	kv := liveBucket(t, "kv_create_cancelled_caller", "ses_other")
 	caller, cancel := context.WithCancel(context.Background())
