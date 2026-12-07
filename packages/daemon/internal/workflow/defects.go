@@ -136,11 +136,14 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 // record.RequesterPerson) is refused DEFECT_REQUEST_OF_A_PERSON: only that person ends it with no
 // pull request, by setting the issue done. Otherwise the defect ends with the reason, and the
 // stored wait names the withdrawal once, in the version close-wait.md writes for it; in verifying
-// that is the close's own judgement (judgeCloseNoting), since a withdrawal is an event the close is
-// judged on again. That judgement reads the newest read, which the withdrawn reason held, and the
-// production check opens only at a read with no reason waiting (openCheckAtRead), so a withdrawal
-// in verifying also asks for a read of the checks now: without it the withdrawal of the last
-// defect left the issue waiting for whatever event read its checks next.
+// that is the close's own judgement (judgeCloseNoting), and on an open next change the change's
+// (judgeOpenChange), since a withdrawal is an event each is judged on again. Each judgement reads
+// the newest read, which the withdrawn reason held: the production check opens only at a read with
+// no reason waiting (openCheckAtRead), and the change ends with no pull request only at a fresh
+// read of its checks (changeResolved). So a withdrawal where the issue waits in verifying or its
+// next change is open also asks for a read of the checks now (askCloseRead), whose landing judges
+// the close or the change again (closeChecksRead): the withdrawal of the last reason waits for no
+// other event to read the checks.
 func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.DefectWithdrawal) (intake.Result, error) {
 	issue, refusal, err := e.defectIssue(ctx, tx, fact.Issue, "this withdrawal changed nothing")
 	if err != nil || refusal != nil {
@@ -190,7 +193,7 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 	}
 	if after, err := e.store.Issue(ctx, tx, issue.Key); err != nil {
 		return intake.Result{}, err
-	} else if after != nil && after.Phase == phase.Verifying {
+	} else if after != nil && (after.Phase == phase.Verifying || record.OnNextChange(*after)) {
 		if err := e.askCloseRead(ctx, tx, *after); err != nil {
 			return intake.Result{}, err
 		}

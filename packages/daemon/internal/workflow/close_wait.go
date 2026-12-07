@@ -850,6 +850,9 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 // counts after the entry with a basis naming no merge commit of the newest merge (Unread), and
 // each check Dispatch answers unknown because it could not place a result or could not make the
 // read (not_placed, read_failed). The earliest of their since sets the backoff (closeReadAgain).
+// Both judges that wait for a fresh read ask it of the wait they store: the close of an issue in
+// verifying (storeWait) and an open next change, which ends with no pull request only at a fresh
+// read (judgeOpenChange).
 func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) {
 	var since time.Time
 	found := false
@@ -1353,15 +1356,18 @@ func (e *Engine) architectsDoneSetBack(ctx context.Context, tx pgx.Tx, key, sess
 
 // verificationChanged is a version or an approval of an issue's document (intake.DispatchArtifact)
 // where that document is the Verification document the issue's newest read names
-// (dispatch.IssueResults.VerificationArtifactID) and the issue waits in verifying: a new version
-// can reword or add a check, and an approval can approve a rewording, so the checks are read again
-// (D9, D15). A version of close-wait.md, or of any other document, judges nothing.
+// (dispatch.IssueResults.VerificationArtifactID) and the issue waits in verifying or its next
+// change is open (record.OnNextChange): a new version can reword, add or drop a check, and an
+// approval can approve a rewording, so the checks are read again (D9, D15). On an open change that
+// read is what can resolve a check's reason the change carries, since the change ends with no pull
+// request only at a fresh read (changeResolved), which closeChecksRead takes to judgeOpenChange. A
+// version of close-wait.md, or of any other document, judges nothing.
 func (e *Engine) verificationChanged(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
 	if fact.Kind != intake.DispatchArtifactVersion && fact.Kind != intake.DispatchArtifactApproved {
 		return nil
 	}
 	issue, err := e.store.Issue(ctx, tx, fact.Key)
-	if err != nil || issue == nil || issue.Phase != phase.Verifying {
+	if err != nil || issue == nil || issue.Phase != phase.Verifying && !record.OnNextChange(*issue) {
 		return err
 	}
 	read, err := e.store.NewestCheckRead(ctx, tx, issue.Key)
