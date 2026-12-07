@@ -8,8 +8,14 @@ import {
 
 import { ApiError } from "./client";
 import { heldAfterSearchTimeout } from "./query-client";
-import { fetchOutComposesAfterNow, readFetchMeta, retargetFetchOut } from "./read-purpose";
-import type { ReadOrigin } from "./request-context";
+import {
+  callerRead,
+  fetchOutComposesAfterNow,
+  promoteFetchOut,
+  readFetchMeta,
+  retargetFetchOut,
+} from "./read-purpose";
+import type { ReadOrigin, ReadRequestContext } from "./request-context";
 
 /** Whether a query is owned by a live socket subscription (a delivery view) rather than refreshed
  *  by events. */
@@ -35,11 +41,11 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * (`ownQuery`). It never cancels a request, and it fetches one query at most once a second:
  *
  * - an inactive query is marked stale only, and fetches when something mounts it; a query an
- *   owner holds, which no enabled observer renders, fetches only when its owner reads it; a
- *   static query, and a search whose last answer was that it ran past the server's bound
- *   (`heldAfterSearchTimeout` in `api/query-client.ts`), is marked stale only, and is never
- *   fetched here, so such a search is never sent again on its own and fetches when the reader
- *   asks for it again;
+ *   owner holds, which no enabled observer renders, fetches only when its owner reads it or opens
+ *   its view (`QueryOwner`); a static query, and a search whose last answer was that it ran past
+ *   the server's bound (`heldAfterSearchTimeout` in `api/query-client.ts`), is marked stale only,
+ *   and is never fetched here, so such a search is never sent again on its own and fetches when
+ *   the reader asks for it again;
  * - a query already fetching is fetched again once that fetch settles, so the answer composed
  *   after the event is the one shown, and the response already on its way is never discarded;
  *   but a recovery read out that has composed nothing of its answer yet answers a targeted
@@ -57,21 +63,25 @@ export function answeredNotFound(query: Pick<Query, "state">): boolean {
  * one this scheduler starts, a mount's, a mutation's - pays it. The live-owned queries
  * (`meta.live`, `api/live-socket.ts`) are never touched: their subscription keeps them current.
  *
- * Every fetch it starts is a background read (`api/read-purpose.ts`), and says so in TanStack's
- * fetch metadata with where its debt came from: `recovery` for the whole-cache refresh after an
- * incomplete replay, `targeted` for every other refresh - an event's targets, an owner's read -
- * and for a query that owes both when its fetch starts. A targeted refresh that finds a recovery
- * read of the query out moves that read to `targeted` (`retargetFetchOut`), so what is left of it
- * waits for the background budget before the replay's backlog. Where that read has composed
- * nothing of its answer yet - it still waits for its start, say - its answer is composed after the
- * refresh was asked, so it pays the refresh and no fetch follows it. A recovery fetch the network
- * paused as it started has no read yet. The refresh marks it, so it waits as a targeted read once
- * the network returns. It pays nothing, since it may be given up before it runs, so a fetch
- * follows it. A target that tests the answer (`RefreshTarget.when`) of a query whose fetch out
- * composes its whole answer after the refresh was asked (`fetchOutComposesAfterNow`) tests the
- * query's data at the refresh, as for an idle query. Accepted, the query is refreshed as any
- * target's is, which moves that fetch. Rejected, it is left alone and owes nothing, since that
- * fetch's answer is composed after the refresh anyway.
+ * Every fetch it starts says in TanStack's fetch metadata what it reads for
+ * (`api/read-purpose.ts`). It is a background read, with where its debt came from: `recovery` for
+ * the whole-cache refresh after an incomplete replay, `targeted` for every other refresh - an
+ * event's targets, an owner's read - and for a query that owes both when its fetch starts. A fetch
+ * that an owner's view opens on a query that holds no data is not (`QueryOwner.open`): the person
+ * who opened the view waits on it, so it takes the read of the call that opened the view
+ * (`callerRead`), and a background read of the query out is promoted (`promoteFetchOut`). The
+ * owner's later reads, made while the query holds data, are background reads. A targeted refresh
+ * that finds a recovery read of the query out moves that read to `targeted` (`retargetFetchOut`),
+ * so what is left of it waits for the background budget before the replay's backlog. Where that
+ * read has composed nothing of its answer yet - it still waits for its start, say - its answer is
+ * composed after the refresh was asked, so it pays the refresh and no fetch follows it. A recovery
+ * fetch the network paused as it started has no read yet. The refresh marks it, so it waits as a
+ * targeted read once the network returns. It pays nothing, since it may be given up before it
+ * runs, so a fetch follows it. A target that tests the answer (`RefreshTarget.when`) of a query
+ * whose fetch out composes its whole answer after the refresh was asked
+ * (`fetchOutComposesAfterNow`) tests the query's data at the refresh, as for an idle query.
+ * Accepted, the query is refreshed as any target's is, which moves that fetch. Rejected, it is
+ * left alone and owes nothing, since that fetch's answer is composed after the refresh anyway.
  */
 
 /** The shortest gap between the starts of two fetches of one query that this scheduler starts. */
@@ -108,17 +118,18 @@ interface DeferredCheck {
 }
 
 // Per QueryClient, keyed by query hash: when each query's last fetch began (from the cache's
-// `fetch` action), the moment each owed refresh was asked for and where it came from, the timer
-// that will start a refresh the interval holds back, and the checks waiting for the response of a
-// fetch that is out (a first load or a refetch) to land. Every entry of a hash leaves when its
-// query is removed, but for `owners`, the refresh listeners of each `ownQuery` owner, which their
-// owners remove. `unhold` is the subscription to `focusManager` held while the hidden page holds a
-// fetch back, and only then, so no client stays subscribed to the page's visibility once it owes
-// nothing.
+// `fetch` action), the moment each owed refresh was asked for and where it came from, the read an
+// owner's view asked it for as it opened (`QueryOwner.open`), the timer that will start a refresh
+// the interval holds back, and the checks waiting for the response of a fetch that is out (a first
+// load or a refetch) to land. Every entry of a hash leaves when its query is removed, but for
+// `owners`, the refresh listeners of each `ownQuery` owner, which their owners remove. `unhold` is
+// the subscription to `focusManager` held while the hidden page holds a fetch back, and only then,
+// so no client stays subscribed to the page's visibility once it owes nothing.
 interface SchedulerState {
   readonly started: Map<string, number>;
   readonly owed: Map<string, number>;
   readonly origins: Map<string, ReadOrigin>;
+  readonly opened: Map<string, ReadRequestContext>;
   readonly timers: Map<string, number>;
   readonly deferred: Map<string, DeferredCheck>;
   readonly owners: Map<string, Set<() => void>>;
@@ -134,6 +145,7 @@ function schedulerFor(queryClient: QueryClient): SchedulerState {
   }
   const state: SchedulerState = {
     deferred: new Map(),
+    opened: new Map(),
     origins: new Map(),
     owed: new Map(),
     owners: new Map(),
@@ -206,8 +218,15 @@ export function trackQueryFetches(queryClient: QueryClient): void {
 /** An owner's hold on one query (`ownQuery`). */
 export interface QueryOwner {
   /** Asks for a fetch begun from now, under the scheduler's rules: now, when the fetch out
-   *  settles, or when the second since the last fetch began ends. It announces no refresh. */
+   *  settles, or when the second since the last fetch began ends. It announces no refresh. The
+   *  fetch is a background read. */
   readonly read: () => void;
+  /** Asks for that fetch as `read` does, as the owner's view opens and draws the query. While the
+   *  query holds no data, the person who opened the view waits on it. So the fetch takes the read
+   *  of the call that opened the view (`callerRead`), and a background read of the query out is
+   *  promoted (`promoteFetchOut`), where the query still holds no data as that fetch starts. Where
+   *  the query holds data by then, the fetch is a background read, as `read`'s is. */
+  readonly open: () => void;
   /** Lets the query go, once: no listener call after it, and a read it asked for that is still
    *  waiting is dropped, unless another owner still holds the query or an enabled observer
    *  renders it. Its holder calls `read` no more after it, as the Steps tab clears its timers in
@@ -220,9 +239,9 @@ export interface QueryOwner {
  * `stop`. `onRefresh` runs each time a refresh reaches the query - a target naming it exactly or
  * by a prefix, or a refresh of the whole cache - which the query's state cannot tell the owner: a
  * query already marked stale takes the mark again with no change to announce. The refresh itself
- * fetches nothing for a query no enabled observer renders; the owner's `read` does, through the
- * same rules as every other fetch this scheduler starts, so its reads too never cancel a request
- * and come at most once a second. The Steps tab's catch-up is that owner
+ * fetches nothing for a query no enabled observer renders; the owner's `read` and `open` do,
+ * through the same rules as every other fetch this scheduler starts, so its reads too never cancel
+ * a request and come at most once a second. The Steps tab's catch-up is that owner
  * (`features/steps/StepsTab.tsx`).
  */
 export function ownQuery(
@@ -237,13 +256,19 @@ export function ownQuery(
   // A listener of this hold's own, so two holds that pass one function stay two.
   const listener = () => onRefresh();
   owners.add(listener);
+  const read = () => {
+    const requestedAt = Date.now();
+    state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
+    state.origins.set(hash, "targeted");
+    drive(state, queryClient, hash);
+  };
   return {
-    read: () => {
-      const requestedAt = Date.now();
-      state.owed.set(hash, Math.max(state.owed.get(hash) ?? requestedAt, requestedAt));
-      state.origins.set(hash, "targeted");
-      drive(state, queryClient, hash);
+    open: () => {
+      const caller = callerRead(queryClient);
+      if (caller.purpose !== "background") state.opened.set(hash, caller);
+      read();
     },
+    read,
     stop: () => {
       owners.delete(listener);
       if (owners.size === 0) {
@@ -287,15 +312,20 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
     forgive(state, hash);
     return;
   }
+  // While the query holds no data, the person who opened an owner's view waits on its fetch
+  // (`QueryOwner.open`).
+  const opened = query.state.data === undefined ? state.opened.get(hash) : undefined;
   if (query.state.fetchStatus !== "idle") {
     // In flight: the cache subscription drives it again when it settles. A targeted refresh moves
     // a recovery read out to `targeted`, so what is left of it waits for the budget before the
     // replay's backlog. Where that read has composed nothing of its answer yet, its answer is
     // composed after the request and pays it (`retargetFetchOut`). A recovery fetch the network
-    // paused before its read was decided is marked to be decided as moved, and pays nothing.
+    // paused before its read was decided is marked to be decided as moved, and pays nothing. A
+    // person who waits on the fetch out has it promoted, so it waits for no budget.
     if (state.origins.get(hash) === "targeted" && retargetFetchOut(queryClient, query)) {
       forgive(state, hash);
     }
+    if (opened !== undefined) promoteFetchOut(queryClient, query);
     return;
   }
   if (state.timers.has(hash)) {
@@ -338,7 +368,7 @@ function drive(state: SchedulerState, queryClient: QueryClient, hash: string): v
   void query
     .fetch(undefined, {
       cancelRefetch: false,
-      meta: readFetchMeta({ origin, purpose: "background" }),
+      meta: readFetchMeta(opened ?? { origin, purpose: "background" }),
     })
     .catch(() => undefined);
 }
@@ -367,6 +397,7 @@ function holdUntilShown(state: SchedulerState, queryClient: QueryClient): void {
 function forgive(state: SchedulerState, hash: string): void {
   state.owed.delete(hash);
   state.origins.delete(hash);
+  state.opened.delete(hash);
   if (state.owed.size === 0 && state.unhold !== undefined) {
     state.unhold();
     state.unhold = undefined;

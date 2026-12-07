@@ -1,9 +1,12 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts";
 import { type QueryClient, QueryObserver } from "@tanstack/react-query";
+import { http } from "msw";
 
 import { jump, onFakeClock, settle, tick } from "../../__tests__/fake-clock";
+import { answerRequests } from "../../__tests__/network";
 import { api } from "../../__tests__/shared-api";
+import { type Admission, backgroundAdmission } from "../../api/background-admission";
 import { DispatchQueryClient } from "../../api/query-client";
 import type { HandoffBodies } from "../../api/types";
 import { HandoffBodyLoader, handoffBodyKey, handoffBodyQuery } from "./handoff-body-loader";
@@ -367,6 +370,58 @@ describe("the loader asks as its table says", () => {
       expect(asked, "a body let go was asked for again with no entry drawn").toHaveLength(1);
       loader.band(["h1", "h2"]);
       expect(idsOf(1)).toEqual(["h1", "h2"]);
+    });
+  });
+
+  // The ids past one request's limit, and those an answer leaves, are of fields drawn open within
+  // one screen of Details' view, since the band holds no other. Each shows its loading line until
+  // its body comes, and the person who drew it open waits on it. So the request sent for them two
+  // seconds after the answer is drawn is the person's read, which waits for no budget of
+  // background starts. Here that budget hands out none, as where the browser's storage refused
+  // it: the request goes at once all the same, and the bodies it brings are held for the fields.
+  test("B16: with a budget that hands out no start, the ids past 20 are asked for two seconds after the answer is drawn, as the person's read, and held", async () => {
+    const sent: { readonly ids: readonly string[]; readonly read: string | null }[] = [];
+    answerRequests(
+      http.get(`/api/v1/issues/${KEY}/handoffs/bodies`, ({ request }) => {
+        const ids = new URL(request.url).searchParams.get("ids")?.split(",") ?? [];
+        sent.push({ ids, read: request.headers.get("Dispatch-Web-Read") });
+        return Response.json({
+          bodies: ids.map((id) => ({ body: bodyOf(id), id })),
+          left: [],
+        } satisfies HandoffBodies);
+      })
+    );
+    let waited = 0;
+    const admit = spyOn(backgroundAdmission, "admit").mockImplementation(({ signal }) => {
+      waited += 1;
+      const { promise, reject } = Promise.withResolvers<Admission>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    });
+    const client = new DispatchQueryClient();
+    const loader = new HandoffBodyLoader(KEY, client);
+    const held = (id: string) => client.getQueryData(handoffBodyKey(id)) !== undefined;
+    await onFakeClock(async () => {
+      try {
+        loader.band(handoffIds(25));
+        loader.landed();
+        await tick(0);
+        expect(handoffIds(HANDOFF_BODIES_MAX_IDS).every(held)).toBe(true);
+        loader.drawn();
+        await tick(2_100);
+        expect({ sent, waited }).toEqual({
+          sent: [
+            { ids: handoffIds(HANDOFF_BODIES_MAX_IDS), read: "interactive" },
+            { ids: handoffIds(5, 21), read: "interactive" },
+          ],
+          waited: 0,
+        });
+        expect(handoffIds(5, 21).filter((id) => !held(id))).toEqual([]);
+      } finally {
+        loader.close();
+        admit.mockRestore();
+        client.clear();
+      }
     });
   });
 });

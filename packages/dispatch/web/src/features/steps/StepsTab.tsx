@@ -373,7 +373,9 @@ const CATCH_UP_READS_MS = [2_000, 5_000, 15_000, 45_000, 120_000, 300_000] as co
  * shown, or a hidden page, reads nothing and holds no timer. Each read is asked of the event
  * refresh's scheduler, which holds the read while the tab is shown (`ownQuery` in
  * `api/query-refresh.ts`): a read never cancels one already out, and the tab reads at most once a
- * second, however its starts and the feed's batches fall.
+ * second, however its starts and the feed's batches fall. The read at once as the tab or the page
+ * is shown opens the view (`QueryOwner.open`): while the query holds no steps, the person waits on
+ * that read, so it is theirs. Every other read is a background read.
  */
 export function useCatchUp(issueKey: string, shown: boolean): void {
   const queryClient = useQueryClient();
@@ -389,13 +391,15 @@ export function useCatchUp(issueKey: string, shown: boolean): void {
         window.clearTimeout(timer);
       }
     };
-    const start = () => {
+    const start = (readNow: () => void) => {
       stop();
-      owner.read();
+      readNow();
       timers = CATCH_UP_READS_MS.map((ms) => window.setTimeout(owner.read, ms));
     };
-    const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, start);
-    start();
+    const owner = ownQuery(queryClient, issueStepsQuery(issueKey).queryKey, () =>
+      start(owner.read)
+    );
+    start(owner.open);
     return () => {
       owner.stop();
       stop();

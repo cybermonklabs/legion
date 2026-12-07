@@ -30,7 +30,7 @@ import {
 } from "../../api/client";
 import { artifactBlocksQuery, issueAsksQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import { readerOf, readInBackground } from "../../api/read-purpose";
+import { readerOf } from "../../api/read-purpose";
 import type {
   Artifact,
   Ask,
@@ -996,9 +996,10 @@ export function ProofDocument({
     // A blocked admission waits for the next successful read of the text, which a repair upload
     // or a rebuild brings about, and is admitted again (`readmitRef`). An admission that found
     // content this build cannot read yet reads the text again on its own timer instead, as does
-    // one whose socket the server refused: a read no one asked for at that moment, so the timer's
-    // admission reads in the background (`readInBackground`), where the mount's and a
-    // re-admission's read are a person's, as every `fetchQuery` of the app is by default.
+    // one whose socket the server refused. The person who has the document open waits on that
+    // read, under "connecting" or the block, since the editor opens only once it succeeds. So the
+    // timer's admission is a person's read, as the mount's and a re-admission's are, and as every
+    // `fetchQuery` of the app is by default.
     const admit = () => {
       const textRead = queryClient
         .fetchQuery({ ...liveTextQueryOptions(artifact.id), staleTime: 0 })
@@ -1039,7 +1040,7 @@ export function ProofDocument({
             );
             const delay = SCHEMA_REFUSAL_DELAYS_MS[newerReads] ?? NEWER_CONTENT_RELOAD_MS;
             newerReads += 1;
-            refusalTimer = window.setTimeout(() => readInBackground(queryClient, admit), delay);
+            refusalTimer = window.setTimeout(admit, delay);
             return;
           }
           if (block !== undefined) {
@@ -1081,7 +1082,7 @@ export function ProofDocument({
                 return;
               }
               setConnection("connecting");
-              refusalTimer = window.setTimeout(() => readInBackground(queryClient, admit), delay);
+              refusalTimer = window.setTimeout(admit, delay);
             },
             onStatus: (status) => {
               if (!failed) {

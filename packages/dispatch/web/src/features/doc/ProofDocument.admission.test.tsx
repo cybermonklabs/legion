@@ -19,7 +19,8 @@ import {
 import { api } from "../../__tests__/shared-api";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, NetworkError } from "../../api/client";
+import { ApiError, createApiClient, NetworkError, type ReadAdmission } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { ArtifactText } from "../../api/types";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
@@ -514,6 +515,91 @@ test("ProofDocument shows content this build cannot show yet without a replace d
     getArtifactText.mockRestore();
   }
 });
+
+/** A page whose budget of background starts hands out none, as where the browser's storage
+ *  refused it: each background attempt waits until its read lets it go. Its query client answers
+ *  each read of the document's text with `text`, and keeps what each named itself for
+ *  (`Dispatch-Web-Read`) in `named`. Every other read goes to the network this file answers. */
+function budgetlessTextReads(text: () => Response) {
+  const named: (string | null)[] = [];
+  const admitsNothing: ReadAdmission = {
+    admit: ({ signal }) => {
+      const { promise, reject } = Promise.withResolvers<never>();
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+      return promise;
+    },
+  };
+  const queryClient = new DispatchQueryClient({
+    api: createApiClient(
+      (input, init) => {
+        const path = new URL(String(input), location.href).pathname;
+        if (path !== `/api/v1/artifacts/${artifact.id}/text`) return fetch(input, init);
+        named.push(new Headers(init?.headers).get("Dispatch-Web-Read"));
+        return Promise.resolve(text());
+      },
+      undefined,
+      undefined,
+      "initial",
+      admitsNothing
+    ),
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  return { named, queryClient };
+}
+
+// A re-admission the page's own timer starts - after a socket the server refused as outside the
+// Proof schema, or after a read that found content this build cannot read yet - reads the text
+// again, and the editor opens only once that read succeeds. The person who has the document open
+// waits on it, so it is their read, which waits for no budget of background starts. Here that
+// budget hands out none, as where the browser's storage refused it: the read goes at once as the
+// person's, and the editor opens.
+test.each([
+  "a socket the server refused",
+  "a read that found content this build cannot read yet",
+] as const)(
+  "a re-admission after %s reads the text as the person's past a budget that hands out none, and the editor opens",
+  async (cause) => {
+    let newer = cause === "a read that found content this build cannot read yet";
+    const reads = budgetlessTextReads(() => {
+      if (newer) {
+        newer = false;
+        return Response.json(
+          {
+            code: "DOC_NEWER_CONTENT",
+            error:
+              "this Dispatch process's build cannot read an element of this document. Try again in one minute.",
+          },
+          { status: 409 }
+        );
+      }
+      return Response.json({
+        markdown: "The live document",
+        token: "sha256:live-document",
+        unsettled: false,
+        version: 1,
+      } satisfies ArtifactText);
+    });
+    const { callbacks, connections, editors, refuse, sync, view } = renderProofDocument({
+      queryClient: reads.queryClient,
+    });
+    const admissions = cause === "a socket the server refused" ? 2 : 1;
+    try {
+      if (cause === "a socket the server refused") {
+        await sync();
+        await waitFor(() => expect(editors).toHaveLength(1));
+        act(() => refuse());
+      }
+      await waitFor(() => expect(connections).toHaveLength(admissions));
+      act(() => callbacks.at(-1)?.onSynced());
+      await waitFor(() => expect(editors).toHaveLength(admissions));
+      expect(editors.at(-1)?.destroyed).toBe(false);
+      expect(reads.named).toEqual(["interactive", "interactive"]);
+    } finally {
+      view.unmount();
+      reads.queryClient.clear();
+    }
+  }
+);
 
 // A reading column (the Inbox's) is not the document's page: it offers no repair and no rebuild,
 // because a reader beside a list of questions has not come to mend a document. Each blocked

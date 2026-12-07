@@ -2,7 +2,7 @@ import { HANDOFF_BODIES_MAX_IDS } from "@legion/contracts/dispatch-api-constants
 import { type QueryClient, queryOptions, skipToken } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
-import { BACKGROUND_READ, INTERACTIVE_READ } from "../../api/read-purpose";
+import { INTERACTIVE_READ } from "../../api/read-purpose";
 import type { ReadRequestContext } from "../../api/request-context";
 import type { HandoffBodies, HandoffBody } from "../../api/types";
 
@@ -56,8 +56,10 @@ type Standing = "queued" | "out" | "waiting";
  * Each request names what it is for. What the reader does - opening Details, which lands the
  * history, scrolling it, which moves the band, a Retry - makes a person's read
  * (`INTERACTIVE_READ`), and so does the request that follows an answer, which asks for what
- * those queued while the one before it was out. The ids left over that `LEFT_WAIT_MS` asks for
- * once an answer is drawn are asked for by a timer no one set going: a background read.
+ * those queued while the one before it was out. So does the request `LEFT_WAIT_MS` sends once an
+ * answer is drawn, though a timer sends it. Every id it asks for is of fields drawn open within
+ * one screen of Details' view, since the band holds no other. Each of those fields shows its
+ * loading line until the body comes, and the person who drew them open waits on it.
  *
  * A body is kept in the query cache under `handoffBodyKey` while an entry draws it and for the
  * cache's 5 minutes after (`handoffBodyQuery`), and a version never changes once written, so a
@@ -121,7 +123,7 @@ export class HandoffBodyLoader {
     if (this.#timer !== undefined || ![...this.#standing.values()].includes("waiting")) return;
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
-      this.#askLeft(BACKGROUND_READ);
+      this.#askLeft(INTERACTIVE_READ);
     }, LEFT_WAIT_MS);
   }
 
