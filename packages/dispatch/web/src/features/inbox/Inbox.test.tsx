@@ -2808,7 +2808,7 @@ async function ownSendThrough(
           threadRows = [];
         } else if (step === "land") {
           served = served.map((row) =>
-            row.id === sent ? { ...row, opened_event_id: row.opened_event_id + 1 } : row
+            row.id === sent ? { ...row, opened_event_id: (row.opened_event_id ?? 0) + 1 } : row
           );
         }
         // A read adopted later: the pointer travels over the list from before the read answers
@@ -14281,10 +14281,7 @@ function openDismissed(
     const answer = threadsAnswer(held[index] ?? []);
     return index + 1 < held.length ? { ...answer, next_cursor: `page-${index + 1}` } : answer;
   });
-  const reads = [
-    mockIssueReads(),
-    spyOn(api, "listComments").mockResolvedValue([]),
-  ];
+  const reads = [mockIssueReads(), spyOn(api, "listComments").mockResolvedValue([])];
   const client = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });

@@ -192,7 +192,7 @@ async function answerWithEnter(
     } else {
       await user.click(await view.findByRole("radio", { name: "Ship" }));
     }
-    if (listed) expect(queryClient.getQueryData(inboxQuery().queryKey)).toEqual([row]);
+    if (listed) expect(queryClient.getQueryData<InboxRow[]>(inboxQuery().queryKey)).toEqual([row]);
     const send = view.getByRole("button", { name: "Answer" }) as HTMLButtonElement;
     act(() => send.focus());
     await user.keyboard("{Enter}");
@@ -667,13 +667,10 @@ test("an Inbox Reply remounted during its POST says Replying until the write suc
     const commits = recordCommits<null>(() =>
       button?.isConnected ? (button.textContent ?? "") : ""
     );
-    const { reads, setReplyVisible, threadRead, view } = renderInboxReply(
-      (_issue, input) => {
-        sent.push(input);
-        return post.promise;
-      },
-      commits.Recorded
-    );
+    const { reads, setReplyVisible, threadRead, view } = renderInboxReply((_issue, input) => {
+      sent.push(input);
+      return post.promise;
+    }, commits.Recorded);
     try {
       await tick(20);
       const originalField = view.getByRole("textbox", { name: "Reply" });

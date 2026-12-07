@@ -901,13 +901,12 @@ test("an Agent reply waits through early removal on a phone and refreshes its co
   });
   let served = [first, next];
   spy("whoAmI", { event_head: "0", kind: "user", login: "alice" });
-  spy("getCredentialPending", { pending: [] });
-  spy("listAgents", [session]);
+  const views = listed([session]);
+  views.inbox.serve([]);
   const listAgentMessages = spyOn(api, "listAgentMessages").mockResolvedValue([
     { message: message("message-1", "Question one"), replies: [] },
     { message: message("message-2", "Question two"), replies: [] },
   ]);
-  const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
   const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => ({
     as_of: "2026-10-12T01:00:00Z",
     limit: 200,
@@ -917,7 +916,7 @@ test("an Agent reply waits through early removal on a phone and refreshes its co
   }));
   const sent = Promise.withResolvers<Message>();
   const createAgentMessage = spyOn(api, "createAgentMessage").mockReturnValue(sent.promise);
-  restores.push(getInbox, listAgentMessages, listMyReplies, createAgentMessage);
+  restores.push(listAgentMessages, listMyReplies, createAgentMessage);
   const { queryClient, unmount } = renderInbox();
   const invalidate = spyOn(queryClient, "invalidateQueries");
   const user = userEvent.setup();
@@ -957,7 +956,7 @@ test("an Agent reply waits through early removal on a phone and refreshes its co
     );
     expect(screen.queryByText("This item left your Inbox.")).not.toBeInTheDocument();
     expect(rowIds()).toEqual(["agent:message-2"]);
-    expect(getInbox).toHaveBeenCalledTimes(1);
+    expect(views.inbox.frames(), "the view's one snapshot").toBe(1);
     expect(inboxThreadReads()).toBe(3); // Initial read, live read, and the write's own read.
     expect(
       invalidate.mock.calls.filter(
