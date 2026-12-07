@@ -42,9 +42,10 @@ import (
 
 // encodeAnswer is the authorization response the server reads for req, signed by issuer: the
 // verdict admit settles, placed in the global account, signed, as answer runs them, for a test
-// that holds a decision and no running service.
-func encodeAnswer(issuer nkeys.KeyPair, req Request, decision Decision, refusal error) (string, error) {
-	user, refused := admit(config.GlobalNATSAccount, req, decision, asRefusal(refusal))
+// that holds a decision and no running service. anchor stands for the moment the answerer reads
+// before it settles a request, from which admit counts the user's life (userLife).
+func encodeAnswer(issuer nkeys.KeyPair, req Request, anchor time.Time, decision Decision, refusal error) (string, error) {
+	user, refused := admit(config.GlobalNATSAccount, req, anchor, decision, asRefusal(refusal))
 	return sign(issuer, req, user, refused)
 }
 
@@ -850,9 +851,10 @@ func TestAFailureOfTheServiceIsRefusedNamingNothingOfIt(t *testing.T) {
 	require.Nil(t, asRefusal(nil))
 }
 
-// The user the service answers with expires when the credential it was issued for does, read
-// from the encoded answer the server decodes: a session's token's expiry and a service's
-// platform token's.
+// The user the service answers with expires when the credential it was issued for does, read from
+// the encoded answer the server decodes: a session's token's expiry and a service's platform
+// token's. Each credential here expires inside the 900 seconds every user is held to; a longer one
+// is cut there (TestEveryAdmittedUserExpiresWithin900Seconds).
 func TestTheUserExpiresWithItsCredential(t *testing.T) {
 	t.Parallel()
 	issuer, err := nkeys.CreateAccount()
@@ -868,20 +870,20 @@ func TestTheUserExpiresWithItsCredential(t *testing.T) {
 
 	now := time.Now()
 	a := newSession(t, "ses_a", 7*time.Minute)
-	tokens := map[string]platformToken{"daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(40 * time.Minute)}}
+	tokens := map[string]platformToken{"daemon-token": {account: daemonAccount, issued: now, expiry: now.Add(12 * time.Minute)}}
 	deps := Deps{Introspect: introspector(a), ServiceToken: serviceTokens(tokens)}
 	for name, row := range map[string]struct {
 		req    Request
 		expiry int64
 	}{
 		"session": {a.request(t, "nonce"), a.answer.ExpiresAt},
-		"service": {serviceRequest("daemon-token"), now.Add(40 * time.Minute).Unix()},
+		"service": {serviceRequest("daemon-token"), now.Add(12 * time.Minute).Unix()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			row.req.UserNkey, row.req.ServerID = userKey, serverID
 			decision, err := Decide(t.Context(), deps, exampleServices, row.req)
 			require.NoError(t, err)
-			encoded, err := encodeAnswer(issuer, row.req, decision, nil)
+			encoded, err := encodeAnswer(issuer, row.req, now, decision, nil)
 			require.NoError(t, err)
 			response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 			require.NoError(t, err)
@@ -942,14 +944,15 @@ func TestAGrantNamingASystemSubjectIsRefused(t *testing.T) {
 		{"control: the same grant without one", []string{"_INBOX.>"}, ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
+			now := time.Now()
 			grant := natsgrant.Permissions{Publish: []string{"_INBOX.>"}, Subscribe: row.subscribe}
-			encoded, err := encodeAnswer(issuer, Request{UserNkey: userKey, ServerID: "NSERVER"},
-				Decision{Name: "session/ses_a", Grant: grant, Expires: time.Now().Add(time.Hour)}, nil)
+			encoded, err := encodeAnswer(issuer, Request{UserNkey: userKey, ServerID: "NSERVER"}, now,
+				Decision{Name: "session/ses_a", Grant: grant, Expires: now.Add(time.Hour)}, nil)
 			require.NoError(t, err)
 			response, err := jwt.DecodeAuthorizationResponseClaims(encoded)
 			require.NoError(t, err)
 			require.Equal(t, row.refusal, response.Error)
-			_, refused := admit(config.GlobalNATSAccount, Request{UserNkey: userKey}, Decision{Grant: grant}, nil)
+			_, refused := admit(config.GlobalNATSAccount, Request{UserNkey: userKey}, now, Decision{Grant: grant, Expires: now.Add(time.Hour)}, nil)
 			if row.refusal != "" {
 				require.Empty(t, response.Jwt, "a user was encoded for a grant naming a system subject")
 				require.NotNil(t, refused)

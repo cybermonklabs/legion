@@ -111,7 +111,9 @@ type Decision struct {
 	Name string
 	// Grant is what the user may publish and subscribe.
 	Grant natsgrant.Permissions
-	// Expires is when the user expires: when the credential it was issued for does.
+	// Expires is the latest the user may expire: when the credential it was issued for does, or
+	// sooner where the decision cuts it (a session's not-held deadline, operatorLife). admit cuts it
+	// again, to userLife after the decision began.
 	Expires time.Time
 }
 
@@ -286,8 +288,8 @@ func decideOperator(ctx context.Context, deps Deps, entry config.NATSService, ex
 // Postgres nothing. A session's answer is held to its deadline once more after that read, the
 // last step of its decision that can wait (answerDeadline): an answer that ran out while the row
 // was read admits nobody, since the decision's 1.5 s budget is longer than an answer of one
-// second holds. The grant it answers is not yet checked: every answer passes the guard in admit
-// (callout.go), whatever decided it.
+// second holds. The grant it answers is not yet checked, nor its user's life bounded: every answer
+// passes the guard and the cap of userLife in admit (callout.go), whatever decided it.
 func Decide(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	switch credentialKind(req) {
 	case credentialSession:

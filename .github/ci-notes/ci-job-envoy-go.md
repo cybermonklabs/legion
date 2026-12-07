@@ -91,9 +91,11 @@ hub's own reconcile on the nats:2.15.3-alpine image the clustered hub runs.
 The others are a session consumer's own messages behind other sessions' traffic on testnats.HubImage,
 the listener's refusal of nats:2.10 (natsversion), and that refusal's control: on 2.10,
 stepped past, the consumer loses its old-form message.
-internal/cipher/natscallout has one too: that testnats.HubImage (2.15.3) lets a user with an empty publish allow list
+internal/cipher/natscallout has two: that testnats.HubImage (2.15.3) lets a user with an empty publish allow list
 publish anywhere, the fail-open its guard refuses, so the guard is shown able to fail
-on the server production runs.
+on the server production runs; and that the hub accepts a service whose platform token lives
+3,660 seconds with a user that expires 900 seconds after its decision began, read off the hub's
+own authorization exchange, since the hub gives no reading of an admitted user's expiry.
 natsgrant and cmd/listener have the edge listener's: the
 server refuses the edge's user a Dispatch event, and the edge listener starts, relays a
 send and is reached by a role message through a shared listener under its rendered grant,
