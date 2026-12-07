@@ -4,7 +4,7 @@
 /// Each step records itself in `taken`, so a trace says what the replay must drive: the action and its
 /// arguments. Each state also records `rankControl`, the replay's rank control (merge_window.qnt, rankControlOf;
 /// Verification v33, c-sequence): the model's verdicts under the window's code's rank until INFRA-6648's change to
-/// CompareRank, and under the two rules between it and the model's, on the facts an evaluation of the state before
+/// CompareRank, and under the three rules between it and the model's, on the facts an evaluation of the state before
 /// posts, and at the start on the start's facts.
 /// A module that imports this one runs SCRIPT in order (`scripted`), or samples every step the replay drives
 /// (`sampled`), a GitHub event delivered or lost as the model allows.
@@ -23,6 +23,20 @@ module windowActions {
   pure val started: Taken = { kind: "init", n: 0, failed: false, delivered: true, priority: 0, board: "" }
 
   action init = all { W::init, taken' = started, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
+
+  // The start of TestCapturedTraceIsAcceptedByTheModel's run, the strict reverse direction, which counts no known
+  // failure of the rank: the model's start, but for #3's issue (EXAMPLE-1), which is of #2's project, at #2's priority
+  // and at the board place below #2's, V. At the model's start #3 is of another project at #2's board place, U, where
+  // the model orders the two by creation and the window's code ranks them equal, a known failure of the rank. Here the
+  // code's rank and the model's order #3 below #2 alike, before INFRA-6648's change and after it: priority first,
+  // then board rank within one project, the code's, gives every pair of the start the order the model's one board
+  // order gives, and no issue blocks another.
+  pure val capturedStart: W::Facts = { ...W::initialFacts,
+    prs: W::initialFacts.prs.setBy(3, p => { ...p, rank: { ...p.rank, project: "A", boardRank: "V" } }) }
+  // The start at facts f, with no step taken.
+  action initAt(f: W::Facts): bool = all {
+    W::state' = W::startState(f, List()), taken' = started, phase' = 0, rankControl' = W::rankControlAt(f),
+  }
 
   // The model's action t names, recorded in taken, with the rank control of the posts an evaluation of the state
   // before would write.

@@ -16,17 +16,17 @@ module capturedTrace {
   // What the window showed before the first step and after each: the check run at each head it had
   // posted at, and the pull requests in GitHub's merge queue.
   pure val SEEN = [
-    { heads: Set({ head: 1, passes: true, kind: "free", holders: Set() }, { head: 2, passes: true, kind: "free", holders: Set() }, { head: 3, passes: true, kind: "free", holders: Set() }, { head: 4, passes: false, kind: "held", holders: Set(2) }), queue: Set() },
-    { heads: Set({ head: 1, passes: true, kind: "free", holders: Set() }, { head: 2, passes: true, kind: "free", holders: Set() }, { head: 3, passes: true, kind: "free", holders: Set() }, { head: 4, passes: false, kind: "held", holders: Set(2) }), queue: Set() },
-    { heads: Set({ head: 1, passes: true, kind: "free", holders: Set() }, { head: 2, passes: false, kind: "held", holders: Set(1) }, { head: 3, passes: true, kind: "free", holders: Set() }, { head: 4, passes: false, kind: "held", holders: Set(1, 2) }), queue: Set() },
-    { heads: Set({ head: 1, passes: true, kind: "free", holders: Set() }, { head: 2, passes: false, kind: "held", holders: Set(1) }, { head: 3, passes: true, kind: "free", holders: Set() }, { head: 4, passes: false, kind: "held", holders: Set(1, 2) }), queue: Set(1) },
-    { heads: Set({ head: 1, passes: true, kind: "free", holders: Set() }, { head: 2, passes: false, kind: "held", holders: Set(1) }, { head: 3, passes: true, kind: "free", holders: Set() }, { head: 4, passes: false, kind: "held", holders: Set(1, 2) }), queue: Set(1) },
-    { heads: Set({ head: 1, passes: true, kind: "queued", holders: Set() }, { head: 2, passes: false, kind: "held", holders: Set(1) }, { head: 3, passes: true, kind: "free", holders: Set() }, { head: 4, passes: false, kind: "held", holders: Set(1, 2) }), queue: Set(1) },
-    { heads: Set({ head: 1, passes: true, kind: "queued", holders: Set() }, { head: 2, passes: false, kind: "held", holders: Set(1) }, { head: 3, passes: true, kind: "free", holders: Set() }, { head: 4, passes: false, kind: "held", holders: Set(1, 2) }), queue: Set(1) },
+    { heads: Set({ head: 1, passes: true, kind: "free", holders: Set() }, { head: 2, passes: true, kind: "free", holders: Set() }, { head: 3, passes: false, kind: "held", holders: Set(2) }, { head: 4, passes: false, kind: "held", holders: Set(2) }), queue: Set() },
+    { heads: Set({ head: 1, passes: true, kind: "free", holders: Set() }, { head: 2, passes: true, kind: "free", holders: Set() }, { head: 3, passes: false, kind: "held", holders: Set(2) }, { head: 4, passes: false, kind: "held", holders: Set(2) }), queue: Set() },
+    { heads: Set({ head: 1, passes: true, kind: "free", holders: Set() }, { head: 2, passes: false, kind: "held", holders: Set(1) }, { head: 3, passes: false, kind: "held", holders: Set(2) }, { head: 4, passes: false, kind: "held", holders: Set(1, 2) }), queue: Set() },
+    { heads: Set({ head: 1, passes: true, kind: "free", holders: Set() }, { head: 2, passes: false, kind: "held", holders: Set(1) }, { head: 3, passes: false, kind: "held", holders: Set(2) }, { head: 4, passes: false, kind: "held", holders: Set(1, 2) }), queue: Set(1) },
+    { heads: Set({ head: 1, passes: true, kind: "free", holders: Set() }, { head: 2, passes: false, kind: "held", holders: Set(1) }, { head: 3, passes: false, kind: "held", holders: Set(2) }, { head: 4, passes: false, kind: "held", holders: Set(1, 2) }), queue: Set(1) },
+    { heads: Set({ head: 1, passes: true, kind: "queued", holders: Set() }, { head: 2, passes: false, kind: "held", holders: Set(1) }, { head: 3, passes: false, kind: "held", holders: Set(2) }, { head: 4, passes: false, kind: "held", holders: Set(1, 2) }), queue: Set(1) },
+    { heads: Set({ head: 1, passes: true, kind: "queued", holders: Set() }, { head: 2, passes: false, kind: "held", holders: Set(1) }, { head: 3, passes: false, kind: "held", holders: Set(2) }, { head: 4, passes: false, kind: "held", holders: Set(1, 2) }), queue: Set(1) },
     { heads: Set({ head: 1, passes: true, kind: "queued", holders: Set() }, { head: 2, passes: false, kind: "held", holders: Set(1) }, { head: 3, passes: true, kind: "free", holders: Set() }, { head: 4, passes: false, kind: "held", holders: Set(1) }), queue: Set(1) }
   ]
 
-  action init = A::init
+  action init = A::initAt(A::capturedStart)
 
   // Each step requires what the window showed of the state before it, then takes the script's next
   // step; the last requires what the window showed after the script, and stutters.

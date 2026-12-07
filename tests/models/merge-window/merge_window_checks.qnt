@@ -84,8 +84,8 @@ module merge_window_checks {
   pure val topReadyFacts = { ...closeHolderFacts, prs: closeHolderFacts.prs.setBy(1, p => { ...p, approvals: Set(1) }) }
   // A two-layer stack: 2 is a layer on 1's branch, both in stack 1. The lower layer 1 is approved
   // only at an older head, so it is a subject and is not ready, and 3, at 1's priority and board place
-  // in another project, ranks equal to it (one board order across projects, R1 of the window's spec at
-  // version 37) and does not count against it. 3 ranks above 2, the run's only ready layer, and 1's change conflicts
+  // in another project, ranks below it, since 1's issue was created first (one board order across projects,
+  // R1 of the window's spec at version 41), and does not count against it. 3 ranks above 2, the run's only ready layer, and 1's change conflicts
   // with 3, so the run that 2's merge lands is held while 1 itself is free: someStackHeld, and the
   // top-layer-only fault, which reads 2's run as 2 alone and lets it enter on a verdict the
   // definitions refuse. The environment closes 3; both layers then enter and land as one:

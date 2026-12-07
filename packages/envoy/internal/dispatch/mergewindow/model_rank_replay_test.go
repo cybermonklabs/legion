@@ -46,8 +46,12 @@ func TestReplayRankFailuresStaySeparate(t *testing.T) {
 		replayModelVerdicts(t, trace, count, func(p modelPost) {
 			later = later || p.head == 3 && p.members[3].kind == "free" && p.facts.prs[2].checkResults[modelRequired] == modelFailed
 		}, nil)
-		if !later || count.states != 5 || count.rank.compared != 40 || count.rank.agreed != 36 || count.rank.knownFailures() != 4 || count.rank.differed != 0 {
-			t.Fatalf("later=%t states=%d tally=%+v; want all five states, 40 comparisons = 36 agreements + 4 known failures", later, count.states, count.rank)
+		// The start's posts, which the first two states carry, hold #3 by #2 at their one board place (R1 at version 41):
+		// head 3's verdict and check, two known failures of the tie in each state; the rerank's pass holds #3 by #2 of
+		// another project at an earlier board place: four of the cross-project gap.
+		if !later || count.states != 5 || count.rank.compared != 40 || count.rank.agreed != 32 || count.rank.knownFailures() != 8 ||
+			count.rank.known[boardTieGap] != 4 || count.rank.known[crossProjectGap] != 4 || count.rank.differed != 0 {
+			t.Fatalf("later=%t states=%d tally=%+v; want all five states, 40 comparisons = 32 agreements + 4 known failures of the tie at one board place + 4 of the cross-project gap", later, count.states, count.rank)
 		}
 		count.summary(t, "rank-gap regression, including the state after the holder fails")
 	})
@@ -171,7 +175,7 @@ func TestSequenceEntryRankFailuresStaySeparate(t *testing.T) {
 		if err != nil || !reflect.DeepEqual(got, want) || !postedCheck(before, 3).passes {
 			t.Fatalf("entry boundary: actual=%+v want=%+v model=%+v err=%v", got, want, postedCheck(before, 3), err)
 		}
-		gap, _, err := compareSequenceEntry(3, 3, before.posts, control, latest)
+		gap, _, err := compareSequenceEntry(3, 3, before.posts, control, latest, baseRank())
 		if err != nil || gap != priorityGap {
 			t.Fatalf("gap=%q err=%v; want the priority rank refusal", gap, err)
 		}
@@ -202,21 +206,21 @@ func TestSequenceEntryRankFailuresStaySeparate(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			runs := maps.Clone(latest)
 			change(runs)
-			gap, _, err := compareSequenceEntry(3, 3, before.posts, control, runs)
+			gap, _, err := compareSequenceEntry(3, 3, before.posts, control, runs, baseRank())
 			if err == nil || gap != "" {
 				t.Fatalf("unrelated entry error disappeared beside the priority gap: gap=%q err=%v", gap, err)
 			}
 		})
 	}
 	t.Run("missing-control", func(t *testing.T) {
-		if gap, _, err := compareSequenceEntry(3, 3, before.posts, nil, latest); err == nil || gap != "" {
+		if gap, _, err := compareSequenceEntry(3, 3, before.posts, nil, latest, baseRank()); err == nil || gap != "" {
 			t.Fatalf("missing control accepted: gap=%q err=%v", gap, err)
 		}
 	})
 	t.Run("stale-control", func(t *testing.T) {
 		stale := *control
 		stale.facts.base++
-		if gap, _, err := compareSequenceEntry(3, 3, before.posts, &stale, latest); err == nil || gap != "" {
+		if gap, _, err := compareSequenceEntry(3, 3, before.posts, &stale, latest, baseRank()); err == nil || gap != "" {
 			t.Fatalf("stale control accepted: gap=%q err=%v", gap, err)
 		}
 	})
@@ -257,6 +261,45 @@ func TestSequenceEntryRankFailuresStaySeparate(t *testing.T) {
 			t.Fatalf("queue assertion after the injected entry did not fail: %v", err)
 		}
 	})
+}
+
+// TestKnownRankFailuresCloseOnTheOneRank holds the replays' allowance of known rank failures (Verification v33) to
+// the base, with the probe's answer given (rankBase). One known failure of the rank, where the model holds a request
+// that the code frees, as the rank control's code rule and every rule but the one that orders two issues at one board
+// place by creation time, then key, do, passes as a known failure of that gap on a base whose CompareRank keeps the
+// old rank. On a base whose CompareRank has INFRA-6648's one rank it fails: classify gives a difference, and a tally
+// that counted it as a known failure anyway fails its report (allowance). A difference the rank does not cause fails
+// on both. The end-to-end one-rank control checks the probe against the code's comparator.
+func TestKnownRankFailuresCloseOnTheOneRank(t *testing.T) {
+	t.Parallel()
+	equal := func(a, b string) bool { return a == b }
+	control := rankAnswers[string]{code: "free", oneOrder: "free", ownBoard: "free", ownRank: "held by #2"}
+	for _, tc := range []struct {
+		name   string
+		base   rankBase
+		want   rankOutcome
+		closed bool
+	}{
+		{"old-rank", rankBase{found: "a CompareRank that ranks two issues at one board place equal"}, knownRankFailure, false},
+		{"one-rank", rankBase{oneRank: true, found: "a CompareRank with INFRA-6648's one rank"}, differs, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, gap := classify("held by #2", "free", control, true, equal, tc.base)
+			if o != tc.want || gap != boardTieGap {
+				t.Fatalf("on %s, the known failure classifies as outcome %d of the gap %q; want outcome %d of %q", tc.base.found, o, gap, tc.want, boardTieGap)
+			}
+			if o, gap := classify("held by #2", "held by #3", control, true, equal, tc.base); o != differs || gap != "" {
+				t.Fatalf("on %s, a difference the rank does not cause classifies as outcome %d of the gap %q; want a difference of none", tc.base.found, o, gap)
+			}
+			tally := newRankTallyOn(tc.base)
+			tally.count(knownRankFailure, boardTieGap)
+			err := tally.allowance()
+			if (err != nil) != tc.closed {
+				t.Fatalf("on %s, the allowance of one known failure answers %v; want it closed %t", tc.base.found, err, tc.closed)
+			}
+			t.Logf("on %s: classified as outcome %d; allowance: %v", tc.base.found, o, err)
+		})
+	}
 }
 
 // Strict record shapes and unsupported-producer refusals use actual model data, not a synthetic schema. The

@@ -6,7 +6,7 @@
 ///
 /// `rankControl` records the replay's rank control (merge_window.qnt, rankControlAt; Verification v33, c-conformance):
 /// in each state, the verdicts the model's own definitions give under the window's code's rank until INFRA-6648's
-/// change to CompareRank, and under the two rules between it and the model's, on the facts an evaluation of the state
+/// change to CompareRank, and under the three rules between it and the model's, on the facts an evaluation of the state
 /// before posts (rankControlOf), and at the start on the start's facts. A state's posts are the last evaluation's, so
 /// the replay reads the control whose facts are the posts' facts: the state's own where its posts are new, and the
 /// last one where they are not. It is test metadata: no rule, start or property of the model reads it.
@@ -54,9 +54,10 @@ module staleStackRead {
   action step = all { any { restackLayer, refuseStackRead, evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
-/// Tied tops at a shared head: #3 (P1 A U) and #4 (P1 B U) share head 3, both ready, at one board place, so
-/// neither ranks above the other. #1 (P1 A B) and #2 (P1 B B) rank above both, in one board order across projects
-/// (R1), and head 3's change conflicts with heads 1 and 2. Each top is held, so head 3 is held by #1 and #2.
+/// Tied tops at a shared head: #3 (P1 A U) and #4, a pull request of #3's issue (EXAMPLE-1), share head 3, both ready,
+/// so neither ranks above the other: two pull requests of one issue rank equal (R1 at version 41). #1 (P1 A B) and #2
+/// (P1 B B) rank above both, in one board order across projects (R1), and head 3's change conflicts with heads 1 and 2.
+/// Each top is held, so head 3 is held by #1 and #2.
 module tiedTopsAtSharedHead {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
@@ -67,7 +68,7 @@ module tiedTopsAtSharedHead {
       .setBy(2, p => { ...p, rank: { ...p.rank, priority: 1, project: "B", boardRank: "B" } })
       .setBy(3, p => { ...p, rank: { ...p.rank, priority: 1, project: "A", boardRank: "U" } })
       .setBy(4, p => { ...p, head: 3, factsHead: 3, checksHead: 3, approvals: Set(3),
-        rank: { ...p.rank, priority: 1, project: "B", boardRank: "U" } }) }
+        rank: { ...p.rank, priority: 1, project: "A", boardRank: "U", issueKey: "EXAMPLE-1" } }) }
 
   var phase: int
   var rankControl: W::RankControl
@@ -78,10 +79,11 @@ module tiedTopsAtSharedHead {
   action step = all { any { evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
-/// Tied ranks in a native stack: #3 (P1 A U) is the lower layer of stack 1 and #4 (P1 B U), at its own head, is
-/// the layer on #3's branch. Ready #4 lends its rank to #3, so #3 counts at P1 A U and P1 B U, two equal ranks of
-/// two projects at one board place. #1 (P1 A U) and #2 (P1 B U) rank equal to both, so neither holds #3: #3 is free
-/// though its change conflicts with heads 1 and 2.
+/// Tied ranks in a native stack: #3 (P1 B U), a pull request of #2's issue (ACME-2), is the lower layer of stack 1 and
+/// #4, a pull request of #1's issue (ACME-1, P1 A U), at its own head, is the layer on #3's branch. Ready #4 lends its
+/// rank to #3, so #3 counts at #1's rank, which strictly dominates its own at one board place, since ACME-1 was
+/// created first (R1 at version 41). #1 ranks equal to that rank and #2 below it, so neither holds #3: #3 is free
+/// though its change conflicts with heads 1 and 2, where at its own rank #1 would hold it.
 module tiedTopsInAStack {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
 
@@ -90,9 +92,9 @@ module tiedTopsInAStack {
     prs: W::initialFacts.prs
       .setBy(1, p => { ...p, approvals: Set(1), rank: { ...p.rank, priority: 1, project: "A", boardRank: "U" } })
       .setBy(2, p => { ...p, rank: { ...p.rank, priority: 1, project: "B", boardRank: "U" } })
-      .setBy(3, p => { ...p, stack: 1, rank: { ...p.rank, priority: 1, project: "A", boardRank: "U" } })
+      .setBy(3, p => { ...p, stack: 1, rank: { ...p.rank, priority: 1, project: "B", boardRank: "U", issueKey: "ACME-2" } })
       .setBy(4, p => { ...p, baseRef: "p3", stack: 1, approvals: Set(4),
-        rank: { ...p.rank, priority: 1, project: "B", boardRank: "U" } }) }
+        rank: { ...p.rank, priority: 1, project: "A", boardRank: "U", issueKey: "ACME-1" } }) }
 
   var phase: int
   var rankControl: W::RankControl
@@ -118,17 +120,20 @@ module failedHolderCheck {
   action step = all { any { failCheck, evaluatePass, idle }, rankControl' = W::rankControlOf(W::state) }
 }
 
-/// A ready request enters the queue on its passing verdict, then the evaluator runs: from the model's start,
-/// #2 (P1 A U) enters and its `enqueued` event is delivered. Head 2's verdict is queued; #4 (P1 A a), which
-/// conflicts with #2, stays held by it; and #3 (P1 B U), of another project at #2's priority and board place,
-/// whose head conflicts with #2's, is held by the queued #2, which does not rank above it: the window's spec, R25.
+/// A ready request enters the queue on its passing verdict, then the evaluator runs: #2 (P1 A U) enters and its
+/// `enqueued` event is delivered. Head 2's verdict is queued; #4 (P1 A a), which conflicts with #2, stays held by it;
+/// and #3 (P1 B U), of another project at #2's priority and board place, whose head conflicts with #2's, is held by the
+/// queued #2, which does not rank above it: the window's spec, R25. The start is the model's, but for #3's issue, the
+/// issue A, which was created before #2's ACME-2, so #3 ranks above #2 at their one board place (R1 at version 41).
 module queuedEntry {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
+
+  pure val startFacts = { ...W::initialFacts, prs: W::initialFacts.prs.setBy(3, p => { ...p, rank: { ...p.rank, issueKey: "A" } }) }
 
   var phase: int
   var rankControl: W::RankControl
 
-  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, rankControl' = W::rankControlAt(startFacts) }
   action enterQueue = all { phase == 0, W::enter(2, true), phase' = 1 }
   action evaluatePass = all { phase == 1, W::evaluate, phase' = 2 }
   action idle = all { phase == 2, W::stutter, phase' = 2 }
@@ -445,17 +450,21 @@ module baseConflictHolderCleared {
   }
 }
 
-/// A queued request whose head conflicts with the base stays ready (baseConflictQueuedTest): from the model's start,
-/// #2 enters the queue with its `enqueued` event delivered, GitHub answers that its head conflicts with the base, and
-/// the evaluator runs. Head 2's verdict is queued and passes; #4 stays held by #2; and #3, of another project at #2's
-/// priority and board place, is held by the queued #2, which does not rank above it (R25 at any rank).
+/// A queued request whose head conflicts with the base stays ready (baseConflictQueuedTest): #2 enters the queue with
+/// its `enqueued` event delivered, GitHub answers that its head conflicts with the base, and the evaluator runs. Head
+/// 2's verdict is queued and passes; #4 stays held by #2; and #3, of another project at #2's priority and board place,
+/// is held by the queued #2, which does not rank above it (R25 at any rank). The start is the model's, but for #3's
+/// issue, the issue A, which was created before #2's ACME-2, so #3 ranks above #2 at their one board place (R1 at
+/// version 41).
 module baseConflictQueuedHolder {
   import merge_window(PRS = Set(1, 2, 3, 4), HEADS = Set(1, 2, 3, 4, 5, 6, 7, 8)) as W from "../../../../../../tests/models/merge-window/merge_window"
+
+  pure val startFacts = { ...W::initialFacts, prs: W::initialFacts.prs.setBy(3, p => { ...p, rank: { ...p.rank, issueKey: "A" } }) }
 
   var phase: int
   var rankControl: W::RankControl
 
-  action init = all { W::init, phase' = 0, rankControl' = W::rankControlAt(W::initialFacts) }
+  action init = all { W::state' = W::startState(startFacts, List()), phase' = 0, rankControl' = W::rankControlAt(startFacts) }
   action enterQueue = all { phase == 0, W::enter(2, true), phase' = 1 }
   action conflictWithBase = all { phase == 1, W::changeBaseConflict(2, true, true), phase' = 2 }
   action evaluatePass = all { phase == 2, W::evaluate, phase' = 3 }

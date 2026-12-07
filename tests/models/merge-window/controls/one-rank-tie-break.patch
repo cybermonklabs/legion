@@ -1,0 +1,82 @@
+--- a/packages/envoy/internal/dispatch/mergewindow/model.go
++++ b/packages/envoy/internal/dispatch/mergewindow/model.go
+@@ -36,9 +36,9 @@ const (
+ )
+ 
+ // DeliveryRank is a pull request's place in the delivery order: its issue's resolved priority,
+-// then the issue's board rank. Known is false while the issue could not be read, and Unread then
+-// says what was not read; HasIssue is false for a pull request with no Dispatch issue, which
+-// ranks lowest.
++// then the issue's board rank, then its creation time (CreatedAt), then its key. Known is false
++// while the issue could not be read, and Unread then says what was not read; HasIssue is false for
++// a pull request with no Dispatch issue, which ranks lowest.
+ type DeliveryRank struct {
+ 	Known             bool
+ 	Unread            string
+@@ -46,6 +46,7 @@ type DeliveryRank struct {
+ 	IssueKey, Project string
+ 	Priority          *int
+ 	BoardRank         string
++	CreatedAt         time.Time
+ }
+ 
+ // Approval is one reviewer's standing approval, at the commit it was given on, and when it was
+--- a/packages/envoy/internal/dispatch/mergewindow/rank.go
++++ b/packages/envoy/internal/dispatch/mergewindow/rank.go
+@@ -20,7 +20,8 @@ const (
+ // CompareRank orders a against b by delivery rank: a pull request with an issue
+ // is above one with none, and two with none are equal; a lower priority number is above a higher
+ // one, and an issue with no priority is below P3; at equal priority, two issues of one project
+-// compare their board ranks as bytes, the smaller above, and two issues of different projects are
++// compare their board ranks as bytes, the smaller above, then, at one board rank, their creation
++// times, the earlier above, then their keys as bytes, and two issues of different projects are
+ // equal. It reads no Known: a rank that was not read has no order, so a caller asks Known first.
+ func CompareRank(a, b DeliveryRank) Order {
+ 	switch {
+@@ -37,13 +38,16 @@ func CompareRank(a, b DeliveryRank) Order {
+ 		}
+ 		return Below
+ 	}
+-	switch {
+-	case a.Project != b.Project, a.BoardRank == b.BoardRank:
++	if a.Project != b.Project {
+ 		return Equal
+-	case a.BoardRank < b.BoardRank:
++	}
++	switch order := cmp.Or(cmp.Compare(a.BoardRank, b.BoardRank), a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.IssueKey, b.IssueKey)); {
++	case order < 0:
+ 		return Above
++	case order > 0:
++		return Below
+ 	}
+-	return Below
++	return Equal
+ }
+ 
+ // postOrder orders a before b (-1), after it (1) or with it (0), as the evaluator posts
+--- a/packages/envoy/internal/dispatch/mergewindow/snapshot.go
++++ b/packages/envoy/internal/dispatch/mergewindow/snapshot.go
+@@ -18,11 +18,13 @@ import (
+ // Startup then posts no success to withdraw at its first complete read.
+ const GitHubReadBound = 15 * time.Minute
+ 
+-// IssueFacts is what the window reads of one Dispatch issue: its project, its own board rank
+-// and its resolved priority (its own, else its nearest ancestor's; nil for none).
++// IssueFacts is what the window reads of one Dispatch issue: its project, its own board rank,
++// its resolved priority (its own, else its nearest ancestor's; nil for none) and when it was
++// created.
+ type IssueFacts struct {
+ 	Project, Rank string
+ 	Priority      *int
++	CreatedAt     time.Time
+ }
+ 
+ // SnapshotPullRequest is one pull request as Dispatch read it, with the facts of its issue link:
+@@ -147,5 +149,6 @@ func rankOf(p SnapshotPullRequest, issues map[string]IssueFacts) DeliveryRank {
+ 	if !ok {
+ 		return unread
+ 	}
+-	return DeliveryRank{Known: true, HasIssue: true, IssueKey: p.IssueKey, Project: issue.Project, Priority: issue.Priority, BoardRank: issue.Rank}
++	return DeliveryRank{Known: true, HasIssue: true, IssueKey: p.IssueKey, Project: issue.Project, Priority: issue.Priority, BoardRank: issue.Rank,
++		CreatedAt: issue.CreatedAt}
+ }

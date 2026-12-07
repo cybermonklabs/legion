@@ -28,17 +28,18 @@ module merge_window {
   // The one repository's default branch, which is every stack's trunk here (README, "Stacks").
   pure val TRUNK = "main"
   // The window's spec at version 41, R1 and R19 (INFRA-6534, #r-rank and #r-one-rank), and the model's spec at version
-  // 34, R2: a pull request's delivery rank is its issue's own board rank, in one order across all projects, and an
-  // unfinished start prerequisite (`blocked_by`) ranks at least as high as each issue that it blocks. Priority orders
-  // nothing. RANK_RULE is that rule. A rank rule names, for each of the three gaps of the window's code until
-  // INFRA-6648's change, whether it has it: priority first (byPriority), two projects' issues of one priority equal
-  // (projectsTie), and no blocked_by rule (blockedBy false). CODE_RANK has all three; no start and no event reads it:
-  // the Go replays read it alone, as the rank control that tells a known failure of the rank from any other difference,
-  // and the two rules between it and RANK_RULE tell which gap a known failure comes from (Verification v33,
-  // c-conformance; rankControlAt).
-  type RankRule = { byPriority: bool, projectsTie: bool, blockedBy: bool }
-  pure val RANK_RULE: RankRule = { byPriority: false, projectsTie: false, blockedBy: true }
-  pure val CODE_RANK: RankRule = { byPriority: true, projectsTie: true, blockedBy: false }
+  // 34, R2: a pull request's delivery rank is its issue's own rank, its place in one board order across all projects:
+  // its board rank, then its creation time, then its key (INFRA-6648, R1); and an unfinished start prerequisite
+  // (`blocked_by`) ranks at least as high as each issue that it blocks. Priority orders nothing. RANK_RULE is that rule.
+  // A rank rule names, for each of the four gaps of the window's code until INFRA-6648's change, whether it has it:
+  // priority first (byPriority), two projects' issues of one priority equal (projectsTie), no blocked_by rule
+  // (blockedBy false), and two issues at one board place equal (byCreation false; byCreation orders them by creation
+  // time, then by key). CODE_RANK has all four; no start and no event reads it: the Go replays read it alone, as the
+  // rank control that tells a known failure of the rank from any other difference, and the three rules between it and
+  // RANK_RULE tell which gap a known failure comes from (Verification v33, c-conformance; rankControlAt).
+  type RankRule = { byPriority: bool, projectsTie: bool, blockedBy: bool, byCreation: bool }
+  pure val RANK_RULE: RankRule = { byPriority: false, projectsTie: false, blockedBy: true, byCreation: true }
+  pure val CODE_RANK: RankRule = { byPriority: true, projectsTie: true, blockedBy: false, byCreation: false }
 
   // priority stays a recorded fact: the window's code still orders by it, and the rank control computes the code's
   // order (CODE_RANK). blocks holds the issues whose blocked_by names this issue as a start prerequisite, and finished
@@ -84,9 +85,11 @@ module merge_window {
   type Posted = { present: bool, head: int, facts: Facts, verdict: HeadVerdict }
   // The Go replays' rank control of the posts on facts (rankControlAt): the model's verdict at each head a subject is
   // at, under CODE_RANK (code), under CODE_RANK with two projects' issues of one priority in one board order (oneOrder),
-  // and under RANK_RULE with no blocked_by rule (ownBoard). present is false where a state records none (rankControlOf).
+  // under RANK_RULE with no blocked_by rule and two issues at one board place equal (ownBoard), and under RANK_RULE with
+  // no blocked_by rule (ownRank). present is false where a state records none (rankControlOf).
   type RankControl = {
     present: bool, facts: Facts, code: int -> HeadVerdict, oneOrder: int -> HeadVerdict, ownBoard: int -> HeadVerdict,
+    ownRank: int -> HeadVerdict,
   }
   type Exit = { members: Set[int], cause: str, actor: str }
   type Group = { members: List[int], result: str }
@@ -112,12 +115,20 @@ module merge_window {
   pure val noIssue = { ...noPriority, hasIssue: false, issueKey: "", project: "", boardRank: "" }
   // These finite strings retain the production byte order, including B before a.
   pure val BOARD = Map("" -> 0, "B" -> 1, "U" -> 2, "V" -> 3, "a" -> 4)
+  // Each issue key's place in the order the issues were created, the earliest first. Each issue's creation time is
+  // fixed and follows its key's byte order (the code's deliveryrank.Compare after INFRA-6648, strings.Compare), so
+  // the model keeps no creation time and no state variable for it: this one order is both the creation order and the
+  // key order, and the key after the creation time never decides. It holds every issue key of the instance
+  // (merge_window_deep.qnt, ISSUE_KEYS), "" among them for a rank with no issue.
+  pure val CREATED = Map("" -> 0, "A" -> 1, "ACME-1" -> 2, "ACME-2" -> 3, "ACME-3" -> 4, "B" -> 5, "EXAMPLE-1" -> 6)
   // How rank a stands against rank b under the rank rule: -1 above, 1 below, 0 equal. A pull request with no issue
-  // ranks lowest under every rule (R1). RANK_RULE (R1 and R19 at version 41): the issue's own board rank alone, one
-  // order across all projects, so two issues at one board place rank equal, whatever their priorities and projects. A
-  // rule with byPriority orders by resolved priority first, P0 above P1 above P2 above P3 above none (5); one with
-  // projectsTie ranks two projects' issues of one priority equal. A rule's blockedBy is read by effectiveRanksWith.
-  // Known is not read here: a rank not read has no order, so callers ask known first (counts, ranksAbove).
+  // ranks lowest under every rule (R1). RANK_RULE (R1 and R19 at version 41): the issue's own rank, one order across
+  // all projects: its board rank, then at one board place its creation time, the earlier above, then its key, so only
+  // two pull requests of one issue rank equal, whatever their priorities and projects. A rule with byPriority orders
+  // by resolved priority first, P0 above P1 above P2 above P3 above none (5); one with projectsTie ranks two projects'
+  // issues of one priority equal; one without byCreation ranks two issues at one board place equal. A rule's blockedBy
+  // is read by effectiveRanksWith. Known is not read here: a rank not read has no order, so callers ask known first
+  // (counts, ranksAbove).
   pure def compareRankIn(rule: RankRule, a: DeliveryRank, b: DeliveryRank): int =
     if (not(a.hasIssue) and not(b.hasIssue)) 0
     else if (not(a.hasIssue)) 1
@@ -127,6 +138,8 @@ module merge_window {
     else if (rule.projectsTie and a.project != b.project) 0
     else if (BOARD.get(a.boardRank) < BOARD.get(b.boardRank)) -1
     else if (BOARD.get(a.boardRank) > BOARD.get(b.boardRank)) 1
+    else if (rule.byCreation and CREATED.get(a.issueKey) < CREATED.get(b.issueKey)) -1
+    else if (rule.byCreation and CREATED.get(a.issueKey) > CREATED.get(b.issueKey)) 1
     else 0
   pure def compareRank(a: DeliveryRank, b: DeliveryRank): int = compareRankIn(RANK_RULE, a, b)
 
@@ -247,8 +260,9 @@ module merge_window {
   }
   // The open pull requests at head h, subjects or not: GitHub reads the head's one check run for each of them.
   pure def openAt(f: Facts, h: int): Set[int] = PRS.filter(m => f.prs.get(m).status == "open" and f.prs.get(m).head == h)
-  // The start: 1 (P0, project A, board B) ranks above 2 (P1 A U) and 3 (P1 B U), which rank equal, and they above 4
-  // (P1 A a), by board rank alone (R1 at version 41), the order priority first gave them too. Every required check has
+  // The start: 1 (P0, project A, board B) ranks above 2 (P1 A U) and 3 (P1 B U), and they above 4 (P1 A a), by board
+  // rank (R1 at version 41), the order priority first gave them too; 2 (ACME-2) ranks above 3 (EXAMPLE-1) at board U,
+  // since ACME-2 was created first (CREATED), where the window's code ranks the two equal. Every required check has
   // passed at each head, and no issue blocks another.
   pure def initialPR(n: int): PullRequest = {
     number: n, head: n, factsHead: n, headRef: Map(1 -> "p1", 2 -> "p2", 3 -> "p3", 4 -> "p4").get(n), baseRef: "main", draft: false,
@@ -301,7 +315,7 @@ module merge_window {
   }
 
   // Discard only a known rank strictly dominated by another known member, under the rank rule.
-  // Equal ranks of separate issues remain separate; an unread rank is never pruned.
+  // Equal ranks remain separate where a rule ranks separate issues equal; an unread rank is never pruned.
   pure def maximalRanks(rule: RankRule, rs: Set[DeliveryRank]): Set[DeliveryRank] =
     rs.filter(r => not(rs.exists(q => r.known and q.known and compareRankIn(rule, q, r) == -1)))
   // Each request takes its own rank, those of its lending upper layers, and, under a rule with blockedBy, those of the
@@ -464,8 +478,8 @@ module merge_window {
   // The window's spec, R6 (version 15): a head that several pull requests share is judged once, at the
   // rank of the highest-ranked ready pull request at it; it is held only by a ready pull request ranked above
   // that one, and every pull request at the head shows that verdict. When none at the head is ready, each keeps
-  // its own verdict and the head fails when one is held or Not judged. With tied top requests (equal rank: one
-  // priority and one board place) the head is judged at each: it is held only when every top request is held, which
+  // its own verdict and the head fails when one is held or Not judged. With tied top requests (equal rank: two pull
+  // requests of one issue) the head is judged at each: it is held only when every top request is held, which
   // the decided property "the top ready pull request reaches the queue" (topReachesQueue) requires. perMember is the
   // rule before that decision, kept as the control that must deadlock (faults/shared-head-per-member.patch).
   // R7 (version 19): each subject's own verdict already holds nothing by a stack mate of another pull request
@@ -879,25 +893,28 @@ module merge_window {
   // The Go replays' rank control (Verification v33, c-conformance and c-sequence): the verdicts the model's own
   // definitions give on facts f, at each head a subject of f is at, under CODE_RANK, the window's code's rank until
   // INFRA-6648's change to CompareRank (code); under CODE_RANK with two projects' issues of one priority ordered by
-  // board rank (oneOrder); and under RANK_RULE with no blocked_by rule (ownBoard). A replay counts a difference between
-  // the code and a post on f as a known failure of the rank only where the code gives the code verdict there; any other
-  // difference fails it. The first of oneOrder, ownBoard and the post that differs from the one before names the gap
-  // the failure comes from: two projects' issues of one priority ranked equal, priority first, or no blocked_by rule.
+  // board rank (oneOrder); under RANK_RULE with no blocked_by rule and two issues at one board place equal (ownBoard);
+  // and under RANK_RULE with no blocked_by rule (ownRank). A replay counts a difference between the code and a post on f
+  // as a known failure of the rank only where the code gives the code verdict there; any other difference fails it. The
+  // first of oneOrder, ownBoard, ownRank and the post that differs from the one before names the gap the failure comes
+  // from: two projects' issues of one priority ranked equal, priority first, two issues at one board place ranked equal,
+  // or no blocked_by rule.
   // The replays' modules record it beside the model's state (packages/envoy/internal/dispatch/mergewindow/testdata).
   // No property, action or start reads it.
   pure def rankControlAt(f: Facts): RankControl = {
     val heads = HEADS.filter(h => subjectsAt(f, h).size() > 0)
     val code = verdictsUnder(CODE_RANK, f)
     val oneOrder = verdictsUnder({ ...CODE_RANK, projectsTie: false }, f)
-    val ownBoard = verdictsUnder({ ...RANK_RULE, blockedBy: false }, f)
+    val ownBoard = verdictsUnder({ ...RANK_RULE, blockedBy: false, byCreation: false }, f)
+    val ownRank = verdictsUnder({ ...RANK_RULE, blockedBy: false }, f)
     { present: true, facts: f, code: heads.mapBy(h => code.get(h)), oneOrder: heads.mapBy(h => oneOrder.get(h)),
-      ownBoard: heads.mapBy(h => ownBoard.get(h)) }
+      ownBoard: heads.mapBy(h => ownBoard.get(h)), ownRank: heads.mapBy(h => ownRank.get(h)) }
   }
   // The rank control of the facts an evaluation of state s posts (evaluationFacts), or none where s owes no evaluation:
   // a state's posts are the last evaluation's, so a replay keeps their control until the posts change.
   pure def rankControlOf(s: State): RankControl =
     if (s.pending.size() > 0) rankControlAt(evaluationFacts(s))
-    else { present: false, facts: initialFacts, code: Map(), oneOrder: Map(), ownBoard: Map() }
+    else { present: false, facts: initialFacts, code: Map(), oneOrder: Map(), ownBoard: Map(), ownRank: Map() }
 
   // Only this call site is changed by planted faults. The properties never read its altered input.
   action evaluate = evaluateWith(SOUND)

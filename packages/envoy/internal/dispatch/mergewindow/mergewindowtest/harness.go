@@ -542,8 +542,23 @@ func (h *Harness) Exec(statement string, args ...any) pgconn.CommandTag {
 }
 
 // Issue writes issue key of project at priority (none for a negative one) and board rank, as a
-// new issue or over the one there.
+// new issue or over the one there. A new issue is created now, as Dispatch creates one.
 func (h *Harness) Issue(key, project string, priority int, rank string) {
+	h.t.Helper()
+	h.writeIssue(key, project, priority, rank, nil)
+}
+
+// IssueAt is Issue with a new issue created at created. The one board order ranks two issues at one
+// board place by creation time, then by key (INFRA-6648, R1), so a replay of the merge-window model
+// gives each issue the creation time the model's order of its issues gives it, whatever key and in
+// whatever order it writes them. An issue there keeps the creation time it has.
+func (h *Harness) IssueAt(key, project string, priority int, rank string, created time.Time) {
+	h.t.Helper()
+	h.writeIssue(key, project, priority, rank, &created)
+}
+
+// writeIssue is Issue and IssueAt: a new issue is created at created, or now where it is nil.
+func (h *Harness) writeIssue(key, project string, priority int, rank string, created *time.Time) {
 	h.t.Helper()
 	var p *int
 	if priority >= 0 {
@@ -555,9 +570,9 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 	}
 	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
 	h.Exec(`
-		insert into issues (key, project_key, number, title, status, priority, created_by, rank)
-		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5)
-		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, p, rank)
+		insert into issues (key, project_key, number, title, status, priority, created_by, rank, created_at)
+		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5, coalesce($6::timestamptz, now()))
+		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, p, rank, created)
 }
 
 // Deliver records one envelope payload of Repo as the intake does: a pr payload first writes the
