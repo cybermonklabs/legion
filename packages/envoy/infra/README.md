@@ -5314,10 +5314,10 @@ non-default Kubernetes ServiceAccount. Set the reply prefix to `_INBOX_proof_fro
 (`natsgrant.ProofFrontierInbox`). The grant subscribes only to `_INBOX_proof_frontier.>` and
 does not allow direct publishes to notification topics.
 
-Use the grant only on a patched NATS hub. Remove any wildcard `proof-frontier` entry before
-starting the new broker. Add the project-list entry only after the broker with the Dispatch-only
-grant is running. Remove it before rolling back to a broker without the Dispatch-only grant,
-even if that broker accepts the project-list entry.
+Use the grant only on a patched NATS hub. A broker built before this grant does not know the
+`proof-frontier` kind and refuses to start while `BROKER_NATS_SERVICES` lists an entry of it,
+naming the entry. So add the entry only once a broker with this grant is running, and remove it
+before rolling back to a broker without it.
 
 `natsgrant.StepDown()` is the leader step-down service's grant, a copy, entry for entry, of the
 lists of the static user `envoy-stepdown` the deployment repository renders today. It publishes

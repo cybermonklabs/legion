@@ -865,13 +865,14 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
+	applied := newAppliedEvents()
 	consuming, err := consumer.Consume(func(message jetstream.Msg) {
 		metadata, err := message.Metadata()
 		if err != nil {
 			metadata = nil
 		}
 		lag.observe(message, metadata)
-		run := consumerRun{spec: c.spec, repositories: c.repositories(), pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade, dropped: dropped}
+		run := consumerRun{spec: c.spec, repositories: c.repositories(), pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade, dropped: dropped, applied: applied}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
 		}
@@ -1070,12 +1071,16 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 //     again.
 //  4. Handle, under work, a context of spec.HandlerLimit, with keepInProgress reporting the
 //     message in progress every third of AckWait for as long as that work runs (the delivery
-//     mechanism: ConsumerSpec.HandlerLimit's comment). The work ends the message in no way: it
+//     mechanism: ConsumerSpec.HandlerLimit's comment). A message carrying a fact this consumer
+//     applied from another message is first read against the store (consumerRun.appliedCopy):
+//     a copy whose fact the store still holds as applied is neither prepared nor applied, and
+//     that read's transaction records its position. The work ends the message in no way: it
 //     returns a messageOutcome, stop() ends the keeper, and only then does the one terminal call
 //     that outcome asks for follow.
 //  5. Acknowledged. An applied fact deleted its open failure in its own transaction
-//     (streamPosition.record), and a duplicate writes its line first (logDuplicate); one
-//     acknowledged with no transaction has its open failure deleted after.
+//     (streamPosition.record), as a copy appliedCopy found did in its read's, and a duplicate,
+//     such a copy among them, writes its line first (logDuplicate); one acknowledged with no
+//     transaction has its open failure deleted after.
 //  6. Naked: a failure is recorded, and the message given up where the bound or the stream's
 //     retention says so, a delivery a daemon stop ended written only for the retention
 //     (consumerRun.failed).
@@ -1096,7 +1101,8 @@ func (l *lagWatch) observe(message jetstream.Msg, metadata *jetstream.MsgMetadat
 //
 // run.names counts the issue events this consumer read named in the old form, and the ones named
 // in neither form, which do not decode (issueNames). run.dropped is what it remembers of the
-// checks settlements whose drop it logged (droppedSettlements).
+// checks settlements whose drop it logged (droppedSettlements), and run.applied of the facts it
+// applied or found applied (appliedEvents).
 func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstream.MsgMetadata, run consumerRun, handlers []Handler) bool {
 	spec := run.spec
 	decoded, err := decodeMessage(message.Subject(), spec.Project, run.repositories, message.Data(), spec.RankWatch)
@@ -1162,8 +1168,20 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	log := func(level slog.Level, line string, attributes ...any) {
 		logMessage(spec.Logger, level, line, message, attributes...)
 	}
+	position := run.position(metadata, mayHaveFailed)
+	// A copy of a fact this consumer applied from another message, which the store still holds as
+	// applied, is dropped here, before the reads its fact's preparation makes (appliedCopy):
+	// Dispatch publishes every issue event under both forms of its name, so the Dispatch durable
+	// would otherwise prepare each issue event of the daemon's project twice before ApplyFact
+	// found the second copy applied. Its position is recorded and its open failure deleted as a
+	// duplicate's are, and it writes the duplicate line as ApplyFact's duplicate does.
+	if run.appliedCopy(work, metadata, position, decoded) {
+		stop()
+		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
+		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
+	}
 	started := time.Now()
-	outcome := handleMessage(work, log, run.position(metadata, mayHaveFailed), spec, run.pool, decoded, handlers, run.dropped)
+	outcome := handleMessage(work, log, position, spec, run.pool, decoded, handlers, run.dropped)
 	took := time.Since(started)
 	stop()
 
@@ -1200,8 +1218,10 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	case outcomeNak:
 		return run.failed(ctx, message, metadata, decoded, outcome)
 	case outcomeApplied:
+		run.remember(metadata, decoded)
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	case outcomeDuplicate:
+		run.remember(metadata, decoded)
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	default: // outcomeAcked
@@ -1352,32 +1372,37 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 }
 
 // logDuplicate writes the duplicate line, at info, for a fact ApplyFact answered
-// Result{Duplicate: true} for: the consumer whose delivery or replay dropped it, the fact's source
-// and event id, and JetStream's count of the message's deliveries, then what log names the message
-// by.
+// Result{Duplicate: true} for, and for a copy consumeMessage dropped before its preparation
+// because the store holds its fact as applied from another message (consumerRun.appliedCopy):
+// the consumer whose delivery or replay dropped it, the fact's source and event id, and
+// JetStream's count of the message's deliveries, then what log names the message by.
 //
 // Nothing else records how often a consumer is handed a fact it has already applied: a duplicate
-// is dropped with no trace, since ApplyFact answers it before any handler runs (facts.go) and the
-// message is acknowledged like an applied one. This line records every copy dropped, and the
-// lines whose `delivered` is above 1 and that name no `replay` are the rate at which JetStream
-// delivers again a fact the consumer had already applied.
+// is dropped with no trace, since ApplyFact answers it before any handler runs (facts.go), or
+// consumeMessage before any preparation, and the message is acknowledged like an applied one.
+// This line records every copy dropped, and the lines whose `delivered` is above 1 and that name
+// no `replay` are the rate at which JetStream delivers again a fact the consumer had already
+// applied.
 //
-// The line counts every copy a consumer drops, and a JetStream redelivery is one of six readings
+// The line counts every copy a consumer drops, and a JetStream redelivery is one of seven readings
 // of it. A `delivered` above 1 on a line that names no `replay` is that redelivery. A
 // `replay=<record id>` is the operator's or the controller's replay of a give-up
 // (GiveUps.Replay), whose `delivered` is the count the record kept. A `delivered` of 1 is a
-// second reading of one fact, in one of four ways: the listener's mention fan-out, which
-// publishes a review or a comment that mentions the trigger on each of its mention topics beside
-// its own as one fact under one dedupe key (decode.go, factID); a durable consumer created again
-// at the last message it applied, which is delivered that message once more (openConsumer); a
-// GitHub delivery the listener publishes again, which reaches the stream only where its own
-// duplicate window did not refuse it; and, under a configured rename, the copy published under
-// the repository's other name, which carries the same fact on a subject of its own. A
-// `delivered` of 0 is a delivery whose metadata did not parse, which leaves the consumer empty
-// too: the line is written all the same, since the duplicate happened and a line without its
-// metadata is better evidence than no line. So the subject, the delivery count and the replay are
-// what tell them apart, and the total of these lines is the consumer's share of what ApplyFact's
-// lock-before-dedupe costs.
+// second reading of one fact, in one of five ways: Dispatch's two copies of each issue event, one
+// under each form of its name (dispatch://INFRA-3862), the second of them on the Dispatch
+// durable; the listener's mention fan-out, which publishes a review or a comment that mentions
+// the trigger on each of its mention topics beside its own as one fact under one dedupe key
+// (decode.go, factID); a durable consumer created again at the last message it applied, which is
+// delivered that message once more (openConsumer); a GitHub delivery the listener publishes
+// again, which reaches the stream only where its own duplicate window did not refuse it; and,
+// under a configured rename, the copy published under the repository's other name, which carries
+// the same fact on a subject of its own. A `delivered` of 0 is a delivery whose metadata did not
+// parse, which leaves the consumer empty too: the line is written all the same, since the
+// duplicate happened and a line without its metadata is better evidence than no line. So the
+// subject, the delivery count and the replay are what tell them apart. A copy of a fact this
+// consumer applied from another message since it started costs one transaction, which reads the
+// fact's mark and writes the copy's position (consumerRun.appliedCopy); every other line is the
+// consumer's share of what ApplyFact's lock-before-dedupe costs.
 func logDuplicate(log messageLog, decoded decodedMessage, consumer string, delivered uint64) {
 	log(slog.LevelInfo, "an intake fact was delivered again and dropped as already applied",
 		"consumer", consumer,
