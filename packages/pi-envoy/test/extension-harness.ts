@@ -487,11 +487,12 @@ async function tearDownRow(): Promise<void> {
 export function useExtensionHarness(): void {
   // Names a row sets for itself and the code under test reads, and the one `setUpRow` sets for
   // every Bun process a row or the extension starts (`bunCacheOff`, which turns Bun's runtime
-  // transpiler cache off). A row's names are `rowSetVariables` (Envoy's timings and AskGate's and
-  // slack_post's settings), its identity (`machineID()` reports ENVOY_MACHINE_ID, else
-  // AGENTBOX_HOST) and the session role. This puts each back to the caller's value after every row
-  // and after the file, so the next file in this bun process reads what its caller set, never what
-  // a row here left. `setUpRow` gives each its starting value again before every row, most of them
+  // transpiler cache off). A row's names are the role profile (LEGION_ROLE_PROFILE),
+  // `rowSetVariables` (Envoy's timings and AskGate's and slack_post's settings), its identity
+  // (`machineID()` reports ENVOY_MACHINE_ID, else AGENTBOX_HOST) and the session role. This puts
+  // each back to the caller's value after every row and after the file, so the next file in this
+  // bun process reads what its caller set, never what a row here left. `setUpRow` gives each its
+  // starting value again before every row, most of them
   // in `resetFileState`, since bun skips this `afterEach` once an `afterEach` of a `describe`,
   // which it runs first, has failed.
   restoreEnvironment([

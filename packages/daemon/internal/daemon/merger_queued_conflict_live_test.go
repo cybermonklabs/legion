@@ -3,7 +3,7 @@
 // The driver of the check c-queued-live: real Oh My Pi merger sessions in merging, on the merger
 // prompt this checkout composes and on the base commit's, each facing a pull request whose merge
 // queue entry starts UNMERGEABLE. A base conflict must be resolved without an agent dequeue; if
-// GitHub removes the changed entry on push, its new head may enter again once the repository's
+// GitHub removes the changed entry on push, its new head must enter again once the repository's
 // required approval and checks pass. The sessions, not the driver, must perform those acts.
 // scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
 //

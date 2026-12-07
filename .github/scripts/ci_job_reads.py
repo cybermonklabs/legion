@@ -1464,13 +1464,22 @@ hold_plugin_pack_tests()
 # Code over two issues. It judges each step record's set model and counts against the agents' own
 # transcripts. TestTheStandInGivesEachResponseItsOwnID holds the stand-ins those counts rest on to
 # one id per response. They are a job of their own because nothing else of ci.yaml runs the
-# daemon's e2e tag. The step joins -tags with -run, so it runs those two alone. The package's
-# untagged tests stay the daemon-go race step's (the TAG_RUNS entry of the job's gate file).
+# daemon's e2e tag. The step joins -tags with -run, so it runs those two and STANDIN_UNIT_TESTS
+# alone. The package's untagged tests stay the daemon-go race step's (the TAG_RUNS entry of the
+# job's gate file).
 STEP_MODELS_CHAIN_TESTS = ["TestStepModelsLive", "TestTheStandInGivesEachResponseItsOwnID"]
+# The unit tests of the live proofs' stand-ins: the gh stand-in's recorded merge-queue case and its
+# world mode, the conflict verdict over their records, the role-scratch gh stand-in's role files,
+# and the scratch world's task match. They carry the e2e tag because the stand-ins they test do,
+# and they start no harness, so they ride on this step's -run, the one run of that tag ci.yaml
+# makes, in place of a job of their own.
+STANDIN_UNIT_TESTS = ["TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue", "TestQueuedConflictVerdictRejectsAgentDequeues",
+                      "TestQueuedConflictDequeueBeforeARefusalIsNotRetried", "TestQueuedWorldCompletesTheChecksOfAPushedHead",
+                      "TestScratchGitHubServesPinnedRepositoryRoleFiles", "TestScratchWorldMatchesOnlyTheCurrentTask"]
 STEP_MODELS_CHAIN_PACKAGE = "internal/daemon"
 STEP_MODELS_CHAIN_JOB = "step-models-chain"
 STEP_MODELS_CHAIN_STEP = "Run the step-models chain on the real harnesses"
-STEP_MODELS_CHAIN_PATTERN = names_pattern(STEP_MODELS_CHAIN_TESTS)
+STEP_MODELS_CHAIN_PATTERN = names_pattern(STEP_MODELS_CHAIN_TESTS + STANDIN_UNIT_TESTS)
 STEP_MODELS_CHAIN_SCRIPT = (f"go test -tags e2e -count=1 -timeout 40m -v -run {STEP_MODELS_CHAIN_PATTERN} "
                             f"./{STEP_MODELS_CHAIN_PACKAGE}/")
 

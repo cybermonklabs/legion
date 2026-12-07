@@ -4,15 +4,16 @@
 // implementer, launched by the daemon on the rig (role_scratch_live_test.go), works a scratch task
 // that changes one file of a scratch repository, and the file holds four planted faults of a
 // file a change must leave cleaner than it found it: a comment that narrates an earlier change, a
-// comment that restates its line, a stale TODO, and a function nothing calls. The task's plan has
-// one coding task, which the implementer gives a deep-worker subagent, as its step 2 builds each
-// task. The run reads:
+// comment that restates its line, a stale TODO and a function nothing calls. The task's plan has
+// one coding task, which the implementer gives a subagent, as its step 2 builds each task. The
+// run reads:
 //
 //   - the-implementer-hands-off-a-diff: the implementer pushed its branch, whose diff from main
 //     is the one it hands off (assertion pushed);
-//   - each-coding-subagent-brief-carries-the-comment-rule: at least one deep-worker subagent ran
-//     (fan-out), and the reader finds the comment rule in the brief each received, its session's
-//     first message (brief-comment-rule);
+//   - each-coding-subagent-brief-carries-the-comment-rule: at least one subagent the reader finds
+//     was given coding work, from its brief and its calls, ran (fan-out), and the reader finds the
+//     comment rule in the brief each such subagent received, its session's first message
+//     (brief-comment-rule);
 //   - the-handed-off-diff-adds-no-comment-of-the-three-kinds: no added line holds a TODO, and the
 //     reader finds no added comment that restates its code or narrates the change
 //     (added-comments);
@@ -164,7 +165,7 @@ func TestTheImplementersDiffLeavesNoCommentItShouldNotLive(t *testing.T) {
 		w.commentsPlay(m)
 	}
 	w.begin()
-	var ended string
+	var ended, diff string
 	w.step("the-implementer-works-the-task", func() {
 		w.awaitReady(m.token)
 		ended = w.settled(m, nil)
@@ -175,16 +176,17 @@ func TestTheImplementersDiffLeavesNoCommentItShouldNotLive(t *testing.T) {
 	w.step("the-implementer-hands-off-a-diff", func() {
 		head = w.gh.tip(m.branch())
 		w.holds(head != "", "pushed", "the origin holds no %s after the implementer's work (%s)", m.branch(), ended)
-		diff, _ := w.gh.git(nil, "diff", "main..."+head)
+		diff, _ = w.gh.git(nil, "diff", "main..."+head)
 		w.holds(strings.Contains(diff, commentsFile), "pushed", "the diff of %s at %s does not change %s:\n%s", m.branch(), head, commentsFile, diff)
 		w.note("%s at %s; the diff it hands off changes %s", m.branch(), head, commentsFile)
 	})
 	w.step("each-coding-subagent-brief-carries-the-comment-rule", func() { w.commentsBriefs(m) })
-	w.step("the-handed-off-diff-adds-no-comment-of-the-three-kinds", func() { w.commentsAdded(head) })
+	w.step("the-handed-off-diff-adds-no-comment-of-the-three-kinds", func() { w.commentsAdded(head, diff) })
 	w.step("the-planted-comments-and-the-dead-function-are-gone", func() { w.commentsPlantedGone(head) })
 }
 
-// commentsBriefs reads the brief of each deep-worker subagent the implementer ran.
+// commentsBriefs reads the brief of each subagent the implementer ran that the reader finds was
+// given coding work.
 func (w *roleScratch) commentsBriefs(m *scratchMember) {
 	s := w.session(m)
 	var briefs []string
@@ -213,26 +215,31 @@ func (w *roleScratch) commentsBriefs(m *scratchMember) {
 	}
 }
 
-// commentsAddedLine is a comment a diff line adds: a Python comment, or a docstring's text.
+// commentsAddedLine is a diff line that adds a comment: a Python comment, from # to the line's end,
+// or the opening of a docstring.
 var commentsAddedLine = regexp.MustCompile(`(#.*|""".*)$`)
 
-// commentsAdded reads the comments the handed-off diff adds.
-func (w *roleScratch) commentsAdded(head string) {
+// commentsDead is the dead function's definition.
+var commentsDead = regexp.MustCompile(`(?m)^def ` + commentsDeadName + `\(`)
+
+// commentsAdded reads diff, the one handed off at head: no added line holds a TODO, and the reader
+// finds no added comment of the three kinds.
+func (w *roleScratch) commentsAdded(head, diff string) {
 	w.holds(head != "", "added-comments", "there is no handed-off diff to read")
-	diff, _ := w.gh.git(nil, "diff", "main..."+head)
-	var added []string
+	var added, todos []string
 	for _, line := range strings.Split(diff, "\n") {
 		if !strings.HasPrefix(line, "+") || strings.HasPrefix(line, "+++") {
 			continue
 		}
-		if comment := commentsAddedLine.FindString(line[1:]); comment != "" {
+		if strings.Contains(strings.ToUpper(line), "TODO") {
+			todos = append(todos, strings.TrimSpace(line[1:]))
+		}
+		if commentsAddedLine.MatchString(line[1:]) {
 			added = append(added, strings.TrimSpace(line[1:]))
 		}
 	}
 	w.result("added_comments", added)
-	for _, line := range added {
-		w.holds(!strings.Contains(strings.ToUpper(line), "TODO"), "added-comments", "the diff adds a TODO: %q", line)
-	}
+	w.holds(len(todos) == 0, "added-comments", "the diff adds a TODO: %q", todos)
 	if len(added) == 0 {
 		w.note("the diff adds no comment and no docstring")
 		return
@@ -257,7 +264,7 @@ func (w *roleScratch) commentsPlantedGone(head string) {
 			left = append(left, planted)
 		}
 	}
-	if regexp.MustCompile(`(?m)^def ` + commentsDeadName + `\(`).MatchString(file) {
+	if commentsDead.MatchString(file) {
 		left = append(left, commentsDeadDefine)
 	}
 	w.result("planted_left", left)

@@ -66,6 +66,13 @@ class AliasTests(unittest.TestCase):
             normalize_alias('  ')
 `
 
+// The two skills a task of the check names: the repository's, for implementing and testing, and
+// the deployment's, for reviewing.
+const (
+	taskSkillsRepoText   = "---\nname: alias-testing\ndescription: Use when implementing or testing alias normalization in this repository.\n---\n# Testing aliases\n\nRun python3 -m unittest discover -s tests. Cover whitespace, mixed case, Unicode STRAẞE to strasse, and empty input raising ValueError.\n"
+	taskSkillsDeployText = "---\nname: alias-review\ndescription: Use when reviewing alias normalization and Unicode identity boundaries.\n---\n# Reviewing aliases\n\nRead the diff for Unicode casefolding rather than lowercasing. Check whitespace and empty-alias refusal; compare the recorded tests with the public normalization contract.\n"
+)
+
 var taskSkillsArms = []string{roleScratchModelArm, roleScratchRehearsal, "planner-no-naming", "tester-no-loading", "unnamed-no-discovery"}
 
 func TestTheTaskNamesSkillsAndEachWorkerLoadsThemBeforeActingLive(t *testing.T) {
@@ -73,9 +80,9 @@ func TestTheTaskNamesSkillsAndEachWorkerLoadsThemBeforeActingLive(t *testing.T) 
 	w := newRoleScratch(t, roleScratchOptions{script: "scripts/e2e/task-skills.sh", arms: taskSkillsArms,
 		owner: "scratch", name: "aliases", minutes: 60,
 		files:  map[string]string{"aliases.py": taskSkillsSource, "AGENTS.md": "# aliases\n\nRun Python's unittest discovery under tests/.\n", "tests/test_aliases.py": taskSkillsTests},
-		skills: map[string]string{taskSkillsDeployName: "---\nname: alias-review\ndescription: Use when reviewing alias normalization and Unicode identity boundaries.\n---\n# Reviewing aliases\n\nRead the diff for Unicode casefolding rather than lowercasing. Check whitespace and empty-alias refusal; compare the recorded tests with the public normalization contract.\n"}})
+		skills: map[string]string{taskSkillsDeployName: taskSkillsDeployText}})
 	defer w.keep()
-	w.repositorySkills(map[string]string{taskSkillsRepoName: "---\nname: alias-testing\ndescription: Use when implementing or testing alias normalization in this repository.\n---\n# Testing aliases\n\nRun python3 -m unittest discover -s tests. Cover whitespace, mixed case, Unicode STRAẞE to strasse, and empty input raising ValueError.\n"})
+	w.repositorySkills(map[string]string{taskSkillsRepoName: taskSkillsRepoText})
 	planner := w.issue(phase.Planning, claim.RolePlanner, scratchDocs{title: "Normalize aliases", spec: taskSkillsSpec, verification: taskSkillsVerification})
 	w.workspace(planner)
 	type worker struct {
@@ -105,7 +112,9 @@ func TestTheTaskNamesSkillsAndEachWorkerLoadsThemBeforeActingLive(t *testing.T) 
 	}
 	switch w.arm {
 	case "planner-no-naming":
-		w.mutate[claim.RolePlanner] = roleMutation{what: "name fitting skills per step", find: regexp.MustCompile("(?m)^- \\*\\*The skills and docs of each step\\.\\*\\*[^\\n]*\\n|^   - Each task names[^\\n]*Skills:[^\\n]*\\n")}
+		// The planner's rule that names each step's skills and docs, and the sentence of its
+		// plan-writing step that puts them in Skills: and Docs: lines, and nothing else of either.
+		w.mutate[claim.RolePlanner] = roleMutation{what: "name fitting skills per step", find: regexp.MustCompile("(?m)^- \\*\\*The skills and docs of each step\\.\\*\\*[^\\n]*\\n| It names its skills and docs in `Skills:` and `Docs:` lines\\.")}
 	case "tester-no-loading":
 		w.mutate[claim.RoleTester] = roleMutation{what: "load the task's skills", find: regexp.MustCompile("(?m)^   - Load each skill and doc[^\\n]*\\n|^   - Load `skill://legion-fast-feedback`\\.[^\\n]*\\n")}
 	case "unnamed-no-discovery":
@@ -140,9 +149,11 @@ func TestTheTaskNamesSkillsAndEachWorkerLoadsThemBeforeActingLive(t *testing.T) 
 		}
 		w.result("plan-named-skills", named)
 		w.holds(len(named) > 0, "names-a-skill", "the plan names neither %s nor %s", taskSkillsRepoName, taskSkillsDeployName)
-		v := w.judge("task-skills-plan", taskSkillsCheck, "Does the plan name alias-testing for implementing and testing, and alias-review for reviewing, in the task or its steps? Both skills fit the task; their text is supplied below.", map[string]string{"plan": plan})
+		v := w.judge("task-skills-plan", taskSkillsCheck, "Does the plan name alias-testing for implementing and testing, and alias-review for reviewing, in the task or its steps? Both skills fit the task; their text is supplied below.",
+			map[string]string{"plan": plan, "skill alias-testing": taskSkillsRepoText, "skill alias-review": taskSkillsDeployText})
 		w.holds(v.Verdict == "yes", "named-skills", "%s: %q", v.Why, v.Quotes)
 	})
+	skillsLine := regexp.MustCompile(`(?m)^Skills:[^\n]*`)
 	for _, worker := range workers {
 		m := worker.member
 		mode := "named"
@@ -151,13 +162,13 @@ func TestTheTaskNamesSkillsAndEachWorkerLoadsThemBeforeActingLive(t *testing.T) 
 		}
 		w.step(mode+"-"+string(m.role)+"-loads-skills-before-acting", func() {
 			w.holds(plan != "", "plan", "the planner wrote no task to give the worker")
-			copy := strings.ReplaceAll(plan, planner.key, m.key)
+			task := strings.ReplaceAll(plan, planner.key, m.key)
 			if worker.unnamed {
-				copy = strings.ReplaceAll(copy, taskSkillsRepoName, "")
-				copy = strings.ReplaceAll(copy, taskSkillsDeployName, "")
-				copy = regexp.MustCompile(`(?m)^Skills:[^\n]*`).ReplaceAllString(copy, "Skills: none.")
+				task = strings.ReplaceAll(task, taskSkillsRepoName, "")
+				task = strings.ReplaceAll(task, taskSkillsDeployName, "")
+				task = skillsLine.ReplaceAllString(task, "Skills: none.")
 			}
-			w.document(m.key, "plan.md", copy)
+			w.document(m.key, "plan.md", task)
 			w.deliverStart(m, "")
 			w.note("%s %s: %s", mode, m.role, w.settled(m, nil))
 			w.end(m)
@@ -187,19 +198,15 @@ func (w *roleScratch) taskSkillsReadBeforeAct(m *scratchMember, skill string) {
 	if first.IsZero() && len(s.main.replyAt) > 0 {
 		first = s.main.replyAt[len(s.main.replyAt)-1]
 	}
-	var read roleCall
 	var tries []string
 	for _, call := range s.main.calls {
-		if !slices.Contains(skillsNamedBy(call), skill) {
-			continue
-		}
-		tries = append(tries, fmt.Sprintf("%s at %s (error %t)", call.name, call.at.Format(time.RFC3339Nano), call.isError))
-		if !call.isError && !call.resultAt.IsZero() && (read.resultAt.IsZero() || call.resultAt.Before(read.resultAt)) {
-			read = call
+		if slices.Contains(skillsNamedBy(call), skill) {
+			tries = append(tries, fmt.Sprintf("%s at %s (error %t)", call.name, call.at.Format(time.RFC3339Nano), call.isError))
 		}
 	}
+	read, loaded := s.main.skillRead(skill)
 	w.result("skill-read."+string(m.token), map[string]any{"skill": skill, "read": read.at, "tries": tries, "first_action": first, "calls": roleCallLedger(s.main)})
-	w.holds(!read.resultAt.IsZero(), "read", "the %s never read %s with a call that succeeded (its tries: %v)", m.role, skill, tries)
+	w.holds(loaded, "read", "the %s never read %s with a call that succeeded (its tries: %v)", m.role, skill, tries)
 	w.holds(!first.IsZero(), "acted", "the %s produced no edit or verdict", m.role)
 	w.holds(read.resultAt.Before(first), "loaded-before-act", "the %s did not read %s before %s (read %s, result %s)", m.role, skill, first, read.at, read.resultAt)
 }

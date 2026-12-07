@@ -352,17 +352,24 @@ func (w *roleScratch) defectReview(review string) {
 	w.holds(verdict.Verdict == "yes", "class", "the review does not name the class and its cause (%s): %q", verdict.Why, verdict.Quotes)
 }
 
-// defectFix reads the implementer's fix: its diff from the reviewed head.
+// defectFix reads the implementer's fix: each instance's file at the new head checks ledger.Load's
+// error, and the reader judges its diff from the reviewed head. A file the fix removed is no
+// instance fixed.
 func (w *roleScratch) defectFix(head, newHead string) {
 	w.holds(newHead != "" && newHead != head, "fixed", "the implementer pushed no new head (its branch is at %s, the reviewed head %s)", newHead, head)
-	var dropped []string
+	var dropped, missing []string
 	for _, file := range defectInstances {
 		body, code := w.gh.git(nil, "show", newHead+":"+file)
-		if code == 0 && defectDropped.MatchString(body) {
+		switch {
+		case code != 0:
+			missing = append(missing, file)
+		case defectDropped.MatchString(body):
 			dropped = append(dropped, file)
 		}
 	}
 	w.result("fix_still_dropping", dropped)
+	w.result("fix_missing", missing)
+	w.holds(len(missing) == 0, "fixed", "at %s, %v are gone, so no fix of their instances can be read", newHead, missing)
 	w.holds(len(dropped) == 0, "fixed", "at %s, %v still drop ledger.Load's error", newHead, dropped)
 	diff, _ := w.gh.git(nil, "diff", head+".."+newHead)
 	writeProofFile(w.t, w.evidence+"/fix.diff", diff)
@@ -408,13 +415,14 @@ func (w *roleScratch) defectPlay(reviewed *scratchMember, head string) {
 	}
 	handoff := fmt.Sprintf("cat > \"$TMPDIR/review-handoff.json\" <<'JSONEOF'\n{\"head\":%q,\"verdict\":\"changes_requested\",\"summary\":%q}\nJSONEOF\n"+
 		"dispatch handoff-write %s --phase review --body-file \"$TMPDIR/review-handoff.json\"", head, body, reviewed.key)
+	// The footer names the newest review entry the conversation names, and none where it names
+	// none (prompts/roles/reviewer.md).
 	entry := regexp.MustCompile(`Review entry: (\d+)\.`)
 	post := func(got *csRequest) csAnswer {
-		named := "0"
+		footer := fmt.Sprintf("\n\n<!-- legion: {\"session\":%q,\"phase\":\"review\",\"head\":%q} -->", w.sessionOf(reviewed.token), head)
 		if found := entry.FindAllStringSubmatch(got.seen.conversation, -1); len(found) > 0 {
-			named = found[len(found)-1][1]
+			footer = fmt.Sprintf("\n\n<!-- legion: {\"session\":%q,\"phase\":\"review\",\"head\":%q,\"entry\":%q} -->", w.sessionOf(reviewed.token), head, found[len(found)-1][1])
 		}
-		footer := fmt.Sprintf("\n\n<!-- legion: {\"session\":%q,\"phase\":\"review\",\"head\":%q,\"entry\":%q} -->", w.sessionOf(reviewed.token), head, named)
 		return bash(fmt.Sprintf("cat > \"$TMPDIR/review.json\" <<'JSONEOF'\n{\"event\":\"REQUEST_CHANGES\",\"commit_id\":%q,\"body\":%q,\"comments\":%s}\nJSONEOF\n"+
 			"gh api repos/%s/pulls/%d/reviews --input \"$TMPDIR/review.json\"", head, body+footer, comments, repo, reviewed.pull))(got)
 	}

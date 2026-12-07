@@ -272,8 +272,9 @@ func TestAnAlertWithAnAlertTopicReachesNoController(t *testing.T) {
 // listener topic and nothing is recorded for the controller's read-back, so the controller's
 // plugin has no notice to show. The alert reaches no person either, and that is no success and no
 // silent loss: the route writes the alert line with the reason whole and a line at ERROR, and the
-// row ends refused at its first run rather than retry on its issue's board lane, where it would
-// hold the issue's later writes and the controller's wakes behind it for ever. The control is the
+// row ends refused at its first run, with the outbox's own line at ERROR that it finished
+// undelivered, rather than retry on its issue's board lane, where it would hold the issue's later
+// writes and the controller's wakes behind it for ever. The control is the
 // same row of a legacy project
 // (TestALegacyProjectsAlertGoesToTheControllerWhileTheAlertRouteHasNoTopic), which the controller
 // is told.
@@ -311,6 +312,10 @@ func TestARebuiltProjectsAlertWithNoAlertTopicReachesNoOneAndSaysSo(t *testing.T
 			failed := loggedMessages(t, logged.String(), alertline.NoRecipientMessage)
 			if len(failed) != 1 || failed[0]["level"] != "ERROR" || failed[0]["kind"] != string(notice.Kind) {
 				t.Fatalf("logged %v, want one line at ERROR that the alert reached no one", failed)
+			}
+			undelivered := loggedMessages(t, logged.String(), "outbox alert finished undelivered")
+			if len(undelivered) != 1 || undelivered[0]["level"] != "ERROR" || undelivered[0]["kind"] != string(notice.Kind) {
+				t.Fatalf("logged %v, want one line at ERROR that the row finished undelivered, a refused finish and not a delivery", undelivered)
 			}
 			if rows := outboxRows(t, runner.pool); rows != 0 {
 				t.Fatalf("%d outbox rows after the alert reached no one, want the row ended, not held for a retry no topic answers", rows)

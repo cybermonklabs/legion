@@ -108,7 +108,7 @@ func TestAWorkspaceUnderAGitOriginStillNamesItsGitHubRepository(t *testing.T) {
 	}{
 		{name: "a clone whose one remote is origin"},
 		{name: "a clone holding a person's own remotes", own: [][2]string{
-			{"github", "https://github.com/acme/widgets"},
+			{ReviewGitHubRemote, "https://github.com/acme/widgets"},
 			{"mirror", "https://mirror.example.test/acme/widgets"},
 		}},
 	} {

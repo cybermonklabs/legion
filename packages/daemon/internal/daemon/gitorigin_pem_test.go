@@ -90,8 +90,8 @@ func TestAMalformedPEMBlockAnywhereInTheGitOriginsBundleIsRefused(t *testing.T) 
 			t.Run(shape+" "+place, func(t *testing.T) {
 				t.Parallel()
 				got, err := readGitOriginCA(path)
-				if err == nil || !strings.HasPrefix(err.Error(), "git_ca_file "+path+" ") {
-					t.Fatalf("readGitOriginCA = %d bytes, %v; want a refusal naming git_ca_file and the file", len(got), err)
+				if err == nil || !strings.HasPrefix(err.Error(), "git_ca_file "+path+" ") || !strings.Contains(err.Error(), "which does not decode") {
+					t.Fatalf("readGitOriginCA = %d bytes, %v; want a refusal naming git_ca_file and the file, saying a PEM block does not decode", len(got), err)
 				}
 			})
 		}

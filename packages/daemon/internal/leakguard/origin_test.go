@@ -31,8 +31,8 @@ import (
 // under another host name (localhost for 127.0.0.1, the one certificate valid for both) nor
 // another server on another port, each signed by the bundle's own authority, and each read when
 // its own base is selected, so what refused it was the base's scope and not its server or its
-// name; without the values it trusts the system's authorities alone, as before the setting
-// existed; and a bundle with no base, or a base that is no https URL, refuses the read rather than
+// name; without the values it trusts the system's authorities alone; and a bundle with no base, a
+// base that is no https URL, or a base that carries user information refuses the read rather than
 // reading under a trust nobody configured.
 func TestTheGuardReadsTheDestinationWithTheOriginsBundleForItsBaseAlone(t *testing.T) {
 	t.Parallel()

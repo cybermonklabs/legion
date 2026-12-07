@@ -2638,8 +2638,9 @@ func TestTheTmuxOptionsCarryTheTakeOver(t *testing.T) {
 
 // Every launch secret's pointer is a pane variable the operator may not set
 // (runtime.PaneVariableRefusal), refused at load and at boot rather than at every launch: the
-// Envoy bearer's, the deployment's private-name rule file's and the pane NATS seed's. The names
-// are known from the configuration alone, so none of the three files is read to name them.
+// Envoy bearer's, the git origin's CA bundle's, the deployment's private-name rule file's and the
+// pane NATS seed's. The names are known from the configuration alone, so none of the four files is
+// read to name them. The git base URL every launch is told is such a variable too.
 func TestEveryLaunchSecretsPointerIsRefusedAsAPaneVariable(t *testing.T) {
 	t.Parallel()
 	cfg := config.Config{EnvoyTokenFile: "/var/run/legion/ENVOY_TOKEN", NatsNkeySeedFile: "/var/run/legion/NATS_NKEY_SEED",

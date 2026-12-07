@@ -1,7 +1,7 @@
 //go:build e2e
 
 // The scratch world the behaviour drivers of dispatch://INFRA-6331's rebuilt-role checks share
-// (one_queue_trip_live_test.go, stalled_work_live_test.go, third_round_live_test.go and
+// (one_queue_trip_live_test.go, stalled_work_tree_live_test.go, third_round_live_test.go and
 // one_provider_live_test.go, with review_rounds_live_test.go's rounds beneath two of them): the
 // daemon's rig (RIG.md) with a scratch Dispatch that the daemon and every
 // pane reach, a project under `role_profile: rebuilt`, trees seeded through the daemon's own start
@@ -44,7 +44,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -60,6 +59,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
@@ -111,7 +111,6 @@ type scratchWorld struct {
 	members []*sessionsMember
 	// launchable is the claims the seed wrote (sessionsRun's), which its checks read.
 	launchable map[claim.Token]bool
-	begun      time.Time
 	// githubAPI, where a driver sets it, is the GitHub REST the daemon reads, in place of the
 	// package's repositoriesGitHub.
 	githubAPI string
@@ -134,7 +133,7 @@ func newScratchWorld(t *testing.T, opts worldOptions) *scratchWorld {
 	t.Helper()
 	r := startRig(t, rigOptions{script: opts.script, model: rigModelEither})
 	w := &scratchWorld{rig: r, opts: opts, arm: os.Getenv(worldArmEnv), panes: map[claim.Token]worldPane{},
-		launchable: map[claim.Token]bool{}, begun: time.Now()}
+		launchable: map[claim.Token]bool{}}
 	if !slices.Contains(opts.arms, w.arm) {
 		t.Fatalf("%s is %q: it takes one of %v, and %s sets it", worldArmEnv, w.arm, opts.arms, opts.script)
 	}
@@ -161,7 +160,7 @@ func newScratchWorld(t *testing.T, opts worldOptions) *scratchWorld {
 	r.rt.dispatchURL, r.rt.dispatchTokenFile = w.scratch.base, w.tokenFile
 	writeProofFile(t, r.cfg.DispatchTokenFile, w.scratch.token+"\n")
 	r.cfg.DispatchURL = w.scratch.base
-	r.rt.environment = append(r.rt.environment, "PATH="+workerbin.Path(filepath.Dir(w.cli)+string(os.PathListSeparator)+os.Getenv("PATH"), r.cfg.StateDir))
+	r.rt.environment = append(r.rt.environment, "PATH="+workerbin.Path(os.Getenv("PATH"), r.cfg.StateDir))
 	w.person(http.MethodPost, "/api/v1/projects", map[string]any{"key": r.cfg.Project, "name": "Scratch world " + r.cfg.Project}, http.StatusCreated, nil)
 	w.person(http.MethodPut, "/api/v1/projects/"+r.cfg.Project+"/default-repository", map[string]any{"repo": w.repo}, http.StatusOK, nil)
 	w.stand = newWorldStandin(t, filepath.Join(r.evidence, "model-requests"))
@@ -188,6 +187,16 @@ func newScratchWorld(t *testing.T, opts worldOptions) *scratchWorld {
 // onGateway is whether the run's real panes take their turns from the gateway.
 func (w *scratchWorld) onGateway() bool {
 	return w.gateway.choice == rigModelGateway && w.arm == worldCheck
+}
+
+// worldSpare is what a wait leaves of the test binary's deadline (bounded): the time its step takes
+// to fail and the driver to keep its evidence, which Go's alarm would cut short.
+const worldSpare = 5 * time.Minute
+
+// bounded is bound, or what is left of the test binary's deadline less worldSpare where that is
+// sooner (testwait.Bounded), for a wait whose bound the run's -test.timeout may not hold.
+func (w *scratchWorld) bounded(bound time.Duration) time.Duration {
+	return testwait.Bounded(w.t, bound, worldSpare)
 }
 
 // readerOnGateway is whether the run's fresh reader (judge) is the gateway's model: in the check's
@@ -229,15 +238,6 @@ func (w *scratchWorld) forward(tokens ...claim.Token) {
 		w.gateway.id, w.gateway.base)
 }
 
-// scripted is whether token's pane takes its turns from the stand-in now.
-func (w *scratchWorld) scripted(token claim.Token) bool {
-	pane, ok := w.panes[token]
-	if ok && pane.later && w.onGateway() {
-		return !w.stand.forwarding(pane.name)
-	}
-	return !ok || !pane.real || !w.onGateway()
-}
-
 // worldQuietPane is the pane of every claim the driver names none for.
 const worldQuietPane = "quiet"
 
@@ -255,7 +255,7 @@ func (w *scratchWorld) writeModels() {
 		t.Fatal(err)
 	}
 	if w.onGateway() {
-		key := "!cat " + shellQuoteWord(w.gateway.file)
+		key := "!cat " + shellprefix.Literal(w.gateway.file)
 		if w.gateway.command != "" {
 			key = "!" + strings.TrimPrefix(w.gateway.command, "!")
 		}
@@ -337,11 +337,6 @@ func (w *scratchWorld) writeModels() {
 	}
 	sort.Strings(lines)
 	w.note("each claim's model: %s; every other claim the daemon launches runs on the quiet pane", strings.Join(lines, "; "))
-}
-
-// shellQuoteWord is word in single quotes for Oh My Pi's `!command` key.
-func shellQuoteWord(word string) string {
-	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
 }
 
 // sessions is the approved-version-news harness's run over this rig: the same store, records,
@@ -461,7 +456,7 @@ func (w *scratchWorld) launched(token claim.Token, within time.Duration, asserti
 	if !testwait.Holds(within, time.Second, func() bool {
 		held, ok := w.heldClaim(token)
 		state = held.State
-		return ok && held.Session != "" && (state == "ready" || state == "idle" || state == "working")
+		return ok && held.Session != "" && (state == string(supervise.StateReady) || state == string(supervise.StateIdle) || state == string(supervise.StateWorking))
 	}) {
 		w.fails(assertion, "the daemon held no ready claim %s within %s (state %q)", token, within, state)
 	}
@@ -475,7 +470,7 @@ func (w *scratchWorld) settled(token claim.Token, within, settle time.Duration) 
 	return testwait.Holds(within, 2*time.Second, func() bool {
 		held, ok := w.heldClaim(token)
 		switch {
-		case !ok || held.State == string(supervise.StateWorking) || held.State == "launching" || held.Pending != nil:
+		case !ok || held.State == string(supervise.StateWorking) || held.State == string(supervise.StateLaunching) || held.Pending != nil:
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()
@@ -512,58 +507,48 @@ func (w *scratchWorld) transcript(token claim.Token) sessionsTranscript {
 
 // keepSessions copies the session file of every claim the daemon holds, and every subagent session
 // beside it (the directory Oh My Pi names after the session file), into the evidence's sessions/,
-// and writes models.json: each session's model, as each assistant message names it.
+// and writes models.json: each session's model, as each assistant message names it. A file it
+// cannot copy fails the test: the evidence a run keeps is what its result rests on.
 func (w *scratchWorld) keepSessions() {
 	dir := filepath.Join(w.evidence, "sessions")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		w.t.Errorf("make %s: %v", dir, err)
 		return
 	}
+	keep := func(from, to string) {
+		if err := copyInto(to, from); err != nil {
+			w.t.Errorf("keep %s in the evidence: %v", from, err)
+		}
+	}
 	models := map[string]map[string]int{}
 	for _, held := range w.d.claims() {
-		for _, file := range []string{held.SessionFile, held.ForgottenSessionFile} {
-			if file == "" {
+		file := held.SessionFile
+		if file == "" {
+			continue
+		}
+		name := strings.ReplaceAll(string(held.Token), "/", "_")
+		keep(file, filepath.Join(dir, name+"-"+filepath.Base(file)))
+		models[name+" "+filepath.Base(file)] = sessionModels(file)
+		sub := strings.TrimSuffix(file, ".jsonl")
+		entries, err := os.ReadDir(sub)
+		if os.IsNotExist(err) {
+			continue
+		}
+		if err != nil {
+			w.t.Errorf("read the subagent sessions of %s under %s: %v", held.Token, sub, err)
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
 				continue
 			}
-			name := strings.ReplaceAll(string(held.Token), "/", "_")
-			copyFileTo(w.t, file, filepath.Join(dir, name+"-"+filepath.Base(file)))
-			models[name+" "+filepath.Base(file)] = sessionModels(file)
-			sub := strings.TrimSuffix(file, ".jsonl")
-			entries, err := os.ReadDir(sub)
-			if os.IsNotExist(err) {
-				continue
-			}
-			if err != nil {
-				w.t.Errorf("read the subagent sessions of %s under %s: %v", held.Token, sub, err)
-				continue
-			}
-			for _, entry := range entries {
-				if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".jsonl") {
-					continue
-				}
-				from := filepath.Join(sub, entry.Name())
-				copyFileTo(w.t, from, filepath.Join(dir, name+"-subagents", entry.Name()))
-				models[name+" subagent "+entry.Name()] = sessionModels(from)
-			}
+			from := filepath.Join(sub, entry.Name())
+			keep(from, filepath.Join(dir, name+"-subagents", entry.Name()))
+			models[name+" subagent "+entry.Name()] = sessionModels(from)
 		}
 	}
 	encoded, _ := json.MarshalIndent(models, "", "  ")
 	writeProofFile(w.t, filepath.Join(w.evidence, "models.json"), string(encoded)+"\n")
-}
-
-// copyFileTo copies from to to, making to's directory, and fails the test where it cannot: the
-// evidence a run keeps is what its result rests on.
-func copyFileTo(t *testing.T, from, to string) {
-	body, err := os.ReadFile(from)
-	if err != nil {
-		t.Errorf("keep %s in the evidence: %v", from, err)
-		return
-	}
-	if err := os.MkdirAll(filepath.Dir(to), 0o700); err != nil {
-		t.Errorf("make %s: %v", filepath.Dir(to), err)
-		return
-	}
-	writeProofFile(t, to, string(body))
 }
 
 // sessionModels is how many assistant messages of a session file each provider/model wrote.
@@ -684,33 +669,26 @@ func (w *scratchWorld) publishGitHub(subject, id, payload string) (string, error
 // nothing of a test.
 func (w *scratchWorld) publishReview(number int, state, body, commit string) (string, error) {
 	payload, err := json.Marshal(map[string]string{
-		"kind": "review", "repo": liveRepo, "number": strconv.Itoa(number), "action": "submitted", "state": strings.ToLower(state),
+		"kind": "review", "repo": w.repo, "number": strconv.Itoa(number), "action": "submitted", "state": strings.ToLower(state),
 		"commit_id": commit, "head_sha": commit, "author": reviewAppLogin, "body": body, "body_truncated": "false",
 		"review_id": strconv.FormatInt(time.Now().UnixNano()/1000, 10), "submitted_at": time.Now().UTC().Format(time.RFC3339),
 	})
 	if err != nil {
 		return "", err
 	}
-	return w.publishGitHub(fmt.Sprintf("notifications.github.%s.pr.%d.review", strings.ReplaceAll(liveRepo, "/", "."), number),
+	return w.publishGitHub(fmt.Sprintf("notifications.github.%s.pr.%d.review", strings.ReplaceAll(w.repo, "/", "."), number),
 		fmt.Sprintf("review-%d-%d", number, time.Now().UnixNano()), string(payload))
 }
 
 // processed is whether the daemon's intake applied the GitHub envelope eventID within within (its
 // processed_events row, liveProof.waitProcessed), read without a test, as publishGitHub is.
 func (w *scratchWorld) processed(eventID string, within time.Duration) bool {
-	deadline := time.Now().Add(within)
-	for {
+	return testwait.Holds(within, 500*time.Millisecond, func() bool {
 		var taken bool
 		err := w.st.Pool().QueryRow(context.Background(),
 			"select exists(select 1 from processed_events where source = 'github' and event_id = $1)", eventID).Scan(&taken)
-		if err == nil && taken {
-			return true
-		}
-		if time.Now().After(deadline) {
-			return false
-		}
-		time.Sleep(500 * time.Millisecond)
-	}
+		return err == nil && taken
+	})
 }
 
 // ---- the stand-in -----------------------------------------------------------------------------------
@@ -722,7 +700,6 @@ type worldRequest struct {
 	at     time.Time
 	kind   string
 	body   []byte
-	system string
 	seen   seenRequest
 	file   string
 	answer string
@@ -743,14 +720,12 @@ type worldAnswer struct {
 // worldRule answers one request of its pane, once: the first that match takes, or, for a rule that
 // follows another (after), the request that carries the result of the call the rule before it made.
 type worldRule struct {
-	pane      string
-	match     func(*worldRequest) bool
-	after     *worldRule
-	answer    func(*worldRequest) worldAnswer
-	spent     bool
-	served    chan struct{}
-	servedN   int
-	servedReq *worldRequest
+	pane    string
+	match   func(*worldRequest) bool
+	after   *worldRule
+	answer  func(*worldRequest) worldAnswer
+	spent   bool
+	servedN int
 }
 
 func worldToolID(n int) string { return fmt.Sprintf("toolu_world_%d", n) }
@@ -763,16 +738,6 @@ func (rule *worldRule) takes(got *worldRequest) bool {
 		return rule.after.spent && rule.after.servedN > 0 && bytes.Contains(got.body, []byte(`"`+worldToolID(rule.after.servedN)+`"`))
 	}
 	return rule.match(got)
-}
-
-// await waits for the rule to be served, at most within, and answers the request it took.
-func (rule *worldRule) await(within time.Duration) (*worldRequest, bool) {
-	select {
-	case <-rule.served:
-		return rule.servedReq, true
-	case <-time.After(within):
-		return nil, false
-	}
 }
 
 // worldStandin is every scripted pane's provider endpoint, each at the path of its own name. It
@@ -811,13 +776,6 @@ func (s *worldStandin) forwardTo(gateway worldGateway, panes ...string) {
 	for _, pane := range panes {
 		s.forwarded[pane] = true
 	}
-}
-
-// forwarding is whether pane's requests go to the gateway now.
-func (s *worldStandin) forwarding(pane string) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.forwarded[pane]
 }
 
 // forwardedCount is how many of pane's requests the stand-in passed to the gateway, and the model
@@ -979,11 +937,9 @@ func (s *worldStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	got.seen = readStandinRequest(body, got.at, "\x00scratch-world-runs-no-subagent")
 	var request struct {
-		System json.RawMessage `json:"system"`
-		Stream bool            `json:"stream"`
+		Stream bool `json:"stream"`
 	}
 	_ = json.Unmarshal(body, &request)
-	got.system, _ = contentText(request.System)
 	s.mu.Lock()
 	got.n = len(s.seen) + 1
 	got.file = filepath.Join(s.dir, fmt.Sprintf("%04d-%s-%s.json", got.n, pane, got.kind))
@@ -992,7 +948,7 @@ func (s *worldStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if got.kind == "turn" {
 		for _, each := range s.rule {
 			if each.takes(got) {
-				each.spent, each.servedN, each.servedReq, rule = true, got.n, got, each
+				each.spent, each.servedN, rule = true, got.n, each
 				break
 			}
 		}
@@ -1034,9 +990,6 @@ func (s *worldStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	s.mu.Lock()
 	got.answer = written
 	s.mu.Unlock()
-	if rule != nil {
-		close(rule.served)
-	}
 }
 
 // script adds one turn's answers for pane: the first answers the request first takes, and each
@@ -1047,7 +1000,7 @@ func (s *worldStandin) script(pane string, first func(*worldRequest) bool, answe
 	defer s.mu.Unlock()
 	var last *worldRule
 	for i, answer := range answers {
-		rule := &worldRule{pane: pane, answer: answer, served: make(chan struct{})}
+		rule := &worldRule{pane: pane, answer: answer}
 		if i == 0 {
 			rule.match = first
 		} else {
@@ -1057,19 +1010,6 @@ func (s *worldStandin) script(pane string, first func(*worldRequest) bool, answe
 		last = rule
 	}
 	return last
-}
-
-// count is how many requests pane has sent, every pane's where pane is "".
-func (s *worldStandin) count(pane string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	n := 0
-	for _, got := range s.seen {
-		if pane == "" || got.pane == pane {
-			n++
-		}
-	}
-	return n
 }
 
 // keep writes got's body to the evidence as it arrives, and keeps the name of a request it could
@@ -1142,8 +1082,25 @@ type worldVerdict struct {
 	Raw      string   `json:"raw"`
 }
 
-// worldVerdictJSON is the one JSON object a reader's answer must end with.
-var worldVerdictJSON = regexp.MustCompile(`(?s)\{[^{}]*"holds"\s*:\s*(true|false)[^{}]*\}\s*$`)
+// worldLastVerdict is the verdict a reader's answer ends with: the JSON object from the last `{`
+// that decodes to the end of the answer with a holds key, a closing code fence trimmed first, so
+// evidence that quotes braces, as quoted code does, is read too.
+func worldLastVerdict(answer string) (worldVerdict, bool) {
+	text := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(answer), "```"))
+	for end := len(text); end > 0; {
+		start := strings.LastIndex(text[:end], "{")
+		if start < 0 {
+			break
+		}
+		var fields map[string]json.RawMessage
+		var verdict worldVerdict
+		if json.Unmarshal([]byte(text[start:]), &fields) == nil && fields["holds"] != nil && json.Unmarshal([]byte(text[start:]), &verdict) == nil {
+			return verdict, true
+		}
+		end = start
+	}
+	return worldVerdict{}, false
+}
 
 // judge asks a fresh model session, which wrote none of artifact, whether artifact holds what
 // question asks, and keeps the question, the artifact's size and the verdict in the evidence as
@@ -1206,9 +1163,9 @@ func (w *scratchWorld) judge(name, question, artifact string) worldVerdict {
 			text.WriteString(block.Text)
 		}
 	}
-	verdict := worldVerdict{Raw: text.String()}
-	if match := worldVerdictJSON.FindString(strings.TrimSpace(verdict.Raw)); match == "" || json.Unmarshal([]byte(match), &verdict) != nil {
-		w.fails("reader", "the reader %s ended its answer with no verdict object: %s", name, csClip(verdict.Raw, 800))
+	verdict, ok := worldLastVerdict(text.String())
+	if !ok {
+		w.fails("reader", "the reader %s ended its answer with no verdict object: %s", name, csClip(text.String(), 800))
 	}
 	verdict.Raw = text.String()
 	w.keepJSON("reader-"+name+".json", map[string]any{"question": question, "artifact_bytes": len(artifact), "artifact": artifact,

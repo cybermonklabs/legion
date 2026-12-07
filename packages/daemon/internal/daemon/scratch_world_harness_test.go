@@ -29,8 +29,9 @@ func TestScratchWorldMatchesOnlyTheCurrentTask(t *testing.T) {
 	}
 }
 
-// A pushed head used to get main-gate=in_progress forever even though world mode has no worker
-// that completes that check. Reviewers then waited for a fixture run that could never settle.
+// World mode has no worker that completes a check, so the first read of a head pushed to the
+// world's own pull request finds its required checks completed: no reviewer waits on a run that
+// never settles.
 func TestQueuedWorldCompletesTheChecksOfAPushedHead(t *testing.T) {
 	t.Parallel()
 	run := fixturegit.Isolated(t, t.TempDir())
@@ -41,9 +42,10 @@ func TestQueuedWorldCompletesTheChecksOfAPushedHead(t *testing.T) {
 	}}
 	f := buildQueuedWorld(t, run, dir, "", spec)
 	g := newQueuedWorldGitHub(t, f, spec, nil)
-	g.f.number, g.f.branch, g.lastHead = number, branch, g.worldHead(number)
+	before := g.worldHead(number)
+	g.f.number, g.f.branch, g.lastHead = number, branch, before
 	seed := queuedSeed{t: t, run: run, dir: filepath.Join(dir, "seed")}
-	head := seed.commit(branch, "", map[string]string{"docs/change.md": "The next fixture head.\n"},
+	head := seed.commit(branch, before, map[string]string{"docs/change.md": "The next fixture head.\n"},
 		"Change the fixture", "2026-11-29T10:00:00Z")
 	run.Run(seed.dir, "git", "push", "--quiet", f.origin, head+":refs/heads/"+branch)
 	g.mu.Lock()

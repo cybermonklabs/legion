@@ -285,11 +285,6 @@ func TestAWatchedRunsAlertWithNoTopicIsAcknowledgedAndGivesNothingUp(t *testing.
 	spec := consumerSpec(&logs)
 	spec.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
 	spec.GiveUpDeliveries, spec.GiveUpAfter = 1, time.Nanosecond
-	route, err := alertline.NewRoute(context.Background(), spec.Logger, "CAPTURE", "")
-	if err != nil {
-		t.Fatalf("NewRoute with no topic: %v", err)
-	}
-	spec.Alerts = route
 	spec.WatchedWorkflows = []config.WatchedWorkflow{
 		{Repository: ghrepo.MustParse("acme/gadgets"), File: "nightly.yaml", Events: []string{"schedule"}},
 	}

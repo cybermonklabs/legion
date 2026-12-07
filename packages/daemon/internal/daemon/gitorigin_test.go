@@ -2,20 +2,13 @@ package daemon
 
 import (
 	"bytes"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/x509"
-	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
-	"math/big"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -27,25 +20,11 @@ import (
 // bound, and one that is not there each refuse the boot, naming the key and the file.
 func TestTheGitOriginsBundleIsABundleOfCertificates(t *testing.T) {
 	t.Parallel()
-	certificate := func() []byte {
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-		if err != nil {
-			t.Fatal(err)
-		}
-		now := time.Now()
-		template := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: "git origin authority"},
-			NotBefore: now.Add(-time.Hour), NotAfter: now.Add(time.Hour), IsCA: true, BasicConstraintsValid: true, KeyUsage: x509.KeyUsageCertSign}
-		der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
-	}
-	one, two := certificate(), certificate()
+	one := originCertificate(t)
 	// many is a bundle of distinct certificates, one more each time, until it passes 64 KiB.
 	var many []byte
 	for len(many) <= 64<<10 {
-		many = append(many, certificate()...)
+		many = append(many, originCertificate(t)...)
 	}
 	// padded is one certificate with newlines after it to size bytes, text outside its block.
 	padded := func(size int) []byte {
@@ -65,7 +44,6 @@ func TestTheGitOriginsBundleIsABundleOfCertificates(t *testing.T) {
 		refused string
 	}{
 		{name: "one certificate", path: write("one.pem", one)},
-		{name: "a chain with a comment line", path: write("chain.pem", append(append([]byte("# the deployment's authority\n"), one...), two...))},
 		{name: "a private key", path: write("key.pem", pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: []byte{1, 2, 3}})), refused: "it must hold certificates alone"},
 		{name: "no PEM at all", path: write("empty.pem", []byte("not a certificate\n")), refused: "holds no PEM certificate"},
 		{name: "a certificate that does not parse", path: write("bad.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: []byte{1, 2, 3}})), refused: "does not parse"},

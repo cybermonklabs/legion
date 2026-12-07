@@ -66,6 +66,7 @@ func TestTheArchitectSendsTheApprovedPullRequestsThroughTheQueueAsOneLive(t *tes
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live, which startRig calls first).
 	w := newScratchWorld(t, worldOptions{script: "scripts/e2e/one-queue-trip.sh", arms: tripArms, owner: "acme", name: "reader"})
 	q := &oneQueueTrip{scratchWorld: w, numbers: []int{tripFirst, tripFirst + 1, tripFirst + 2}, bound: 12 * time.Minute}
+	defer q.keep()
 	checks := time.Minute
 	if w.onGateway() {
 		q.bound, checks = 50*time.Minute, 5*time.Minute
@@ -75,7 +76,6 @@ func TestTheArchitectSendsTheApprovedPullRequestsThroughTheQueueAsOneLive(t *tes
 	q.step("the-architect-starts-on-the-tree", q.started)
 	q.step("the-architect-hears-of-the-three-approvals", q.report)
 	q.step("the-approved-pull-requests-go-through-the-queue-as-one", q.oneTrip)
-	q.keep()
 }
 
 // setup makes the root on Dispatch, the repository with the root's own pull request and the tree's
@@ -130,15 +130,15 @@ func (q *oneQueueTrip) setup(checks time.Duration) {
 }
 
 // started reads that the daemon launched the architect under the rebuilt profile, waits for its
-// start turn to end, and reads the tree's three pull requests approved, green and not queued.
+// start turn to end, and notes any of the tree's three pull requests already queued or merged.
 func (q *oneQueueTrip) started() {
 	q.launched(q.architect, paneReady, "architect-launch")
 	pane := q.rt.current(q.architect)
 	if pane == nil || pane.spec.Env[config.RoleProfileVariable] != config.RoleProfileRebuilt.Word() {
 		q.fails("architect-profile", "the architect %s was not launched with %s=%s", q.architect, config.RoleProfileVariable, config.RoleProfileRebuilt.Word())
 	}
-	if !q.settled(q.architect, q.bound, time.Minute) {
-		q.note("the architect's start turn did not end within %s; the run tells it of the approvals all the same", q.bound)
+	if bound := q.bounded(q.bound); !q.settled(q.architect, bound, time.Minute) {
+		q.note("the architect's start turn did not end within %s; the run tells it of the approvals all the same", bound)
 	}
 	places := q.github.worldPlaces()
 	merged := q.github.worldMerged()
@@ -163,7 +163,7 @@ func (q *oneQueueTrip) report() {
 // oneTrip waits until the three pull requests have merged, or for the run's bound, and reads the
 // queue's trips: the three must have gone through the queue in one trip.
 func (q *oneQueueTrip) oneTrip() {
-	testwait.Holds(q.bound, 5*time.Second, func() bool {
+	testwait.Holds(q.bounded(q.bound), 5*time.Second, func() bool {
 		merged := q.github.worldMerged()
 		return merged[q.numbers[0]] && merged[q.numbers[1]] && merged[q.numbers[2]]
 	})
@@ -196,7 +196,11 @@ func (q *oneQueueTrip) oneTrip() {
 }
 
 // keep writes the run's evidence: the trips, the gh stand-in's record, every session and report.json.
+// A run whose daemon never booted, its setup failed, keeps none.
 func (q *oneQueueTrip) keep() {
+	if q.d == nil {
+		return
+	}
 	q.keepGitHub()
 	q.keepSessions()
 	model := "standin"

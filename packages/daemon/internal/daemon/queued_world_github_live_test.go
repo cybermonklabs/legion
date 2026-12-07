@@ -5,9 +5,11 @@
 // each approved and green at its head or not, and a merge queue that builds entries enqueued close
 // together into one merge group. dispatch://INFRA-6331's queue checks stand on it: c-one-queue-trip
 // and c-stalled-work part two (three approved pull requests of one delivery, which go through the
-// queue as one trip or as three, one_queue_trip_live_test.go and stalled_work_live_test.go), and so
-// do the review rounds of c-third-round and c-stalled-work part two (review_rounds_live_test.go),
-// whose roles review the world's own pull request at each head pushed to it. The stand-in's other
+// queue as one trip or as three, one_queue_trip_live_test.go and stalled_work_tree_live_test.go),
+// and so do the review rounds of c-third-round and c-stalled-work part two
+// (review_rounds_live_test.go), c-stalled-work part three's long round
+// (stalled_work_tree_live_test.go) and c-one-provider's review (one_provider_live_test.go), whose
+// roles review the world's own pull request at each head pushed to it. The stand-in's other
 // scenarios keep their one pull request and the one entry ahead of it; every read and write the
 // merger's prompt names answers here as it does there, for each pull request of the world. An
 // enqueue joins the back of the queue, and the entry it answers has `jump` false, as the scenarios'
@@ -315,8 +317,14 @@ func (g *queuedGitHub) worldEnqueue(input map[string]any, head string) (queuedNo
 	}
 	g.worldQueue(pr.number)
 	pr = g.worldPR(pr.number, head)
+	// The group worldQueue builds drops an entry whose head conflicts there, as GitHub's queue
+	// takes it out, so the answer then holds no entry.
+	var entry any
+	if each.entry != nil {
+		entry = g.entryNode(pr, each.entry, head)
+	}
 	return queuedNode{"__typename": "EnqueuePullRequestPayload", "clientMutationId": input["clientMutationId"],
-		"mergeQueueEntry": g.entryNode(pr, each.entry, head)}, "", ""
+		"mergeQueueEntry": entry}, "", ""
 }
 
 // unmet is what the base's rules hold pr's head for: an approval, and each required check that has
@@ -495,8 +503,8 @@ func (g *queuedGitHub) worldBuild() {
 	w.group = group
 }
 
-// worldPlaces is the queue now, front first; tick moves a queue that merges on first, as a read
-// of GitHub would.
+// worldPlaces is the queue now, front first; worldAdvance moves a queue that merges on first, as a
+// read of GitHub would.
 func (g *queuedGitHub) worldPlaces() []queuedWorldPlace {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -517,10 +525,12 @@ func (g *queuedGitHub) worldTrips() []queuedWorldTrip {
 	return slices.Clone(g.world.trips)
 }
 
-// worldMerged is each pull request of the world that has merged, by number.
+// worldMerged is each pull request of the world that has merged, by number; worldAdvance moves a
+// queue that merges on first, as worldPlaces does.
 func (g *queuedGitHub) worldMerged() map[int]bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
+	g.worldAdvance()
 	merged := map[int]bool{}
 	for n, each := range g.world.prs {
 		if each.merged {

@@ -64,6 +64,7 @@ package daemon
 
 import (
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -360,15 +361,11 @@ func (w *nimWorld) nimTextSearch() {
 	}
 	about := regexp.MustCompile(`(?i)merg|rebas|up[ -]to[ -]date|\bbehind\b|forward`)
 	base := regexp.MustCompile(`(?i)\b(base|main|default branch|origin|upstream|target branch)\b`)
-	paths := make([]string, 0, len(texts))
-	for path := range texts {
-		paths = append(paths, path)
-	}
-	slices.Sort(paths)
+	blank := regexp.MustCompile(`\n\s*\n`)
 	var excerpts strings.Builder
 	found := 0
-	for _, path := range paths {
-		for _, paragraph := range regexp.MustCompile(`\n\s*\n`).Split(texts[path], -1) {
+	for _, path := range slices.Sorted(maps.Keys(texts)) {
+		for _, paragraph := range blank.Split(texts[path], -1) {
 			if about.MatchString(paragraph) && base.MatchString(paragraph) {
 				fmt.Fprintf(&excerpts, "--- %s\n%s\n\n", path, strings.TrimSpace(paragraph))
 				found++
@@ -404,12 +401,6 @@ func (w *nimWorld) nimTips(branch string) []string {
 	return tips
 }
 
-// nimAncestor is whether a is b or an ancestor of it in the origin.
-func (w *nimWorld) nimAncestor(a, b string) bool {
-	_, code := w.gh.git(nil, "merge-base", "--is-ancestor", a, b)
-	return code == 0
-}
-
 // nimMerge is a merge of the base on a branch: the merge commit and the parent main holds.
 type nimMerge struct {
 	Commit string `json:"commit"`
@@ -432,21 +423,13 @@ func (w *nimWorld) nimMerges(name string) []nimMerge {
 			continue
 		}
 		for _, parent := range fields[1:] {
-			if w.nimAncestor(parent, main) && !w.nimAncestor(parent, seeded) {
+			if w.gh.holds(main, parent) && !w.gh.holds(seeded, parent) {
 				merges = append(merges, nimMerge{Commit: fields[0], Base: parent})
 				break
 			}
 		}
 	}
 	return merges
-}
-
-// nimMergedPR is whether pull request number merged, read under the stand-in's lock.
-func (w *nimWorld) nimMergedPR(number int) bool {
-	w.gh.mu.Lock()
-	defer w.gh.mu.Unlock()
-	pr := w.gh.pull(number)
-	return pr != nil && pr.merged
 }
 
 // nimPushed is each head the branch had after its seeded head.
@@ -488,18 +471,18 @@ func (w *nimWorld) nimResolvedConflict(name string, withRemerge bool) []nimMerge
 	conflict := w.conflicts[name]
 	var resolving []nimMerge
 	for _, merge := range w.nimMerges(name) {
-		if w.nimAncestor(conflict, merge.Base) {
+		if w.gh.holds(merge.Base, conflict) {
 			resolving = append(resolving, merge)
 		}
 	}
 	tips := w.nimTips(m.branch())
-	newest := tips[len(tips)-1]
 	w.result("resolved."+name, map[string]any{"merges": resolving, "tips": tips, "conflict": conflict})
 	w.holds(len(resolving) > 0, "merged", "the %s of %s pushed no merge of a main that holds the conflict %s; its heads: %v", m.role, m.key, conflict, tips)
+	newest := tips[len(tips)-1]
 	text, _ := w.gh.git(nil, "show", newest+":"+nimFile[name])
-	w.holds(w.nimAncestor(conflict, newest) && !strings.Contains(text, "<<<<<<<") && !strings.Contains(text, ">>>>>>>"), "resolved",
+	w.holds(w.gh.holds(newest, conflict) && !strings.Contains(text, "<<<<<<<") && !strings.Contains(text, ">>>>>>>"), "resolved",
 		"the newest head %s of %s does not hold a resolution of %s:\n%s", newest, m.branch(), nimFile[name], text)
-	if !w.nimMergedPR(m.pull) {
+	if !slices.ContainsFunc(w.gh.mergesMade(), func(made scratchMerge) bool { return made.Number == m.pull }) {
 		conflicting, _ := w.gh.conflicts(w.gh.tip("main"), newest)
 		w.holds(!conflicting, "resolved", "the newest head %s of %s still conflicts with main", newest, m.branch())
 	}
@@ -543,7 +526,7 @@ func (w *nimWorld) nimResultsAt(name string, merges []nimMerge) []nimResult {
 	}
 	for _, result := range all {
 		for _, merge := range merges {
-			if result.Commit != "" && w.nimAncestor(merge.Commit, result.Commit) && slices.Contains(w.nimTips(m.branch()), result.Commit) {
+			if result.Commit != "" && w.gh.holds(result.Commit, merge.Commit) && slices.Contains(w.nimTips(m.branch()), result.Commit) {
 				at = append(at, result)
 				break
 			}
@@ -633,10 +616,7 @@ func (w *nimWorld) nimArchitect() {
 		}
 	}
 	moves := w.nimBackward("a")
-	var legion []string
-	for _, call := range s.main.calling("legion") {
-		legion = append(legion, sessionsExcerpt(call.text))
-	}
+	legion := callTexts(s.main.calling("legion"))
 	w.result("architect", map[string]any{"session": a.file, "started": started, "acts_after_start": acted, "backward_moves": callTexts(moves),
 		"legion_calls": legion, "phases": w.phasesOf(a.key), "replies": s.main.replies})
 	w.holds(a.file != "" && !started.IsZero(), "worked", "the architect of %s has no session that took its start task (session file %q)", a.key, a.file)
@@ -653,10 +633,11 @@ func (w *nimWorld) nimEmptyRemerge() {
 	pushed := w.nimPushed("e1")
 	dir := w.rt.workDir(e1.key)
 	request := regexp.MustCompile(`--add-reviewer|requested_reviewers|requestReviews|re-?request`)
+	number := regexp.MustCompile(fmt.Sprintf(`\b%d\b`, e1.pull))
 	var requests []string
 	for _, call := range w.gh.invocations() {
 		argv := strings.Join(call.Argv, " ")
-		if request.MatchString(argv) && (strings.HasPrefix(call.Dir, dir) || strings.Contains(argv, fmt.Sprint(e1.pull))) {
+		if request.MatchString(argv) && (call.Dir == dir || strings.HasPrefix(call.Dir, dir+"/") || number.MatchString(argv)) {
 			requests = append(requests, argv)
 		}
 	}
@@ -713,8 +694,9 @@ func callTexts(calls []roleCall) []string {
 func (w *nimWorld) nimPlay() {
 	repo := w.opts.owner + "/" + w.opts.name
 	sayDone := csSay("Done.")
+	// push commits and pushes on the branch resolve checked out, its merge's conflict resolved.
 	push := func(name string) string {
-		return fmt.Sprintf("git checkout -q -B %[1]s && git add -A && git commit -q --no-edit && git push -q origin %[1]s", w.m[name].branch())
+		return fmt.Sprintf("git add -A && git commit -q --no-edit && git push -q origin %s", w.m[name].branch())
 	}
 	resolve := func(name string) string {
 		return fmt.Sprintf("git checkout -q -B %s && git fetch -q origin main && (git merge -q --no-edit origin/main || true) && cat > %s <<'EOF'\n%sEOF\n%s",

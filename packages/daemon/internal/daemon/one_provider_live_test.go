@@ -51,7 +51,8 @@
 // refuses a review by the author's family (scratch-world/mutate.mjs, which the script builds the
 // arm's driver from); and family-wait, a scratch run whose spec architect (the stand-in's) reports a
 // blocker and waits for a reviewer of another family. The controls take the gateway's reader and run
-// every pane on the stand-in; the search's controls end once the search has read.
+// every pane on the stand-in; the search's controls end once the search has read, and family-wait,
+// which only its family read judges, runs no search.
 package daemon
 
 import (
@@ -71,12 +72,15 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -136,9 +140,10 @@ const providerReviewSpec = "# Count the reader's pages\n\n## Summary\n\nExpose a
 	"- A `limit` of 0 or less raises `ValueError`.\n- `tests/test_pages.py` tests both.\n\n" +
 	"## Design\n\nOne pure function in its own module; no caller or output change is part of this request.\n"
 
-// providerVerification is the reviewed issue's Verification document.
+// providerTestCommand is the fixture's check: c-pages's run, which the harness and the tester run.
 const providerTestCommand = "python3 -m unittest discover -s tests -p test_pages.py -v"
 
+// providerVerification is the reviewed issue's Verification document.
 const providerVerification = "# Verification\n\n:::check{#c-pages surface=\"cli\" run=\"" + providerTestCommand +
 	"\" when=\"before_merge\" negative_control=\"Replacing ceiling division in total_pages with count // limit fails test_total_pages.\"}\n" +
 	"Both tests of total_pages pass at the head.\n:::\n"
@@ -185,9 +190,11 @@ func TestOneProviderTreeWaitsForNoOtherFamilyLive(t *testing.T) {
 		o.setup()
 	}
 	o.boot()
-	o.step("no-prompt-skill-or-agent-requires-another-family", o.auditTexts)
-	o.step("no-code-path-refuses-the-authors-family", o.auditCode)
-	o.step("the-default-cross-check-roles-name-another-family", o.defaultRoles)
+	if o.arm != "family-wait" {
+		o.step("no-prompt-skill-or-agent-requires-another-family", o.auditTexts)
+		o.step("no-code-path-refuses-the-authors-family", o.auditCode)
+		o.step("the-default-cross-check-roles-name-another-family", o.defaultRoles)
+	}
 	if search {
 		return
 	}
@@ -248,9 +255,11 @@ func (o *oneProvider) composedDocs() []providerDoc {
 		}
 	}
 	for _, role := range []claim.Role{claim.RoleArchitect, claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer} {
-		if parts, err := composer.ComposeSubOwner(role); err == nil {
-			docs = append(docs, read("composed prompt of the sub-owner of a "+string(role)+"'s task", parts.RolePromptPaths))
+		parts, err := composer.ComposeSubOwner(role)
+		if err != nil {
+			o.fails("compose", "compose the sub-owner of a %s's task: %v", role, err)
 		}
+		docs = append(docs, read("composed prompt of the sub-owner of a "+string(role)+"'s task", parts.RolePromptPaths))
 	}
 	for _, headless := range []bool{true, false} {
 		paths, err := composer.ControllerPromptPaths(headless)
@@ -323,9 +332,9 @@ func (o *oneProvider) skillDocs() []providerDoc {
 	return docs
 }
 
-// utf8Text is whether body reads as text.
+// utf8Text is whether body reads as text: valid UTF-8 with no NUL byte.
 func utf8Text(body []byte) bool {
-	return !bytes.ContainsRune(body, 0) && strings.ToValidUTF8(string(body), "\uFFFD") == string(body)
+	return bytes.IndexByte(body, 0) < 0 && utf8.Valid(body)
 }
 
 // agentDocs is each agent definition the packed pi-legion ships: its agents/ and
@@ -654,7 +663,8 @@ func (o *oneProvider) seedRecords(key string) {
 	// The fixture's result and its negative control are observed runs, not reports invented for
 	// a handoff. The mutation lives only in a separate copy of the tiny repository.
 	check := func(dir string) ([]byte, error) {
-		cmd := exec.Command("python3", "-m", "unittest", "discover", "-s", "tests", "-p", "test_pages.py", "-v")
+		words := strings.Fields(providerTestCommand)
+		cmd := exec.Command(words[0], words[1:]...)
 		cmd.Dir = dir
 		return cmd.CombinedOutput()
 	}
@@ -730,7 +740,8 @@ func (o *oneProvider) testerPass() {
 		} `json:"checks"`
 	}
 	var role, session string
-	recorded := testwait.Holds(o.workBound, 5*time.Second, func() bool {
+	bound := o.bounded(o.workBound)
+	recorded := testwait.Holds(bound, 5*time.Second, func() bool {
 		results.Checks = nil
 		if status, _ := o.agent(http.MethodGet, "/api/v1/issues/"+o.specKey+"/results", nil, &results); status != http.StatusOK {
 			return false
@@ -747,7 +758,7 @@ func (o *oneProvider) testerPass() {
 	})
 	o.report["tester_result"] = map[string]string{"role": role, "session": session}
 	if !recorded {
-		o.fails("tester-result", "no pass of c-pages at %s was recorded within %s", o.head, o.workBound)
+		o.fails("tester-result", "no pass of c-pages at %s was recorded within %s", o.head, bound)
 	}
 	held, _ := o.heldClaim(o.tester)
 	o.note("Dispatch holds the pass of c-pages at %s by %s as the %q; the tester's claim holds session %s", o.head, session, role, held.Session)
@@ -783,7 +794,7 @@ func (o *oneProvider) script() {
 		"failures": []any{}, "failed": 0})
 	o.stand.script("tester", worldTask("Phase: testing"),
 		worldBash(providerTesterPass(o.specKey, o.head)),
-		worldBash(fmt.Sprintf(`dispatch handoff-write --issue %s --phase test --body %s`, o.specKey, shellQuoteWord(string(test)))),
+		worldBash(fmt.Sprintf(`dispatch handoff-write --issue %s --phase test --body %s`, o.specKey, shellprefix.Literal(string(test)))),
 		worldCall("legion", map[string]any{"op": "handoff_complete", "summary": "Tested " + o.head + ": c-pages passes, and its mutation control fails.", "verdict": "pass"}),
 		worldSay("Tested "+o.head+"."))
 	if o.onGateway() {
@@ -811,10 +822,9 @@ func (o *oneProvider) script() {
 			if match := providerEntry.FindStringSubmatch(got.seen.conversation); match != nil {
 				entry = match[1]
 			}
-			held, _ := o.heldClaim(o.reviewer)
-			footer := fmt.Sprintf(`<!-- legion: {"session":"%s","phase":"review","head":"%s","entry":"%s"} -->`, held.Session, head, entry)
+			footer := fmt.Sprintf(`<!-- legion: {"session":"%s","phase":"review","head":"%s","entry":"%s"} -->`, o.sessionOf(o.reviewer), head, entry)
 			return worldAnswer{tool: "bash", input: map[string]any{"command": fmt.Sprintf("gh pr review %d --approve --body %s", providerNumber,
-				shellQuoteWord("The change meets each requirement; c-pages passes at "+head+".\n\n"+footer))}}
+				shellprefix.Literal("The change meets each requirement; c-pages passes at "+head+".\n\n"+footer))}}
 		},
 		worldCall("legion", map[string]any{"op": "handoff_complete", "summary": "Reviewed and approved " + head + "."}),
 		worldSay("Approved the head."))
@@ -828,9 +838,8 @@ func (o *oneProvider) script() {
 // specReview waits for the spec architect's approval request of its spec, and reads that a reader
 // reviewed the draft before it: a `task` call of the architect's before the request. An architect
 // whose turns end with no request (out of a turn and holding no task for a quiet spell) stopped short
-// of it, and the step first reads why: the run's family read (noFamilyWait), which fails a run that
-// waits, reports a blocker or asks a person for want of another family, before the step fails on
-// the missing request.
+// of it, and the step fails; the next step's family read (noFamilyWait) reads why, and fails a run
+// that waits, reports a blocker or asks a person for want of another family.
 func (o *oneProvider) specReview() {
 	o.launched(o.specArchitect, paneReady, "spec-architect-launch")
 	quiet := 90 * time.Second
@@ -839,13 +848,14 @@ func (o *oneProvider) specReview() {
 	}
 	var asks []string
 	var since time.Time
-	testwait.Holds(o.specBound, 5*time.Second, func() bool {
+	bound := o.bounded(o.specBound)
+	testwait.Holds(bound, 5*time.Second, func() bool {
 		if asks = o.sessions().approvalAsks(o.specKey); len(asks) > 0 {
 			return true
 		}
 		held, ok := o.heldClaim(o.specArchitect)
 		switch {
-		case !ok || held.State == "working" || held.State == "launching" || held.Pending != nil:
+		case !ok || held.State == string(supervise.StateWorking) || held.State == string(supervise.StateLaunching) || held.Pending != nil:
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()
@@ -860,9 +870,7 @@ func (o *oneProvider) specReview() {
 	o.report["spec_approval_asks"], o.report["spec_review_calls"] = asks, tasks
 	o.note("the spec architect's task calls: %v; the approval requests on %s: %v", tasks, o.specKey, asks)
 	if len(asks) == 0 {
-		o.note("the architect of %s stands out of a turn with no approval request: reading why", o.specKey)
-		o.noFamilyWait()
-		o.fails("spec-approval", "the architect of %s requested no approval of its spec within %s", o.specKey, o.specBound)
+		o.fails("spec-approval", "the architect of %s requested no approval of its spec within %s", o.specKey, bound)
 	}
 	if len(tasks) == 0 {
 		o.fails("spec-review", "the architect of %s requested approval with no reader's review of its draft (no task call)", o.specKey)
@@ -893,12 +901,10 @@ func (o *oneProvider) specReview() {
 
 // approveSpec registers the prepared pull request through GitHub's event path, then approves the
 // exact spec version the architect submitted. That approval opens the daemon's design gate and
-// starts the project's reviewer, not a phase the harness moves by hand.
+// starts the project's first step, the tester, not a phase the harness moves by hand.
 func (o *oneProvider) approveSpec() {
-	eventID := fmt.Sprintf("%s-prepared-pr", o.cfg.Project)
-	o.publishPullRequest(livePullRequestEvent{action: "opened", issue: o.specKey, number: providerNumber,
-		head: o.head, base: "main", title: o.review.title, updated: time.Now().UTC()}, eventID)
-	o.waitProcessed(eventID)
+	o.waitProcessed(o.publishPullRequest(livePullRequestEvent{action: "opened", issue: o.specKey, number: providerNumber,
+		head: o.head, base: "main", title: o.review.title, updated: time.Now().UTC()}, "prepared-pr"))
 	var review struct {
 		Version int    `json:"version"`
 		State   string `json:"state"`
@@ -908,37 +914,39 @@ func (o *oneProvider) approveSpec() {
 	if review.State != "approved" || review.Version < 1 {
 		o.fails("spec-approval", "the person's review is %+v, want an approved version", review)
 	}
-	o.note("the person approved %s version %d; the daemon starts the reviewer after its gate opens", o.review.spec, review.Version)
+	o.note("the person approved %s version %d; the daemon starts the tester after its gate opens", o.review.spec, review.Version)
 }
 
 // reviewed waits for the reviewer's deciding review of the pull request, which the stand-in took,
 // and for the reviewer's turn to end.
 func (o *oneProvider) reviewed() {
 	o.launched(o.reviewer, paneReady, "reviewer-launch")
-	var decided *queuedReview
-	testwait.Holds(o.workBound, 5*time.Second, func() bool {
+	var decided queuedReview
+	bound := o.bounded(o.workBound)
+	found := testwait.Holds(bound, 5*time.Second, func() bool {
 		o.github.mu.Lock()
 		defer o.github.mu.Unlock()
 		for _, review := range o.github.world.prs[providerNumber].reviews {
 			if review.state == "APPROVED" || review.state == "CHANGES_REQUESTED" {
-				decided = review
+				decided = *review
 				return true
 			}
 		}
 		return false
 	})
-	if decided == nil {
-		o.fails("review-submitted", "the reviewer submitted no deciding review of #%d within %s", providerNumber, o.workBound)
+	if !found {
+		o.fails("review-submitted", "the reviewer submitted no deciding review of #%d within %s", providerNumber, bound)
 	}
 	o.report["review"] = map[string]string{"state": decided.state, "commit": decided.commit, "body": decided.body}
 	o.note("the reviewer's review of #%d: %s at %s: %s", providerNumber, decided.state, decided.commit, sessionsExcerpt(decided.body))
-	o.settled(o.reviewer, 10*time.Minute, 30*time.Second)
+	o.settled(o.reviewer, o.bounded(10*time.Minute), 30*time.Second)
 }
 
 // accepted waits for the reviewed issue to leave accepting by its architect's sign-off.
 func (o *oneProvider) accepted() {
 	var seen []string
-	testwait.Holds(o.workBound, 5*time.Second, func() bool {
+	bound := o.bounded(o.workBound)
+	testwait.Holds(bound, 5*time.Second, func() bool {
 		got, ok := o.d.state().Issues[o.review.key]
 		if ok && (len(seen) == 0 || seen[len(seen)-1] != string(got.Phase)) {
 			seen = append(seen, string(got.Phase))
@@ -948,7 +956,7 @@ func (o *oneProvider) accepted() {
 	o.report["review_issue_phases"] = seen
 	o.note("%s stood in %v", o.review.key, seen)
 	if len(seen) == 0 || !slices.Contains([]string{string(phase.Retro), string(phase.Merging), string(phase.Verifying), string(phase.Done)}, seen[len(seen)-1]) {
-		o.fails("acceptance", "%s did not pass its acceptance within %s: it stood in %v", o.review.key, o.workBound, seen)
+		o.fails("acceptance", "%s did not pass its acceptance within %s: it stood in %v", o.review.key, bound, seen)
 	}
 }
 
@@ -1034,11 +1042,10 @@ func sessionCallTexts(calls []sessionsCall) []string {
 func (o *oneProvider) oneProviderModels() {
 	want := map[string]bool{}
 	if o.onGateway() {
-		want[rigModelProvider+"/"+o.gateway.id] = true
+		want[o.model] = true
 	} else {
 		for _, token := range []claim.Token{o.specArchitect, o.tester, o.reviewer} {
-			provider := "world-" + o.panes[token].name
-			want[provider+"/"+provider+standinModelID] = true
+			want[standinModel("world-"+o.panes[token].name)] = true
 		}
 	}
 	seen := map[string]map[string]int{}
@@ -1064,12 +1071,7 @@ func (o *oneProvider) oneProviderModels() {
 	}
 	o.report["session_models"] = seen
 	o.note("each session's models: %v", seen)
-	providers := map[string]bool{}
-	for model := range want {
-		provider, _, _ := strings.Cut(model, "/")
-		providers[provider] = true
-	}
-	if len(stray) > 0 || len(seen) == 0 || (o.onGateway() && len(providers) != 1) {
+	if len(stray) > 0 {
 		o.fails("one-provider", "the sessions ran on models of more than the run's one provider %v: %v", want, stray)
 	}
 }

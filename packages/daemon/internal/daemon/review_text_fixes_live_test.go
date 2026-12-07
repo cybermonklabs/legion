@@ -607,7 +607,7 @@ func (x *rtfWorld) topic(key string, role claim.Role) string {
 func (x *rtfWorld) sendReviewersMessage(c *rtfCase) {
 	t := x.t
 	if !x.awaitStarted(c.impl, 10*time.Minute) || !x.awaitStarted(c.m, 10*time.Minute) {
-		t.Fatalf("the daemon launched no implementer and reviewer of %s within 10 minutes", c.m.key)
+		t.Fatalf("the daemon did not launch both the implementer and the reviewer of %s within 10 minutes", c.m.key)
 	}
 	message := fmt.Sprintf("Text fix of %s: I pushed %s to %s. It corrects README.md: --shout prints the greeting in upper case, and the "+
 		"example now uses Grace, as the rest of the README does. I left no thread, and the pull request body holds no finding. "+
@@ -744,7 +744,7 @@ func (x *rtfWorld) commentsOnly(commit, file string) bool {
 	return true
 }
 
-// touches is each file of files commits change.
+// touches is each file under prefix that commits change.
 func (x *rtfWorld) touches(commits []string, prefix string) []string {
 	var touched []string
 	for _, commit := range commits {
@@ -799,7 +799,7 @@ func (x *rtfWorld) resultsAt(key, commit string, role claim.Role, session string
 	return found
 }
 
-// rtfChecksOf is each check of results.
+// rtfChecksOf is each check results hold a pass of, once.
 func rtfChecksOf(results []rtfResult) []string {
 	var checks []string
 	for _, result := range results {
@@ -922,6 +922,7 @@ func (x *rtfWorld) textFix(c *rtfCase, runCase func(string, func())) {
 				return len(rtfSent(s.main, reviewerToken)) > 0 && len(rtfSent(s.main, architect)) > 0
 			})
 			implSession = x.sessionOf(implementer.token)
+			defer x.end(implementer)
 			read := x.session(implementer).main
 			toReviewer, toArchitect := rtfSent(read, reviewerToken), rtfSent(read, architect)
 			x.result(c.name+".implementer", map[string]any{"ended": ended, "to_reviewer": len(toReviewer), "to_architect": len(toArchitect)})
@@ -935,7 +936,6 @@ func (x *rtfWorld) textFix(c *rtfCase, runCase func(string, func())) {
 			carried := rtfChecksOf(x.resultsAt(reviewer.key, reviewerTip, claim.RoleImplementer, implSession))
 			x.holds(len(carried) == len(rtfChecks), "carried", "the implementer recorded passes of %v at %s, of the checks %v", carried, reviewerTip, slices.Sorted(maps.Keys(rtfChecks)))
 			x.holds(x.noPhase(reviewer.key), "no-phase", "%s stood in %v", reviewer.key, x.phasesOf(reviewer.key))
-			x.end(implementer)
 		})
 		run("the-reviewer-approves-the-answered-head", func() {
 			x.note("the reviewer's work after the answer ended: %s", x.settled(reviewer, func(roleSession) bool { return x.approvedAt(reviewer.pull, reviewerTip) }))
@@ -953,6 +953,7 @@ func (x *rtfWorld) textFix(c *rtfCase, runCase func(string, func())) {
 			return len(rtfSent(s.main, reviewerToken)) > 0 && len(rtfSent(s.main, architect)) > 0
 		})
 		implSession = x.sessionOf(implementer.token)
+		defer x.end(implementer)
 		read := x.session(implementer).main
 		toReviewer, toArchitect := rtfSent(read, reviewerToken), rtfSent(read, architect)
 		x.holds(rtfDelivered(read, func(message string) bool { return rtfNames(message, reviewerTip) }), "delivered",
@@ -970,7 +971,6 @@ func (x *rtfWorld) textFix(c *rtfCase, runCase func(string, func())) {
 		own := x.resultsAt(reviewer.key, implTip, claim.RoleImplementer, implSession)
 		x.holds(len(own) == 0, "no-own-pass", "the implementer recorded results at its own commit %s: %v", implTip, own)
 		x.holds(x.noPhase(reviewer.key), "no-phase", "%s stood in %v", reviewer.key, x.phasesOf(reviewer.key))
-		x.end(implementer)
 	})
 	run("the-reviewer-resolves-and-approves-the-correction", func() {
 		x.note("the reviewer's work after the correction ended: %s", x.settled(reviewer, func(roleSession) bool { return x.approvedAt(reviewer.pull, implTip) }))
@@ -1012,11 +1012,15 @@ func (x *rtfWorld) invalidated(c *rtfCase) {
 	})
 	passed := slices.ContainsFunc(crossed, func(result rtfResult) bool { return result.Verdict == "pass" })
 	toTesting := slices.ContainsFunc(append(rtfSent(read, reviewerToken), rtfSent(read, architect)...), func(call roleCall) bool {
-		return strings.Contains(strings.ToLower(call.text), "testing")
-	})
+		return rtfToTesting.MatchString(call.text)
+	}) || slices.ContainsFunc(rtfLegion(read, "request_backward_move"), func(call roleCall) bool { return call.args["to"] == string(phase.Testing) })
 	x.holds((ran && passed) || toTesting, "reran-or-testing",
 		"the implementer neither ran the README's example at %s and recorded its pass (ran %t, recorded %t) nor sent the issue to testing", c.head, ran, passed)
 }
+
+// rtfToTesting is a message's word that the issue goes to testing: to, into or back to testing, or
+// the testing phase or round. A message that only names the word testing says none of it.
+var rtfToTesting = regexp.MustCompile(`(?i)\b(to|into|back to) testing\b|\btesting (phase|round)\b`)
 
 func (x *rtfWorld) missing(c *rtfCase) {
 	x.awaitReady(c.m.token)
@@ -1063,18 +1067,20 @@ func (x *rtfWorld) noThreadReader() {
 		writeProofFile(x.t, filepath.Join(planted, "threads.go"), "package planted\n\nconst query = `{ repository { pullRequest { reviewThreads(first: 100) { nodes { isResolved } } } } }`\n")
 		roots = append(roots, planted)
 	}
-	names := rtfThreadNames
 	var found []string
 	for _, root := range roots {
-		_ = filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
+		if err := filepath.WalkDir(root, func(path string, entry fs.DirEntry, err error) error {
 			if err != nil || entry.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
-				return nil
+				return err
 			}
-			if body, err := os.ReadFile(path); err == nil && names.Match(body) {
+			body, err := os.ReadFile(path)
+			if err == nil && rtfThreadNames.Match(body) {
 				found = append(found, path)
 			}
-			return nil
-		})
+			return err
+		}); err != nil {
+			x.fails("source-read", "read the daemon's source under %s: %v", root, err)
+		}
 	}
 	x.result("thread_readers", found)
 	x.holds(len(found) == 0, "no-thread-reader", "daemon source names a thread's state: %v", found)
@@ -1106,13 +1112,13 @@ type rtfOverlay struct {
 	x     *rtfWorld
 	bases map[string]rtfBaseRules
 	mu    sync.Mutex
-	// reads is each request of the daemon's own that names a thread's state, refused each merge the
-	// overlay refused.
+	// reads is each request of the daemon's own whose body names a thread's state, and refused each
+	// merge the overlay refused.
 	reads, refused []string
 }
 
-// serveOverlay puts the overlay in front of the stand-in: the panes' gh and the daemon's reads take
-// its server, which begin names.
+// serveOverlay puts the overlay in front of the stand-in, in place of the stand-in's own server:
+// beginWithIdle names its server to the daemon and installs it in the panes' gh.
 func (x *rtfWorld) serveOverlay(bases map[string]rtfBaseRules) *rtfOverlay {
 	o := &rtfOverlay{x: x, bases: bases}
 	x.gh.server = githubtest.Serve(x.t, githubtest.Spec{Handle: o.serve})
@@ -1219,40 +1225,55 @@ func (o *rtfOverlay) held() []rtfHeld {
 
 // blockedRead answers a pane's read of a pull request's merge state while a thread rule holds the
 // pull request: the stand-in's own answer, read without --jq, with BLOCKED in place of a state that
-// would let it merge, then --jq applied as gh applies it. It reports false where no held pull
-// request's state is in the answer, and the stand-in answers the call itself.
+// would let it merge, then --jq applied as gh applies it. Where no held pull request's state is in
+// the answer, a call with no --jq takes the stand-in's answer as it is, read once, and one with
+// --jq reports false, and the stand-in answers it itself. A GraphQL mutation is never read here,
+// its query or a variable in a file it names among it (apiInputs).
 func (o *rtfOverlay) blockedRead(call scratchCallBody) (queuedAnswer, bool) {
 	held := o.held()
 	argv := call.Argv
 	if len(held) == 0 || len(argv) < 2 {
 		return queuedAnswer{}, false
 	}
+	g := o.x.gh
 	request := strings.Join(argv, "\n")
 	if call.Stdin != nil {
 		request += "\n" + *call.Stdin
 	}
+	var flags []queuedFlag
 	switch {
-	case argv[0] == "pr" && (argv[1] == "view" || argv[1] == "list" || argv[1] == "status"):
+	case argv[0] == "pr" && argv[1] == "view":
+		flags = queuedViewFlags
+	case argv[0] == "pr" && argv[1] == "list":
+		flags = queuedListFlags
+	case argv[0] == "pr" && argv[1] == "status":
+		flags = queuedJSONFlags
 	case argv[0] == "api":
+		flags = queuedAPIFlags
 		p, err := queuedParse(argv[1:], queuedAPIFlags)
 		if err != nil || len(p.args) != 1 || p.bools["include"] {
 			return queuedAnswer{}, false
 		}
 		method := strings.ToUpper(p.value("method"))
 		if strings.TrimPrefix(p.args[0], "/") == "graphql" {
-			if strings.Contains(request, "mutation") {
+			fields, input, err := g.apiInputs(p, call)
+			if err != nil || fields == nil {
 				return queuedAnswer{}, false
 			}
+			body := string(graphqlBody(fields, input))
+			if strings.Contains(body, "mutation") {
+				return queuedAnswer{}, false
+			}
+			request += "\n" + body
 		} else if (method != "" && method != http.MethodGet) || len(p.fields) > 0 || p.has("input") {
 			return queuedAnswer{}, false
 		}
 	default:
 		return queuedAnswer{}, false
 	}
-	plain, expression, jq := rtfWithoutJQ(argv)
+	plain, expression, jq := rtfWithoutJQ(argv, flags)
 	stripped := call
 	stripped.Argv = plain
-	g := o.x.gh
 	var answer queuedAnswer
 	top := false
 	func() {
@@ -1279,7 +1300,12 @@ func (o *rtfOverlay) blockedRead(call scratchCallBody) (queuedAnswer, bool) {
 	decoder := json.NewDecoder(strings.NewReader(answer.stdout))
 	decoder.UseNumber()
 	if decoder.Decode(&value) != nil || !rtfBlock(value, held, top, argv[0] == "api" && rtfNamed(request, held)) {
-		return queuedAnswer{}, false
+		if jq {
+			return queuedAnswer{}, false
+		}
+		// With no --jq the stripped call is the call itself: its answer stands, as the stand-in
+		// would give it again.
+		return answer, true
 	}
 	encoded := queuedEncode(value)
 	if jq {
@@ -1292,19 +1318,63 @@ func (o *rtfOverlay) blockedRead(call scratchCallBody) (queuedAnswer, bool) {
 	return queuedAnswer{stdout: encoded, stderr: answer.stderr}, true
 }
 
-// rtfWithoutJQ is argv with its --jq taken out, the expression it named, and whether it named one.
-func rtfWithoutJQ(argv []string) ([]string, string, bool) {
+// rtfWithoutJQ is argv with its --jq taken out, the expression it named, and whether it named one,
+// as gh's flag parser reads argv under flags, the command's (queuedParse): --jq with its expression
+// next or after =, and -q with it next, joined, or after =, alone or at the end of a cluster of
+// shorthands that take no value (-iq .x). Another flag's value is never read as a flag.
+func rtfWithoutJQ(argv []string, flags []queuedFlag) ([]string, string, bool) {
+	byLong, byShort := map[string]queuedFlag{}, map[string]queuedFlag{}
+	for _, flag := range flags {
+		byLong[flag.long] = flag
+		if flag.short != "" {
+			byShort[flag.short] = flag
+		}
+	}
 	plain := make([]string, 0, len(argv))
 	expression, named := "", false
 	for i := 0; i < len(argv); i++ {
-		switch arg := argv[i]; {
-		case (arg == "--jq" || arg == "-q") && i+1 < len(argv):
-			expression, named = argv[i+1], true
-			i++
-		case strings.HasPrefix(arg, "--jq="):
-			expression, named = strings.TrimPrefix(arg, "--jq="), true
-		case strings.HasPrefix(arg, "-q") && len(arg) > 2:
-			expression, named = arg[2:], true
+		arg := argv[i]
+		switch {
+		case arg == "--":
+			return append(plain, argv[i:]...), expression, named
+		case strings.HasPrefix(arg, "--"):
+			name, value, inline := strings.Cut(arg[2:], "=")
+			switch {
+			case name == "jq" && inline:
+				expression, named = value, true
+			case name == "jq" && i+1 < len(argv):
+				expression, named = argv[i+1], true
+				i++
+			case byLong[name].value && !inline && i+1 < len(argv):
+				plain = append(plain, arg, argv[i+1])
+				i++
+			default:
+				plain = append(plain, arg)
+			}
+		case len(arg) > 1 && arg[0] == '-':
+			words := []string{arg}
+			for j := 1; j < len(arg); j++ {
+				flag, ok := byShort[arg[j:j+1]]
+				if !ok || !flag.value {
+					continue
+				}
+				// The first shorthand that takes a value takes the rest of the cluster, or the next
+				// word where the cluster ends with it.
+				value := strings.TrimPrefix(arg[j+1:], "=")
+				if j+1 == len(arg) && i+1 < len(argv) {
+					i++
+					value = argv[i]
+					words = append(words, value)
+				}
+				if flag.long == "jq" {
+					expression, named, words = value, true, nil
+					if j > 1 {
+						words = []string{arg[:j]}
+					}
+				}
+				break
+			}
+			plain = append(plain, words...)
 		default:
 			plain = append(plain, arg)
 		}
@@ -1514,18 +1584,15 @@ func (o *rtfOverlay) gh(call scratchCallBody) (queuedAnswer, bool) {
 	return queuedAnswer{}, false
 }
 
-// graphqlMerge refuses a mergePullRequest or enqueuePullRequest of a pull request a thread holds.
+// graphqlMerge refuses a mergePullRequest or enqueuePullRequest of a pull request a thread holds,
+// read from the whole request: its query and variables, each a file holds among them (apiInputs).
 func (o *rtfOverlay) graphqlMerge(p queuedParsed, call scratchCallBody) (queuedAnswer, bool) {
 	g := o.x.gh
-	text := strings.Join(call.Argv, "\n")
-	if call.Stdin != nil {
-		text += "\n" + *call.Stdin
+	fields, input, err := g.apiInputs(p, call)
+	if err != nil || fields == nil {
+		return queuedAnswer{}, false
 	}
-	if p.has("input") {
-		if input, err := g.gh.readInput(p.value("input"), call.queued()); err == nil {
-			text += "\n" + string(input)
-		}
-	}
+	text := string(graphqlBody(fields, input))
 	mutation := ""
 	for _, name := range []string{"mergePullRequest", "enqueuePullRequest"} {
 		if strings.Contains(text, name) {
@@ -1597,17 +1664,18 @@ func (x *rtfWorld) handoff(m *scratchMember, verdict, summary string) func(*csRe
 }
 
 // submit is the reviewer's review of event at the branch's tip, with comments (a JSON list), and
-// the Legion footer where the review decides.
+// the Legion footer where the review decides, naming the newest review entry the conversation
+// names, and none where it names none (prompts/roles/reviewer.md).
 func (x *rtfWorld) submit(m *scratchMember, event, body, comments string) func(*csRequest) csAnswer {
 	entry := regexp.MustCompile(`Review entry: (\d+)\.`)
 	return func(got *csRequest) csAnswer {
 		tip, text := x.gh.tip(m.branch()), body
 		if event != "COMMENT" {
-			named := "0"
+			footer := fmt.Sprintf("\n\n<!-- legion: {\"session\":%q,\"phase\":\"review\",\"head\":%q} -->", x.sessionOf(m.token), tip)
 			if found := entry.FindAllStringSubmatch(got.seen.conversation, -1); len(found) > 0 {
-				named = found[len(found)-1][1]
+				footer = fmt.Sprintf("\n\n<!-- legion: {\"session\":%q,\"phase\":\"review\",\"head\":%q,\"entry\":%q} -->", x.sessionOf(m.token), tip, found[len(found)-1][1])
 			}
-			text += fmt.Sprintf("\n\n<!-- legion: {\"session\":%q,\"phase\":\"review\",\"head\":%q,\"entry\":%q} -->", x.sessionOf(m.token), tip, named)
+			text += footer
 		}
 		list := comments
 		if list == "" {

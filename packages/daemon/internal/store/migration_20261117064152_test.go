@@ -144,16 +144,18 @@ func (s rollBackStore) recordID(place string) string {
 // (docs/rollbacks/20261203085337_phase_step_key.md), and after the way back of each migration
 // above it that the store recorded, since a rollback undoes the newest migration first. It writes
 // the key (issue, role) again: the earlier release's upsert of a phases row names it, and no
-// unique index of the newer key answers it. The twelve migrations above it,
-// 20261205230000_launch_profile, 20261205212853_claim_launch_failure_times,
-// 20261205174728_release_cyber_policy_holds, 20261205154717_claim_starting_since,
-// 20261204085751_cap_prompt, 20261204000500_stacked_merge_snapshots, 20261204000400_tree_run,
-// 20261204000300_delivery_branch, 20261204000201_waited_starts, 20261204000200_step_wait,
-// 20261204000100_task_held and 20261203110224_claim_session_agent, are recorded here too, and
-// wayBack leaves their ways back out. The launch profile's takes the key `profile` off each queued
-// step record, which no test here writes, and drops two columns of claim_launches, which none
-// reads. The claim launch failure times' takes the key readmission off the queued supervise rows
-// and drops two columns of claims, three of issues (issues.readmitted_generation,
+// unique index of the newer key answers it. The thirteen migrations above it,
+// 20261205230000_launch_profile, 20261205224500_pod_releases_issue_suspending,
+// 20261205212853_claim_launch_failure_times, 20261205174728_release_cyber_policy_holds,
+// 20261205154717_claim_starting_since, 20261204085751_cap_prompt,
+// 20261204000500_stacked_merge_snapshots, 20261204000400_tree_run, 20261204000300_delivery_branch,
+// 20261204000201_waited_starts, 20261204000200_step_wait, 20261204000100_task_held and
+// 20261203110224_claim_session_agent, are recorded here too, and wayBack leaves their ways back
+// out; the pod releases' index carries no way back. The launch profile's takes the key
+// `profile` off each queued step record, which no test here writes, and drops two columns of
+// claim_launches, which none reads. The claim launch failure times' takes the key readmission
+// off the queued supervise rows and drops two columns of claims, three of issues
+// (issues.readmitted_generation,
 // issues.readmitted_seq and issues.children_wait_readmission) and two of plan_tasks, none of which
 // a test here reads, and its version row. The release holds' and the stacked merge snapshots'
 // delete only their version rows, and the cap prompt's deletes the queued cap_prompt rows and that

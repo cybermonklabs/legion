@@ -1,15 +1,16 @@
 //go:build e2e
 
-// The drivers of scripts/e2e/stalled-work.sh: dispatch://INFRA-6331's check c-stalled-work, in its
-// three parts.
+// The driver of part one of scripts/e2e/stalled-work.sh, dispatch://INFRA-6331's check
+// c-stalled-work; its parts two and three are stalled_work_tree_live_test.go's.
 //
 // Part one (TestTheArchitectIsToldOfStalledWorkFromTheCapLive) feeds one issue scripted review
 // events through a whole daemon from the head, in a scratch project under `role_profile: rebuilt`
-// with review_round_cap at its default: four requests for changes by the review App, with one
-// conflict round between the second and the third, and reads the notices the daemon sends the
-// architect after each round. It runs on conflict_live_test.go's harness (liveIssueProof grown for
-// a conflict): the whole daemon through its HTTP routes, worker stream and GitHub envelopes, each
-// role a registered session the driver plays (liveClaimant) that writes its handoff record and
+// with review_round_cap at its default: five requests for changes by the review App, the third of
+// them ending a conflict round between the second counted round and the third, and reads the
+// notices the daemon sends the architect after each round. It runs on conflict_live_test.go's
+// harness (liveIssueProof grown for a conflict): the whole daemon through its HTTP routes, worker
+// stream and GitHub envelopes, each role a registered session the driver plays (liveClaimant)
+// that writes its handoff record and
 // completes through the completion route as a pane's `legion` tool does, GitHub's REST the
 // harness's stand-in (liveGitHub), and Envoy's listener the package's stand-in, which records
 // every message the daemon publishes to the architect's role topic. No workflow transition is
@@ -72,27 +73,37 @@ type stalledRounds struct {
 	failedAt string
 }
 
-// step runs one step as a subtest. Its result lets the driver stop after a failure, rather than
-// running later rounds against the state a failed round left behind.
+// step runs one step on the test itself, as liveProof.step does, between its `== name` and
+// `ok name (<s>s)` lines, and answers whether it passed, so the driver stops after a failure rather
+// than running later rounds against the state a failed round left behind. A session a step
+// registers lives on the test, so the next round reads it. A step that fails prints
+// `FAIL name at <assertion> (<s>s)`, the line the script's control reads, naming the assertion it
+// failed at (fail); one whose failure ends the test prints it as the test ends.
 func (r *stalledRounds) step(name string, body func()) bool {
-	parent := r.t
-	return parent.Run(name, func(t *testing.T) {
-		r.t, r.d.t, r.failedAt = t, t, ""
-		started := time.Now()
-		defer func() {
-			r.t, r.d.t = parent, parent
-			if t.Failed() {
-				at := r.failedAt
-				if at == "" {
-					at = "none of its named assertions (a wait or a read of its own)"
-				}
-				fmt.Printf("FAIL %s at %s (%ds)\n", name, at, int(time.Since(started).Seconds()))
-			}
-		}()
-		fmt.Printf("== %s\n", name)
-		body()
-		fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
-	})
+	r.failedAt = ""
+	started := time.Now()
+	failed := func() {
+		at := r.failedAt
+		if at == "" {
+			at = "none of its named assertions (a wait or a read of its own)"
+		}
+		fmt.Printf("FAIL %s at %s (%ds)\n", name, at, int(time.Since(started).Seconds()))
+	}
+	returned := false
+	defer func() {
+		if !returned {
+			failed()
+		}
+	}()
+	fmt.Printf("== %s\n", name)
+	body()
+	returned = true
+	if r.t.Failed() {
+		failed()
+		return false
+	}
+	fmt.Printf("ok %s (%ds)\n", name, int(time.Since(started).Seconds()))
+	return true
 }
 
 // stalledNotice is one pr-blocked notice the architect took, and the round whose request for
@@ -227,8 +238,8 @@ func (r *stalledRounds) fail(assertion, format string, args ...any) {
 func (r *stalledRounds) claimantWithin(role claim.Role, session string) *liveClaimant {
 	token := r.token(role)
 	if !testwait.Holds(time.Minute, 100*time.Millisecond, func() bool { return r.launched(token) }) {
-		r.fail("launch-"+string(role), "the daemon made no launch for %s; claim %+v; issue %+v",
-			token, r.d.claim(token), r.issue(r.key))
+		r.fail("launch-"+string(role), "the daemon made no launch for %s; its claims %+v; issue %+v",
+			token, r.d.claims(), r.issue(r.key))
 	}
 	return r.claimant(role, session)
 }
@@ -243,7 +254,11 @@ func (r *stalledRounds) implement(head string) {
 		r.imp.startTurn("")
 	} else {
 		r.imp.takeTask("Phase: implementing")
-		if current := r.issue(r.key); current.PullRequest == nil || current.PullRequest.Head != head {
+		current := r.issue(r.key)
+		if current.PullRequest == nil {
+			t.Fatalf("%s carries no pull request before the implementer's push of %s", r.key, head)
+		}
+		if current.PullRequest.Head != head {
 			from := current.PullRequest.Head
 			subject := "address the review's findings"
 			if r.pullRequestOf(r.key).ConflictingHead == from {
@@ -309,7 +324,8 @@ func (r *stalledRounds) review(head string, conflict bool) {
 	r.reviewer.endTurn()
 }
 
-// keep writes report.json: each pr-blocked notice the architect took, with the round it followed.
+// keep notes the run's report: each pr-blocked notice the architect took, with the round it
+// followed, and the implementer's row's counts of rounds.
 func (r *stalledRounds) keep() {
 	encoded := fmt.Sprintf("%q", r.told)
 	r.note("every pr-blocked notice the architect took: %s", encoded)

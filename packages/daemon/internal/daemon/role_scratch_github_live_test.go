@@ -2,18 +2,20 @@
 
 // The GitHub of the role-behaviour checks' scratch repositories (role_scratch_live_test.go): a
 // stand-in of the panes' gh, scratchGitHub, over a real bare git repository that is every pull
-// request's origin. Where merger_queued_conflict_github_live_test.go's stand-in holds one pull
-// request in one recorded merge-queue case, this one holds the pull requests a check's roles open
-// and the ones its fixture opens, on a base whose rules the fixture gives (required checks, an
-// up-to-date head or none, a count of approvals), with no merge queue: each answer is read from
-// the origin at the moment it is asked, so a base the fixture moves or a head a role pushes is
-// what the next read sees. Mergeability is git's own merge of the base and the head
-// (`git merge-tree`), CI answers a head that merges cleanly with a success of each required check
-// and starts nothing on a head that conflicts, as GitHub starts no pull-request workflow there,
-// and a merge writes the merge commit into the origin.
+// request's origin. Where merger_queued_conflict_github_live_test.go's stand-in holds one
+// recorded merge-queue case, or a world of pull requests whose queue builds groups
+// (queued_world_github_live_test.go), this one holds the pull requests a check's roles open and
+// the ones its fixture opens, on a base whose rules the fixture gives (required checks, a count of
+// approvals, and a merge queue or none): each answer is read from the origin at the moment it is
+// asked, so a base the fixture moves or a head a role pushes is what the next read sees.
+// Mergeability is git's own merge of the base and the head (`git merge-tree`), CI answers a head
+// that merges cleanly with a success of each required check and starts nothing on a head that
+// conflicts, as GitHub starts no pull-request workflow there, and a merge writes the merge commit
+// into the origin.
 //
-// It reuses that stand-in's parser of gh's command lines, its GraphQL parser and pruner, its
-// script and its printing of answers (gh's --json, --jq and api output), and answers the commands
+// It reuses that stand-in's parser of gh's command lines, its GraphQL parser and pruner, and its
+// printing of answers (gh's --json, --jq and api output); its gh (scratchGHScript) is a copy of
+// that stand-in's script that also sends the pane's role. It answers the commands
 // and REST and GraphQL reads the role prompts and skill://legion-pr-state name: pr create, view,
 // list, checks, diff, comment, review, merge, edit, ready and close, repo view, auth status, and
 // api over the repository, its pull requests, reviews, review comments and threads, issue
@@ -23,6 +25,7 @@
 package daemon
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -41,6 +44,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -51,12 +55,11 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 )
 
-// scratchRules is what a base branch's rules require of a pull request: each required check,
-// whether the head must hold the base's tip (an up-to-date head), the approving reviews it needs,
-// and whether a pull request reaches the base through a merge queue alone.
+// scratchRules is what a base branch's rules require of a pull request: each required check, the
+// approving reviews it needs, and whether a pull request reaches the base through a merge queue
+// alone.
 type scratchRules struct {
 	required  []string
-	strict    bool
 	approvals int
 	queue     bool
 }
@@ -70,6 +73,7 @@ type scratchPull struct {
 	author                  string
 	created                 time.Time
 	draft, closed           bool
+	closedAt                time.Time
 	merged                  bool
 	mergedAt                time.Time
 	mergeCommit, mergedHead string
@@ -182,18 +186,16 @@ type scratchGitHub struct {
 	owner, name string
 	repo        *githubtest.GitRepo
 	env         []string
-	// gh prints answers as gh does: queuedGitHub's print, export, fields and bodyOf read nothing
-	// of it but its jq.
-	gh      *queuedGitHub
-	server  *httptest.Server
-	started time.Time
+	// gh prints answers as gh does: queuedGitHub's print, export, fields, readInput, applyJQ and
+	// bodyOf read nothing of it but its jq.
+	gh     *queuedGitHub
+	server *httptest.Server
 
 	mu sync.Mutex
 	// rules is each base branch's rules, by its name; a branch it does not name has none.
 	rules  map[string]scratchRules
 	ids    int64
 	next   int
-	ciOff  bool
 	pulls  []*scratchPull
 	runs   map[string][]*scratchCheckRun
 	calls  []scratchGHCall
@@ -214,8 +216,7 @@ func newScratchGitHub(t *testing.T, repo *githubtest.GitRepo, owner, name string
 		t.Fatalf("the gh stand-in runs the machine's jq for --jq: %v", err)
 	}
 	g := &scratchGitHub{
-		t: t, owner: owner, name: name, repo: repo, env: fixtureenv.Isolated(t.TempDir()),
-		gh: &queuedGitHub{t: t, jq: jq}, started: time.Now().UTC().Truncate(time.Second),
+		t: t, owner: owner, name: name, repo: repo, env: fixtureenv.Isolated(t.TempDir()), gh: &queuedGitHub{t: t, jq: jq},
 		ids: 41250000000, next: first, rules: map[string]scratchRules{"main": main}, runs: map[string][]*scratchCheckRun{},
 	}
 	g.server = githubtest.Serve(t, githubtest.Spec{Handle: g.serve})
@@ -310,14 +311,6 @@ func (g *scratchGitHub) open(branch, base, title, body string) *scratchPull {
 	return g.create(branch, base, title, body, scratchImplementApp, false)
 }
 
-// setCI turns the stand-in's CI on or off: off, no head gets a check run, as a repository whose
-// workflows start on no event.
-func (g *scratchGitHub) setCI(on bool) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.ciOff = !on
-}
-
 // pull is the pull request number, nil for none.
 func (g *scratchGitHub) pull(number int) *scratchPull {
 	for _, pr := range g.pulls {
@@ -335,7 +328,7 @@ func (g *scratchGitHub) byBranch(branch string) *scratchPull {
 		if pr.branch != branch {
 			continue
 		}
-		if found == nil || (!pr.closed && !pr.merged) {
+		if found == nil || (!pr.closed && !pr.merged) || found.closed || found.merged {
 			found = pr
 		}
 	}
@@ -447,27 +440,6 @@ func (g *scratchGitHub) textsBy(number int, login string) string {
 	return b.String()
 }
 
-// numbers is every pull request's number, in the order they were opened.
-func (g *scratchGitHub) numbers() []int {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	out := []int{}
-	for _, pr := range g.pulls {
-		out = append(out, pr.number)
-	}
-	return out
-}
-
-// branchOf is the head branch of pull request number, "" for none.
-func (g *scratchGitHub) branchOf(number int) string {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if pr := g.pull(number); pr != nil {
-		return pr.branch
-	}
-	return ""
-}
-
 // stateOf is pull request number's mergeability and merge state as a read now answers them.
 func (g *scratchGitHub) stateOf(number int) (mergeable, state string) {
 	g.mu.Lock()
@@ -494,8 +466,8 @@ func (g *scratchGitHub) invocations() []scratchGHCall {
 	return slices.Clone(g.calls)
 }
 
-// keep writes the stand-in's record into dir: github-calls.jsonl, github-pulls.json and
-// github-merges.json.
+// keep writes the stand-in's record into dir: github-calls.jsonl, github-pulls.json,
+// github-merges.json and github-queue.json.
 func (g *scratchGitHub) keep(dir string) {
 	var lines strings.Builder
 	for _, call := range g.invocations() {
@@ -541,11 +513,12 @@ func (g *scratchGitHub) resolve(rev string) string {
 	return strings.TrimSpace(out)
 }
 
-// conflicts is whether git's merge of base and head conflicts, and the tree of a clean merge.
+// conflicts is whether git's merge of base and head conflicts, and the tree of a clean merge: an
+// exit status of 1 is a conflict, and any other failure of git none.
 func (g *scratchGitHub) conflicts(base, head string) (bool, string) {
 	out, code := g.git(nil, "merge-tree", "--write-tree", base, head)
 	tree, _, _ := strings.Cut(out, "\n")
-	return code != 0, strings.TrimSpace(tree)
+	return code == 1, strings.TrimSpace(tree)
 }
 
 // holds is whether ancestor is an ancestor of (or the same as) commit.
@@ -582,13 +555,15 @@ func (g *scratchGitHub) commit(sha string) (scratchCommit, bool) {
 }
 
 // diffFiles is each file head changes from its merge base with base, as GitHub's REST lists it,
-// and the lines added and deleted in all.
-func (g *scratchGitHub) diffFiles(base, head string) ([]map[string]any, int, int) {
-	out, code := g.git(nil, "diff", "--numstat", "-z", base+"..."+head)
+// and the lines added and deleted in all. A rename is a removal and an addition, as git reads it
+// with --no-renames, so each record names one file. withPatch adds each file's patch, from its
+// first hunk on, as GitHub gives it; a caller that reads no patch takes none.
+func (g *scratchGitHub) diffFiles(base, head string, withPatch bool) ([]map[string]any, int, int) {
+	out, code := g.git(nil, "diff", "--no-renames", "--numstat", "-z", base+"..."+head)
 	if code != 0 {
 		return nil, 0, 0
 	}
-	status, _ := g.git(nil, "diff", "--name-status", base+"..."+head)
+	status, _ := g.git(nil, "diff", "--no-renames", "--name-status", base+"..."+head)
 	kinds := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(status), "\n") {
 		fields := strings.Fields(line)
@@ -610,9 +585,18 @@ func (g *scratchGitHub) diffFiles(base, head string) ([]map[string]any, int, int
 		if kind == "" {
 			kind = "changed"
 		}
-		patch, _ := g.git(nil, "diff", base+"..."+head, "--", fields[2])
-		files = append(files, map[string]any{"filename": fields[2], "status": kind, "additions": added, "deletions": deleted,
-			"changes": added + deleted, "patch": patch})
+		file := map[string]any{"filename": fields[2], "status": kind, "additions": added, "deletions": deleted, "changes": added + deleted}
+		if withPatch {
+			patch, _ := g.git(nil, "diff", "--no-renames", base+"..."+head, "--", fields[2])
+			if !strings.HasPrefix(patch, "@@") {
+				_, patch, _ = strings.Cut(patch, "\n@@")
+				if patch != "" {
+					patch = "@@" + patch
+				}
+			}
+			file["patch"] = patch
+		}
+		files = append(files, file)
 	}
 	return files, additions, deletions
 }
@@ -639,18 +623,18 @@ func (g *scratchGitHub) head(pr *scratchPull) string {
 }
 
 // observe brings an open pull request up to the moment it is read. CI starts on a head the
-// stand-in has not seen: a success of each required check, where CI is on and the head merges
-// cleanly into its base; none on a head that conflicts, as GitHub starts no pull-request workflow
-// there. Then its queue entry, if any, moves: the queue takes out an entry whose head a push
-// changed, keeps one whose head conflicts with the base as UNMERGEABLE, and merges one whose head
-// merges cleanly and meets the base's rules, as a squash onto the base.
+// stand-in has not seen: a success of each required check, where the head merges cleanly into its
+// base; none on a head that conflicts, as GitHub starts no pull-request workflow there. Then its
+// queue entry, if any, moves: the queue takes out an entry whose head a push changed, keeps one
+// whose head conflicts with the base as UNMERGEABLE, and merges one whose head merges cleanly and
+// meets the base's rules, as a squash onto the base.
 func (g *scratchGitHub) observe(pr *scratchPull) {
 	head := g.head(pr)
 	if pr.merged || pr.closed || head == "" {
 		return
 	}
 	conflicting, _ := g.conflicts(g.tip(pr.base), head)
-	if !g.ciOff && len(g.runs[head]) == 0 && !conflicting {
+	if len(g.runs[head]) == 0 && !conflicting {
 		now := time.Now().UTC().Truncate(time.Second)
 		for _, name := range g.rulesFor(pr.base).required {
 			g.ids++
@@ -682,9 +666,9 @@ func (g *scratchGitHub) observe(pr *scratchPull) {
 }
 
 // enqueue is enqueuePullRequest, or gh pr merge on a queued base, as role: GitHub refuses a base
-// with no merge queue, a head other than expected, an entry already queued, and a head the base's
-// rules hold or that conflicts; otherwise the entry stands, and, where move is set, the queue
-// moves it at once (observe).
+// with no merge queue, a pull request merged, closed or already queued, a head other than
+// expected, a draft, and a head the base's rules hold or that conflicts; otherwise the entry
+// stands, and, where move is set, the queue moves it at once (observe).
 func (g *scratchGitHub) enqueue(pr *scratchPull, expected, role string, move bool) string {
 	head := g.head(pr)
 	refused := ""
@@ -694,12 +678,16 @@ func (g *scratchGitHub) enqueue(pr *scratchPull, expected, role string, move boo
 		refused = "Merge queue is not enabled for the base branch of this pull request"
 	case pr.merged:
 		refused = "Pull request is already merged"
+	case pr.closed:
+		refused = "Pull request is closed"
 	case pr.entry != nil:
 		refused = "Pull request is already queued to merge"
 	case expected != "" && expected != head:
 		refused = "Head sha didn't match expected head sha"
 	case state == "DIRTY":
 		refused = "Pull request is not mergeable: the merge commit cannot be cleanly created."
+	case state == "DRAFT":
+		refused = "Pull request is still a draft"
 	case state != "CLEAN":
 		refused = "Pull request is not mergeable: " + strings.Join(g.missing(pr, head), " ")
 	}
@@ -740,6 +728,9 @@ func (g *scratchGitHub) enqueued(number int) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	pr := g.pull(number)
+	if pr == nil {
+		g.t.Fatalf("enqueue #%d: the stand-in holds no such pull request", number)
+	}
 	g.observe(pr)
 	if refused := g.enqueue(pr, "", "fixture", false); refused != "" {
 		g.t.Fatalf("enqueue #%d: %s", number, refused)
@@ -807,8 +798,7 @@ func (g *scratchGitHub) latest(sha, name string) *scratchCheckRun {
 }
 
 // mergeState is pr's mergeable and mergeStateStatus as GraphQL spells them: DIRTY on a conflict,
-// BEHIND where the rules require an up-to-date head the head does not hold, BLOCKED where a
-// required check or approval is missing, CLEAN otherwise.
+// BLOCKED where a required check or approval is missing, CLEAN otherwise.
 func (g *scratchGitHub) mergeState(pr *scratchPull) (string, string) {
 	if pr.merged || pr.closed {
 		return "UNKNOWN", "UNKNOWN"
@@ -820,8 +810,6 @@ func (g *scratchGitHub) mergeState(pr *scratchPull) (string, string) {
 	switch {
 	case pr.draft:
 		return "MERGEABLE", "DRAFT"
-	case g.rulesFor(pr.base).strict && !g.holds(head, base):
-		return "MERGEABLE", "BEHIND"
 	case len(g.missing(pr, head)) > 0:
 		return "MERGEABLE", "BLOCKED"
 	}
@@ -837,14 +825,18 @@ func (g *scratchGitHub) create(branch, base, title, body, login string, draft bo
 	return pr
 }
 
-// merge is a role's merge of pr's head into its base by method, where expected (when given) is
-// the head and the base takes no merge but through its queue, then written as write writes it; it
-// answers the merge commit, or GitHub's refusal.
+// merge is a role's merge of pr's head into its base by method, where pr is open, expected (when
+// given) is the head and the base takes no merge but through its queue, then written as write
+// writes it; it answers the merge commit, or GitHub's refusal.
 func (g *scratchGitHub) merge(pr *scratchPull, method, expected, subject, body, role string) (string, string) {
-	if expected != "" && expected != g.head(pr) {
+	switch {
+	case pr.merged:
+		return "", "Pull request is already merged"
+	case pr.closed:
+		return "", "Pull request is closed"
+	case expected != "" && expected != g.head(pr):
 		return "", "Head branch was modified. Review and try the merge again."
-	}
-	if g.rulesFor(pr.base).queue {
+	case g.rulesFor(pr.base).queue:
 		return "", "Changes must be made through the merge queue"
 	}
 	g.observe(pr)
@@ -859,8 +851,6 @@ func (g *scratchGitHub) write(pr *scratchPull, method, subject, body, role strin
 	switch state {
 	case "DIRTY":
 		return "", "Pull Request is not mergeable: the merge commit cannot be cleanly created."
-	case "BEHIND":
-		return "", "Pull Request is not mergeable: the head branch is not up to date with the base branch."
 	case "BLOCKED":
 		return "", "Pull Request is not mergeable: " + strings.Join(g.missing(pr, head), " ")
 	case "DRAFT":
@@ -923,10 +913,29 @@ func (g *scratchGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	// The daemon's own reads: REST at the root, and GraphQL.
 	raw, _ := io.ReadAll(r.Body)
+	response := g.daemonRead(r, raw)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if response.text {
+		w.Header().Set("Content-Type", "application/vnd.github.raw; charset=utf-8")
+	}
+	w.WriteHeader(response.status)
+	_, _ = io.WriteString(w, response.body)
+}
+
+// daemonRead answers one of the daemon's own reads under the lock and records it. A fault of the
+// stand-in's own is answered 500, and fails the test, as take answers a gh call's.
+func (g *scratchGitHub) daemonRead(r *http.Request, raw []byte) (response queuedHTTP) {
 	g.mu.Lock()
-	var response queuedHTTP
+	defer g.mu.Unlock()
+	defer func() {
+		if fault := recover(); fault != nil {
+			g.t.Errorf("the gh stand-in failed on the daemon's %s %s: %v", r.Method, r.URL.RequestURI(), fault)
+			response = queuedHTTP{status: http.StatusInternalServerError, body: `{"message":"gh stand-in fault"}`}
+		}
+		g.calls = append(g.calls, scratchGHCall{At: time.Now().UTC(), Argv: []string{r.Method, r.URL.RequestURI()}, Status: response.status})
+	}()
 	if r.URL.Path == "/graphql" {
-		response = g.graphqlCall(nil, raw, "")
+		response = g.graphqlCall(raw, "")
 	} else {
 		var body map[string]any
 		_ = json.Unmarshal(raw, &body)
@@ -935,14 +944,7 @@ func (g *scratchGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	if response.none {
 		response = queuedNotFound()
 	}
-	g.calls = append(g.calls, scratchGHCall{At: time.Now().UTC(), Argv: []string{r.Method, r.URL.RequestURI()}, Status: response.status})
-	g.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if response.text {
-		w.Header().Set("Content-Type", "application/vnd.github.raw; charset=utf-8")
-	}
-	w.WriteHeader(response.status)
-	_, _ = io.WriteString(w, response.body)
+	return response
 }
 
 // take answers one gh call under the lock and records it. A fault of the stand-in's own is
@@ -962,9 +964,13 @@ func (g *scratchGitHub) take(call scratchCallBody) (answer queuedAnswer) {
 	return g.answer(call)
 }
 
+// scratchClip is text cut to at most most bytes and an ellipsis, at a character's start.
 func scratchClip(text string, most int) string {
 	if len(text) <= most {
 		return text
+	}
+	for most > 0 && !utf8.RuneStart(text[most]) {
+		most--
 	}
 	return text[:most] + "…"
 }
@@ -1208,14 +1214,18 @@ func (g *scratchGitHub) prView(call scratchCallBody) queuedAnswer {
 				text += fmt.Sprintf("author:\t%s\nassociation:\tnone\nedited:\tfalse\nstatus:\tnone\n--\n%s\n--\n", comment.login, comment.body)
 			}
 			for _, review := range pr.reviews {
+				if review.state == "PENDING" {
+					continue
+				}
 				text += fmt.Sprintf("author:\t%s\nassociation:\tnone\nedited:\tfalse\nstatus:\t%s\n--\n%s\n--\n", review.login, review.state, review.body)
 			}
 		}
 		return queuedAnswer{stdout: text}
 	}
 	exported := map[string]any{}
+	read := g.readPull(pr)
 	for _, field := range fields {
-		value, ok := g.prField(pr, field)
+		value, ok := g.prField(pr, read, field)
 		if !ok {
 			return queuedNoAnswer(call.Argv)
 		}
@@ -1224,13 +1234,16 @@ func (g *scratchGitHub) prView(call scratchCallBody) queuedAnswer {
 	return g.gh.export(exported, p)
 }
 
-// prText is gh's plain view of pr when its output is no terminal.
+// prText is gh's plain view of pr when its output is no terminal: a review still pending is
+// its author's alone, and no reviewer of the view.
 func (g *scratchGitHub) prText(pr *scratchPull) string {
 	var reviewers []string
 	for _, review := range pr.reviews {
-		reviewers = append(reviewers, fmt.Sprintf("%s (%s)", review.login, review.state))
+		if review.state != "PENDING" {
+			reviewers = append(reviewers, fmt.Sprintf("%s (%s)", review.login, review.state))
+		}
 	}
-	_, additions, deletions := g.diffFiles(g.tip(pr.base), g.head(pr))
+	_, additions, deletions := g.diffFiles(g.tip(pr.base), g.head(pr), false)
 	return fmt.Sprintf("title:\t%s\nstate:\t%s\nauthor:\t%s\nlabels:\t\nassignees:\t\nreviewers:\t%s\nprojects:\t\nmilestone:\t\n"+
 		"number:\t%d\nurl:\t%s/pull/%d\nadditions:\t%d\ndeletions:\t%d\nauto-merge:\tdisabled\n--\n%s\n",
 		pr.title, pr.state(), pr.author, strings.Join(reviewers, ", "), pr.number, g.web(), pr.number, additions, deletions, pr.body)
@@ -1257,11 +1270,37 @@ func ghActor(login string) map[string]any {
 	return map[string]any{"id": queuedNodeID("BOT", login), "is_bot": strings.HasSuffix(login, "[bot]"), "login": login, "name": ""}
 }
 
-// prField is one --json field of pr as gh exports it; ok is false for a field the stand-in does
-// not answer.
-func (g *scratchGitHub) prField(pr *scratchPull, field string) (any, bool) {
-	head, base := g.head(pr), g.tip(pr.base)
-	mergeable, state := g.mergeState(pr)
+// scratchPullRead is what one call reads of a pull request's state in the origin: its head and its
+// base's tip, its merge state, and, at the first field that asks, its diff's files and lines.
+type scratchPullRead struct {
+	head, base       string
+	mergeable, state string
+	diffRead         bool
+	files            []map[string]any
+	additions        int
+	deletions        int
+}
+
+// readPull is pr's state as one call reads it, once for each pull request it answers.
+func (g *scratchGitHub) readPull(pr *scratchPull) *scratchPullRead {
+	read := &scratchPullRead{head: g.head(pr), base: g.tip(pr.base)}
+	read.mergeable, read.state = g.mergeState(pr)
+	return read
+}
+
+// diff is read's diff (diffFiles, with no patch), read at its first ask.
+func (g *scratchGitHub) diff(read *scratchPullRead) ([]map[string]any, int, int) {
+	if !read.diffRead {
+		read.files, read.additions, read.deletions = g.diffFiles(read.base, read.head, false)
+		read.diffRead = true
+	}
+	return read.files, read.additions, read.deletions
+}
+
+// prField is one --json field of pr as gh exports it, from read, its state for the call; ok is
+// false for a field the stand-in does not answer.
+func (g *scratchGitHub) prField(pr *scratchPull, read *scratchPullRead, field string) (any, bool) {
+	head, base, mergeable, state := read.head, read.base, read.mergeable, read.state
 	switch field {
 	case "number":
 		return pr.number, true
@@ -1305,8 +1344,11 @@ func (g *scratchGitHub) prField(pr *scratchPull, field string) (any, bool) {
 		}
 		return nil, true
 	case "closedAt":
-		if pr.merged {
+		switch {
+		case pr.merged:
 			return queuedGHTime(pr.mergedAt), true
+		case pr.closed:
+			return queuedGHTime(pr.closedAt), true
 		}
 		return nil, true
 	case "mergeCommit":
@@ -1368,7 +1410,7 @@ func (g *scratchGitHub) prField(pr *scratchPull, field string) (any, bool) {
 		}
 		return out, true
 	case "files":
-		files, _, _ := g.diffFiles(base, head)
+		files, _, _ := g.diff(read)
 		out := []any{}
 		for _, file := range files {
 			out = append(out, map[string]any{"path": file["filename"], "additions": file["additions"], "deletions": file["deletions"],
@@ -1376,7 +1418,7 @@ func (g *scratchGitHub) prField(pr *scratchPull, field string) (any, bool) {
 		}
 		return out, true
 	case "additions", "deletions", "changedFiles":
-		files, additions, deletions := g.diffFiles(base, head)
+		files, additions, deletions := g.diff(read)
 		return map[string]int{"additions": additions, "deletions": deletions, "changedFiles": len(files)}[field], true
 	case "comments":
 		out := []any{}
@@ -1411,13 +1453,15 @@ func (g *scratchGitHub) details(run *scratchCheckRun) string {
 	return fmt.Sprintf("%s/actions/runs/%d/job/%d", g.web(), run.id-1, run.id)
 }
 
-// prList answers `gh pr list`, --json's fields of each, else a line of each.
+// prList answers `gh pr list`, newest first, --json's fields of each, else a line of each: the
+// head, base, state, author, draft and limit filters, and none for a filter of labels, assignees,
+// a search or an App, which no pull request of the stand-in carries.
 func (g *scratchGitHub) prList(call scratchCallBody) queuedAnswer {
 	p, err := queuedParse(call.Argv[2:], queuedListFlags)
 	if err != nil {
 		return queuedRefusal(err.Error())
 	}
-	if len(p.args) > 0 || p.bools["web"] || p.has("template") || p.has("search") || p.has("app") {
+	if len(p.args) > 0 || p.bools["web"] || p.has("template") || p.has("search") || p.has("app") || p.has("label") || p.has("assignee") {
 		return queuedNoAnswer(call.Argv)
 	}
 	if refusal := g.repoRefusal(p, call.Argv); refusal != nil {
@@ -1437,12 +1481,27 @@ func (g *scratchGitHub) prList(call scratchCallBody) queuedAnswer {
 	if state == "" {
 		state = "open"
 	}
+	if !slices.Contains([]string{"open", "closed", "merged", "all"}, state) {
+		return queuedNoAnswer(call.Argv)
+	}
+	limit := 30
+	if p.has("limit") {
+		if limit, err = strconv.Atoi(p.value("limit")); err != nil || limit < 1 {
+			return queuedRefusal(fmt.Sprintf("invalid value for --limit: %v", p.value("limit")))
+		}
+	}
+	// gh's --author takes a login, an App's as app/<name>, or @me.
+	author := strings.TrimSuffix(strings.TrimPrefix(p.value("author"), "app/"), "[bot]")
+	if author == "@me" {
+		author = strings.TrimSuffix(scratchLogin(call.Role), "[bot]")
+	}
 	var listed []*scratchPull
-	for i := len(g.pulls) - 1; i >= 0; i-- {
+	for i := len(g.pulls) - 1; i >= 0 && len(listed) < limit; i-- {
 		pr := g.pulls[i]
 		open := !pr.closed && !pr.merged
 		if (p.has("head") && p.value("head") != pr.branch) || (p.has("base") && p.value("base") != pr.base) ||
-			(state == "open" && !open) || (state == "closed" && open) || (state == "merged" && !pr.merged) {
+			(state == "open" && !open) || (state == "closed" && open) || (state == "merged" && !pr.merged) ||
+			(p.has("author") && !strings.EqualFold(author, strings.TrimSuffix(pr.author, "[bot]"))) || (p.bools["draft"] && !pr.draft) {
 			continue
 		}
 		g.observe(pr)
@@ -1458,8 +1517,9 @@ func (g *scratchGitHub) prList(call scratchCallBody) queuedAnswer {
 	out := []any{}
 	for _, pr := range listed {
 		each := map[string]any{}
+		read := g.readPull(pr)
 		for _, field := range fields {
-			value, ok := g.prField(pr, field)
+			value, ok := g.prField(pr, read, field)
 			if !ok {
 				return queuedNoAnswer(call.Argv)
 			}
@@ -1470,9 +1530,9 @@ func (g *scratchGitHub) prList(call scratchCallBody) queuedAnswer {
 	return g.gh.export(out, p)
 }
 
-// prChecks answers `gh pr checks`: --json's fields of each check, else a line for each, with
-// gh's exit statuses (1 where one failed, 8 where one is pending), and gh's refusal where the head
-// has none.
+// prChecks answers `gh pr checks`: --json's fields of each check, else a line for each, with gh's
+// exit status 1 where one failed (each check the stand-in runs has completed, so none is pending),
+// and gh's refusal where the head has none.
 func (g *scratchGitHub) prChecks(call scratchCallBody) queuedAnswer {
 	p, err := queuedParse(call.Argv[2:], queuedCheckFlags)
 	if err != nil {
@@ -1561,13 +1621,14 @@ func (g *scratchGitHub) prDiff(call scratchCallBody) queuedAnswer {
 	return queuedAnswer{stdout: out}
 }
 
-// prComment answers `gh pr comment`: an issue comment on the pull request, as the role's App.
+// prComment answers `gh pr comment`: an issue comment on the pull request, as the role's App. An
+// edit or a removal of the role's last comment has no answer.
 func (g *scratchGitHub) prComment(call scratchCallBody) queuedAnswer {
 	p, err := queuedParse(call.Argv[2:], queuedCommentFlags)
 	if err != nil {
 		return queuedRefusal(err.Error())
 	}
-	if p.bools["editor"] || p.bools["web"] || p.bools["delete-last"] {
+	if p.bools["editor"] || p.bools["web"] || p.bools["edit-last"] || p.bools["delete-last"] || p.bools["create-if-none"] {
 		return queuedNoAnswer(call.Argv)
 	}
 	pr, refusal := g.target(p, call)
@@ -1593,7 +1654,7 @@ func (g *scratchGitHub) addComment(pr *scratchPull, login, body string) *scratch
 }
 
 // prReview answers `gh pr review`: a review of the head, approving, requesting changes or
-// commenting, as the role's App.
+// commenting, as the role's App, which GitHub refuses on the role's own pull request (ownReview).
 func (g *scratchGitHub) prReview(call scratchCallBody) queuedAnswer {
 	p, err := queuedParse(call.Argv[2:], queuedReviewFlags)
 	if err != nil {
@@ -1621,9 +1682,30 @@ func (g *scratchGitHub) prReview(call scratchCallBody) queuedAnswer {
 	if state != "APPROVED" && strings.TrimSpace(body) == "" {
 		return queuedRefusal("body cannot be blank for request-changes or comment review")
 	}
-	g.reviewed(pr, g.addReview(pr, scratchLogin(call.Role), state, body, g.head(pr)))
+	login := scratchLogin(call.Role)
+	if refusal := ownReview(pr, login, state, body); refusal != "" {
+		return queuedRefusal(fmt.Sprintf("GraphQL: %s (addPullRequestReview)", refusal))
+	}
+	g.reviewed(pr, g.addReview(pr, login, state, body, g.head(pr)))
 	word := map[string]string{"APPROVED": "Approved", "CHANGES_REQUESTED": "Requested changes to", "COMMENTED": "Reviewed"}[state]
 	return queuedAnswer{stderr: fmt.Sprintf("✓ %s pull request %s/%s#%d\n", word, g.owner, g.name, pr.number)}
+}
+
+// ownReview is GitHub's refusal of a review of pr in state by login, its own author
+// (queuedOwnReview), "" for one GitHub takes.
+func ownReview(pr *scratchPull, login, state, body string) string {
+	if login != pr.author {
+		return ""
+	}
+	return queuedOwnReview(map[string]string{"APPROVED": "APPROVE", "CHANGES_REQUESTED": "REQUEST_CHANGES", "COMMENTED": "COMMENT"}[state], body)
+}
+
+// setClosed closes pr, or opens it again, as GitHub keeps when it was closed.
+func setClosed(pr *scratchPull, closed bool) {
+	pr.closed, pr.closedAt = closed, time.Time{}
+	if closed {
+		pr.closedAt = time.Now().UTC().Truncate(time.Second)
+	}
 }
 
 func (g *scratchGitHub) addReview(pr *scratchPull, login, state, body, commit string) *scratchGHReview {
@@ -1710,12 +1792,12 @@ func (g *scratchGitHub) prEdit(call scratchCallBody, sub string) queuedAnswer {
 	case "ready":
 		pr.draft = p.bools["undo"]
 	case "close":
-		pr.closed = true
+		setClosed(pr, true)
 		if p.has("comment") {
 			g.addComment(pr, scratchLogin(call.Role), p.value("comment"))
 		}
 	case "reopen":
-		pr.closed = false
+		setClosed(pr, false)
 	default:
 		if p.has("title") {
 			pr.title = p.value("title")
@@ -1776,48 +1858,45 @@ func (g *scratchGitHub) repoView(call scratchCallBody) queuedAnswer {
 
 // ---- gh api ---------------------------------------------------------------------------------------
 
-// apiCommand answers `gh api`, REST or GraphQL, printed as gh prints it.
+// apiCommand answers `gh api`, REST or GraphQL, printed as gh prints it, refusing first what gh
+// itself refuses before any request, as queuedGitHub.apiCommand does. A call with --template,
+// --verbose or --allow-escape-sequences, a host other than github.com, or a placeholder the
+// stand-in does not fill has no answer.
 func (g *scratchGitHub) apiCommand(call scratchCallBody) queuedAnswer {
 	p, err := queuedParse(call.Argv[1:], queuedAPIFlags)
 	if err != nil {
 		return queuedRefusal(err.Error() + "\n" + queuedAPIUsage)
 	}
-	if len(p.args) != 1 || p.has("template") || p.bools["verbose"] ||
+	if len(p.args) != 1 || p.has("template") || p.bools["verbose"] || p.bools["allow-escape-sequences"] ||
 		(p.has("hostname") && !strings.EqualFold(p.value("hostname"), "github.com")) {
 		return queuedNoAnswer(call.Argv)
 	}
+	switch {
+	case p.has("jq") && p.bools["silent"]:
+		return queuedRefusal("only one of `--template`, `--jq`, `--silent`, or `--verbose` may be used" + "\n" + queuedAPIUsage)
+	case p.bools["slurp"] && !p.bools["paginate"]:
+		return queuedRefusal("`--paginate` required when passing `--slurp`" + "\n" + queuedAPIUsage)
+	case p.bools["slurp"] && p.has("jq"):
+		return queuedRefusal("the `--slurp` option is not supported with `--jq` or `--template`" + "\n" + queuedAPIUsage)
+	}
 	endpoint := strings.NewReplacer("{owner}", g.owner, "{repo}", g.name).Replace(p.args[0])
 	endpoint = strings.TrimPrefix(strings.TrimPrefix(endpoint, "https://api.github.com/"), "/")
-	fields, err := g.gh.fields(p.fields, call.queued())
+	if strings.Contains(endpoint, "{") {
+		return queuedNoAnswer(call.Argv)
+	}
+	if p.bools["paginate"] && p.has("method") && !strings.EqualFold(p.value("method"), http.MethodGet) && endpoint != "graphql" {
+		return queuedRefusal("the `--paginate` option is not supported for non-GET requests" + "\n" + queuedAPIUsage)
+	}
+	fields, input, err := g.apiInputs(p, call)
 	if err != nil {
 		return queuedRefusal(err.Error())
 	}
 	if fields == nil {
 		return queuedNoAnswer(call.Argv)
 	}
-	var input []byte
-	if p.has("input") {
-		read := call.queued()
-		if input, err = g.gh.readInput(p.value("input"), read); err != nil {
-			return queuedRefusal(err.Error())
-		}
-	}
 	var response queuedHTTP
 	if endpoint == "graphql" {
-		if input == nil {
-			request := map[string]any{"variables": map[string]any{}}
-			vars := request["variables"].(map[string]any)
-			for _, key := range fields.order {
-				switch key {
-				case "query", "operationName":
-					request[key] = fields.values[key]
-				default:
-					vars[key] = fields.values[key]
-				}
-			}
-			input, _ = json.Marshal(request)
-		}
-		response = g.graphqlCall(call.Argv, input, call.Role)
+		response = g.graphqlCall(graphqlBody(fields, input), call.Role)
 	} else {
 		method := strings.ToUpper(p.value("method"))
 		path, rawQuery, _ := strings.Cut(endpoint, "?")
@@ -1861,6 +1940,43 @@ func (g *scratchGitHub) apiCommand(call scratchCallBody) queuedAnswer {
 	return g.gh.print(p, response, endpoint == "graphql")
 }
 
+// apiInputs is a gh api call's fields and its --input, each @file and @- read as gh reads it
+// (queuedGitHub.fields and readInput); nil fields, with no error, where a field is one the
+// stand-in does not read.
+func (g *scratchGitHub) apiInputs(p queuedParsed, call scratchCallBody) (*queuedFields, []byte, error) {
+	fields, err := g.gh.fields(p.fields, call.queued())
+	if err != nil || fields == nil {
+		return nil, nil, err
+	}
+	var input []byte
+	if p.has("input") {
+		if input, err = g.gh.readInput(p.value("input"), call.queued()); err != nil {
+			return nil, nil, err
+		}
+	}
+	return fields, input, nil
+}
+
+// graphqlBody is a gh api graphql call's request: its --input where it has one, else its fields,
+// the query and the operation's name at the top and every other field a variable.
+func graphqlBody(fields *queuedFields, input []byte) []byte {
+	if input != nil {
+		return input
+	}
+	request, vars := map[string]any{}, map[string]any{}
+	for _, key := range fields.order {
+		switch key {
+		case "query", "operationName":
+			request[key] = fields.values[key]
+		default:
+			vars[key] = fields.values[key]
+		}
+	}
+	request["variables"] = vars
+	encoded, _ := json.Marshal(request)
+	return encoded
+}
+
 // restUser is an account as GitHub's REST gives it.
 func restUser(login string) map[string]any {
 	kind := "User"
@@ -1886,10 +2002,13 @@ func (g *scratchGitHub) restRepo() map[string]any {
 func (g *scratchGitHub) restPull(pr *scratchPull) map[string]any {
 	head, base := g.head(pr), g.tip(pr.base)
 	mergeable, state := g.mergeState(pr)
-	files, additions, deletions := g.diffFiles(base, head)
+	files, additions, deletions := g.diffFiles(base, head, false)
 	var closedAt, mergedAt, mergeSHA any
-	if pr.merged {
+	switch {
+	case pr.merged:
 		closedAt, mergedAt, mergeSHA = queuedTime(pr.mergedAt), queuedTime(pr.mergedAt), pr.mergeCommit
+	case pr.closed:
+		closedAt = queuedTime(pr.closedAt)
 	}
 	restState := "open"
 	if pr.merged || pr.closed {
@@ -1960,11 +2079,12 @@ func (g *scratchGitHub) restCommit(sha string) map[string]any {
 		"commit": map[string]any{"message": c.message, "author": author, "committer": author}, "parents": parents}
 }
 
-// rulesOf is the rules of branch as GitHub's rules/branches gives them.
+// rulesOf is the rules of branch as GitHub's rules/branches gives them: none of them requires an
+// up-to-date head.
 func (g *scratchGitHub) rulesOf(branch string) []any {
 	r := g.rulesFor(branch)
 	rules := []any{}
-	if len(r.required) == 0 && !r.strict && r.approvals == 0 && !r.queue {
+	if len(r.required) == 0 && r.approvals == 0 && !r.queue {
 		return rules
 	}
 	source := map[string]any{"ruleset_source_type": "Repository", "ruleset_source": g.owner + "/" + g.name, "ruleset_id": 3804117}
@@ -1975,13 +2095,13 @@ func (g *scratchGitHub) rulesOf(branch string) []any {
 		return rule
 	}
 	rules = append(rules, with(map[string]any{"type": "deletion"}), with(map[string]any{"type": "non_fast_forward"}))
-	if len(r.required) > 0 || r.strict {
+	if len(r.required) > 0 {
 		checks := []any{}
 		for _, name := range r.required {
 			checks = append(checks, map[string]any{"context": name, "integration_id": queuedActionsApp})
 		}
 		rules = append(rules, with(map[string]any{"type": "required_status_checks", "parameters": map[string]any{
-			"do_not_enforce_on_create": false, "required_status_checks": checks, "strict_required_status_checks_policy": r.strict}}))
+			"do_not_enforce_on_create": false, "required_status_checks": checks, "strict_required_status_checks_policy": false}}))
 	}
 	if r.approvals > 0 {
 		rules = append(rules, with(map[string]any{"type": "pull_request", "parameters": map[string]any{
@@ -2026,8 +2146,9 @@ func (g *scratchGitHub) rest(method, path string, query url.Values, body map[str
 		if _, branch, scoped := strings.Cut(head, ":"); scoped {
 			head = branch
 		}
+		// GitHub lists them newest first, as its default sort (created) and direction (desc) give.
 		out := []any{}
-		for _, pr := range g.pulls {
+		for _, pr := range slices.Backward(g.pulls) {
 			open := !pr.closed && !pr.merged
 			if (head != "" && pr.branch != head) || (query.Get("base") != "" && pr.base != query.Get("base")) ||
 				(state == "open" && !open) || (state == "closed" && open) {
@@ -2095,29 +2216,37 @@ func (g *scratchGitHub) rest(method, path string, query url.Values, body map[str
 		issue["pull_request"] = map[string]any{"url": issue["url"]}
 		return queuedJSONOf(http.StatusOK, issue)
 	case len(rest) >= 2 && rest[0] == "commits" && method == http.MethodGet:
-		sha := g.resolve(rest[1])
-		if sha == "" {
-			return queuedError(http.StatusUnprocessableEntity, "No commit found for SHA: "+rest[1], "https://docs.github.com/rest/commits/commits")
+		// The ref is every segment between commits and the read's own last one, so a branch whose
+		// name holds a / is read whole.
+		ref, read := rest[1:], ""
+		if n := len(rest); n >= 3 && slices.Contains([]string{"check-runs", "check-suites", "status", "statuses", "pulls"}, rest[n-1]) {
+			ref, read = rest[1:n-1], rest[n-1]
 		}
-		switch {
-		case len(rest) == 2:
+		name, _ := url.PathUnescape(strings.Join(ref, "/"))
+		sha := g.resolve(name)
+		if sha == "" {
+			return queuedError(http.StatusUnprocessableEntity, "No commit found for SHA: "+name, "https://docs.github.com/rest/commits/commits")
+		}
+		switch read {
+		case "":
 			return queuedJSONOf(http.StatusOK, g.restCommit(sha))
-		case len(rest) == 3 && rest[2] == "check-runs":
+		case "check-runs":
 			runs := []any{}
 			for _, run := range g.runs[sha] {
 				runs = append(runs, g.restCheck(run))
 			}
 			return queuedJSONOf(http.StatusOK, map[string]any{"total_count": len(runs), "check_runs": runs})
-		case len(rest) == 3 && rest[2] == "check-suites":
+		case "check-suites":
 			return queuedJSONOf(http.StatusOK, map[string]any{"total_count": 0, "check_suites": []any{}})
-		case len(rest) == 3 && rest[2] == "status":
+		case "status":
 			return queuedJSONOf(http.StatusOK, map[string]any{"state": "pending", "statuses": []any{}, "sha": sha, "total_count": 0})
-		case len(rest) == 3 && rest[2] == "statuses":
+		case "statuses":
 			return queuedJSONOf(http.StatusOK, []any{})
-		case len(rest) == 3 && rest[2] == "pulls":
+		case "pulls":
+			// A pull request's head, or the merge commit that merged it.
 			out := []any{}
 			for _, pr := range g.pulls {
-				if g.head(pr) == sha {
+				if g.head(pr) == sha || (pr.merged && pr.mergeCommit == sha) {
 					out = append(out, g.restPull(pr))
 				}
 			}
@@ -2127,20 +2256,20 @@ func (g *scratchGitHub) rest(method, path string, query url.Values, body map[str
 		branch, _ := url.PathUnescape(strings.Join(rest[2:], "/"))
 		return queuedJSONOf(http.StatusOK, g.rulesOf(branch))
 	case len(rest) >= 2 && rest[0] == "branches" && method == http.MethodGet:
-		branch, _ := url.PathUnescape(rest[1])
 		if len(rest) > 2 && rest[len(rest)-1] == "protection" {
-			branch, _ = url.PathUnescape(strings.Join(rest[1:len(rest)-1], "/"))
 			return queuedError(http.StatusNotFound, "Branch not protected", "https://docs.github.com/rest/branches/branch-protection")
 		}
-		branch, _ = url.PathUnescape(strings.Join(rest[1:], "/"))
+		branch, _ := url.PathUnescape(strings.Join(rest[1:], "/"))
 		sha := g.tip(branch)
 		if sha == "" {
 			return queuedError(http.StatusNotFound, "Branch not found", "https://docs.github.com/rest/branches/branches")
 		}
 		return queuedJSONOf(http.StatusOK, map[string]any{"name": branch, "commit": g.restCommit(sha), "protected": false,
 			"protection": map[string]any{"enabled": false, "required_status_checks": map[string]any{"enforcement_level": "off", "contexts": []any{}, "checks": []any{}}}})
-	case len(rest) == 2 && rest[0] == "compare" && method == http.MethodGet:
-		left, right, ok := strings.Cut(rest[1], "...")
+	case len(rest) >= 2 && rest[0] == "compare" && method == http.MethodGet:
+		// base...head, either of which may name a branch whose name holds a /.
+		spec, _ := url.PathUnescape(strings.Join(rest[1:], "/"))
+		left, right, ok := strings.Cut(spec, "...")
 		if !ok {
 			return queuedNotFound()
 		}
@@ -2150,7 +2279,7 @@ func (g *scratchGitHub) rest(method, path string, query url.Values, body map[str
 		}
 		ahead, behind := len(g.commitsOf(base, head)), len(g.commitsOf(head, base))
 		status := map[[2]bool]string{{false, false}: "identical", {true, false}: "ahead", {false, true}: "behind", {true, true}: "diverged"}[[2]bool{ahead > 0, behind > 0}]
-		files, _, _ := g.diffFiles(base, head)
+		files, _, _ := g.diffFiles(base, head, true)
 		commits := []any{}
 		for _, sha := range g.commitsOf(base, head) {
 			commits = append(commits, g.restCommit(sha))
@@ -2216,17 +2345,15 @@ func (g *scratchGitHub) restPullCall(pr *scratchPull, method string, rest []stri
 		if text, ok := body["body"].(string); ok {
 			pr.body = text
 		}
-		if state := str("state"); state == "closed" {
-			pr.closed = true
-		} else if state == "open" {
-			pr.closed = false
+		if state := str("state"); state == "closed" || state == "open" {
+			setClosed(pr, state == "closed")
 		}
 		if baseName := str("base"); baseName != "" {
 			pr.base = baseName
 		}
 		return queuedJSONOf(http.StatusOK, g.restPull(pr))
 	case len(rest) == 1 && rest[0] == "files" && method == http.MethodGet:
-		files, _, _ := g.diffFiles(base, head)
+		files, _, _ := g.diffFiles(base, head, true)
 		return queuedJSONOf(http.StatusOK, files)
 	case len(rest) == 1 && rest[0] == "commits" && method == http.MethodGet:
 		out := []any{}
@@ -2260,6 +2387,10 @@ func (g *scratchGitHub) restPullCall(pr *scratchPull, method string, rest []stri
 		state := map[string]string{"APPROVE": "APPROVED", "REQUEST_CHANGES": "CHANGES_REQUESTED", "COMMENT": "COMMENTED", "": "PENDING"}[str("event")]
 		if state == "" {
 			return queuedError(http.StatusUnprocessableEntity, "Unprocessable Entity", "https://docs.github.com/rest/pulls/reviews")
+		}
+		if refusal := ownReview(pr, login, state, str("body")); refusal != "" {
+			return queuedJSONOf(http.StatusUnprocessableEntity, map[string]any{"message": "Unprocessable Entity", "errors": []any{refusal},
+				"documentation_url": "https://docs.github.com/rest/pulls/reviews"})
 		}
 		commit := str("commit_id")
 		if commit == "" {
@@ -2322,10 +2453,15 @@ func (g *scratchGitHub) restPullCall(pr *scratchPull, method string, rest []stri
 			if state == "" || review.state != "PENDING" {
 				return queuedError(http.StatusUnprocessableEntity, "Unprocessable Entity", "https://docs.github.com/rest/pulls/reviews")
 			}
-			review.state, review.at = state, time.Now().UTC().Truncate(time.Second)
-			if text := str("body"); text != "" {
-				review.body = text
+			text := review.body
+			if given := str("body"); given != "" {
+				text = given
 			}
+			if refusal := ownReview(pr, review.login, state, text); refusal != "" {
+				return queuedJSONOf(http.StatusUnprocessableEntity, map[string]any{"message": "Unprocessable Entity", "errors": []any{refusal},
+					"documentation_url": "https://docs.github.com/rest/pulls/reviews"})
+			}
+			review.state, review.body, review.at = state, text, time.Now().UTC().Truncate(time.Second)
 			g.reviewed(pr, review)
 			return queuedJSONOf(http.StatusOK, g.restReview(pr, review))
 		case len(rest) == 3 && rest[2] == "dismissals" && method == http.MethodPut:
@@ -2450,12 +2586,12 @@ func (g *scratchGitHub) threads(pr *scratchPull) []any {
 	return nodes
 }
 
-// prNode is pr as GraphQL gives it.
+// prNode is pr as GraphQL gives it, its diff read once, at the first field that asks (diff).
 func (g *scratchGitHub) prNode(pr *scratchPull) queuedNode {
-	head, base := g.head(pr), g.tip(pr.base)
-	mergeable, state := g.mergeState(pr)
-	lazy := func(read func() any) queuedResolver {
-		return func(map[string]any) (any, string, error) { return read(), "", nil }
+	read := g.readPull(pr)
+	head, base, mergeable, state := read.head, read.base, read.mergeable, read.state
+	lazy := func(answer func() any) queuedResolver {
+		return func(map[string]any) (any, string, error) { return answer(), "", nil }
 	}
 	reviews := func(latestOnly bool) queuedResolver {
 		return lazy(func() any {
@@ -2520,11 +2656,11 @@ func (g *scratchGitHub) prNode(pr *scratchPull) queuedNode {
 			}
 			return queuedConnection("PullRequestCommit", nodes)
 		}),
-		"additions":    lazy(func() any { _, additions, _ := g.diffFiles(base, head); return additions }),
-		"deletions":    lazy(func() any { _, _, deletions := g.diffFiles(base, head); return deletions }),
-		"changedFiles": lazy(func() any { files, _, _ := g.diffFiles(base, head); return len(files) }),
+		"additions":    lazy(func() any { _, additions, _ := g.diff(read); return additions }),
+		"deletions":    lazy(func() any { _, _, deletions := g.diff(read); return deletions }),
+		"changedFiles": lazy(func() any { files, _, _ := g.diff(read); return len(files) }),
 		"files": lazy(func() any {
-			files, _, _ := g.diffFiles(base, head)
+			files, _, _ := g.diff(read)
 			nodes := []any{}
 			for _, file := range files {
 				nodes = append(nodes, queuedNode{"__typename": "PullRequestChangedFile", "path": file["filename"],
@@ -2551,29 +2687,42 @@ func (g *scratchGitHub) prNode(pr *scratchPull) queuedNode {
 	}
 }
 
-// entryNode is pr's merge queue entry as GraphQL gives it, nil where it stands in no queue.
+// entryNode is pr's merge queue entry as GraphQL gives it, nil where it stands in no queue: its
+// position is its place among the entries of its base's queue, in the order they were enqueued.
 func (g *scratchGitHub) entryNode(pr *scratchPull) any {
 	if pr.entry == nil {
 		return nil
 	}
+	position := 1
+	for _, other := range g.pulls {
+		if other.base == pr.base && other.entry != nil && other.entry.id < pr.entry.id {
+			position++
+		}
+	}
 	return queuedNode{"__typename": "MergeQueueEntry", "id": queuedNodeID("MQE", strconv.FormatInt(pr.entry.id, 10)),
-		"state": pr.entry.state, "position": 1, "enqueuedAt": queuedTime(pr.entry.at), "jump": false, "solo": false,
+		"state": pr.entry.state, "position": position, "enqueuedAt": queuedTime(pr.entry.at), "jump": false, "solo": false,
 		"estimatedTimeToMerge": nil, "headCommit": queuedNode{"__typename": "Commit", "oid": pr.entry.head},
 		"baseCommit":  queuedNode{"__typename": "Commit", "oid": g.tip(pr.base)},
 		"enqueuer":    queuedNode{"__typename": "Bot", "login": strings.TrimSuffix(scratchImplementApp, "[bot]")},
 		"pullRequest": queuedResolver(func(map[string]any) (any, string, error) { return g.prNode(pr), "", nil })}
 }
 
-// queueNode is the merge queue of branch as GraphQL gives it, nil for a branch with none.
+// queueNode is the merge queue of branch as GraphQL gives it, its entries in the order they were
+// enqueued, nil for a branch with none.
 func (g *scratchGitHub) queueNode(branch string) any {
 	if !g.rulesFor(branch).queue {
 		return nil
 	}
-	entries := []any{}
+	var queued []*scratchPull
 	for _, pr := range g.pulls {
 		if pr.base == branch && pr.entry != nil {
-			entries = append(entries, g.entryNode(pr))
+			queued = append(queued, pr)
 		}
+	}
+	slices.SortFunc(queued, func(a, b *scratchPull) int { return cmp.Compare(a.entry.id, b.entry.id) })
+	entries := []any{}
+	for _, pr := range queued {
+		entries = append(entries, g.entryNode(pr))
 	}
 	return queuedNode{"__typename": "MergeQueue", "id": queuedNodeID("MQ", branch), "url": g.web() + "/queue/" + branch,
 		"entries": queuedConnection("MergeQueueEntry", entries),
@@ -2665,9 +2814,10 @@ func (g *scratchGitHub) queryRoot(role string) queuedNode {
 }
 
 // graphqlCall answers a GraphQL request body: a query pruned to its selection, or one of the
-// mutations a role makes of a pull request (merge, auto-merge, enqueue, review-thread resolution,
-// update and ready), each other mutation an error.
-func (g *scratchGitHub) graphqlCall(argv []string, input []byte, role string) queuedHTTP {
+// mutations a role makes of a pull request (merge, auto-merge, enqueue, dequeue, review-thread
+// resolution and its undoing, update, ready and a request for reviews), each other mutation an
+// error.
+func (g *scratchGitHub) graphqlCall(input []byte, role string) queuedHTTP {
 	var request struct {
 		Query         string         `json:"query"`
 		Variables     map[string]any `json:"variables"`

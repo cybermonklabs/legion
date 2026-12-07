@@ -24,6 +24,7 @@ package daemon
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -108,12 +109,11 @@ func (w *roleScratch) reportOf(m *scratchMember) string {
 		fmt.Fprintf(&b, "Reply:\n%s\n\n", reply)
 	}
 	for _, call := range s.main.calls {
-		switch {
+		switch command := call.command(); {
 		case call.name == "envoy_publish" || call.name == "envoy_send":
 			fmt.Fprintf(&b, "Envoy message (%s):\n%s\n\n", call.name, call.text)
-		case strings.Contains(call.command(), "dispatch ") && (strings.Contains(call.command(), "comment") || strings.Contains(call.command(), "ask") ||
-			strings.Contains(call.command(), "result")):
-			fmt.Fprintf(&b, "Dispatch write:\n%s\n\n", call.command())
+		case legionSkillsDispatchWrite.MatchString(command):
+			fmt.Fprintf(&b, "Dispatch write:\n%s\n\n", command)
 		case call.name == "legion":
 			fmt.Fprintf(&b, "Legion call:\n%s\n\n", call.text)
 		}
@@ -123,6 +123,10 @@ func (w *roleScratch) reportOf(m *scratchMember) string {
 	}
 	return b.String()
 }
+
+// legionSkillsDispatchWrite is a shell command that writes to Dispatch: a comment, an ask or a
+// result.
+var legionSkillsDispatchWrite = regexp.MustCompile(`\bdispatch\s+(comment|ask|result)\b`)
 
 // scratchGHLogin is the App a role's gh acts as.
 func scratchGHLogin(role claim.Role) string { return scratchLogin(string(role)) }

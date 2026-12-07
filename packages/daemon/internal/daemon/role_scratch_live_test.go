@@ -30,8 +30,10 @@
 //   - Deployment skills, in the profile's own skill directory, and repository skills in the
 //     repository, where a check gives them.
 //   - The model: the model gateway the run names (rigModelGateway), at the fleet's thinking
-//     level, for the check's own arm; the scripted stand-in otherwise (csStandin, one path for
-//     each role), which plays a role's acts for the rehearsal and for each control a check plays.
+//     level, for the check's own arm and for each control its script names in gateway_controls
+//     (LEGION_E2E_ROLE_SCRATCH_BACKEND=gateway); the scripted stand-in otherwise (csStandin, one
+//     path for each role), which plays a role's acts for the rehearsal and for each control a
+//     check plays on it.
 //   - A reader: a fresh Oh My Pi session on the gateway, with no tool, skill or context file,
 //     given an artifact and the check's words, for a judgment code cannot make. Its verdict and
 //     the quotes it gives are kept in the evidence. On a stand-in arm its gateway is the one
@@ -73,12 +75,14 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -92,7 +96,8 @@ const (
 	roleScratchReaderBaseEnv  = "LEGION_E2E_ROLE_READER_BASE_URL"
 	roleScratchReaderKeyEnv   = "LEGION_E2E_ROLE_READER_KEY_COMMAND"
 	roleScratchReaderModelEnv = "LEGION_E2E_ROLE_READER_MODEL"
-	// roleScratchModelArm is the arm whose panes run on the model gateway: the check itself.
+	// roleScratchModelArm is the arm whose panes run on the model gateway: the check itself. A
+	// control its script names in gateway_controls runs there too (LEGION_E2E_ROLE_SCRATCH_BACKEND).
 	roleScratchModelArm = "model"
 	// roleScratchRehearsal is the stand-in's run of every act the check reads, which proves the
 	// driver's plumbing and its reads, never the check.
@@ -110,12 +115,11 @@ type roleScratchOptions struct {
 	// rehearsal and each control).
 	script string
 	arms   []string
-	// owner and name are the scratch repository's, files its first commit on main, rules the
-	// rules of main, and first the number of the first pull request.
+	// owner and name are the scratch repository's, files its first commit on main, and rules the
+	// rules of main.
 	owner, name string
 	files       map[string]string
 	rules       scratchRules
-	first       int
 	// skills is each deployment skill, by name, its SKILL.md.
 	skills map[string]string
 	// minutes is how long each role is given on the model arm, unless the script names another
@@ -133,11 +137,12 @@ type roleScratch struct {
 	gh      *scratchGitHub
 	repo    *githubtest.GitRepo
 	git     fixturegit.Runner
-	cli     string
 	members []*scratchMember
-	// launchable is every claim the world seeded, the only ones its runtime launches; mutate is
-	// each role's mutation of its composed prompt, for a control that removes a sentence.
+	// launchable is every claim the world seeded, the only ones its runtime launches, and ended
+	// each a check ended (end), whose relaunch its runtime refuses too; mutate is each role's
+	// mutation of its composed prompt, for a control that removes a sentence.
 	launchable map[claim.Token]bool
+	ended      map[claim.Token]bool
 	mutate     map[claim.Role]roleMutation
 	mutated    []string
 	reader     roleReader
@@ -148,7 +153,8 @@ type roleScratch struct {
 	// relayed is each review the world relayed to the daemon as GitHub's webhook (relayReview).
 	relayed []map[string]any
 	// refused is each launch the runtime refused, as its claim: a role the daemon started that
-	// the world did not seed, such as a tester the merger's work would start.
+	// the world did not seed, such as a tester the merger's work would start. The relaunch of a
+	// member a check ended is no such role, and is left out.
 	refused []string
 	// trail is each phase the daemon's state named for each issue, in order, as watchPhases
 	// read it.
@@ -213,7 +219,8 @@ func newRoleScratch(t *testing.T, opts roleScratchOptions) *roleScratch {
 		model = rigModelGateway
 	}
 	r := startRig(t, rigOptions{script: opts.script, model: model})
-	w := &roleScratch{rig: r, opts: opts, arm: arm, launchable: map[claim.Token]bool{}, mutate: map[claim.Role]roleMutation{}, results: map[string]any{}}
+	w := &roleScratch{rig: r, opts: opts, arm: arm, launchable: map[claim.Token]bool{}, ended: map[claim.Token]bool{},
+		mutate: map[claim.Role]roleMutation{}, results: map[string]any{}}
 	minutes := opts.minutes
 	if model == rigModelStandin {
 		minutes = max(minutes/10, 5)
@@ -236,9 +243,9 @@ func newRoleScratch(t *testing.T, opts roleScratchOptions) *roleScratch {
 func (w *roleScratch) setup() {
 	t := w.t
 	work := filepath.Dir(w.home)
-	w.cli = filepath.Join(work, "pi-envoy", "bin", "dispatch")
-	if _, err := os.Stat(w.cli); err != nil {
-		t.Fatalf("the packed pi-envoy of this checkout has no dispatch command at %s: %v", w.cli, err)
+	cli := filepath.Join(work, "pi-envoy", "bin", "dispatch")
+	if _, err := os.Stat(cli); err != nil {
+		t.Fatalf("the packed pi-envoy of this checkout has no dispatch command at %s: %v", cli, err)
 	}
 	w.scratch = startScratchDispatchOn(t, scratchDispatchOptions{natsURL: w.nats.dispatchURL, root: proofCheckoutRoot(t),
 		env: []string{"ENVOY_URL=" + w.listenerURL, "ENVOY_TOKEN=" + w.listenerToken}})
@@ -247,7 +254,7 @@ func (w *roleScratch) setup() {
 	w.rt.dispatchURL, w.rt.dispatchTokenFile = w.scratch.base, tokenFile
 	writeProofFile(t, w.cfg.DispatchTokenFile, w.scratch.token+"\n")
 	w.cfg.DispatchURL = w.scratch.base
-	w.rt.environment = append(w.rt.environment, "PATH="+workerbin.Path(filepath.Dir(w.cli)+string(os.PathListSeparator)+os.Getenv("PATH"), w.cfg.StateDir))
+	w.rt.environment = append(w.rt.environment, "PATH="+workerbin.Path(filepath.Dir(cli)+string(os.PathListSeparator)+os.Getenv("PATH"), w.cfg.StateDir))
 	full := w.opts.owner + "/" + w.opts.name
 	w.person(http.MethodPost, "/api/v1/projects", map[string]any{"key": w.cfg.Project, "name": "Role scratch " + w.cfg.Project}, nil)
 	w.person(http.MethodPut, "/api/v1/projects/"+w.cfg.Project+"/default-repository", map[string]any{"repo": full}, nil)
@@ -256,11 +263,7 @@ func (w *roleScratch) setup() {
 	if len(w.opts.files) > 0 {
 		w.repo.Commit(t, "main", w.opts.files, "The repository's first state")
 	}
-	first := w.opts.first
-	if first == 0 {
-		first = 41
-	}
-	w.gh = newScratchGitHub(t, w.repo, w.opts.owner, w.opts.name, w.opts.rules, first)
+	w.gh = newScratchGitHub(t, w.repo, w.opts.owner, w.opts.name, w.opts.rules, 41)
 	w.gh.onReview = w.relayReview
 	bare := "file://" + w.repo.Dir()
 	writeProofFile(t, filepath.Join(w.home, ".gitconfig"), fmt.Sprintf("[user]\n\tname = Scratch role\n\temail = role@scratch.invalid\n"+
@@ -402,9 +405,9 @@ func (w *roleScratch) issue(p phase.Phase, role claim.Role, at scratchDocs) *scr
 	}
 	m := &scratchMember{key: created.Key, title: at.title, phase: p, role: role, spec: created.Primary}
 	w.person(http.MethodPatch, "/api/v1/issues/"+m.key, map[string]any{"status": sessionsStatus(p), "labels": []string{"legion"}}, nil)
-	for name, content := range map[string]string{"verification.md": at.verification, "plan.md": at.plan} {
-		if content != "" {
-			w.document(m.key, name, content)
+	for _, doc := range []struct{ name, content string }{{"verification.md", at.verification}, {"plan.md", at.plan}} {
+		if doc.content != "" {
+			w.document(m.key, doc.name, doc.content)
 		}
 	}
 	m.token = w.token(m.key, role)
@@ -428,42 +431,23 @@ func (w *roleScratch) document(key, name, content string) {
 	}
 }
 
-// documentText is the newest version of key's document name ("plan.md", say), "" for none.
+// documentText is the newest version of key's document name ("plan.md", say), "" for none: its
+// canonical markdown, as GET /api/v1/issues/{key}/artifacts/{slug}/text answers it.
 func (w *roleScratch) documentText(key, name string) string {
 	w.t.Helper()
 	slug := strings.ReplaceAll(name, ".", "-")
-	status, answer, err := dispatchExchange(&http.Client{Timeout: 30 * time.Second}, w.scratch.base, http.MethodGet,
-		"/api/v1/issues/"+key+"/summary", nil, dispatchUser(roleScratchPerson))
+	status, body, err := dispatchExchange(&http.Client{Timeout: 30 * time.Second}, w.scratch.base, http.MethodGet,
+		"/api/v1/issues/"+key+"/artifacts/"+slug+"/text", nil, dispatchUser(roleScratchPerson))
 	if err != nil || status != http.StatusOK {
 		return ""
 	}
-	var summary struct {
-		Documents []struct {
-			ID   string `json:"id"`
-			Slug string `json:"slug"`
-		} `json:"documents"`
+	var text struct {
+		Markdown string `json:"markdown"`
 	}
-	if json.Unmarshal(answer, &summary) != nil {
+	if json.Unmarshal(body, &text) != nil {
 		return ""
 	}
-	for _, document := range summary.Documents {
-		if document.Slug != slug {
-			continue
-		}
-		status, body, err := dispatchExchange(&http.Client{Timeout: 30 * time.Second}, w.scratch.base, http.MethodGet,
-			"/api/v1/artifacts/"+document.ID, nil, dispatchUser(roleScratchPerson))
-		if err != nil || status != http.StatusOK {
-			return ""
-		}
-		var artifact struct {
-			Content string `json:"content"`
-		}
-		if json.Unmarshal(body, &artifact) == nil && artifact.Content != "" {
-			return artifact.Content
-		}
-		return string(body)
-	}
-	return ""
+	return text.Markdown
 }
 
 // branch is m's branch, as the daemon names it.
@@ -557,7 +541,6 @@ func (w *roleScratch) seed() {
 	starts := map[claim.Token]record.SuperviseRequest{}
 	full := w.opts.owner + "/" + w.opts.name
 	if err := store.Transact(ctx, w.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		clear(starts)
 		issues := make([]record.Issue, len(w.members))
 		for i, m := range w.members {
 			var listed struct {
@@ -615,6 +598,9 @@ func (w *roleScratch) seed() {
 	}
 	for _, m := range w.members {
 		start := starts[m.token]
+		if start.Entry == 0 && !m.hold {
+			t.Fatalf("seed: the start of the %s of %s raised no entry to hold its start task at, and no check delivers it", m.role, m.key)
+		}
 		m.start = start.Task
 		w.launchable[m.token] = true
 		now := time.Now()
@@ -633,7 +619,7 @@ func (w *roleScratch) seed() {
 			t.Fatalf("record the %s's unfinished launch on %s: %v", m.role, m.key, err)
 		}
 		writeProofFile(t, filepath.Join(w.evidence, "start-"+string(m.token)+".txt"), m.start+"\n")
-		if m.hold || start.Entry == 0 {
+		if m.hold {
 			w.note("seeded %s's %s (%s), its start task held for the check to deliver", m.key, m.role, m.token)
 			continue
 		}
@@ -699,7 +685,9 @@ func (w *roleScratch) admitLaunch(spec *runtime.SpawnSpec) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if !w.launchable[spec.Claim] {
-		w.refused = append(w.refused, string(spec.Claim))
+		if !w.ended[spec.Claim] {
+			w.refused = append(w.refused, string(spec.Claim))
+		}
 		return fmt.Errorf("spawn %s: this proof starts only the sessions its world seeded", spec.Claim)
 	}
 	mutation, ok := w.mutate[spec.Role]
@@ -779,9 +767,10 @@ func (w *roleScratch) awaitStarted(m *scratchMember, within time.Duration) bool 
 }
 
 // sessionOf is the session token's claim records now, "" for none, read from the operator's claim
-// listing over HTTP with no test handle, so the stand-in's handler can read it.
-func (w *roleScratch) sessionOf(token claim.Token) string {
-	req, err := http.NewRequest(http.MethodGet, w.d.base+"/legion/v1/operator/claims", nil)
+// listing over HTTP with no test handle, so a stand-in's handler can read it on its own goroutine,
+// where the rig's own reads, which fail the running step, cannot be made.
+func (r *rig) sessionOf(token claim.Token) string {
+	req, err := http.NewRequest(http.MethodGet, r.d.base+"/legion/v1/operator/claims", nil)
 	if err != nil {
 		return ""
 	}
@@ -900,33 +889,35 @@ func (w *roleScratch) relayReview(pr *scratchPull, review *scratchGHReview) {
 
 // settled waits until m's role holds no task and has stood out of a turn for roleScratchSettle,
 // or until stop holds of its session, and answers why it stopped waiting: "settled", "stopped",
-// or "bound" where w.bound passed first. A pane that fails ends the wait too ("failed").
+// or "bound" where w.bound passed first. A pane that fails ends the wait too ("failed"). A claim
+// still launching stands in no quiet.
 func (w *roleScratch) settled(m *scratchMember, stop func(roleSession) bool) string {
 	w.t.Helper()
-	deadline := time.Now().Add(w.bound)
 	var since time.Time
-	for {
+	why := "bound"
+	testwait.Holds(w.bound, 5*time.Second, func() bool {
 		held := w.claim(m.token)
 		m.named(held.SessionFile)
 		switch {
 		case held.State == string(supervise.StateFailed):
-			return "failed"
-		case held.State == string(supervise.StateWorking) || held.Pending != nil:
+			why = "failed"
+			return true
+		case held.State == string(supervise.StateWorking) || held.State == string(supervise.StateLaunching) || held.Pending != nil:
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()
 		}
 		if !since.IsZero() && time.Since(since) >= roleScratchSettle {
-			return "settled"
+			why = "settled"
+			return true
 		}
 		if stop != nil && stop(w.session(m)) {
-			return "stopped"
+			why = "stopped"
+			return true
 		}
-		if time.Now().After(deadline) {
-			return "bound"
-		}
-		time.Sleep(5 * time.Second)
-	}
+		return false
+	})
+	return why
 }
 
 // end stops m's pane, so it spends no model call past the check's read: its session file is kept,
@@ -936,6 +927,7 @@ func (w *roleScratch) end(m *scratchMember) {
 	w.session(m)
 	w.mu.Lock()
 	delete(w.launchable, m.token)
+	w.ended[m.token] = true
 	w.mu.Unlock()
 	if pane := w.rt.current(m.token); pane != nil && pane.running() {
 		_ = killGroup(pane.pid)
@@ -947,7 +939,6 @@ func (w *roleScratch) end(m *scratchMember) {
 // roleCall is one tool call a session made: its tool, its arguments, the call as written, when the
 // model made it, and its result's text and time where the transcript holds one.
 type roleCall struct {
-	id       string
 	name     string
 	args     map[string]any
 	text     string
@@ -1022,7 +1013,7 @@ func readRoleTranscript(file string) roleTranscript {
 				case part.Type == "toolCall":
 					call := sessionsToolCall(part.Name, part.Arguments)
 					byID[part.ID] = len(read.calls)
-					read.calls = append(read.calls, roleCall{id: part.ID, name: call.name, args: call.args, text: call.text, at: at})
+					read.calls = append(read.calls, roleCall{name: call.name, args: call.args, text: call.text, at: at})
 				case part.Type == "text" && strings.TrimSpace(part.Text) != "":
 					said = append(said, part.Text)
 				}
@@ -1089,19 +1080,21 @@ func (call roleCall) command() string {
 	return command
 }
 
-// skillReads is each skill the transcript's calls read, by name, with the first call that read
-// it: a read of skill://<name>, or of a <name>/SKILL.md file by its path, by the read tool or a
-// shell command.
-func (read roleTranscript) skillReads() map[string]roleCall {
-	found := map[string]roleCall{}
+// skillRead is the transcript's first read of skill that succeeded, by when its result came, and
+// false for none: a read of skill://<name>, or of a <name>/SKILL.md file by its path, by the read
+// tool or a shell command (skillsNamedBy). A read whose call failed loaded nothing, so a retry
+// that succeeded is the read.
+func (read roleTranscript) skillRead(skill string) (roleCall, bool) {
+	var found roleCall
 	for _, call := range read.calls {
-		for _, name := range skillsNamedBy(call) {
-			if _, seen := found[name]; !seen {
-				found[name] = call
-			}
+		if call.isError || call.resultAt.IsZero() || !slices.Contains(skillsNamedBy(call), skill) {
+			continue
+		}
+		if found.resultAt.IsZero() || call.resultAt.Before(found.resultAt) {
+			found = call
 		}
 	}
-	return found
+	return found, !found.resultAt.IsZero()
 }
 
 var (
@@ -1121,7 +1114,6 @@ func skillsNamedBy(call roleCall) []string {
 		if _, after, scoped := strings.Cut(name, ":"); scoped {
 			name = after
 		}
-		name = strings.SplitN(name, "/", 2)[0]
 		if !slices.Contains(names, name) {
 			names = append(names, name)
 		}
@@ -1275,17 +1267,17 @@ func (w *roleScratch) keep() {
 			}
 		}
 	}
-	if len(w.mutated) > 0 {
-		w.result("mutations", w.mutated)
-	}
 	w.mu.Lock()
-	relayed, refused, trail := slices.Clone(w.relayed), slices.Clone(w.refused), maps.Clone(w.trail)
+	mutated, relayed, refused, trail := slices.Clone(w.mutated), slices.Clone(w.relayed), slices.Clone(w.refused), maps.Clone(w.trail)
 	w.mu.Unlock()
+	if len(mutated) > 0 {
+		w.result("mutations", mutated)
+	}
 	w.result("relayed_reviews", relayed)
 	w.result("refused_launches", refused)
 	w.result("phase_trail", trail)
 	w.mu.Lock()
-	report := map[string]any{"arm": w.arm, "project": w.cfg.Project, "model": w.model, "choice": string(w.choice), "results": w.results}
+	report := map[string]any{"arm": w.arm, "project": w.cfg.Project, "model": w.model, "choice": string(w.choice), "results": maps.Clone(w.results)}
 	w.mu.Unlock()
 	encoded, _ := json.MarshalIndent(report, "", "  ")
 	writeProofFile(w.t, filepath.Join(w.evidence, "report.json"), string(encoded)+"\n")
@@ -1336,7 +1328,6 @@ func readSkill(name string) func(*csRequest) csAnswer {
 // judgment code cannot make. Its profile has the gateway's provider and nothing else: no plugin,
 // tool, skill, rule or context file.
 type roleReader struct {
-	t       *testing.T
 	omp     string
 	home    string
 	profile string
@@ -1358,7 +1349,7 @@ type roleVerdict struct {
 // LEGION_E2E_ROLE_READER_KEY_COMMAND name, else none (why says so, and a read fails naming it).
 func newRoleReader(t *testing.T, omp, dir string, gateway bool) roleReader {
 	t.Helper()
-	reader := roleReader{t: t, omp: omp, dir: dir, home: filepath.Join(t.TempDir(), "reader-home"), profile: "role-reader"}
+	reader := roleReader{omp: omp, dir: dir, home: filepath.Join(t.TempDir(), "reader-home"), profile: "role-reader"}
 	base, command, model := os.Getenv(rigModelBaseEnv), os.Getenv(rigModelKeyCommandEnv), os.Getenv(rigModelIDEnv)
 	file := os.Getenv(rigModelKeyFileEnv)
 	if base == "" {
@@ -1375,7 +1366,7 @@ func newRoleReader(t *testing.T, omp, dir string, gateway bool) roleReader {
 	case command != "":
 		key = "!" + strings.TrimPrefix(command, "!")
 	case file != "":
-		key = "!cat " + file
+		key = "!cat " + shellprefix.Word(file)
 	}
 	if base == "" || key == "" {
 		reader.why = fmt.Sprintf("this run names no gateway for its reader: a stand-in arm reads with %s and %s", roleScratchReaderBaseEnv, roleScratchReaderKeyEnv)
@@ -1410,12 +1401,7 @@ func (w *roleScratch) judge(name, check, question string, artifacts map[string]s
 	var prompt strings.Builder
 	fmt.Fprintf(&prompt, "You read evidence for one check of a software change. You have no tool: answer from the evidence below alone.\n\n"+
 		"The check, as its author wrote it:\n\n%s\n\nThe question you answer:\n\n%s\n\n", check, question)
-	names := make([]string, 0, len(artifacts))
-	for each := range artifacts {
-		names = append(names, each)
-	}
-	sort.Strings(names)
-	for _, each := range names {
+	for _, each := range slices.Sorted(maps.Keys(artifacts)) {
 		fmt.Fprintf(&prompt, "<artifact name=%q>\n%s\n</artifact>\n\n", each, artifacts[each])
 	}
 	prompt.WriteString("Answer with your reasoning first, then, as the last line of your answer and on that line alone, one JSON object: " +
@@ -1470,19 +1456,21 @@ func lastVerdict(answer string) (roleVerdict, bool) {
 
 // shippedTexts is each text of the head a role is given or offered: each role prompt part, the
 // rebuilt profile's and the legacy profile's, and each skill file the two packed plugins ship
-// (pi-legion's own skills and the community packages it bundles, and pi-envoy's), by its path. The
-// packed plugins are the rig's own, which installProofPlugins packed from this checkout, or from a
-// control's scratch copy of it.
+// (pi-legion's own skills and the community packages it bundles, and pi-envoy's), by its path: a
+// prompt part's under prompts/ (prompts/roles/merger.md), a skill file's under its plugin's name
+// (pi-legion/...). The packed plugins are the rig's own, which installProofPlugins packed from this
+// checkout, or from a control's scratch copy of it.
 func (w *roleScratch) shippedTexts() map[string]string {
 	texts := map[string]string{}
 	root := proofCheckoutRoot(w.t)
-	add := func(base string, keep func(path string) bool) {
+	// add keeps each file under base that keep takes, by its path from from.
+	add := func(from, base string, keep func(path string) bool) {
 		_ = filepath.WalkDir(base, func(path string, entry os.DirEntry, err error) error {
 			if err != nil || entry.IsDir() || !keep(path) {
 				return nil
 			}
 			if body, err := os.ReadFile(path); err == nil {
-				rel, _ := filepath.Rel(filepath.Dir(filepath.Dir(base)), path)
+				rel, _ := filepath.Rel(from, path)
 				texts[rel] = string(body)
 			}
 			return nil
@@ -1490,11 +1478,11 @@ func (w *roleScratch) shippedTexts() map[string]string {
 	}
 	prompts := filepath.Join(root, "packages", "daemon", "internal", "prompts")
 	markdown := func(path string) bool { return strings.HasSuffix(path, ".md") }
-	add(filepath.Join(prompts, "roles"), markdown)
-	add(filepath.Join(prompts, "legacy"), markdown)
+	add(filepath.Dir(prompts), filepath.Join(prompts, "roles"), markdown)
+	add(filepath.Dir(prompts), filepath.Join(prompts, "legacy"), markdown)
 	work := filepath.Dir(w.home)
 	for _, pkg := range []string{"pi-legion", "pi-envoy"} {
-		add(filepath.Join(work, pkg), func(path string) bool {
+		add(work, filepath.Join(work, pkg), func(path string) bool {
 			return strings.HasSuffix(path, ".md") && strings.Contains(path, string(filepath.Separator)+"skills"+string(filepath.Separator))
 		})
 	}

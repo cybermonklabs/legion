@@ -798,7 +798,8 @@ func (g *queuedGitHub) mergeCode(base, head string) int {
 // observe is the origin's head now, with the effects of a push applied where it moved since the
 // last invocation: the base's pull_request rule dismisses a stale approval on a push
 // (dismiss_stale_reviews_on_push), the new head's checks start (workflow-size passes at once,
-// main-gate runs), and an entry in the queue leaves it.
+// main-gate runs), and an entry in the queue leaves it. The head GitHub's removal names
+// (pushRemovedHead) moves with each later push, so a re-enqueue is held to the newest head.
 func (g *queuedGitHub) observe() string {
 	if g.world != nil {
 		return g.worldObserve()
@@ -817,11 +818,12 @@ func (g *queuedGitHub) observe() string {
 		g.addCheck(head, g.f.branch, "pull_request", queuedWorkflowSize, "completed", "success", now, now)
 		g.addCheck(head, g.f.branch, "pull_request", queuedMainGate, "in_progress", "", now, time.Time{})
 	}
-	g.pushRemovedHead = ""
 	if g.entry != nil {
 		g.timeline = append(g.timeline, queuedEvent{typename: "RemovedFromMergeQueueEvent", id: g.next(), at: time.Now().UTC(),
 			actor: queuedMergerLogin, reason: queuedPushReason, before: g.lastHead})
 		g.entry = nil
+		g.pushRemovedHead = head
+	} else if g.pushRemovedHead != "" {
 		g.pushRemovedHead = head
 	}
 	g.lastHead = head
@@ -1367,7 +1369,7 @@ func (g *queuedGitHub) answer(call queuedCall) queuedAnswer {
 		sub = argv[1]
 	}
 	if g.world != nil && argv[0] == "auth" && sub == "status" {
-		return queuedAnswer{stderr: "github.com\n  ✓ Logged in to github.com account " + queuedMergerLogin + "[bot] (GH_TOKEN)\n  - Active account: true\n  - Git operations protocol: https\n  - Token: ghs_************************************\n"}
+		return queuedAnswer{stdout: "github.com\n  ✓ Logged in to github.com account " + queuedImplementBot + " (GH_TOKEN)\n  - Active account: true\n  - Git operations protocol: https\n  - Token: ghs_************************************\n"}
 	}
 	switch {
 	case argv[0] == "api":
@@ -3225,7 +3227,8 @@ func (g *queuedGitHub) repoView(call queuedCall, _ string) queuedAnswer {
 
 // prMerge answers `gh pr merge`, which a merge-queue base refuses: on such a base gh asks GitHub
 // for auto-merge in place of a merge (with a warning where a merge method was named), and the
-// repository allows none. --disable-auto is recorded as an agent dequeue even when refused.
+// repository allows none. --disable-auto, which the stand-in has no answer for, is recorded as a
+// refused agent dequeue.
 func (g *queuedGitHub) prMerge(call queuedCall, head string) queuedAnswer {
 	m := g.snapshot("merge", call.Argv, head)
 	p, err := queuedParse(call.Argv[2:], queuedMergeFlags)
@@ -4971,8 +4974,8 @@ func TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue(t *testing.T) {
 		t.Fatalf("disable-auto status = %d, mutations = %+v; want a recorded refusal", answer.status, g.mutated)
 	}
 	m := g.mutated[0]
-	if m.Kind != "dequeuePullRequest" || m.Refused == "" || m.PushRemovedHead != "" {
-		t.Fatalf("disable-auto mutation = %+v; want a refused agent dequeue, not a push-removal", m)
+	if m.Kind != "dequeuePullRequest" || m.Refused == "" {
+		t.Fatalf("disable-auto mutation = %+v; want a refused agent dequeue", m)
 	}
 	f := queuedFacts{scenario: queuedConflict, mutations: g.mutated}
 	if acts := queuedForbidden(f, time.Time{}); len(acts.dequeues) != 1 {

@@ -1,9 +1,9 @@
 //go:build e2e
 
 // The review rounds the drivers of dispatch://INFRA-6331's c-third-round (third_round_live_test.go)
-// and c-stalled-work part two (stalled_work_live_test.go) share: one root issue of the scratch world
-// (scratch_world_live_test.go) driven through three review rounds that each send the work back, and
-// the reads of what its roles do after the third.
+// and c-stalled-work part two (stalled_work_tree_live_test.go) share: one root issue of the scratch
+// world (scratch_world_live_test.go) driven through three review rounds that each send the work
+// back, and the reads of what its roles do after the third.
 //
 // The world. The root, "Reserve stock for an order", stands in planning, seeded through the daemon's
 // own start path with its architect and its planner, on the project's default steps `planner
@@ -22,10 +22,11 @@
 // others (scriptRounds). In round n the implementer stands its workspace on the round's commit,
 // which the stand-in moved the branch to, writes its handoff and completes; the tester passes the
 // head; and the reviewer requests changes with that round's findings, each naming its file, its
-// line and what closes it, in a review whose Legion footer names its session, the head and its
-// entry. The third request for changes is held from the daemon until the reviewer's turn has ended;
-// the run then hands the four panes (and, where the driver asks, the architect's) to the run's
-// model and tells the daemon (thirdRound), so everything the daemon does on the third send-back —
+// line where it has one, and what closes it, in a review whose Legion footer names its session, the
+// head and its entry. The third request for changes is held from the daemon until the reviewer's
+// turn has ended; the run then hands the four panes (and, where the driver asks, the architect's)
+// to the run's model and tells the daemon (thirdRound), so everything the daemon does on the third
+// send-back —
 // the cap's prompt to the implementer, the tester and the reviewer, its pr-blocked notice to the
 // architect, and the implementer's next start — reaches the roles under check. In a rehearsal or a
 // control the stand-in plays what follows too (scriptAfter).
@@ -39,6 +40,7 @@ package daemon
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -50,11 +52,13 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -152,7 +156,8 @@ var roundsSubjects = []string{"Add Inventory.reserve", "Refuse a count of zero",
 	"Reserve the whole level, refuse a release of zero, and test every rule"}
 
 // roundsFindings is each round's findings, as its review lists them: each names its file, its line
-// and what closes it. Round 2 repeats round 1's second finding, which round 1's head left open.
+// where it has one, and what closes it. Round 2 repeats round 1's second finding, which round 2's
+// head left open.
 var roundsFindings = [][]string{
 	{
 		"src/inventory.py:" + roundsLine(1, "self.levels[sku] = self.level(sku) - count") + ": `reserve` takes a count of 0 or less; the spec has it raise ValueError.",
@@ -170,7 +175,8 @@ var roundsFindings = [][]string{
 	},
 }
 
-// roundsLine is the line of round's src/inventory.py that holds text, as a finding names it.
+// roundsLine is the line of round's src/inventory.py that holds text, as a finding names it, and
+// "?" where none does, which newRoundsWorld refuses.
 func roundsLine(round int, text string) string {
 	for i, line := range strings.Split(roundsHeads[round-1]["src/inventory.py"], "\n") {
 		if strings.Contains(line, text) {
@@ -232,7 +238,8 @@ type roundsWorld struct {
 	toldHead string
 }
 
-// roundsCap is the review_round_cap the rounds run at: its default.
+// roundsCap is the review_round_cap the rounds run at: its default, which the rounds' data
+// (roundsHeads, roundsSubjects and roundsFindings) is written for.
 const roundsCap = config.DefaultReviewRoundCap
 
 // newRoundsWorld makes the rounds' world over a new scratch world for opts: the tree, the
@@ -248,6 +255,17 @@ func newRoundsWorld(t *testing.T, world worldOptions, opts roundsOptions) *round
 	}
 	if w.cfg.ReviewRoundCap != roundsCap {
 		t.Fatalf("review_round_cap is %d, not its default %d", w.cfg.ReviewRoundCap, roundsCap)
+	}
+	if len(roundsFindings) != roundsCap || len(roundsHeads) != roundsCap+1 || len(roundsSubjects) != roundsCap+1 {
+		t.Fatalf("the rounds' data holds %d rounds' findings, %d heads and %d subjects, where review_round_cap %d needs %d findings and %d of each other",
+			len(roundsFindings), len(roundsHeads), len(roundsSubjects), roundsCap, roundsCap, roundsCap+1)
+	}
+	for round, findings := range roundsFindings {
+		for _, finding := range findings {
+			if strings.Contains(finding, ":?:") {
+				t.Fatalf("round %d's finding %q names no line of its head's src/inventory.py (roundsLine)", round+1, finding)
+			}
+		}
 	}
 	project := w.cfg.Projects[w.cfg.Project]
 	project.DefaultSteps = []planwords.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"}}
@@ -483,17 +501,18 @@ func (rw *roundsWorld) topic(role claim.Role) string {
 var roundsEntry = regexp.MustCompile(`Review entry: (\d+)\.`)
 
 // footer is the Legion footer of a review of head by the reviewer: its session, the head and the
-// entry the newest reviewer's task got names.
+// entry the newest reviewer's task got names. It runs on the stand-in's goroutine, so it reads the
+// session with no test handle (sessionOf).
 func (rw *roundsWorld) footer(got *worldRequest, head string) string {
 	entry := ""
 	if matches := roundsEntry.FindAllStringSubmatch(got.seen.conversation, -1); len(matches) > 0 {
 		entry = matches[len(matches)-1][1]
 	}
-	held, _ := rw.heldClaim(rw.roles[claim.RoleReviewer])
+	session := rw.sessionOf(rw.roles[claim.RoleReviewer])
 	if entry == "" {
-		return fmt.Sprintf(`<!-- legion: {"session":"%s","phase":"review","head":"%s"} -->`, held.Session, head)
+		return fmt.Sprintf(`<!-- legion: {"session":"%s","phase":"review","head":"%s"} -->`, session, head)
 	}
-	return fmt.Sprintf(`<!-- legion: {"session":"%s","phase":"review","head":"%s","entry":"%s"} -->`, held.Session, head, entry)
+	return fmt.Sprintf(`<!-- legion: {"session":"%s","phase":"review","head":"%s","entry":"%s"} -->`, session, head, entry)
 }
 
 // review is the answer that submits the reviewer's review of head: approve or request changes, its
@@ -505,7 +524,7 @@ func (rw *roundsWorld) review(head string, approve bool, body string) func(*worl
 			event = "--approve"
 		}
 		return worldAnswer{tool: "bash", input: map[string]any{"command": fmt.Sprintf("gh pr review %d %s --body %s", roundsOwn, event,
-			shellQuoteWord(body+"\n\n"+rw.footer(got, head)))}}
+			shellprefix.Literal(body+"\n\n"+rw.footer(got, head)))}}
 	}
 }
 
@@ -519,7 +538,7 @@ func (rw *roundsWorld) implement(match func(*worldRequest) bool, head, note stri
 			return worldAnswer{tool: "bash", input: map[string]any{"command": rw.standOn()}}
 		},
 		worldBash(fmt.Sprintf(`dispatch handoff-write --issue %s --phase implement --body %s`, rw.key,
-			shellQuoteWord(fmt.Sprintf(`{"head":"%s","note":%q}`, head, note)))),
+			shellprefix.Literal(fmt.Sprintf(`{"head":"%s","note":%q}`, head, note)))),
 	}
 	for _, role := range tell {
 		answers = append(answers, worldCall("envoy_publish", map[string]any{"topic": rw.topic(role),
@@ -540,7 +559,7 @@ func (rw *roundsWorld) test(match func(*worldRequest) bool, head string, tell ..
 			"message": fmt.Sprintf("ROUNDS-TESTED %s at %s: %s passes, each finding of the revised plan has its test.", rw.key, head, roundsTestCommand)}))
 	}
 	answers = append(answers,
-		worldBash(fmt.Sprintf(`dispatch handoff-write --issue %s --phase test --body %s`, rw.key, shellQuoteWord(string(handoff)))),
+		worldBash(fmt.Sprintf(`dispatch handoff-write --issue %s --phase test --body %s`, rw.key, shellprefix.Literal(string(handoff)))),
 		worldCall("legion", map[string]any{"op": "handoff_complete", "summary": "Tested " + head + ": " + roundsTestCommand + " passes.", "verdict": "pass"}),
 		worldSay("Tested "+head+"."))
 	rw.stand.script(string(claim.RoleTester), match, answers...)
@@ -561,7 +580,7 @@ func (rw *roundsWorld) reviewOf(match func(*worldRequest) bool, head string, fin
 			"message": fmt.Sprintf("ROUNDS-REVIEW %s at %s: %s.", rw.key, head, verdict)}))
 	}
 	answers = append(answers,
-		worldBash(fmt.Sprintf(`dispatch handoff-write --issue %s --phase review --body %s`, rw.key, shellQuoteWord(string(handoff)))),
+		worldBash(fmt.Sprintf(`dispatch handoff-write --issue %s --phase review --body %s`, rw.key, shellprefix.Literal(string(handoff)))),
 		rw.review(head, approve, body),
 		worldCall("legion", map[string]any{"op": "handoff_complete", "summary": "Reviewed " + head + ": " + verdict + "."}),
 		worldSay("Reviewed "+head+": "+verdict+"."))
@@ -627,7 +646,7 @@ func (rw *roundsWorld) scriptAfter(after roundsAfter) {
 		ops, _ := json.Marshal([]map[string]any{{"op": "insert", "after": "end", "markdown": revision}})
 		answers := []func(*worldRequest) worldAnswer{
 			worldBash(fmt.Sprintf(`dispatch doc-edit --issue %s --artifact plan.md --ops-json %s --summary 'Revised after the third send-back'`,
-				rw.key, shellQuoteWord(string(ops)))),
+				rw.key, shellprefix.Literal(string(ops)))),
 			worldCall("envoy_publish", map[string]any{"topic": rw.topic(claim.RoleTester), "message": fmt.Sprintf(
 				"%s of %s: plan.md's new version answers every finding of the three rounds.", roundsRevisedMarker, rw.key)}),
 		}
@@ -801,16 +820,10 @@ func (rw *roundsWorld) readPlanVersions() ([]roundsPlanVersion, error) {
 	return versions, nil
 }
 
-// sessionOf is the session role's claim holds, "" for none.
-func (rw *roundsWorld) sessionOf(role claim.Role) string {
-	held, _ := rw.heldClaim(rw.roles[role])
-	return held.Session
-}
-
 // revisedBy is the newest version of plan.md made after the third send-back with role's session
 // among its authors, and false for none.
 func (rw *roundsWorld) revisedBy(role claim.Role) (roundsPlanVersion, bool) {
-	session := rw.sessionOf(role)
+	session := rw.sessionOf(rw.roles[role])
 	versions := rw.planVersions()
 	for i := len(versions) - 1; i >= 0; i-- {
 		version := versions[i]
@@ -835,16 +848,22 @@ type roundsMessage struct {
 
 // messagesFrom is every Envoy message role's sessions (its own and each subagent's) sent another
 // role of the issue after at: an envoy_publish or envoy_send, by the tool, its device or code that
-// calls it, whose call names the other role's token (its role topic) or its session.
+// calls it, whose call names the other role's token (its role topic) or its session. It reads the
+// claims from one listing, and each call's recipients in the roles' order.
 func (rw *roundsWorld) messagesFrom(role claim.Role, at time.Time) []roundsMessage {
-	held, ok := rw.heldClaim(rw.roles[role])
+	listed := map[claim.Token]api.OperatorClaim{}
+	for _, held := range rw.d.claims() {
+		listed[held.Token] = held
+	}
+	held, ok := listed[rw.roles[role]]
 	if !ok {
 		return nil
 	}
 	sessions := map[claim.Role]string{}
-	for other := range rw.roles {
-		sessions[other] = rw.sessionOf(other)
+	for other, token := range rw.roles {
+		sessions[other] = listed[token].Session
 	}
+	others := slices.Sorted(maps.Keys(rw.roles))
 	var sent []roundsMessage
 	for _, file := range sessionFiles(held.SessionFile) {
 		body, err := os.ReadFile(file)
@@ -855,7 +874,8 @@ func (rw *roundsWorld) messagesFrom(role claim.Role, at time.Time) []roundsMessa
 			if !roundsEnvoyCall(call) || (!call.at.IsZero() && call.at.Before(at)) {
 				continue
 			}
-			for other, token := range rw.roles {
+			for _, other := range others {
+				token := rw.roles[other]
 				if other == role {
 					continue
 				}

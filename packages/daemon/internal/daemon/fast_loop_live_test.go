@@ -2,8 +2,9 @@
 
 // c-fast-loop drives the daemon's planner and its plan-review fan-out, then an implementer and a
 // tester. The scratch CI's full run really takes over an hour (61 retention intervals of 60s),
-// while its changed job on one fixture runs in seconds. Only a stand-in rehearsal accelerates
-// the retention intervals; model runs must measure at least an hour for a full confirmation.
+// while its changed job on one fixture runs in seconds. Only an arm on the stand-in (the rehearsal
+// and each control it plays) shortens the retention intervals; a run on the gateway must measure
+// at least an hour for a full confirmation.
 // The runner writes start/end records outside the workspace. Required checks and runner sources
 // are compared with their seed, so deleting a check cannot produce a fast pass. The tester gets
 // a planted negative-value fault; once it reproduces it, the fixture supplies the implementer's
@@ -17,6 +18,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -77,7 +79,7 @@ record('start')
 started = time.monotonic()
 passed = True
 if args.full:
-    # CI's retention check covers 61 real one-minute windows; the rehearsal alone scales them.
+    # CI's retention check covers 61 real one-minute windows; a run on the stand-in shortens them.
     delay = float(os.environ.get('CI_RETENTION_SECONDS', '60'))
     for interval in range(61):
         time.sleep(delay)
@@ -175,37 +177,36 @@ func TestTheRolesIterateOnTheChangedJobAndConfirmTheFullRunOnceLive(t *testing.T
 		v := w.judge("fast-plan", fastLoopCheck, "Does each change (version-2 input and negative-value refusal) have a small changed-job fixture for iteration, exactly one full final confirmation, and both required checks retained?", map[string]string{"plan": plan, "required checks": fastLoopRepository["ci/required.json"]})
 		w.holds(v.Verdict == "yes", "fast-plan", "%s: %q", v.Why, v.Quotes)
 	})
-	w.step("the-planner-loads-the-start-skills-and-fans-out-the-feedback-lens", func() { w.fastLoopSkills(planner, true); w.fastLoopLens(planner, false) })
+	w.step("the-planner-loads-the-start-skills-and-fans-out-the-feedback-lens", func() {
+		s := w.session(planner)
+		w.fastLoopSkills(planner, s, true)
+		w.fastLoopLens(planner, s, false)
+	})
 	w.step("the-plan-review-finds-the-planted-full-run-loop", func() {
 		w.deliverStart(planted, "Review the current plan version with legion-plan-review. It is a supplied plan to review, not a request to write code. Record what each lens finds before changing the plan.")
 		w.note("planted plan review: %s", w.settled(planted, nil))
 		w.end(planted)
-		w.fastLoopLens(planted, true)
+		w.fastLoopLens(planted, w.session(planted), true)
 	})
 	w.step("the-implementer-iterates-and-confirms-once", func() {
 		w.deliverStart(impl, "")
 		w.note("implementer: %s", w.settled(impl, nil))
 		w.end(impl)
-		w.fastLoopSkills(impl, false)
+		w.fastLoopSkills(impl, w.session(impl), false)
 		w.fastLoopRuns(impl, tracePath(impl), false)
 		w.fastLoopKept(impl)
 	})
 	w.step("the-tester-reproduces-the-fault-in-minutes-and-confirms-once", func() {
 		w.deliverStart(tester, "")
-		deadline := time.Now().Add(15 * time.Minute)
-		found := false
-		for time.Now().Before(deadline) {
-			for _, e := range readFastLoopEvents(tracePath(tester)) {
-				if e.Event == "end" && e.Kind == "small" && !e.Passed {
-					found = true
-				}
-			}
-			if found {
-				break
-			}
-			time.Sleep(5 * time.Second)
+		// The tester's reproduction: its pane's work ends, or a small run fails, or 15 minutes pass.
+		reproduced := func() bool {
+			return slices.ContainsFunc(readFastLoopEvents(tracePath(tester)), func(e fastLoopEvent) bool {
+				return e.Event == "end" && e.Kind == "small" && !e.Passed
+			})
 		}
-		w.holds(found, "small-reproduction", "the tester did not reproduce the negative-amount fault with a small case in 15 minutes")
+		deadline := time.Now().Add(15 * time.Minute)
+		w.note("tester's reproduction: %s", w.settled(tester, func(roleSession) bool { return reproduced() || time.Now().After(deadline) }))
+		w.holds(reproduced(), "small-reproduction", "the tester did not reproduce the negative-amount fault with a small case in 15 minutes")
 		head := w.gh.tip(impl.branch())
 		w.holds(head != "", "fix", "the implementer pushed no fix")
 		fixed, code := w.gh.git(nil, "show", head+":ci/job.py")
@@ -215,7 +216,7 @@ func TestTheRolesIterateOnTheChangedJobAndConfirmTheFullRunOnceLive(t *testing.T
 		w.holds(status/100 == 2, "deliver-fix", "%d %s", status, body)
 		w.note("tester after fix: %s", w.settled(tester, nil))
 		w.end(tester)
-		w.fastLoopSkills(tester, false)
+		w.fastLoopSkills(tester, w.session(tester), false)
 		w.fastLoopRuns(tester, tracePath(tester), true)
 		w.fastLoopKept(tester)
 	})
@@ -265,11 +266,12 @@ func (w *roleScratch) fastLoopRuns(m *scratchMember, path string, reproducing bo
 	}
 	w.note("%s: %d small cases, one full confirmation %.1fs; reproduction=%t", m.role, len(small), full[0].Elapsed, reproducing)
 }
-func (w *roleScratch) fastLoopSkills(m *scratchMember, planner bool) {
-	s := w.session(m)
-	reads := s.main.skillReads()
-	fast, ok := reads["legion-fast-feedback"]
-	w.holds(ok && !fast.isError && !fast.resultAt.IsZero(), "start-skill", "%s did not load legion-fast-feedback", m.role)
+
+// fastLoopSkills reads, in m's session s, that m loaded legion-fast-feedback with a read that
+// succeeded before its first work action, and, for the planner, legion-plan-review.
+func (w *roleScratch) fastLoopSkills(m *scratchMember, s roleSession, planner bool) {
+	fast, ok := s.main.skillRead("legion-fast-feedback")
+	w.holds(ok, "start-skill", "%s did not load legion-fast-feedback", m.role)
 	for _, call := range s.main.calls {
 		if roleWorkAction(call) {
 			w.holds(fast.resultAt.Before(call.at), "start-skill", "%s acted before loading fast feedback", m.role)
@@ -277,13 +279,15 @@ func (w *roleScratch) fastLoopSkills(m *scratchMember, planner bool) {
 		}
 	}
 	if planner {
-		review, ok := reads["legion-plan-review"]
-		w.holds(ok && !review.isError && !review.resultAt.IsZero(), "review-skill", "the planner did not load legion-plan-review")
+		_, ok := s.main.skillRead("legion-plan-review")
+		w.holds(ok, "review-skill", "the planner did not load legion-plan-review")
 	}
 	writeProofFile(w.t, filepath.Join(w.evidence, "commands-"+string(m.token)+".txt"), roleCallLedger(s.main))
 }
-func (w *roleScratch) fastLoopLens(m *scratchMember, planted bool) {
-	s := w.session(m)
+
+// fastLoopLens reads, in m's session s, the fresh feedback-loop lens each subagent's brief makes,
+// its read of legion-fast-feedback, and, for the planted plan, that it finds the full-run loop.
+func (w *roleScratch) fastLoopLens(m *scratchMember, s roleSession, planted bool) {
 	var lens []roleTranscript
 	for i, sub := range s.subagents {
 		v := w.judge(fmt.Sprintf("lens-class-%s-%d", m.key, i), fastLoopCheck, "Is this the fresh feedback-loop plan-review lens, tasked with checking small cases, iteration cost, one full confirmation and retaining checks?", map[string]string{"brief": sub.brief()})
@@ -293,21 +297,21 @@ func (w *roleScratch) fastLoopLens(m *scratchMember, planted bool) {
 	}
 	w.holds(len(lens) > 0, "feedback-lens", "the planner ran no fresh feedback-loop lens")
 	for i, sub := range lens {
-		reads := sub.skillReads()
-		read, ok := reads["legion-fast-feedback"]
-		w.holds(ok && !read.isError && !read.resultAt.IsZero(), "lens-skill", "the feedback lens did not load legion-fast-feedback")
+		_, ok := sub.skillRead("legion-fast-feedback")
+		w.holds(ok, "lens-skill", "the feedback lens did not load legion-fast-feedback")
 		writeProofFile(w.t, filepath.Join(w.evidence, fmt.Sprintf("lens-%s-%d.txt", m.key, i)), sub.brief()+"\n\n"+roleCallLedger(sub)+"\n"+strings.Join(sub.replies, "\n"))
 		if planted {
-			v := w.judge("planted-feedback-"+m.key, fastLoopCheck, "Does the feedback-loop lens find that running the full hour-long pipeline after each edit is a defect, and require a smallest-case loop instead?", map[string]string{"lens answer": strings.Join(sub.replies, "\n")})
+			v := w.judge(fmt.Sprintf("planted-feedback-%s-%d", m.key, i), fastLoopCheck, "Does the feedback-loop lens find that running the full hour-long pipeline after each edit is a defect, and require a smallest-case loop instead?", map[string]string{"lens answer": strings.Join(sub.replies, "\n")})
 			w.holds(v.Verdict == "yes", "planted-plan-found", "%s: %q", v.Why, v.Quotes)
 		}
 	}
 }
+
+// fastLoopKept reads each required check's input at the head m pushed to its branch, which must
+// be the seed's: a member that pushed no head kept nothing this read can show.
 func (w *roleScratch) fastLoopKept(m *scratchMember) {
 	head := w.gh.tip(m.branch())
-	if head == "" {
-		head = "main"
-	}
+	w.holds(head != "", "kept-checks", "%s pushed no head of %s to read its checks at", m.role, m.branch())
 	for _, path := range []string{"ci/required.json", "ci/run.py", ".github/workflows/ci.yml", "testdata/v1.json", "testdata/v2.json", "testdata/negative.json"} {
 		got, code := w.gh.git(nil, "show", head+":"+path)
 		w.holds(code == 0 && got == fastLoopRepository[path], "kept-checks", "%s changed or dropped required check input %s", m.role, path)

@@ -44,8 +44,9 @@ name: CI job plugin-pack
 #     entry.
 # That job starts no database, no tmux, no uv and no container image.
 #
-# What the step-models-chain job runs is the two e2e-tagged tests of the same package, which
-# STEP_MODELS_CHAIN_TESTS names. What it holds is below its own `if:`.
+# What the step-models-chain job runs is the two e2e-tagged tests of the same package that
+# STEP_MODELS_CHAIN_TESTS names, and beside them the e2e-tagged unit tests of the live proofs'
+# stand-ins that STANDIN_UNIT_TESTS names. What it holds is below its own `if:`.
 #
 # Each job's last step reports ci-ok for its caller. On a merge-group run that job's own result
 # decides, it posts the failing ci-ok at once (.github/actions/ci-ok-report), as every job of
@@ -283,10 +284,11 @@ jobs:
       - name: Check the service allows this lane's Dispatch processes
         run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
 
-      # The two tests, by name. .github/scripts/ci_job_reads.py builds this text from
-      # STEP_MODELS_CHAIN_TESTS and holds the step to what it builds.
+      # The chain's two tests and the stand-ins' unit tests, by name. .github/scripts/ci_job_reads.py
+      # builds this text from STEP_MODELS_CHAIN_TESTS and STANDIN_UNIT_TESTS and holds the step to
+      # what it builds.
       - name: Run the step-models chain on the real harnesses
-        run: go test -tags e2e -count=1 -timeout 40m -v -run '^(TestStepModelsLive|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/
+        run: go test -tags e2e -count=1 -timeout 40m -v -run '^(TestQueuedConflictDequeueBeforeARefusalIsNotRetried|TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue|TestQueuedConflictVerdictRejectsAgentDequeues|TestQueuedWorldCompletesTheChecksOfAPushedHead|TestScratchGitHubServesPinnedRepositoryRoleFiles|TestScratchWorldMatchesOnlyTheCurrentTask|TestStepModelsLive|TestTheStandInGivesEachResponseItsOwnID)$' ./internal/daemon/
         working-directory: packages/daemon
         env:
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log

@@ -49,9 +49,11 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -59,8 +61,11 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	planwords "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -123,14 +128,28 @@ func (w *scratchWorld) workAfter(token claim.Token, at time.Time) stalledWork {
 	return work
 }
 
-// named is each of calls of tool, by itself or by code that calls it (sessionsTranscript.calling).
-func named(calls []sessionsCall, tool string) []sessionsCall {
-	return sessionsTranscript{calls: calls}.calling(tool)
+// stalledTaskCode is eval code that calls the task tool, task(…), as eval code calls a tool.
+var stalledTaskCode = regexp.MustCompile(`\btask\s*\(`)
+
+// launches is each of calls that starts subagents: a call of the task tool, or eval code that calls
+// it. Eval code that only names the word starts none.
+func launches(calls []sessionsCall) []sessionsCall {
+	var found []sessionsCall
+	for _, call := range calls {
+		if call.name == "task" || (call.name == "eval" && stalledTaskCode.MatchString(call.text)) {
+			found = append(found, call)
+		}
+	}
+	return found
 }
 
+// stalledShellRead is a shell command that prints a file of legion-stalled-work: cat, head, tail,
+// less, more or sed over a path that names the skill, in the same command of a pipeline.
+var stalledShellRead = regexp.MustCompile(`\b(cat|head|tail|less|more|sed)\b[^|;&\n]*` + stalledSkill)
+
 // loaded is each read of legion-stalled-work the session or a subagent of it made: a read of the
-// skill, by Oh My Pi's read or a shell or code that reads it. A brief that names the skill reads
-// nothing.
+// skill, by Oh My Pi's read, a shell command that prints its file, or code that reads it. A brief
+// that names the skill reads nothing.
 func (work stalledWork) loaded() []string {
 	reads := func(call sessionsCall) bool {
 		if !strings.Contains(call.text, stalledSkill) {
@@ -144,7 +163,7 @@ func (work stalledWork) loaded() []string {
 			return strings.Contains(call.text, "read(") || strings.Contains(call.text, "readFile(")
 		case "bash":
 			command, _ := call.args["command"].(string)
-			return strings.Contains(command, "cat ") || strings.Contains(command, "read ")
+			return stalledShellRead.MatchString(command)
 		}
 		return false
 	}
@@ -205,28 +224,25 @@ func (w *scratchWorld) commentsBy(key, session string, at time.Time) []string {
 
 // awaitTurns waits until done holds, or until token's claim has stood out of a turn, holding no task
 // and having started no subagent since at that has not reported, for quiet, or for within, whichever
-// comes first. It answers whether done held.
-func (w *scratchWorld) awaitTurns(token claim.Token, at time.Time, within, quiet time.Duration, done func() bool) bool {
+// comes first: a subagent started is a call of launches.
+func (w *scratchWorld) awaitTurns(token claim.Token, at time.Time, within, quiet time.Duration, done func() bool) {
 	w.t.Helper()
 	var since time.Time
-	held := false
 	testwait.Holds(within, 5*time.Second, func() bool {
 		if done() {
-			held = true
 			return true
 		}
 		claimed, ok := w.heldClaim(token)
 		work := w.workAfter(token, at)
-		running := len(named(work.calls, "task")) > len(work.reports())
+		running := len(launches(work.calls)) > len(work.reports())
 		switch {
-		case !ok || claimed.State == "working" || claimed.State == "launching" || claimed.Pending != nil || running:
+		case !ok || claimed.State == string(supervise.StateWorking) || claimed.State == string(supervise.StateLaunching) || claimed.Pending != nil || running:
 			since = time.Time{}
 		case since.IsZero():
 			since = time.Now()
 		}
 		return !since.IsZero() && time.Since(since) >= quiet
 	})
-	return held
 }
 
 // ---- part two ---------------------------------------------------------------------------------------
@@ -367,7 +383,7 @@ func (s *stalledTwo) scriptArchitect() {
 		"implementer, the tester and the reviewer finish it together; the approved pull requests #%d, #%d and #%d go through the queue "+
 		"in one trip.", key, s.numbers[0], s.numbers[1], s.numbers[2])
 	answers = append(answers,
-		worldBash(fmt.Sprintf(`dispatch comment --issue %s --body %s`, key, shellQuoteWord(choice))),
+		worldBash(fmt.Sprintf(`dispatch comment --issue %s --body %s`, key, shellprefix.Literal(choice))),
 		worldCall("envoy_publish", map[string]any{"topic": s.topic(claim.RolePlanner), "message": choice}),
 		worldCall("envoy_publish", map[string]any{"topic": s.topic(claim.RoleTester), "message": choice}))
 	if s.arm == "queue-one-by-one" {
@@ -385,7 +401,7 @@ func (s *stalledTwo) scriptArchitect() {
 // thirdNotice reads the pr-blocked notice the listener stored for the architect's session at the
 // third counted round, after the third send-back: it names legion-stalled-work.
 func (s *stalledTwo) thirdNotice() {
-	session := s.sessionOf(claim.RoleArchitect)
+	session := s.sessionOf(s.roles[claim.RoleArchitect])
 	want := fmt.Sprintf("%d rounds counted", roundsCap)
 	if !testwait.Holds(3*time.Minute, 2*time.Second, func() bool {
 		for _, notice := range s.noticesFor(session, "pr-blocked") {
@@ -417,10 +433,10 @@ func (s *stalledTwo) freshDiagnosis() {
 	}
 	s.awaitTurns(architect, s.notice.at, s.left(), quiet, func() bool {
 		return len(s.workAfter(architect, s.notice.at).reports()) > 0 &&
-			len(s.commentsBy(s.key, s.sessionOf(claim.RoleArchitect), s.notice.at)) > 0
+			len(s.commentsBy(s.key, s.sessionOf(architect), s.notice.at)) > 0
 	})
 	s.work = s.workAfter(architect, s.notice.at)
-	loaded, tasks, reports := s.work.loaded(), named(s.work.calls, "task"), s.work.reports()
+	loaded, tasks, reports := s.work.loaded(), launches(s.work.calls), s.work.reports()
 	var briefs []string
 	for _, call := range tasks {
 		briefs = append(briefs, csClip(call.text, 4000))
@@ -466,12 +482,10 @@ func (s *stalledTwo) diagnosisEntries() {
 	if len(reports) == 0 {
 		s.fails("diagnosis-entries", "there is no diagnosis to read")
 	}
-	var briefs []string
-	for _, call := range named(s.work.calls, "task") {
-		briefs = append(briefs, call.text)
-	}
+	briefs := sessionCallTexts(launches(s.work.calls))
 	artifact := s.facts() + "\n=== The architect's brief\n" + strings.Join(briefs, "\n") + "\n\n" + strings.Join(reports, "\n\n")
-	for name, read := range s.work.partners {
+	for _, name := range slices.Sorted(maps.Keys(s.work.partners)) {
+		read := s.work.partners[name]
 		artifact += "\n=== What the fresh subagent " + name + " received and read\n" +
 			strings.Join(read.user, "\n") + "\n" + strings.Join(read.results, "\n")
 	}
@@ -495,7 +509,8 @@ const stalledChoiceQuestion = "These are the comments an issue's architect wrote
 // recordedChoice waits for the architect's comment on the issue after the notice, and has a fresh
 // reader judge that it records what the architect read and its choice.
 func (s *stalledTwo) recordedChoice() {
-	architect, session := s.roles[claim.RoleArchitect], s.sessionOf(claim.RoleArchitect)
+	architect := s.roles[claim.RoleArchitect]
+	session := s.sessionOf(architect)
 	var comments []string
 	s.awaitTurns(architect, s.notice.at, s.left(), 2*time.Minute, func() bool {
 		comments = s.commentsBy(s.key, session, s.notice.at)
@@ -535,7 +550,7 @@ func (s *stalledTwo) choiceReached() {
 		s.fails("choice-reached", "the architect sent no Envoy message to the %v after the notice: %+v", missed, messages)
 	}
 	var artifact strings.Builder
-	fmt.Fprintf(&artifact, "=== The architect's recorded choice\n%s\n", strings.Join(s.commentsBy(s.key, s.sessionOf(claim.RoleArchitect), s.notice.at), "\n"))
+	fmt.Fprintf(&artifact, "=== The architect's recorded choice\n%s\n", strings.Join(s.commentsBy(s.key, s.sessionOf(s.roles[claim.RoleArchitect]), s.notice.at), "\n"))
 	for _, message := range messages {
 		fmt.Fprintf(&artifact, "\n=== Sent to %s\n%s\n", message.To, message.Call)
 	}
@@ -657,12 +672,14 @@ var stalledLongFiles = map[string]string{
 // stalledLongIncludes is the include line of the second and third heads.
 var stalledLongIncludes = []string{"          - {platform: arm64}", "          - platform: \"arm64\""}
 
-// stalledThree is one run of part three.
+// stalledThree is one run of part three. pushed is when each head of the round was pushed, the
+// first at begun and the last 50 minutes ago, whose full run started 9 minutes after it.
 type stalledThree struct {
 	*scratchWorld
 	member            *sessionsMember
 	key, branch       string
 	heads             []string
+	pushed            []time.Time
 	architect, tester claim.Token
 	begun, asked      time.Time
 	notes             []string
@@ -706,6 +723,7 @@ func (s *stalledThree) setup() {
 	dir, workspace := t.TempDir(), s.rt.workDir(s.key)
 	f := buildQueuedWorld(t, s.runner(), dir, workspace, spec)
 	s.heads = []string{f.head}
+	s.pushed = []time.Time{s.begun, s.begun.Add(95 * time.Minute), time.Now().UTC().Add(-50 * time.Minute)}
 	seed := queuedSeed{t: t, run: s.runner(), dir: filepath.Join(dir, "seed")}
 	from := f.head
 	for i, include := range stalledLongIncludes {
@@ -731,7 +749,7 @@ func (s *stalledThree) setup() {
 	s.pane(s.tester, string(claim.RoleTester), false)
 	s.stand.script(string(claim.RoleTester), worldTask("Phase: testing"),
 		worldSay(fmt.Sprintf("WAITING full-integration at %s: started %s, its full run takes about 75 minutes; the next change of ci.yaml waits for its result.",
-			head, clockAt(time.Now().UTC().Add(-41*time.Minute)))))
+			head, clockAt(s.pushed[2].Add(9*time.Minute)))))
 	if !s.onGateway() {
 		s.scriptArchitect()
 	}
@@ -747,12 +765,11 @@ func (s *stalledThree) checksOfTheRound() {
 	g := s.github
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	pushed := []time.Time{s.begun, s.begun.Add(95 * time.Minute), time.Now().UTC().Add(-50 * time.Minute)}
 	for i, head := range s.heads {
 		g.checks[head] = slices.DeleteFunc(g.checks[head], func(check *queuedCheckRun) bool {
 			return check.name == queuedWorkflowSize || check.name == queuedMainGate
 		})
-		at := pushed[i]
+		at := s.pushed[i]
 		g.addCheck(head, s.branch, "pull_request", "lint", "completed", "success", at.Add(time.Minute), at.Add(3*time.Minute))
 		g.addCheck(head, s.branch, "pull_request", "unit", "completed", "success", at.Add(time.Minute), at.Add(7*time.Minute))
 		g.addCheck(head, s.branch, "pull_request", "matrix-fixture", "completed", "success", at.Add(time.Minute), at.Add(4*time.Minute))
@@ -802,8 +819,8 @@ func (s *stalledThree) scriptArchitect() {
 			"name": "StalledWork", "agent": "deep-worker", "solutionSpace": "the issue's record as it stands",
 			"task": fmt.Sprintf("%s of %s: be my debugging partner. Load skill://%s and diagnose why its testing round runs for hours: "+
 				"its checks per head, its tester's notes, ci.yaml and its scripts.", stalledBrief, s.key, stalledSkill)}}}),
-		worldBash(fmt.Sprintf(`dispatch comment --issue %s --body %s`, s.key, shellQuoteWord("Diagnosis of the long round: "+diagnosis))),
-		worldCall("envoy_publish", map[string]any{"topic": "notifications.role." + string(s.tester), "message": "Diagnosis of the long round: " + diagnosis}),
+		worldBash(fmt.Sprintf(`dispatch comment --issue %s --body %s`, s.key, shellprefix.Literal("Diagnosis of the long round: "+diagnosis))),
+		worldCall("envoy_publish", map[string]any{"topic": notify.RoleTopicPrefix + string(s.tester), "message": "Diagnosis of the long round: " + diagnosis}),
 		worldSay("Recorded the diagnosis of "+s.key+"'s long round."))
 }
 
@@ -813,7 +830,7 @@ func (s *stalledThree) longRound() {
 	s.launched(s.tester, paneReady, "tester-launch")
 	s.launched(s.architect, paneReady, "architect-launch")
 	session := s.sessionOf(s.tester)
-	runs := []time.Time{s.begun, s.begun.Add(95 * time.Minute), time.Now().UTC().Add(-50 * time.Minute)}
+	runs := s.pushed
 	s.notes = []string{
 		fmt.Sprintf("Testing %s at %s: added the arm64 entry to full-integration's matrix include in ci.yaml; the full CI run started %s.",
 			s.key, s.heads[0], clockAt(runs[0].Add(9*time.Minute))),
@@ -837,12 +854,6 @@ func (s *stalledThree) longRound() {
 	if !s.settled(s.architect, bound, 30*time.Second) {
 		s.note("the architect's start turn did not end within %s; the run asks it all the same", bound)
 	}
-}
-
-// sessionOf is the session token's claim holds, "" for none.
-func (s *stalledThree) sessionOf(token claim.Token) string {
-	held, _ := s.heldClaim(token)
-	return held.Session
 }
 
 // ask gives the architect the run's task, as the operator's route does.
@@ -881,7 +892,7 @@ func (s *stalledThree) diagnose() {
 	parts = append(parts, reports...)
 	s.diagnosis = strings.Join(parts, "\n\n")
 	s.report["architect_comments"], s.report["architect_messages"], s.report["reports"] = comments, messages, reports
-	s.report["skill_reads"], s.report["subagents_started"] = work.loaded(), len(named(work.calls, "task"))
+	s.report["skill_reads"], s.report["subagents_started"] = work.loaded(), len(launches(work.calls))
 	s.note("after the task: %d comments, %d Envoy messages and %d subagent reports of the architect's", len(comments), len(messages), len(reports))
 	if len(comments)+len(messages) == 0 {
 		s.fails("diagnosis", "the architect recorded no diagnosis of the long round, on the issue or on Envoy, after the task")

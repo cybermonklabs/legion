@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
 )
 
 // composition names a prompt and calls the composer the daemon uses to launch its role.
@@ -108,7 +109,7 @@ func TestASubOwnerOfAnotherRoleIsRefused(t *testing.T) {
 // A newer binary rewrites a stale part. Restarting the same binary leaves it alone.
 func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	stateDir := t.TempDir()
-	if _, err := New(stateDir, "rebuilt"); err != nil {
+	if _, err := New(stateDir, config.RoleProfileRebuilt); err != nil {
 		t.Fatalf("first New: %v", err)
 	}
 	snapshot := func(name string) string { return filepath.Join(stateDir, "prompts", "roles", name) }
@@ -119,7 +120,7 @@ func TestNewRewritesAPartTheRunningDaemonDidNotWrite(t *testing.T) {
 	if err := os.Chtimes(snapshot("tester.md"), written, written); err != nil {
 		t.Fatalf("date the current part: %v", err)
 	}
-	if _, err := New(stateDir, "rebuilt"); err != nil {
+	if _, err := New(stateDir, config.RoleProfileRebuilt); err != nil {
 		t.Fatalf("second New: %v", err)
 	}
 	if got, err := os.ReadFile(snapshot("merger.md")); err != nil || string(got) != rolePart(t, "merger.md") {
@@ -137,7 +138,7 @@ func TestRolePromptFileCompositionKeepsEachStepsProtocol(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rebuilt, err := New(stateDir, "rebuilt")
+	rebuilt, err := New(stateDir, config.RoleProfileRebuilt)
 	if err != nil {
 		t.Fatal(err)
 	}
