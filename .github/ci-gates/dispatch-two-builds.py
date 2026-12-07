@@ -8,7 +8,7 @@ if [[ -n "$pr" ]]; then
   admission=(--admit-pr "$pr" --admit-files "$files")
 fi
 go build -o "$RUNNER_TEMP/edited-migrations" ./internal/pgmigrate/cmd/edited-migrations
-"$RUNNER_TEMP/edited-migrations" --base "$base" --contract-tags "${admission[@]}" > "$RUNNER_TEMP/dispatch-contract-tags"
+"$RUNNER_TEMP/edited-migrations" --base "$base" --contract-tags --postgres "$DISPATCH_TEST_DATABASE_URL" "${admission[@]}" > "$RUNNER_TEMP/dispatch-contract-tags"
 echo "base=$base" >> "$GITHUB_OUTPUT"
 """.strip()
 
