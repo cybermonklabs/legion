@@ -229,9 +229,45 @@ export function MentionField({
    *  front because nothing has been typed yet: a draft the host seeded is not a trigger the
    *  reader is standing on. */
   const [caret, setCaret] = useState(0);
-  /** The reader is in this box. A picker over a box nobody is writing in has nothing to pick
-   *  for, and would read the seeded text of every other box on the page as a trigger. */
+  /** The reader is in this box, or left it during a press not yet over (`leftByPress`). A picker
+   *  over a box nobody is writing in has nothing to pick for, and would read the seeded text of
+   *  every other box on the page as a trigger. */
   const [focused, setFocused] = useState(false);
+  /** A press of the primary button began while the box held the focus, and is not over yet. */
+  const pressUnderWay = useRef(false);
+  /** The box lost the focus while `pressUnderWay`: its list closes as that press ends. */
+  const leftByPress = useRef(false);
+  // The list is drawn in the flow above what follows the box, as a foot composer's Send. A press
+  // on such a control takes the focus - a mouse's as its button goes down, a tap's from the
+  // mousedown the browser sends once the finger is up - and a list closed with that blur would
+  // move the control out from under the pointer before the press's click. So while the box holds
+  // the focus the window's presses are heard, from their `pointerdown` to the `click` they make
+  // (a mouse press let go off its control clicks the parent the two share) or their
+  // `pointercancel`, and a blur during one closes the list at that end; a blur with no press
+  // under way, as a key's or a host's, closes it at once (`onBlur` below). A press of any other
+  // button makes no click, so it is not heard.
+  useEffect(() => {
+    if (!focused) return;
+    const pressed = (event: PointerEvent) => {
+      if (event.button === 0) pressUnderWay.current = true;
+    };
+    const over = () => {
+      pressUnderWay.current = false;
+      if (!leftByPress.current) return;
+      leftByPress.current = false;
+      setFocused(false);
+    };
+    window.addEventListener("pointerdown", pressed, true);
+    window.addEventListener("click", over, true);
+    window.addEventListener("pointercancel", over, true);
+    return () => {
+      window.removeEventListener("pointerdown", pressed, true);
+      window.removeEventListener("click", over, true);
+      window.removeEventListener("pointercancel", over, true);
+      pressUnderWay.current = false;
+      leftByPress.current = false;
+    };
+  }, [focused]);
   /** The edit the browser named, read from its own `beforeinput`: its type and the range it
    *  replaces, which a host following block spans maps them through (`followEdit`). */
   const pendingTextEdit = useRef<{ inputType: string; range: TextEditRange } | undefined>(
@@ -411,13 +447,16 @@ export function MentionField({
                 }
               : undefined
           }
-          // The list closes with the box the reader leaves. A row of it keeps the focus here
-          // while it is clicked (`RefPickerList` stops the mouse down), so a pick is no blur.
+          // The list closes with the box the reader leaves, or, where a press on another control
+          // took the focus, as that press ends (above). A row of it keeps the focus here while it
+          // is clicked (`RefPickerList` stops the mouse down), so a pick is no blur.
           onBlur={() => {
-            setFocused(false);
+            if (pressUnderWay.current) leftByPress.current = true;
+            else setFocused(false);
             onBlur?.();
           }}
           onFocus={(event: SyntheticEvent<HTMLTextAreaElement>) => {
+            leftByPress.current = false;
             setCaret(event.currentTarget.selectionStart);
             setFocused(true);
             onFocus?.();

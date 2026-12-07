@@ -575,10 +575,7 @@ export interface OutlineLook {
  *  (`pageComposer`'s `group-focus-within:`), so a press that moved the focus into the box would
  *  lay the line out again under the pointer and its click would land on nothing. The keyboard
  *  still reaches each control, and a press inside a dialog a control opens - drawn elsewhere in
- *  the document, whose events React hands to the control's own parents - is the dialog's. The
- *  Send of every composer outside the issue page's line takes it too (`ComposerFoot`): the field's
- *  reference list shows only while the field holds the focus, so a press that took the focus would
- *  close the list above Send and move Send out from under the pointer. */
+ *  the document, whose events React hands to the control's own parents - is the dialog's. */
 export function keepFocusOnPress(event: MouseEvent<HTMLElement>): void {
   if (event.target instanceof Node && event.currentTarget.contains(event.target)) {
     event.preventDefault();
@@ -2228,7 +2225,6 @@ function ComposerControls({
             submitReason={submitReason}
           />
         }
-        keepFocusOnPress={keepFocusOnPress}
         pills={pills}
         redrawOrder={composerRedrawOrder(compact, docked, frameAtFoot)}
         sendBusy={controls.sendBusy}

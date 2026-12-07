@@ -2145,11 +2145,11 @@ test("an input method's Escape leaves the open mention picker open, and a plain 
   }
 });
 
-// A press of Send leaves the focus where it is (`keepFocusOnPress`), so the field keeps it while
-// the button is held, and the reference list the field shows while it holds the focus stays open
-// under the press: closed by the press's own blur, it would move Send out from under the pointer.
-// The press sends, and the send closes the list.
-test("a press of Send with the picker open keeps the focus in the field and the list open, and sends", async () => {
+// The reference list shows while the field holds the focus, drawn in the flow above Send. A press
+// of Send takes the focus as any button's does, and the list stays open while the press is held
+// (`MentionField`): closed by the press's own blur, it would move Send out from under the pointer.
+// The press is let go over Send, so its click sends, and the list closes at that click.
+test("a press of Send with the picker open leaves the list open while it is held, and on release sends and the list closes", async () => {
   const user = userEvent.setup();
   const listAgents = answerRegistry([planner]).listAgents;
   const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
@@ -2165,12 +2165,51 @@ test("a press of Send with the picker open keeps the focus in the field and the 
     expect({
       focus: focusedName(),
       picker: screen.queryByTestId("ref-picker") !== null,
-    }).toEqual({ focus: "Comment", picker: true });
+    }).toEqual({ focus: "Send", picker: true });
     await user.pointer({ keys: "[/MouseLeft]", target: send });
     await waitFor(() =>
       expect(createComment).toHaveBeenCalledWith("CORE-1", { body: "hello @pla" }, keyedAttempt)
     );
     await waitFor(() => expect(screen.queryByTestId("ref-picker")).toBeNull());
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
+// A tap moves the focus only once the finger is up: the browser sends its pointerdown and its
+// pointerup, then the mousedown that moves the focus onto Send, then the click. The list stays open
+// through that blur, which comes after the pointerup, and closes at the click (`MentionField`).
+// user-event sends a tap's release, its focus move and its click in one call, so the tap is made
+// here one step at a time.
+test("a tap on Send with the picker open leaves the list open through the blur after its pointerup, and its click sends and closes the list", async () => {
+  const user = userEvent.setup();
+  const listAgents = answerRegistry([planner]).listAgents;
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer({ agents: [planner] });
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("hello @pla");
+    await screen.findByTestId("ref-picker");
+    const send = screen.getByRole("button", { name: "Send" });
+    const touch = { bubbles: true, pointerType: "touch" };
+    act(() => {
+      send.dispatchEvent(new PointerEvent("pointerdown", touch));
+      send.dispatchEvent(new PointerEvent("pointerup", touch));
+    });
+    act(() => send.focus());
+    expect({
+      focus: focusedName(),
+      picker: screen.queryByTestId("ref-picker") !== null,
+    }).toEqual({ focus: "Send", picker: true });
+    act(() => send.click());
+    expect(screen.queryByTestId("ref-picker")).toBeNull();
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith("CORE-1", { body: "hello @pla" }, keyedAttempt)
+    );
   } finally {
     view.unmount();
     listAgents.mockRestore();

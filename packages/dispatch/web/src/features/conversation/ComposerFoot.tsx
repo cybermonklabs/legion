@@ -1,4 +1,4 @@
-import type { ComponentProps, MouseEvent, ReactNode } from "react";
+import type { ComponentProps, ReactNode } from "react";
 
 import { RefusableButton } from "../../components/RefusableButton";
 import { DraftPills } from "./draft-pills";
@@ -22,7 +22,6 @@ export function ComposerFoot({
   gap,
   held,
   hint,
-  keepFocusOnPress,
   pills,
   redrawOrder,
   sendBusy,
@@ -41,9 +40,6 @@ export function ComposerFoot({
   readonly held: boolean;
   /** The line under Send, whose id is `footId`: why it refuses, else how to send. */
   readonly hint: ReactNode;
-  /** Send's press leaves the focus where it is, so a reference list the field shows while it
-   *  holds the focus stays open under the press, and `send` closes it. */
-  readonly keepFocusOnPress: (event: MouseEvent<HTMLElement>) => void;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
   /** The order class that draws the group on the side of Send its box grows on
    *  (`composerRedrawOrder`). */
@@ -66,7 +62,6 @@ export function ComposerFoot({
           busy={sendBusy}
           className="self-start"
           held={held}
-          onMouseDown={keepFocusOnPress}
           refusal={submitReason ?? null}
           refusalShownBy={footId}
           type="submit"
