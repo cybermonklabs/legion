@@ -97,8 +97,7 @@ func TestTheStoreHoldsNodesAndAppendedTuples(t *testing.T) {
 	}
 	// The tuples are read straight out of graph_tuples by the transaction that appended them, with
 	// no `to_kind` filter. graphstore.CurrentOut binds to_kind <> 'value', so a read through it
-	// holds relations alone, which is how a comment whose `visibility` and `state` tuples carried
-	// no cause passed this check on 2026-11-12.
+	// holds relations alone and would miss the `visibility` and `state` tuples.
 	tuples := tuplesTheWriteAppended(t, database, "comment", written.ID)
 	commentAttributes := map[string]bool{}
 	commentRelations := 0

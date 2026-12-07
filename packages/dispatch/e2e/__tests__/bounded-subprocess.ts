@@ -34,10 +34,9 @@
  * The readings behind `short`, `listing` and `generation` are the largest cost lines of the
  * five-run whole-lane checks recorded on the issue that set these bounds, at heads 32078f86 through
  * a691dbe5, each run `bun test --parallel --timeout 60000 e2e/__tests__` under nine busy loops,
- * three per CPU, on a pod of 3 CPUs, from 2026-11-15 to 2026-11-16. Two listing readings are older,
- * and each names the run it came from. Later runs can be slower: a bound holds while it is at
- * least three times the largest reading of its kind. The reading behind `twoStackBuild` was
- * taken from cold, on a pod with four cores.
+ * three per CPU, on a pod of 3 CPUs. Two listing readings come from other runs, and each names its
+ * run. Later runs can be slower: a bound holds while it is at least three times the largest reading
+ * of its kind. The reading behind `twoStackBuild` was taken from cold, on a pod with four cores.
  *
  * - `short`, against 11.95 s: what the one `playwright test --help` of `playwright-argv.test.ts`
  *   cost. The other short commands, the two compare-recordings runs, the two `bun --eval`

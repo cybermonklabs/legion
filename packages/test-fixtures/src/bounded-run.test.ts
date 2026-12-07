@@ -716,9 +716,9 @@ function procStarts(): Map<number, number> {
 // is after its kill. The kill's read of the directory lists each of them, and it reads every listed
 // process's stat first, so each such stat is among the files it asked `Bun.file` for, and a kill
 // that read even one entry synchronously misses it. This process is always one of them. A count of
-// the processes taken before the child, against the files read after it, read the machine instead:
-// in a builds pod running the whole harness beside it, the processes that ended in between made a
-// correct kill read fewer files than half that count, and the row failed (dispatch://INFRA-3904).
+// the processes taken before the child, against the files read after it, would read the machine
+// instead: in a builds pod running the whole harness beside it, the processes that end in between
+// make a correct kill read fewer files than half that count.
 test.skipIf(!present("/proc/self/stat"))(
   "a bounded child's kill hands this process's event loop back while it reads the process table",
   async () => {
@@ -1092,9 +1092,9 @@ test("a kill's walk by parent pid ends where its table lists two processes as ea
   expect(await scriptedKill([table])).toEqual(["read", `signal ${one}`, `signal ${other}`, "read"]);
 });
 
-// A machine can list one parent with tens of thousands of children: on a dev box of 288 CPUs on
-// 2026-11-22, pid 2, which starts the kernel's threads, had about 36,000. A walk that built each
-// parent's list of children by copying the list for every child it added would take time that
+// A machine can list one parent with tens of thousands of children: on a dev box of 288 CPUs,
+// pid 2, which starts the kernel's threads, had about 36,000. A walk that built each parent's
+// list of children by copying the list for every child it added would take time that
 // grows with the square of that count: at a load average of about 2,150 there, 2.6 s for 36,000
 // children and 13.5 s for 100,000, against 2.4 ms when each child is pushed onto its parent's list.
 // Each kill below walks the table twice and `scriptedKill` runs both kills, so four walks over

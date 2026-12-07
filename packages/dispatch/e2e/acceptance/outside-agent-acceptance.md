@@ -543,10 +543,10 @@ bun test --randomize --timeout 60000 ./outside-agent-codex.test.ts
 The first test file runs each leg with no input, and with every input set and nothing behind
 them, and expects UNKNOWN for every row and exit 2. Its control runs a copy of each leg in
 which every `UNKNOWN` reads `PASS`, and the same check must fail on that copy.
-It runs every background shape the legs start a child in, and `reap` stops each, beside two
-shapes the legs no longer use, which `reap` cannot
-stop; and a process on the leg's list that is no child of the leg, as a reused pid would be, which
-`stop_child` and `reap` must leave running. `await_child` ends at its bound for a child that never
+It runs every background shape the legs start a child in, and `reap` stops each,
+beside two shapes the legs do not use, which `reap` cannot stop; and a process on
+the leg's list that is no child of the leg, as a reused pid would be, which `stop_child`
+and `reap` must leave running. `await_child` ends at its bound for a child that never
 ends (the control), and at the child's end, with its exit status, for one that ends far inside its
 bound.
 

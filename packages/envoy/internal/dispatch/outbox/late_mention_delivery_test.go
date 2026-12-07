@@ -12,13 +12,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles is a defect found in
-// production: a mention whose attempt settled sent after the outbox had published its comment
-// was recorded nowhere - no delivered_to tuple, no page of the session and no part_of under it -
-// because the comment's batch reads the attempts as they stand when it runs, and nothing holds a
-// comment back for a mention of a session it sends no copy to. The delivery is recorded under the
-// attempt's own comment.delivery receipt (deliveredGraph, mentionReached), whenever the outbox
-// reads that receipt.
+// TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles holds that the delivery of
+// a mention whose attempt settles sent after the outbox published its comment is recorded under
+// the attempt's own comment.delivery receipt (deliveredGraph, mentionReached), whenever the outbox
+// reads that receipt, because the comment's batch reads the attempts as they stand when it runs,
+// and nothing holds a comment back for a mention of a session it sends no copy to.
 //
 // The run publishes the comment while both of its mentions are still being sent, which records
 // nothing of either. It then settles one attempt sent and the other failed, as the API's sender

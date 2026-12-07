@@ -107,8 +107,8 @@ function procText(root: string, pid: number | string, file: ProcFile): string | 
 
 /** `procText`, read through `Bun.file`, whose read waits off this process's event loop, so a read
  *  that takes long, as one of a `/proc/<pid>/environ` can, holds up no other work of the loop.
- *  Measured with bun 1.4.4 on 2026-11-22: while a read of a named pipe waited 2 s for its writer,
- *  a timer due 50 ms after the read began fired at 50 ms. `Bun.file` is read when it is called, so
+ *  Measured with bun 1.4.4: while a read of a named pipe waited 2 s for its writer, a timer due
+ *  50 ms after the read began fired at 50 ms. `Bun.file` is read when it is called, so
  *  the row of `bounded-run.test.ts` that records the kill's reads reaches it. */
 async function procTextYielding(
   root: string,
@@ -190,8 +190,8 @@ const machineTree = procfs ? procTreeAt("/proc") : undefined;
  *  child's processes start. An unknown process elsewhere is no process of the child's caught in
  *  its exec, and it is not unknown: on a machine that many sessions share, each in a cgroup of its
  *  own, another session's program started with an empty environment (`env -i`) reads unknown for
- *  as long as it runs. Measured on a dev box of 288 CPUs on 2026-11-22: five such programs of
- *  another session's scope, each running 600 s, and a kill of a child that had started before
+ *  as long as it runs. Measured on a dev box of 288 CPUs: five such programs of another
+ *  session's scope, each running 600 s, and a kill of a child that had started before
  *  them read the table `maxReads` times, holding this process's event loop 144.7 s, so a row
  *  timed out at its 105 s with its child long ended.
  *  Where this process's cgroup cannot be read, an unknown process stays unknown, as in a pod
@@ -283,8 +283,8 @@ function processTable(): Listed[] | undefined {
 /** How many entries of `/proc` `processTableYielding` reads at once. Its reads wait off this
  *  process's event loop, so one after another they cost the kill time where they hold the loop no
  *  longer: measured on a dev box of 288 CPUs at a load average of about 1 900 and about 59 000
- *  entries on 2026-11-22, in two rounds, one read of the table took 14.0 s and 18.6 s with one
- *  entry at a time, 3.0 s and 2.1 s with 16 at once, and 2.5 s and 1.8 s with 64, and the loop's
+ *  entries, in two rounds, one read of the table took 14.0 s and 18.6 s with one entry at a time,
+ *  3.0 s and 2.1 s with 16 at once, and 2.5 s and 1.8 s with 64, and the loop's
  *  longest stretch without a turn was 121 ms in any of them. */
 const entriesAtOnce = 16;
 
@@ -299,9 +299,9 @@ const entriesAtOnce = 16;
  *  one pass would list one that did so during its own reads. Without `/proc` it is
  *  `processTable`'s one `ps`.
  *
- *  Why no read is synchronous. Measured on a dev box of 288 CPUs and 18 000 to 19 300 processes
- *  on 2026-11-22: one synchronous pass took 0.8 s to 5.4 s at a load average of 1 800 to 2 000,
- *  and 5.7 s to 17.4 s at about 2 400, and a request from another process to a `Bun.serve` of the
+ *  Why no read is synchronous. Measured on a dev box of 288 CPUs and 18 000 to 19 300 processes:
+ *  one synchronous pass took 0.8 s to 5.4 s at a load average of 1 800 to 2 000, and
+ *  5.7 s to 17.4 s at about 2 400, and a request from another process to a `Bun.serve` of the
  *  reading process took 2.2 s to 16.0 s, each about the pass it met. The passes of children that
  *  end close together ran one after another: in ten runs of one device-login row by name,
  *  eight children at once, at a load of 1 270 to 2 560, the row's loop was held for 8.8 s to
@@ -395,8 +395,8 @@ export const maxReads = 100;
  *  process alone (`stopTree`). No verdict rests on it: the reads end at the first one that finds
  *  nothing new and lists no such process, and `maxReads` bounds them. The wait hands the
  *  processor to the exec the kill waits on, which a loaded machine would otherwise share with
- *  this loop. Measured in a gVisor pod of 3 CPUs under nine busy loops, on 2026-11-16, a kill
- *  that waits so missed nothing in 500 runs of the row of `bounded-run.test.ts` whose
+ *  this loop. Measured in a gVisor pod of 3 CPUs under nine busy loops, a kill that
+ *  waits so missed nothing in 500 runs of the row of `bounded-run.test.ts` whose
  *  child leaves a `setsid sleep` behind, nor in 2 000 runs of the same child in one loop, where
  *  a kill that read the table once missed 2 and 5 (`stopTree`). Exported for the row of
  *  `bounded-run.test.ts` that runs each kill's own `pause` and reads the wait it asks
@@ -505,8 +505,8 @@ function* killSteps(
  *  An unknown process is read again because it may be one of the child's in the middle of an
  *  exec, whose token reads again once the exec has loaded its program. A child that starts a job
  *  and exits at once, as `bash -c 'setsid sleep 150 &'` does, can end while that job execs
- *  `setsid` or `sleep`. In a gVisor pod of 3 CPUs under nine busy loops, on 2026-11-16, a kill
- *  that stopped at its first read missed that sleep in 2 of 500 runs of its row and in 5 of
+ *  `setsid` or `sleep`. In a gVisor pod of 3 CPUs under nine busy loops, a kill that
+ *  stopped at its first read missed that sleep in 2 of 500 runs of its row and in 5 of
  *  2 000 runs of the same child in one loop, and at each of those 5 the sleep's process read
  *  empty, in state `R`, at that read; the row failed the same way in CI, in job 133098513525. A
  *  read made for unknown processes alone waits `execPause` first, and 500 and 2 000 such runs
