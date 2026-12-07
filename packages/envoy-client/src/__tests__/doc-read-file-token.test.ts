@@ -141,12 +141,12 @@ const notes = {
   versions: [version(1, "text/plain", 4, "9", false), { number: 2 }],
 };
 
-/** DSP-1 at the cut: its files, then plan.md and notes.md, whose kinds the answer leaves out, each
- *  named by its place in `artifacts`. */
+/** DSP-1 at the cut: its files, then plan.md and notes.md, whose kinds the answer leaves out with
+ *  notes.md's version token, each named by its place in `artifacts`. */
 const issueAtCut = { ...issue, artifacts: [...issue.artifacts, plan, notes] };
 const planAt = `/artifacts/${issueAtCut.artifacts.indexOf(plan)}`;
 const notesAt = `/artifacts/${issueAtCut.artifacts.indexOf(notes)}`;
-const LEFT_OUT_AT_CUT = [`${planAt}/kind`, `${notesAt}/kind`];
+const LEFT_OUT_AT_CUT = [`${planAt}/kind`, `${notesAt}/kind`, `${notesAt}/versions/0/token`];
 
 const served: Record<string, readonly [string, Uint8Array<ArrayBuffer>]> = {
   "/api/v1/artifacts/file-7/versions/1": ["application/json", new TextEncoder().encode(SWEEP[0])],
