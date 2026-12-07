@@ -770,8 +770,6 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			return nil, nil
 		}
 		return DispatchClaim{Key: event.IssueKey, Seq: event.Seq, ClaimedBy: holder}, nil
-	case "check.state_changed":
-		return decodeCheckState(event)
 	case "result.recorded", "result.retracted":
 		// A result's events are appended on the issue whose Verification document holds the check
 		// (the event's issue_key), whichever issue the result was recorded on, which the payload's
