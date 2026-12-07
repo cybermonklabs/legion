@@ -1,0 +1,32 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "rolelane",
+    srcs = ["role_lane.go"],
+    importpath = "github.com/sjawhar/envoy/internal/bus/rolelane",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+go_test(
+    name = "rolelane_test",
+    srcs = [
+        "main_test.go",
+        "parallel_rule_test.go",
+        "role_lane_limits_test.go",
+        "role_lane_test.go",
+    ],
+    embed = [":rolelane"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/testparallel",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)

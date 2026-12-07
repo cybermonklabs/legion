@@ -97,6 +97,8 @@ jobs:
         -//packages/envoy/infra/...
         -//packages/envoy/cmd/listener:all
         -//packages/envoy/internal/bus:all
+        -//packages/envoy/internal/bus/rolelane:all
+        -//packages/envoy/internal/bus/rooms:all
         -//packages/envoy/internal/store:all
         -//packages/envoy/internal/session:all
         -//packages/envoy/internal/kvwatch:all

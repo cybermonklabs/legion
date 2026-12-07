@@ -11,6 +11,7 @@ go_library(
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/rooms",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/legiontasks",
@@ -43,6 +44,7 @@ go_test(
     deps = [
         ":natsgrant",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/bus/rooms",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
