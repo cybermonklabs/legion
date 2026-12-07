@@ -171,6 +171,15 @@ const claudeMessageBody = (row: TranscriptRow) => nonempty(messageBody(row).join
 const envoyBody = (value: unknown) => nonempty(/^ {2}summary: (.+)$/m.exec(text(value))?.[1]);
 const claudeEnvoyBody = (row: TranscriptRow) => envoyBody(messageBody(row).join("\n"));
 
+/** What a slash command printed without the tag Claude Code wraps it in, or `undefined` where the
+ *  row is no command's output. The row is `system` (`local_command`) or `user`, by command. */
+function commandOutputBody(row: TranscriptRow): string[] | undefined {
+  const output = /^<(local-command-(?:stdout|stderr))>([\s\S]*)<\/\1>$/.exec(
+    customBody(row).join("\n")
+  );
+  return output ? nonempty(output[2]?.trim()) : undefined;
+}
+
 type Selector = (row: TranscriptRow) => boolean;
 function event(
   kind: string,
@@ -196,6 +205,28 @@ function claudeAttachment(kind: string, operation: string, source: string, type:
   return {
     ...event(kind, operation, `Claude Code ${source}`, attachment(type), undefined, claudeSource),
     attachment: { kind: type },
+  };
+}
+
+/** The row of what the slash command `command` printed, which Claude Code writes after its echo. */
+function commandOutput(operation: string, command: string): Check {
+  return {
+    baseline: "missing",
+    eventBody: commandOutputBody,
+    id: claudeSource,
+    kind: `slash command output (${command})`,
+    operation,
+    select: (rows) => {
+      const echo = rows.find(
+        (row) => row.type === "user" && includes(row, `<command-name>${command}</command-name>`)
+      );
+      const parent = text(echo?.uuid);
+      return parent === ""
+        ? undefined
+        : rows.find((row) => row.parentUuid === parent && commandOutputBody(row) !== undefined);
+    },
+    source: "Claude Code command output",
+    testId: user,
   };
 }
 
@@ -1616,26 +1647,30 @@ export async function scenarios(
   await idle(rig.cc);
   await view.open(runtime.id);
   await check(
-    (
-      [
-        ["tool list", "tool list change", "deferred_tools_delta"],
-        ["skill list", "skill list change", "skill_listing"],
-        ["model identity", "model identity", "model"],
-        ["date", "date context", "date"],
-        ["session context", "session context", "session_context"],
-        ["agent list", "agent list change", "agent_listing_delta"],
-        ["environment", "environment context", "environment"],
-        ["MCP instructions", "MCP instructions change", "mcp_instructions_delta"],
-        ["remote session change", "remote session change", "remote_session_change"],
-      ] as const
-    ).map(([kind, source, type]) =>
-      claudeAttachment(
-        `model-facing attachment (${kind})`,
-        "Claude Code startup prompt",
-        source,
-        type
-      )
-    ),
+    [
+      ...(
+        [
+          ["tool list", "tool list change", "deferred_tools_delta"],
+          ["skill list", "skill list change", "skill_listing"],
+          ["model identity", "model identity", "model"],
+          ["date", "date context", "date"],
+          ["session context", "session context", "session_context"],
+          ["agent list", "agent list change", "agent_listing_delta"],
+          ["environment", "environment context", "environment"],
+          ["MCP instructions", "MCP instructions change", "mcp_instructions_delta"],
+          ["remote session change", "remote session change", "remote_session_change"],
+        ] as const
+      ).map(([kind, source, type]) =>
+        claudeAttachment(
+          `model-facing attachment (${kind})`,
+          "Claude Code startup prompt",
+          source,
+          type
+        )
+      ),
+      // The bridge seeds a fresh session with `/rename` before its first prompt.
+      commandOutput("Claude Code bridge seeded /rename", "/rename"),
+    ],
     "replay"
   );
 
@@ -1824,6 +1859,8 @@ export async function scenarios(
       "/usage",
       (row) => row.type === "user" && includes(row, "<command-name>/usage</command-name>")
     ),
+    commandOutput("Claude Code native effort", "/effort"),
+    commandOutput("Claude Code local /usage", "/usage"),
     dispatchSend("Dispatch Send to Claude Code", "CONVERSATION-CLAUDE-DISPATCH"),
     {
       ...words(
@@ -1965,6 +2002,7 @@ export async function scenarios(
             typeof fields(row.message).content === "string"
         ),
     },
+    commandOutput("Claude Code local /compact", "/compact"),
     claudeAttachment(
       "model-facing attachment (invoked skills)",
       "Claude Code local /compact",
@@ -2083,5 +2121,125 @@ export async function scenarios(
       },
     },
   ]);
+  return reports;
+}
+
+/** The texts of the row Claude Code writes for a person's interrupt, in the pinned 2.1.310. */
+const claudeInterrupts = [
+  "[Request interrupted by user for tool use]",
+  "[Request interrupted by user]",
+];
+
+/** A user row of Claude Code's own that holds one of its interrupt texts and nothing else. */
+function claudeInterrupt(row: TranscriptRow): boolean {
+  return (
+    row.type === "user" &&
+    roleOf(row) === "user" &&
+    row.isMeta !== true &&
+    blocks(fields(row.message).content).every((part) => part.type === "text") &&
+    claudeInterrupts.includes(messageBody(row).join("\n"))
+  );
+}
+
+/**
+ * The live view's own Stop, pressed while a Claude Code turn runs a foreground Bash call, and the
+ * interrupt row Claude Code writes for it: under Claude Code with its words, after the stopped call
+ * and before the next reply, live and after a reload.
+ */
+export async function claudeStopScenario(
+  view: ConversationPage,
+  rig: Rig,
+  baseline: boolean
+): Promise<Report[]> {
+  const { signal } = view;
+  const runtime = rig.cc;
+  const journal = new Journal(runtime.transcript);
+  const phase = "Claude Code live view Stop";
+  const operation = "Live view Stop of a Claude Code turn";
+  const started = "local-claude-stop-started";
+  const command = `printf started > ./${started}; sleep 60; printf CONVERSATION-CLAUDE-NOT-STOPPED`;
+  const reply = "CONVERSATION-CLAUDE-AFTER-STOP-ACK";
+  const after = `Reply ${reply} only. Do not call tools.`;
+  await waitIdle(runtime, signal);
+  await view.open(runtime.id);
+  view.clearCapture();
+  const floor = (await journal.read()).length;
+  const scope = (rows: TranscriptRow[]) =>
+    only("cc", rows, runtime.id).filter((row) => row.line > floor);
+  let failure: string | undefined;
+  try {
+    // Both run under the view's signal, so a Stop that fails leaves no prompt rejection unhandled.
+    const results = await Promise.allSettled([
+      sendRpc(
+        runtime,
+        {
+          message: `Use Bash once in the foreground (run_in_background false) with \`${command}\`. Wait for it to finish, then reply CONVERSATION-CLAUDE-NOT-STOPPED. Do not run another tool.`,
+          type: "prompt",
+        },
+        "prompt_result",
+        signal
+      ),
+      (async () => {
+        const marker = Bun.file(join(runtime.home, "cwd", started));
+        await waitFor(
+          "the foreground Bash call to start",
+          async () => ((await marker.exists()) ? true : undefined),
+          60000,
+          signal
+        );
+        await view.stop();
+        await waitFor(
+          "Claude Code's interrupt row",
+          async () => scope(await journal.read()).find(claudeInterrupt),
+          15000,
+          signal
+        );
+      })(),
+    ]);
+    for (const result of results) if (result.status === "rejected") throw result.reason;
+    await waitIdle(runtime, signal);
+    await sendRpc(runtime, { message: after, type: "prompt" }, "prompt_result", signal);
+    await waitIdle(runtime, signal);
+  } catch (error) {
+    signal.throwIfAborted();
+    const status = error instanceof Error ? error.message.split("\n", 1)[0] : "failed";
+    failure = status ?? "failed";
+    console.error(`${phase} / ${operation}: ${failure}`);
+  }
+  const reports = await checkPhase({
+    baseline,
+    journal,
+    mode: "frame",
+    phase,
+    scope,
+    view,
+    cases: [
+      ...tools(operation, "cc", command).filter(({ kind }) => kind === "tool call"),
+      {
+        ...event(
+          "interrupt row",
+          operation,
+          "Claude Code",
+          claudeInterrupt,
+          claudeMessageBody,
+          claudeSource
+        ),
+        // `main` draws the row as the person's own message, with Claude Code's words.
+        baseline: "wrong source",
+        baselinePersonId: oldClaudePersonId,
+      },
+      {
+        ...words("reply after the stop", operation, "assistant", reply),
+        select: (rows) => answerTo(rows, after, reply),
+      },
+    ],
+  });
+  if (failure !== undefined) {
+    for (const report of reports) {
+      if (report.operation !== operation) continue;
+      report.failures.push(`native operation: ${failure}`);
+      delete report.verdict;
+    }
+  }
   return reports;
 }

@@ -5096,7 +5096,8 @@ For each event, the driver checks the ordered wire parts and matches the visible
 If an attachment contains no conversation words, the driver expects a source with no body.
 For the event over 16,000 characters, it checks the initial folded preview, opens the disclosure, and compares the entire body through the final words, live and again after reload.
 The person's message still uses the person row, and each stored Dispatch Send appears once.
-The exclusions are the synthetic raw metadata, complete system prompt, image bytes, tool bookkeeping, and output meant only for the terminal.
+The exclusions are the synthetic raw metadata, complete system prompt, image bytes, tool bookkeeping, and, on the baseline, a slash command's output.
+On the head, the output of the bridge's seeded `/rename`, `/effort high`, `/usage` and `/compact` each shows under `Claude Code command output` with its words and no tags, after the command's echo; the baseline must omit each one.
 New Dispatch-first journal markers store the instructions inserted into the conversation; readers still show the source for older markers with no body.
 The fixture's provider-input hook independently records the session, turn, request and digest of the actual inserted instructions.
 For a queued Claude delivery, the report names the listener event, the native Bash call, and the bridge log line that says that event waited.
@@ -5212,6 +5213,19 @@ The shared terminal's resource and instructions cases run too.
 
 Each run writes `<head|baseline>-native-mentions-receipt.json` and `<head|baseline>-native-mentions-trace.zip`.
 The receipt includes the model-admission result, attachment UUIDs, and privacy-check counts without copying private content.
+
+### Claude Code live view Stop
+
+`--claude-stop` runs one step on the regular proof's stack and model settings, head and baseline in sequence:
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --claude-stop --baseline  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --claude-stop             # expect exit 0
+```
+
+A bridge prompt starts one foreground Bash call that sleeps, and once the call runs the driver presses the live view's own Stop, waits for `The turn stopped.` and for Claude Code's own `[Request interrupted by user` row in its journal.
+The head must show that row under `Claude Code` with its exact words, between the stopped call and the next reply, live and after reload; the baseline must draw it as the person's own message.
+The baseline builds the plugins and the web app from [main at #7231](https://github.com/cybermonklabs/legion/commit/f038551e7c3440bf5c3a087b4471834a6b65f95a), since the regular proof's pinned revision has no Stop, and each run writes `<head|baseline>-claude-stop-trace.zip` and `report.json`.
 
 ## envoy-session-delivery.sh
 

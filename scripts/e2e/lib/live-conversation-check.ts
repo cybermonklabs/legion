@@ -603,7 +603,10 @@ export async function checkPhase({
             const toolOutput =
               message.role === "toolResult" ||
               (parts.length > 0 && parts.every((part) => part.type === "tool_result"));
-            const terminal = /^<local-command-(?:stdout|stderr)>/.test(text(message.content));
+            // The baseline draws nothing of a slash command's output. The head draws its words,
+            // checked as a `Claude Code command output` case of their own.
+            const terminal =
+              baseline && /^<local-command-(?:stdout|stderr)>/.test(text(message.content));
             return toolOutput || terminal ? [id] : [];
           })
         );

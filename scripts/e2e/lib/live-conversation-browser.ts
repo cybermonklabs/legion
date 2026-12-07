@@ -1,4 +1,5 @@
 import { createRequire } from "node:module";
+import { type AgentStreamTurnFrame, isAgentStreamTurnFrame } from "@legion/contracts";
 import type { BrowserType, Page } from "@playwright/test";
 import {
   type Budget,
@@ -474,6 +475,37 @@ export class ConversationPage {
         checkedAbove: insertions.slice(from).some((row) => row.aboveSend && row.window !== null),
       };
     }, from);
+  }
+
+  /**
+   * Press the live view's own Stop on the running turn, the turn frame of the highest `seq` the
+   * page's socket carried, and wait for the page to say that turn stopped.
+   */
+  async stop(): Promise<void> {
+    const button = this.page.getByRole("button", { exact: true, name: "Stop" });
+    await button.waitFor({ timeout: 60000 });
+    let turn: AgentStreamTurnFrame | undefined;
+    for (const { frame } of this.frames) {
+      if (isAgentStreamTurnFrame(frame) && (turn === undefined || frame.seq > turn.seq)) {
+        turn = frame;
+      }
+    }
+    if (!turn?.running || !turn.stoppable) {
+      throw new Error("The page showed Stop without a running turn it may stop");
+    }
+    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/interrupts`;
+    const [answer] = await Promise.all([
+      this.page.waitForResponse(
+        (response) => response.url() === url && response.request().method() === "POST",
+        { timeout: 15000 }
+      ),
+      button.click(),
+    ]);
+    const { outcome, turn_id } = fields(await answer.json());
+    if (answer.status() !== 200 || outcome !== "stopped" || turn_id !== turn.turnId) {
+      throw new Error(`The live view's Stop answered ${answer.status()} ${text(outcome)}`);
+    }
+    await this.page.getByText("The turn stopped.", { exact: true }).waitFor({ timeout: 15000 });
   }
 
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {

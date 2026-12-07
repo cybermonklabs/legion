@@ -20,12 +20,15 @@ import {
 import { type Rig, waitFor } from "./lib/live-conversation-runtime";
 
 const mainRevision = "ea1a15a6dd7ff40fe98228008d979e5071fe235e";
+// Main at #7231's merge. The pin above predates the live view's Stop of a Claude Code turn.
+const stopMainRevision = "f038551e7c3440bf5c3a087b4471834a6b65f95a";
 
 async function drive(): Promise<number> {
   const { values } = parseArgs({
     options: {
       baseline: { type: "boolean" },
       chromium: { type: "string" },
+      "claude-stop": { type: "boolean" },
       help: { short: "h", type: "boolean" },
       "native-attachments": { type: "string" },
       "older-dispatch": { type: "boolean" },
@@ -35,8 +38,10 @@ async function drive(): Promise<number> {
   });
   if (values.help) {
     console.log(`bun scripts/e2e/live-conversation.ts [--baseline] [--plugins-from REV] [--web-dist DIR] [--chromium PATH]
-                                       [--native-attachments plan|normal|mentions] [--older-dispatch]
+                                       [--native-attachments plan|normal|mentions | --claude-stop] [--older-dispatch]
 Run c-shown-local on a fresh loopback stack. --baseline defaults to ${mainRevision}.
+--claude-stop: only the step that presses the live view's Stop on a Claude Code turn; its
+--baseline defaults to ${stopMainRevision}, main with that Stop.
 --older-dispatch: the Dispatch and web under test predate event rows (c-old-clients step 2), so the
 exposure guard judges a person's row drawn from an event frame as that event.
 Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering defects proved. Exit 2: invalid proof.`);
@@ -51,6 +56,10 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
   ) {
     throw new Error("--native-attachments needs plan, normal or mentions");
   }
+  const claudeStop = values["claude-stop"] === true;
+  if (claudeStop && profile !== undefined) {
+    throw new Error("--claude-stop runs without --native-attachments");
+  }
   const omp = process.env.SESSION_DELIVERY_OMP ?? "";
   if (profile === "normal" && !isAbsolute(omp)) {
     throw new Error("Set SESSION_DELIVERY_OMP to the absolute path of the Oh My Pi in .omp-pin");
@@ -58,16 +67,23 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
   const scratch = process.env.TMPDIR;
   if (!scratch) throw new Error("Set TMPDIR to the evidence and build volume");
   const label = values.baseline ? "baseline" : "head";
-  const evidenceName = profile === undefined ? label : `${label}-native-${profile}`;
+  const evidenceName =
+    profile !== undefined
+      ? `${label}-native-${profile}`
+      : claudeStop
+        ? `${label}-claude-stop`
+        : label;
   const temp = await realpath(scratch);
-  const rev = values["plugins-from"] ?? (values.baseline ? mainRevision : undefined);
+  const rev =
+    values["plugins-from"] ??
+    (values.baseline ? (claudeStop ? stopMainRevision : mainRevision) : undefined);
   if (profile !== undefined && values.baseline && rev !== mainRevision) {
     throw new Error(`The native attachment baseline uses ${mainRevision}`);
   }
   const web = values["web-dist"] === undefined ? undefined : await realpath(values["web-dist"]);
   if (web !== undefined && !web.startsWith(`${temp}/`))
     throw new Error("Keep --web-dist under TMPDIR");
-  const [{ withBrowser }, { scenarios }] = await Promise.all([
+  const [{ withBrowser }, { claudeStopScenario, scenarios }] = await Promise.all([
     import("./lib/live-conversation-browser"),
     import("./lib/live-conversation-scenarios"),
   ]);
@@ -187,6 +203,7 @@ Exit 0: head passes. Exit 1: baseline omissions, misattribution and ordering def
       async (view) => {
         browserErrors = view.errors;
         view.olderDispatch = values["older-dispatch"] === true;
+        if (claudeStop) return claudeStopScenario(view, checkedRig, values.baseline === true);
         if (profile === undefined) return scenarios(view, checkedRig, values.baseline === true);
         const terminalOptions = checkedRig.nativeModelUrl
           ? {
