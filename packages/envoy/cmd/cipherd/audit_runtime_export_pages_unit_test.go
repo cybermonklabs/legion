@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -84,6 +85,58 @@ func TestTheGaugeSpanHoldsTheCaseAtTheBound(t *testing.T) {
 	sparse := []gaugeSample{{Slot: 0, At: start, Value: pageBound, Read: true}, {Slot: 0, At: end, Value: pageBound, Read: true}, {Slot: 0, At: start.Add(time.Second / 2), Read: false}}
 	if g := judgeGaugeSpan(sparse, 0, start, end.Add(time.Second)); g.MaxGap < 0.99 || g.Unread != 1 {
 		t.Errorf("samples a second apart with one unread scrape = %+v, want a gap of a second and one unread", g)
+	}
+}
+
+// Readiness needs a scrape sent under the paced load from every broker, not a probe's samples or
+// pre-run scrapes whose answers arrived after run started.
+func TestThePageLoadWaitsForFreshSamplesFromEveryBroker(t *testing.T) {
+	t.Parallel()
+	probeAt := time.Now().Add(-time.Second)
+	l := &pageLoad{
+		r:     &exportRig{ctx: context.Background()},
+		slots: []int{0, 1},
+		gauge: []gaugeSample{
+			{Slot: 0, Sent: probeAt, At: probeAt, Value: pageBound, Read: true},
+			{Slot: 1, Sent: probeAt, At: probeAt, Value: pageBound, Read: true},
+		},
+	}
+	// No reader tokens: run sets its real readiness boundary without sending pages.
+	l.run(probeAt.Add(-time.Hour), probeAt)
+	t.Cleanup(l.cancel)
+	if l.awaitFull(0) {
+		t.Error("the probe's full samples satisfy paced-load readiness")
+	}
+	start := l.runStarted
+	for _, slot := range l.slots {
+		l.gauge = append(l.gauge, gaugeSample{Slot: slot, Sent: probeAt, At: start.Add(time.Millisecond), Value: pageBound, Read: true})
+	}
+	if l.awaitFull(0) {
+		t.Error("pre-run scrapes answered after run started satisfy readiness")
+	}
+	l.gauge = append(l.gauge, gaugeSample{Slot: 0, Sent: start.Add(time.Millisecond), At: start.Add(2 * time.Millisecond), Value: pageBound, Read: true})
+	if l.awaitFull(0) {
+		t.Error("one broker's fresh full sample and another's stale sample satisfy readiness")
+	}
+	l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(time.Millisecond), At: start.Add(2 * time.Millisecond), Value: pageBound - 1, Read: true})
+	if l.awaitFull(0) {
+		t.Error("a fresh sample below the bound satisfies readiness")
+	}
+	l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(2 * time.Millisecond), At: start.Add(3 * time.Millisecond), Value: pageBound})
+	if l.awaitFull(0) {
+		t.Error("an unread fresh scrape satisfies readiness")
+	}
+	l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(3 * time.Millisecond), At: start.Add(4 * time.Millisecond), Value: pageBound, Read: true})
+	if !l.awaitFull(0) {
+		t.Error("fresh full samples from every broker do not satisfy readiness")
+	}
+	l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(4 * time.Millisecond), At: start.Add(5 * time.Millisecond), Value: pageBound})
+	if l.awaitFull(0) {
+		t.Error("an unread scrape after a fresh full sample leaves readiness satisfied")
+	}
+	l.gauge = append(l.gauge, gaugeSample{Slot: 1, Sent: start.Add(5 * time.Millisecond), At: start.Add(6 * time.Millisecond), Value: pageBound, Read: true})
+	if !l.awaitFull(0) {
+		t.Error("a new full sample after an unread scrape does not restore readiness")
 	}
 }
 

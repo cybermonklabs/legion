@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
+	"github.com/sjawhar/envoy/internal/cipher/requests"
 )
 
 type exportJudgedFixture struct {
@@ -35,6 +36,12 @@ type exportJudgedReference struct {
 }
 
 type exportJudgedObservation struct {
+	Asked            bool    `json:"asked"`
+	HasError         bool    `json:"has_error"`
+	ErrorClass       string  `json:"error_class"`
+	HasNotPending    bool    `json:"has_not_pending"`
+	Verdict          string  `json:"verdict"`
+	DetailBytes      int     `json:"detail_bytes"`
 	SignedBodyBytes  int     `json:"signed_body_bytes"`
 	Calls            int     `json:"calls"`
 	UniqueKeys       int     `json:"unique_keys"`
@@ -44,6 +51,25 @@ type exportJudgedObservation struct {
 	RunSeconds       float64 `json:"run_seconds"`
 	CommitObserved   bool    `json:"commit_observed"`
 	Complete         bool    `json:"complete"`
+
+	Checks []exportJudgedCheckObservation `json:"checks"`
+}
+
+type exportJudgedCheckObservation struct {
+	Check        string `json:"check"`
+	Passed       bool   `json:"passed"`
+	Final        bool   `json:"final"`
+	FailureClass string `json:"failure_class"`
+}
+
+// exportJudgedErrorClass keeps recognized failure classes, never the generic classifier's
+// format words: a failed check's detail can contain caller text or request keys.
+func exportJudgedErrorClass(text string) string {
+	class := auditRoundErrorClass(text)
+	if strings.HasPrefix(class, auditRoundErrorOther+":") {
+		return auditRoundErrorOther
+	}
+	return class
 }
 
 func newExportJudgedFixture(t *testing.T) *exportJudgedFixture {
@@ -140,7 +166,12 @@ func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished
 	transaction, _ := strconv.ParseUint(xid, 10, 64)
 	p := auditPublished{Identity: audit.ProjectionIdentity{SourceGeneration: generation, AuditID: id, At: timestamp}, Cursor: audit.Cursor{Generation: generation, Phase: audit.CursorXact, XactID: transaction, AuditID: id}}
 	var judged struct {
-		Calls []struct {
+		Asked      bool                `json:"asked"`
+		Checks     []audit.JudgedCheck `json:"checks"`
+		Error      *string             `json:"error"`
+		NotPending *string             `json:"not_pending"`
+		Verdict    string              `json:"verdict"`
+		Calls      []struct {
 			Key     string `json:"key"`
 			Verdict string `json:"verdict"`
 			Raw     string `json:"raw_answer"`
@@ -201,6 +232,30 @@ func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished
 		return !committed.IsZero()
 	})
 	observation := exportJudgedObservation{SignedBodyBytes: bodyBytes, Calls: len(judged.Calls), UniqueKeys: len(seen), RawAnswerRunesOK: validRaw, FailedVerdicts: failed, ProjectionBytes: ref.Bytes, RunSeconds: time.Since(start).Seconds(), CommitObserved: !committed.IsZero()}
+	observation.Asked, observation.DetailBytes = judged.Asked, len(detail)
+	observation.HasError, observation.HasNotPending = judged.Error != nil, judged.NotPending != nil
+	if judged.Error != nil {
+		observation.ErrorClass = exportJudgedErrorClass(*judged.Error)
+	}
+	observation.Checks = make([]exportJudgedCheckObservation, 0, len(judged.Checks))
+	for _, check := range judged.Checks {
+		name := "other"
+		switch check.Check {
+		case "judge-tag", "lifetime", "policy", "admin", "withheld", "project", "dispatch":
+			name = check.Check
+		}
+		c := exportJudgedCheckObservation{Check: name, Passed: check.Passed, Final: check.Final}
+		if !check.Passed {
+			c.FailureClass = exportJudgedErrorClass(check.Detail)
+		}
+		observation.Checks = append(observation.Checks, c)
+	}
+	switch judged.Verdict {
+	case "", requests.JudgedGranted, requests.JudgedRefused, requests.JudgedHandedOver, requests.JudgedNotPending, requests.AppliedUnknown:
+		observation.Verdict = judged.Verdict
+	default:
+		observation.Verdict = "other"
+	}
 	observation.Complete = bodyBytes > 0 && bodyBytes <= 1<<20 && len(judged.Calls) == 2000 && allKeys && validRaw && failed == 2000 && ref.Bytes > 8<<20 && observation.RunSeconds <= 90 && observation.CommitObserved
 	return p, ref, committed, observation
 }
