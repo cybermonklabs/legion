@@ -30,7 +30,7 @@ var rawWriteExceptions = map[guardSite]string{
 	{"processes", "Registration.RefreshSchema"}: "The registry's own pool updates the admitted process's schema range.",
 	{"processes", "Registration.Deregister"}:    "The registry's own pool deletes the process's admission row at shutdown.",
 	{"textversions", "filler.batch"}:            "Leases().For reserves a connection budget for the background keyword backfill; its batches are not request writes.",
-	{"textversions", "filler.sweep"}:            "The spec vector pass narrows replaced issue versions in batches of its own, between the keyword fill's passes or from a seed or tool, outside any request.",
+	{"textversions", "filler.sweep"}:            "The spec vector pass narrows replaced issue versions in batches of its own: in a serving process between the keyword fill's passes, on its leased pool, and from SweepToEnd in tests; never inside a request.",
 	{"textversions", "filler.restoreTx"}:        "The keyword-versions-restore command writes narrowed rows whole again in batches of its own, outside any request.",
 }
 
