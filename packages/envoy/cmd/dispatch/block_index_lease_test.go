@@ -38,8 +38,7 @@ const blockIndexLeaseNamespace int32 = 0x4C4F4F50
 // whose unlock failed, since what such a session holds is unknown).
 //
 // name is what every failure is about. wait bounds the wait for the lease, a hang guard on a wait
-// nothing healthy reaches; past it the test fails with the server's output (output). The wait
-// polls through waitForMemory, that is testwait, under the test's name (t.Name()). It is
+// nothing healthy reaches; past it the test fails with the server's output (output). It is
 // tryHoldBlockIndexLease for a caller on the test's goroutine, which ends the test on a failure.
 func holdBlockIndexLease(t *testing.T, leases duty.Leases, name string, wait time.Duration, output func() string) func() {
 	t.Helper()
@@ -63,8 +62,8 @@ func holdBlockIndexLease(t *testing.T, leases duty.Leases, name string, wait tim
 // memory window that holds the lease on a goroutine of its own (memoryServer.holdBlockIndexLease):
 // it answers an error in place of failing a test, and the call that gives the lease back answers
 // one too. ctx bounds the take of the connection and the wait; wait bounds the wait, past which it
-// answers a *blockIndexLeaseTimeout that holds what output answered then. The wait polls through
-// waitForMemory, that is testwait, under testName, and answers any other error it ends on as it is.
+// answers a *blockIndexLeaseTimeout that holds what output answered then, and it answers any other
+// error it ends on as it is.
 func tryHoldBlockIndexLease(ctx context.Context, testName string, leases duty.Leases, wait time.Duration, output func() string) (func() error, error) {
 	conn, err := leases.Acquire(ctx)
 	if err != nil {

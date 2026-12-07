@@ -158,9 +158,7 @@ type memoryServer struct {
 	// database is the harness's own handle on the database this server serves, which a measured
 	// window takes the block-index lease on (holdBlockIndexLease).
 	database *store.Store
-	// writer is a server startWriter started, at Go's default GOGC: it only brings a template to
-	// its state, so a measured window refuses it (refuseWriter).
-	writer bool
+	writer   bool
 
 	// The lifecycle lines describe this process from launch to its last signal.
 	pid       int
@@ -259,10 +257,7 @@ func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
 		// production shows at Go's default GOGC=100, where the collector lets the heap grow to
 		// twice the live set before it collects and an edit can raise resident memory by up to
 		// about twice what it holds. A test that needs another value sets GOGC in
-		// memoryHarness.env, which is appended after this and wins. A server that opens no
-		// measured window, a writer that only brings a template to its state, starts with
-		// startWriter at Go's default instead, whatever memoryHarness.env sets, and a measured
-		// window refuses such a server (refuseWriter).
+		// memoryHarness.env, which is appended after this and wins.
 		"GOGC=25",
 		// Every server collects and gives its free memory back to the system when it is sent
 		// SIGUSR1 (collectOnSignal), which start asks for before it reads the server's idle.
@@ -944,8 +939,7 @@ const blockIndexLeaseWait = 2 * time.Minute
 // holds it: a window that owes the index of what it just wrote leaves that work to a tick after
 // the lease is given back. It does not replace drainBeforeStart, which clears what was owed
 // before the server started, work the lease only postpones; the two together leave the window
-// clean. The test's wait bound (p.waitCtx) bounds the take, and blockIndexLeaseWait the wait,
-// which polls through waitForMemory, that is testwait, under the test's name (p.testName).
+// clean. The test's wait bound (p.waitCtx) bounds the take, and blockIndexLeaseWait the wait.
 func (p *memoryServer) holdBlockIndexLease() (func() error, error) {
 	return tryHoldBlockIndexLease(p.waitCtx, p.testName, p.database.Pool, blockIndexLeaseWait, p.outputTail)
 }

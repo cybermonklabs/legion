@@ -119,12 +119,12 @@ func TestAStoredHistoryCostsAColdReadOnlyTheDocumentItLeaves(t *testing.T) {
 			live: true,
 		},
 	}
-	// The parent builds every history's log, one after another, before any row starts: a row waits
-	// for its go test slot behind the other tests, so a build inside it ran late and its writes
-	// ended the run alone. The parent's own clone of each log is not used.
+	// The parent builds every history's log, one after another, before any row starts, because a
+	// row waits for its go test slot behind the other tests.
 	templates := make([]memoryTemplate[createdIssue], len(histories))
 	for index, history := range histories {
-		templates[index] = memorySnapshotFromSeed(t, "writes "+memorySnapshotRunKey(t), func(t *testing.T, memory *memoryHarness) createdIssue {
+		templates[index] = memorySnapshotFromSeed(t, "writes "+history.name+" "+memorySnapshotRunKey(t), func(t *testing.T, memory *memoryHarness) createdIssue {
+			t.Logf("building the log of the history %q", history.name)
 			writer := memory.startWriter(t)
 			issue := history.write(t, writer)
 			artifactID := issue.PrimaryArtifactID
