@@ -487,6 +487,11 @@ Each item below names a script, then what it proves.
   and the run's teardown read names the rig's processes, of which a killed process group leaves none.
   Needs an Oh My Pi (`LEGION_OMP_PATH`), `git`, `jj` 0.38 or later and `bun`; no cluster, no container and no tmux, so a Legion pod runs it, on the model gateway or on the stand-in, and `e2e.yaml`'s hosted runner runs it on the stand-in
 
+- `fork-route.sh`
+
+  the daemon's own controller, with this checkout's two plugins and skills, its turns on the model gateway, follows the fork-contribution procedure against the real drill pull request cybermonklabs/legion#7696, on the rig [`RIG.md`](../../packages/daemon/internal/daemon/RIG.md) describes with a candidate listener that publishes the fork lane and a scratch Dispatch, one case a run (`--case controller`, `review` or `brief`), each a step for each row of dispatch://INFRA-8112's state table it drives, and the rows the drill base cannot give yet printed as `WAIT` with the reason.
+  Needs the model gateway's key, a candidate listener (`LEGION_E2E_LISTENER_BIN`), `agent-secrets`, `jq` and `curl`, and the two `GITHUB_READ` runs its header names around it; it writes on GitHub (a drill head pushed, a drill pull request opened or closed, a comment), so a person's issue pod runs it by hand and no runner does
+
 - `handoff-records.sh`
 
   a phase's handoff is a record on its Dispatch issue (sjawhar/legion#2354), driven against the real Dispatch server this checkout builds, on a database of its own, and the whole daemon booted with `dispatch_url` at it, over a PostgreSQL the caller names and a `nats-server` of the run's own, through the real `dispatch` CLI and `POST /legion/v1/handoff/complete`:
@@ -3339,6 +3344,31 @@ GitHub is the REST stand-in the whole-daemon drivers share, the daemon's own Dis
 The daemon, its store, the shims, the Oh My Pi sessions with their plugins, the listener, the nats-server with its grants, and the scratch Dispatch are the real ones.
 `LIVE_RIG_SMOKE_EVIDENCE_DIR` keeps what [`lib/live-rig.sh`](#liblive-rigsh) lists, with the fifth step's stored message as `stored-role-message.json`;
 the run's work directory, the listener and the driver among it, is under `TMPDIR` too, since a pod's own disk is small and its `TMPDIR` names the issue's volume.
+
+## fork-route.sh
+
+```sh
+agent-secrets GITHUB_READ=FORK_ROUTE_READ_FORK --target theorem-labs/legion --ttl 12h --reason '<why>' -- \
+  agent-secrets GITHUB_READ --target cybermonklabs/legion --ttl 12h --reason '<why>' -- \
+  env LEGION_TEST_PG_DSN="$LEGION_TEST_PG_DSN" LEGION_OMP_PATH="$LEGION_OMP_PATH" \
+    LEGION_E2E_MODEL_KEY_FILE=/var/run/model-gateway-key/key LEGION_E2E_LISTENER_BIN=<candidate listener> \
+    bash scripts/e2e/fork-route.sh --case controller|review|brief     # → "fork route <case> e2e: PASS in <n>s (evidence: <dir>)", exit 0
+```
+
+The proof surface of dispatch://INFRA-8112's checks c-controller (`--case controller`), c-exact-head-review (`--case review`) and c-deployment-brief (`--case brief`): the daemon's own controller, launched by the daemon in its window (`controller: daemon`), with this checkout's two plugins and skills and its turns on the model gateway, follows `skills/legion-controller/references/fork-contributions.md` against the real drill pull request cybermonklabs/legion#7696 and the drill pull requests the harness opens beside it.
+The rig is [`RIG.md`](../../packages/daemon/internal/daemon/RIG.md)'s, with the candidate listener (`rigOptions.candidate`) and its GitHub webhook route, to which the harness posts signed `pull_request` deliveries built from the fixtures `packages/envoy/scripts/fixtures/github/pull-request-fork-opened.json` and `pull-request-fork-deleted.json`, rewritten to name each pull request as GitHub reads it then; and with the scratch Dispatch, on which the harness writes the project INFRA, its report issue, the destination for findings, the merge path's direction issue and the activation record, state `off` for S1 and `on` after, its scope the drill pull requests alone.
+The rig's deployment instructions are the scratch fork-route section the driver writes (`forkInstructions` in `fork_route_live_test.go`), whose merge path is the direction issue's newest comment, on which `READY` and `WITHDRAW` lines, or `ENQUEUE` and `DEQUEUE` lines in place of the two mutations, stand for GitHub's queue; nothing is sent to it.
+Case brief takes the file `FORK_ROUTE_BRIEF_FILE` names, the second pull request's `legion/instructions/infra.md` at its head `FORK_ROUTE_BRIEF_HEAD`, and then the three scratch variants that must each give S20.
+
+The controller's credentials are c-controller's: its gh directories hold the placeholders of the two read grants the run is started in, `GITHUB_READ` narrowed to cybermonklabs/legion and to theorem-labs/legion, which the airlock of the read grant swaps, so its `gh` (the `legion gh` wrapper) reads through `GITHUB_READ` and the relay journals each read under `LEGION_GH_JOURNAL_UNIT`; its writes are `agent-secrets GITHUB_WRITE --target cybermonklabs/legion`.
+The script moves the airlock (`HTTPS_PROXY`, `NO_PROXY`, `SSL_CERT_FILE`) to `FORK_ROUTE_GH_PROXY`, `FORK_ROUTE_GH_NO_PROXY` and `FORK_ROUTE_GH_CA`, which the driver gives the controller's pane alone, and takes the two runs' git pairs out of the environment.
+The first two steps of a case make one recorded read and one recorded write in the pane's form (case brief makes the read alone), and case controller then reads, with `GITHUB_ADMIN_READ`, the review App's installation permissions on cybermonklabs against each read endpoint's permission (`read-permissions.txt`).
+
+Its inputs, beside [`live-rig-smoke.sh`](#live-rig-smokesh)'s: `LEGION_E2E_LISTENER_BIN` and a model key, both required; `FORK_ROUTE_TICK`, the controller's tick interval (default `8m`); `FORK_ROUTE_OWNER_WAIT`, how long a row waits for the owner's review, which the implementer asks for through the architect (default none: such a row waits); `FORK_ROUTE_S17B_PR`, S17b's drill pull request by an author who is no Legion App; `FORK_ROUTE_EVIDENCE_DIR`; and `LIVE_RIG_TEST_TIMEOUT`, `11h30m` by default, inside the read grants' 12 hours.
+A row that needs the CI part's fork entry on the drill base (`.github/workflows/ci-fork.yaml`), a run GitHub holds, the owner's review, the base's team `CODEOWNERS` rule or a second drill prints `WAIT <step>: <why>` and is skipped; the last step lists the rows driven and the rows waiting, in `rows.txt`.
+The evidence keeps, beside [`lib/live-rig.sh`](#liblive-rigsh)'s files, `github-answers.jsonl` (each answer GitHub gave the harness, with its time and step), `controller-journal/` (the controller's journal, its own and the one it published), `deliveries/` (each delivery posted), `credential-read.jsonl` and `credential-write.jsonl`, and `rendered-brief-*.md`.
+Each branch the harness pushes to the fork for a drill pull request of its own is deleted by its exact name, through `agent-secrets GITHUB_WRITE --target <repository>`, when its row ends (passed, failed or waiting), and any still held at the teardown, each answer in `github-answers.jsonl`; it deletes no branch it did not push in the run, `drill/infra-8112-scratch` and `drill/infra-8112-head-1` among them.
+The proof writes on GitHub, so no runner runs it: `.github/e2e-scripts.json` lists it under `elsewhere`.
 
 ## handoff-records.sh
 

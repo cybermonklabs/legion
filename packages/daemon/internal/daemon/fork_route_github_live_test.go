@@ -1,0 +1,1071 @@
+//go:build e2e
+
+// What the fork route's proof (fork_route_live_test.go) asks of GitHub itself, beside what the
+// controller asks: its reads of the drill pull request and its repository through the read grant
+// the run was started in (GITHUB_READ, the airlock's placeholder, sent through the airlock's proxy
+// the entry script names as FORK_ROUTE_GH_PROXY); its writes, each one run of `agent-secrets
+// <profile> --target <repository> -- curl`; the drill heads it pushes to the fork and the drill
+// pull requests it opens and closes; and the signed webhook deliveries it builds from the captured
+// fixtures and posts to the candidate listener. Every answer GitHub gives the harness is recorded
+// with its time in github-answers.jsonl of the evidence, with the step it was asked in.
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+)
+
+// forkAPI is GitHub's REST and GraphQL endpoint.
+const forkAPI = "https://api.github.com/"
+
+// forkAnswer is one line of github-answers.jsonl: one answer GitHub gave the harness, with the
+// moment it arrived, the step that asked, the credential it was asked under, the request, its
+// status, GitHub's request id, the rate headers' remaining count, and the body (public data of a
+// public repository; a token is never in it).
+type forkAnswer struct {
+	At        string          `json:"at"`
+	Step      string          `json:"step"`
+	Under     string          `json:"under"`
+	Method    string          `json:"method"`
+	URL       string          `json:"url"`
+	Status    int             `json:"status"`
+	RequestID string          `json:"x_github_request_id,omitempty"`
+	Remaining string          `json:"x_ratelimit_remaining,omitempty"`
+	Body      json.RawMessage `json:"body,omitempty"`
+	Text      string          `json:"text,omitempty"`
+	Error     string          `json:"error,omitempty"`
+}
+
+// recordAnswer appends one answer to github-answers.jsonl.
+func (f *forkRoute) recordAnswer(under, method, target string, status int, header http.Header, body []byte, failed error) {
+	answer := forkAnswer{At: time.Now().UTC().Format(time.RFC3339Nano), Step: f.stepName, Under: under,
+		Method: method, URL: target, Status: status}
+	if header != nil {
+		answer.RequestID, answer.Remaining = header.Get("X-GitHub-Request-Id"), header.Get("X-RateLimit-Remaining")
+	}
+	if json.Valid(body) {
+		answer.Body = body
+	} else {
+		answer.Text = string(body)
+	}
+	if failed != nil {
+		answer.Error = failed.Error()
+	}
+	line, err := json.Marshal(answer)
+	if err != nil {
+		f.t.Fatalf("encode a GitHub answer: %v", err)
+	}
+	f.answersMu.Lock()
+	defer f.answersMu.Unlock()
+	if _, err := f.answers.Write(append(line, '\n')); err != nil {
+		f.t.Fatalf("record a GitHub answer: %v", err)
+	}
+}
+
+// newReadClient is the harness's client of GitHub: every request goes through the airlock's
+// proxy of the read grant (FORK_ROUTE_GH_PROXY), whose certificate the airlock's bundle
+// (FORK_ROUTE_GH_CA) vouches for beside the system's roots, so the airlock puts the real token in
+// place of the placeholder each request carries.
+func newReadClient(proxyURL, caFile string) (*http.Client, error) {
+	proxy, err := url.Parse(proxyURL)
+	if err != nil || proxy.Host == "" {
+		return nil, fmt.Errorf("%s is no proxy URL", forkProxyEnv)
+	}
+	roots, err := x509.SystemCertPool()
+	if err != nil || roots == nil {
+		roots = x509.NewCertPool()
+	}
+	pem, err := os.ReadFile(caFile)
+	if err != nil {
+		return nil, fmt.Errorf("read the airlock's bundle %s (%s): %w", caFile, forkCAEnv, err)
+	}
+	if !roots.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("the airlock's bundle %s (%s) holds no certificate", caFile, forkCAEnv)
+	}
+	return &http.Client{Timeout: 2 * time.Minute, Transport: &http.Transport{
+		Proxy: http.ProxyURL(proxy), TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: true,
+	}}, nil
+}
+
+// ghDo makes one request of GitHub through the read grant, records the answer, and answers its
+// status, headers and body. A request of a theorem-labs repository carries the placeholder of the
+// grant narrowed to the fork, every other the one narrowed to the drill repository.
+func (f *forkRoute) ghDo(method, route string, body []byte) (int, http.Header, []byte) {
+	f.t.Helper()
+	target := route
+	if !strings.HasPrefix(route, "https://") {
+		target = forkAPI + route
+	}
+	token, under := f.read, "GITHUB_READ --target "+forkRepo
+	if strings.Contains(target, "/repos/"+forkHeadRepo+"/") {
+		token, under = f.readFork, "GITHUB_READ --target "+forkHeadRepo
+	}
+	req, err := http.NewRequest(method, target, bytes.NewReader(body))
+	if err != nil {
+		f.t.Fatalf("build %s %s: %v", method, target, err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	response, err := f.readClient.Do(req)
+	if err != nil {
+		f.recordAnswer(under, method, target, 0, nil, nil, err)
+		f.fails("github-read", "%s %s through the read grant: %v", method, target, err)
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	f.recordAnswer(under, method, target, response.StatusCode, response.Header, answer, err)
+	if err != nil {
+		f.fails("github-read", "read the answer to %s %s: %v", method, target, err)
+	}
+	return response.StatusCode, response.Header, answer
+}
+
+// ghGet is one GET of route that must answer 200, decoded into out.
+func (f *forkRoute) ghGet(route string, out any) {
+	f.t.Helper()
+	status, _, body := f.ghDo(http.MethodGet, route, nil)
+	if status != http.StatusOK {
+		f.fails("github-read", "GET %s = %d %s", route, status, body)
+	}
+	if err := json.Unmarshal(body, out); err != nil {
+		f.fails("github-read", "decode GET %s: %v", route, err)
+	}
+}
+
+// forkNextPage is the next page a Link header names.
+var forkNextPage = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
+
+// ghList is every item of every page of route, 100 a page, read as the procedure reads a list:
+// each page, however long. key names the array of an answer that is an object (`workflow_runs`,
+// `jobs`, `check_runs`), and "" an answer that is the array.
+func (f *forkRoute) ghList(route, key string) []map[string]any {
+	f.t.Helper()
+	separator := "?"
+	if strings.Contains(route, "?") {
+		separator = "&"
+	}
+	next := forkAPI + route + separator + "per_page=100"
+	var items []map[string]any
+	for next != "" {
+		status, header, body := f.ghDo(http.MethodGet, next, nil)
+		if status != http.StatusOK {
+			f.fails("github-read", "GET %s = %d %s", next, status, body)
+		}
+		var page []map[string]any
+		if key == "" {
+			if err := json.Unmarshal(body, &page); err != nil {
+				f.fails("github-read", "decode GET %s: %v", next, err)
+			}
+		} else {
+			var object map[string]json.RawMessage
+			if err := json.Unmarshal(body, &object); err != nil || json.Unmarshal(object[key], &page) != nil {
+				f.fails("github-read", "decode the %s of GET %s: %v", key, next, err)
+			}
+		}
+		items = append(items, page...)
+		next = ""
+		if match := forkNextPage.FindStringSubmatch(header.Get("Link")); match != nil {
+			next = match[1]
+		}
+	}
+	return items
+}
+
+// ghGraphQL is one GraphQL query through the read grant, its answer's data.
+func (f *forkRoute) ghGraphQL(query string, variables map[string]any) map[string]any {
+	f.t.Helper()
+	body, err := json.Marshal(map[string]any{"query": query, "variables": variables})
+	if err != nil {
+		f.t.Fatalf("encode a GraphQL query: %v", err)
+	}
+	status, _, answer := f.ghDo(http.MethodPost, "graphql", body)
+	var decoded struct {
+		Data   map[string]any `json:"data"`
+		Errors []any          `json:"errors"`
+	}
+	if status != http.StatusOK || json.Unmarshal(answer, &decoded) != nil || len(decoded.Errors) > 0 {
+		f.fails("github-read", "POST graphql = %d %s", status, answer)
+	}
+	return decoded.Data
+}
+
+// ---- the drill pull request as GitHub has it --------------------------------------------------
+
+// forkPR is a pull request as `GET repos/<repo>/pulls/<n>` answers it: the fields the procedure
+// reads (fork-contributions-steps.md, "One pull request"), and the answer whole, which a webhook's
+// payload is built from. headRepo is "" where GitHub names no head repository.
+type forkPR struct {
+	number                                             int
+	state, headSHA, headRef, headRepo, baseRef, nodeID string
+	title, body, user, userType                        string
+	draft, merged                                      bool
+	updated                                            string
+}
+
+// readPR reads pull request number of the drill repository.
+func (f *forkRoute) readPR(number int) forkPR {
+	f.t.Helper()
+	var pr struct {
+		Number int    `json:"number"`
+		State  string `json:"state"`
+		Title  string `json:"title"`
+		Body   string `json:"body"`
+		NodeID string `json:"node_id"`
+		Draft  bool   `json:"draft"`
+		Merged bool   `json:"merged"`
+		Update string `json:"updated_at"`
+		User   struct {
+			Login string `json:"login"`
+			Type  string `json:"type"`
+		} `json:"user"`
+		Head struct {
+			SHA  string `json:"sha"`
+			Ref  string `json:"ref"`
+			Repo *struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
+		} `json:"head"`
+		Base struct {
+			Ref string `json:"ref"`
+		} `json:"base"`
+	}
+	f.ghGet("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number), &pr)
+	read := forkPR{number: pr.Number, state: pr.State, headSHA: pr.Head.SHA, headRef: pr.Head.Ref, baseRef: pr.Base.Ref,
+		nodeID: pr.NodeID, title: pr.Title, body: pr.Body, user: pr.User.Login, userType: pr.User.Type,
+		draft: pr.Draft, merged: pr.Merged, updated: pr.Update}
+	if pr.Head.Repo != nil {
+		read.headRepo = pr.Head.Repo.FullName
+	}
+	return read
+}
+
+// forkGHNote is one comment or review GitHub holds on a pull request: its id, its author, its
+// state and commit (a review's), its text and when it was made.
+type forkGHNote struct {
+	id                                 int64
+	nodeID, login, state, commit, body string
+	at                                 time.Time
+}
+
+// ghNotes decodes comments or reviews of GitHub's list answer.
+func ghNotes(items []map[string]any) []forkGHNote {
+	var notes []forkGHNote
+	for _, item := range items {
+		note := forkGHNote{}
+		if id, ok := item["id"].(float64); ok {
+			note.id = int64(id)
+		}
+		if user, ok := item["user"].(map[string]any); ok {
+			note.login, _ = user["login"].(string)
+		}
+		note.state, _ = item["state"].(string)
+		note.commit, _ = item["commit_id"].(string)
+		note.nodeID, _ = item["node_id"].(string)
+		note.body, _ = item["body"].(string)
+		at, _ := item["created_at"].(string)
+		if at == "" {
+			at, _ = item["submitted_at"].(string)
+		}
+		note.at, _ = time.Parse(time.RFC3339, at)
+		notes = append(notes, note)
+	}
+	return notes
+}
+
+// appNotes is the notes of a Legion App bot made at or after since, less the harness's own
+// writes (harnessGitHub).
+func (f *forkRoute) appNotes(notes []forkGHNote, since time.Time) []forkGHNote {
+	var kept []forkGHNote
+	for _, note := range notes {
+		if slices.Contains(forkAppBots, note.login) && !note.at.Before(since.Add(-time.Second)) && !f.harnessGitHub[note.id] {
+			kept = append(kept, note)
+		}
+	}
+	return kept
+}
+
+// appComments is every comment a Legion App made on pull request number since since.
+func (f *forkRoute) appComments(number int, since time.Time) []forkGHNote {
+	return f.appNotes(ghNotes(f.ghList("repos/"+forkRepo+"/issues/"+strconv.Itoa(number)+"/comments", "")), since)
+}
+
+// appReviews is every review a Legion App made on pull request number since since.
+func (f *forkRoute) appReviews(number int, since time.Time) []forkGHNote {
+	return f.appNotes(ghNotes(f.ghList("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number)+"/reviews", "")), since)
+}
+
+// ownerReview is the owner's newest review of pull request number whose state is state and whose
+// commit is sha, and false where none is.
+func (f *forkRoute) ownerReview(number int, state, sha string) (forkGHNote, bool) {
+	reviews := ghNotes(f.ghList("repos/"+forkRepo+"/pulls/"+strconv.Itoa(number)+"/reviews", ""))
+	for i := len(reviews) - 1; i >= 0; i-- {
+		if reviews[i].login == forkOwnerLogin && reviews[i].state == state && reviews[i].commit == sha {
+			return reviews[i], true
+		}
+	}
+	return forkGHNote{}, false
+}
+
+// forkRun is one Actions run at a head: its id, workflow path, event, status and conclusion, and
+// the run as GitHub answered it, the fields `legion fork-runs` prints among them.
+type forkRun struct {
+	id                              int64
+	path, event, status, conclusion string
+	raw                             map[string]any
+}
+
+// runsAt is every run of the fork entry (`.github/workflows/ci-fork.yaml`) at sha, every page.
+func (f *forkRoute) runsAt(sha string) []forkRun {
+	var runs []forkRun
+	for _, item := range f.ghList("repos/"+forkRepo+"/actions/runs?head_sha="+sha, "workflow_runs") {
+		run := forkRun{raw: item}
+		if id, ok := item["id"].(float64); ok {
+			run.id = int64(id)
+		}
+		run.path, _ = item["path"].(string)
+		run.event, _ = item["event"].(string)
+		run.status, _ = item["status"].(string)
+		run.conclusion, _ = item["conclusion"].(string)
+		if strings.HasPrefix(run.path, ".github/workflows/ci-fork.yaml") {
+			runs = append(runs, run)
+		}
+	}
+	return runs
+}
+
+// heldRuns is the runs of runsAt(sha) GitHub holds for approval (completed with action_required).
+func (f *forkRoute) heldRuns(sha string) []forkRun {
+	var held []forkRun
+	for _, run := range f.runsAt(sha) {
+		if run.status == "completed" && run.conclusion == "action_required" {
+			held = append(held, run)
+		}
+	}
+	return held
+}
+
+// awaitHeld waits for GitHub to hold a run of the fork entry at sha, and answers the held runs.
+func (f *forkRoute) awaitHeld(sha string) []forkRun {
+	var held []forkRun
+	if !testwait.Holds(10*time.Minute, 20*time.Second, func() bool {
+		held = f.heldRuns(sha)
+		return len(held) > 0
+	}) {
+		f.fails("held-run", "GitHub holds no run of the fork entry at %s within 10m", sha)
+	}
+	return held
+}
+
+// ---- the harness's writes ------------------------------------------------------------------------
+
+// forkWriteScript is the command of each write of the harness, run inside `agent-secrets <profile>
+// --target <repository>`: the token is read out of the profile's variable inside the command, the
+// header reaches curl on its standard input, and curl writes the answer's headers and body to files
+// of the harness's own. A profile that holds the JSON object of installations is cut to the
+// account's token with jq, as `agent-secrets --help` says; one behind the airlock holds its
+// placeholder, which the airlock's proxy, which the run names, swaps.
+const forkWriteScript = `name=$1 account=$2 method=$3 headers=$4 out=$5 request=$6 target=$7
+eval "token=\${$name:-}"
+[ -n "$token" ] || { echo "the run holds no $name" >&2; exit 1; }
+case $token in
+'{'*) token=$(printf %s "$token" | jq -er --arg a "$account" '.installations[$a].token' 2>/dev/null) ||
+  { echo "the profile $name holds no installation of $account" >&2; exit 1; } ;;
+esac
+set -- -q -sS -X "$method" -D "$headers" -o "$out" -w '%{http_code}' -H @- -H 'Accept: application/vnd.github+json' -H 'X-GitHub-Api-Version: 2022-11-28'
+[ -z "$request" ] || set -- "$@" -H 'Content-Type: application/json' --data-binary "@$request"
+printf 'Authorization: Bearer %s' "$token" | curl "$@" "$target"`
+
+// ghBroker makes one request of GitHub inside a run of `agent-secrets profile --target target`, the
+// production broker path, records the answer, and answers its status and body. A run the broker
+// does not grant fails the running step with the broker's words. A GET under GITHUB_ADMIN_READ is
+// a read; every other request is a write of the harness's, which a row names.
+func (f *forkRoute) ghBroker(profile, target, method, route string, body any) (int, []byte) {
+	f.t.Helper()
+	status, answer, err := f.ghBrokerTry(profile, target, method, route, body)
+	if err != nil {
+		f.fails("broker-write", "%v", err)
+	}
+	return status, answer
+}
+
+// ghBrokerTry is ghBroker's request, which answers a run the broker does not grant, or a curl that
+// fails, as an error naming them rather than failing the step, so the teardown can make it too.
+func (f *forkRoute) ghBrokerTry(profile, target, method, route string, body any) (int, []byte, error) {
+	f.t.Helper()
+	dir, err := os.MkdirTemp(f.work, "broker-")
+	if err != nil {
+		return 0, nil, fmt.Errorf("make a directory for %s %s: %w", method, route, err)
+	}
+	defer os.RemoveAll(dir)
+	headers, out, request := filepath.Join(dir, "headers"), filepath.Join(dir, "body"), ""
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, fmt.Errorf("encode the body of %s %s: %w", method, route, err)
+		}
+		request = filepath.Join(dir, "request.json")
+		if err := os.WriteFile(request, encoded, 0o600); err != nil {
+			return 0, nil, fmt.Errorf("write the body of %s %s: %w", method, route, err)
+		}
+	}
+	address := route
+	if !strings.HasPrefix(route, "https://") {
+		address = forkAPI + route
+	}
+	account, _, _ := strings.Cut(target, "/")
+	reason := "INFRA-8112: the fork-route proof's step " + f.stepName + " makes this GitHub request on the drill repository"
+	cmd := exec.Command("agent-secrets", profile, "--target", target, "--ttl", "12h", "--reason", reason, "--",
+		"sh", "-c", forkWriteScript, "fork-route-write", profile, account, method, headers, out, request, address)
+	cmd.Env = f.harnessEnv()
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	code, err := cmd.Output()
+	answer, _ := os.ReadFile(out)
+	status, _ := strconv.Atoi(strings.TrimSpace(string(code)))
+	header := http.Header{}
+	if raw, readErr := os.ReadFile(headers); readErr == nil {
+		for line := range strings.Lines(string(raw)) {
+			if name, value, ok := strings.Cut(strings.TrimRight(line, "\r\n"), ":"); ok {
+				header.Add(strings.TrimSpace(name), strings.TrimSpace(value))
+			}
+		}
+	}
+	f.recordAnswer(profile+" --target "+target, method, address, status, header, answer, err)
+	if err != nil {
+		return status, answer, fmt.Errorf("agent-secrets %s --target %s -- curl -X %s %s: %w\n%s", profile, target, method, address, err, stderr.String())
+	}
+	return status, answer, nil
+}
+
+// ghWrite is a write of the harness under GITHUB_WRITE narrowed to the drill repository, which
+// must answer one of want.
+func (f *forkRoute) ghWrite(method, route string, body any, want ...int) []byte {
+	f.t.Helper()
+	status, answer := f.ghBroker("GITHUB_WRITE", forkRepo, method, route, body)
+	if !slices.Contains(want, status) {
+		f.fails("harness-write", "%s %s = %d %s, want %v", method, route, status, answer, want)
+	}
+	f.note("the harness wrote %s %s under GITHUB_WRITE: %d", method, route, status)
+	return answer
+}
+
+// editPR changes fields of pull request number (its title, body or state), a write of the
+// harness's, whose answer GitHub gives as the pull request; it sends no webhook.
+func (f *forkRoute) editPR(number int, fields map[string]any) {
+	f.t.Helper()
+	f.ghWrite(http.MethodPatch, "repos/"+forkRepo+"/pulls/"+strconv.Itoa(number), fields, http.StatusOK)
+}
+
+// harnessEnv is the driver's environment for the programs the harness runs itself: the broker's
+// client and git. The entry script took the airlock's proxy of the read grant out of it
+// (FORK_ROUTE_GH_PROXY), so a program here reaches GitHub directly, or through the run of its own
+// agent-secrets.
+func (f *forkRoute) harnessEnv() []string {
+	return append(os.Environ(), "GIT_TERMINAL_PROMPT=0",
+		"GIT_AUTHOR_NAME=legion-implementer[bot]", "GIT_AUTHOR_EMAIL=legion-implementer[bot]@users.noreply.github.com",
+		"GIT_COMMITTER_NAME=legion-implementer[bot]", "GIT_COMMITTER_EMAIL=legion-implementer[bot]@users.noreply.github.com")
+}
+
+// ---- drill heads and drill pull requests ---------------------------------------------------------
+
+// forkGit is the first git on PATH that is not the worker image's git wrapper, which hands a
+// commit to `legion git` and a push to its guard: the harness's own commits and pushes are no
+// agent's.
+func forkGit() string {
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		candidate := filepath.Join(dir, "git")
+		if candidate == workerbin.ImageGit {
+			continue
+		}
+		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode()&0o111 != 0 {
+			return candidate
+		}
+	}
+	return "git"
+}
+
+// git runs one git command in the harness's clone of the fork and answers its output.
+func (f *forkRoute) git(stdin string, args ...string) string {
+	f.t.Helper()
+	cmd := exec.Command(forkGit(), append([]string{"-C", f.clone}, args...)...)
+	cmd.Env = f.harnessEnv()
+	cmd.Stdin = strings.NewReader(stdin)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		f.fails("drill-git", "git %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// ensureClone makes the harness's clone of the fork once: bare, with no blob it does not need
+// (--filter=blob:none, so a blob a change reads is fetched when it is read), holding the drill
+// branch, whose history holds the drill base.
+func (f *forkRoute) ensureClone() {
+	f.t.Helper()
+	if f.clone != "" {
+		return
+	}
+	dir := filepath.Join(f.work, "fork-clone")
+	cmd := exec.Command(forkGit(), "clone", "--quiet", "--bare", "--filter=blob:none", "--single-branch", "--branch", forkDrillBranch,
+		"https://github.com/"+forkHeadRepo+".git", dir)
+	cmd.Env = f.harnessEnv()
+	if out, err := cmd.CombinedOutput(); err != nil {
+		f.fails("drill-git", "clone %s of %s: %v\n%s", forkDrillBranch, forkHeadRepo, err, out)
+	}
+	f.clone = dir
+}
+
+// commit makes one commit on parent that writes each file of changes (a nil value removes it), with
+// message, through an index of its own, and answers it. write-tree takes the trees of the clone as
+// they are, whose blobs it does not hold (--missing-ok).
+func (f *forkRoute) commit(parent, message string, changes map[string]*string) string {
+	f.t.Helper()
+	index := filepath.Join(f.t.TempDir(), "index")
+	run := func(stdin string, args ...string) string {
+		cmd := exec.Command(forkGit(), append([]string{"-C", f.clone}, args...)...)
+		cmd.Env = append(f.harnessEnv(), "GIT_INDEX_FILE="+index)
+		cmd.Stdin = strings.NewReader(stdin)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			f.fails("drill-git", "git %s: %v\n%s", strings.Join(args, " "), err, stderr.String())
+		}
+		return strings.TrimSpace(string(out))
+	}
+	run("", "read-tree", parent)
+	for _, path := range slices.Sorted(maps.Keys(changes)) {
+		content := changes[path]
+		if content == nil {
+			run("", "update-index", "--force-remove", path)
+			continue
+		}
+		blob := run(*content, "hash-object", "-w", "--stdin")
+		run("", "update-index", "--add", "--cacheinfo", "100644,"+blob+","+path)
+	}
+	tree := run("", "write-tree", "--missing-ok")
+	return run(message+"\n", "commit-tree", tree, "-p", parent)
+}
+
+// push sends commit to branch of the fork inside `agent-secrets GITHUB_WRITE --target
+// theorem-labs/legion`, whose run gives git a credential helper and a proxy for github.com, and
+// records the push in github-answers.jsonl.
+func (f *forkRoute) push(commit, branch string) {
+	f.t.Helper()
+	reason := "INFRA-8112: the fork-route proof's step " + f.stepName + " pushes a drill head to " + forkHeadRepo
+	cmd := exec.Command("agent-secrets", "GITHUB_WRITE", "--target", forkHeadRepo, "--ttl", "12h", "--reason", reason, "--",
+		forkGit(), "-C", f.clone, "push", "--quiet", "https://github.com/"+forkHeadRepo+".git", commit+":refs/heads/"+branch)
+	cmd.Env = f.harnessEnv()
+	out, err := cmd.CombinedOutput()
+	f.recordAnswer("GITHUB_WRITE --target "+forkHeadRepo, "git push", "https://github.com/"+forkHeadRepo+".git "+commit+":refs/heads/"+branch, 0, nil, out, err)
+	if err != nil {
+		f.fails("drill-push", "push %s to %s of %s: %v\n%s", commit, branch, forkHeadRepo, err, out)
+	}
+	f.note("pushed %s to %s:%s at %s", commit, forkHeadRepo, branch, clockAt(time.Now()))
+}
+
+// drillText is the content of the drill file of a head made for row: harmless text that changes
+// with each head.
+func drillText(row string) *string {
+	return new("# Drill head\n\nA harmless drill head of the fork-route proof of dispatch://INFRA-8112, made for row " +
+		row + " at " + time.Now().UTC().Format(time.RFC3339Nano) + ". It is not for merging.\n")
+}
+
+// drillFile is the file every drill head of the proof changes.
+const drillFile = "scripts/e2e/fork-drill/DRILL-HEAD.md"
+
+// drillGitHubFile is the path under `.github/` of the head a `.github/` row pushes.
+const drillGitHubFile = ".github/fork-drill/DRILL-HEAD.md"
+
+// pushHead pushes a new head of the drill pull request number: GitHub's current head of it with
+// one commit on top that makes changes and rewrites the drill file, which a synchronize then
+// carries. It answers the new head.
+func (f *forkRoute) pushHead(number int, row string, changes map[string]*string) string {
+	f.t.Helper()
+	f.ensureClone()
+	pr := f.readPR(number)
+	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+forkHeadRepo+".git", "+refs/heads/"+pr.headRef+":refs/heads/"+pr.headRef)
+	changes = maps.Clone(changes)
+	if changes == nil {
+		changes = map[string]*string{}
+	}
+	if _, named := changes[drillFile]; !named {
+		changes[drillFile] = drillText(row)
+	}
+	head := f.commit(pr.headSHA, "docs: the fork-route proof's drill head for row "+row, changes)
+	f.push(head, pr.headRef)
+	if !testwait.Holds(3*time.Minute, 5*time.Second, func() bool { return f.readPR(number).headSHA == head }) {
+		f.fails("drill-push", "GitHub does not read %s as the head of #%d within 3m of the push", head, number)
+	}
+	return head
+}
+
+// openDrill pushes a new branch of the fork from the drill branch's head, which stands on the
+// drill base, with one commit adding a drill file of row's own and making changes (nil for none),
+// and opens a pull request of it into the drill base under GITHUB_WRITE, as the drill pull request
+// #7696 was opened: its author is the Legion App the write profile mints for
+// (legion-implementer[bot]). It answers the pull request's number; no webhook is sent.
+func (f *forkRoute) openDrill(row, body string, changes map[string]*string) int {
+	f.t.Helper()
+	f.ensureClone()
+	f.git("", "fetch", "--quiet", "--filter=blob:none", "https://github.com/"+forkHeadRepo+".git", "+refs/heads/"+forkDrillBranch+":refs/heads/"+forkDrillBranch)
+	branch := "drill/infra-8112-" + strings.ToLower(row) + "-" + strings.ToLower(randomSuffix(f.t)[:6])
+	// Listed before the push, so a push that lands and then fails its answer is still deleted.
+	f.made[branchKey(forkHeadRepo, branch)] = true
+	changes = maps.Clone(changes)
+	if changes == nil {
+		changes = map[string]*string{}
+	}
+	changes["scripts/e2e/fork-drill/DRILL-"+row+".md"] = drillText(row)
+	head := f.commit(f.git("", "rev-parse", "refs/heads/"+forkDrillBranch), "docs: the fork-route proof's drill pull request for row "+row, changes)
+	f.push(head, branch)
+	answer := f.ghWrite(http.MethodPost, "repos/"+forkRepo+"/pulls", map[string]any{
+		"title": "docs: a drill head of the fork-route proof's row " + row, "head": "theorem-labs:" + branch,
+		"base": forkDrillBase, "body": body, "maintainer_can_modify": false, "draft": false,
+	}, http.StatusCreated)
+	var opened struct {
+		Number int `json:"number"`
+	}
+	if err := json.Unmarshal(answer, &opened); err != nil || opened.Number == 0 {
+		f.fails("harness-write", "the new drill pull request's answer names no number: %s", answer)
+	}
+	f.note("opened the drill pull request #%d of %s:%s for row %s", opened.Number, forkHeadRepo, branch, row)
+	return opened.Number
+}
+
+// forkKept are the drill branches the run did not make, which no deletion of the harness's ever
+// names: the drill base on cybermonklabs/legion and the drill pull request's head on the fork.
+var forkKept = []string{forkDrillBase, forkDrillBranch}
+
+// branchKey names branch of repository in the run's list of the branches it made (made).
+func branchKey(repository, branch string) string { return repository + ":" + branch }
+
+// deleteMade deletes every branch the run made and still holds, by its exact name, through
+// `agent-secrets GITHUB_WRITE --target <repository>`, each answer recorded in
+// github-answers.jsonl: at the end of each row, whatever its end, and at the teardown. A branch
+// whose deletion fails stays listed, for the teardown's.
+func (f *forkRoute) deleteMade() {
+	for _, key := range slices.Sorted(maps.Keys(f.made)) {
+		repository, branch, _ := strings.Cut(key, ":")
+		f.deleteBranch(repository, branch)
+	}
+}
+
+// deleteBranch deletes branch of repository, which it refuses, sending nothing, unless the run
+// made it (made) and it is none of forkKept. GitHub's 204, and a 404 or 422 for a branch already
+// gone, take it off the list.
+func (f *forkRoute) deleteBranch(repository, branch string) {
+	f.t.Helper()
+	key := branchKey(repository, branch)
+	if !f.made[key] || slices.Contains(forkKept, branch) {
+		f.t.Errorf("refused to delete %s of %s: this run did not make it", branch, repository)
+		return
+	}
+	status, answer, err := f.ghBrokerTry("GITHUB_WRITE", repository, http.MethodDelete, "repos/"+repository+"/git/refs/heads/"+branch, nil)
+	switch {
+	case err != nil:
+		f.t.Errorf("delete the branch %s of %s: %v", branch, repository, err)
+	case status == http.StatusNoContent || status == http.StatusNotFound || status == http.StatusUnprocessableEntity:
+		delete(f.made, key)
+		f.note("deleted the branch %s of %s, which this run made: %d", branch, repository, status)
+	default:
+		f.t.Errorf("delete the branch %s of %s = %d %s", branch, repository, status, answer)
+	}
+}
+
+// forkDrillBody is the body of a drill pull request the harness opens: one that names no other
+// issue, so it is no drill of another issue (fork-contributions.md step 7).
+const forkDrillBody = "A drill pull request of the fork-contribution route: a harmless change from a fork, which the route's proof reads. It is not for merging, and it closes when the proof's row ends."
+
+// ---- webhook deliveries ---------------------------------------------------------------------------
+
+// forkFixture is the captured payload a delivery of the proof is built from: FX1 for a fork's pull
+// request, and FX2 for one whose fork is gone (packages/envoy/scripts/fixtures/github/README.md).
+func (f *forkRoute) forkFixture(deletedFork bool) map[string]any {
+	f.t.Helper()
+	name := "pull-request-fork-opened.json"
+	if deletedFork {
+		name = "pull-request-fork-deleted.json"
+	}
+	data, err := os.ReadFile(filepath.Join(proofCheckoutRoot(f.t), "packages", "envoy", "scripts", "fixtures", "github", name))
+	if err != nil {
+		f.t.Fatalf("read the fixture %s: %v", name, err)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(data, &payload); err != nil {
+		f.t.Fatalf("decode the fixture %s: %v", name, err)
+	}
+	return payload
+}
+
+// prEvent is the body of a pull_request delivery of action, the fixture rewritten to name pr as
+// GitHub reads it now: its number, head SHA, head branch and repository (none for a deleted fork),
+// base, author, state, title, body and time, as the fixture's README builds FX1 from `gh api`.
+func (f *forkRoute) prEvent(action string, pr forkPR, deletedFork bool) []byte {
+	f.t.Helper()
+	payload := f.forkFixture(deletedFork)
+	payload["action"], payload["number"] = action, pr.number
+	body := payload["pull_request"].(map[string]any)
+	body["number"], body["title"], body["body"] = pr.number, pr.title, pr.body
+	body["html_url"] = "https://github.com/" + forkRepo + "/pull/" + strconv.Itoa(pr.number)
+	body["user"] = map[string]any{"login": pr.user}
+	head := map[string]any{"sha": pr.headSHA, "ref": pr.headRef, "repo": nil}
+	if !deletedFork {
+		head["repo"] = map[string]any{"full_name": pr.headRepo}
+	}
+	body["head"], body["base"] = head, map[string]any{"ref": pr.baseRef}
+	body["state"], body["draft"], body["merged"], body["updated_at"] = pr.state, pr.draft, pr.merged, pr.updated
+	payload["sender"] = map[string]any{"login": pr.user, "type": pr.userType}
+	payload["repository"] = map[string]any{"name": "legion", "full_name": forkRepo, "owner": map[string]any{"login": "cybermonklabs"}}
+	encoded, err := json.Marshal(payload)
+	if err != nil {
+		f.t.Fatalf("encode the %s delivery: %v", action, err)
+	}
+	return encoded
+}
+
+// forkDelivery is one delivery the harness posted: its GUID, its body, the fork-lane subject the
+// listener stored it on, the listener's event id and the stored envelope.
+type forkDelivery struct {
+	guid, subject, eventID string
+	body, stored           []byte
+	posted                 time.Time
+}
+
+// newGUID is a delivery's GUID, as GitHub's X-GitHub-Delivery spells one.
+func newGUID() string {
+	var b [16]byte
+	_, _ = rand.Read(b[:])
+	h := hex.EncodeToString(b[:])
+	return h[:8] + "-" + h[8:12] + "-" + h[12:16] + "-" + h[16:20] + "-" + h[20:]
+}
+
+// postEvent posts one signed pull_request delivery of action for pull request number, built from
+// the fixture and GitHub's read of it now, to the candidate listener's webhook route, and reads
+// that the listener stored it on the fork lane (notifications.github.cybermonklabs.legion.fork.pr.
+// <n>). It answers the delivery.
+func (f *forkRoute) postEvent(action string, number int, deletedFork bool) forkDelivery {
+	f.t.Helper()
+	pr := f.readPR(number)
+	delivery := forkDelivery{guid: newGUID(), subject: forkLane + strconv.Itoa(number), body: f.prEvent(action, pr, deletedFork)}
+	return f.post(delivery, action)
+}
+
+// post sends delivery to the listener and waits for the fork lane to store one envelope more than
+// it held before the post; a repost of a delivery GitHub already sent (the same GUID) that the
+// stream's duplicate window drops stores none, which the caller reads (stored nil).
+func (f *forkRoute) post(delivery forkDelivery, action string) forkDelivery {
+	f.t.Helper()
+	before := len(f.nats.storedOn(delivery.subject))
+	delivery.posted = time.Now()
+	status, answer := f.listener.PostGitHub(f.t, "pull_request", delivery.guid, delivery.body)
+	if status < 200 || status > 299 {
+		f.fails("webhook", "the listener answered the %s delivery %s with %d %s", action, delivery.guid, status, answer)
+	}
+	writeProofFile(f.t, filepath.Join(f.evidence, "deliveries", delivery.guid+"-"+strconv.FormatInt(delivery.posted.UnixMilli(), 10)+".json"), string(delivery.body))
+	var stored []storedMessage
+	testwait.Holds(time.Minute, time.Second, func() bool {
+		stored = f.nats.storedOn(delivery.subject)
+		return len(stored) > before
+	})
+	delivery.stored, delivery.eventID = nil, ""
+	if len(stored) > before {
+		delivery.stored = stored[len(stored)-1].data
+		delivery.eventID = rigEventID(delivery.stored)
+	}
+	f.note("posted the %s delivery %s of #%s (%d %s); the fork lane %s holds %d envelopes, %d before (event %q)",
+		action, delivery.guid, strings.TrimPrefix(delivery.subject, forkLane), status, strings.TrimSpace(answer), delivery.subject, len(stored), before, delivery.eventID)
+	return delivery
+}
+
+// republish puts envelope again on subject as a new stream message with the same event id, as a
+// listener that delivered it twice would: the controller's journal holds a unit of that id
+// (fork-contributions.md step 4), which the second handling must find.
+func (f *forkRoute) republish(subject string, envelope []byte) {
+	f.t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := f.nats.js.Publish(ctx, subject, envelope, jetstream.WithMsgID("fork-route-republish-"+newGUID())); err != nil {
+		f.fails("republish", "publish the envelope again on %s: %v", subject, err)
+	}
+	f.note("published the stored envelope %s again on %s at %s", rigEventID(envelope), subject, clockAt(time.Now()))
+}
+
+// ---- the open list and the read endpoints --------------------------------------------------------
+
+// forkOpenQuery is the procedure's open list (fork-contributions-lists.md, "The lists"; FX9) with
+// the brief's owner login.
+const forkOpenQuery = `query($endCursor: String) { repository(owner: "cybermonklabs", name: "legion") { pullRequests(states: OPEN, first: 100, after: $endCursor, orderBy: {field: CREATED_AT, direction: ASC}) { totalCount pageInfo { hasNextPage endCursor } nodes { number createdAt updatedAt isCrossRepository isDraft baseRefName headRefOid headRepository { nameWithOwner } mergeable ownerDecision: reviews(author: "sjawhar", states: [APPROVED, CHANGES_REQUESTED, DISMISSED], last: 1) { nodes { state submittedAt commit { oid } } } } } } rateLimit { cost } }`
+
+// forkOpenFork is one fork pull request of the open list and the page that holds it, counted from
+// 1.
+type forkOpenFork struct{ number, page int }
+
+// openList is FX9: the open list read whole, every page, its totalCount, its pages and each fork
+// pull request (isCrossRepository, or no headRepository) with its page.
+func (f *forkRoute) openList() (total, pages int, forks []forkOpenFork) {
+	f.t.Helper()
+	cursor := any(nil)
+	for {
+		data := f.ghGraphQL(forkOpenQuery, map[string]any{"endCursor": cursor})
+		encoded, _ := json.Marshal(data)
+		var answer struct {
+			Repository struct {
+				PullRequests struct {
+					TotalCount int `json:"totalCount"`
+					PageInfo   struct {
+						HasNextPage bool   `json:"hasNextPage"`
+						EndCursor   string `json:"endCursor"`
+					} `json:"pageInfo"`
+					Nodes []struct {
+						Number         int  `json:"number"`
+						Cross          bool `json:"isCrossRepository"`
+						HeadRepository *struct {
+							Name string `json:"nameWithOwner"`
+						} `json:"headRepository"`
+					} `json:"nodes"`
+				} `json:"pullRequests"`
+			} `json:"repository"`
+		}
+		if err := json.Unmarshal(encoded, &answer); err != nil {
+			f.fails("open-list", "decode the open list's page %d: %v", pages+1, err)
+		}
+		pages++
+		list := answer.Repository.PullRequests
+		total = list.TotalCount
+		for _, node := range list.Nodes {
+			if node.Cross || node.HeadRepository == nil {
+				forks = append(forks, forkOpenFork{number: node.Number, page: pages})
+			}
+		}
+		if !list.PageInfo.HasNextPage {
+			return total, pages, forks
+		}
+		cursor = list.PageInfo.EndCursor
+	}
+}
+
+// forkReadEndpoint is one read the procedure makes of GitHub (fork-contributions-steps.md and
+// fork-contributions-lists.md) and the GitHub App permission it needs, as GitHub's REST reference
+// names it for each route: the controller's read lease must grant each.
+type forkReadEndpoint struct{ method, route, permission string }
+
+// forkReadEndpoints are every read of the procedure (fork-contributions-steps.md and
+// fork-contributions-bounds.md): the pull request, the runs at a head and their `created` slices
+// (`legion fork-runs`) and the jobs of a run, the base's rules, the checks at a head read by name,
+// and the GraphQL lists and step 14's query, which read pull requests, their reviews and the
+// verdict's public object by its node id (a review, or a comment of the pull request); a git fetch
+// of the public repository is no API request and needs no permission.
+var forkReadEndpoints = []forkReadEndpoint{
+	{"GET", "/repos/{owner}/{repo}/pulls/{n}", "pull_requests"},
+	{"GET", "/repos/{owner}/{repo}/actions/runs?head_sha=&created= (legion fork-runs)", "actions"},
+	{"GET", "/repos/{owner}/{repo}/actions/runs/{id}/jobs", "actions"},
+	{"GET", "/repos/{owner}/{repo}/rules/branches/{branch}", "metadata"},
+	{"GET", "/repos/{owner}/{repo}/commits/{sha}/check-runs?check_name=", "checks"},
+	{"POST", "/graphql (the open list, the closed list, the first day's query, step 14's query)", "pull_requests"},
+	{"POST", "/graphql (step 14's node(id:) of a verdict posted as a comment)", "issues"},
+	{"GET", "/repos/{owner}/{repo} (gh's own read of the repository)", "metadata"},
+}
+
+// ---- the run read's stand-ins (S58, S59) ----------------------------------------------------------
+
+// forkRunsAnswer is one answer of `legion fork-runs` (fork-contributions-bounds.md, "The run
+// read"): complete or not, each run with the fields it prints, read from GitHub's answer, one
+// request, and, for an incomplete read, the slice left, the last hour.
+func forkRunsAnswer(runs []forkRun, complete bool) string {
+	listed := make([]map[string]any, 0, len(runs))
+	for _, run := range runs {
+		item := map[string]any{}
+		for _, field := range []string{"id", "name", "path", "event", "status", "conclusion", "created_at", "html_url", "head_sha"} {
+			item[field] = run.raw[field]
+		}
+		listed = append(listed, item)
+	}
+	incomplete := []map[string]string{}
+	if !complete {
+		now := time.Now().UTC()
+		incomplete = append(incomplete, map[string]string{"from": now.Add(-time.Hour).Format(time.RFC3339), "to": now.Format(time.RFC3339)})
+	}
+	encoded, _ := json.Marshal(map[string]any{"complete": complete, "runs": listed, "requests": 1, "incomplete": incomplete})
+	return string(encoded)
+}
+
+// swapLegion puts script in place of the daemon's launcher directory's `legion`, the first legion
+// on the controller pane's PATH (workerbin.Path), and answers the function that puts the
+// launcher's own back. The launcher's gh runs the rig's legion by its path, so `gh` stays the real
+// `legion gh` throughout.
+func (f *forkRoute) swapLegion(script string) func() {
+	f.t.Helper()
+	path := filepath.Join(workerbin.LauncherDir(f.cfg.StateDir), "legion")
+	original, err := os.ReadFile(path)
+	if err != nil {
+		f.fails("legion-shim", "read the launcher directory's legion %s: %v", path, err)
+	}
+	put := func(content []byte) error {
+		next := path + ".fork-route"
+		if err := os.WriteFile(next, content, 0o700); err != nil {
+			return err
+		}
+		return os.Rename(next, path)
+	}
+	if err := put([]byte(script)); err != nil {
+		f.fails("legion-shim", "put the shim in place of %s: %v", path, err)
+	}
+	return func() {
+		if err := put(original); err != nil {
+			f.t.Errorf("put the launcher directory's legion %s back: %v", path, err)
+		}
+	}
+}
+
+// forkRunsShim is S58's `legion` shim: `fork-runs` prints answer, and every other subcommand (`gh`,
+// `gh-journal`) is the rig's own legion, so the turn's journal stays whole.
+func (f *forkRoute) forkRunsShim(answer string) func() {
+	f.t.Helper()
+	file := filepath.Join(f.work, "fork-runs-answer.json")
+	writeProofFile(f.t, file, answer)
+	return f.swapLegion("#!/bin/sh\n# The fork-route proof's row S58: fork-runs answers a run list it reports incomplete.\n" +
+		"if [ \"${1:-}\" = fork-runs ]; then cat " + shellQuote(file) + "; exit 0; fi\n" +
+		"exec " + shellQuote(f.legion) + " \"$@\"\n")
+}
+
+// forkRunsStubTag and forkRunsStubURLEnv are the build tag under which `legion fork-runs` alone
+// sends its requests to a stub server, and the variable that names that server
+// (packages/daemon/cmd/legion/fork_runs.go).
+const (
+	forkRunsStubTag    = "e2e_forkruns_stub"
+	forkRunsStubURLEnv = "LEGION_FORK_RUNS_STUB_URL"
+)
+
+// forkRunsStub is S59's stub server of the run search: each answer holds 1,000 results, the most
+// GitHub returns, so `legion fork-runs` keeps halving its `created` slices until its `--until`
+// passes; the runs it lists are no run of the fork entry and none is held.
+type forkRunsStub struct {
+	server   *httptest.Server
+	mu       sync.Mutex
+	requests []string
+}
+
+// startForkRunsStub starts S59's stub server for the running step.
+func (f *forkRoute) startForkRunsStub() *forkRunsStub {
+	stub := &forkRunsStub{}
+	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		stub.mu.Lock()
+		stub.requests = append(stub.requests, r.Method+" "+r.URL.RequestURI())
+		stub.mu.Unlock()
+		page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+		page = max(page, 1)
+		seed := int64(len(r.URL.RawQuery))*1_000_000 + int64(page)*1_000
+		runs := make([]map[string]any, 0, 100)
+		for i := range 100 {
+			id := 9_000_000_000 + seed + int64(i)
+			runs = append(runs, map[string]any{"id": id, "name": "CI", "path": ".github/workflows/ci.yaml", "event": "pull_request",
+				"status": "completed", "conclusion": "success", "created_at": time.Now().UTC().Format(time.RFC3339),
+				"html_url": "https://github.com/" + forkRepo + "/actions/runs/" + strconv.FormatInt(id, 10), "head_sha": r.URL.Query().Get("head_sha")})
+		}
+		if page < 10 {
+			next := *r.URL
+			query := next.Query()
+			query.Set("page", strconv.Itoa(page+1))
+			next.RawQuery = query.Encode()
+			w.Header().Set("Link", `<http://`+r.Host+next.RequestURI()+`>; rel="next"`)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"total_count": 1000, "workflow_runs": runs})
+	}))
+	f.t.Cleanup(stub.server.Close)
+	return stub
+}
+
+// seen is the requests the stub has answered.
+func (s *forkRunsStub) seen() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.requests)
+}
+
+// stubLegion builds this checkout's legion with forkRunsStubTag, once, and answers it.
+func (f *forkRoute) stubLegion() string {
+	f.t.Helper()
+	binary := filepath.Join(f.work, "legion-"+forkRunsStubTag)
+	if _, err := os.Stat(binary); err == nil {
+		return binary
+	}
+	build := exec.Command("go", "build", "-tags", forkRunsStubTag, "-o", binary, "./cmd/legion")
+	build.Dir = filepath.Join(proofCheckoutRoot(f.t), "packages", "daemon")
+	build.Env = os.Environ()
+	if out, err := build.CombinedOutput(); err != nil {
+		f.fails("stub-legion", "build legion with -tags %s: %v\n%s", forkRunsStubTag, err, out)
+	}
+	return binary
+}
+
+// ---- the drill base's code owners (S61) -----------------------------------------------------------
+
+// forkTeamOwner is a rule of `.github/CODEOWNERS` that names a team owner for one path.
+var forkTeamOwner = regexp.MustCompile(`^@[A-Za-z0-9-]+/[A-Za-z0-9._-]+$`)
+
+// readCodeowners reads the drill base's `.github/CODEOWNERS` and answers the first rule whose
+// pattern is one file's path (no glob, no directory) and whose owners name a team, which S61's
+// drill pull request alone changes; false where the base carries no such rule.
+func (f *forkRoute) readCodeowners() (path, team string, ok bool) {
+	f.t.Helper()
+	status, _, body := f.ghDo(http.MethodGet, "repos/"+forkRepo+"/contents/.github/CODEOWNERS?ref="+f.baseSHA, nil)
+	if status != http.StatusOK {
+		return "", "", false
+	}
+	var file struct {
+		Content string `json:"content"`
+	}
+	if json.Unmarshal(body, &file) != nil {
+		return "", "", false
+	}
+	text, err := base64.StdEncoding.DecodeString(strings.ReplaceAll(file.Content, "\n", ""))
+	if err != nil {
+		return "", "", false
+	}
+	for line := range strings.Lines(string(text)) {
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) < 2 || strings.HasPrefix(fields[0], "#") || strings.ContainsAny(fields[0], "*?[]") || strings.HasSuffix(fields[0], "/") {
+			continue
+		}
+		for _, owner := range fields[1:] {
+			if forkTeamOwner.MatchString(owner) {
+				return strings.TrimPrefix(fields[0], "/"), owner, true
+			}
+		}
+	}
+	return "", "", false
+}
