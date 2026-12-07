@@ -3,9 +3,9 @@ import type { Node } from "@milkdown/kit/prose/model";
 import { TextSelection } from "@milkdown/kit/prose/state";
 import type { EditorView } from "@milkdown/kit/prose/view";
 
-import { keyEvent, typeText, withMarksEditor } from "./marks-editor";
-import { withDomGlobals } from "./paste";
-import { type Room, withTwoEditors } from "./two-editors";
+import { pressKey, typeText, withMarksEditor } from "./marks-editor";
+import { placeCaret } from "./paste";
+import { type Room, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 for (const markdown of [
   "9. Parent\n   1. Child\n10. Target\n",
@@ -85,8 +85,6 @@ test("Shift+Tab restarts an adopted ordered list and one undo restores the docum
   );
 });
 
-const SHARED = { awareness: true, undo: "shared" } as const;
-
 /** A list item's words, and the words of the item it is nested under (null at the first level). */
 type Item = [words: string, parent: string | null];
 
@@ -107,20 +105,13 @@ function itemsOf(doc: Node): Item[] {
   return items;
 }
 
-function pressKey(view: EditorView, chord: Parameters<typeof keyEvent>[0]): KeyboardEvent {
-  const event = keyEvent(chord);
-  // The checkbox plugin checks the browser's global constructor during DOM dispatch.
-  withDomGlobals(["KeyboardEvent"], () => view.dispatchEvent(event));
-  return event;
-}
-
 function placeAfter(view: EditorView, word: string): void {
   let caret = -1;
   view.state.doc.descendants((node, pos) => {
     if (node.isText && node.text === word) caret = pos + word.length;
   });
   view.dom.focus();
-  view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, caret)));
+  placeCaret(view, caret);
 }
 
 /** One shared Undo by the writer; the reader then shows the same items. */
@@ -162,7 +153,7 @@ for (const spaced of [false, true]) {
           setSystemTime();
         }
       },
-      SHARED
+      SHARED_UNDO
     );
   });
 }
@@ -188,7 +179,7 @@ test("shared Undo reverses Tab pressed right after typing and keeps the typing",
         ["B", null],
       ]);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
 
@@ -213,6 +204,6 @@ test("shared Undo reverses typing right after Tab before the Tab", async () => {
         ["B", null],
       ]);
     },
-    SHARED
+    SHARED_UNDO
   );
 });
