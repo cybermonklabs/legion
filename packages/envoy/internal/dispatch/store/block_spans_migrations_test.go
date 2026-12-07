@@ -7,9 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/pgclienttest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -233,109 +232,6 @@ func requireContractDropped(t *testing.T, s *Store) {
 			t.Errorf("%s is still there after C2", object.name)
 		}
 	}
-}
-
-// restoreClients are the paths of the pg_dump and the pg_restore that
-// TestADumpTakenBetweenC1AndC2RestoresInParallel dumps and restores with, one pair from one place
-// (requireRestoreClients).
-type restoreClients struct {
-	dump, restore string
-}
-
-// postgresLibraries holds a directory <major>/bin for each major of PostgreSQL's client that
-// Debian's and Ubuntu's postgresql-client-<major> installed, each with its pg_dump and pg_restore.
-const postgresLibraries = "/usr/lib/postgresql"
-
-// pgClientMajor reads the major version that a PostgreSQL client's --version prints.
-var pgClientMajor = regexp.MustCompile(`\(PostgreSQL\)\s+(\d+)`)
-
-// requireRestoreClients answers the pg_dump and the pg_restore of the dump taken between C1 and
-// C2, both of the major version of s's server or later, which a dump of the server needs ("pg_dump
-// N dumps servers <= N", packages/envoy/deploy/scripts/autodeploy.sh). It takes the two PATH gives
-// where both run and print such a major, else the two of the newest postgresLibraries/<major>/bin
-// where both run and print such a major: PATH can give an older major first, as on CI's runner,
-// whose /usr/bin/pg_dump, postgresql-common's pg_wrapper, runs the runner image's own older client
-// after postgresql-client-18 installed its two in /usr/lib/postgresql/18/bin. It logs the two it
-// takes, with their versions, and where no pair is it fails t, never skipping, naming each pair it
-// tried, with what each client printed for --version or why it did not run, and the server's
-// version.
-//
-// It never takes the clients of the directory DISPATCH_TEST_PG_BIN names, which storetest.Restore
-// runs. In CI those are .github/scripts/pg-client-from-service.sh's wrappers, which run the
-// service container's own client through `docker exec -i`, where no path of the runner exists, so
-// they serve only a client that streams through its standard input and output, as
-// storetest.Restore's do. This test's pg_dump writes a file of the runner, and its pg_restore
-// --jobs reads that file, which it must be able to seek.
-func requireRestoreClients(t *testing.T, s *Store) restoreClients {
-	t.Helper()
-	var serverVersion int
-	if err := s.Pool.QueryRow(t.Context(), `select current_setting('server_version_num')::int`).Scan(&serverVersion); err != nil {
-		t.Fatalf("read the server's version: %v", err)
-	}
-	serverMajor := serverVersion / 10000
-	// version answers the client at path and what it prints for --version, or why it does not
-	// run, and whether it runs and prints a major of the server's or later.
-	version := func(path string) (string, bool) {
-		out, err := exec.CommandContext(t.Context(), path, "--version").Output()
-		if err != nil {
-			return fmt.Sprintf("%s, none that runs (%v)", path, err), false
-		}
-		printed := strings.TrimSpace(string(out))
-		found := pgClientMajor.FindStringSubmatch(printed)
-		if found == nil {
-			return fmt.Sprintf("%s %q", path, printed), false
-		}
-		major, _ := strconv.Atoi(found[1])
-		return fmt.Sprintf("%s %q", path, printed), major >= serverMajor
-	}
-	var tried []string
-	// take answers whether both of clients run and print a major of the server's or later, and
-	// logs them where they do; where they do not, it adds them to tried, as from's pair.
-	take := func(from string, clients restoreClients) bool {
-		dump, dumpFits := version(clients.dump)
-		restore, restoreFits := version(clients.restore)
-		if dumpFits && restoreFits {
-			t.Logf("the dump and its restores run %s and %s, from %s, for a server of %d (server_version_num %d)",
-				dump, restore, from, serverMajor, serverVersion)
-			return true
-		}
-		tried = append(tried, fmt.Sprintf("%s gives %s and %s", from, dump, restore))
-		return false
-	}
-
-	// A client PATH does not give stays its bare name, which fails to run with exec.LookPath's
-	// error.
-	onPath := func(name string) string {
-		if path, err := exec.LookPath(name); err == nil {
-			return path
-		}
-		return name
-	}
-	if clients := (restoreClients{dump: onPath("pg_dump"), restore: onPath("pg_restore")}); take("PATH", clients) {
-		return clients
-	}
-	entries, err := os.ReadDir(postgresLibraries)
-	if err != nil {
-		tried = append(tried, fmt.Sprintf("%s gives none (%v)", postgresLibraries, err))
-	}
-	var majors []int
-	for _, entry := range entries {
-		if major, err := strconv.Atoi(entry.Name()); err == nil {
-			majors = append(majors, major)
-		}
-	}
-	slices.Sort(majors)
-	slices.Reverse(majors)
-	for _, major := range majors {
-		directory := filepath.Join(postgresLibraries, strconv.Itoa(major), "bin")
-		clients := restoreClients{dump: filepath.Join(directory, "pg_dump"), restore: filepath.Join(directory, "pg_restore")}
-		if take(directory, clients) {
-			return clients
-		}
-	}
-	t.Fatalf("the dump taken between C1 and C2 needs a pg_dump and a pg_restore of the server's major version or later from one place, and none gives both: %s; for a server of %d (server_version_num %d)",
-		strings.Join(tried, "; "), serverMajor, serverVersion)
-	return restoreClients{}
 }
 
 // registryRows is what a restore of a dump taken between C1 and C2 must hold of the dumped
@@ -1250,18 +1146,22 @@ func TestADumpTakenBetweenC1AndC2RestoresInParallel(t *testing.T) {
 			}
 			source := readRegistryRows(t, s)
 
-			clients := requireRestoreClients(t, s)
+			var serverVersionNum int
+			if err := s.Pool.QueryRow(ctx, `select current_setting('server_version_num')::int`).Scan(&serverVersionNum); err != nil {
+				t.Fatalf("read the server's version: %v", err)
+			}
+			clients := pgclienttest.Require(t, serverVersionNum)
 			dump := filepath.Join(t.TempDir(), "between-c1-and-c2.dump")
-			if out, err := exec.CommandContext(ctx, clients.dump, "--format=custom", "--no-owner", "--no-privileges",
+			if out, err := exec.CommandContext(ctx, clients.Dump, "--format=custom", "--no-owner", "--no-privileges",
 				"--file", dump, s.Pool.Config().ConnString()).CombinedOutput(); err != nil {
-				t.Fatalf("%s of the database between C1 and C2: %v (%s)", clients.dump, err, strings.TrimSpace(string(out)))
+				t.Fatalf("%s of the database between C1 and C2: %v (%s)", clients.Dump, err, strings.TrimSpace(string(out)))
 			}
 			// The restores run one after another, each into a database its subtest drops as it
 			// ends, so a variant holds one restored database and one restore's four jobs at a time.
 			for i := range restores {
 				t.Run(fmt.Sprintf("restore %d of %d", i+1, restores), func(t *testing.T) {
 					restored := openEmptyTestStore(t)
-					out, err := exec.CommandContext(ctx, clients.restore, "--no-owner", "--no-privileges", "--no-comments", "--exit-on-error", "--jobs=4",
+					out, err := exec.CommandContext(ctx, clients.Restore, "--no-owner", "--no-privileges", "--no-comments", "--exit-on-error", "--jobs=4",
 						"--dbname", restored.Pool.Config().ConnString(), dump).CombinedOutput()
 					if err != nil {
 						t.Fatalf("pg_restore --jobs=4 of the dump taken between C1 and C2: %v\n%s", err, strings.TrimSpace(string(out)))

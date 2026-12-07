@@ -959,6 +959,19 @@ def pg_client_reads(job, workflow="", step=PG_CLIENT_STEP):
     """pg-client-from-service.sh itself, which `job`'s restore-client wrapper step runs."""
     return reads((PG_CLIENT, f"{at(job, step, workflow)} runs it"))
 
+
+NATIVE_PG_CLIENT = ".github/scripts/install-pg18-client.sh"
+
+
+def native_pg_client_reads(job, step, workflow=""):
+    """The native-client installer `step` runs, and the Dockerfile that pins its signing key."""
+    where = at(job, step, workflow)
+    return reads((NATIVE_PG_CLIENT, f"{where} runs it"),
+                 (f"{DAEMON}/docker/worker.Dockerfile",
+                  f"{NATIVE_PG_CLIENT}, which {where} runs, reads its ARG PGDG_KEY_SHA256, the "
+                  "SHA-256 it holds apt.postgresql.org's signing key to before apt reads any index it signs"))
+
+
 # The forced-order steps run packages/envoy/scripts/forced-order.sh, whose go test builds each
 # package's TestForcedOrder tests under -tags odatrace and -race against a copy of nats-server
 # that the script hooks with internal/testnats/testdata/hooked/v<version>, and replaces through a
@@ -2094,7 +2107,7 @@ def hold_restore_leg(what, names, job, legs_job, package, test, leg, step):
 
 # The API's restore test,
 # `packages/envoy/internal/dispatch/api/search_text_versions_rule_test.go#TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce`,
-# finds its two as requireR3RestoreTools does; RACE_API_CLIENT_STEP installs the client in leg
+# finds its two through pgclienttest.Require; RACE_API_CLIENT_STEP installs the client in leg
 # RACE_API_RESTORE_LEG of the API's legs, whose group of
 # .github/go-legs/packages/envoy/internal/dispatch/api.yaml names the test.
 RACE_API_RESTORE_TEST = "TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce"
@@ -2105,7 +2118,7 @@ hold_restore_leg("the API's restore test", "RACE_API", RACE_API.job, RACE_API_LE
 
 # The store's restore test,
 # `packages/envoy/internal/dispatch/store/block_spans_migrations_test.go#TestADumpTakenBetweenC1AndC2RestoresInParallel`,
-# finds its two as requireRestoreClients does; RACE_STORE_CLIENT_STEP installs the client in leg
+# finds its two through pgclienttest.Require; RACE_STORE_CLIENT_STEP installs the client in leg
 # RACE_STORE_RESTORE_LEG of envoy-go-race's legs, whose group of
 # .github/go-legs/packages/envoy/internal/dispatch/store.yaml names the test.
 RACE_STORE_PACKAGE = "internal/dispatch/store"

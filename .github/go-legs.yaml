@@ -551,6 +551,7 @@ packages/envoy:
       - internal/dispatch/delivery/deliverytest
       - internal/dispatch/delivery/linearhistory
       - internal/dispatch/store/cmd/connections
+      - internal/dispatch/store/pgclienttest
       - internal/dispatch/store/searchtest
       - internal/dispatch/store/storetest/lockstep
     # The Dispatch store, in two legs, a group of its tests each

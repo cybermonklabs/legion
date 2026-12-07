@@ -29,15 +29,13 @@ GATE = gate("envoy_go_race", "envoy-go-race", workflow=CI,
          ], workflow=ENVOY_RACE_FILE),
      ],
     reads=CI_SELF + job_self("envoy-go-race") + ceiling_reads(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE) + service_settings_reads(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE) + pg_client_reads(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_FILE)
+     + native_pg_client_reads(ENVOY_RACE_LEGS_JOB, RACE_STORE_CLIENT_STEP, ENVOY_RACE_FILE)
      + reads((FORCED_ORDER_TEST, f"{at(ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_TEST_STEP, ENVOY_RACE_FILE)} runs it"),
              (GO_LEGS_SCRIPT, at(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY_RACE_FILE)),
              (GO_LEGS, f"{GO_LEGS_SCRIPT} reads each leg's packages from it"),
              (f"{GO_LEGS_GROUPS}/**", f"{GO_LEGS_SCRIPT} reads the groups of a split package's tests from "
                                       f"{GO_LEGS_GROUPS}/<module>/<package>.yaml, one per leg that runs a share of it "
-                                      f"({at(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY_RACE_FILE)}, cmd/listener)"),
-             (f"{DAEMON}/docker/worker.Dockerfile", f"{at(ENVOY_RACE_LEGS_JOB, RACE_STORE_CLIENT_STEP, ENVOY_RACE_FILE)} reads "
-                                                    f"its ARG PGDG_KEY_SHA256, the SHA-256 it holds apt.postgresql.org's "
-                                                    f"signing key to, before apt reads one index that key signs"))
+                                      f"({at(ENVOY_RACE_LEGS_JOB, ENVOY_RACE_STEP, ENVOY_RACE_FILE)}, cmd/listener)"))
      + forced_order_reads(ENVOY_RACE_LEGS_JOB, ENVOY_FORCED_ORDER_TEST_STEP, ENVOY_RACE_FILE)
      + ENVOY_FORCED_ORDER_READS
      + setup_go(ENVOY_RACE_LEGS_JOB, f"{ENVOY}/go.mod", ENVOY_RACE_FILE)
