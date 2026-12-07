@@ -1032,9 +1032,9 @@ test("a Dispatch Send whose whole text is a `!` command's output stays the perso
   ).toEqual([["u1000:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]]])
 })
 
-// What a terminal command printed carries the terminal's escape codes: colours, and links in
-// OSC 8 (a terminal's `/context` row holds its drawing of the table, `../src/mod-session`,
-// `resultOutput`). A reader of the page is shown the words without them.
+// What a terminal command printed carries the terminal's escape codes: colours, its title, and
+// links in OSC 8 (a terminal's `/context` row holds its drawing of the table,
+// `../src/mod-session`, `resultOutput`). A reader of the page is shown the words without them.
 test.each([
   [
     "a slash command's output",
@@ -1047,6 +1047,24 @@ test.each([
     "<bash-stdout>\u001b[32mok\u001b[0m \u001b]8;;https://example.com/log\u0007log\u001b]8;;\u0007</bash-stdout><bash-stderr>\u001b[31mwarning\u001b[0m</bash-stderr>",
     "Claude Code bash output",
     "ok log\nwarning",
+  ],
+  [
+    "an OSC title with a space",
+    "<local-command-stdout>\u001b]0;Claude Code\u0007Context Usage</local-command-stdout>",
+    "Claude Code command output",
+    "Context Usage",
+  ],
+  [
+    "an OSC 8 link whose URL holds `+` and `,`, ended by ST",
+    "<bash-stdout>\u001b]8;;https://example.com/a+b,c\u001b\\log\u001b]8;;\u001b\\</bash-stdout>",
+    "Claude Code bash output",
+    "log",
+  ],
+  [
+    "a CSI colour with colon parameters",
+    "<local-command-stdout>\u001b[38:2::255:0:0mred\u001b[39m</local-command-stdout>",
+    "Claude Code command output",
+    "red",
   ],
 ] as const)(
   "%s shows its words without the terminal's escape codes",

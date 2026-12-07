@@ -315,6 +315,13 @@ function isRuntimeTaskDelivery(event: Extract<ModEvent, { kind: "append" }>): bo
   )
 }
 
+/** A terminal's whole OSC sequence (ESC `]` up to BEL or ESC `\`), such as a title or an OSC 8
+ *  link, and its whole CSI sequence (ESC `[`, parameter bytes, intermediate bytes, one final
+ *  byte), such as a colour. Bun's `stripVTControlCharacters` leaves part of an OSC title with a
+ *  space, of an OSC 8 link whose URL holds `+` or `,`, and of a CSI with `:` parameters. */
+// biome-ignore lint/suspicious/noControlCharactersInRegex: ESC and BEL are the bytes it matches.
+const TERMINAL_SEQUENCE = /\u001b(?:\][^\u0007\u001b]*(?:\u0007|\u001b\\)|\[[0-?]*[ -/]*[@-~])/g
+
 /** What a row of the `command` door says a command printed, and the origin the view shows it
  *  under, or `undefined` where the row is no output row: a `!` command's output
  *  (`claudeBashOutput`), and a slash command's (`claudeCommandOutput`), each read only off a
@@ -330,7 +337,7 @@ function commandPrinted(
   if (printed === undefined) return undefined
   return {
     origin: bash === undefined ? "Claude Code command output" : "Claude Code bash output",
-    words: stripVTControlCharacters(printed).trim(),
+    words: stripVTControlCharacters(printed.replace(TERMINAL_SEQUENCE, "")).trim(),
   }
 }
 
