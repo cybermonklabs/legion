@@ -820,12 +820,65 @@ describe("which inbound a session takes", () => {
     );
   });
 
-  test("ENVOY_INBOUND=listener with a bearer or no broker route is refused naming why", async () => {
-    expect(
-      (await settings({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_TOKEN: "bearer-1" })).inbound
-    ).toEqual({
-      off: "ENVOY_INBOUND is listener, but the listener's credential is a bearer (ENVOY_TOKEN, ENVOY_TOKEN_FILE or envoy.token), and the relay socket admits only the session's broker token",
+  test("ENVOY_INBOUND=listener with a bearer takes it through the relay socket on that bearer, from each place a bearer is set", async () => {
+    // A machine outside the deployment has no broker route: only the listener's address and the
+    // listener's bearer, such as a Dispatch agent token that an edge listener admits. Beside a
+    // broker route the bearer is still the listener's credential, so it is the socket's too.
+    const token = fixtureSecret("agent");
+    const outside = (): EnvoyEnvironment => ({
+      HOME: tempDir(),
+      ENVOY_URL: "https://envoy.example",
+      ENVOY_INBOUND: "listener",
     });
+    const resolved = [
+      await settings({ ...outside(), ENVOY_TOKEN: token }),
+      await settings({ ...outside(), ENVOY_TOKEN_FILE: secretFile(`${token}\n`) }),
+      await settings(
+        { HOME: tempDir() },
+        { envoy: { url: "https://envoy.example", token, inbound: "listener" } }
+      ),
+      await settings({ ...pod(), ENVOY_INBOUND: "listener", ENVOY_TOKEN: token }),
+    ];
+    const socket = "https://envoy.example/v1/sessions/ses_a/relay";
+    const relays = await Promise.all(
+      resolved.map(async ({ inbound }) =>
+        "relaySetting" in inbound
+          ? {
+              relaySetting: inbound.relaySetting,
+              scheme: inbound.relayCredential.scheme,
+              headers: await inbound.relayCredential.headers("GET", socket, "ses_a"),
+            }
+          : inbound
+      )
+    );
+    const onBearer = (relaySetting: string) => ({
+      relaySetting,
+      scheme: "Bearer" as const,
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(relays).toEqual([
+      onBearer("ENVOY_INBOUND"),
+      onBearer("ENVOY_INBOUND"),
+      onBearer(expect.stringMatching(/^envoy\.inbound in \/\S+\/envoy\.json$/)),
+      onBearer("ENVOY_INBOUND"),
+    ]);
+  });
+
+  test("a bearer with no inbound setting stays off with no NATS server, as before", async () => {
+    // No default changes: the socket is taken only where a setting says `listener`.
+    const token = fixtureSecret("agent");
+    const off = { off: "Envoy has no NATS server (envoy.natsUrls, ENVOY_NATS_URL)" };
+    expect(
+      (await settings({ HOME: tempDir(), ENVOY_URL: "https://envoy.example", ENVOY_TOKEN: token }))
+        .inbound
+    ).toEqual(off);
+    expect(
+      (await settings({ HOME: tempDir() }, { envoy: { url: "https://envoy.example", token } }))
+        .inbound
+    ).toEqual(off);
+  });
+
+  test("ENVOY_INBOUND=listener with no bearer and no broker route is refused naming why", async () => {
     expect(
       (await settings({ ...pod(), ENVOY_INBOUND: "listener", AGENT_SECRETS_URL: "" })).inbound
     ).toEqual({
@@ -833,13 +886,21 @@ describe("which inbound a session takes", () => {
     });
   });
 
-  test("ENVOY_INBOUND=listener for a caller that names no session is refused naming it", async () => {
+  test("ENVOY_INBOUND=listener for a caller that names no session is refused naming it, on a bearer too", async () => {
+    const refused = {
+      off: "ENVOY_INBOUND is listener, but this process names no session for its relay socket's token",
+      noSessionNamed: true as const,
+    };
     expect(
       (await settings({ ...pod(), ENVOY_INBOUND: "listener" }, undefined, {})).inbound
-    ).toEqual({
-      off: "ENVOY_INBOUND is listener, but this process names no session for its relay socket's token",
-      noSessionNamed: true,
-    });
+    ).toEqual(refused);
+    const bearer = {
+      HOME: tempDir(),
+      ENVOY_URL: "https://envoy.example",
+      ENVOY_INBOUND: "listener",
+      ENVOY_TOKEN: fixtureSecret("agent"),
+    };
+    expect((await settings(bearer, undefined, {})).inbound).toEqual(refused);
   });
 
   test("ENVOY_INBOUND=listener with a plain http listener off this machine turns Envoy off, its tools too; on this machine it is taken, and a session not set to listener keeps it", async () => {

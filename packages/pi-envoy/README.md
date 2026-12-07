@@ -618,9 +618,11 @@ field; a file's token goes with
 `ENVOY_NATS_URL` only when it names the file's NATS servers, so another server needs its own token
 or seed variable. `ENVOY_INBOUND=listener` (or `"inbound": "listener"` in the `envoy` section)
 takes inbound messages through the listener's relay socket, `<ENVOY_URL>/v1/sessions/<id>/relay`,
-over HTTPS alone, with the session's own broker token, rather than over NATS: for an agent on a
-machine with no NATS connection to the deployment. It is refused beside `ENVOY_NATS_URL` or
-`envoy.natsUrls`, naming both, with a bearer for the listener, with no broker route, and for a
+over HTTPS alone, with the session's own broker token, or with the listener's bearer
+(`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`, such as a Dispatch agent token) as
+`Authorization: Bearer <token>`, rather than over NATS: for an agent on a machine with no NATS
+connection to the deployment. It is refused beside `ENVOY_NATS_URL` or `envoy.natsUrls`, naming
+both, with neither a bearer for the listener nor a broker route, and for a
 process that names no session. With the setting, a listener at a plain http address of another
 machine turns Envoy off as a whole, its tools included, a NATS server named or not (the token
 would cross the network unencrypted; a conflict with a NATS server is named first; this machine's

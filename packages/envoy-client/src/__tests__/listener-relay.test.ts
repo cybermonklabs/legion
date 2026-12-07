@@ -3,9 +3,11 @@
 // A session's inbound through the listener's relay socket (`../listener-relay.ts`), against a
 // stand-in that serves the socket's wire and the broker's token exchange on one origin
 // (`../../test/relay-socket-stand-in.ts`, with the fixtures of `../../test/relay-socket-fixtures.ts`):
-// a frame the host answers `done` goes back on the frame's reply; each close code and each refused
-// upgrade is opened again as the wire says, each cause counting its own run of waits, with a fresh
-// trade only where the token was the cause; an upgrade never answered is dropped and tried again;
+// a frame the host answers `done` goes back on the frame's reply; a listener bearer, as
+// `ENVOY_INBOUND=listener` resolves it, opens the socket as `Authorization: Bearer <token>` and
+// trades nothing; each close code and each refused upgrade is opened again as the wire says, each
+// cause counting its own run of waits, with a fresh trade only where the token was the cause; an
+// upgrade never answered is dropped and tried again;
 // a subject the socket does not carry, and a second subscription, close that subscription alone
 // and are logged once; a flush is answered only by its own socket; and a refused trade, and a
 // refusal of the session's own relay subject, are told as an inbound outage is. The socket with a
@@ -18,6 +20,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import * as path from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import {
   frame,
@@ -26,14 +29,22 @@ import {
   relaySocketFixtures,
   until,
 } from "../../test/relay-socket-fixtures";
-import { standInDeliverSubject } from "../../test/relay-socket-stand-in";
+import { standInDeliverSubject, startRelaySocketStandIn } from "../../test/relay-socket-stand-in";
 import { createConsumerDelivery } from "../consumer-delivery";
+import { readEnvoyConfig } from "../envoy-config";
+import { envoySettings } from "../envoy-settings";
 import { messageFor } from "../errors";
 import { inboundUnavailable } from "../inbound-outage";
-import { ListenerRelay, type RelayEnd, relayReopenDelay, relayRun } from "../listener-relay";
+import {
+  connectListenerRelay,
+  ListenerRelay,
+  type RelayEnd,
+  relayReopenDelay,
+  relayRun,
+} from "../listener-relay";
 import { registerWithRelay } from "../relay-registration";
 
-const { started, standIn, opened } = relaySocketFixtures("listener-relay");
+const { tempDir, started, standIn, opened } = relaySocketFixtures("listener-relay");
 
 const encoder = new TextEncoder();
 
@@ -72,6 +83,83 @@ describe("a relay socket", () => {
     expect(server.refusedPublishes).toEqual([]);
     // Each `sub` and `pub` carried the wire's members and nothing more.
     expect(server.malformed).toEqual([]);
+  });
+
+  test("a listener bearer opens it as ENVOY_INBOUND=listener resolves it, presenting Authorization: Bearer, and the host's done goes back", async () => {
+    // A machine outside the deployment: the listener's address and the listener's bearer, such as
+    // a Dispatch agent token that an edge listener admits, and no broker route to trade at.
+    const token = fixtureSecret("agent");
+    const server = startRelaySocketStandIn({ bearers: [token] });
+    started.push(() => server.stop());
+    const env = {
+      HOME: tempDir(),
+      ENVOY_URL: server.url,
+      ENVOY_TOKEN: token,
+      ENVOY_INBOUND: "listener",
+    };
+    const settings = await envoySettings(
+      env,
+      await readEnvoyConfig(path.join(tempDir(), "envoy.json"), env, { cwd: tempDir() }),
+      { session: "ses_a" }
+    );
+    if (!settings.enabled) throw new Error(`Envoy is off: ${settings.error ?? settings.notice}`);
+    const { inbound } = settings;
+    if (!("relaySetting" in inbound)) {
+      throw new Error(`inbound is not the relay socket: ${JSON.stringify(inbound)}`);
+    }
+    const logs: string[] = [];
+    const relay = await connectListenerRelay(
+      {
+        url: settings.url,
+        session: "ses_a",
+        credential: inbound.relayCredential,
+        outage: { refused: () => undefined },
+        log: (line) => logs.push(line),
+      },
+      AbortSignal.timeout(20_000)
+    );
+    started.push(() => relay.close());
+    expect(
+      server.upgrades.map(({ session, status, authorization, proof }) => ({
+        session,
+        status,
+        authorization,
+        proof,
+      }))
+    ).toEqual([{ session: "ses_a", status: 101, authorization: `Bearer ${token}`, proof: "" }]);
+    // A bearer is presented as it is: nothing is traded for it.
+    expect({ tradesAsked: server.tradesAsked, minted: server.minted.length }).toEqual({
+      tradesAsked: 0,
+      minted: 0,
+    });
+    const delivery = createConsumerDelivery({
+      sessionID: "ses_a",
+      host: {
+        deliver: (handed) => handed.done(),
+        gap: () => undefined,
+        log: () => undefined,
+        onTaskValue: () => undefined,
+      },
+      publish: (reply, body) => relay.publish(reply, encoder.encode(body)),
+      ledger: { delivered: () => false, liveFailed: async () => true },
+      persist: () => true,
+    });
+    const subscription = relay.subscribe(delivery.subject);
+    void (async () => {
+      for await (const message of subscription) delivery.receive(message);
+    })();
+    await relay.flush();
+    const reply = server.deliver("ses_a", frame("ses_a", 7));
+    if (reply === undefined) throw new Error("the stand-in holds no relay subscription of ses_a");
+    await until(
+      () => server.receipts.some((receipt) => receipt.reply === reply && receipt.body === "done"),
+      5_000,
+      () =>
+        `frame 7 on the bearer's socket was never answered done on its reply; the stand-in read ${JSON.stringify(server.receipts)}, refused ${JSON.stringify(server.refusedPublishes)}, and the relay logged ${JSON.stringify(logs)}`
+    );
+    expect(server.receipts.filter((receipt) => receipt.reply === reply).map((r) => r.body)).toEqual(
+      ["received", "done"]
+    );
   });
 
   test("closed 4401 reopens at once with a fresh token, and takes its subject again", async () => {

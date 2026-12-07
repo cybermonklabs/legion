@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  A listener bearer token (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`), such as a Dispatch
+  agent token, can now open the listener's relay socket for a Claude Code or Codex session when the
+  inbound is `listener` (`ENVOY_INBOUND` or `envoy.inbound`), where before only the session's
+  broker token could.
+time: 2026-12-07T01:32:41Z
+custom:
+  Issue: INFRA-8301

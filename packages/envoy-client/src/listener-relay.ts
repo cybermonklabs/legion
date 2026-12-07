@@ -5,9 +5,11 @@
 // listener over HTTPS alone (`ENVOY_INBOUND=listener`, `envoySettings`).
 //
 // The wire. `GET <listener>/v1/sessions/<session>/relay` upgrades to a WebSocket of subprotocol
-// `envoy-relay.v1`, presenting `Authorization: DPoP <token>` and a proof of the token's key whose
-// `htm` is GET and whose `htu` is that URL in its http(s) form; the token is the session's own
-// broker token, and a token naming another session is refused before the upgrade. Every frame is
+// `envoy-relay.v1`, presenting the listener's credential (`ListenerRelayOptions.credential`): the
+// session's own broker token as `Authorization: DPoP <token>`, with a proof of the token's key
+// whose `htm` is GET and whose `htu` is that URL in its http(s) form, a token naming another
+// session refused before the upgrade; or the listener's bearer as `Authorization: Bearer <token>`,
+// with no proof, such as a Dispatch agent token that an edge listener admits. Every frame is
 // a text frame of JSON, and the listener reads a socket's frames one at a time, handling each in
 // full before the next. The client sends `{"op":"sub","sid":<int>,"subject":<s>}`, which the
 // listener grants only for the session's own relay subject (`deliverSubject`) and otherwise answers
@@ -42,7 +44,8 @@
 // failed trade are tried again after 1 s doubling to a minute. Each cause doubles its own waits
 // (`relayRun`), and a socket that stayed open a minute starts every one afresh. Only 4401, 4403
 // and an upgrade refused 401 or 403 make the next open trade for a fresh token, since only there
-// was the token the cause; every open presents its token with a fresh proof. A trade that failed is
+// was the token the cause; every open presents its token with a fresh proof. A bearer is traded
+// for nothing: every open presents it as it is. A trade that failed is
 // told to the session once per outage (`InboundUnavailable`), and so is a refusal of the session's
 // own relay subject, at once: it is the listener's answer, not an open still being tried, so the
 // host's hold of a registration that found no relay subject must not keep it back. The socket
@@ -349,9 +352,11 @@ export interface ListenerRelayOptions {
   /** The session the socket is for, read at every open: a host that moves to another session
    *  opens its socket under the new one (`ListenerRelay.follow`). */
   readonly session: BrokerSessionName;
-  /** The session's broker credential (`brokerCredential`), which each upgrade presents with a
-   *  fresh proof, and whose token is dropped (`stale`) where it was the cause of a close or a
-   *  refused upgrade, so the next open trades. */
+  /** The listener's credential (`EnvoyInbound.relayCredential`): the session's broker credential
+   *  (`brokerCredential`), which each upgrade presents with a fresh proof, and whose token is
+   *  dropped (`stale`) where it was the cause of a close or a refused upgrade, so the next open
+   *  trades; or the listener's bearer (`bearerCredential`), which each upgrade presents as it is,
+   *  under whichever session the socket is for. */
   readonly credential: RequestCredential;
   /** Told a failed trade, and a refusal of the session's own relay subject, once per outage: the
    *  host's own report (`inboundUnavailable`), which its registrations share and whose accepted
@@ -534,7 +539,8 @@ export class ListenerRelay implements InboundConnection {
    * Opens the socket again under the session the name reads now, when that is not the session the
    * socket is for, and waits until a socket of it is open, for at most `boundMs`: what a host runs
    * when it moves to another session, before it takes that session's relay subject. The listener
-   * grants a socket only its own session's subject, under that session's own token.
+   * grants a socket only its own session's subject, and a broker token only its own session's
+   * socket.
    */
   async follow(boundMs: number = FOLLOW_DEADLINE_MS): Promise<void> {
     if (this.#closedForGood) throw new LoggableError("the listener's relay socket is closed");

@@ -430,7 +430,9 @@ is open: a connection of the shape a session plugin holds over NATS (`InboundCon
 `subscribe`, `publish`, `flush`, `isClosed`, `drain`, `close`, `status` and `closed`), so the
 plugin's consumer delivery runs on either. Each open is `GET <listener>/v1/sessions/<session>/relay`,
 a WebSocket of subprotocol `envoy-relay.v1`, with a fresh proof of the session's broker token
-(`Authorization: DPoP`, `DPoP`, `htm` GET, `htu` the socket's https URL). With the setting, a NATS
+(`Authorization: DPoP`, `DPoP`, `htm` GET, `htu` the socket's https URL), or with the listener's
+bearer as `Authorization: Bearer <token>` and no proof (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or
+`envoy.token`: a Dispatch agent token that an edge listener admits, say). With the setting, a NATS
 server named or not, a listener at a plain http address of another machine turns Envoy off as a
 whole, its tools included, since the token would cross the network unencrypted (a conflict with a
 NATS server is named first); this machine's own
@@ -459,7 +461,8 @@ in Bun's `error` event: 401 and 403 wait as 4403 does and trade a fresh token, 5
 goes on with the 1013's waits, and any other status, an upgrade not answered within 20 s, a
 listener that cannot be reached and a failed trade are tried again after 1 s doubling to a minute.
 Each cause doubles its own waits, and a socket open a minute starts them all afresh. Every other
-open presents the token in hand, with a fresh proof. A trade that failed is told to the session
+open presents the token in hand, with a fresh proof; a bearer is traded for nothing, and every open
+presents it as it is. A trade that failed is told to the session
 once per outage (`inboundUnavailable`), and so is a refusal of the session's own relay subject,
 at once: the host's hold of a registration that found no relay subject is for an open still
 being tried. The socket never ends an outage: the report is the
@@ -832,10 +835,12 @@ listener's relay socket (below); or `{ off }`, `off` saying why: `Envoy has no N
 `dispatch` command, `claude-envoy`'s `envoy-send`, pi-legion's extension). `ENVOY_INBOUND`, else
 `envoy.inbound`, chooses between the first two: `nats`, or nothing set, is NATS, resolved as
 before; `listener` is the relay socket at `<ENVOY_URL>/v1/sessions/<session>/relay`, presenting the
-session's broker credential (`relayCredential`, `brokerCredential`), which is the only credential
-the socket admits. `listener` is refused, turning off inbound messages alone, beside a NATS server
+listener's credential (`relayCredential`): the session's broker credential (`brokerCredential`),
+or the listener's bearer (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`, such as a Dispatch
+agent token), as `Authorization: Bearer <token>`. `listener` is refused, turning off inbound
+messages alone, beside a NATS server
 (`ENVOY_INBOUND is listener, and ENVOY_NATS_URL names NATS servers: set one of the two`, or the
-file's `envoy.natsUrls`), with a bearer for the listener, on a machine with no broker route, and for a
+file's `envoy.natsUrls`), with neither a bearer for the listener nor a broker route, and for a
 caller that names no session (`noSessionNamed`); a listener at a plain http address of another
 machine turns Envoy off as a whole (`localhost`, 127.0.0.0/8 and `::1` may stay plain http); any
 other value is refused as `ENVOY_INBOUND

@@ -224,8 +224,8 @@ export interface ChannelInbound {
   readonly stop: () => void
   /** The move a `/clear` or a `/new` runs before the new id's relay subject opens, where the
    *  connection is admitted as one session at a time: a NATS connection presenting the session's
-   *  broker token (`followNatsCredential`), and the relay socket, which is opened for one session
-   *  with that session's own token (`ListenerRelay.follow`). */
+   *  broker token (`followNatsCredential`), and the relay socket, which is opened for one session,
+   *  with that session's own broker token or the listener's bearer (`ListenerRelay.follow`). */
   readonly followSession?: () => Promise<void>
   /** Has a refused trade of the connection's own told `outage`, the session's, rather than the
    *  report it was opened with: the relay socket's (`ListenerRelay.reportOutagesTo`); absent for
@@ -239,8 +239,9 @@ export interface ChannelInbound {
 /**
  * Opens the session's inbound as its settings say: NATS (`dialChannelNats`, `dial` its `connect`),
  * or the relay socket of the listener at `listenerUrl` for the session `session` names now, with
- * the session's broker credential (`connectListenerRelay`), answered once its first socket is
- * open. The socket opens again on its own after a close for the server's life, warning on `warn`
+ * the listener's credential, the session's broker credential or the listener's bearer
+ * (`relayCredential`, `connectListenerRelay`), answered once its first socket is open. The socket
+ * opens again on its own after a close for the server's life, warning on `warn`
  * why an open failed; a token the broker refused is told on `warn` until the session holds the
  * socket and tells its own outage (`ListenerRelay.reportOutagesTo`), which the session's first
  * accepted registration ends. `signal` aborting (the process is stopping) ends either wait at once.

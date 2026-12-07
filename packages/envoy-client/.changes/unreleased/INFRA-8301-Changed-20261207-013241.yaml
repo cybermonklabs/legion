@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  A listener bearer token (`ENVOY_TOKEN_FILE`, `ENVOY_TOKEN` or `envoy.token`), such as a Dispatch
+  agent token, can now open the listener's relay socket when the inbound is `listener`
+  (`ENVOY_INBOUND` or `envoy.inbound`): `envoySettings` hands it as `relayCredential`, and each
+  upgrade presents it as `Authorization: Bearer <token>` under the session the plugin registers,
+  where before only the session's broker token could open the socket.
+time: 2026-12-07T01:32:41Z
+custom:
+  Issue: INFRA-8301

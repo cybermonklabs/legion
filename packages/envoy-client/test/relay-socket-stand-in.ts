@@ -7,8 +7,11 @@
 // It serves the wire as a listener in edge mode does. The upgrade takes `Authorization: DPoP
 // <token>` and a proof of the token's key whose `htm` is GET, whose `htu` is the socket's own
 // http(s) URL and whose `ath` names the token (401 otherwise); the token must be one this broker
-// minted, live and not revoked, and must name the session the path names (403 otherwise); it asks
-// for the subprotocol `envoy-relay.v1` (400 otherwise); and a fifth socket of one session is 429.
+// minted, live and not revoked, and must name the session the path names (403 otherwise). Or it
+// takes `Authorization: Bearer <token>` with no proof, as an edge listener takes a Dispatch agent
+// token, where the test names that bearer (`RelaySocketStandInOptions.bearers`; 401 otherwise),
+// under whatever session the path names. Either way it asks for the subprotocol `envoy-relay.v1`
+// (400 otherwise); and a fifth socket of one session is 429.
 // It reads a socket's frames one at a time and handles each in full before the next, a ping
 // included, whose pong Bun sends as it reads it: so a `sub` is held, and every frame before a ping
 // handled, by the time that ping's pong goes out, and a successful `sub` has no answer of its own.
@@ -73,6 +76,8 @@ export interface StandInUpgrade {
   readonly why: string;
   /** The DPoP proof a socket it opened was upgraded with; "" for an upgrade it refused. */
   readonly proof: string;
+  /** The `Authorization` header the upgrade presented, as it was sent; "" for none. */
+  readonly authorization: string;
 }
 
 /** A frame the stand-in delivers: the headers a listener's relay frame carries, each name to the
@@ -220,6 +225,12 @@ export interface RelaySocketStandInOptions {
     request: Request,
     standIn: RelaySocketStandIn
   ) => Response | undefined | Promise<Response | undefined>;
+  /**
+   * The bearers the upgrade admits as `Authorization: Bearer <token>`, with no proof, as an edge
+   * listener admits a Dispatch agent token: under whatever session the path names, since a
+   * bearer names no session. Any other bearer is refused 401; unset, every bearer is.
+   */
+  readonly bearers?: readonly string[];
 }
 
 /** Starts the stand-in on a port the kernel picks. */
@@ -234,8 +245,16 @@ export function startRelaySocketStandIn(
   // The origin, known once the server below has bound its port.
   let origin = "";
 
-  const refuse = (session: string, token: string, status: number, why: string): Response => {
-    upgrades.push({ session, token, at: Date.now(), status, why, proof: "" });
+  const bearers = new Set(options.bearers ?? []);
+
+  const refuse = (
+    session: string,
+    token: string,
+    authorization: string,
+    status: number,
+    why: string
+  ): Response => {
+    upgrades.push({ session, token, at: Date.now(), status, why, proof: "", authorization });
     return new Response(why, { status });
   };
 
@@ -375,36 +394,74 @@ export function startRelaySocketStandIn(
       }
       const session = decodeURIComponent(matched[1] ?? "");
       const authorization = request.headers.get("Authorization") ?? "";
-      const token = authorization.startsWith("DPoP ") ? authorization.slice("DPoP ".length) : "";
+      const bearer = authorization.startsWith("Bearer ")
+        ? authorization.slice("Bearer ".length)
+        : undefined;
+      const token =
+        bearer ?? (authorization.startsWith("DPoP ") ? authorization.slice("DPoP ".length) : "");
       if (standIn.refuseUpgrades !== undefined) {
-        return refuse(session, token, standIn.refuseUpgrades, "refused while the test says so");
+        return refuse(
+          session,
+          token,
+          authorization,
+          standIn.refuseUpgrades,
+          "refused while the test says so"
+        );
       }
-      const proof = verifiedProof(request.headers.get("DPoP") ?? "");
-      const held = live(token);
-      if (held === undefined) return refuse(session, token, 401, "the token is not live");
-      if (proof === undefined) return refuse(session, token, 401, "the proof does not verify");
-      const jkt = await thumbprintOf(proof.jwk as Parameters<typeof thumbprintOf>[0]);
-      const ath = createHash("sha256").update(token).digest("base64url");
-      const htu = `${standIn.url}/v1/sessions/${matched[1]}/relay`;
-      if (
-        jkt !== held.jkt ||
-        proof.claims.htm !== "GET" ||
-        proof.claims.htu !== htu ||
-        proof.claims.ath !== ath
-      ) {
-        return refuse(session, token, 401, "the proof does not name this request and token");
-      }
-      if (held.session !== session) {
-        return refuse(session, token, 403, `the token names ${held.session}, not ${session}`);
+      if (bearer !== undefined) {
+        if (!bearers.has(bearer)) {
+          return refuse(session, token, authorization, 401, "the bearer is not one it admits");
+        }
+      } else {
+        const proof = verifiedProof(request.headers.get("DPoP") ?? "");
+        const held = live(token);
+        if (held === undefined) {
+          return refuse(session, token, authorization, 401, "the token is not live");
+        }
+        if (proof === undefined) {
+          return refuse(session, token, authorization, 401, "the proof does not verify");
+        }
+        const jkt = await thumbprintOf(proof.jwk as Parameters<typeof thumbprintOf>[0]);
+        const ath = createHash("sha256").update(token).digest("base64url");
+        const htu = `${standIn.url}/v1/sessions/${matched[1]}/relay`;
+        if (
+          jkt !== held.jkt ||
+          proof.claims.htm !== "GET" ||
+          proof.claims.htu !== htu ||
+          proof.claims.ath !== ath
+        ) {
+          return refuse(
+            session,
+            token,
+            authorization,
+            401,
+            "the proof does not name this request and token"
+          );
+        }
+        if (held.session !== session) {
+          return refuse(
+            session,
+            token,
+            authorization,
+            403,
+            `the token names ${held.session}, not ${session}`
+          );
+        }
       }
       const asked = (request.headers.get("Sec-WebSocket-Protocol") ?? "")
         .split(",")
         .map((one) => one.trim());
       if (!asked.includes(SUBPROTOCOL)) {
-        return refuse(session, token, 400, `the upgrade asks for no ${SUBPROTOCOL}`);
+        return refuse(session, token, authorization, 400, `the upgrade asks for no ${SUBPROTOCOL}`);
       }
       if (standIn.sockets(session) >= MOST_SOCKETS) {
-        return refuse(session, token, 429, `${session} holds ${MOST_SOCKETS} sockets`);
+        return refuse(
+          session,
+          token,
+          authorization,
+          429,
+          `${session} holds ${MOST_SOCKETS} sockets`
+        );
       }
       nextSocket += 1;
       const data: SocketData = {
@@ -422,10 +479,11 @@ export function startRelaySocketStandIn(
           status: 101,
           why: "",
           proof: request.headers.get("DPoP") ?? "",
+          authorization,
         });
         return undefined;
       }
-      return refuse(session, token, 400, "the request is no WebSocket upgrade");
+      return refuse(session, token, authorization, 400, "the request is no WebSocket upgrade");
     },
     websocket: {
       maxPayloadLength: MOST_FRAME_BYTES,

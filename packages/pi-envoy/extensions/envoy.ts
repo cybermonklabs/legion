@@ -1447,11 +1447,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // host moves to, and what keeps it.
   //
   // Under `ENVOY_INBOUND=listener` it is the listener's relay socket for the session this process
-  // runs now, presenting that session's broker token (`connectListenerRelay`), answered once a
-  // socket is open within the same bound a NATS start's trade waits, and within what a queued
-  // task (`limit`) has left before it must confirm a subscription and register; the socket opens
-  // again on its own after a close, and a token the broker refuses is this session's inbound
-  // outage, told once (`inboundOutage`).
+  // runs now, presenting that session's broker token or the listener's bearer
+  // (`relayCredential`, `connectListenerRelay`), answered once a socket is open within the same
+  // bound a NATS start's trade waits, and within what a queued task (`limit`) has left before it
+  // must confirm a subscription and register; the socket opens again on its own after a close,
+  // and a token the broker refuses is this session's inbound outage, told once (`inboundOutage`).
   //
   // A NATS dial that fails is dialed again (`connectNats`): the hub closes a dial whose CONNECT the
   // host's busy start delayed past its 2 s authentication timeout, and answers the next one. A
