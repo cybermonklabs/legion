@@ -20,7 +20,7 @@ import (
 
 var exportLargeProperties = []string{
 	"no-partial-progress", "manifest-last", "complete-content", "one-logical-row", "witness-refused",
-	"sentinel-across-cuts", "positional-conflict", "source-error-not-eof", "verifier-error-not-eof",
+	"sentinel-across-cuts", "positional-conflict", "source-error-not-eof", "confirmed-match-no-rewind", "verifier-error-not-eof",
 	"judged-over-8m", "legacy-over-128m", "large-object-bounds", "large-two-minute-delivery",
 	"projection-version", "no-source-during-output", "concurrent-large-row", "drain-operations",
 	"source-xact-within-premise", "source-xact-no-xid", "page-bound-holds", "page-bound-refusal",
@@ -68,35 +68,37 @@ func TestAuditRuntimeExportLarge(t *testing.T) {
 			x.subcase(t, c.name, func(t *testing.T) { exportLargeIntegrity(t, x, c.name) })
 		}
 	}
-	if x.wants("source-error-not-eof") {
+	// Both properties read the native-error corpus: confirmed-match-no-rewind judges every backward
+	// MOVE ABSOLUTE its cells send, so either one alone runs it.
+	if x.wants("source-error-not-eof", "confirmed-match-no-rewind") {
 		// The export-large-source-error seed is the source error inside a scalar: its run drives
 		// the mid-scalar cells alone. Every other run, the replay-matrix seed's included, drives
-		// all twenty-four: the five per-row sites' fifteen, the six below and the run site's three.
+		// all twenty: the five per-row sites in each of the three states, the confirmed block's two
+		// below and the run site's three.
 		insideScalar := x.seed == "export-large-source-error"
 		for _, state := range exportErrorStates {
 			for _, site := range exportErrorSites {
 				if insideScalar && site != "mid-scalar-fetch" {
 					continue
 				}
-				x.subcase(t, "source-error/"+state+"/"+site, func(t *testing.T) { exportNativeErrorCell(t, x, state, site, false) })
+				// A matched candidate's rewind MOVE ABSOLUTE and post-rewind FETCH replay the long
+				// plain prefix before it while its confirmed bounds stay cached; every other cell
+				// keeps its coordinates.
+				cached := exportPrefixReplay(state, site)
+				name := "source-error/" + state + "/" + site
+				if cached {
+					name += "/" + exportCachedSuffix[state]
+				}
+				x.subcase(t, name, func(t *testing.T) { exportNativeErrorCell(t, x, state, site, cached) })
 			}
 		}
-		// The fifteen cells keep their coordinates. These four add an unterminated block's cached
-		// confirmed bounds: at the header FETCH its own mark crosses the fill; at the other sites
-		// the error meets a read of the plain prefix after the block's confirming scan. The two
-		// token cells require the real backward MOVE and the FETCH after it while an AWS-shaped
-		// token's bounds stay cached: they replay a plain prefix after the token's confirming scan,
-		// not the token's coordinates, so they are evidence beside the coordinate cells and never
-		// stand in for them.
+		// The confirmed block's two more cells: at the header FETCH its own mark crosses the fill,
+		// and at the first FETCH a later fill begins in the plain prefix after the block's
+		// confirming scan.
 		if !insideScalar {
-			for _, site := range []string{"first-fetch", "rewind-move-absolute", "post-rewind-fetch", "header-fetch"} {
+			for _, site := range []string{"first-fetch", "header-fetch"} {
 				x.subcase(t, "source-error/unterminated-pem-block/"+site+"/"+exportCachedSuffix["unterminated-pem-block"], func(t *testing.T) {
 					exportNativeErrorCell(t, x, "unterminated-pem-block", site, true)
-				})
-			}
-			for _, site := range []string{"rewind-move-absolute", "post-rewind-fetch"} {
-				x.subcase(t, "source-error/aws-token-candidate/"+site+"/"+exportCachedSuffix["aws-token-candidate"], func(t *testing.T) {
-					exportNativeErrorCell(t, x, "aws-token-candidate", site, true)
 				})
 			}
 		}

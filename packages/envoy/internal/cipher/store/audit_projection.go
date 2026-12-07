@@ -149,6 +149,9 @@ func (p *AuditProjection) PureWindowCalls() int { return p.windows }
 // call returns the same error. Each fill logs its safe operation counts at INFO after native
 // cleanup has finished, among them the statements it sent on its connection, BEGIN through
 // COMMIT or ROLLBACK; the returned byte count and done flag describe no partial output on error.
+// A failed fill's line also holds the pure projection's redaction state as the failure left it
+// (audit.Projection.RedactionState): offsets, a scan count and the last scan's start, never scalar
+// bytes.
 func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done bool, err error) {
 	if p.err != nil {
 		clear(dst)
@@ -165,7 +168,7 @@ func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done b
 	defer func() {
 		logger := slog.Default()
 		if logger.Enabled(ctx, slog.LevelInfo) {
-			logger.LogAttrs(ctx, slog.LevelInfo, "audit projection fill",
+			attrs := [13]slog.Attr{
 				slog.String("generation", audit.SourceGeneration(p.source.identity.SourceGeneration).String()),
 				slog.Int64("audit_id", p.source.identity.AuditID),
 				slog.Int("fill", p.fills),
@@ -173,7 +176,17 @@ func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done b
 				slog.Int("window_calls", p.windows-before),
 				slog.Int("statements", p.statements-sent),
 				slog.Bool("done", done),
-				slog.Bool("success", err == nil))
+				slog.Bool("success", err == nil),
+			}
+			count := 8
+			if err != nil {
+				state := p.projection.RedactionState()
+				attrs[8], attrs[9] = slog.Bool("redaction_ready", state.Ready), slog.Int64("redaction_start", state.Start)
+				attrs[10], attrs[11] = slog.Int64("redaction_end", state.End), slog.Int("redaction_lookaheads", state.Lookaheads)
+				attrs[12] = slog.Int64("redaction_last_lookahead", state.LastLookahead)
+				count = len(attrs)
+			}
+			logger.LogAttrs(ctx, slog.LevelInfo, "audit projection fill", attrs[:count]...)
 		}
 	}()
 	n, done, err = p.fill(ctx, dst)

@@ -164,7 +164,11 @@ func exactPatterns(redactor Redactor) []exactPattern {
 	return patterns
 }
 
-func (p *Projection) findKnown(ctx context.Context, descriptor scalarDescriptor, cache *matchBounds) error {
+// findKnown caches the scalar's next knownCredential match, searching from its known cache's from
+// offset: one FindReaderIndex scan, which it counts in scalar.lookaheads and whose start it keeps
+// in scalar.scanFrom, or none when the cache is ready or the search starts at the scalar's end.
+func (p *Projection) findKnown(ctx context.Context, scalar *projectionScalar) error {
+	cache, descriptor := &scalar.matches.known, scalar.descriptor
 	if cache.ready {
 		return nil
 	}
@@ -175,6 +179,7 @@ func (p *Projection) findKnown(ctx context.Context, descriptor scalarDescriptor,
 	}
 	p.lookahead.reset(cache.from)
 	p.matchReader.reset(ctx, &p.source, descriptor, cache.from, &p.lookahead)
+	scalar.lookaheads, scalar.scanFrom = scalar.lookaheads+1, cache.from
 	match := knownCredential.FindReaderIndex(&p.matchReader)
 	if p.matchReader.firstError != nil {
 		return p.fail("source")
@@ -248,7 +253,7 @@ func (p *Projection) nextRedaction(ctx context.Context, scalar *projectionScalar
 	if m.ready {
 		return nil
 	}
-	if err := p.findKnown(ctx, scalar.descriptor, &m.known); err != nil {
+	if err := p.findKnown(ctx, scalar); err != nil {
 		return err
 	}
 	if err := p.findExact(ctx, scalar.descriptor, &m.exact); err != nil {
@@ -266,7 +271,7 @@ func (p *Projection) nextRedaction(ctx context.Context, scalar *projectionScalar
 			m.end = max(m.end, m.known.end)
 			m.known.from = m.known.end
 			m.known.ready = false
-			if err := p.findKnown(ctx, scalar.descriptor, &m.known); err != nil {
+			if err := p.findKnown(ctx, scalar); err != nil {
 				return err
 			}
 			merged = true

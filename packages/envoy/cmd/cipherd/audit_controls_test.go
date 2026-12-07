@@ -124,6 +124,7 @@ var requiredAuditControls = map[string]auditControlDeclaration{
 	"export-large-post-rewind-error-as-eof.patch":   {check: "c-export-large", fail: []string{"source-error-not-eof"}},
 	"export-large-header-error-as-eof.patch":        {check: "c-export-large", fail: []string{"source-error-not-eof"}},
 	"export-large-run-fetch-error-as-eof.patch":     {check: "c-export-large", fail: []string{"source-error-not-eof"}},
+	"export-large-confirmed-match-rewind.patch":     {check: "c-export-large", fail: []string{"confirmed-match-no-rewind"}},
 	"export-large-verifier-read-error-as-eof.patch": {check: "c-export-large", fail: []string{"verifier-error-not-eof"}},
 	"export-large-referenced-fragment.seed":         {check: "c-export-large", pass: []string{"witness-refused", "seed-fault-observed"}, seed: "export-large-referenced-fragment"},
 	"export-large-source-error.seed":                {check: "c-export-large", pass: []string{"source-error-not-eof", "seed-fault-observed"}, seed: "export-large-source-error"},

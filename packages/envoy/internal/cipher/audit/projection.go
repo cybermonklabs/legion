@@ -80,13 +80,19 @@ type projectionScalar struct {
 	redact     bool
 	number     numberLex
 	matches    scalarMatches
+	// lookaheads counts the knownCredential.FindReaderIndex scans findKnown ran for this scalar,
+	// not its returns from a ready cache or at the scalar's end, and scanFrom is the scalar offset
+	// the last of them started from: safe metadata RedactionState reports, never the bytes a scan
+	// read.
+	lookaheads int
+	scanFrom   int64
 }
 
 // projectionContinuation is private, process-owned state. There is intentionally
 // no marshal/unmarshal API, cursor-bit decoder, or setter accepting this state.
 // It binds version and fixed source identity to this Projection/source object.
 // It contains structural ordinal/sequence, scalar offset/length, lexical state,
-// match/EOF caches, output offset and partial-atom offset, but no caller bytes.
+// match/EOF caches and scan count, output offset and partial-atom offset, but no caller bytes.
 type projectionContinuation struct {
 	version           uint32
 	identity          ProjectionIdentity
@@ -165,6 +171,25 @@ func NewProjection(version uint32, identity ProjectionIdentity, source Projectio
 }
 
 func (p *Projection) fail(code string) error { return &ProjectionError{code, p.state.outputOffset} }
+
+// RedactionSnapshot is a projection's current scalar redaction state, offsets and counts only,
+// never scalar bytes: whether the scalar's next redaction interval is known (Ready), that
+// interval's scalar byte offsets [Start, End), how many knownCredential.FindReaderIndex scans the
+// scalar has run (Lookaheads), and the scalar offset the last of them started from
+// (LastLookahead, 0 before the first).
+type RedactionSnapshot struct {
+	Ready         bool
+	Start, End    int64
+	Lookaheads    int
+	LastLookahead int64
+}
+
+// RedactionState reports the current scalar's RedactionSnapshot. A failed Window leaves it where
+// the failure found it, and nothing sets it from outside.
+func (p *Projection) RedactionState() RedactionSnapshot {
+	s := &p.state.scalar
+	return RedactionSnapshot{Ready: s.matches.ready, Start: s.matches.start, End: s.matches.end, Lookaheads: s.lookaheads, LastLookahead: s.scanFrom}
+}
 
 // Window fills at most len(dst) bytes and advances its private continuation.
 // A source/grammar error permanently fails this projection, clears this entire

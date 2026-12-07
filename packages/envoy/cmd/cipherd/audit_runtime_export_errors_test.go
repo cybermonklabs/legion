@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -224,6 +225,129 @@ func (s *exportSiteTarget) fillStatements(fill, at int) []string {
 	return out
 }
 
+// exportRewindTrace follows the native statements of the cursors it holds matched rows for, on
+// each relay connection, and keeps every backward MOVE ABSOLUTE they send:
+// confirmed-match-no-rewind judges only its target, native row to+1, never the rows the FETCH
+// after it prefetches. matched holds, by cursor, the native rows whose payload piece lies wholly
+// inside a confirmed match, in that cursor's numbering (exportCandidateRows,
+// exportStateElement.pieces); a row crossing a match's start or end is not among them.
+type exportRewindTrace struct {
+	matched  map[string]map[int64]exportCandidateRow
+	opened   map[string]int
+	conns    map[int]*exportRewindCursor
+	moves    int
+	backward []exportRewind
+}
+
+// exportRewindCursor is where one connection's source operation stands: its cursor, its number
+// among that cursor's operations, its statement ordinal and the native row its cursor is on.
+type exportRewindCursor struct {
+	cursor          string
+	source, ordinal int
+	position        int64
+}
+
+// exportRewind is one backward MOVE ABSOLUTE: the operation and statement that sent it, its
+// target native row and, when that row lies wholly inside a confirmed match, its element and piece.
+type exportRewind struct {
+	Cursor    string `json:"cursor"`
+	Source    int    `json:"source"`
+	Statement int    `json:"statement"`
+	Target    int64  `json:"target_row"`
+	Inside    bool   `json:"inside_confirmed_match"`
+	Element   int    `json:"element"`
+	Piece     int64  `json:"piece"`
+}
+
+func newExportRewindTrace(matched map[string]map[int64]exportCandidateRow) *exportRewindTrace {
+	return &exportRewindTrace{matched: matched, opened: map[string]int{}, conns: map[int]*exportRewindCursor{}}
+}
+
+// step observes one normalized statement on conn: a DECLARE starts that connection's operation on
+// its cursor, and each FETCH and MOVE ABSOLUTE of that cursor moves its native row.
+func (s *exportRewindTrace) step(conn int, sql string) {
+	for cursor := range s.matched {
+		if strings.HasPrefix(sql, "declare "+cursor+" ") {
+			s.opened[cursor]++
+			s.conns[conn] = &exportRewindCursor{cursor: cursor, source: s.opened[cursor]}
+		}
+	}
+	c := s.conns[conn]
+	if c == nil || !strings.Contains(sql, c.cursor) {
+		return
+	}
+	c.ordinal++
+	if at, ok := exportAbsolute(sql, "fetch absolute ", " from "+c.cursor); ok {
+		c.position = at
+	} else if n, ok := exportAbsolute(sql, "fetch forward ", " from "+c.cursor); ok {
+		c.position += n
+	} else if to, ok := exportAbsolute(sql, "move absolute ", " in "+c.cursor); ok {
+		s.moves++
+		if to < c.position {
+			row, inside := s.matched[c.cursor][to+1]
+			s.backward = append(s.backward, exportRewind{Cursor: c.cursor, Source: c.source, Statement: c.ordinal, Target: to + 1, Inside: inside, Element: row.element, Piece: row.piece})
+		}
+		c.position = to
+	}
+}
+
+// violations counts the backward MOVEs whose target row lies wholly inside a confirmed match.
+func (s *exportRewindTrace) violations() int {
+	n := 0
+	for _, m := range s.backward {
+		if m.Inside {
+			n++
+		}
+	}
+	return n
+}
+
+// evidence is the trace's safe record: its operations and matched rows by cursor, its MOVE
+// ABSOLUTE count, and each backward MOVE with its target row and judgment.
+func (s *exportRewindTrace) evidence() map[string]any {
+	matched := map[string]int{}
+	for cursor, rows := range s.matched {
+		matched[cursor] = len(rows)
+	}
+	return map[string]any{"sources": maps.Clone(s.opened), "matched_rows": matched, "move_absolute": s.moves, "backward": slices.Clone(s.backward), "violations": s.violations()}
+}
+
+// exportNoRewindExpected is confirmed-match-no-rewind's claim for one cell.
+const exportNoRewindExpected = "no backward MOVE ABSOLUTE of the injection run or the retry targets a native payload row, to+1, " +
+	"lying wholly inside a confirmed match; a row crossing the match's start or end, and the rows the FETCH after it prefetches, are not judged"
+
+// exportNoRewind is confirmed-match-no-rewind's verdict on one cell, with its evidence, from the
+// traces of its injection run and of its retry: each saw at least one operation of cursor, the
+// cell's own path, and neither saw a backward MOVE ABSOLUTE into a confirmed match's whole row.
+func exportNoRewind(cursor string, injection, retry *exportRewindTrace) (bool, map[string]any) {
+	ok := injection.opened[cursor] > 0 && retry.opened[cursor] > 0 && injection.violations() == 0 && retry.violations() == 0
+	return ok, map[string]any{"path": cursor, "injection": injection.evidence(), "retry": retry.evidence()}
+}
+
+// exportMatchedRows is the candidate rows of state's layout that lie wholly inside a confirmed
+// match: every candidate of an AWS-shaped token or unterminated PEM block layout is a match the
+// redactor marks (TestAuditExportErrorSiteMatching), and an unfinished PEM header is none.
+func exportMatchedRows(state string, candidates map[int64]exportCandidateRow) map[int64]exportCandidateRow {
+	if state == "unfinished-pem-header" {
+		return nil
+	}
+	return candidates
+}
+
+// exportRunMatch is state's run candidate as a state element whose candidate is its confirmed
+// match: an AWS-shaped token ends before " stop", and an unterminated PEM block runs to the
+// string's end. An unfinished PEM header is no match.
+func exportRunMatch(state string) exportStateElement {
+	parts := exportRunCandidate(state)
+	switch state {
+	case "aws-token-candidate":
+		return exportStateElement{parts: parts, end: exportPartsBytes(parts) - int64(len(" stop")), state: true}
+	case "unterminated-pem-block":
+		return exportStateElement{parts: parts, end: exportPartsBytes(parts), state: true}
+	}
+	return exportStateElement{parts: parts}
+}
+
 // exportCachedBounds is the source by which a confirmed match's bounds stay cached from its
 // confirming scan until its mark is complete.
 const exportCachedBounds = "audit/streamredact.go:findKnown confirms a match in one FindReaderIndex scan that reads " +
@@ -239,10 +363,12 @@ const exportRunBuffer = "store/audit_projection_run.go: AuditProjectionRun.take 
 	"into that row's buffer (runRow.keep), and AuditProjectionRunRow.Window makes none of the row's output before prepare has " +
 	"read it whole; abort fails the run for good with the source's error and drops every row it had not read whole"
 
-// exportObservedState names the state a cell's error meets, with its source: a live scan that has
-// consumed candidate bytes, the candidate's cached confirmed match bounds, fixture coordinates
-// and continuation alone, or, at the run site, the run's buffer of the candidate row.
-func exportObservedState(state, site string, cached bool) (string, string) {
+// exportExpectedState names the state a cell's placement means its error to meet, with its source:
+// a live scan that has consumed candidate bytes, the candidate's cached confirmed match bounds,
+// fixture coordinates and continuation alone, or, at the run site, the run's buffer of the
+// candidate row. A per-row cell's failed fill records the redaction state the error actually met
+// (exportFailedFillRedaction), which a cached cell holds to its candidate's bounds.
+func exportExpectedState(state, site string, cached bool) (string, string) {
 	switch {
 	case site == exportRunErrorSite:
 		return "run-row-buffer", exportRunBuffer
@@ -272,6 +398,74 @@ func exportPrefixTrace(l exportErrorLayout, descriptors [][3]int64) (map[int64]b
 // confirmed match bounds are cached at its site: the unterminated block's four cells and the
 // AWS-shaped token's two.
 var exportCachedSuffix = map[string]string{"unterminated-pem-block": "confirmed-block", "aws-token-candidate": "confirmed-token"}
+
+// exportPrefixReplay reports whether the per-row cell of state at site is a prefix replay: a
+// matched candidate's rewind MOVE ABSOLUTE and post-rewind FETCH, which Projection.writeScalar
+// never reads back natively, since it skips a confirmed match's bytes after the mark. Such a cell
+// places that pair in the long plain prefix before the candidate while the candidate's confirmed
+// bounds stay cached (exportPrefixedLayout). Every other per-row cell keeps its coordinates.
+func exportPrefixReplay(state, site string) bool {
+	return exportCachedSuffix[state] != "" && (site == "rewind-move-absolute" || site == "post-rewind-fetch")
+}
+
+// exportRedactionState is what a failed fill's "audit projection fill" line says of the pure
+// projection's redaction state as the failure left it (audit.Projection.RedactionState): whether
+// the current scalar's next redaction interval was ready, its scalar byte offsets, how many
+// knownCredential scans the scalar had run and the scalar offset the last of them started from.
+// Found is false when no single failed line of the fill carries all five.
+type exportRedactionState struct {
+	Found         bool  `json:"found"`
+	Ready         bool  `json:"ready"`
+	Start         int64 `json:"start"`
+	End           int64 `json:"end"`
+	Lookaheads    int   `json:"lookaheads"`
+	LastLookahead int64 `json:"last_lookahead"`
+}
+
+// exportFailedFillRedaction reads the broker's "audit projection fill" line of row id's failed
+// fill numbered fill: the redaction state the pure projection reported as the failure left it.
+func exportFailedFillRedaction(log string, id int64, fill int) exportRedactionState {
+	lines := recordsWith(log, "audit projection fill", map[string]any{"audit_id": int(id), "fill": fill, "success": false})
+	if len(lines) != 1 {
+		return exportRedactionState{}
+	}
+	line := lines[0]
+	ready, readyOK := line["redaction_ready"].(bool)
+	start, startOK := line["redaction_start"].(float64)
+	end, endOK := line["redaction_end"].(float64)
+	lookaheads, lookaheadsOK := line["redaction_lookaheads"].(float64)
+	last, lastOK := line["redaction_last_lookahead"].(float64)
+	return exportRedactionState{Found: readyOK && startOK && endOK && lookaheadsOK && lastOK, Ready: ready, Start: int64(start), End: int64(end),
+		Lookaheads: int(lookaheads), LastLookahead: int64(last)}
+}
+
+// exportCachedRedaction is the redaction state a cached cell's error must meet: the cached
+// element's confirmed match ready with its candidate's bounds, after exportKnownScans scans, the
+// last from the offset it names. The cached element is the prefixed string, or the block whose own
+// mark crosses the header FETCH's fill.
+func exportCachedRedaction(l exportErrorLayout) exportRedactionState {
+	element := l.prefixed
+	if l.ownMark {
+		element = l.marked
+	}
+	e := l.elements[element]
+	scans, last := exportKnownScans(e)
+	return exportRedactionState{Found: true, Ready: true, Start: e.start, End: e.end, Lookaheads: scans, LastLookahead: last}
+}
+
+// exportKnownScans is how many knownCredential.FindReaderIndex scans the pure projection has run
+// for a string whose one confirmed match is e's candidate, once that match's bounds are cached, and
+// the scalar offset the last of them started from (audit/streamredact.go): nextRedaction's first
+// findKnown scans from offset 0 through the match, then it searches one match ahead from the
+// match's end, and findKnown scans for that search only when it starts before the string's end.
+// So a match to the string's end takes one scan, from 0, and a match with text after it two, the
+// second from the match's end, reading only that text and never the candidate again.
+func exportKnownScans(e exportStateElement) (int, int64) {
+	if e.end < exportPartsBytes(e.parts) {
+		return 2, e.end
+	}
+	return 1, 0
+}
 
 // exportNativeErrorCell runs one matrix cell; the run site's is exportRunErrorCell. cached selects
 // a candidate whose confirmed match bounds are cached at the site: at an unterminated block's
@@ -337,6 +531,10 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 	}
 	initial := r.cursor(p.Cursor.Generation)
 	candidates, descriptors, probe := exportCandidateRows(t, r, p, layout)
+	// confirmed-match-no-rewind judges every backward MOVE ABSOLUTE of the injection run and of
+	// the retry against the whole payload rows inside this layout's confirmed matches.
+	matched := map[string]map[int64]exportCandidateRow{auditFillCursor: exportMatchedRows(state, candidates)}
+	rewinds, retryRewinds := newExportRewindTrace(matched), newExportRewindTrace(matched)
 	// The independent reference is built once: the header plan, the confirmed prefix and the
 	// retry's complete comparison all read it. A fixture that cannot write one panics here, as
 	// auditFixture.reference would.
@@ -351,6 +549,8 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 	}
 	marker := "audit-relay-injected-" + state + "-" + site
 	var mu sync.Mutex
+	// createdAtFault is the stand's count of the objects it had created when the fault fired.
+	createdAtFault := 0
 	fired := make(chan struct{}, 1)
 	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
 		sql := sourceSQL(s.SQL)
@@ -361,10 +561,12 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 		mu.Lock()
 		defer mu.Unlock()
 		target.confirmed = target.confirmed || confirmed
+		rewinds.step(s.Conn, sql)
 		inject, rows := target.step(s.Conn, sql)
 		if !inject {
 			return pgrelay.Steering{}
 		}
+		createdAtFault = exportCreatedCount(r.storage)
 		fired <- struct{}{}
 		return pgrelay.Steering{Fail: &pgrelay.Fault{Rows: rows, Code: pgrelay.FaultCode, Message: marker}}
 	})
@@ -378,7 +580,7 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 		return r.cursor(p.Cursor.Generation) != initial || len(recordsWith(r.brokers[0].p.Log(), "audit export: a round left work unexported", nil)) > 0
 	})
 	mu.Lock()
-	hit, confirmed, fills := target.fired, target.confirmed, target.fills
+	hit, confirmed, fills, failedFill, createdAt := target.fired, target.confirmed, target.fills, target.fill, createdAtFault
 	placement := target.placement()
 	// The fired fill's actual native statements, through the failed one: evidence of the prefix
 	// replay, which no judgment reads.
@@ -396,7 +598,14 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 			return r.cursor(p.Cursor.Generation) != initial || len(recordsWith(r.brokers[0].p.Log(), "audit export: a round left work unexported", nil)) > 0
 		})
 	}
+	// The stand created no object after the failed read: the round that met the error published no
+	// later part or manifest.
+	createdAfter := exportCreatedCount(r.storage)
+	noLaterObject := hit && settled && createdAfter == createdAt
 	log := r.brokers[0].p.Log()
+	// The failed fill's own line: the redaction state the broker's pure projection kept where the
+	// error left it, not the layout's coordinates.
+	retainedState := exportFailedFillRedaction(log, p.Identity.AuditID, failedFill)
 	native := strings.Contains(log, marker) && strings.Contains(log, pgrelay.FaultCode)
 	wireError := false
 	for _, statement := range r.relays[0].Steered() {
@@ -440,6 +649,7 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 		if sql := sourceSQL(s.SQL); strings.Contains(sql, "audit_projection_v1") {
 			mu.Lock()
 			replay.step(s.Conn, sql)
+			retryRewinds.step(s.Conn, sql)
 			mu.Unlock()
 		}
 		return pgrelay.Steering{}
@@ -457,8 +667,18 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 		placement["replay_fill_statements_equal"] = hit && slices.Equal(replay.fillStatements(target.fill, target.at), fillStatements)
 	}
 	mu.Unlock()
-	observed, reason := exportObservedState(state, site, layout.ownMark || layout.prefixed >= 0)
-	placement["observed_state"], placement["state_source"] = observed, reason
+	expected, reason := exportExpectedState(state, site, cached)
+	placement["expected_state"], placement["state_source"] = expected, reason
+	// A cached cell's error meets its candidate's confirmed bounds, ready in the failed fill's line,
+	// after exportKnownScans scans, the last from the offset it names: no scan of the candidate ran
+	// after its confirming one.
+	retained := true
+	if cached {
+		want := exportCachedRedaction(layout)
+		retained = retainedState == want
+		placement["cached_redaction_expected"] = want
+	}
+	placement["failed_fill_redaction"], placement["cached_redaction_retained"] = retainedState, retained
 	placement["replay_first_row_inside_candidate"] = replaySeen && replay.inside(replayFirst)
 	switch {
 	case layout.prefixed >= 0:
@@ -480,7 +700,7 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 	placement["header_fill"], placement["header_plan"], placement["header_planned"] = headerFill, plan, planned
 	placement["replay_header_fill_first_row"], placement["probe"] = replayFirst, probe
 	placement["counters_read_in_publishing_transaction"] = countersExact
-	x.judge("source-error-not-eof", caseName, attempted && hit && replayed && confirmed && wireError && native && !substitute && !manifest && old && clean && prefixEqual, "after a confirmed fragment, the exact injected native error is reported at this site, in the observed candidate state, with no manifest/progress/unsafe or end-redacted object bytes", map[string]any{"site": site, "state": state, "injection_fired": hit, "round_settled": settled, "failed_round_classes": auditFailedRoundClasses(log, 0), "placement": placement, "wire_error_observed": wireError, "fragment_preconfirmed": confirmed, "exact_native_error": native, "substitute_error": substitute, "manifest": manifest, "cursor_unchanged": old, "source_closed": clean, "confirmed_prefix_reference_equal": prefixEqual, "fills": fills})
+	x.judge("source-error-not-eof", caseName, attempted && hit && replayed && confirmed && wireError && native && !substitute && !manifest && old && clean && prefixEqual && noLaterObject && retained, "after a confirmed fragment, the exact injected native error is reported at this site, in the observed candidate state, with no manifest/progress/unsafe or end-redacted object bytes and no object created after the failed read", map[string]any{"site": site, "state": state, "injection_fired": hit, "round_settled": settled, "failed_round_classes": auditFailedRoundClasses(log, 0), "placement": placement, "wire_error_observed": wireError, "fragment_preconfirmed": confirmed, "exact_native_error": native, "substitute_error": substitute, "manifest": manifest, "cursor_unchanged": old, "source_closed": clean, "confirmed_prefix_reference_equal": prefixEqual, "objects_created_at_fault": createdAt, "objects_created_after_round": createdAfter, "no_object_after_failed_read": noLaterObject, "fills": fills})
 	row, found := exportFind(exportRecords(t, r.storage), p.Cursor)
 	equal := false
 	if found {
@@ -493,6 +713,10 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 	}
 	occurrences := exportOccurrences(exportRecords(t, r.storage), p.Cursor)
 	x.judge("source-error-not-eof", caseName+"/byte-identical-retry", done && equal && reused && occurrences == 1, "retry starts from the same immutable source, reuses byte-identical parts and completes once without a spool", map[string]any{"delivered": done, "failed_round_classes": r.failedRoundClasses(), "full_reference_equal": equal, "preconfirmed_objects_reused": reused, "occurrences": occurrences})
+	mu.Lock()
+	noRewind, rewindEvidence := exportNoRewind(auditFillCursor, rewinds, retryRewinds)
+	mu.Unlock()
+	x.judge("confirmed-match-no-rewind", caseName, noRewind, exportNoRewindExpected, rewindEvidence)
 }
 
 // exportRunPad is how many booleans come before the run cell's candidate string in its row: that
@@ -629,16 +853,32 @@ func exportRunErrorCell(t *testing.T, x *exportRun, state string) {
 		panic(err)
 	}
 	target := newExportRunSiteTarget(earlierRows, candidateRow)
+	// confirmed-match-no-rewind reads this cell's actual native trace: the run's cursor, whose rows
+	// number the earlier row's native rows first, and the per-row fill's, should the candidate row
+	// leave its run, numbered from the candidate row's own header.
+	runMatched, rowMatched := map[int64]exportCandidateRow{}, map[int64]exportCandidateRow{}
+	if first, last, ok := exportRunMatch(state).pieces(); ok {
+		for piece := first; piece <= last; piece++ {
+			runMatched[candidateRow+piece] = exportCandidateRow{piece: piece}
+			rowMatched[candidateRow-earlierRows+piece] = exportCandidateRow{piece: piece}
+		}
+	}
+	matched := map[string]map[int64]exportCandidateRow{auditRunCursor: runMatched, auditFillCursor: rowMatched}
+	rewinds, retryRewinds := newExportRewindTrace(matched), newExportRewindTrace(matched)
 	marker := "audit-relay-injected-" + state + "-" + exportRunErrorSite
 	var mu sync.Mutex
 	fired := make(chan struct{}, 1)
 	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
 		sql := sourceSQL(s.SQL)
-		if !strings.Contains(sql, auditRunCursor) {
+		if !auditProjectionSQL(sql) {
 			return pgrelay.Steering{}
 		}
 		mu.Lock()
 		defer mu.Unlock()
+		rewinds.step(s.Conn, sql)
+		if !strings.Contains(sql, auditRunCursor) {
+			return pgrelay.Steering{}
+		}
 		inject, rows := target.step(s.Conn, sql)
 		if !inject {
 			return pgrelay.Steering{}
@@ -698,9 +938,12 @@ func exportRunErrorCell(t *testing.T, x *exportRun, state string) {
 	// recurs at its place, and the run serves both rows.
 	replay := newExportRunSiteTarget(earlierRows, candidateRow)
 	stopReplay := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
-		if sql := sourceSQL(s.SQL); strings.Contains(sql, auditRunCursor) {
+		if sql := sourceSQL(s.SQL); auditProjectionSQL(sql) {
 			mu.Lock()
-			replay.step(s.Conn, sql)
+			retryRewinds.step(s.Conn, sql)
+			if strings.Contains(sql, auditRunCursor) {
+				replay.step(s.Conn, sql)
+			}
 			mu.Unlock()
 		}
 		return pgrelay.Steering{}
@@ -712,8 +955,8 @@ func exportRunErrorCell(t *testing.T, x *exportRun, state string) {
 	replayed := hit && replay.statements[[2]int{target.run, target.at}] == target.sql
 	mu.Unlock()
 	placement["replayed_same_statement"] = replayed
-	observed, reason := exportObservedState(state, exportRunErrorSite, false)
-	placement["observed_state"], placement["state_source"] = observed, reason
+	expected, reason := exportExpectedState(state, exportRunErrorSite, false)
+	placement["expected_state"], placement["state_source"] = expected, reason
 	x.judge("source-error-not-eof", caseName, attempted && hit && replayed && projected && below && perRow == 0 && wireError && native && !substitute && empty && old && clean,
 		"after a run projected an earlier row, the exact injected native error at its FETCH FORWARD inside the candidate row is reported by the run path, with no object, manifest or progress",
 		map[string]any{"site": exportRunErrorSite, "state": state, "injection_fired": hit, "round_settled": settled, "failed_round_classes": auditFailedRoundClasses(log, 0), "placement": placement,
@@ -733,6 +976,10 @@ func exportRunErrorCell(t *testing.T, x *exportRun, state string) {
 	x.judge("source-error-not-eof", caseName+"/byte-identical-retry", done && equal && earlierEqual && once && retryPerRow == 0 && !left,
 		"the retry reads the same immutable rows through a run and archives both once, byte for byte their independent references",
 		map[string]any{"delivered": done, "failed_round_classes": r.failedRoundClasses(), "full_reference_equal": equal, "earlier_reference_equal": earlierEqual, "once": once, "candidate_per_row_fills": retryPerRow, "candidate_left_a_run": left})
+	mu.Lock()
+	noRewind, rewindEvidence := exportNoRewind(auditRunCursor, rewinds, retryRewinds)
+	mu.Unlock()
+	x.judge("confirmed-match-no-rewind", caseName, noRewind, exportNoRewindExpected, rewindEvidence)
 }
 
 // exportConfirmedPrefix reports whether p's stored parts, in order, are a prefix of its
@@ -986,21 +1233,25 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 			t.Errorf("stored mark prefix of %d emitted bytes in %d bytes = %t, want %t", want.emitted, len(want.part), got, want.ok)
 		}
 	}
-	// Every cell names the state its error meets: the fifteen coordinate cells point the
-	// confirmed block's non-scan sites at their cached cells, the cached cells cite the source
-	// that keeps the bounds, and the run site cites the run's buffer of its row.
+	// Every cell of the corpus names the state its placement means its error to meet: a matched
+	// candidate's rewind pair replays its plain prefix with the candidate's bounds cached and cites
+	// the source that keeps them, the confirmed block's coordinate cells point at its cached cells,
+	// and the run site cites the run's buffer of its row.
 	for _, state := range exportErrorStates {
 		for _, site := range exportErrorSites {
-			observed, reason := exportObservedState(state, site, false)
+			cached := exportPrefixReplay(state, site)
+			expected, reason := exportExpectedState(state, site, cached)
 			want, cited := "fixture-coordinates", state == "unterminated-pem-block" && site != "mid-scalar-fetch"
-			switch site {
-			case "mid-scalar-fetch":
+			switch {
+			case site == "mid-scalar-fetch":
 				want = "live-scan"
-			case exportRunErrorSite:
+			case site == exportRunErrorSite:
 				want, cited = "run-row-buffer", true
+			case cached:
+				want, cited = "cached-confirmed-bounds", true
 			}
-			if observed != want || (reason != "") != cited {
-				t.Errorf("%s/%s observes %q with reason %q, want %q with a reason %t", state, site, observed, reason, want, cited)
+			if expected != want || (reason != "") != cited || cached && reason != exportCachedBounds {
+				t.Errorf("%s/%s (prefix replay %t) expects %q with reason %q, want %q with a reason %t", state, site, cached, expected, reason, want, cited)
 			}
 		}
 	}
@@ -1035,9 +1286,33 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 		}
 	}
 	for _, site := range []string{"first-fetch", "rewind-move-absolute", "post-rewind-fetch", "header-fetch"} {
-		if observed, reason := exportObservedState("unterminated-pem-block", site, true); observed != "cached-confirmed-bounds" || reason != exportCachedBounds {
-			t.Errorf("the confirmed-block %s cell observes %q with reason %q", site, observed, reason)
+		if expected, reason := exportExpectedState("unterminated-pem-block", site, true); expected != "cached-confirmed-bounds" || reason != exportCachedBounds {
+			t.Errorf("the confirmed-block %s cell expects %q with reason %q", site, expected, reason)
 		}
+	}
+	// confirmed-match-no-rewind judges each backward MOVE ABSOLUTE by its target row, to+1, alone:
+	// a row wholly inside a confirmed match is a violation; a row before the match, a forward MOVE
+	// and the rows the FETCH after a MOVE prefetches are not.
+	inMatch := map[int64]exportCandidateRow{}
+	for row := int64(20); row <= 30; row++ {
+		inMatch[row] = exportCandidateRow{element: 1, piece: row - 19}
+	}
+	trace := newExportRewindTrace(map[string]map[int64]exportCandidateRow{auditFillCursor: inMatch})
+	for _, sql := range []string{
+		declare, "fetch absolute 1 from audit_projection_v1",
+		// Forward to row 31, whose FETCH answers rows 31-46.
+		"move absolute 30 in audit_projection_v1", "fetch forward 16 from audit_projection_v1",
+		// Back to row 19, before the match; the FETCH's rows 19-34 are not judged.
+		"move absolute 18 in audit_projection_v1", "fetch forward 16 from audit_projection_v1",
+		// Forward, then back to row 25, inside the match.
+		"move absolute 40 in audit_projection_v1",
+		"move absolute 24 in audit_projection_v1", "fetch forward 16 from audit_projection_v1",
+	} {
+		trace.step(5, sql)
+	}
+	if trace.moves != 4 || len(trace.backward) != 2 || trace.violations() != 1 || trace.backward[0].Target != 19 || trace.backward[0].Inside ||
+		trace.backward[1] != (exportRewind{Cursor: auditFillCursor, Source: 1, Statement: 8, Target: 25, Inside: true, Element: 1, Piece: 6}) {
+		t.Errorf("the rewind trace saw %d MOVEs and judged %+v, want 4 MOVEs and two backward ones, only the second, to row 25, inside the match", trace.moves, trace.backward)
 	}
 	// A cached target fails a prefix read only after one run of reads from the string's piece 0
 	// row through its last piece row: the rewind and post-rewind that follow the scan, and the
