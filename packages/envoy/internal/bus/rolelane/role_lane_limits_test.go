@@ -1,9 +1,10 @@
-package bus
+package rolelane
 
 import (
 	"testing"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
@@ -21,22 +22,19 @@ func TestRoleLaneSubscriptionCarriesTheLanesPendingLimits(t *testing.T) {
 	}
 	t.Cleanup(lane.Close)
 
-	lane.subscriptionsMu.Lock()
-	registration := lane.subscriptions[coreSubscription]
-	lane.subscriptionsMu.Unlock()
-	if messages, bytes, err := registration.active.PendingLimits(); err != nil || messages != RoleLanePendingMsgs || bytes != RoleLanePendingBytes {
-		t.Fatalf("the role lane's pending limits = %d messages, %d bytes (%v); want %d and %d", messages, bytes, err, RoleLanePendingMsgs, RoleLanePendingBytes)
-	}
-	rebound, err := bind(registration, lane.Conn, lane.js)
+	held, rebound, err := bus.CorePendingLimitsForTest(lane)
 	if err != nil {
-		t.Fatalf("bind the registration again: %v", err)
+		t.Fatalf("read the role lane's pending limits: %v", err)
 	}
-	t.Cleanup(func() { _ = rebound.Unsubscribe() })
-	if messages, bytes, err := rebound.PendingLimits(); err != nil || messages != RoleLanePendingMsgs || bytes != RoleLanePendingBytes {
-		t.Fatalf("the role lane bound again has pending limits %d messages, %d bytes (%v); want %d and %d", messages, bytes, err, RoleLanePendingMsgs, RoleLanePendingBytes)
+	want := [2]int{RoleLanePendingMsgs, RoleLanePendingBytes}
+	if held != want {
+		t.Fatalf("the role lane's pending limits = %d messages, %d bytes; want %d and %d", held[0], held[1], RoleLanePendingMsgs, RoleLanePendingBytes)
+	}
+	if rebound != want {
+		t.Fatalf("the role lane bound again has pending limits %d messages, %d bytes; want %d and %d", rebound[0], rebound[1], RoleLanePendingMsgs, RoleLanePendingBytes)
 	}
 
-	client, err := Connect([]string{uri})
+	client, err := bus.Connect([]string{uri})
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -74,7 +74,7 @@ type listenerDeps struct {
 	keepRoleWithoutSourceSession bool
 	// ciStore is nil on a listener that mounts no GitHub webhook route, the one route that uses it.
 	ciStore *cistore.Store
-	// roleLane is the role lane's own client (bus.ConnectRoleLane), nil in a test that builds the
+	// roleLane is the role lane's own client (rolelane.ConnectRoleLane), nil in a test that builds the
 	// handlers without it.
 	roleLane *bus.Client
 	// consumers manages the session consumers registrations ask for (sessionDelivery); nil in a
@@ -610,7 +610,7 @@ var errCacheNeedsRead = errors.New("the cache does not follow its bucket and no 
 // forwards no role message (roleLaneInactive).
 var errRoleLaneInactive = errors.New("role lane subscription inactive")
 
-// roleLaneInactive reports whether lane, the role lane's own client (bus.ConnectRoleLane),
+// roleLaneInactive reports whether lane, the role lane's own client (rolelane.ConnectRoleLane),
 // forwards no role message: its connection is not connected, or it holds no valid subscription
 // that the server accepted (bus.Client.CoreSubOK). A nil lane, an edge listener's, which opens
 // none (startRoleLane), or a test's that builds the handlers without it, is not inactive. /healthz

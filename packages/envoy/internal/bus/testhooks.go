@@ -1,6 +1,9 @@
 package bus
 
-import "sync/atomic"
+import (
+	"fmt"
+	"sync/atomic"
+)
 
 // firstConnectGate holds the channel the first-connect callback of a client that connects in the
 // background waits on, once it has recorded the connection's report for the connected flag
@@ -38,4 +41,32 @@ var severResetHook atomic.Pointer[func()]
 func AfterSeverResetForTest(reset func()) (restore func()) {
 	previous := severResetHook.Swap(&reset)
 	return func() { severResetHook.Store(previous) }
+}
+
+// CorePendingLimitsForTest reads the pending limits of c's core subscription, each as messages
+// then bytes: held, those of the subscription the client holds, and rebound, those of the same
+// registration bound again on the client's connection (bind), as a restore binds it on a
+// connection dialled to replace a closed one. It unsubscribes the subscription it bound before it
+// returns. It is for tests alone: rolelane's test reads the role lane's limits through it.
+func CorePendingLimitsForTest(c *Client) (held, rebound [2]int, err error) {
+	c.subscriptionsMu.Lock()
+	registration := c.subscriptions[coreSubscription]
+	c.subscriptionsMu.Unlock()
+	messages, bytes, err := registration.active.PendingLimits()
+	if err != nil {
+		return [2]int{}, [2]int{}, fmt.Errorf("bus: the core subscription's pending limits: %w", err)
+	}
+	held = [2]int{messages, bytes}
+	c.mu.Lock()
+	conn, js := c.Conn, c.js
+	c.mu.Unlock()
+	sub, err := bind(registration, conn, js)
+	if err != nil {
+		return [2]int{}, [2]int{}, fmt.Errorf("bus: bind the core registration again: %w", err)
+	}
+	defer func() { _ = sub.Unsubscribe() }()
+	if messages, bytes, err = sub.PendingLimits(); err != nil {
+		return [2]int{}, [2]int{}, fmt.Errorf("bus: the core registration bound again: pending limits: %w", err)
+	}
+	return held, [2]int{messages, bytes}, nil
 }

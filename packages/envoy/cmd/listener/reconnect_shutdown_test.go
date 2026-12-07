@@ -359,8 +359,8 @@ func TestListenerReconnectWithBindInFlightShutsDownAfterForwardingRoles(t *testi
 		return "incomplete NATS PUB request", ok
 	})
 	relay.drop()
-	// The role lane holds a connection of its own (bus.ConnectRoleLane), which reconnects, and sends
-	// its subscription again, beside the main client's. The main client is named
+	// The role lane holds a connection of its own (rolelane.ConnectRoleLane), which reconnects, and
+	// sends its subscription again, beside the main client's. The main client is named
 	// `envoy-listener <instance>` (connectListenerBus), which slog quotes for its space.
 	listener.WaitForOutput(t, `envoy nats reconnected name="envoy-listener `, "envoy nats reconnected name=envoy-role-lane ")
 	const leftToBind = "envoy nats resubscribe left to the bind in flight"

@@ -371,7 +371,7 @@ func TestTheRelaySendsAFollowedTopicTheDurablePathAlsoReads(t *testing.T) {
 //
 // Both sessions are on consumer delivery, the shape every live registration has, and the message
 // is stored, so the durable path's fan-out is the lane that reads it: the listener's core
-// handler is wired to the role lane alone (bus.ConnectRoleLane on notifications.role.>). The
+// handler is wired to the role lane alone (rolelane.ConnectRoleLane on notifications.role.>). The
 // third interest is what keeps that path reading the topic at all (keepTheDurableReading): with
 // only the two consumers' interests the durable would acknowledge the message before it decoded
 // it (durableNeedsDelivery), and the fan-out would never judge it.

@@ -140,6 +140,13 @@ func parseConnectOptions[O ConnectOption](options []O) connectOpts {
 	return opts
 }
 
+// ConnectLogger is the logger a client connected with options writes its lines to (WithLogger),
+// read from the options alone, before there is a client to read it from: rolelane.ConnectRoleLane
+// logs its fall back to the machine's queue group to it.
+func ConnectLogger(options []ConnectOption) *slog.Logger {
+	return parseConnectOptions(options).logger
+}
+
 // connectionBuild is the build every connection of this binary names after its name
 // (buildversion.ConnectionBuild): legion@<commit>, or "" for a build that holds no commit. A test of
 // this package replaces it.
@@ -287,8 +294,8 @@ func WithName(name string) ConnectOption {
 // (`envoy nats connected`, `envoy nats disconnected`, the throttled reconnect failure), its
 // recovery and reconnect hooks, its keeper's passes, its stream's ensure, the bucket calls made on
 // its connection (EnsureKeyValue, SetKeyValueMaxAge, OpenKeyValue and WrapKeyValue find it through
-// the connection, loggerOwning) and ConnectRoleLane's fall back to the machine's queue group.
-// Without it the client writes where slog.Default() points as each line is written
+// the connection, loggerOwning) and rolelane.ConnectRoleLane's fall back to the machine's queue
+// group. Without it the client writes where slog.Default() points as each line is written
 // (followsDefault), as it did before it took a logger. No program passes one today, so every
 // program logs as it did; a test passes a logger over a handler of its own, so it reads the lines
 // of its own client alone and can run beside other tests. Dial honours it too, for its connection's
@@ -436,9 +443,9 @@ func WithStreamMessageReads() ConnectOption {
 // never fails, so it ignores the option.
 //
 // cmd/listener alone passes it, through its start (natsStart.options): to the main client, the role
-// lane (ConnectRoleLane) and the session-consumer connection (ConnectSessionConsumers), each a
-// connect of the listener's start, so a listener started before the hub's servers have reloaded
-// its new nkey connects once they have, where it would exit and be restarted.
+// lane (rolelane.ConnectRoleLane) and the session-consumer connection (ConnectSessionConsumers),
+// each a connect of the listener's start, so a listener started before the hub's servers have
+// reloaded its new nkey connects once they have, where it would exit and be restarted.
 func WithCredentialWait(bound time.Duration, refused func(error), admitted func()) ConnectOption {
 	return clientOption(func(o *connectOpts) {
 		o.credentialWait, o.credentialRefused, o.credentialAdmitted = bound, refused, admitted
@@ -515,18 +522,18 @@ func WithReconnectWait(d time.Duration) DialOption {
 // MaxWait of the marker read a KV handle's GetLatest makes on a key Get found none of
 // (newestMarker), all of which take it through jetStreamWait. Outside jetStreamWait it also bounds
 // five waits of the client's own code, in place of their constants: each core flush the client
-// makes for its own subscriptions (flushWithinRequestWait, in place of flushWait; openRoleLane and
-// SessionConsumers.SubscribeReplies), each later read of the deployed stream's subjects
-// (followRead, in place of streamSubjectsRead), each read of them a judgement makes again and how
-// long such a read counts as in flight for a publish's transport (subjectsRereadWait, in place of
-// firstStreamSubjectsRead; startRereadLocked, rereadForTransport), a requestConfirmed whose ctx has
-// no deadline (confirmedWait, storedMessageWait otherwise), and each stream read SessionConsumers
-// shares, which the bus bounds whatever its callers' ctx (sendStreamRead; streamReadWait,
-// sessionStreamReadWait otherwise). RequestCore keeps storedMessageWait. 0, the default, keeps the
-// bus's waits. A deadline the bus arms itself from RequestTimeout is no such wait: it runs on the
-// client's clock (WithClock). A request the test expects to go unanswered may take the short value,
-// and the test waits for its give-up through testwait. A request the test needs answered may share
-// it only when
+// makes for its own subscriptions (FlushWithinRequestWait, in place of flushWait; rolelane's
+// openRoleLane and SessionConsumers.SubscribeReplies), each later read of the deployed stream's
+// subjects (followRead, in place of streamSubjectsRead), each read of them a judgement makes again
+// and how long such a read counts as in flight for a publish's transport (subjectsRereadWait, in
+// place of firstStreamSubjectsRead; startRereadLocked, rereadForTransport), a requestConfirmed
+// whose ctx has no deadline (confirmedWait, storedMessageWait otherwise), and each stream read
+// SessionConsumers shares, which the bus bounds whatever its callers' ctx (sendStreamRead;
+// streamReadWait, sessionStreamReadWait otherwise). RequestCore keeps storedMessageWait. 0, the
+// default, keeps the bus's waits. A deadline the bus arms itself from RequestTimeout is no such
+// wait: it runs on the client's clock (WithClock). A request the test expects to go unanswered may
+// take the short value, and the test waits for its give-up through testwait. A request the test
+// needs answered may share it only when
 // the test sends it again after a wait that ended with no answer, and the resend changes no state
 // the row reads; each answer is judged at once, and no verdict reads how many tries a request took
 // (refusedWait, kv_denied_test.go). A caller outside this package reads it through RequestWait. No
@@ -612,8 +619,8 @@ type recoverableSubscription struct {
 	sentReconnects uint64
 	// pendingMsgs and pendingBytes, when set, are the pending limits of a core subscription,
 	// applied on every bind: the role lane's are far above any backlog its handler can build
-	// (ConnectRoleLane), so nats.go queues what the server delivers rather than dropping it as a
-	// slow consumer, and the connection's buffer is still bounded. Zero keeps nats.go's defaults.
+	// (rolelane.ConnectRoleLane), so nats.go queues what the server delivers rather than dropping it
+	// as a slow consumer, and the connection's buffer is still bounded. Zero keeps nats.go's defaults.
 	pendingMsgs, pendingBytes int
 }
 
@@ -880,10 +887,10 @@ type Client struct {
 	// slowConsumers counts the slow-consumer errors the client's connections reported
 	// (SlowConsumers).
 	slowConsumers atomic.Uint64
-	// coreQueues, set by ConnectRoleLane, are the queue groups the core subscription may be sent in,
-	// in the order ResendRefusedCore tries them: the shared group first, then the machine's, as the
-	// lane's start does. It is nil on any other client, whose core subscription keeps the queue group
-	// it registered.
+	// coreQueues, set by rolelane.ConnectRoleLane through SetCoreQueues, are the queue groups the core
+	// subscription may be sent in, in the order ResendRefusedCore tries them: the shared group first,
+	// then the machine's, as the lane's start does. It is nil on any other client, whose core
+	// subscription keeps the queue group it registered.
 	coreQueues []string
 	// streamMessageReads is WithStreamMessageReads: every KV handle opened on the client's
 	// connection reads with a stream message get rather than a direct get (wrapKeyValue).
@@ -911,7 +918,7 @@ type Client struct {
 	dialClock clock.Clock
 	// requestWait is WithRequestWait's wait for the JetStream requests nats.go runs for the client
 	// (jetStreamWait), the core flushes the client makes for its own subscriptions
-	// (flushWithinRequestWait, in place of flushWait), each later read of the deployed stream's
+	// (FlushWithinRequestWait, in place of flushWait), each later read of the deployed stream's
 	// subjects (followRead, in place of streamSubjectsRead), each read of them a judgement makes again
 	// (subjectsRereadWait, in place of firstStreamSubjectsRead), its requestConfirmed whose ctx has no
 	// deadline (confirmedWait) and the stream read SessionConsumers shares (streamReadWait), zero
@@ -940,6 +947,14 @@ type Client struct {
 	// nothing to restore logs nothing and sends no update, so the count is the one sign it ran. It
 	// says nothing of whether the pass did what it set out to; a failed pass logs that.
 	keepPasses atomic.Uint64
+}
+
+// SetCoreQueues sets the queue groups the client's core subscription may be sent in, in the order
+// ResendRefusedCore tries them (coreQueues): rolelane.ConnectRoleLane sets the shared group, then
+// the machine's, once its lane has subscribed. It takes no lock, as ResendRefusedCore reads the
+// field with none: call it before the client is handed out.
+func (c *Client) SetCoreQueues(queues []string) {
+	c.coreQueues = queues
 }
 
 // Dial opens a tuned core NATS connection using envoy's standard options (5s connect timeout,
@@ -1752,17 +1767,17 @@ func (c *Client) jetStreamWait() time.Duration {
 }
 
 // flushWait is nats.go's own wait for Flush: nats.Conn.Flush is FlushTimeout(10 * time.Second). It
-// bounds a flush the client makes for its own subscriptions (flushWithinRequestWait) when no
+// bounds a flush the client makes for its own subscriptions (FlushWithinRequestWait) when no
 // WithRequestWait set the client's wait, so every deployed client keeps nats.go's 10 s.
 const flushWait = 10 * time.Second
 
-// flushWithinRequestWait flushes conn, waiting for the server's answer to its PING up to the
+// FlushWithinRequestWait flushes conn, waiting for the server's answer to its PING up to the
 // client's request wait (WithRequestWait), or flushWait for a client that set none, a zero-value
 // Client and a nil one. It is the wait for one answer of the NATS server, as a JetStream request's
 // is (jetStreamWait), so a test client whose requests wait to the shared give-up waits that long
 // for its flush too. what names the flush, and the subject or lane it was for, in the error of one
 // that ran out or failed.
-func (c *Client) flushWithinRequestWait(conn *nats.Conn, what string) error {
+func (c *Client) FlushWithinRequestWait(conn *nats.Conn, what string) error {
 	wait := flushWait
 	if c != nil {
 		wait = cmp.Or(c.requestWait, flushWait)
@@ -1965,6 +1980,23 @@ func (c *Client) SubscribeCore(subject string, handler nats.MsgHandler, queues .
 		queue = queues[0]
 	}
 	return c.subscribeCore(recoverableSubscription{transport: coreSubscription, subject: subject, queue: queue, handler: handler})
+}
+
+// SubscribeCoreLimited creates the recoverable core NATS subscription SubscribeCore does, in queue
+// group queue, under the pending limits pendingMsgs and pendingBytes, which every bind applies
+// again (bind), so a restore on a connection dialled to replace a closed one keeps them: the role
+// lane's (rolelane.ConnectRoleLane) are far above any backlog its handler can build. Zero keeps
+// nats.go's defaults. It returns only the error: the client keeps the subscription.
+func (c *Client) SubscribeCoreLimited(subject, queue string, handler nats.MsgHandler, pendingMsgs, pendingBytes int) error {
+	_, err := c.subscribeCore(recoverableSubscription{
+		transport:    coreSubscription,
+		subject:      subject,
+		queue:        queue,
+		handler:      handler,
+		pendingMsgs:  pendingMsgs,
+		pendingBytes: pendingBytes,
+	})
+	return err
 }
 
 // subscribeCore registers next as the client's core subscription (SubscribeCore). A client that
@@ -2438,7 +2470,7 @@ var errSendSuperseded = errors.New("bus: the connection reconnected during the c
 // every line the client sent before it, and nats.go records a refusal as the connection's last
 // error as it reads the -ERR (processTransientError), before the PONG that ends the flush. So the
 // server accepted the subscription when that error is still the one the connection held before
-// the bind (sameError); any other error, a refusal among them, counts as not accepted. A flush
+// the bind (SameError); any other error, a refusal among them, counts as not accepted. A flush
 // that fails leaves the answer unknown: the subscription is released (releaseAttempt) and the
 // failure returned.
 //
@@ -2482,7 +2514,7 @@ func (c *Client) sendCore(registration recoverableSubscription, conn *nats.Conn,
 		c.releaseAttempt(conn, sub)
 		return nil, false, errSendSuperseded
 	}
-	return sub, sameError(after, before), nil
+	return sub, SameError(after, before), nil
 }
 
 // releaseAttempt ends a subscription sendCore made and gives no verdict on, which a server may have
@@ -2608,8 +2640,8 @@ func (c *Client) onAsyncError(nc *nats.Conn, err error) {
 
 // SlowConsumers is how many slow-consumer errors the client's connections have reported: one each
 // time a subscription fell past its pending limits and nats.go began dropping its messages. The
-// role lane's limits are set far above any backlog its handler can build (ConnectRoleLane), so it
-// reports one only under a flood no measured load comes near.
+// role lane's limits are set far above any backlog its handler can build
+// (rolelane.ConnectRoleLane), so it reports one only under a flood no measured load comes near.
 func (c *Client) SlowConsumers() uint64 {
 	return c.slowConsumers.Load()
 }
@@ -2642,6 +2674,14 @@ func readSubscriptionRefusal(err error) (subscriptionRefusalText, bool) {
 		}
 	}
 	return subscriptionRefusalText{subject: subject, queue: queue, revoked: match[2] == "" && match[3] != ""}, true
+}
+
+// RefusesSubscription reports whether err is the server's refusal of a subscription to subject in
+// queue group queue (readSubscriptionRefusal): rolelane.ConnectRoleLane falls back to the
+// machine's group on that refusal of the shared one.
+func RefusesSubscription(err error, subject, queue string) bool {
+	refusal, ok := readSubscriptionRefusal(err)
+	return ok && refusal.subject == subject && refusal.queue == queue
 }
 
 // SubSubject is the subject the subscription this client holds on the JetStream transport actually
