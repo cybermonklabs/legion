@@ -38,6 +38,11 @@ func TestLegionSessionFindsTheLastFooterInAReviewsBody(t *testing.T) {
 		},
 		{name: "an empty session field", body: "<!-- legion: {\"session\":\"\",\"phase\":\"review\"} -->", want: ""},
 		{name: "the body is exactly the footer", body: "<!-- legion: {\"session\":\"only-thing-here\",\"phase\":\"review\"} -->", want: "only-thing-here"},
+		{
+			name: "a footer that also gives a verdict and a start time",
+			body: "Round 1: APPROVE.\n\n<!-- legion: {\"session\":\"ses-reviewer\",\"phase\":\"review\",\"head\":\"8848896da05779c592221b1199ee55ddb11cc3f3\",\"entry\":\"7\",\"verdict\":\"pass\",\"started_at\":\"2026-12-07T09:14:03Z\"} -->",
+			want: "ses-reviewer",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			review := PullRequestReview{Body: tc.body}
@@ -84,6 +89,11 @@ func TestLegionHeadReadsTheHeadTheReviewSaysItRead(t *testing.T) {
 			want: head,
 		},
 		{name: "broken JSON", body: "<!-- legion: {\"session\":\"ses-reviewer\",\"head\":\"" + head + "\" -->", want: ""},
+		{
+			name: "a footer that also gives a verdict and a start time",
+			body: "Round 2: REQUEST_CHANGES.\n\n<!-- legion: {\"session\":\"ses-reviewer\",\"phase\":\"review\",\"head\":\"" + head + "\",\"entry\":\"7\",\"verdict\":\"changes\",\"started_at\":\"2026-12-07T10:14:03.512+01:00\"} -->",
+			want: head,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			review := PullRequestReview{Body: tc.body}
@@ -146,6 +156,11 @@ func TestLegionEntryReadsTheEntryTheReviewSaysItIsOf(t *testing.T) {
 			name: "two footers; the last one wins",
 			body: footer("2") + "\n\nedit: re-read in the next round.\n\n" + footer("3"),
 			want: 3,
+		},
+		{
+			name: "a footer that also gives a verdict and a start time",
+			body: "Round 2: APPROVE.\n\n<!-- legion: {\"session\":\"ses-reviewer\",\"phase\":\"review\",\"head\":\"" + head + "\",\"entry\":\"7\",\"verdict\":\"pass\",\"started_at\":\"2026-12-07T09:14:03Z\"} -->",
+			want: 7,
 		},
 		{name: "broken JSON", body: "<!-- legion: {\"session\":\"ses-reviewer\",\"entry\":3 -->", want: 0, notJSON: true},
 		{name: "an unquoted placeholder", body: footer("<entry>"), want: 0, notJSON: true},
