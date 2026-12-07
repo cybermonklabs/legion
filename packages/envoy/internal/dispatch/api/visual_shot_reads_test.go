@@ -681,10 +681,13 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 	page.connect(t)
 	page.appendParagraph(t, "A keystroke the visual guard would have stopped.")
 	page.closeAndWait(t)
-	// Closing the socket does not wait for settlement once the room's timer has fired.
+	// The keystroke's row is stored before closeAndWait returns: the close waits for the server's
+	// ServeHTTP, which runs ygo's disconnect for the last peer, and that flushes the room's updates
+	// and then runs its settlement (settleLastPeer). So this wait's first read finds the row.
 	awaitStoredUpdates(t, database, corpus.spec, stored+1)
 	testwait.Returns(t, "the work the room's keystroke and close detached to end", served.detached.wait)
-	// The keystroke armed the room's settlement on its fake clock, which only this wait moves.
+	// settleLastPeer took the settlement timer the keystroke armed on roomClock and settled before
+	// the close returned; this wait checks that no document is still owed a settlement.
 	awaitSettledOn(t, "the room's keystroke to leave no document owed a settlement (the documents owed one)", noneOwed, serverClock, roomClock)
 	edited := statements.stop()
 	if !slices.ContainsFunc(violationsOnly(shotWriteViolations(shotRoomChannel, "the spec's room", edited)), func(violation string) bool {

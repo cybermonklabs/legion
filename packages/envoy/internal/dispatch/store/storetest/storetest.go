@@ -132,9 +132,11 @@ func Open(t testing.TB) *store.Store {
 // within the 30 s the binary keeps past the give-up if it starts within 30 s of the migration
 // starting. A retry pause past the give-up ends at once (templateMigrationClock.Sleep). The
 // runner's first lock on a transactional migration's tables (pgmigrate.FirstLockTimeout) waits at
-// most 2 s an attempt in the build too, and in a build only autovacuum can hold a lock it waits
-// for, which Postgres cancels after deadlock_timeout (1 s), since each build migrates a database of
-// its own name under the build lock (server_template.go).
+// most 2 s an attempt in the build too, and in a build only an autovacuum can hold a lock it waits
+// for, since each build migrates a database of its own name under the build lock
+// (server_template.go). Postgres cancels a routine autovacuum after deadlock_timeout (1 s), and
+// the first lock waits for an anti-wraparound one, which Postgres does not cancel, up to its 2 s
+// an attempt, then times out as any wait does.
 func migrateWithThisTree(databaseURL string) error {
 	end, bounded := testwait.MainGiveUpAt()
 	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
