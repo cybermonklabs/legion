@@ -19,6 +19,7 @@ import { gzipSync } from "node:zlib";
 
 import AxeBuilder from "@axe-core/playwright";
 
+import { PICKER, PICKER_FIELD, pickerFieldSelector } from "../web/src/components/control-names";
 import { accessibilityExclusions } from "./accessibility-exclusions";
 import { exclusionKey, judgeAxe, SETTLED, staleExclusions } from "./accessibility-gate";
 import { evaluateWithBoxClip } from "./box-clip";
@@ -89,17 +90,26 @@ function hasOwnFixedParts(page: Page): Promise<boolean> {
   });
 }
 
+/** The selector piece of each picker `PICKER` names (`pickerFieldSelector`), by its name, which
+ *  the page's read of the picker fields takes as data. */
+const PICKER_PIECES: Readonly<Partial<Record<string, string>>> = Object.fromEntries(
+  Object.values(PICKER).map((picker) => [picker, pickerFieldSelector(picker)] as const)
+);
+
 /** The visible openers and picker fields drawn in `page` that no selector of `covers` matches.
  *  An opener is any visible element (not a native `<select>`) with `aria-haspopup` other than
  *  `false`, with `aria-expanded`, or a `<summary>`; a picker field is any visible element with
- *  `data-picker-field`, read once per picker token its value lists, covered only by a selector
- *  naming `data-picker-field` and that token. Every selector of `covers` is parsed first through
- *  `Element.matches`, so a malformed selector throws and fails the row. Each finding names its
- *  element through the shared describer (`e2e/element-description.ts`): its role, else its tag,
- *  its accessible name and its selector, to which a picker field's finding adds its token. */
+ *  the attribute `PICKER_FIELD`, read once per picker its value lists, covered only by a selector
+ *  that holds the piece `pickerFieldSelector` builds for that picker and matches the field. The
+ *  read runs in the page, so it takes the attribute and the pieces as data. Every selector of
+ *  `covers` is parsed first through `Element.matches`, so a malformed selector throws and fails
+ *  the row. Each finding names its element through the shared describer
+ *  (`e2e/element-description.ts`): its role, else its tag, its accessible name and its selector,
+ *  to which a picker field's finding adds its picker's piece. */
 function uncoveredOpeners(page: Page, covers: readonly string[]): Promise<readonly string[]> {
+  const read = { field: PICKER_FIELD, pieces: PICKER_PIECES, selectors: covers };
   return withElementDescriber(page, () =>
-    page.evaluate((selectors) => {
+    page.evaluate(({ field, pieces, selectors }) => {
       const describe = window.__dispatchDescribeElement;
       if (describe === undefined) {
         throw new Error(
@@ -129,30 +139,29 @@ function uncoveredOpeners(page: Page, covers: readonly string[]): Promise<readon
         );
       }
 
-      for (const element of document.querySelectorAll("[data-picker-field]")) {
+      for (const element of document.querySelectorAll(`[${field}]`)) {
         if (!visible(element)) continue;
-        const pickers = (element.getAttribute("data-picker-field") ?? "")
+        const pickers = (element.getAttribute(field) ?? "")
           .trim()
           .split(/\s+/u)
           .filter((token) => token !== "");
         for (const picker of pickers) {
-          const covered = selectors.some(
-            (selector) =>
-              selector.includes("data-picker-field") &&
-              selector.includes(picker) &&
-              element.matches(selector)
-          );
+          // A picker no name of `PICKER` spells has no piece, so no selector covers it.
+          const piece = pieces[picker];
+          const covered =
+            piece !== undefined &&
+            selectors.some((selector) => selector.includes(piece) && element.matches(selector));
           if (covered) continue;
           const named = describe(element);
           missing.push(
             `picker field (${picker}) ${named.role ?? named.tag} ${JSON.stringify(named.name)} at ` +
-              `${named.selector}[data-picker-field~=${JSON.stringify(picker)}]`
+              `${named.selector}${piece ?? ""}`
           );
         }
       }
 
       return missing;
-    }, covers)
+    }, read)
   );
 }
 

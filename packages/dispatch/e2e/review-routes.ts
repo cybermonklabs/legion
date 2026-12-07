@@ -31,7 +31,7 @@ import { createHash } from "node:crypto";
 
 import { expect, type Locator, type Page, type Request } from "@playwright/test";
 
-import { CONTROL } from "../web/src/components/control-names";
+import { CONTROL, PICKER, pickerFieldSelector } from "../web/src/components/control-names";
 import { mouseDrag } from "./board-drag";
 import { chartReading, clickShape, FAILURE_501 } from "./delivery-chart";
 import { control, controlRow, displayTrigger } from "./filters";
@@ -395,24 +395,24 @@ function paneUnsubscribeButton(page: Page): Locator {
     .first();
 }
 
+/** The piece of a selector that matches a field the reference picker opens in
+ *  (`pickerFieldSelector`), which every reference field below holds. */
+const REFERENCES_FIELD = pickerFieldSelector(PICKER.references);
+
 /** The reading column's answer field of the ask card it shows (`AskBody.tsx`, `MentionField.tsx`). */
-const PANE_ANSWER_FIELD =
-  '[data-testid="inbox-pane"] textarea[aria-label="Your answer"][data-picker-field~="references"]';
+const PANE_ANSWER_FIELD = `[data-testid="inbox-pane"] textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
 
 /** The note field of the decline dialog the reading column's card draws in place
  *  (`DeclineControl.tsx`, `MentionField.tsx`). */
-const PANE_DECLINE_NOTE_FIELD =
-  '[data-testid="inbox-pane"] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]';
+const PANE_DECLINE_NOTE_FIELD = `[data-testid="inbox-pane"] [role="dialog"][aria-label="Decline to answer"] textarea${REFERENCES_FIELD}`;
 
 /** The reply box of the thread the reading column draws for a Reply row (`ThreadBody.tsx`,
  *  `MentionComposer.tsx`'s inline box, named "Reply"). */
-const PANE_THREAD_REPLY_FIELD =
-  '[data-testid="inbox-pane"] [data-inbox-thread] textarea[aria-label="Reply"][data-picker-field~="references"]';
+const PANE_THREAD_REPLY_FIELD = `[data-testid="inbox-pane"] [data-inbox-thread] textarea[aria-label="Reply"]${REFERENCES_FIELD}`;
 
 /** The composer of the thread the reading column draws for an Agent row, a message the reader
  *  sent a session (`ThreadBody.tsx`'s `AgentThreadBody`, `AgentMessageComposer.tsx`). */
-const PANE_AGENT_THREAD_FIELD =
-  '[data-testid="inbox-pane"] [data-inbox-agent-composer] textarea[data-picker-field~="references"]';
+const PANE_AGENT_THREAD_FIELD = `[data-testid="inbox-pane"] [data-inbox-agent-composer] textarea${REFERENCES_FIELD}`;
 
 /** The reading column head's pickers, its Priority and its Snooze (`ReadingPaneHead.tsx`). */
 const PANE_HEAD_PICKER = '[data-testid="inbox-pane"] > header button[aria-haspopup="listbox"]';
@@ -514,6 +514,44 @@ const INBOX_FILTER_FIELD =
  *  so the selector matches its end, which either platform's value holds; the rail's other
  *  shortcut, New issue's, is `C`. */
 const RAIL_SEARCH_BUTTON = '[data-testid="app-shell"] aside button[aria-keyshortcuts$="+K"]';
+
+/** The Search palette (`SearchPalette.tsx`) opened from the rail's Search button (`app.tsx`,
+ *  `RailButton`). The state covers that button and the palette's own combobox input, expanded
+ *  while the palette shows rows rather than opening a second popup; `coversOn` names the pages
+ *  whose palette is this one. */
+function searchOpenState(shared: Pick<ReviewState, "coversOn"> = {}): ReviewState {
+  return {
+    covers: [
+      RAIL_SEARCH_BUTTON,
+      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
+    ],
+    ...shared,
+    name: "search-open",
+    ...pressing(railSearchButton),
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
+    opens: ["features/search/SearchPalette.tsx"],
+  };
+}
+
+/** The shortcut list (`ShortcutHelp.tsx`) opened with the `?` key (`app.tsx`), which presses no
+ *  element the opener inventory reads. `coversOn` names the pages whose list is this one; a page
+ *  whose list differs from the generic one names its own `open` and witness. */
+function shortcutsOpenState(
+  own: Partial<Pick<ReviewState, "coversOn" | "open" | "opened">> = {}
+): ReviewState {
+  return {
+    covers: {
+      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
+    },
+    name: "shortcuts-open",
+    open: async (page) => {
+      await page.keyboard.press("?");
+    },
+    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
+    opens: ["features/shell/ShortcutHelp.tsx"],
+    ...own,
+  };
+}
 
 /** The Inbox page's states: the four R2 names, then the control row's, the reading column's ask
  *  card's and its fields' (W2), and the palette and shortcut list as the Inbox draws them (W2,
@@ -633,7 +671,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Filter" }),
     opens: ["components/PanelTrigger.tsx"],
   },
-  {
+  multiSelectState({
     // Every field of the open Filter panel (Type, Urgency, Priority, Project, Assignee) is the
     // same `MultiSelect` (`Inbox.tsx`'s `renderFilterControls`).
     covers: [INBOX_FILTER_FIELD],
@@ -644,9 +682,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
       await expect(panel).toBeVisible();
       await openMultiSelect(page, page.locator(INBOX_FILTER_FIELD).first());
     },
-    opened: (page) => openedMultiSelectPanel(page, "inbox/filter-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // The row's one View (`DisplayMenu`): in the row's line from 640 px of its width, else the
     // same trigger as an item of its More (`MoreMenu.tsx`).
@@ -685,7 +721,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 
   // --- The reading column's head (`ReadingPaneHead.tsx`) ---
-  {
+  multiSelectState({
     // The head's Priority (`PriorityControl.tsx`) and Snooze (`SnoozeControl.tsx`): each the
     // one `MultiSelect`, a single pick.
     covers: [PANE_HEAD_PICKER],
@@ -694,9 +730,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     open: async (page) => {
       await openMultiSelect(page, page.locator(PANE_HEAD_PICKER).first());
     },
-    opened: (page) => openedMultiSelectPanel(page, "inbox/pane-head-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
 
   // --- The reading column's ask card (`AskCard.tsx`, `AskBody.tsx`, `AskRecipients.tsx`) ---
   {
@@ -713,7 +747,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
         .first(),
     opens: [],
   },
-  {
+  multiSelectState({
     // Every open ask card's "Hand this question to" in the reading column (`AskHandOn.tsx`, a
     // single-pick `MultiSelect`).
     covers: ['[data-testid="inbox-pane"] [data-ask-hand-on] button[aria-haspopup="listbox"]'],
@@ -722,9 +756,7 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
     open: async (page) => {
       await openMultiSelect(page, inboxPane(page).locator(HAND_ON_PICKER).first());
     },
-    opened: (page) => openedMultiSelectPanel(page, "inbox/hand-on-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // Every session ask card's asker toggle in the reading column is `AskCard.tsx`'s
     // `askerControl`.
@@ -794,86 +826,52 @@ const inboxStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 
   // --- The reading column's reference pickers (W2, "The reference picker") ---
-  {
+  referencePickerState({
     // Every ask card's answer field in the reading column (`AskBody.tsx`, `MentionField.tsx`).
-    covers: [PANE_ANSWER_FIELD],
-    focusInWitness: true,
+    field: PANE_ANSWER_FIELD,
     name: "answer-ref-picker-open",
     // On the card the column shows at settle.
     open: async (page) => {
       await openRefPickerByTyping(page.locator(PANE_ANSWER_FIELD).first());
     },
-    opened: (page) => focusedWhileReferencesShow(page, PANE_ANSWER_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The decline dialog's note field in the reading column (`DeclineControl.tsx`,
     // `MentionField.tsx`).
-    covers: [PANE_DECLINE_NOTE_FIELD],
-    focusInWitness: true,
+    field: PANE_DECLINE_NOTE_FIELD,
     name: "decline-ref-picker-open",
     open: async (page) => {
       await pressTrigger(paneDeclineButton(page));
       await openRefPickerByTyping(page.locator(PANE_DECLINE_NOTE_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, PANE_DECLINE_NOTE_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // Every Reply row's thread reply box in the reading column (`ThreadBody.tsx`,
     // `MentionComposer.tsx`).
-    covers: [PANE_THREAD_REPLY_FIELD],
-    focusInWitness: true,
+    field: PANE_THREAD_REPLY_FIELD,
     name: "thread-reply-ref-picker-open",
     // The corpus's first Reply row.
     open: async (page) => {
       await pickRow(inboxList(page).locator('[data-inbox-row^="reply:"]').first());
       await openRefPickerByTyping(page.locator(PANE_THREAD_REPLY_FIELD).first());
     },
-    opened: (page) => focusedWhileReferencesShow(page, PANE_THREAD_REPLY_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // Every Agent row's thread composer in the reading column, the message box of the session the
     // reader wrote to (`ThreadBody.tsx`'s `AgentThreadBody`, `AgentMessageComposer.tsx`): another
     // component than a Reply row's inline reply box, so a state of its own.
-    covers: [PANE_AGENT_THREAD_FIELD],
-    focusInWitness: true,
+    field: PANE_AGENT_THREAD_FIELD,
     name: "agent-thread-reply-ref-picker-open",
     // The corpus's first Agent row, a message alice sent a session, which answered it.
     open: async (page) => {
       await pickRow(inboxList(page).locator('[data-inbox-row^="agent:"]').first());
       await openRefPickerByTyping(page.locator(PANE_AGENT_THREAD_FIELD).first());
     },
-    opened: (page) => focusedWhileReferencesShow(page, PANE_AGENT_THREAD_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
 
   // --- The palette and the shortcut list as the Inbox draws them (W2, table 2) ---
-  {
-    covers: [
-      // The rail's Search button on `inbox` (`app.tsx`, `RailButton`).
-      RAIL_SEARCH_BUTTON,
-      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
-      // shows rows rather than opening a second popup.
-      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
-    ],
-    name: "search-open",
-    ...pressing(railSearchButton),
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
-    opens: ["features/search/SearchPalette.tsx"],
-  },
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    name: "shortcuts-open",
-    open: async (page) => {
-      await page.keyboard.press("?");
-    },
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
+  searchOpenState(),
+  shortcutsOpenState(),
 ];
 
 /** The issue header's approval chip once an approval is requested (`ApprovalChip.tsx`,
@@ -927,26 +925,21 @@ const OTHER_DOCUMENT_TABS: readonly string[] = [
 const SPEC_EDITOR_TABS: readonly string[] = ["issue-plan", "issue-verification"];
 
 /** The document editor's contenteditable field (`ProofDocument.tsx`, `DocumentRefPicker.tsx`). */
-const DOCUMENT_EDITOR_FIELD =
-  'article[aria-label="Document"] [role="textbox"][aria-label="Document editor"][data-picker-field~="references"]';
+const DOCUMENT_EDITOR_FIELD = `article[aria-label="Document"] [role="textbox"][aria-label="Document editor"]${REFERENCES_FIELD}`;
 
 /** The reason field of the Request changes dialog (`ApprovalChip.tsx`, `MentionField.tsx`). */
-const REQUEST_CHANGES_REASON_FIELD =
-  '[role="dialog"][aria-label="Request changes"] textarea[aria-label="Reason"][data-picker-field~="references"]';
+const REQUEST_CHANGES_REASON_FIELD = `[role="dialog"][aria-label="Request changes"] textarea[aria-label="Reason"]${REFERENCES_FIELD}`;
 
 /** The Change form's field in the Spec tab's margin decision card (`margin/DecisionCard.tsx`,
  *  `DecisionCard.tsx`, `MentionField.tsx`). */
-const MARGIN_DECISION_CHANGE_FIELD =
-  '#review-margin article[data-margin-item][aria-label^="Decision: "] form[aria-label^="Change "] textarea[data-picker-field~="references"]';
+const MARGIN_DECISION_CHANGE_FIELD = `#review-margin article[data-margin-item][aria-label^="Decision: "] form[aria-label^="Change "] textarea${REFERENCES_FIELD}`;
 
 /** The answer field of an ask block card inside the document editor (`AskBlockCard.tsx`). */
-const DOC_ANSWER_FIELD =
-  'article[aria-label="Document"] [data-dispatch-ask-block] article[data-ask-card] textarea[aria-label="Your answer"][data-picker-field~="references"]';
+const DOC_ANSWER_FIELD = `article[aria-label="Document"] [data-dispatch-ask-block] article[data-ask-card] textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
 
 /** The note field of the decline dialog drawn in place inside a document editor ask block card
  *  (`AskBlockCard.tsx`, `DeclineControl.tsx`). */
-const DOC_DECLINE_NOTE_FIELD =
-  'article[aria-label="Document"] [data-dispatch-ask-block] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]';
+const DOC_DECLINE_NOTE_FIELD = `article[aria-label="Document"] [data-dispatch-ask-block] [role="dialog"][aria-label="Decline to answer"] textarea${REFERENCES_FIELD}`;
 
 /** The words of the spec block the seeded decision shaped (`e2e/review-seed.ts`), which its
  *  card in the margin names once the reference graph has answered. */
@@ -956,7 +949,7 @@ const SHAPED_BLOCK_WORDS = "One command, a seeded corpus, a signed-in browser.";
  *  picture lightbox, margin decision card, document-tabs shortcut list, ask block card, and each
  *  reference picker it hosts (W2). */
 const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
-  {
+  multiSelectState({
     // The Spec toolbar's one version list in the tab row (`SpecToolbar.tsx`, `MultiSelect`).
     covers: ['[data-testid="issue-tabs"] button[aria-haspopup="listbox"]'],
     name: "version-picker-open",
@@ -966,9 +959,7 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
         page.getByTestId("issue-tabs").locator('button[aria-haspopup="listbox"]')
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "issue-spec/version-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // The header's Request changes: the dialog trigger that follows the approval chip, itself a
     // dialog trigger (of "Reviews", `issue-spec/header-reviews-open`), among the chip's buttons.
@@ -1089,18 +1080,7 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => marginDecisionCard(page).getByRole("form", { name: /^Change / }),
     opens: [],
   },
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    coversOn: OTHER_DOCUMENT_TABS,
-    name: "shortcuts-open",
-    open: async (page) => {
-      await page.keyboard.press("?");
-    },
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
+  shortcutsOpenState({ coversOn: OTHER_DOCUMENT_TABS }),
   {
     // Every open ask block card's "Reaches N" toggle inside the document editor
     // (`AskBlockCard.tsx`, `AskRecipients.tsx`), the ask card's disclosure in a container of its
@@ -1132,7 +1112,7 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
       docAskCard(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
     opens: ["features/ask-body/DeclineControl.tsx"],
   },
-  {
+  multiSelectState({
     // Every open ask block card's "Hand this question to" inside the document editor
     // (`AskBlockCard.tsx`, `AskHandOn.tsx`).
     covers: [
@@ -1143,15 +1123,12 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
     open: async (page) => {
       await openMultiSelect(page, docAskCard(page).locator(HAND_ON_PICKER));
     },
-    opened: (page) => openedMultiSelectPanel(page, "issue-spec/doc-hand-on-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The document editor's contenteditable field (`ProofDocument.tsx`, `DocumentRefPicker.tsx`),
     // drawn the same in the Plan and Verification tabs' tab panels.
-    covers: [DOCUMENT_EDITOR_FIELD],
     coversOn: SPEC_EDITOR_TABS,
-    focusInWitness: true,
+    field: DOCUMENT_EDITOR_FIELD,
     name: "editor-ref-picker-open",
     open: async (page) => {
       const field = page.locator(DOCUMENT_EDITOR_FIELD);
@@ -1159,13 +1136,10 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
       await field.getByText(SHAPED_BLOCK_WORDS).click();
       await page.keyboard.type(" @");
     },
-    opened: (page) => focusedWhileReferencesShow(page, DOCUMENT_EDITOR_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The reason field inside the Request changes dialog (`ApprovalChip.tsx`, `MentionField.tsx`).
-    covers: [REQUEST_CHANGES_REASON_FIELD],
-    focusInWitness: true,
+    field: REQUEST_CHANGES_REASON_FIELD,
     name: "request-changes-ref-picker-open",
     open: async (page, { seed, writes }) => {
       await writes.requestSpecApproval(seed.issue);
@@ -1173,49 +1147,38 @@ const issueSpecStates: readonly [ReviewState, ...ReviewState[]] = [
       await pressTrigger(requestChangesButton(page));
       await openRefPickerByTyping(page.locator(REQUEST_CHANGES_REASON_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, REQUEST_CHANGES_REASON_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The Change form's field inside the Spec margin's decision card (`margin/DecisionCard.tsx`,
     // `DecisionCard.tsx`, `MentionField.tsx`).
-    covers: [MARGIN_DECISION_CHANGE_FIELD],
-    focusInWitness: true,
+    field: MARGIN_DECISION_CHANGE_FIELD,
     name: "decision-change-ref-picker-open",
     open: async (page) => {
       await marginDecisionChangeButton(page).click();
       await openRefPickerByTyping(page.locator(MARGIN_DECISION_CHANGE_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, MARGIN_DECISION_CHANGE_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The note field of the decline dialog drawn inside a document ask block card
     // (`AskBlockCard.tsx`, `DeclineControl.tsx`).
-    covers: [DOC_DECLINE_NOTE_FIELD],
     coversOn: OTHER_DOCUMENT_TABS,
-    focusInWitness: true,
+    field: DOC_DECLINE_NOTE_FIELD,
     name: "doc-decline-ref-picker-open",
     open: async (page) => {
       await pressTrigger(declineButton(docAskCard(page)));
       await openRefPickerByTyping(page.locator(DOC_DECLINE_NOTE_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, DOC_DECLINE_NOTE_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The answer field of an ask block card inside the document editor (`AskBlockCard.tsx`,
     // `AskBody.tsx`).
-    covers: [DOC_ANSWER_FIELD],
     coversOn: OTHER_DOCUMENT_TABS,
-    focusInWitness: true,
+    field: DOC_ANSWER_FIELD,
     name: "doc-answer-ref-picker-open",
     open: async (page) => {
       await openRefPickerByTyping(page.locator(DOC_ANSWER_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, DOC_ANSWER_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
 ];
 /** The `MultiSelect` panel id a state opened on each page, read from the trigger's `aria-controls`
  *  so the state's witness locates that exact portalled `AnchoredPanel` on `document.body`. */
@@ -1231,13 +1194,26 @@ async function openMultiSelect(page: Page, trigger: Locator): Promise<void> {
   openMultiSelectIds.set(page, panelId);
 }
 
-/** The `MultiSelect` panel `openMultiSelect` opened on `page`. */
-function openedMultiSelectPanel(page: Page, stateName: string): Locator {
+/** The `MultiSelect` panel `openMultiSelect` opened on `page`, the witness of `state`: with none
+ *  opened, the failure names `state` by its key in `scannedRouteStates`. */
+function openedMultiSelectPanel(page: Page, state: ReviewState): Locator {
   const panelId = openMultiSelectIds.get(page);
   if (panelId === undefined) {
-    throw new Error(`${stateName}: no MultiSelect panel was opened on this page`);
+    const key = scannedRouteStates.find((item) => item.state === state)?.key ?? state.name;
+    throw new Error(`${key}: no MultiSelect panel was opened on this page`);
   }
   return page.locator(`[id="${panelId}"]`);
+}
+
+/** A state whose `open` opens a `MultiSelect` through `openMultiSelect`: its witness is the
+ *  panel that open remembered (`openedMultiSelectPanel`), which is passed the state itself. */
+function multiSelectState(state: Omit<ReviewState, "opened" | "opens">): ReviewState {
+  const built: ReviewState = {
+    ...state,
+    opened: (page) => openedMultiSelectPanel(page, built),
+    opens: ["components/MultiSelect.tsx"],
+  };
+  return built;
 }
 
 /** The rail's Search button (`RAIL_SEARCH_BUTTON`), carrying `aria-haspopup="dialog"`. */
@@ -1398,23 +1374,19 @@ const OTHER_PAGED_TABLES: readonly string[] = [...OTHER_ISSUES_TABLES, "prioriti
 
 /** The answer field of an open ask card inside the Inbox drawer (`AskBody.tsx`,
  *  `MentionField.tsx`). */
-const DRAWER_ANSWER_FIELD =
-  '[data-testid="inbox-drawer"] textarea[aria-label="Your answer"][data-picker-field~="references"]';
+const DRAWER_ANSWER_FIELD = `[data-testid="inbox-drawer"] textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
 
 /** The decline dialog's note field inside the Inbox drawer (`DeclineControl.tsx`,
  *  `MentionField.tsx`). */
-const DRAWER_DECLINE_NOTE_FIELD =
-  '[data-testid="inbox-drawer"] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]';
+const DRAWER_DECLINE_NOTE_FIELD = `[data-testid="inbox-drawer"] [role="dialog"][aria-label="Decline to answer"] textarea${REFERENCES_FIELD}`;
 
 /** The Reply field of a thread card inside the Inbox drawer (`ThreadRowCard.tsx`,
  *  `MentionComposer.tsx`). */
-const DRAWER_THREAD_REPLY_FIELD =
-  '[data-testid="inbox-drawer"] [data-inbox-thread-card] textarea[data-picker-field~="references"]';
+const DRAWER_THREAD_REPLY_FIELD = `[data-testid="inbox-drawer"] [data-inbox-thread-card] textarea${REFERENCES_FIELD}`;
 
 /** The Create issue dialog's "Spec (optional)" field (`CreateIssueDialog.tsx`,
  *  `MentionField.tsx`). */
-const CREATE_ISSUE_SPEC_FIELD =
-  '[role="dialog"][aria-label="Create issue"] textarea[data-picker-field~="references"]';
+const CREATE_ISSUE_SPEC_FIELD = `[role="dialog"][aria-label="Create issue"] textarea${REFERENCES_FIELD}`;
 
 /** The Create issue dialog's Project list (`CreateIssueDialog.tsx`, a single-pick `MultiSelect`),
  *  the dialog's one listbox opener. */
@@ -1471,7 +1443,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Create issue" }),
     opens: ["features/issue/CreateIssueDialog.tsx"],
   },
-  {
+  multiSelectState({
     // The Create issue dialog's Project list, whichever page's rail opened the dialog.
     covers: [CREATE_ISSUE_PROJECT_PICKER],
     coversOn: "every-route",
@@ -1480,10 +1452,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       await openCreateIssue(page);
       await openMultiSelect(page, page.locator(CREATE_ISSUE_PROJECT_PICKER));
     },
-    opened: (page) =>
-      openedMultiSelectPanel(page, "project-issues/create-issue-project-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // The rail's Peek button on every page that draws it (`Sidebar.tsx`; `inbox` draws none).
     covers: [
@@ -1513,7 +1482,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["components/PanelTrigger.tsx"],
     trigger: drawerFilterButton,
   },
-  {
+  multiSelectState({
     covers: [
       // Every field of the drawer's open Filter panel (Type, Urgency, Priority, Project,
       // Assignee) is the same `MultiSelect` component (`Inbox.tsx`).
@@ -1532,9 +1501,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       await expect(panel).toBeVisible();
       await openMultiSelect(page, page.locator(INBOX_FILTER_FIELD).first());
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-issues/drawer-filter-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // The View of the control row inside the Inbox drawer (`Inbox.tsx`, `DisplayMenu`): an item
     // of the row's More, or in the row's line on a drawer 640 px wide or wider.
@@ -1581,7 +1548,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["features/inbox/ComposeDialog.tsx"],
     trigger: drawerNewMessageButton,
   },
-  {
+  multiSelectState({
     // The compose dialog's one Recipients list (`ComposeDialog.tsx`, `AgentRecipientList`, a
     // `MultiSelect`): the same dialog, drawn fixed over the page, whichever New message opened it,
     // the Inbox page's or the drawer's.
@@ -1596,9 +1563,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
         composeDialog(page).getByRole("button", { exact: true, name: "Recipients" })
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-issues/drawer-compose-recipients-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // Every band toggle inside the Inbox drawer is the same `DisclosureToggle` (`InboxGroups.tsx`).
     covers: ['[data-testid="inbox-drawer"] [data-testid="inbox-list"] h2 button[aria-expanded]'],
@@ -1666,7 +1631,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["features/ask-body/DeclineControl.tsx"],
     trigger: (page) => declineButton(inboxDrawer(page)),
   },
-  {
+  multiSelectState({
     // Every card's Priority and Snooze in the Inbox drawer (`Inbox.tsx`'s card actions,
     // `PriorityControl.tsx`, `SnoozeControl.tsx`): each the one `MultiSelect`.
     covers: [
@@ -1682,10 +1647,8 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
         drawer.locator('[data-inbox-card-actions] button[aria-haspopup="listbox"]').first()
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-issues/drawer-card-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
-  {
+  }),
+  multiSelectState({
     // Every open ask card's "Hand this question to" in the Inbox drawer (`AskHandOn.tsx`).
     covers: ['[data-testid="inbox-drawer"] [data-ask-hand-on] button[aria-haspopup="listbox"]'],
     coversOn: "every-route",
@@ -1694,9 +1657,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       const drawer = await openInboxDrawer(page);
       await openMultiSelect(page, drawer.locator(HAND_ON_PICKER).first());
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-issues/drawer-hand-on-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // Every session follower's "Unfollow" trigger inside an ask card's Recipients list in the
     // Inbox drawer (`AskRecipients.tsx`, `UnsubscribeDialog.tsx`).
@@ -1775,7 +1736,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
         .getByRole("dialog", { exact: true, name: "Search" })
         .getByRole("button", { exact: true, name: "Filter" }),
   },
-  {
+  multiSelectState({
     // Both MultiSelect triggers inside the Search palette's Filter dialog (Project and Status,
     // `SearchPalette.tsx`) are the same `MultiSelect` component.
     covers: ['[role="dialog"][aria-label="Filter"] button[aria-haspopup="listbox"]'],
@@ -1790,9 +1751,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       await expect(filterDialog).toBeVisible();
       await openMultiSelect(page, filterDialog.locator('button[aria-haspopup="listbox"]').first());
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-issues/search-filter-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     covers: {
       none: "Opened by a window focus event after the builds endpoint reports another live build; no element of the page is pressed.",
@@ -1808,97 +1767,61 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 
   // --- Reference pickers in the shell (`coversOn: "every-route"`) ---
-  {
+  referencePickerState({
     // Every open ask card's "Your answer" field inside the Inbox drawer (`AskBody.tsx`,
     // `MentionField.tsx`).
-    covers: [DRAWER_ANSWER_FIELD],
     coversOn: "every-route",
-    focusInWitness: true,
+    field: DRAWER_ANSWER_FIELD,
     name: "drawer-answer-ref-picker-open",
     open: async (page) => {
       const drawer = await openInboxDrawer(page);
       await openRefPickerByTyping(
-        drawer
-          .locator('textarea[aria-label="Your answer"][data-picker-field~="references"]')
-          .first()
+        drawer.locator(`textarea[aria-label="Your answer"]${REFERENCES_FIELD}`).first()
       );
     },
-    opened: (page) => focusedWhileReferencesShow(page, DRAWER_ANSWER_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The decline dialog's "Note (optional)" field inside the Inbox drawer (`DeclineControl.tsx`,
     // `MentionField.tsx`).
-    covers: [DRAWER_DECLINE_NOTE_FIELD],
     coversOn: "every-route",
-    focusInWitness: true,
+    field: DRAWER_DECLINE_NOTE_FIELD,
     name: "drawer-decline-ref-picker-open",
     open: async (page) => {
       const drawer = await openInboxDrawer(page);
       await pressTrigger(declineButton(drawer));
       const dialog = drawer.getByRole("dialog", { exact: true, name: "Decline to answer" });
       await expect(dialog).toBeVisible();
-      await openRefPickerByTyping(dialog.locator('textarea[data-picker-field~="references"]'));
+      await openRefPickerByTyping(dialog.locator(`textarea${REFERENCES_FIELD}`));
     },
-    opened: (page) => focusedWhileReferencesShow(page, DRAWER_DECLINE_NOTE_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The Reply field on every thread card inside the Inbox drawer (`ThreadRowCard.tsx`,
     // `ThreadBody.tsx`, `MentionComposer.tsx`).
-    covers: [DRAWER_THREAD_REPLY_FIELD],
     coversOn: "every-route",
-    focusInWitness: true,
+    field: DRAWER_THREAD_REPLY_FIELD,
     name: "drawer-thread-reply-ref-picker-open",
     open: async (page) => {
       const drawer = await openInboxDrawer(page);
       await openRefPickerByTyping(
-        drawer.locator('[data-inbox-thread-card] textarea[data-picker-field~="references"]').first()
+        drawer.locator(`[data-inbox-thread-card] textarea${REFERENCES_FIELD}`).first()
       );
     },
-    opened: (page) => focusedWhileReferencesShow(page, DRAWER_THREAD_REPLY_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The Create issue dialog's "Spec (optional)" field (`CreateIssueDialog.tsx`,
     // `MentionField.tsx`).
-    covers: [CREATE_ISSUE_SPEC_FIELD],
     coversOn: "every-route",
-    focusInWitness: true,
+    field: CREATE_ISSUE_SPEC_FIELD,
     name: "create-issue-ref-picker-open",
     open: async (page) => {
       const dialog = await openCreateIssue(page);
-      await openRefPickerByTyping(dialog.locator('textarea[data-picker-field~="references"]'));
+      await openRefPickerByTyping(dialog.locator(`textarea${REFERENCES_FIELD}`));
     },
-    opened: (page) => focusedWhileReferencesShow(page, CREATE_ISSUE_SPEC_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
 
   // --- Palette and shortcut list as `project-issues` draws them (W2, table 2) ---
-  {
-    covers: [
-      // The rail's Search button on `project-issues` (`app.tsx`, `RailButton`).
-      RAIL_SEARCH_BUTTON,
-      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
-      // shows rows rather than opening a second popup.
-      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
-    ],
-    name: "search-open",
-    ...pressing(railSearchButton),
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
-    opens: ["features/search/SearchPalette.tsx"],
-  },
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    name: "shortcuts-open",
-    open: async (page) => {
-      await page.keyboard.press("?");
-    },
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
+  searchOpenState(),
+  shortcutsOpenState(),
 
   // --- Shared issues table controls (W2, table 1) ---
   {
@@ -1921,7 +1844,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => page.getByRole("dialog", { exact: true, name: "View" }),
     opens: ["components/PanelTrigger.tsx"],
   },
-  {
+  multiSelectState({
     // The pager's "N per page" single-choice `MultiSelect` (`Pager.tsx`).
     covers: ['[data-control="pager"] button[aria-haspopup="listbox"]'],
     coversOn: OTHER_PAGED_TABLES,
@@ -1932,17 +1855,15 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
         page.locator('#project-issues-panel [data-control="pager"] button[aria-haspopup="listbox"]')
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-issues/page-size-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
 
   // --- `project-issues`'s own columns: the Columns dialog, the text column filters (Key,
   // Title) and the multi-select column filters (Priority, Queue, Status, Epic, Assignee, Created
   // by, Labels, Claimed by, Open asks, Created) ---
-  ...tableColumnStates("project-issues", "#project-issues-panel"),
+  ...tableColumnStates("#project-issues-panel"),
 
   // --- `project-issues`'s own rows' Priority, grouping, selection, epic and board states ---
-  {
+  multiSelectState({
     // Every issue row's Priority is the one single-pick `MultiSelect` (`PriorityControl.tsx`); a
     // Done row's is held (`aria-disabled`), so its press opens nothing.
     covers: [LIST_ROW_PRIORITY],
@@ -1954,9 +1875,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
         page.locator(`#project-issues-panel tr[data-issue-row="${seed.issue}"] ${PRIORITY_TRIGGER}`)
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-issues/row-priority-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // Every group heading line's toggle in the table is `DataTableGroupRow` (`DataTable.tsx`).
     covers: [GROUP_ROW_TOGGLE],
@@ -1984,7 +1903,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
         .filter({ hasText: "2 selected" }),
     opens: [],
   },
-  {
+  multiSelectState({
     // The selection bar's "Move to epic" single-choice `MultiSelect` (`issues-table-page.tsx`).
     covers: ['[data-control="selection-bar"] button[aria-haspopup="listbox"]'],
     // The other table hosts mount the same IssueTableSelection (`IssuesTable.tsx`).
@@ -1994,9 +1913,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       const bar = await selectTwoIssues(page, seed.issue);
       await openMultiSelect(page, bar.locator('button[aria-haspopup="listbox"]'));
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-issues/epic-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     covers: [
       // The selection bar's "Move" trigger, immediately after "Move to epic"
@@ -2062,7 +1979,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     prepare: (writes, seed) => writes.epics(seed),
     trigger: sourceEpicActionsButton,
   },
-  {
+  multiSelectState({
     // The "Merge into another epic" `MultiSelect` inside the Epic actions panel
     // (`issues-table-rows.tsx`).
     covers: ['[role="dialog"][aria-label="Epic actions ▾"] button[aria-haspopup="listbox"]'],
@@ -2071,10 +1988,8 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       const panel = await openSourceEpicActions(page);
       await openMultiSelect(page, panel.locator('button[aria-haspopup="listbox"]'));
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-issues/merge-target-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
     prepare: (writes, seed) => writes.epics(seed),
-  },
+  }),
   {
     // The "Rename" button inside the Epic actions panel (`issues-table-rows.tsx`, first dialog
     // button in that panel).
@@ -2129,7 +2044,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => page.getByRole("region", { exact: true, name: "Project board" }),
     opens: [],
   },
-  {
+  multiSelectState({
     // Every board card's Priority is the one single-pick `MultiSelect` (`PriorityControl.tsx`); a
     // Done card's is held (`aria-disabled`), so its press opens nothing.
     covers: [BOARD_CARD_PRIORITY],
@@ -2138,9 +2053,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       await openBoardView(page);
       await openMultiSelect(page, seededIssueCard(page, seed).locator(PRIORITY_TRIGGER));
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-issues/board-priority-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // The board's "Filters · N" trigger (`IssueBoard.tsx`, `PanelTrigger`).
     covers: [
@@ -2155,7 +2068,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["components/PanelTrigger.tsx"],
     trigger: projectFiltersButton,
   },
-  {
+  multiSelectState({
     // The "Labels" `MultiSelect` inside the board's Filters panel (`IssueBoard.tsx`).
     covers: ['[role="dialog"][aria-label="Filters"] button[aria-haspopup="listbox"]'],
     name: "board-labels-picker-open",
@@ -2166,9 +2079,7 @@ const projectIssuesStates: readonly [ReviewState, ...ReviewState[]] = [
       await expect(panel).toBeVisible();
       await openMultiSelect(page, panel.locator('button[aria-haspopup="listbox"]'));
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-issues/board-labels-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     covers: {
       none: "Opened by dragging a parent card to Done (`IssueBoard.tsx`), which presses no opener element.",
@@ -2311,30 +2222,48 @@ function focusedWhileReferencesShow(page: Page, field: string): Locator {
   return page.locator(`html:has([role="grid"][aria-label="References"]) ${field}:focus`);
 }
 
+/** A state whose `open` opens the reference picker (`RefPickerList.tsx`) in the field `field`
+ *  selects: the opener it covers, with `alsoCovers`, the other openers it stands for. The picker
+ *  closes as the focus leaves the field, so the witness is the field focused while the picker
+ *  shows. */
+function referencePickerState(state: {
+  readonly alsoCovers?: readonly [string, ...string[]];
+  readonly coversOn?: ReviewState["coversOn"];
+  readonly field: string;
+  readonly name: string;
+  readonly open: ReviewState["open"];
+  readonly prepare?: ReviewState["prepare"];
+}): ReviewState {
+  const { alsoCovers = [], field, ...own } = state;
+  return {
+    ...own,
+    covers: [field, ...alsoCovers],
+    focusInWitness: true,
+    opened: (page) => focusedWhileReferencesShow(page, field),
+    opens: ["features/refs/RefPickerList.tsx"],
+  };
+}
+
 /** The margin ask card's answer field. */
-const MARGIN_ANSWER_FIELD =
-  '#review-margin article[data-ask-card] textarea[aria-label="Your answer"][data-picker-field~="references"]';
+const MARGIN_ANSWER_FIELD = `#review-margin article[data-ask-card] textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
 
 /** The note field of the decline dialog the margin ask card draws in place. */
-const MARGIN_DECLINE_NOTE_FIELD =
-  '#review-margin [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]';
+const MARGIN_DECLINE_NOTE_FIELD = `#review-margin [role="dialog"][aria-label="Decline to answer"] textarea${REFERENCES_FIELD}`;
 
 /** The Reply field of a comment thread's card in the issue margin (`ThreadCard.tsx`). */
-const MARGIN_COMMENT_REPLY_FIELD =
-  '#review-margin article[data-testid^="margin-comment-"] textarea[aria-label="Reply"][data-picker-field~="references"]';
+const MARGIN_COMMENT_REPLY_FIELD = `#review-margin article[data-testid^="margin-comment-"] textarea[aria-label="Reply"]${REFERENCES_FIELD}`;
 
 /** The Reply field of a comment turn's thread in the Conversation list (`ThreadCard.tsx`). */
-const TURN_THREAD_REPLY_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="comment:"] textarea[aria-label="Reply"][data-picker-field~="references"]`;
+const TURN_THREAD_REPLY_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="comment:"] textarea[aria-label="Reply"]${REFERENCES_FIELD}`;
 
 /** The docked Conversation composer's field (`MentionComposer.tsx`). */
-const COMPOSER_FIELD =
-  'form[aria-label="Comment composer"] textarea[aria-label="Comment"][data-picker-field~="references"]';
+const COMPOSER_FIELD = `form[aria-label="Comment composer"] textarea[aria-label="Comment"]${REFERENCES_FIELD}`;
 
 /** The Conversation list's ask card's answer field. */
-const TURN_ANSWER_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="ask:"] textarea[aria-label="Your answer"][data-picker-field~="references"]`;
+const TURN_ANSWER_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="ask:"] textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
 
 /** The note field of the decline dialog the Conversation list's ask card draws in place. */
-const TURN_DECLINE_NOTE_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="ask:"] [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]`;
+const TURN_DECLINE_NOTE_FIELD = `${CONVERSATION_TURNS} > li[data-turn^="ask:"] [role="dialog"][aria-label="Decline to answer"] textarea${REFERENCES_FIELD}`;
 
 /** The `issue-conversation` states: host of the issue header and the issue margin as every issue
  *  tab draws them, of the palette as the issue tabs draw it and of the shortcut list of the
@@ -2352,7 +2281,7 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => page.getByTestId("issue-details"),
     opens: [],
   },
-  {
+  multiSelectState({
     // A picker of the Details panel is the one `MultiSelect`, and the corpus draws one there,
     // Advances' "Edit priorities" (`IssuePriorityLine.tsx`): Labels stands outside the panel
     // (`labels-picker-open`), and Components draws no picker in a project with no architecture
@@ -2370,10 +2299,8 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
         })
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "issue-conversation/details-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
-  {
+  }),
+  multiSelectState({
     // The header's Status, Priority and Assignee (`IssueHeader.tsx`'s `issue-state` row,
     // `PriorityControl.tsx`, `AssigneeControl.tsx`): each the one `MultiSelect`, a single pick.
     covers: ['[data-testid="issue-state"] button[aria-haspopup="listbox"]'],
@@ -2386,10 +2313,8 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
         page.getByTestId("issue-state").locator('button[aria-haspopup="listbox"]').first()
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "issue-conversation/state-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
-  {
+  }),
+  multiSelectState({
     // The header's "Edit labels" `MultiSelect` (`IssueLabels.tsx`).
     covers: [
       '[data-testid="issue-header"] [data-testid="issue-labels"] button[aria-haspopup="listbox"]',
@@ -2405,9 +2330,7 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
           .getByRole("button", { exact: true, name: "Edit labels" })
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "issue-conversation/labels-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // The Subscribers row's disclosure in Details (`IssueHeader.tsx`).
     covers: ['[data-testid="issue-details-subscribers"] button[aria-expanded]'],
@@ -2491,7 +2414,7 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
       page.getByTestId("margin-rail").getByRole("button", { exact: true, name: "Show margin" }),
     opens: [],
   },
-  {
+  multiSelectState({
     // The margin ask card's "Hand this question to" (`AskHandOn.tsx`).
     covers: ['#review-margin [data-ask-hand-on] button[aria-haspopup="listbox"]'],
     coversOn: OTHER_ISSUE_PAGES,
@@ -2499,9 +2422,7 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     open: async (page) => {
       await openMultiSelect(page, marginAskCard(page).locator(HAND_ON_PICKER));
     },
-    opened: (page) => openedMultiSelectPanel(page, "issue-conversation/margin-hand-on-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // The margin ask card's "Reaches N" (`AskRecipients.tsx`).
     covers: ['#review-margin section[aria-label="Recipients"] > button[aria-expanded]'],
@@ -2546,49 +2467,42 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
       issueMargin(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
     opens: ["features/ask-body/DeclineControl.tsx"],
   },
-  {
-    covers: [
-      // The margin ask card's answer field (`AskBody.tsx`, `MentionField.tsx`).
-      MARGIN_ANSWER_FIELD,
+  referencePickerState({
+    alsoCovers: [
       // An approval-request ask card in the margin (drawn on `issue-spec` once
-      // `requestSpecApproval` runs) mounts the same `AskBody.tsx` `askAnswer` `MentionField`
-      // with `aria-label="Reason"` in place of "Your answer".
-      '#review-margin article[data-ask-card] textarea[data-ask-answer][data-picker-field~="references"]',
+      // `requestSpecApproval` runs) mounts the same `AskBody.tsx` `askAnswer` `MentionField` as
+      // the answer field, with `aria-label="Reason"` in place of "Your answer".
+      `#review-margin article[data-ask-card] textarea[data-ask-answer]${REFERENCES_FIELD}`,
     ],
     coversOn: OTHER_ISSUE_PAGES,
-    focusInWitness: true,
+    // The margin ask card's answer field (`AskBody.tsx`, `MentionField.tsx`).
+    field: MARGIN_ANSWER_FIELD,
     name: "margin-answer-ref-picker-open",
     open: async (page) => {
       await openRefPickerByTyping(page.locator(MARGIN_ANSWER_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, MARGIN_ANSWER_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The note field of the margin's decline dialog (`DeclineControl.tsx`, `MentionField.tsx`).
-    covers: [MARGIN_DECLINE_NOTE_FIELD],
     coversOn: OTHER_ISSUE_PAGES,
-    focusInWitness: true,
+    field: MARGIN_DECLINE_NOTE_FIELD,
     name: "margin-decline-ref-picker-open",
     open: async (page) => {
       await pressTrigger(declineButton(marginAskCard(page)));
       await openRefPickerByTyping(page.locator(MARGIN_DECLINE_NOTE_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, MARGIN_DECLINE_NOTE_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
-    covers: [
-      // The Reply field of a comment thread's card in the margin (`ThreadCard.tsx`).
-      MARGIN_COMMENT_REPLY_FIELD,
-      // That card, which carries its thread's expanded state (`ThreadCard.tsx`'s
+  }),
+  referencePickerState({
+    alsoCovers: [
+      // The Reply field's card, which carries its thread's expanded state (`ThreadCard.tsx`'s
       // `aria-expanded`), and its collapsed preview, the button that opens the thread and draws
       // the Reply field, which this state presses first.
       '#review-margin article[data-testid^="margin-comment-"]',
       '#review-margin article[data-testid^="margin-comment-"] > button[aria-expanded]',
     ],
     coversOn: OTHER_ISSUE_PAGES,
-    focusInWitness: true,
+    // The Reply field of a comment thread's card in the margin (`ThreadCard.tsx`).
+    field: MARGIN_COMMENT_REPLY_FIELD,
     name: "margin-comment-ref-picker-open",
     open: async (page) => {
       await issueMargin(page)
@@ -2598,38 +2512,12 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
         .click();
       await openRefPickerByTyping(page.locator(MARGIN_COMMENT_REPLY_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, MARGIN_COMMENT_REPLY_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
     prepare: (writes, seed) => writes.marginComment(seed),
-  },
+  }),
 
   // --- The palette as the issue tabs draw it, and the shortcut list of the other tabs ---
-  {
-    covers: [
-      // The rail's Search button (`app.tsx`, `RailButton`).
-      RAIL_SEARCH_BUTTON,
-      // The palette's own combobox input (`SearchPalette.tsx`), expanded while the palette shows
-      // rows rather than opening a second popup.
-      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
-    ],
-    coversOn: OTHER_ISSUE_PAGES,
-    name: "search-open",
-    ...pressing(railSearchButton),
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
-    opens: ["features/search/SearchPalette.tsx"],
-  },
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    coversOn: ISSUE_SHORTCUT_PAGES,
-    name: "shortcuts-open",
-    open: async (page) => {
-      await page.keyboard.press("?");
-    },
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
+  searchOpenState({ coversOn: OTHER_ISSUE_PAGES }),
+  shortcutsOpenState({ coversOn: ISSUE_SHORTCUT_PAGES }),
 
   // --- The Conversation list's own ---
   {
@@ -2701,7 +2589,7 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
       turnAskCard(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
     opens: ["features/ask-body/DeclineControl.tsx"],
   },
-  {
+  multiSelectState({
     // The Conversation list's ask card's "Hand this question to" (`AskHandOn.tsx`).
     covers: [
       `${CONVERSATION_TURNS} > li[data-turn^="ask:"] article[data-ask-card] ${HAND_ON_PICKER}`,
@@ -2710,27 +2598,21 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
     open: async (page) => {
       await openMultiSelect(page, turnAskCard(page).locator(HAND_ON_PICKER));
     },
-    opened: (page) => openedMultiSelectPanel(page, "issue-conversation/turn-hand-on-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
 
   // --- Reference pickers of the Conversation list and its composer ---
-  {
+  referencePickerState({
     // The docked composer's "Comment" field (`MentionComposer.tsx`, `MentionField.tsx`).
-    covers: [COMPOSER_FIELD],
-    focusInWitness: true,
+    field: COMPOSER_FIELD,
     name: "composer-ref-picker-open",
     open: async (page) => {
       await openRefPickerByTyping(page.locator(COMPOSER_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, COMPOSER_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The Reply field of an expanded comment turn's thread (`ThreadCard.tsx`,
     // `MentionComposer.tsx`), a container of its own beside the margin's thread cards.
-    covers: [TURN_THREAD_REPLY_FIELD],
-    focusInWitness: true,
+    field: TURN_THREAD_REPLY_FIELD,
     name: "turn-thread-reply-ref-picker-open",
     open: async (page) => {
       await commentThreadTurn(page)
@@ -2738,33 +2620,25 @@ const issueConversationStates: readonly [ReviewState, ...ReviewState[]] = [
         .click();
       await openRefPickerByTyping(page.locator(TURN_THREAD_REPLY_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, TURN_THREAD_REPLY_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
     prepare: (writes, seed) => writes.commentThread(seed),
-  },
-  {
+  }),
+  referencePickerState({
     // The Conversation list's ask card's answer field (`AskBody.tsx`, `MentionField.tsx`).
-    covers: [TURN_ANSWER_FIELD],
-    focusInWitness: true,
+    field: TURN_ANSWER_FIELD,
     name: "turn-answer-ref-picker-open",
     open: async (page) => {
       await openRefPickerByTyping(page.locator(TURN_ANSWER_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, TURN_ANSWER_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The note field of the Conversation list's decline dialog (`DeclineControl.tsx`).
-    covers: [TURN_DECLINE_NOTE_FIELD],
-    focusInWitness: true,
+    field: TURN_DECLINE_NOTE_FIELD,
     name: "turn-decline-ref-picker-open",
     open: async (page) => {
       await pressTrigger(declineButton(turnAskCard(page)));
       await openRefPickerByTyping(page.locator(TURN_DECLINE_NOTE_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, TURN_DECLINE_NOTE_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
 ];
 
 /** The Dashboard's waiting list (`WaitingList.tsx`). */
@@ -2785,10 +2659,10 @@ function waitingDeclineButton(page: Page): Locator {
 }
 
 /** The waiting question's answer field. */
-const WAITING_ANSWER_FIELD = `${WAITING_QUESTION} textarea[aria-label="Your answer"][data-picker-field~="references"]`;
+const WAITING_ANSWER_FIELD = `${WAITING_QUESTION} textarea[aria-label="Your answer"]${REFERENCES_FIELD}`;
 
 /** The note field of the decline dialog the waiting question draws in place. */
-const WAITING_DECLINE_NOTE_FIELD = `${WAITING_QUESTION} [role="dialog"][aria-label="Decline to answer"] textarea[data-picker-field~="references"]`;
+const WAITING_DECLINE_NOTE_FIELD = `${WAITING_QUESTION} [role="dialog"][aria-label="Decline to answer"] textarea${REFERENCES_FIELD}`;
 
 /** The Dashboard's states: its tiles and its waiting list's openers (W2). */
 const issueDashboardStates: readonly [ReviewState, ...ReviewState[]] = [
@@ -2822,40 +2696,32 @@ const issueDashboardStates: readonly [ReviewState, ...ReviewState[]] = [
       waitingList(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
     opens: ["features/ask-body/DeclineControl.tsx"],
   },
-  {
+  multiSelectState({
     // The waiting question's "Hand this question to" (`AskHandOn.tsx`).
     covers: [`${WAITING_QUESTION} ${HAND_ON_PICKER}`],
     name: "waiting-hand-on-open",
     open: async (page) => {
       await openMultiSelect(page, page.locator(WAITING_QUESTION).first().locator(HAND_ON_PICKER));
     },
-    opened: (page) => openedMultiSelectPanel(page, "issue-dashboard/waiting-hand-on-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The waiting question's answer field (`AskBody.tsx`, `MentionField.tsx`): the one reference
     // field the corpus draws in the waiting list, which holds no decision or thread item.
-    covers: [WAITING_ANSWER_FIELD],
-    focusInWitness: true,
+    field: WAITING_ANSWER_FIELD,
     name: "waiting-ref-picker-open",
     open: async (page) => {
       await openRefPickerByTyping(page.locator(WAITING_ANSWER_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, WAITING_ANSWER_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The note field of the waiting question's decline dialog (`DeclineControl.tsx`).
-    covers: [WAITING_DECLINE_NOTE_FIELD],
-    focusInWitness: true,
+    field: WAITING_DECLINE_NOTE_FIELD,
     name: "waiting-decline-ref-picker-open",
     open: async (page) => {
       await pressTrigger(waitingDeclineButton(page));
       await openRefPickerByTyping(page.locator(WAITING_DECLINE_NOTE_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, WAITING_DECLINE_NOTE_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
 ];
 
 /** The Decisions tab's review section's decision card's "Change" (`DecisionCard.tsx`). */
@@ -2867,8 +2733,7 @@ function decisionChangeButton(page: Page): Locator {
 }
 
 /** The Change form's field (`DecisionCard.tsx`'s `ChangeForm`, `MentionField.tsx`). */
-const DECISION_CHANGE_FIELD =
-  '#issue-decisions-panel li[data-decision] form[aria-label^="Change "] textarea[data-picker-field~="references"]';
+const DECISION_CHANGE_FIELD = `#issue-decisions-panel li[data-decision] form[aria-label^="Change "] textarea${REFERENCES_FIELD}`;
 
 /** The Decisions tab's states: its review section's Change and the field of its form (W2). */
 const issueDecisionsStates: readonly [ReviewState, ...ReviewState[]] = [
@@ -2885,17 +2750,14 @@ const issueDecisionsStates: readonly [ReviewState, ...ReviewState[]] = [
         .getByRole("form", { name: /^Change / }),
     opens: [],
   },
-  {
-    covers: [DECISION_CHANGE_FIELD],
-    focusInWitness: true,
+  referencePickerState({
+    field: DECISION_CHANGE_FIELD,
     name: "decision-change-ref-picker-open",
     open: async (page) => {
       await decisionChangeButton(page).click();
       await openRefPickerByTyping(page.locator(DECISION_CHANGE_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, DECISION_CHANGE_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
 ];
 
 /** The plan document's row's approval chip on the Artifacts tab (`ArtifactsTab.tsx`). */
@@ -3017,7 +2879,7 @@ function artifactNameVersionButton(page: Page): Locator {
  *  (Versions, Compare versions, Referenced by), the global reference hover card host
  *  (`reference-card-open`), and its document editor's reference picker (W2). */
 const issueArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
-  {
+  multiSelectState({
     // The header's one version list, "Version Current" (`ArtifactHeader.tsx`, `MultiSelect`).
     covers: ['[data-testid="artifact-header"] button[aria-haspopup="listbox"]'],
     name: "version-options-open",
@@ -3029,9 +2891,7 @@ const issueArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
           .getByRole("button", { exact: true, name: "Version Current" })
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "issue-artifact/version-options-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // The header's "Name version" trigger (`ArtifactHeader.tsx`, `NameVersionDialog.tsx`).
     covers: ['[data-testid="artifact-header"] button[aria-haspopup="dialog"]'],
@@ -3089,7 +2949,7 @@ const issueArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
       page.getByRole("region", { name: /^Compare versions for / }).getByTestId("change-view"),
     opens: [],
   },
-  {
+  multiSelectState({
     // Both From and To version pickers inside Compare versions are the same `CompareVersionSelect`
     // (`ArtifactDetails.tsx`, `MultiSelect.tsx`).
     covers: ['section[aria-label^="Compare versions for "] button[aria-haspopup="listbox"]'],
@@ -3101,9 +2961,7 @@ const issueArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
         .click();
       await openMultiSelect(page, section.locator('button[aria-haspopup="listbox"]').first());
     },
-    opened: (page) => openedMultiSelectPanel(page, "issue-artifact/compare-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     covers: {
       none: "Opened by keyboard focus on a reference link (`RefPreview.tsx`), which carries no ARIA popup or disclosure attribute.",
@@ -3148,10 +3006,9 @@ const issueArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
         .first(),
     opens: [],
   },
-  {
+  referencePickerState({
     // The artifact page's document editor (`ProofDocument.tsx`, `DocumentRefPicker.tsx`).
-    covers: [DOCUMENT_EDITOR_FIELD],
-    focusInWitness: true,
+    field: DOCUMENT_EDITOR_FIELD,
     name: "editor-ref-picker-open",
     open: async (page) => {
       const field = page.locator(DOCUMENT_EDITOR_FIELD);
@@ -3159,9 +3016,7 @@ const issueArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
       await field.getByRole("heading", { name: "What the review layers open" }).click();
       await page.keyboard.type(" @");
     },
-    opened: (page) => focusedWhileReferencesShow(page, DOCUMENT_EDITOR_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
 ];
 
 /** Every page whose palette is the generic palette `priority/search-open` hosts (W2, table 1).
@@ -3207,10 +3062,7 @@ const GENERIC_SHORTCUT_PAGES: readonly string[] = [
 /** The three per-table column states (Columns dialog, text column filter dialog, multi-select
  *  column filter listbox) scoped to `scope`, shared by `project-issues`, `priority`,
  *  `priorities`, `priorities-in-flight` and `priorities-backlog` (W2, table 2). */
-function tableColumnStates(
-  entryName: string,
-  scope: string
-): readonly [ReviewState, ReviewState, ReviewState] {
+function tableColumnStates(scope: string): readonly [ReviewState, ReviewState, ReviewState] {
   const columnsTrigger = `${scope} button[data-control="columns-menu"]`;
   const dialogFilterTrigger = `${scope} button[data-control="column-filter"][aria-haspopup="dialog"]`;
   const listboxFilterTrigger = `${scope} button[data-control="column-filter"][aria-haspopup="listbox"]`;
@@ -3232,7 +3084,7 @@ function tableColumnStates(
       opened: (page) => page.getByRole("dialog", { name: /^Filter / }),
       opens: ["components/PanelTrigger.tsx"],
     },
-    {
+    multiSelectState({
       // Every multi-select column filter funnel in this table is the same `MultiSelect`
       // (`ColumnFilter.tsx`).
       covers: [listboxFilterTrigger],
@@ -3240,16 +3092,13 @@ function tableColumnStates(
       open: async (page) => {
         await openMultiSelect(page, page.locator(listboxFilterTrigger).first());
       },
-      opened: (page) => openedMultiSelectPanel(page, `${entryName}/column-filter-listbox-open`),
-      opens: ["components/MultiSelect.tsx"],
-    },
+    }),
   ];
 }
 
 /** The Change answer card's answer field on `/answers` (`AnswersPage.tsx`, `AskBody.tsx`,
  *  `MentionField.tsx`). */
-const ANSWERS_CHANGE_FIELD =
-  'section[aria-label="Answered by you"] article[data-ask-card] textarea[data-picker-field~="references"]';
+const ANSWERS_CHANGE_FIELD = `section[aria-label="Answered by you"] article[data-ask-card] textarea${REFERENCES_FIELD}`;
 
 /** The change-mode ask card on `/answers` (`AnswersPage.tsx`, `AskCard.tsx`). */
 function answersChangeCard(page: Page): Locator {
@@ -3281,18 +3130,7 @@ function answersChangeUnfollowButton(page: Page): Locator {
  *  it), plus its Change answer form, that card's own disclosures/Unfollow and its reference
  *  picker (W2). */
 const answersStates: readonly [ReviewState, ...ReviewState[]] = [
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    coversOn: GENERIC_SHORTCUT_PAGES,
-    name: "shortcuts-open",
-    open: async (page) => {
-      await page.keyboard.press("?");
-    },
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
+  shortcutsOpenState({ coversOn: GENERIC_SHORTCUT_PAGES }),
   {
     covers: {
       none: 'Opened with "Change answer" (`AnswersPage.tsx`), a button that unmounts once the change card opens and carries no aria-expanded or aria-haspopup.',
@@ -3356,18 +3194,15 @@ const answersStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["features/issue/UnsubscribeDialog.tsx"],
     trigger: answersChangeUnfollowButton,
   },
-  {
+  referencePickerState({
     // The Change answer card's answer field (`AnswersPage.tsx`, `AskBody.tsx`, `MentionField.tsx`).
-    covers: [ANSWERS_CHANGE_FIELD],
-    focusInWitness: true,
+    field: ANSWERS_CHANGE_FIELD,
     name: "change-answer-ref-picker-open",
     open: async (page) => {
       await openChangeAnswer(page);
       await openRefPickerByTyping(page.locator(ANSWERS_CHANGE_FIELD).first());
     },
-    opened: (page) => focusedWhileReferencesShow(page, ANSWERS_CHANGE_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
 ];
 
 /** The Agents page's list (`AgentsPage.tsx`): its filter bar, its selection header, its rows and
@@ -3411,10 +3246,10 @@ function openedAgentCard(page: Page): Locator {
 }
 
 /** The composer's field of an open agent card (`AgentMessageComposer.tsx`, `MentionComposer.tsx`). */
-const CARD_COMPOSER_FIELD = `${AGENTS_REGION} [data-agent-row] [data-agent-composer] textarea[data-picker-field~="references"]`;
+const CARD_COMPOSER_FIELD = `${AGENTS_REGION} [data-agent-row] [data-agent-composer] textarea${REFERENCES_FIELD}`;
 
 /** The broadcast composer's field (`AgentsPage.tsx`'s `BroadcastComposer`, `MentionField.tsx`). */
-const BROADCAST_FIELD = `${AGENTS_REGION} section[aria-label="Broadcast"] textarea[data-picker-field~="references"]`;
+const BROADCAST_FIELD = `${AGENTS_REGION} section[aria-label="Broadcast"] textarea${REFERENCES_FIELD}`;
 
 /** Opens the first drawn agent's card by its name toggle (`AgentsPage.tsx`'s `AgentRow`) and
  *  waits for its composer. The list is windowed, so the row is one the window drew and did not
@@ -3458,7 +3293,7 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["components/PanelTrigger.tsx"],
     trigger: agentsFilterButton,
   },
-  {
+  multiSelectState({
     // Each of the Filter panel's three lists (Group, Machine, Role) is the same `MultiSelect`
     // (`AgentFilterBar`).
     covers: [
@@ -3469,9 +3304,7 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
       const dialog = await openAgentsFilterPanel(page);
       await openMultiSelect(page, dialog.locator('button[aria-haspopup="listbox"]').first());
     },
-    opened: (page) => openedMultiSelectPanel(page, "agents/filter-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // Every group's heading is the one `GroupHeading` toggle (`AgentsPage.tsx`).
     covers: [`${AGENTS_REGION} button[data-testid^="agents-group-toggle-"]`],
@@ -3512,7 +3345,7 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => openedAgentCard(page).locator("[data-agent-composer]"),
     opens: [],
   },
-  {
+  multiSelectState({
     // Every open card's Issue list is the one `MultiSelect` `AgentMessageComposer` draws.
     covers: [
       `${AGENTS_REGION} [data-agent-row] [data-agent-composer] button[data-agent-issue-picker]`,
@@ -3522,9 +3355,7 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
       const card = await openAgentCard(page);
       await openMultiSelect(page, card.locator("button[data-agent-issue-picker]"));
     },
-    opened: (page) => openedMultiSelectPanel(page, "agents/issue-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     covers: {
       none: "Opened with the select-all checkbox (`SelectionHeader`), a checkbox that carries no aria-expanded or aria-haspopup, so the opener inventory reads no element of it.",
@@ -3539,7 +3370,7 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => page.getByRole("region", { exact: true, name: "Broadcast" }),
     opens: [],
   },
-  {
+  multiSelectState({
     // The broadcast composer's one Delivery mode list, a single-choice `MultiSelect`.
     covers: [`${AGENTS_REGION} section[aria-label="Broadcast"] button[aria-haspopup="listbox"]`],
     name: "delivery-mode-open",
@@ -3547,58 +3378,34 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
       const broadcast = await selectAllAgents(page);
       await openMultiSelect(page, broadcast.locator('button[aria-haspopup="listbox"]'));
     },
-    opened: (page) => openedMultiSelectPanel(page, "agents/delivery-mode-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
 
   // --- The reference pickers (W2, "The reference picker") ---
-  {
+  referencePickerState({
     // Every open card's composer field (`AgentMessageComposer.tsx`, `MentionComposer.tsx`).
-    covers: [CARD_COMPOSER_FIELD],
-    focusInWitness: true,
+    field: CARD_COMPOSER_FIELD,
     name: "card-composer-ref-picker-open",
     open: async (page) => {
       const card = await openAgentCard(page);
       await openRefPickerByTyping(
-        card.locator('[data-agent-composer] textarea[data-picker-field~="references"]').first()
+        card.locator(`[data-agent-composer] textarea${REFERENCES_FIELD}`).first()
       );
     },
-    opened: (page) => focusedWhileReferencesShow(page, CARD_COMPOSER_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The broadcast composer's one field (`BroadcastComposer`, `MentionField.tsx`).
-    covers: [BROADCAST_FIELD],
-    focusInWitness: true,
+    field: BROADCAST_FIELD,
     name: "broadcast-ref-picker-open",
     open: async (page) => {
       await selectAllAgents(page);
       await openRefPickerByTyping(page.locator(BROADCAST_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, BROADCAST_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
 
   // --- The palette and the shortcut list as this page draws them (W2, table 2) ---
-  {
-    covers: [
-      // The rail's Search button on `agents` (`app.tsx`, `RailButton`), pressed since `/` here
-      // focuses the page's own search field.
-      RAIL_SEARCH_BUTTON,
-      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
-      // shows rows rather than opening a second popup.
-      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
-    ],
-    name: "search-open",
-    ...pressing(railSearchButton),
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
-    opens: ["features/search/SearchPalette.tsx"],
-  },
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    name: "shortcuts-open",
+  // The rail's Search button is pressed since `/` here focuses the page's own search field.
+  searchOpenState(),
+  shortcutsOpenState({
     // From a focus outside the page's search field. The list differs from the generic one
     // `answers/shortcuts-open` hosts by its Agents section, the page's own keys
     // (`features/agents/keyboard.ts`), which the witness holds.
@@ -3607,45 +3414,19 @@ const agentsStates: readonly [ReviewState, ...ReviewState[]] = [
       page
         .getByRole("dialog", { exact: true, name: "Keyboard shortcuts" })
         .filter({ has: page.getByRole("region", { exact: true, name: "Agents" }) }),
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
+  }),
 ];
 
 /** The Priority page's description editor (`PriorityPage.tsx`, `PriorityDescription.tsx`). */
-const PRIORITY_DESCRIPTION_FIELD =
-  'section[aria-label="Description"] [data-picker-field~="references"]';
+const PRIORITY_DESCRIPTION_FIELD = `section[aria-label="Description"] ${REFERENCES_FIELD}`;
 
 /** The `priority` states: host of the generic palette and of the table pages' shortcut list, its
  *  work table's own columns, its description disclosure and its description editor's reference
  *  picker (W2). */
 const priorityStates: readonly [ReviewState, ...ReviewState[]] = [
-  {
-    covers: [
-      // The rail's Search button on every generic-palette page (`app.tsx`, `RailButton`).
-      RAIL_SEARCH_BUTTON,
-      // The palette's own combobox input (`SearchPalette.tsx`), expanded while the palette shows
-      // rows rather than opening a second popup.
-      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
-    ],
-    coversOn: GENERIC_PALETTE_PAGES,
-    name: "search-open",
-    ...pressing(railSearchButton),
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
-    opens: ["features/search/SearchPalette.tsx"],
-  },
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    coversOn: ["priorities-in-flight", "priorities-backlog"],
-    name: "shortcuts-open",
-    open: async (page) => {
-      await page.keyboard.press("?");
-    },
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
-  ...tableColumnStates("priority", 'section[aria-label="Work advancing this priority"]'),
+  searchOpenState({ coversOn: GENERIC_PALETTE_PAGES }),
+  shortcutsOpenState({ coversOn: ["priorities-in-flight", "priorities-backlog"] }),
+  ...tableColumnStates('section[aria-label="Work advancing this priority"]'),
   {
     // The Description section's DisclosureToggle (`PriorityPage.tsx`), drawn expanded at settle.
     covers: ['section[aria-label="Description"] > button[aria-expanded]'],
@@ -3662,10 +3443,9 @@ const priorityStates: readonly [ReviewState, ...ReviewState[]] = [
         .getByRole("button", { exact: true, expanded: false, name: "Description, closed" }),
     opens: [],
   },
-  {
+  referencePickerState({
     // The priority description's Proof editor (`PriorityDescription.tsx`, `DocumentRefPicker.tsx`).
-    covers: [PRIORITY_DESCRIPTION_FIELD],
-    focusInWitness: true,
+    field: PRIORITY_DESCRIPTION_FIELD,
     name: "description-ref-picker-open",
     open: async (page) => {
       const field = page.locator(PRIORITY_DESCRIPTION_FIELD);
@@ -3673,9 +3453,7 @@ const priorityStates: readonly [ReviewState, ...ReviewState[]] = [
       await field.click();
       await field.pressSequentially(" @");
     },
-    opened: (page) => focusedWhileReferencesShow(page, PRIORITY_DESCRIPTION_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
 ];
 
 /** The Priorities table's View trigger (`PrioritiesTable.tsx`, `DisplayMenu.tsx`). */
@@ -3685,23 +3463,12 @@ function prioritiesViewButton(page: Page): Locator {
 
 /** The description editor inside an opened priority row (`priorities-columns.tsx`,
  *  `PriorityDescription.tsx`). */
-const PRIORITIES_ROW_DESCRIPTION_FIELD =
-  '#priorities-order-panel tr[data-priority-row] [data-picker-field~="references"]';
+const PRIORITIES_ROW_DESCRIPTION_FIELD = `#priorities-order-panel tr[data-priority-row] ${REFERENCES_FIELD}`;
 
 /** The `priorities` states: its own shortcut list, its View and Columns dialogs, its column
  *  filters, an opened priority row and the New priority form (W2). */
 const prioritiesStates: readonly [ReviewState, ...ReviewState[]] = [
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    name: "shortcuts-open",
-    open: async (page) => {
-      await page.keyboard.press("?");
-    },
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
+  shortcutsOpenState(),
   {
     // The priorities table's "View" trigger (`priority-table-controls.tsx`, `DisplayMenu.tsx`).
     covers: ['#priorities-order-panel button[data-control="display-menu"]'],
@@ -3710,7 +3477,7 @@ const prioritiesStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => page.getByRole("dialog", { exact: true, name: "View" }),
     opens: ["components/PanelTrigger.tsx"],
   },
-  ...tableColumnStates("priorities", "#priorities-order-panel"),
+  ...tableColumnStates("#priorities-order-panel"),
   {
     // Every priority row's "Open #n …" disclosure (`priorities-columns.tsx`'s `OrderCell`).
     covers: ["#priorities-order-panel tr[data-priority-row] td button[aria-expanded]"],
@@ -3724,11 +3491,10 @@ const prioritiesStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => page.locator(PRIORITIES_ROW_DESCRIPTION_FIELD).first(),
     opens: [],
   },
-  {
+  referencePickerState({
     // The opened priority row's Proof editor (`priorities-columns.tsx`, `PriorityDescription.tsx`,
     // `DocumentRefPicker.tsx`).
-    covers: [PRIORITIES_ROW_DESCRIPTION_FIELD],
-    focusInWitness: true,
+    field: PRIORITIES_ROW_DESCRIPTION_FIELD,
     name: "row-description-ref-picker-open",
     open: async (page) => {
       await page
@@ -3740,9 +3506,7 @@ const prioritiesStates: readonly [ReviewState, ...ReviewState[]] = [
       await field.click();
       await field.pressSequentially(" @");
     },
-    opened: (page) => focusedWhileReferencesShow(page, PRIORITIES_ROW_DESCRIPTION_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
   {
     covers: {
       none: 'Opened with "New priority" (`NewPriority.tsx`), an action of the table\'s control row (`BarAction`) that carries no aria-expanded or aria-haspopup, so the opener inventory reads no element of it.',
@@ -3762,20 +3526,17 @@ const prioritiesStates: readonly [ReviewState, ...ReviewState[]] = [
 ];
 
 /** The `priorities-in-flight` states: its table's own columns (W2). */
-const prioritiesInFlightStates: readonly [ReviewState, ...ReviewState[]] = tableColumnStates(
-  "priorities-in-flight",
-  "#priorities-none-panel"
-);
+const prioritiesInFlightStates: readonly [ReviewState, ...ReviewState[]] =
+  tableColumnStates("#priorities-none-panel");
 
 /** The `priorities-backlog` states: its table's own columns (W2). */
 const prioritiesBacklogStates: readonly [ReviewState, ...ReviewState[]] = tableColumnStates(
-  "priorities-backlog",
   "#priorities-backlog-panel"
 );
 
 /** The Settings page's state: its shared `MultiSelect` pickers (W2). */
 const settingsStates: readonly [ReviewState, ...ReviewState[]] = [
-  {
+  multiSelectState({
     // Every listbox picker on Settings ("Default assignee", "Default assignee of KEY", "Source
     // project", "Legion project", which read "alice" and "Choose a project" in the opener read of
     // 2026-12-04) is the same `MultiSelect` component (`ProjectsSection.tsx`,
@@ -3788,9 +3549,7 @@ const settingsStates: readonly [ReviewState, ...ReviewState[]] = [
         page.locator('#main-content button[aria-haspopup="listbox"]').first()
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "settings/assignee-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
 ];
 
 /** The Delivery page's "Filter · N" trigger (`DeliveryPage.tsx`, `PanelTrigger`). */
@@ -3843,7 +3602,7 @@ const deliveryStates: readonly [ReviewState, ...ReviewState[]] = [
     opened: (page) => page.getByRole("dialog", { exact: true, name: "Filter" }),
     opens: ["components/PanelTrigger.tsx"],
   },
-  {
+  multiSelectState({
     // Every non-Repository facet inside the Filter panel is the same `Facet` (`MultiSelect`)
     // component (`DeliveryPage.tsx`).
     covers: [
@@ -3857,10 +3616,8 @@ const deliveryStates: readonly [ReviewState, ...ReviewState[]] = [
         dialog.locator('button[aria-haspopup="listbox"]:not([aria-label^="Repository:"])').first()
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "delivery/facet-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
-  {
+  }),
+  multiSelectState({
     // The Repository facet inside the Filter panel (`DeliveryPage.tsx`, `MultiSelect`).
     covers: [
       '[role="dialog"][aria-label="Filter"] button[aria-haspopup="listbox"][aria-label^="Repository:"]',
@@ -3870,9 +3627,7 @@ const deliveryStates: readonly [ReviewState, ...ReviewState[]] = [
       const dialog = await openDeliveryFilterPanel(page);
       await openMultiSelect(page, dialog.getByRole("button", { name: /^Repository:/ }));
     },
-    opened: (page) => openedMultiSelectPanel(page, "delivery/repository-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // The "Edit groups" trigger inside the Filter panel (`DeliveryPage.tsx`,
     // `SessionGroupsEditor.tsx`).
@@ -3886,17 +3641,15 @@ const deliveryStates: readonly [ReviewState, ...ReviewState[]] = [
     opens: ["features/delivery/SessionGroupsEditor.tsx"],
     trigger: deliveryEditGroupsButton,
   },
-  {
+  multiSelectState({
     // The Window single-choice `MultiSelect` (`WindowControl.tsx`).
     covers: ["#main-content button[data-delivery-window]"],
     name: "window-open",
     open: async (page) => {
       await openMultiSelect(page, page.locator("#main-content button[data-delivery-window]"));
     },
-    opened: (page) => openedMultiSelectPanel(page, "delivery/window-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
-  {
+  }),
+  multiSelectState({
     // The "Color merges by" single-choice `MultiSelect` (`DeliveryPage.tsx`).
     covers: [
       '#main-content span[aria-hidden="true"] + span[hidden] + button[aria-haspopup="listbox"]:not([data-delivery-window])',
@@ -3905,9 +3658,7 @@ const deliveryStates: readonly [ReviewState, ...ReviewState[]] = [
     open: async (page) => {
       await openMultiSelect(page, page.getByRole("button", { name: /^Color merges by\b/ }));
     },
-    opened: (page) => openedMultiSelectPanel(page, "delivery/color-by-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // The "Definitions & alternatives" disclosure (`MeasuresPanel.tsx`, `DisclosureToggle`).
     covers: ['[data-testid="measures-strip"] + div > button[aria-expanded]'],
@@ -3921,7 +3672,7 @@ const deliveryStates: readonly [ReviewState, ...ReviewState[]] = [
         .getByRole("table", { exact: true, name: "Per day (UTC), newest first" }),
     opens: [],
   },
-  {
+  multiSelectState({
     // Every column-filter funnel in Delivery's List mode (Issue, Parent agent, Author, Deployed,
     // Rework) is the same `ColumnFilter` (`MultiSelect`) component (`PRList.tsx`).
     covers: [
@@ -3939,9 +3690,7 @@ const deliveryStates: readonly [ReviewState, ...ReviewState[]] = [
           .first()
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "delivery/list-column-filter-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     covers: {
       none: "Opened by switching to List and clicking a pull request row (`tr[data-pr-row]`, `PRList.tsx`), which is a table row and carries no opener attribute.",
@@ -4010,8 +3759,8 @@ function contextRingButton(page: Page): Locator {
 
 /** The live view's message box (`AgentThread.tsx`), one field that opens two pickers: by the
  *  picker each selector names it for, as the opener rows read a picker field once per picker. */
-const AGENT_REFERENCES_FIELD = `${FRONT_LIVE_VIEW} textarea[data-agent-message][data-picker-field~="references"]`;
-const AGENT_SLASH_COMMANDS_FIELD = `${FRONT_LIVE_VIEW} textarea[data-agent-message][data-picker-field~="slash-commands"]`;
+const AGENT_REFERENCES_FIELD = `${FRONT_LIVE_VIEW} textarea[data-agent-message]${REFERENCES_FIELD}`;
+const AGENT_SLASH_COMMANDS_FIELD = `${FRONT_LIVE_VIEW} textarea[data-agent-message]${pickerFieldSelector(PICKER.slashCommands)}`;
 
 /** The `agent-live` states: the live view's own openers, each drawn by the replay
  *  `ReviewWrites.prepareAgentLive` publishes, and its palette and shortcut list, which hold the
@@ -4077,33 +3826,16 @@ const agentLiveStates: readonly [ReviewState, ...ReviewState[]] = [
   },
 
   // --- The palette and the shortcut list as the live view draws them ---
-  {
-    covers: [
-      // The rail's Search button on `agent-live` (`app.tsx`, `RailButton`).
-      RAIL_SEARCH_BUTTON,
-      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
-      // shows rows rather than opening a second popup.
-      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
-    ],
-    name: "search-open",
-    // The palette differs from the generic one `priority/search-open` hosts by the workspace's
-    // actions the open view enables, "Close active pane" and "Focus left pane"
-    // (`MountedLiveViews.tsx`).
-    ...pressing(railSearchButton),
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
-    opens: ["features/search/SearchPalette.tsx"],
-  },
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    name: "shortcuts-open",
+  // The palette differs from the generic one `priority/search-open` hosts by the workspace's
+  // actions the open view enables, "Close active pane" and "Focus left pane"
+  // (`MountedLiveViews.tsx`).
+  searchOpenState(),
+  shortcutsOpenState({
     // From a focus outside the message box. The list differs from the generic one
     // `answers/shortcuts-open` hosts by its Agent workspace section, which the witness holds.
     open: shortcutsFromNoField,
     opened: workspaceShortcuts,
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
+  }),
 ];
 
 /** The `agent-workspace` states: its shortcut list. With no agent open the page draws no opener
@@ -4111,18 +3843,13 @@ const agentLiveStates: readonly [ReviewState, ...ReviewState[]] = [
  *  and the column's sheet (`OpenAgentsColumn.tsx`) is drawn only below 1280 px. Its palette is
  *  the generic one, `priority/search-open`. */
 const agentWorkspaceStates: readonly [ReviewState, ...ReviewState[]] = [
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    name: "shortcuts-open",
+  shortcutsOpenState({
     // From a focus outside every field. The list holds the Agent workspace section as
     // `agent-live/shortcuts-open`'s does, but with each of its keys muted while no agent is open
     // (`ShortcutHelp.tsx`), so it is a list of its own.
     open: shortcutsFromNoField,
     opened: workspaceShortcuts,
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
+  }),
 ];
 
 /** The `agent-artifact` states: its document header, which no other page draws the same (an
@@ -4130,7 +3857,7 @@ const agentWorkspaceStates: readonly [ReviewState, ...ReviewState[]] = [
  *  table 2). Its picture has no click handler (`ArtifactBlobView`), so it opens nothing and the
  *  settled row scans it; its palette and shortcut list are the generic ones. */
 const agentArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
-  {
+  multiSelectState({
     // The header's one version list, "Version Current" (`ArtifactHeader.tsx`, `MultiSelect`).
     covers: ['[data-testid="artifact-header"] button[aria-haspopup="listbox"]'],
     name: "version-options-open",
@@ -4142,9 +3869,7 @@ const agentArtifactStates: readonly [ReviewState, ...ReviewState[]] = [
           .getByRole("button", { exact: true, name: "Version Current" })
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "agent-artifact/version-options-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // The Versions section's one "Show all versions" (`ArtifactDetails.tsx`), drawn where a
     // version is unnamed, as the picture `uploadAgentPicture` sends is.
@@ -4207,37 +3932,14 @@ async function openUnassigned(page: Page): Promise<Locator> {
 
 /** The reason field an unassigned row's "Not architectural…" opens (`AttachmentLists.tsx`,
  *  `MentionField.tsx`). */
-const ARCHITECTURE_REASON_FIELD =
-  '[data-testid="unassigned-list"] textarea[data-picker-field~="references"]';
+const ARCHITECTURE_REASON_FIELD = `[data-testid="unassigned-list"] textarea${REFERENCES_FIELD}`;
 
 /** The `project-architecture` states: its palette and shortcut list, which no other page draws
  *  the same (W2, table 2), and the openers of the component details and the Unassigned list,
  *  which the page draws only once a state opens them (W2). */
 const projectArchitectureStates: readonly [ReviewState, ...ReviewState[]] = [
-  {
-    covers: [
-      // The rail's Search button on `project-architecture` (`app.tsx`, `RailButton`).
-      RAIL_SEARCH_BUTTON,
-      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
-      // shows rows rather than opening a second popup.
-      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
-    ],
-    name: "search-open",
-    ...pressing(railSearchButton),
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
-    opens: ["features/search/SearchPalette.tsx"],
-  },
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    name: "shortcuts-open",
-    open: async (page) => {
-      await page.keyboard.press("?");
-    },
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
+  searchOpenState(),
+  shortcutsOpenState(),
   {
     covers: {
       none: "Opened with the keys `j` and `o` (`ArchitecturePage.tsx`), which press no element the opener inventory reads.",
@@ -4313,7 +4015,7 @@ const projectArchitectureStates: readonly [ReviewState, ...ReviewState[]] = [
       unassignedList(page).getByRole("textbox", { name: /^Why [A-Z]+-\d+ is not architectural$/ }),
     opens: [],
   },
-  {
+  multiSelectState({
     // Every unassigned row's "Attach KEY to components" (`ComponentPicker.tsx`, `MultiSelect`).
     covers: ['[data-testid="unassigned-list"] button[aria-haspopup="listbox"]'],
     name: "components-picker-open",
@@ -4321,22 +4023,17 @@ const projectArchitectureStates: readonly [ReviewState, ...ReviewState[]] = [
       const row = await openUnassigned(page);
       await openMultiSelect(page, row.locator('button[aria-haspopup="listbox"]'));
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-architecture/components-picker-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The reason field of every unassigned row (`AttachmentLists.tsx`, `MentionField.tsx`).
-    covers: [ARCHITECTURE_REASON_FIELD],
-    focusInWitness: true,
+    field: ARCHITECTURE_REASON_FIELD,
     name: "reason-ref-picker-open",
     open: async (page) => {
       const row = await openUnassigned(page);
       await row.getByRole("button", { exact: true, name: "Not architectural…" }).click();
       await openRefPickerByTyping(page.locator(ARCHITECTURE_REASON_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, ARCHITECTURE_REASON_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
 ];
 
 /** The `project-documents` states: its New document, and the palette and shortcut list as this
@@ -4362,30 +4059,8 @@ const projectDocumentsStates: readonly [ReviewState, ...ReviewState[]] = [
         .getByRole("form", { exact: true, name: "New document" }),
     opens: [],
   },
-  {
-    covers: [
-      // The rail's Search button on `project-documents` (`app.tsx`, `RailButton`).
-      RAIL_SEARCH_BUTTON,
-      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
-      // shows rows rather than opening a second popup.
-      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
-    ],
-    name: "search-open",
-    ...pressing(railSearchButton),
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
-    opens: ["features/search/SearchPalette.tsx"],
-  },
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    name: "shortcuts-open",
-    open: async (page) => {
-      await page.keyboard.press("?");
-    },
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
+  searchOpenState(),
+  shortcutsOpenState(),
 ];
 
 /** The words of the runbook's one paragraph (`e2e/workspace.ts`), which the project document's
@@ -4404,8 +4079,7 @@ function documentUnsubscribeButton(page: Page): Locator {
 
 /** The field of the composer the margin opens for a selection of the document
  *  (`CommentsTab.tsx`'s `MarginComposerSlot`, `MentionComposer.tsx`, `MentionField.tsx`). */
-const DOCUMENT_COMPOSER_FIELD =
-  '#review-margin [data-margin-composer] form[aria-label="Comment composer"] textarea[data-picker-field~="references"]';
+const DOCUMENT_COMPOSER_FIELD = `#review-margin [data-margin-composer] form[aria-label="Comment composer"] textarea${REFERENCES_FIELD}`;
 
 /** The `project-document` states: its document header (a "Project CORE" link, no Remove, no
  *  `ArtifactDetails`), its Subscribed agents, its margin's ask card, a margin of another page than
@@ -4415,7 +4089,7 @@ const DOCUMENT_COMPOSER_FIELD =
  *  and draws no opener there. */
 const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
   // --- The document header (`ArtifactHeader.tsx`) ---
-  {
+  multiSelectState({
     // The header's one version list, "Version Current" (`ArtifactHeader.tsx`, `MultiSelect`).
     covers: ['[data-testid="artifact-header"] button[aria-haspopup="listbox"]'],
     name: "version-options-open",
@@ -4427,9 +4101,7 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
           .getByRole("button", { exact: true, name: "Version Current" })
       );
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-document/version-options-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
   {
     // The header's "Name version" trigger, its one dialog trigger: the runbook carries no
     // approval, so the header draws no approval chip (`ArtifactHeader.tsx`).
@@ -4533,7 +4205,7 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
       issueMargin(page).getByRole("dialog", { exact: true, name: "Decline to answer" }),
     opens: ["features/ask-body/DeclineControl.tsx"],
   },
-  {
+  multiSelectState({
     // The margin ask card's "Hand this question to" (`AskHandOn.tsx`): the document margin,
     // another container than the issue margin.
     covers: [`#review-margin article[data-ask-card] ${HAND_ON_PICKER}`],
@@ -4541,41 +4213,16 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
     open: async (page) => {
       await openMultiSelect(page, marginAskCard(page).locator(HAND_ON_PICKER));
     },
-    opened: (page) => openedMultiSelectPanel(page, "project-document/hand-on-open"),
-    opens: ["components/MultiSelect.tsx"],
-  },
+  }),
 
   // --- The palette and the shortcut list as this page draws them (W2, table 2) ---
-  {
-    covers: [
-      // The rail's Search button on `project-document` (`app.tsx`, `RailButton`).
-      RAIL_SEARCH_BUTTON,
-      // The Search palette's own combobox input (`SearchPalette.tsx`), expanded while the palette
-      // shows rows rather than opening a second popup.
-      '[role="dialog"][aria-label="Search"] input[role="combobox"][aria-controls="search-results"]',
-    ],
-    name: "search-open",
-    ...pressing(railSearchButton),
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Search" }),
-    opens: ["features/search/SearchPalette.tsx"],
-  },
-  {
-    covers: {
-      none: "Opened with the `?` key (`app.tsx`), which presses no element the opener inventory reads.",
-    },
-    name: "shortcuts-open",
-    open: async (page) => {
-      await page.keyboard.press("?");
-    },
-    opened: (page) => page.getByRole("dialog", { exact: true, name: "Keyboard shortcuts" }),
-    opens: ["features/shell/ShortcutHelp.tsx"],
-  },
+  searchOpenState(),
+  shortcutsOpenState(),
 
   // --- The reference pickers (W2, "The reference picker") ---
-  {
+  referencePickerState({
     // The page's document editor (`ProofDocument.tsx`, `DocumentRefPicker.tsx`).
-    covers: [DOCUMENT_EDITOR_FIELD],
-    focusInWitness: true,
+    field: DOCUMENT_EDITOR_FIELD,
     name: "editor-ref-picker-open",
     open: async (page) => {
       const field = page.locator(DOCUMENT_EDITOR_FIELD);
@@ -4583,37 +4230,28 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
       await field.getByText(RUNBOOK_WORDS).click();
       await page.keyboard.type(" @");
     },
-    opened: (page) => focusedWhileReferencesShow(page, DOCUMENT_EDITOR_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The margin ask card's answer field (`AskBody.tsx`, `MentionField.tsx`).
-    covers: [MARGIN_ANSWER_FIELD],
-    focusInWitness: true,
+    field: MARGIN_ANSWER_FIELD,
     name: "answer-ref-picker-open",
     open: async (page) => {
       await openRefPickerByTyping(page.locator(MARGIN_ANSWER_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, MARGIN_ANSWER_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // The note field of the margin's decline dialog (`DeclineControl.tsx`, `MentionField.tsx`).
-    covers: [MARGIN_DECLINE_NOTE_FIELD],
-    focusInWitness: true,
+    field: MARGIN_DECLINE_NOTE_FIELD,
     name: "decline-ref-picker-open",
     open: async (page) => {
       await pressTrigger(declineButton(marginAskCard(page)));
       await openRefPickerByTyping(page.locator(MARGIN_DECLINE_NOTE_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, MARGIN_DECLINE_NOTE_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
-  {
+  }),
+  referencePickerState({
     // Every field of the margin's composer: a selection's Comment, Suggest or Ask opens the one
     // `MarginComposerSlot`, whose fields are each a `MentionField` (`CommentsTab.tsx`).
-    covers: [DOCUMENT_COMPOSER_FIELD],
-    focusInWitness: true,
+    field: DOCUMENT_COMPOSER_FIELD,
     name: "comment-ref-picker-open",
     // Three clicks select the runbook's paragraph, as a person's triple click does; the editor
     // then draws its selection bar beside it (`dispatch-action-bar.ts`), whose Comment opens the
@@ -4627,9 +4265,7 @@ const projectDocumentStates: readonly [ReviewState, ...ReviewState[]] = [
       await bar.getByRole("button", { exact: true, name: "Comment" }).click();
       await openRefPickerByTyping(page.locator(DOCUMENT_COMPOSER_FIELD));
     },
-    opened: (page) => focusedWhileReferencesShow(page, DOCUMENT_COMPOSER_FIELD),
-    opens: ["features/refs/RefPickerList.tsx"],
-  },
+  }),
 ];
 
 /** Which entries' states stand for the shared parts a page with no opener of its own draws: the

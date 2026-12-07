@@ -17,6 +17,7 @@ import {
   useState,
 } from "react";
 
+import { PICKER, pickerFieldMark } from "../../components/control-names";
 import { useTooltips } from "../../components/tooltips";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
 import {
@@ -400,10 +401,7 @@ export function MentionField({
               ? `mt-1 block w-full rounded-lg px-3 py-2 font-normal ${inline ? "min-h-11 resize-none" : "min-h-24"} ${fieldLook} ${className ?? ""}`
               : `${look} ${className ?? ""}`
           }
-          // The pickers this field opens, a hook the review layer's opener rows read
-          // (`e2e/accessibility.e2e.ts`): a typed `@`, `#` or `[[` opens no element the ARIA
-          // attributes mark, so the field says it itself, as `data-inbox-row` marks a row.
-          data-picker-field="references"
+          {...pickerFieldMark(PICKER.references)}
           disabled={disabled}
           maxLength={maxLength}
           onChange={(event) => changed(event.target.value, event.target.selectionStart)}

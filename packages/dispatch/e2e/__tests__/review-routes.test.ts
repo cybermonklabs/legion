@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import type { Page } from "@playwright/test";
 import * as ts from "typescript";
 
 import { issueTabs } from "../../web/src/features/issue/issue-tab-list";
@@ -368,6 +369,25 @@ describe("the review states of the route entries", () => {
         complaints.push(`scannedRouteStates holds ${key} twice`);
       }
     }
+    expect(complaints).toEqual([]);
+  });
+
+  // A `MultiSelect` state's witness is the panel its open remembered on the page. With none
+  // remembered, it fails naming the state by the key the scan reads it under, so no state writes
+  // a name of its own there.
+  test("a MultiSelect state's witness names the state by its key", () => {
+    const page = {} as Page;
+    const complaints = scannedRouteStates.flatMap(({ key, state }) => {
+      if (state === undefined || !state.opens.includes("components/MultiSelect.tsx")) return [];
+      try {
+        state.opened(page);
+        return [`${key}'s witness found a panel on a page that opened none`];
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        const expected = `${key}: no MultiSelect panel was opened on this page`;
+        return message === expected ? [] : [`${key}'s witness failed with "${message}"`];
+      }
+    });
     expect(complaints).toEqual([]);
   });
 
