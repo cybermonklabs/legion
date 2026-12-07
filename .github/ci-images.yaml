@@ -157,8 +157,9 @@ images:
     tag: ubuntu-26.04-d66b366d
     digest: sha256:d66b366dac61b575bee2aef07e9c26e8070096fbe84a3d4d3eb0da069b5d76db
 
-  # The Envoy listener image's web stage. Its upstream tag carries the Bun version .bun-version
-  # locks, and check-ci-images.sh refuses a file where no row carries that version.
+  # The Envoy listener image's Bun stages (bun-deps, and gen and web on it). Its upstream tag
+  # carries the Bun version .bun-version locks, and check-ci-images.sh refuses a file where no row
+  # carries that version.
   - upstream: docker.io/oven/bun:1.4.4
     tag: bun-1.4.4-1d22548f
     digest: sha256:1d22548f177f4ff38e0c15baa3c2c46c6c2060ba2d1bc573bb4720b407548f1d
@@ -168,7 +169,7 @@ images:
     tag: bun-1.4.4-slim-1846adf2
     digest: sha256:1846adf22496bd711036aae8be147e57bdebbaea2e5264e3e0b5af1db187d9a4
 
-  # The Go build stage of the Envoy listener image, the held-port wrapper, the worker image and the
+  # The Go stages of the Envoy listener image, the held-port wrapper, the worker image and the
   # merge window worker's image (packages/envoy/docker/merge-window.Dockerfile).
   # Its upstream tag carries worker.Dockerfile's ARG GO_VERSION, and check-ci-images.sh refuses
   # a file where no row carries that version.
