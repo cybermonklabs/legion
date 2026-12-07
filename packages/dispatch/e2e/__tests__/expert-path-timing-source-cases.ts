@@ -496,6 +496,67 @@ if (flags.includes("--limit=20") && !flags.some((flag) => flag.startsWith("--vie
   checkRecord(run.stdout);
 });
 
+test("Cloud and file reads count the one Inbox read and the live conversation in their first screens", async () => {
+  const directory = dirs();
+  const gcloud = join(directory, "gcloud");
+  const local = join(directory, "requests.log");
+  const offline = join(directory, "no-external-io.js");
+  // The access log's path holds no query string, so every query of the one read logs the route.
+  const lines = Array.from({ length: 20 }, (_, i) => [
+    requestText(i + 1).replaceAll(`=${ROUTES.inbox} `, `=${ROUTES.meInbox} `),
+    requestText(i + 31)
+      .replace(`route=${ROUTES.inbox} `, `route=${ROUTES.conversation} `)
+      .replace(`path=${ROUTES.inbox} `, `path=/api/v1/agents/session-${i + 1}/conversation `),
+  ]).flat();
+  const entries = lines.map((textPayload, i) => ({
+    insertId: `one-read-${i}`,
+    textPayload,
+    timestamp: stamp(window.from + 100 + i),
+  }));
+  const filters = fixtureAccessFilters(stamp(window.from), stamp(window.to));
+  await Promise.all([
+    Bun.write(offline, NO_EXTERNAL_IO),
+    Bun.write(local, lines.join("\n")),
+    Bun.write(
+      gcloud,
+      `#!${process.execPath}
+const [resource, action, filter, ...flags] = process.argv.slice(2);
+if (resource !== "logging" || action !== "read") process.exit(1);
+if (flags.includes("--limit=20") && !flags.some((flag) => flag.startsWith("--view="))) {
+  console.log("[]");
+} else if (filter === ${JSON.stringify(filters.supplement)}) {
+  console.log("[]");
+} else if (filter === ${JSON.stringify(filters.first)}) {
+  console.log(JSON.stringify(${JSON.stringify(entries)}));
+} else process.exit(1);
+`
+    ),
+  ]);
+  await chmod(gcloud, 0o755);
+  const runs = await Promise.all([
+    cli([...readFlags, ...cloudFlags], { PATH: directory }),
+    cli([...readFlags, "--log-file", local], undefined, offline),
+  ]);
+  for (const run of runs) {
+    expect(run.status).toBe(0);
+    expect(run.stderr).toBe("");
+    for (const cohort of ["Configured login", "All people"]) {
+      expect(
+        timingRow(run.stdout, "Inbox first screen", `Server GET ${ROUTES.meInbox}`, cohort)
+      ).toContain("| 20 | 10.5 | 18 | 20 | Request log:");
+      expect(
+        timingRow(run.stdout, "Agent live first screen", "Server GET session messages", cohort)
+      ).toContain("| 20 | 40.5 | 48 | 50 | Request log:");
+      for (const route of [ROUTES.inbox, ROUTES.replies]) {
+        expect(
+          timingRow(run.stdout, "Inbox first screen", `Server GET ${route}`, cohort)
+        ).toContain("| 0 | — | — | — |");
+      }
+    }
+    checkRecord(run.stdout);
+  }
+});
+
 test("Cloud and file reads time exact press joins and attribute historical issue endpoints separately", async () => {
   const directory = dirs();
   const origin = "http://127.0.0.1:8766";

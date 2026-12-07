@@ -422,7 +422,7 @@ export function fixtureAccessFilters(from: string, to: string) {
     `resource.type="k8s_container" AND resource.labels.namespace_name="dispatch" AND timestamp >= "${from}" AND timestamp < "${to}" AND ` +
     '(textPayload:"msg=\\"dispatch: request\\"" OR jsonPayload.msg="dispatch: request") AND';
   const firstScreen = match(
-    [ROUTES.inbox, ROUTES.replies, ROUTES.live]
+    [ROUTES.inbox, ROUTES.replies, ROUTES.meInbox, ROUTES.live, ROUTES.conversation]
       .map(route)
       .concat(issues.map((key) => term("path", `/api/v1/issues/${key}`, true))),
     "GET",

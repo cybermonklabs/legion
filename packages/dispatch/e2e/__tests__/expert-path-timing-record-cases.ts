@@ -168,6 +168,27 @@ test("the current historical validator requires named press rows, enough events 
   }
 });
 
+test("a format 4 record written before the one Inbox read still validates", () => {
+  const markdown = renderReport(makeReport({ ...allSteps(), build: undefined, marks: [] }), [], []);
+  const part = `Server GET ${ROUTES.meInbox}`;
+  const configured = timingRow(markdown, "Inbox first screen", part, "Configured login");
+  const all = timingRow(markdown, "Inbox first screen", part, "All people");
+  // The reader of the release before wrote every row of this record but these two.
+  const before = markdown.replace(`${configured}\n`, "").replace(`${all}\n`, "");
+  expect(before).not.toContain(part);
+  checkRecord(before);
+  for (const [invalid, error] of [
+    [markdown.replace(`${configured}\n`, ""), `missing ${part} row for Configured login.`],
+    [markdown.replace(`${all}\n`, ""), `missing ${part} row for All people.`],
+    [
+      markdown.replace(configured, configured.replace("| 0 | — | — | — |", "| 0 | 1 | 2 | 3 |")),
+      "Inbox first screen: 0 events cannot give figures",
+    ],
+  ] as const) {
+    expect(() => checkRecord(invalid)).toThrow(error);
+  }
+});
+
 test("the actual reader refuses a slow request p90 before it prints Markdown", async () => {
   const local = join(dirs(), "slow.log");
   const lines = Array.from({ length: 20 }, (_, i) =>

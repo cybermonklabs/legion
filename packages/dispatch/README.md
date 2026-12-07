@@ -261,10 +261,13 @@ bun packages/dispatch/scripts/expert-path/expert-path-timing.ts \
 
 `--logs-from` can start every request group earlier than the event and transcript window.
 Use the oldest timestamp the request view retains, up to 90 days.
-The first Cloud query keeps the first-screen filter: Inbox, replies, the two issue reads and
-session messages. The second reads the other Inbox thread routes, the three named writes and
-the delivery requests. Only the first query reads `GET` session messages. Its results can
-describe both first-screen and Inbox endpoint time.
+The first Cloud query keeps the first-screen filter: the Inbox reads, the two issue reads and the live view's session reads.
+The Inbox reads are `GET /api/v1/me/inbox`, and `GET /api/v1/inbox` and `GET /api/v1/me/replies` from the page of an older build.
+The session reads are `GET /api/v1/agents/{session_id}/conversation`, and `GET /api/v1/agents/{session_id}/messages` from the live view of an older build.
+The report times the one Inbox read in its own **Server GET /api/v1/me/inbox** row, and both session reads in the **Server GET session messages** row.
+The second query reads the other Inbox thread routes, the three named writes and the delivery requests.
+Only the first query reads `GET` session messages.
+Its results can describe both first-screen and Inbox endpoint time.
 
 Each group uses its own cursor and reads up to 20,000 rows per page.
 The order uses Cloud Logging's envelope timestamp, newest first. On a capped page, the reader
@@ -646,6 +649,8 @@ if neither middle run is over the bound, the median is a number;
 the p90 and the maximum read `over 15 s` exactly when the run at their rank is over the bound.
 It also refuses a count that is not a whole number at the end of the source,
 and a count on a row that cannot hold runs over the bound.
+It accepts a record written before the report read `GET /api/v1/me/inbox`, which has no **Server GET /api/v1/me/inbox** row.
+It refuses a record that has that row for only one cohort.
 With a local file or stdin, it checks the table without reading any timing source or
 requiring a token. The `dispatch doc-read` example authenticates only to fetch the record.
 

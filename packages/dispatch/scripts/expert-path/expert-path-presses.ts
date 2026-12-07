@@ -66,12 +66,16 @@ function requestReadPart(row: RequestRow, [a, b]: Inputs["issues"]) {
       return REQUEST_PARTS.inbox;
     case ROUTES.replies:
       return REQUEST_PARTS.replies;
+    case ROUTES.meInbox:
+      return REQUEST_PARTS.meInbox;
     case ROUTES.issue: {
       if (row.issue === a) return REQUEST_PARTS.issueA;
       if (row.issue === b) return REQUEST_PARTS.issueB;
       return;
     }
+    // The live view's first read is `live` on an older build's page and `conversation` on this one.
     case ROUTES.live:
+    case ROUTES.conversation:
       return REQUEST_PARTS.live;
   }
 }

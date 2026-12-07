@@ -30,11 +30,16 @@ export const ACCEPT_WINDOW = 60_000;
 // A RUM action and the handler exit are stamped by different wall clocks.
 export const PRESS_CLOCK_SKEW_MS = 5_000;
 
+// The Inbox page reads `meInbox` and the live view reads `conversation`. The page of an older build
+// reads `inbox` and `replies`, and its live view reads `live`. Its requests are still in the log
+// window, so the report counts both builds' reads.
 export const ROUTES = {
   inbox: "/api/v1/inbox",
   replies: "/api/v1/me/replies",
+  meInbox: "/api/v1/me/inbox",
   issue: "/api/v1/issues/{key}",
   ...DISPATCH_TIMING_GET_ROUTES,
+  conversation: "/api/v1/agents/{session_id}/conversation",
   askAnswer: TIMED_WRITE_ROUTES[TIMING_MARK.askAnswer],
   sendV2: "/api/v2/agents/{session_id}/messages",
   accept: "/api/v1/messages/{id}/deliveries/{attempt}/accept",
@@ -315,8 +320,10 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
   const revalidated = status === 304 && timingId !== undefined && isInboxPressRoute(route);
   if (method === "GET" && (status === 200 || revalidated) && fields.caller_kind === "user") {
     switch (route) {
+      // The logged path holds no query string, so each of the Inbox page's queries matches.
       case ROUTES.inbox:
       case ROUTES.replies:
+      case ROUTES.meInbox:
         if (path !== route) return;
         break;
       case ROUTES.issue:
@@ -334,6 +341,9 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
       }
       case ROUTES.live:
         if (!requestSession(/^\/api\/v1\/agents\/([^/]+)\/messages$/.exec(path)?.[1])) return;
+        break;
+      case ROUTES.conversation:
+        if (!requestSession(/^\/api\/v1\/agents\/([^/]+)\/conversation$/.exec(path)?.[1])) return;
         break;
       case ROUTES.ask:
         if (!text(/^\/api\/v1\/asks\/([^/]+)$/.exec(path)?.[1], uuidPattern)) return;
