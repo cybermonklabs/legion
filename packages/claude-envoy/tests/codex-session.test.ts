@@ -1269,6 +1269,65 @@ test("a resumed Codex Send its recovery pass refuses while its redelivered frame
   expect(warnings).toEqual([])
 })
 
+// A heartbeat's recovery pass can run while a frame's accept of the same `/` Send is still on its
+// way: the frame wrote the attempt's reservation before the POST, so the pass asks Dispatch to
+// recover it, and Dispatch, which committed the accept first, answers 200. The frame then gets its
+// own 200. Both hold the same accepted attempt, and the person must read Codex's refusal of the
+// command once: the served proof's shared app-server case saw two refusal posts for one attempt
+// at c15853e8 (dispatch://LINUX-2471/artifact/tester-c158-slash-double-refusal-http-json).
+test("a Codex / Send a recovery pass recovers while its frame's accept is open is refused once", async () => {
+  const file = userTurnStateFile(directory, "slash-recovered-while-accept-open")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const body = "/unknown-command"
+  const answer = { body, delivery: "steer", message_id: MESSAGE, write_receipt: "pending" }
+  const replies: { body?: string; error?: string }[] = []
+  const warnings: string[] = []
+  const acceptOpen = Promise.withResolvers<void>()
+  const acceptCommitted = Promise.withResolvers<void>()
+  const router = createCodexUserTurnRouter({
+    sessionId: () => "s1",
+    state,
+    nativeAdmission: { ready: () => true, held: () => false },
+    dispatch: async () =>
+      ({
+        acceptMessageDelivery: async () => {
+          acceptOpen.resolve()
+          await acceptCommitted.promise
+          return answer
+        },
+        recoverMessageDelivery: async () => answer,
+      }) as unknown as DispatchClient,
+    reply: async (_delivery, result) => {
+      replies.push(result)
+    },
+    deliver: async () => {
+      throw new Error("a / Send was queued as a turn")
+    },
+    expect: () => {
+      throw new Error("a / Send expects no native row")
+    },
+    ask: async () => {
+      throw new Error("a / Send has no side question")
+    },
+    warn: (text) => {
+      warnings.push(text)
+    },
+  })
+  const preparing = router.prepare(
+    frame("steer", body),
+    () => undefined,
+    () => undefined,
+  )
+  await acceptOpen.promise
+  await router.recover()
+  acceptCommitted.resolve()
+  const prepared = await preparing
+  // The frame's handoff starts its reply before it returns, and the pass awaited its own.
+  await prepared?.handoff()
+  expect(replies).toHaveLength(1)
+  expect(warnings).toEqual([])
+})
+
 // Dispatch keeps the write receipt apart from the reply or host error that settled an attempt: a
 // Send Codex already wrote, whose receipt never reached Dispatch, is posted as written when
 // Dispatch answers its attempt as settled, by a redelivered frame and by a recovery pass alike, so
