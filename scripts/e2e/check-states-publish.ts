@@ -48,9 +48,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { connect, StringCodec } from "nats";
-// By path: the root package does not depend on @legion/contracts, so bun resolves no value from
-// it by that name here.
-import { CheckStateChangedEventPayloadSchema } from "../../packages/contracts/src/dispatch-api-issues";
+// By path: the root package does not depend on @legion/contracts. The namespace import defers
+// the schema lookup until a state payload arrives, so a base with no publisher or schema runs
+// the cases and fails their assertions. A missing schema still refuses any state payload.
+import * as issueContracts from "../../packages/contracts/src/dispatch-api-issues";
 
 const [dispatchUrl, natsUrl, githubUrl] = process.argv.slice(2);
 const agentToken = process.env.CHECK_STATES_PUBLISH_E2E_AGENT_TOKEN ?? "";
@@ -158,12 +159,14 @@ void (async () => {
         seen.push({ arrival: seen.length, id, payload, type });
         continue;
       }
-      const parsed = CheckStateChangedEventPayloadSchema.safeParse(payload);
-      seen.push(
-        parsed.success
-          ? { arrival: seen.length, id, payload, type }
-          : { arrival: seen.length, id, payload, refused: parsed.error.message, type }
-      );
+      let refused: string | undefined;
+      try {
+        const parsed = issueContracts.CheckStateChangedEventPayloadSchema.safeParse(payload);
+        if (!parsed.success) refused = parsed.error.message;
+      } catch (error) {
+        refused = error instanceof Error ? error.message : String(error);
+      }
+      seen.push({ arrival: seen.length, id, payload, refused, type });
     } catch (error) {
       process.stderr.write(
         `an envelope on ${message.subject} did not decode: ${error instanceof Error ? error.message : error}\n`

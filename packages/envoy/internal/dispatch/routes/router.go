@@ -36,7 +36,6 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -108,9 +107,9 @@ type AppContext struct {
 	rumIntakeURL url.URL
 }
 
-// AppContextOptions is the explicit-injection bundle main.go assembles
+// AppContextOptions is the explicit-injection bundle startup_services.go assembles
 // after deciding which storage / config sources to use. The router takes
-// what it's given; selection logic stays in cmd/dispatch/main.go.
+// what it's given; selection logic stays in cmd/dispatch/startup_services.go.
 type AppContextOptions struct {
 	SigningKey auth.SigningKeys
 	WebDistDir string
@@ -234,7 +233,7 @@ type AppContextOptions struct {
 	// CIRecords is the check states settler's reader of the listener's CI record bucket
 	// (cmd/dispatch: ciRecordReaders' settler reader), nil where the process has no NATS; see
 	// api.Deps.CIRecords.
-	CIRecords CIRecords
+	CIRecords api.CIRecords
 	// CheckStatesCurrentHeadExpiry is on where NATS is on and no CI reconcile pass runs
 	// (cmd/dispatch: no GitHub App private key); see api.Deps.CheckStatesCurrentHeadExpiry.
 	CheckStatesCurrentHeadExpiry bool
@@ -261,14 +260,6 @@ type AppContextOptions struct {
 	// read under them (resolveClientAddress, auth.ResolveForwardedAddress). nil trusts none, and
 	// every caller keeps the address it always had.
 	TrustedProxyRanges []netip.Prefix
-}
-
-// CIRecords is the read of the listener's CI record bucket that BuildAppContext hands the API
-// (api.DepsInput.CIRecords, delivery.CIRecords, whose method set it has): Head answers false where
-// the bucket holds no record of the head, and an error for a read that failed. The router declares
-// it, as it does AssetStore, so that it names no package of a module outside its own closure.
-type CIRecords interface {
-	Head(ctx context.Context, owner, repo, number, sha string) (cistore.State, bool, error)
 }
 
 // BuildAppContext bundles the shared HTTP-handler state.

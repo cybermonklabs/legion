@@ -69,6 +69,7 @@ go packages/envoy/internal/cistore ^TestCarriesHeadAndSettlerUseLatestCreatedAcr
 go packages/envoy/internal/cistore ^TestAReaderFindsARecordUnderARenamedRepositorysOldName$ packages/envoy/internal/cistore/reader_test.go
 go packages/envoy/internal/cistore ^TestCarriesHeadEndsItsReadsWithinOneRecordWait$ packages/envoy/internal/cistore/writer_test.go
 go packages/envoy/internal/dispatch/refs ^TestRepoAliasesAnswerTheOtherNameOfEachPairANameIsOf$ packages/envoy/internal/dispatch/refs/repos_test.go
+go packages/envoy/internal/dispatch/refs ^TestEveryHeadCutOfDispatchTextIsListed$ packages/envoy/internal/dispatch/refs/heads_test.go
 go packages/envoy/internal/dispatch/cireconcile ^TestBesideAnOlderListenerAGivenUpHeadIsNotReadAgainInTheRound$ packages/envoy/internal/dispatch/cireconcile/older_listener_test.go
 go packages/envoy/internal/dispatch/cireconcile ^TestPassRecoversExpiredStampedHeadsWithoutPollingHealthyOnes$ packages/envoy/internal/dispatch/cireconcile/pass_test.go packages/envoy/internal/dispatch/cireconcile/github_test.go packages/envoy/internal/dispatch/cireconcile/verify_test.go
 go packages/envoy/internal/dispatch/cireconcile ^TestPassSkipsAHeadThatMovedAfterSelection$ packages/envoy/internal/dispatch/cireconcile/pass_test.go packages/envoy/internal/dispatch/cireconcile/github_test.go packages/envoy/internal/dispatch/cireconcile/verify_test.go
@@ -93,6 +94,8 @@ bun packages/envoy-client sendRoute.s.POST.answered.503.CHECK_STATES_UNSETTLED.i
 bun packages/envoy-client every..state,.event..pair.goes.as.the.rule.says packages/envoy-client/src/__tests__/dispatch-write-outcomes.test.ts
 # This case runs in envoy-client's test:long, past a bun line's default 5 s timeout, so it runs with that script's own flags.
 cmd packages/envoy-client every-sequence-up-to-the-clients-limits packages/envoy-client/src/__tests__/dispatch-write-outcomes.test.ts -- bun test --no-install --timeout 120000 --preload @legion/test-fixtures/row-deadline ./src/__tests__/dispatch-write-outcomes.test.ts -t every.sequence.of.events.up.to.the.client.s.limits.goes.as.the.rule.says
+# This harness is a bash script the test job runs from the top of the checkout (.github/workflows/ci-job-test.yaml), so it runs as that job's command.
+cmd . postgres-service-settings.test.sh .github/scripts/postgres-service-settings.test.sh -- .github/scripts/postgres-service-settings.test.sh
 bun packages/dispatch writeUnderKey.stops.after.one.attempt.on.503.CHECK_STATES_UNSETTLED packages/dispatch/web/src/features/writes/keyed-write.test.ts
 e2e scripts/e2e/check-states-publish.sh open-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh
 e2e scripts/e2e/check-states-publish.sh former-head scripts/e2e/check-states-publish.sh scripts/e2e/check-states-publish.ts scripts/e2e/lib/loopback-dsn.sh

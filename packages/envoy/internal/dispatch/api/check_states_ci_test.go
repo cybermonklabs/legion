@@ -2671,10 +2671,11 @@ func wantJobBAbsent(t *testing.T, rig *ciSettlementRig) {
 //
 //   - (a) GitHub refuses the read for good (404): the verify pass marks ACME-1 before it deletes
 //     the request and never marks the record verified, and the settle publishes k3 no for fail.
-//   - (b) GitHub answers 500 to every read, and the listener gives the episode up: its record
-//     holds the give-up (VerifyStopped, the snapshot's hash, with no claim) and no settlement. The
-//     record watch marks ACME-1 for that write, and the settle publishes k3 no for fail while
-//     GitHub still answers 500.
+//   - (b) GitHub answers 500 to every read, the request is then deleted unanswered, as Dispatch
+//     deletes one whose read it gives up, and the listener gives the episode up at the request's
+//     next timeout: its record holds the give-up (VerifyStopped, the snapshot's hash, with no
+//     claim) and no settlement. The record watch marks ACME-1 for that write, and the settle
+//     publishes k3 no for fail while GitHub still answers 500.
 //   - (c) GitHub answers the failure: the verify pass marks the record verified and the listener
 //     settles it. Neither the verify pass nor the record watch marks, so ACME-1's one mark is the
 //     settlement's (handleChecksEnvelope), and the settle publishes k3 no for fail.
@@ -2708,43 +2709,44 @@ func TestAnUnsuccessfulVerificationAtACurrentHeadPublishesTheRecordState(t *test
 		rig.record(70, eachHeadH1, checkStatesJob, 902, "completed", "failure")
 		passes.awaitRecord(t, fake, rig.ci, 70, eachHeadH1)
 		writer := rig.ci.writer()
-		request := testwait.Until(t, "the listener's first verify request for the rerun", func() (uint64, bool) {
+		request := testwait.Until(t, "the listener's first verify request for the rerun", func() (contracts.CIVerifyRequest, bool) {
 			fake.Advance(20 * time.Millisecond)
 			requests, err := writer.VerifyRequests(testwait.Context(t))
 			if err != nil {
 				t.Fatalf("read verify requests: %v", err)
 			}
 			if len(requests) == 1 {
-				return requests[0].Revision, true
+				return requests[0], true
 			}
-			return 0, false
+			return contracts.CIVerifyRequest{}, false
 		})
 		verifyRead(t, reconciler, standIn, eachHeadH1, reads)
 		rig.awaitRecordProcessed(t, 70, eachHeadH1)
 		if marks := dueMarks(t, rig.database); marks != 0 {
 			t.Fatalf("the rerun and a verify read that failed left %d marks, want none", marks)
 		}
-		// Each real summary timeout refreshes the claim and writes another request. The fifth
-		// unanswered timeout gives the episode up through cistore.stopVerify, not a raw KV put.
-		for timeout := range 5 {
-			passes.awaitRecord(t, fake, rig.ci, 70, eachHeadH1)
-			passes.advance(t, fake, 2*time.Minute+20*time.Millisecond)
-			if timeout < 4 {
-				request = testwait.Until(t, "the listener rewriting its unanswered verify request", func() (uint64, bool) {
-					requests, err := writer.VerifyRequests(testwait.Context(t))
-					if err != nil {
-						t.Fatalf("read verify requests: %v", err)
-					}
-					if len(requests) == 1 {
-						return requests[0].Revision, requests[0].Revision > request
-					}
-					return 0, false
-				})
-			}
+		// The listener writes the claim's one request once and never again: it gives the episode
+		// up only once the bucket no longer holds that request unanswered, or once the head's last
+		// observation is the bucket's TTL old. Dispatch never gives up a read GitHub answers 500,
+		// which it retries after a backoff (permanentVerifyFailure), and the bucket's TTL is an
+		// hour of claim refreshes away, so the test gives that read up for Dispatch: it deletes the
+		// unanswered request at its listed revision through the writer Dispatch deletes it with
+		// (cistore.Writer.DoneVerifying). Unlike cireconcile's give-up it marks no issue first
+		// (markGivenUp), so ACME-1's mark below is the record watch's alone. At the request's next
+		// verifyTimeout the listener finds it gone and no answer on its fresh read of the record,
+		// and gives the episode up through cistore's giveUp and stopVerify, not a raw KV put.
+		if err := writer.DoneVerifying(testwait.Context(t), request.Head, request.Revision); err != nil {
+			t.Fatalf("delete the unanswered verify request as Dispatch does when it gives its read up: %v", err)
 		}
-		stopped := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
+		passes.awaitRecord(t, fake, rig.ci, 70, eachHeadH1)
+		passes.advance(t, fake, 2*time.Minute+20*time.Millisecond)
+		stopped := testwait.Until(t, "the listener giving the episode up", func() (cistore.State, bool) {
+			fake.Advance(20 * time.Millisecond)
+			st := rig.ci.state(ciSettlementOwner, ciSettlementName, 70, eachHeadH1)
+			return st, st.VerifyStops > 0
+		})
 		if stopped.Claim != nil || stopped.VerifyStopped != stopped.Hash() || stopped.VerifyStops != 1 || stopped.SettledEmitted {
-			t.Fatalf("the listener's five unanswered timeouts left %+v, want the episode stopped once without a claim or settlement", stopped)
+			t.Fatalf("the listener's give-up of its deleted request left %+v, want the episode stopped once without a claim or settlement", stopped)
 		}
 		rig.awaitDueMark(t, rig.issue)
 		wantEvents(t, "the given-up rerun", eventsOfCheck(settleOwed(t, rig.checkStatesRig), "k3", eachHeadH1),
