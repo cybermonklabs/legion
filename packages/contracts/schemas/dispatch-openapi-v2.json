@@ -304,6 +304,56 @@
         "x-test-hook": true
       }
     },
+    "/api/v2/_test/artifacts/{id}/deferred-write-faults/{fault}": {
+      "put": {
+        "description": "Test hook: leave one step of the typed-node pass out of the document's next write on this process that leaves its blocks to the block-index reconciliation (drop-authored-pass, omit-ancestors, keep-removed, keep-gone-pointers), which takes the fault; or, with reconcile-stray-serves, have this process's next block-index pass of the document also state a serves from its first paragraph to its first requirement, with its block_refs row.",
+        "operationId": "putApiV2TestArtifactsByIdDeferredWriteFaultsByFault",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "fault",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
+      }
+    },
     "/api/v2/_test/artifacts/{id}/emptied-task": {
       "post": {
         "description": "Test hook: append, with no editor, a task item whose first paragraph is empty and that holds a list.",
@@ -464,7 +514,7 @@
         "x-test-hook": true
       },
       "put": {
-        "description": "Test hook: park the document's next live write at a point (after-first-append, after-commit).",
+        "description": "Test hook: park the document's next live write at a point (after-first-append, before-own-read, before-commit, after-commit). A write released from before-own-read reads its typed blocks' rows inside its own transaction and logs them before it goes on.",
         "operationId": "putApiV2TestArtifactsByIdLiveWritePausesByPoint",
         "parameters": [
           {
@@ -46238,6 +46288,8 @@
       "EXCLUDE_ISSUE_INPUT": 400,
       "EXTERNAL_LINK_TAKEN": 409,
       "EXTERNAL_PROJECT_MISMATCH": 400,
+      "FAULT_ARMED": 409,
+      "FAULT_INPUT": 400,
       "FEATURE_OFF": 404,
       "FILE_MISSING": 500,
       "FILE_STORE_UNAVAILABLE": 502,

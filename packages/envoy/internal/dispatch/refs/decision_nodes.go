@@ -444,8 +444,9 @@ func namedAskRows(ctx context.Context, q Queryer, artifactID string, blocks map[
 }
 
 // DecisionIndexing is the typed-node pass over a version whose blocks its write leaves to the
-// block-index reconciliation (PlanDecisionNodes): planned in the write's read phase, against what
-// the document's block index holds, and written by Queue in its write phase.
+// block-index reconciliation (PlanDecisionNodes), with the requirements, checks and plan tasks
+// the same write states beside it (AuthoredVersion): planned in the write's read phase, against
+// what the document's block index holds, and written by Queue in its write phase.
 type DecisionIndexing struct {
 	artifactID string
 	version    int
@@ -482,7 +483,11 @@ type DecisionIndexing struct {
 // its pairs hold these same ties, so it moves none of them
 // (TestTheReconcilerMovesNoRowTheTypedPassWrote). Bare facts, of a version holding no typed block,
 // state the nodes it no longer holds as one and drop the rows of those kinds the index holds.
-func PlanDecisionNodes(ctx context.Context, q Queryer, index BlockIndex, artifactID string, version int, versionAt time.Time, facts TypedFacts, beside graphstore.Uncaused) (DecisionIndexing, error) {
+//
+// authored, where it is not nil, is the version the write accepts, whose requirements, checks and
+// plan tasks, and the blocks their placement climbs through, the pass states too, in its one node
+// write and among its facts (planAuthoredNodes, planAuthoredTuples), with no row of their own.
+func PlanDecisionNodes(ctx context.Context, q Queryer, index BlockIndex, artifactID string, version int, versionAt time.Time, facts TypedFacts, beside graphstore.Uncaused, authored *AuthoredVersion) (DecisionIndexing, error) {
 	plan := DecisionIndexing{artifactID: artifactID, version: version, held: index}
 	var nodes []graphstore.Node
 	var tuples []graphstore.Tuple
@@ -516,9 +521,24 @@ func PlanDecisionNodes(ctx context.Context, q Queryer, index BlockIndex, artifac
 		}
 		nodes = unheld
 	}
+	var pass authoredPass
+	if authored != nil {
+		var err error
+		if pass, err = planAuthoredNodes(ctx, q, versionAt, facts, *authored); err != nil {
+			return DecisionIndexing{}, err
+		}
+		// A block the version retyped from a decision to a requirement is a node unheldTypedNodes
+		// restates with the supertag block already; the store takes each node once a write.
+		nodes = append(nodes, unwritten(pass.nodes, nodes)...)
+	}
 	plan.stated = graphstore.PlanUncaused(append(nodes, unwritten(beside.Nodes, nodes)...), tuples)
 	if facts.read || facts.bare {
 		if err := plan.planTies(ctx, q, index, facts, versionAt); err != nil {
+			return DecisionIndexing{}, err
+		}
+	}
+	if authored != nil {
+		if err := plan.planAuthoredTuples(ctx, q, pass, versionAt, *authored); err != nil {
 			return DecisionIndexing{}, err
 		}
 	}

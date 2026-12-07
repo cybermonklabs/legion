@@ -302,8 +302,9 @@ var storeWriteCallSites = map[string]string{
 	// authors' (refs.PlanBlocks' typed facts), whose tuples and cause wait for the event that
 	// recorded the version (the sites of QueueCaused above), driven inside the tick and the
 	// settlement that run it. Above the deferral bound the typed-node pass runs on its own
-	// (refs.DecisionIndexing.Queue), under the document's owner lock its caller holds, its tuples
-	// and cause waiting for the same event.
+	// (refs.DecisionIndexing.Queue), with the nodes of the requirements, checks and plan tasks and
+	// the blocks their placement climbs through (refs.AuthoredVersion) in its one node write, under
+	// the document's owner lock its caller holds, its tuples and cause waiting for the same event.
 	"refs/blocks.go#Queue":         "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	"refs/decision_nodes.go#Queue": "docs#TestEverySettlementWriterTakesTheStoreLockOrder",
 }

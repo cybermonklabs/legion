@@ -281,7 +281,7 @@ func TestTheDanglingCounterReadsBothSetsAroundAMove(t *testing.T) {
 	if _, err := danglingCitations(ctx, database.Pool, work, nil); !errors.Is(err, ErrNoReturnDeclined) {
 		t.Fatalf("the counter given no test of the returns the restore declines answered %v, want %v", err, ErrNoReturnDeclined)
 	}
-	report, err := StoreCensus(ctx, database.Pool.Config().ConnString(), false, declining())
+	report, err := StoreCensus(ctx, database.Pool.Config().ConnString(), false, declining(), censusOwedBound)
 	if err != nil {
 		t.Fatalf("take the store census: %v", err)
 	}

@@ -71,14 +71,15 @@ func versionFacts(ctx context.Context, tx pgx.Tx, artifact string, number int, v
 }
 
 // indexTypedAlone runs the typed-node pass on its own over version number of the document
-// artifact, as a write above the deferral bound runs it: planned against the document's block
-// index (PlanDecisionNodes) and written as a batch of its own. It answers what the pass stated.
+// artifact, as a write above the deferral bound runs it, with its decisions and readings alone
+// (no AuthoredVersion): planned against the document's block index (PlanDecisionNodes) and written
+// as a batch of its own. It answers what the pass stated.
 func indexTypedAlone(ctx context.Context, tx pgx.Tx, artifact string, number int, at time.Time, facts TypedFacts) (graphstore.Uncaused, error) {
 	index, err := ReadBlockIndex(ctx, tx, artifact)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}
-	plan, err := PlanDecisionNodes(ctx, tx, index, artifact, number, at, facts, graphstore.Uncaused{})
+	plan, err := PlanDecisionNodes(ctx, tx, index, artifact, number, at, facts, graphstore.Uncaused{}, nil)
 	if err != nil {
 		return graphstore.Uncaused{}, err
 	}

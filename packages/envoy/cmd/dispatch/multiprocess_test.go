@@ -262,18 +262,6 @@ func (p *dispatchProcess) holdPersistence(t *testing.T, artifactID string, durat
 		fmt.Sprintf(`{"duration":%q}`, duration.String()), http.StatusNoContent)
 }
 
-// liveWritePausePath is the test hook route of the pause of the document's live writes at point.
-func liveWritePausePath(artifactID string, point docs.LiveWritePausePoint) string {
-	return "/api/v1/artifacts/" + artifactID + "/_test/live-write-pauses/" + string(point)
-}
-
-// armLiveWritePause makes the next live write of the document on this process park at point
-// until releaseLiveWritePause. Arm it before the write is sent, then awaitLiveWriteParked.
-func (p *dispatchProcess) armLiveWritePause(t *testing.T, artifactID string, point docs.LiveWritePausePoint) {
-	t.Helper()
-	p.call(t, http.MethodPut, liveWritePausePath(artifactID, point), "", http.StatusNoContent)
-}
-
 // awaitLiveWriteParked waits up to ten seconds for a write of the document to park at the pause
 // armed at point, and fails the test when none does.
 func (p *dispatchProcess) awaitLiveWriteParked(t *testing.T, artifactID string, point docs.LiveWritePausePoint) {
@@ -288,20 +276,6 @@ func (p *dispatchProcess) awaitLiveWriteParked(t *testing.T, artifactID string, 
 	if !parked.Parked {
 		t.Fatalf("no live write of %s parked at %s within ten seconds:\n%s", artifactID, point, p.Output.String())
 	}
-}
-
-// releaseLiveWritePause lets the write parked at point go on and disarms the pause, answering
-// whether a write had parked there.
-func (p *dispatchProcess) releaseLiveWritePause(t *testing.T, artifactID string, point docs.LiveWritePausePoint) bool {
-	t.Helper()
-	answer := p.call(t, http.MethodDelete, liveWritePausePath(artifactID, point), "", http.StatusOK)
-	var released struct {
-		Parked bool `json:"parked"`
-	}
-	if err := json.Unmarshal(answer, &released); err != nil {
-		t.Fatalf("decode the live write release: %v: %s", err, answer)
-	}
-	return released.Parked
 }
 
 // pollBehindHorizon asks condition every horizontest.Poll until it holds, for as long as the

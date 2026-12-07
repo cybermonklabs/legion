@@ -408,8 +408,19 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // word added, which are #4173's branch's with the word,
 // c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3, with the supertag read added,
 // and nothing else.
+//
+// It was re-recorded once more when the backfill's mark (graphcensus.BlockBatchMarkStatement) came
+// to keep the time a standing mark holds, `store_owed_at = coalesce(store_owed_at, now())` in
+// place of `store_owed_at = now()`, as the version write's, rebuild-refs's, the roll's and the
+// stale-document mark already keep it, so the store census dates a debt from the mark that began
+// it. The statement marks the same documents as before, every document of its batch, at the same
+// rule (refs.OwedRuleKept): only the time on a mark that already stands differs, and no statement
+// of the marking rule reads that time or orders by it. So it moves no document in or out of what
+// a pass of rule 1 owes, rule 1 stays, and the digest below holds the kept time with everything
+// the digest recorded before it held,
+// 2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700.
 var markingStatementDigests = map[int]string{
-	1: "2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700",
+	1: "5586c44ef1a37076044d2df25c40d581a1e55582b3f58296c0319ba189f333ca",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks
