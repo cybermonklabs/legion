@@ -21,7 +21,10 @@ const typedBlockAnchorRepro = "# Repro: an anchor inside a typed block\n\nOutsid
 // content rule cannot hold where its anchor lands is refused, naming why, with the document
 // unchanged (INFRA-4345 R13, from typed-block-anchor-repro-md versions 2 and 3, where each of
 // these answered Applied and left the blocks at the top level, or answered that it changed
-// nothing).
+// nothing). An insert after the block: anchor of the first of a plan task's two paragraphs, in a
+// plan whose task stands between a heading and a paragraph, lands in the task between the two, and
+// the batch answers that it changed the document (INFRA-4345 c-anchor-in-typed-block, from
+// INFRA-6318's repro on production, where it landed at the top level after the whole task).
 func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 	t.Parallel()
 	const inside = ":::requirement{#r-a}\nInner paragraph A.\n\n"
@@ -84,6 +87,29 @@ func TestAnAnchorInsideATypedBlockPlacesTheBlocksThere(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("an insert after block:P1 of a plan's plan_task", func(t *testing.T) {
+		const (
+			plan  = "# Plan\n\n:::plan_task{#t1 steps=\"implementer reviewer\"}\nTask paragraph P1.\n\nTask paragraph P2.\n:::\n\nOutside paragraph P.\n"
+			added = "Inserted paragraph Q."
+		)
+		tree, err := parseInput(plan)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op := model.EditOp{Op: "insert", After: "block:" + blockIDOfText(t, tree, "Task paragraph P1."), Markdown: added}
+		next, outcome, err := routeAnswer(tree, op)
+		if err != nil {
+			t.Fatalf("%+v answered %v", op, err)
+		}
+		top, task := blockShape(next), typedBlockShape(t, next, "plan_task")
+		if wantTop, wantTask := []string{"heading", "plan_task", "Outside paragraph P."}, []string{"Task paragraph P1.", added, "Task paragraph P2."}; !slices.Equal(top, wantTop) || !slices.Equal(task, wantTask) {
+			t.Fatalf("%+v left the document's blocks %q and the task's %q, want %q and %q", op, top, task, wantTop, wantTask)
+		}
+		if !outcome.Changed {
+			t.Fatalf("%+v answered that it changed nothing", op)
+		}
+	})
 
 	t.Run("what the requirement cannot hold is refused", func(t *testing.T) {
 		for _, test := range []struct {

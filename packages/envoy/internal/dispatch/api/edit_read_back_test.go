@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -95,7 +96,11 @@ func TestDocumentEditReadBackNamesAMovedBlock(t *testing.T) {
 // read-back listed only the document's own blocks, a paragraph moved into a requirement read as
 // removed, and one moved out of it as a new paragraph (INFRA-4345 R13). An insert the requirement
 // cannot hold where its anchor lands is refused 400 INSERT_DOES_NOT_FIT, and the document keeps
-// its version.
+// its version. In a plan, the paragraph after a plan task, moved before the block: anchor of the
+// task's second paragraph, lands in the task under its id, and the read-back names it moved into
+// the task, never removed or emptied, and shows the task holding it (INFRA-4345
+// c-anchor-in-typed-block, from INFRA-6318's repro on production, where it landed before the whole
+// task).
 func TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -130,6 +135,28 @@ func TestDocumentEditReadBackNamesABlockMovedIntoOrOutOfATypedBlock(t *testing.T
 	}, "alice")
 	if code, text := refusalOf(t, refused); refused.Code != http.StatusBadRequest || code != "INSERT_DOES_NOT_FIT" || !strings.Contains(text, "paragraph+") {
 		t.Fatalf("insert of a heading in the requirement: status %d, code %q, %q; want 400 INSERT_DOES_NOT_FIT naming the rule", refused.Code, code, text)
+	}
+
+	plan := createIssueDocument(t, handler, issue.Key, "plan.md",
+		"# Plan\n\n:::plan_task{#t1 steps=\"implementer reviewer\"}\nTask paragraph P1.\n\nTask paragraph P2.\n:::\n\nOutside paragraph P.\n")
+	moved := paragraphIDOf(t, handler, plan.ID, "Outside paragraph P.")
+	intoTask := applyEdit(t, handler, plan.ID, map[string]any{
+		"ops": []map[string]any{{"op": "move", "block": moved, "before": "block:" + paragraphIDOf(t, handler, plan.ID, "Task paragraph P2.")}},
+	})
+	if got := paragraphIDOf(t, handler, plan.ID, "Outside paragraph P."); got != moved {
+		t.Fatalf("the moved paragraph's id after the move into the plan task = %q, want %q kept", got, moved)
+	}
+	const holding = ":::plan_task{#t1 steps=\"implementer reviewer\"}\nTask paragraph P1.\n\nOutside paragraph P.\n\nTask paragraph P2.\n:::"
+	if markdown := documentMarkdown(t, handler, plan.ID); markdown != "# Plan\n\n"+holding+"\n" {
+		t.Fatalf("plan after the move into the plan task = %q, want %q", markdown, "# Plan\n\n"+holding+"\n")
+	}
+	entries := strings.Split(intoTask.Written, "\n\n")
+	if want := moved + " paragraph: moved into plan_task t1"; !intoTask.Changed || !slices.Contains(entries, want) ||
+		slices.Contains(entries, moved+" paragraph: removed") || slices.Contains(entries, moved+" paragraph: emptied") {
+		t.Fatalf("move into the plan task: changed = %v, written = %q, want the line %q and none naming %s removed or emptied", intoTask.Changed, intoTask.Written, want, moved)
+	}
+	if !strings.Contains(intoTask.Written, holding) {
+		t.Fatalf("move into the plan task: written = %q, want the task holding the moved paragraph: %q", intoTask.Written, holding)
 	}
 }
 
