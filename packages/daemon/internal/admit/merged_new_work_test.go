@@ -605,6 +605,7 @@ func mnwPlacements() []mnwPlacement {
 // starts the member's change as a root of its own, with the old root's gate carried and the old
 // tree's run as it stood.
 func TestMergedNewWorkUsesOneContinuationFromEveryDoor(t *testing.T) {
+	t.Parallel()
 	for _, place := range mnwPlacements() {
 		for _, members := range []bool{false, true} {
 			for _, outcome := range mnwOutcomes {
@@ -944,6 +945,7 @@ func mnwUnread(t *testing.T, pool *pgxpool.Pool, admission *Admission, key strin
 // same way with a slot free: the waiting line offers no root a slot while its request waits for
 // its merge read, so no promotion opens its tree at done.
 func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
+	t.Parallel()
 	t.Run("a root", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
@@ -1023,6 +1025,7 @@ func TestAnIssueWithNoEvidenceWaitsUnread(t *testing.T) {
 // confirmation is gone. The class never moves for a confirmation. A child the controller parked
 // while it ran, and which never closed, runs as today.
 func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
+	t.Parallel()
 	for _, partial := range []bool{false, true} {
 		class := map[bool]record.MergeHistoryClass{false: record.MergeHistoryNone, true: record.MergeHistoryPartial}[partial]
 		for _, who := range []string{"person", "operator", "controller", "architect", "boot listing", "unknown"} {
@@ -1149,6 +1152,7 @@ func TestOnlyAPersonCanConfirmNeverMergedWork(t *testing.T) {
 // issue (NONE). Each read that ends with no answering candidate names the issue to the controller
 // (merge-unread).
 func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name     string
 		recorded string
@@ -1215,6 +1219,7 @@ func TestAMergeDecisionRejectsPossibleRenameLoss(t *testing.T) {
 // in place of today's re-admission, and each stays valid under its own fence: the tree's run does
 // not rise, the architect's entry stands, and no start supersedes its task.
 func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	mnwClosedRoot(t, pool, true, true)
@@ -1326,6 +1331,7 @@ func TestARootContinuationKeepsMemberWorkAndArchitectTask(t *testing.T) {
 // (record's ran), so the root waits in the line for its promotion: without it nothing starts the
 // architect, and the slot sweep has no entry left to send.
 func TestALingeringRootsNextChangeStartsItsSuspendedArchitect(t *testing.T) {
+	t.Parallel()
 	for _, expired := range []bool{false, true} {
 		t.Run(fmt.Sprintf("linger expired %t", expired), func(t *testing.T) {
 			pool := migratedPool(t)
@@ -1367,6 +1373,7 @@ func TestALingeringRootsNextChangeStartsItsSuspendedArchitect(t *testing.T) {
 // boot listing that alone shows its todo. It takes one next change carrying one request, never a
 // re-entry.
 func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
+	t.Parallel()
 	seed := func(t *testing.T, pool *pgxpool.Pool) {
 		t.Helper()
 		mnwClosedRoot(t, pool, false, false)
@@ -1428,6 +1435,7 @@ func TestStrandedMergedChildrenUseTheContinuation(t *testing.T) {
 // starts nothing, and once the tree runs again the judge's read starts the change in place
 // carrying it.
 func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
+	t.Parallel()
 	// kept fails the test unless key holds one request, the controller's, that no change carries,
 	// and no merge read, and answers that request.
 	kept := func(t *testing.T, pool *pgxpool.Pool, key string) mnwRequest {
@@ -1517,6 +1525,7 @@ func TestAStrandedChildsChangeCarriesTheRequestItsDoorTook(t *testing.T) {
 // stranded child's at its first phase. A member that stands on its own next change when its tree
 // comes back carries it too, in the promotion's member loop.
 func TestEveryMergedContinuationSetsItsBranchOrigin(t *testing.T) {
+	t.Parallel()
 	// branched holds every issue_branch row of key's current generation to the merge's origin
 	// (mnwBranchedFrom), and at least one such row stands: its next change's.
 	branched := func(t *testing.T, pool *pgxpool.Pool, key string) {
@@ -1601,6 +1610,7 @@ func mnwArchitectTask(t *testing.T, pool *pgxpool.Pool, key string) string {
 // applied before the outbox's fact, carries its run into a root of its own once and starts no
 // change. A consumption that names another linger's generation moves nothing.
 func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
+	t.Parallel()
 	event, consume := mnwHandoverEvent(), mnwHandoverConsume
 	rootTodo := mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person")
 	once := func(t *testing.T, pool *pgxpool.Pool, tree string) {
@@ -1700,6 +1710,7 @@ func TestHandoverAndReopenHaveOneWinner(t *testing.T) {
 // hand-over, with no next change, and a person-confirmed never-merged root runs its whole tree
 // again with the tree's run raised.
 func TestANonMergedRerunAndAnUnfinishedCarryRunAsToday(t *testing.T) {
+	t.Parallel()
 	t.Run("an unfinished handed run is carried", func(t *testing.T) {
 		pool := migratedPool(t)
 		admission := quiet(t, 4)
@@ -1741,6 +1752,7 @@ func TestANonMergedRerunAndAnUnfinishedCarryRunAsToday(t *testing.T) {
 // linger's close at the old generation tears nothing of the resumed tree down, neither now nor in a
 // later linger of the same tree run. The later linger's own close still acts.
 func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	mnwClosedRoot(t, pool, true, true)
@@ -1787,6 +1799,7 @@ func TestAnEarlierLingerCannotCloseAReopenedTree(t *testing.T) {
 // person's todo on a closed child of a live tree, which is the engine's door. Through the doors, a
 // person's done or backlog on a root's open change and a later todo start the root's second change.
 func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
+	t.Parallel()
 	// openChange writes key's record as a person's done on its open change left it where the done
 	// ended no change: its own generation is its open change (record.OnNextChange).
 	openChange := func(t *testing.T, pool *pgxpool.Pool, key string) {
@@ -1864,6 +1877,7 @@ func TestARequestAfterAPersonClosedAnOpenChangeStartsANewOne(t *testing.T) {
 // starts no change. Carried by the parked rerun alone, the request would be a reason again once
 // the second rerun merged, and the judge would start a change on it with nobody asking.
 func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
+	t.Parallel()
 	for _, who := range []string{"person", "controller"} {
 		t.Run("parked by the "+who, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -1937,6 +1951,7 @@ func TestARequestAfterAParkedChangeLeavesNoRequestBehind(t *testing.T) {
 // change for it. Left carried by no change, it would be a reason once the rerun merged, and the
 // judge would start a change on it with nobody asking.
 func TestAKeptRequestEndsWithTheMergeOfTheRerunItsAskersTodoTakes(t *testing.T) {
+	t.Parallel()
 	pool := migratedPool(t)
 	admission := quiet(t, 4)
 	putIssue(t, pool, mnwIssue(mnwRoot, mnwRoot, nil, phase.Done, "done", 1))
@@ -1976,6 +1991,7 @@ func TestAKeptRequestEndsWithTheMergeOfTheRerunItsAskersTodoTakes(t *testing.T) 
 // Dropped with the read, a-person's request would exist nowhere: no change would carry it and no
 // message would name it.
 func TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		later func(t *testing.T, pool *pgxpool.Pool, admission *Admission)
@@ -2023,6 +2039,7 @@ func TestAWaitingRequestOfAPersonOutlivesTheMergeTheRecordFinds(t *testing.T) {
 // that done keeps as its row. The asker's icebox ends nothing, and the asker's done ends the
 // request: no change starts, no merge read stands, and nothing confirms that the work never merged.
 func TestTheAskersIceboxThenDoneEndsARequestLeftOpen(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		merged bool

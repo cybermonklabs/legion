@@ -27,6 +27,7 @@ import (
 // released. A kept observation there would have stopped admission as outdated and stranded the
 // child in a tree that runs nothing.
 func TestATodoOnARunningNextChangeIsKeptInALiveTreeAndIsAnOrphanOfALingeringOne(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name      string
 		lingering bool
