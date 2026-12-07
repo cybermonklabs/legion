@@ -10,18 +10,21 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
 // historyRule is the rule a source view's identities follow: the parse of a stored version's
 // own bytes that pmdoc.VersionSource makes, and the paths it gives the version's blocks. It opens
-// every projection-only identity (LegacySourceBlock.ID).
-const historyRule = "history:v1"
+// every projection-only identity (LegacySourceBlock.ID). packages/contracts spells it once
+// (HISTORY_IDENTITY_RULE), for this factory and for the schema a client reads the identities with.
+const historyRule = contracts.HistoryIdentityRule
 
 // historyBlockIDPrefix opens every block id historyRule chooses, for a block that has no saved id:
-// the block's path follows it (LegacySourceBlock.BlockID).
-const historyBlockIDPrefix = "history-v1-p"
+// the block's path follows it (LegacySourceBlock.BlockID). packages/contracts spells it once
+// (HISTORY_BLOCK_ID_PREFIX).
+const historyBlockIDPrefix = contracts.HistoryBlockIDPrefix
 
 // LegacyVersion is a stored document version a source view is built from (BuildLegacySourceView).
 type LegacyVersion struct {

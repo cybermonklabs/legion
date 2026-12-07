@@ -27,6 +27,11 @@ It reads `write_suggestions`, not `related_checks`.
 `model.Issue` and `model.IssueSummary` each carry `DueDate *string` (`due_date`, after `ResolvedRepo`), never omitted, holding a calendar day as `YYYY-MM-DD` or `null` when none is set.
 `model.IssueEventPayload` embeds `model.Issue` and carries `due_date` on `issue.created`, `issue.updated` and `issue.closed` events.
 
+`model.HistoricalIssueTreeRead` (`issue_tree_history.go`) is the wire model of the issue tree read at a stored version, which no route serves yet.
+It is written whole, and each member the version's records cannot give is then taken out of the encoded answer (`asof.OmitAbsent`) and named by its concrete pointer.
+`historicalTreeShapes` in `internal/dispatch/api` is the inventory of its members, and `TestHistoricalTreeFieldInventory` holds it to these types and writes it, with five example answers, into `packages/contracts/fixtures/historical-tree/`.
+The types reuse `Actor`, `AskOption`, `Decision`, `DecisionLink`, `DecisionKeep`, `GraphNode`, `NodeParent`, `BlockPin` and `CheckResultRetracted`, so a field added to any of them fails that test until the inventory says whether a stored version records it.
+
 `model.MessageDelivery.WithdrawnAt` records when a stop removed a message from that attempt's session queue.
 The database column `message_deliveries.withdrawn_at` is nullable. SQL `NULL` means no withdrawal.
 HTTP responses omit `withdrawn_at` when the model pointer is nil and include the timestamp otherwise.

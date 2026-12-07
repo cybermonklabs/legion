@@ -47,6 +47,15 @@ import {
   DOCUMENT_UPDATE_REFUSED_CLOSE_REASON,
   HANDOFF_BODIES_MAX_BYTES,
   HANDOFF_BODIES_MAX_IDS,
+  HISTORICAL_TREE_BOUNDARIES,
+  HISTORICAL_TREE_CONTENTS,
+  HISTORICAL_TREE_MEMBER_CLASSES,
+  HISTORICAL_TREE_MEMBERSHIPS,
+  HISTORICAL_TREE_PARTS,
+  HISTORICAL_TREE_REASONS,
+  HISTORY_BLOCK_ID_PREFIX,
+  HISTORY_IDENTITY_RULE,
+  HISTORY_PROJECTION_ID_PATTERN,
   ID_AMBIGUOUS,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
   IDEMPOTENCY_KEY_COMMITTED,
@@ -265,6 +274,12 @@ function goConcat(parts: string[], values: string[]): string {
     ];
   });
   return terms.join(" + ");
+}
+
+// goNamedValues is one line of a Go const block for each of values: the constant prefix followed
+// by the value in Go's spelling (name), set to the value itself.
+function goNamedValues(prefix: string, values: readonly string[]): string {
+  return values.map((value) => `\t${prefix}${name(value)} = ${JSON.stringify(value)}`).join("\n");
 }
 
 // A Legion project token is lowercase alphanumeric (PROJECT_TOKEN in src/legion-roles.ts), which
@@ -1034,6 +1049,36 @@ const DispatchAsOfAbsentHeader = ${JSON.stringify(DISPATCH_AS_OF_ABSENT_HEADER)}
 // DISPATCH_AS_OF_FILLED_THROUGH_HEADER in packages/contracts so the server and every client name
 // the header once.
 const DispatchAsOfFilledThroughHeader = ${JSON.stringify(DISPATCH_AS_OF_FILLED_THROUGH_HEADER)}
+
+// HistoryIdentityRule is the rule every projection-only identity of a stored version's block
+// follows, and the text that opens one; HistoryBlockIDPrefix opens the block id the rule chooses
+// for a block its version saved no id for, its path following; HistoryProjectionIDPattern is one
+// whole projection-only identity. docs.BuildLegacySourceView builds every such identity from the
+// first two, and no store address of a block matches the third. Generated from
+// HISTORY_IDENTITY_RULE, HISTORY_BLOCK_ID_PREFIX and HISTORY_PROJECTION_ID_PATTERN in
+// packages/contracts, whose schema of the issue tree at a stored version reads them, so the
+// identities the server builds and the ones a client reads are spelled once.
+const HistoryIdentityRule = ${JSON.stringify(HISTORY_IDENTITY_RULE)}
+const HistoryBlockIDPrefix = ${JSON.stringify(HISTORY_BLOCK_ID_PREFIX)}
+const HistoryProjectionIDPattern = ${JSON.stringify(HISTORY_PROJECTION_ID_PATTERN.source)}
+
+// The closed values of the history member of the issue tree answered at a stored version: what
+// the version row records (HistoricalTreeContent*), what bounds the version
+// (HistoricalTreeBoundary*), whether its membership is complete (HistoricalTreeMembership*), and
+// each part that is not (HistoricalTreePart*) with why (HistoricalTreeReason*); and the classes of
+// the answer's members (HistoricalTreeMember*), which the api package's inventory of them names.
+// Generated from HISTORICAL_TREE_CONTENTS, HISTORICAL_TREE_BOUNDARIES, HISTORICAL_TREE_MEMBERSHIPS,
+// HISTORICAL_TREE_PARTS, HISTORICAL_TREE_REASONS and HISTORICAL_TREE_MEMBER_CLASSES in
+// packages/contracts, so the answer the server writes and the schema a client reads it with
+// spell each value once.
+const (
+${goNamedValues("HistoricalTreeContent", HISTORICAL_TREE_CONTENTS)}
+${goNamedValues("HistoricalTreeBoundary", HISTORICAL_TREE_BOUNDARIES)}
+${goNamedValues("HistoricalTreeMembership", HISTORICAL_TREE_MEMBERSHIPS)}
+${goNamedValues("HistoricalTreePart", HISTORICAL_TREE_PARTS)}
+${goNamedValues("HistoricalTreeReason", HISTORICAL_TREE_REASONS)}
+${goNamedValues("HistoricalTreeMember", HISTORICAL_TREE_MEMBER_CLASSES)}
+)
 
 // SessionHeartbeat is how often a pane's pi-envoy plugin refreshes its listener registration, and
 // SessionLiveWindow how long a session's last registration keeps it live to the listener. Three

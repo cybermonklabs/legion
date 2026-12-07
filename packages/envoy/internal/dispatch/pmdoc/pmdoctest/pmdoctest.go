@@ -1,7 +1,8 @@
 // Package pmdoctest swaps the block schema for Dispatch tests in more than one package, and holds
-// the schema numbers of the earlier releases that they register. It is an ordinary package rather
-// than a _test.go file because api and docs cannot import one another's test helpers, and keeping
-// it out of pmdoc keeps package testing out of the server binary.
+// the schema numbers of the earlier releases that they register and the historical tree's fixtures
+// that they read (history.go). It is an ordinary package rather than a _test.go file because api
+// and docs cannot import one another's test helpers, and keeping it out of pmdoc keeps package
+// testing out of the server binary.
 package pmdoctest
 
 import (
