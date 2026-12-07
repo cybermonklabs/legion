@@ -1230,6 +1230,12 @@ FROM ghcr.io/cybermonklabs/legion/ci@sha256:f6b08b09a05725f9431502d3b5714f5c4576
 # fails every installing launch. The entry buys nothing today — Debian's priority:required set
 # already brings util-linux into the base — and buys a build failure instead of a fleet-wide launch
 # failure the day a base drops it. Do not delete it as redundant.
+# procps (pkill, ps) and util-linux (setsid): the push step, /opt/legion/githooks/prepush-check,
+# runs its work in a session of its own with setsid, reads that session's id with ps, and kills
+# every process left in the session with pkill -s, so no task outlives the step's bound. procps
+# comes into the image today only as a dependency of other packages (ucf's, which postgresql-common
+# needs, and dconf-service's), so it is named for util-linux's reason: a build failure, not a push
+# step that leaves its processes behind, the day those dependencies change.
 # The WebKit list, the four gstreamer1.0- packages and every lib package on the line but libc6-dev:
 # the 56 packages Playwright's own `install-deps` names for WebKit on Debian 13 (its `debian13-x64`
 # table in playwright-core/lib/coreBundle.js, at the Playwright version packages/dispatch locks,
@@ -1386,8 +1392,8 @@ RUN install -d -m 0755 /etc/apt/keyrings \
       libopenjp2-7 libopus0 libpango-1.0-0 libpng16-16t64 libproxy1v5 libsecret-1-0 libsoup-3.0-0 \
       libwayland-client0 libwayland-egl1 libwayland-server0 libwebp7 libwebpdemux2 libwoff1 libx11-6 \
       libxcomposite1 libxdamage1 libxkbcommon0 libxml2 libxslt1.1 netcat-openbsd openssh-client patch pigz \
-      postgresql-18 postgresql-18-pgvector postgresql-client-18 python3 python3-yaml redis-tools socat sqlite3 \
-      tmux unzip util-linux wget xz-utils zstd \
+      postgresql-18 postgresql-18-pgvector postgresql-client-18 procps python3 python3-yaml redis-tools socat \
+      sqlite3 tmux unzip util-linux wget xz-utils zstd \
     && rm -rf /var/lib/apt/lists/* /var/lib/postgresql /etc/postgresql \
       /etc/ssl/private/ssl-cert-snakeoil.key /etc/ssl/certs/ssl-cert-snakeoil.pem \
     && find /etc/ssl/certs -xtype l -delete \
@@ -2195,6 +2201,11 @@ COPY --chmod=0755 packages/daemon/docker/jj /opt/legion/bin/jj
 # command clears with no check a push that can only write to a path on this machine, and runs the
 # leak guard over every other push.
 COPY --chmod=0755 packages/daemon/docker/githooks/pre-push /opt/legion/githooks/pre-push
+# The push step beside the hook, root's in the same directory: for a push the leak check cleared
+# whose destination is on the deployment's trusted list, `legion leak-check pre-push` execs it with
+# git's update lines, and it runs `mise run --at <commit> … check:fast` once on each pushed commit
+# under one bound of 240 seconds (packages/daemon/docker/githooks/prepush-check).
+COPY --chmod=0755 packages/daemon/docker/githooks/prepush-check /opt/legion/githooks/prepush-check
 # The pin of the shared public leak check, re-declared here so the runtime stage can read the
 # global ARG above, and exported as a variable of the image: every process the image runs finds
 # it. The pod's launcher reads the pin from its own environment and names it to the daemon, and
@@ -2243,8 +2254,9 @@ ARG GH_STACK_TOOL
 # repository under /tmp with a probe identity, LEGION_ROLE=tester and the Oh My Pi session
 # image-probe, must carry the lines `Omp-Session: image-probe` and `Legion-Role: tester`. That
 # runs the image's own git wrapper with the image's own `legion`, which no pod runs before the
-# image rolls out. The pre-push hook itself is root's, executable, and in the root-owned
-# directory checked above, so no role can edit it or put another in its place. flock is pinned
+# image rolls out. The pre-push hook and the push step's prepush-check beside it are root's,
+# executable, and in the root-owned directory checked above, so no role can edit either or put
+# another in its place. flock is pinned
 # the same way, and for a reason the other gates do not
 # cover: the installs Legion renders call it as /usr/bin/flock — the plugin pair's for an
 # installing launch (installBlock) and Claude Code's for every Claude launch (claudeCodeBlock), both
@@ -2373,6 +2385,8 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     jj="$(command -v jj)"; echo "jj: $jj"; test "$jj" = /opt/legion/bin/jj; /usr/local/bin/jj --version; \
     hook="$(stat -c '%u:%g %a' /opt/legion/githooks/pre-push)"; echo "pre-push hook: $hook"; \
     test "$hook" = "0:0 755"; test -x /opt/legion/githooks/pre-push; \
+    prepush="$(stat -c '%u:%g %a' /opt/legion/githooks/prepush-check)"; echo "prepush-check: $prepush"; \
+    test "$prepush" = "0:0 755"; test -x /opt/legion/githooks/prepush-check; \
     flock="$(command -v flock)"; echo "flock: $flock"; test "$flock" = /usr/bin/flock; \
     nc="$(command -v nc)"; echo "nc: $nc"; test "$nc" = /usr/bin/nc; \
     tar="$(command -v tar)"; echo "tar: $tar"; test "$tar" = /usr/bin/tar; \

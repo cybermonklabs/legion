@@ -1,0 +1,182 @@
+#!/bin/sh
+# The push step of a pod's push: /opt/legion/githooks/prepush-check, root's, beside the pre-push
+# hook in the root-owned directory no role can write (worker.Dockerfile). `legion leak-check
+# pre-push` (packages/daemon/cmd/legion/leak_check.go) execs it for a push that the leak check
+# cleared and whose destination is on the deployment's trusted list, with git's update lines on
+# standard input as git gave them and three arguments: $1 the remote's name, $2 the URL, and $3 the
+# remote-tracking ref of the destination's default branch, empty for none. It is git's pre-push
+# pattern (githooks(5), git's pre-push.sample): it runs `mise run --at <commit> --at-setup 'mise run
+# check:prepare' --continue-on-error check:fast` once on each pushed commit, and prints one line for
+# each commit: pass, FAIL, or why it was not checked or is incomplete.
+#
+# Its statuses: 0 when no commit is a FAIL, so an incomplete run, a missing remote-tracking ref and
+# the bound let the push go on; 1 for a FAIL, with one line below mise's own output that names each
+# failing commit; and 128 plus the signal for a SIGINT, SIGTERM or SIGHUP that stopped it. git stops
+# the push on any status but 0.
+#
+# It runs in two parts. The outer part, which the exec runs, prints the clock, makes the push's own
+# directory PREPUSH_DIR, and runs the work, this file again with PREPUSH_DIR set, in a session of
+# its own under one `timeout -k 10 215`: the bound's TERM comes at 215 s and timeout's KILL by 225 s,
+# so the kill and the cleanup after it end by the bound, 240 s. timeout signals its own process group
+# alone, and mise runs each task in a process group of its own, so after the work the outer part
+# kills every process of the work's session (pkill -s). The work writes that session's id from
+# inside it as its first act, since setsid can fork and $! need not be that id. The outer part then
+# removes this push's own --at worktrees, which mise keeps under MISE_STATE_DIR, each git command
+# under a timeout of its own, and the exit trap removes PREPUSH_DIR. timeout's own status, 124 or 137,
+# says that the bound was reached: the commit that started and did not end is then incomplete, and
+# each commit that did not start is not run. At the bound's first signal the work records it, gives
+# no verdict, and sleeps until timeout's kill.
+#
+# The work's verdict of a commit comes from mise's exit status and the marker that the --at-setup
+# command touches after check:prepare, and from no output of mise: 0 is a pass; any other status
+# with no marker is incomplete, since check:prepare did not finish (a commit with no check:prepare
+# task too); any other status with the marker is a FAIL, a task that a signal ended included. A FAIL
+# is written to $PREPUSH_DIR/failed before it is printed, so each FAIL the output shows refuses the
+# push. mise runs from the root of the working tree, with the caller's environment less PREPUSH_DIR
+# and the eight Git context variables, and with its standard input at /dev/null, so that no task
+# reads the list of commits. The script reads no file of the working tree and gives mise no secret.
+if [ -z "${PREPUSH_DIR:-}" ]; then
+  echo "prepush: started at $(date +%s), bound 240 s"
+
+  # Kills every process of the work's session, by the id the work wrote from inside it. A process
+  # can fork between pkill's read of the process table and its kill, and the child outlives that
+  # pass, so the kill repeats, at most ten times, until it finds no live process of the session
+  # (-r leaves out a zombie, which no kill ends).
+  kill_session() {
+    sid=$(cat "$PREPUSH_DIR/sid" 2>/dev/null)
+    case $sid in
+      '' | *[!0-9]*) return ;;
+    esac
+    n=0
+    while [ "$n" -lt 10 ] && pkill -KILL -s "$sid" -r R,S,D,T,t; do
+      n=$((n + 1))
+    done
+  }
+
+  # Removes this push's own --at worktrees, which a kill left behind (mise names each
+  # <MISE_STATE_DIR>/run-at/<sha12>-<random>/<repository>), so each git process is the direct
+  # child of a timeout and no other run's worktree is touched. The second --force removes one that
+  # a kill stopped while `git worktree add` still held it locked ("initializing").
+  remove_worktrees() {
+    for w in "$PREPUSH_DIR"/state/run-at/*/*; do
+      [ -d "$w" ] && timeout -k 1 3 git worktree remove --force --force "$w"
+    done
+  }
+
+  # A SIGINT, SIGTERM or SIGHUP: the same kill and cleanup, and 128 plus the signal. A signal that
+  # comes while the work starts waits at most a second for its session id, since the work writes
+  # that id as its first act; one that comes before PREPUSH_DIR exists has nothing to clean.
+  stop() {
+    trap '' INT TERM HUP
+    if [ -n "$PREPUSH_DIR" ]; then
+      n=0
+      while [ -n "$!" ] && [ ! -s "$PREPUSH_DIR/sid" ] && [ "$n" -lt 10 ] && kill -0 "$!" 2>/dev/null; do
+        sleep 0.1
+        n=$((n + 1))
+      done
+      kill_session
+      remove_worktrees
+    fi
+    exit $((128 + $1))
+  }
+
+  # The traps go in before mktemp, so that no signal leaves the directory behind.
+  trap 'stop 2' INT
+  trap 'stop 15' TERM
+  trap 'stop 1' HUP
+  trap '[ -z "$PREPUSH_DIR" ] || rm -rf "$PREPUSH_DIR"' EXIT
+  PREPUSH_DIR=$(mktemp -d) || {
+    echo "prepush: no directory of its own could be made, not checked"
+    exit 0
+  }
+  export PREPUSH_DIR
+  touch "$PREPUSH_DIR/commits" "$PREPUSH_DIR/started" "$PREPUSH_DIR/ended"
+  cat >"$PREPUSH_DIR/lines" # git's update lines; an asynchronous command would read /dev/null
+  setsid -w timeout -k 10 215 "$0" "$@" <"$PREPUSH_DIR/lines" &
+  t=$!
+  wait "$t"
+  st=$?
+  kill_session
+  if [ "$st" -eq 124 ] || [ "$st" -eq 137 ]; then
+    [ -s "$PREPUSH_DIR/started" ] || echo "prepush: stopped by the 240-second bound before any commit started"
+    while read -r c; do
+      if grep -qxF "$c" "$PREPUSH_DIR/ended"; then
+        :
+      elif grep -qxF "$c" "$PREPUSH_DIR/started"; then
+        echo "prepush $c: incomplete, stopped by the 240-second bound"
+      else
+        echo "prepush $c: not run, the 240-second bound was reached"
+      fi
+    done <"$PREPUSH_DIR/commits"
+  elif [ "$st" -ne 0 ]; then
+    echo "prepush: the check ended with status $st before its verdicts, not checked"
+  fi
+  remove_worktrees
+  if [ -s "$PREPUSH_DIR/failed" ]; then
+    failed=
+    while read -r c; do
+      failed="$failed $c"
+    done <"$PREPUSH_DIR/failed"
+    echo "prepush: the push is refused, since check:fast failed on$failed"
+    exit 1
+  fi
+  exit 0
+fi
+
+# The work, in a session of its own under timeout.
+ps -o sid= -p $$ | tr -d ' ' >"$PREPUSH_DIR/sid"
+trap 'touch "$PREPUSH_DIR/bound"' TERM
+
+# After the bound's first signal the work gives no verdict and waits for timeout's kill.
+at_bound() {
+  [ -e "$PREPUSH_DIR/bound" ] && exec sleep 20
+}
+
+tip=
+[ -z "${3:-}" ] || tip=$(git rev-parse -q --verify "$3")
+if [ -z "$tip" ]; then
+  at_bound
+  echo "prepush: no remote-tracking ref of the destination's default branch here, not checked"
+  exit 0
+fi
+top=$(git rev-parse --show-toplevel 2>/dev/null)
+if [ -z "$top" ] || ! cd "$top"; then
+  at_bound
+  echo "prepush: no working tree, not checked"
+  exit 0
+fi
+
+# Each line's local object, but a deletion's, peeled to its commit; each commit once, in the order
+# of its first line.
+{
+  awk '$2 != "" && $2 !~ /^0+$/ { print $2 }' |
+    while read -r oid; do
+      git rev-parse -q --verify "$oid^{commit}" 2>/dev/null || echo "prepush $oid: names no commit, not checked" >&3
+    done |
+    awk '!seen[$0]++' >"$PREPUSH_DIR/commits"
+} 3>&1
+
+while read -r c; do
+  at_bound
+  echo "$c" >>"$PREPUSH_DIR/started"
+  rm -f "$PREPUSH_DIR/ready"
+  MISE_AFFECTED_BASE=$(git merge-base "$c" "$tip") MISE_STATE_DIR="$PREPUSH_DIR/state" \
+    MISE_TRUSTED_CONFIG_PATHS="$PWD" env -u PREPUSH_DIR \
+    -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY \
+    -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX -u GIT_CONFIG_PARAMETERS \
+    MISE_TASK_CACHE=off MISE_JOBS="$(nproc)" \
+    mise run --at "$c" --at-setup "mise run check:prepare && touch '$PREPUSH_DIR/ready'" \
+    --continue-on-error check:fast </dev/null
+  st=$?
+  at_bound
+  if [ "$st" -eq 0 ]; then
+    echo "prepush $c: pass"
+  elif [ ! -e "$PREPUSH_DIR/ready" ]; then
+    echo "prepush $c: incomplete, check:prepare did not finish"
+  else
+    echo "$c" >>"$PREPUSH_DIR/failed" && echo "prepush $c: FAIL"
+  fi
+  echo "$c" >>"$PREPUSH_DIR/ended"
+done <"$PREPUSH_DIR/commits"
+at_bound
+exit 0
