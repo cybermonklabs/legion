@@ -4939,12 +4939,12 @@ LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable
   bash scripts/e2e/envoy-edge-agent-token.sh [--real-hosts] [--binaries <dir>]     # → "envoy-edge-agent-token: 10 of 10 checks passed (hosts: plugins)", exit 0
 ```
 
-The live proof of dispatch://INFRA-8301's check `c-edge-client` (R5), with rows of R1 to R3: an outside person's agent, set up from the docs page alone, sends and receives through the edge listener with only a Dispatch agent token and the edge's address, and the edge serves that token only the projects Dispatch says it sees now.
+The live proof that an outside person's agent, set up from the docs page alone, sends and receives through the edge listener with only a Dispatch agent token and the edge's address, and the edge serves that token only the projects Dispatch says it sees now.
 
 The stack is `packages/envoy/scripts/dev-stack.sh --callout --edge`: the brokers running the NATS auth service, the shared listener, Dispatch, `nats-server` behind the auth service, and the edge listener, which forwards each session route to the shared listener and opens one hub connection for each session's relay socket, each the process production runs, built from this checkout.
 `packages/envoy/scripts/lib/callout-stack.sh`'s header says what `--edge` sets, and none of the edge's settings names a project.
 
-The auth service's grants of Dispatch and the listeners hold no private project on this stack (neither the bucket `envoy_private_projects` nor a `private.<P>.` subject; cybermonklabs/legion#6234 adds them), so the proof uses public projects and limited members, and `TestEdgeCurrentProjectsStateTable` row 7 (`packages/envoy/cmd/listener`) holds the case of a project taken off the token.
+The auth service's grants of Dispatch and the listeners hold no private project on this stack (neither the bucket `envoy_private_projects` nor a `private.<P>.` subject), so the proof uses public projects and limited members, and `TestEdgeCurrentProjectsStateTable` row 7 (`packages/envoy/cmd/listener`) holds the case of a project taken off the token.
 A limited member sees only the projects whose access lists name them, and the edge holds each session to the projects Dispatch's whoami answers its token.
 In Dispatch the script makes, as the stack's administrator, the public projects P (`PEDGE`), P2 (`SEDGE`), R (`REDGE`) and Q (`QEDGE`), an issue in P and one in P2, and three limited members: L, whom P's access list names; N, whom P's and P2's lists name; and M, whom R's list names.
 Q's list names nobody.

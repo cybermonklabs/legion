@@ -592,8 +592,8 @@ var proofInsert = statementOf(`^\s*insert\s+into\s+dpop_proofs\b`)
 // must hold the statement the row's drive names, unless the drive says why the handler reads from
 // memory. Each read-only answer must equal its writer's, status and body, but for the members the
 // row's drive lists as volatile, each with its reason, and but for a row whose answer describes
-// the credential (whoami), whose credential's members are held to the read-only credential's own
-// answer.
+// the credential (whoami), whose credential's members are held, in each answer, to the credential
+// that asked it.
 //
 // The rows are dealt, in the table's order, to two worlds (driveWorlds says why two), each a
 // seeded store, a server and a tracer of its own (newDriveWorld). The worlds run at once and each
