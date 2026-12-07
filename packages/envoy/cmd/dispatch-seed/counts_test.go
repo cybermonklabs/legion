@@ -1294,11 +1294,12 @@ func readShape(t *testing.T, database *store.Store) *shapeReading {
 	}
 	var kind, id, key, author string
 	if _, err := pgx.ForEachRow(rows, []any{&kind, &id, &key, &author}, func() error {
-		if kind == "live" {
+		switch kind {
+		case "live":
 			reading.live[id], reading.liveRefKeys[key], reading.liveAuthors[author] = true, true, true
-		} else if kind == "uploaded" {
+		case "uploaded":
 			reading.uploaded[id], reading.uploadedRefKeys[key] = true, true
-		} else {
+		default:
 			reading.blockAsks[id], reading.blockAskIssues[key] = true, true
 		}
 		return nil

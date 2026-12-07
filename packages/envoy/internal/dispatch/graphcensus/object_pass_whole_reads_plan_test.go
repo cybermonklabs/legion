@@ -55,7 +55,6 @@ var nullMarkerIndexes = map[string]string{"issues": "issues_node_unmarked", "art
 // indexes dropped inside the explaining transaction, as the database stood before their
 // migrations: it must plan, run, and fail the check under both modes with a whole read that ran.
 func TestTheObjectPassReadsNoIssueOrDocumentWhole(t *testing.T) {
-	ctx := context.Background()
 	database := storetest.Open(t)
 	pool := database.Pool
 	seedWholePlan(t, database)
@@ -66,7 +65,7 @@ func TestTheObjectPassReadsNoIssueOrDocumentWhole(t *testing.T) {
 	}
 	// Every transaction a plan is read in runs under the shared wait's bound: the control's drop
 	// index waits for every lock on the table, and one held for ever fails it there.
-	ctx = testwait.Context(t)
+	ctx := testwait.Context(t)
 	for _, read := range []struct {
 		name, table string
 		kind        objectKind

@@ -586,7 +586,6 @@ func dropAfter(t *testing.T, server url.URL, names ...string) {
 				statement := "drop database if exists " + pgx.Identifier{database}.Sanitize()
 				var pgError *pgconn.PgError
 				for {
-					err = nil
 					if _, err = conn.Exec(ctx, statement); err == nil || !errors.As(err, &pgError) || pgError.Code != "55006" || (bounded && time.Now().After(end)) {
 						break
 					}
