@@ -540,6 +540,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
@@ -757,6 +758,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
@@ -991,6 +993,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
@@ -1139,6 +1142,7 @@ linters:
             - github.com/sjawhar/envoy/going$
             - github.com/sjawhar/envoy/going/goingtest$
             - github.com/sjawhar/envoy/internal/dispatch/graphstore$
+            - github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
             - github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
@@ -1319,6 +1323,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
@@ -1463,6 +1468,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
@@ -1605,6 +1611,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/going$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
@@ -2006,6 +2013,7 @@ linters:
             - '!**/packages/envoy/internal/dispatch/docs/docstest/**.go'
             - '!**/packages/envoy/internal/dispatch/githubapp/githubapptest/**.go'
             - '!**/packages/envoy/going/goingtest/**.go'
+            - '!**/packages/envoy/internal/dispatch/graphstore/graphseedtest/**.go'
             - '!**/packages/envoy/internal/dispatch/graphstore/graphstoretest/**.go'
             - '!**/packages/envoy/internal/dispatch/graphcensus/censustest/**.go'
             - '!**/packages/envoy/internal/dispatch/refs/refstest/**.go'
@@ -2034,6 +2042,7 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/docs/docstest/newerversion$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest$
             - pkg: github.com/sjawhar/envoy/going/goingtest$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphseedtest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/graphcensus/censustest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/refs/refstest$
@@ -2349,6 +2358,9 @@ linters:
       - linters: [depguard]
         path: ^internal/dispatch/graphcensus/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-graph'
+      - linters: [depguard]
+        path: ^internal/dispatch/graphstore/[^/]+\.go$
+        text: ^import 'github\.com/sjawhar/envoy/going' is not allowed from list 'dispatch-module-order-graph'
       - linters: [depguard]
         path: ^internal/dispatch/graphstore/[^/]+\.go$
         text: ^import 'github\.com/sjawhar/envoy/internal/dispatch/model' is not allowed from list 'dispatch-module-order-graph'

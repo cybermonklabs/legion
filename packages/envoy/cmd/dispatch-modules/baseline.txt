@@ -30,6 +30,7 @@ internal/dispatch/githubapi internal/dispatch/api dispatch-module-order-github I
 internal/dispatch/githubapp internal/dispatch/auth dispatch-module-order-github INFRA-7487
 internal/dispatch/graphcensus internal/dispatch/asks dispatch-module-order-graph INFRA-7499
 internal/dispatch/graphcensus internal/dispatch/model dispatch-module-order-graph INFRA-7499
+internal/dispatch/graphstore going dispatch-module-order-graph INFRA-7487
 internal/dispatch/graphstore internal/dispatch/model dispatch-module-order-graph INFRA-7499
 internal/dispatch/legion internal/ciphertoken dispatch-cipher-published-only INFRA-6724
 internal/dispatch/legion internal/dispatch/delivery dispatch-module-order-legion INFRA-7505
