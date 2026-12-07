@@ -1419,7 +1419,7 @@ const BAR_NARROWINGS: Partial<Record<SurfaceName, readonly string[]>> = {
 /** The Inbox's six, as a reader picks them from its Filter panel: a field, and its option. */
 export const INBOX_PICKS: readonly (readonly [string, RegExp])[] = [
   ["type", /^Question,/],
-  ["type", /^Reply,/],
+  ["type", /^Threads,/],
   ["type", /^Decision,/],
   ["type", /^Approval,/],
   ["type", /^Agent message,/],
