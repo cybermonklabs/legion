@@ -6,10 +6,13 @@ package tables
 //ci:reads packages/envoy/** TestEveryDispatchPackageBelongsToOneModule (inventoryProblems) and TestTheLintCoversEveryDispatchPackage walk packages/envoy under -dispatch-root through Set.Packages, read each Go file's name, build constraint and imports and packages/envoy/go.mod's ignore lines, and run go list there.
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"os"
@@ -86,11 +89,15 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		// go list takes most of this subtest's time, so it runs beside the reads below, which
+		// change nothing in the checkout; its assertions wait for the subtest's end.
+		eachPatternLoads := startEachPatternLoads(t, filepath.Join(root, EnvoyTree), generated)
+		lint := readLintLists(t, root)
 		for _, list := range []struct {
 			name     string
 			patterns []string
 		}{{"lint-packages.txt", committed}, {"LintPackages", generated}} {
-			if problems := lintListProblems(t, root, list.patterns); len(problems) > 0 {
+			if problems := lint.problems(list.patterns); len(problems) > 0 {
 				t.Errorf("%s; from packages/envoy run go run ./cmd/dispatch-modules write:\n%s", list.name, strings.Join(problems, "\n"))
 			}
 		}
@@ -99,13 +106,12 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 				t.Errorf("LintPackages() = %v, want %s among them", generated, pattern)
 			}
 		}
-		requireEachPatternLoads(t, filepath.Join(root, EnvoyTree), generated)
 
 		for _, dropped := range []struct{ pattern, dir string }{
 			{"./internal/cistore/...", EnvoyTree + "/internal/cistore"},
 			{"./internal/contracts/...", EnvoyTree + "/internal/contracts"},
 		} {
-			if problems := lintListProblems(t, root, without(committed, dropped.pattern)); !slices.ContainsFunc(problems, startsWith(dropped.dir+":")) {
+			if problems := lint.problems(without(committed, dropped.pattern)); !slices.ContainsFunc(problems, startsWith(dropped.dir+":")) {
 				t.Errorf("lint-packages.txt without %s gives %v, want %s named", dropped.pattern, problems, dropped.dir)
 			}
 		}
@@ -121,6 +127,7 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 		if differences, err := SameCoverage(root, committed, swapped); err != nil || len(differences) > 0 {
 			t.Errorf("SameCoverage(lint-packages.txt, the same with two lines swapped) = %v, %v, want none", differences, err)
 		}
+		eachPatternLoads()
 	})
 
 	t.Run("mixed note", func(t *testing.T) {
@@ -155,10 +162,11 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if problems := lintListProblems(t, root, patterns); len(problems) > 0 {
+		lint := readLintLists(t, root)
+		if problems := lint.problems(patterns); len(problems) > 0 {
 			t.Errorf("LintPackages() = %v gives %v, want nothing", patterns, problems)
 		}
-		if problems := lintListProblems(t, root, without(patterns, "./going/...")); !slices.ContainsFunc(problems, startsWith(EnvoyTree+"/going:")) {
+		if problems := lint.problems(without(patterns, "./going/...")); !slices.ContainsFunc(problems, startsWith(EnvoyTree+"/going:")) {
 			t.Errorf("the list without ./going/... gives %v, want %s/going named", problems, EnvoyTree)
 		}
 	})
@@ -177,7 +185,7 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 		if !slices.Contains(patterns, "./internal/cistore/...") {
 			t.Errorf("LintPackages() = %v, want ./internal/cistore/... among them", patterns)
 		}
-		if problems := lintListProblems(t, root, patterns); len(problems) > 0 {
+		if problems := readLintLists(t, root).problems(patterns); len(problems) > 0 {
 			t.Errorf("LintPackages() = %v gives %v, want nothing", patterns, problems)
 		}
 	})
@@ -188,7 +196,7 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if problems := lintListProblems(t, root, append(patterns, "./internal/pglisten/...")); !slices.ContainsFunc(problems, startsWith("./internal/pglisten/...:")) {
+		if problems := readLintLists(t, root).problems(append(patterns, "./internal/pglisten/...")); !slices.ContainsFunc(problems, startsWith("./internal/pglisten/...:")) {
 			t.Errorf("the list with ./internal/pglisten/... gives %v, want that pattern named", problems)
 		}
 	})
@@ -294,11 +302,17 @@ func TestTheLintCoversEveryDispatchPackage(t *testing.T) {
 	})
 }
 
-// lintListProblems names each package that the lint must load and the list does not cover, by
-// SameCoverage's rule against the packages themselves, and each pattern of the list that is
-// neither a claim's pattern nor one of the lint's fixed roots. A pattern that covers no package is
-// no problem: check warns of it.
-func lintListProblems(t *testing.T, root string, list []string) []string {
+// lintLists is what problems judges each lint list of one tree by, read from the tree once so that
+// a test with several lists reads it once: the directories of the packages that the lint must load,
+// the literal pattern of each, and the patterns that a list may hold, each claim's pattern and the
+// lint's fixed roots.
+type lintLists struct {
+	targets, literal, allowed []string
+}
+
+// readLintLists reads the module notes and the tree in the repository at root, as SameCoverage
+// does, for problems.
+func readLintLists(t *testing.T, root string) lintLists {
 	t.Helper()
 	set, tree, err := readLintTree(root)
 	if err != nil {
@@ -313,10 +327,17 @@ func lintListProblems(t *testing.T, root string, list []string) []string {
 		rel, _ := EnvoyRel(dir)
 		literal = append(literal, "./"+rel)
 	}
-	problems := sameCoverage(targets, list, literal)
-	allowed := append(set.claimCandidates(), lintRoots...)
+	return lintLists{targets: targets, literal: literal, allowed: append(set.claimCandidates(), lintRoots...)}
+}
+
+// problems names each package that the lint must load and the list does not cover, by
+// SameCoverage's rule against the packages themselves, and each pattern of the list that is
+// neither a claim's pattern nor one of the lint's fixed roots. A pattern that covers no package is
+// no problem: check warns of it.
+func (l lintLists) problems(list []string) []string {
+	problems := sameCoverage(l.targets, list, l.literal)
 	for _, pattern := range list {
-		if !slices.Contains(allowed, pattern) {
+		if !slices.Contains(l.allowed, pattern) {
 			problems = append(problems, pattern+": the pattern is no claim's and no fixed root's")
 		}
 	}
@@ -381,7 +402,7 @@ func coveredDirs(t *testing.T, root, pattern string) []string {
 // loads for pattern in a fixture whose module is example.com/fixture.
 func goListDirs(t *testing.T, root, pattern string) []string {
 	t.Helper()
-	pkgs, err := goList(t.Context(), filepath.Join(root, EnvoyTree), []string{"-f", "{{.ImportPath}}", pattern})
+	pkgs, err := goList(t.Context(), filepath.Join(root, EnvoyTree), "ImportPath", []string{pattern})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -399,13 +420,35 @@ func goListDirs(t *testing.T, root, pattern string) []string {
 // requireEachPatternLoads holds that go list finds at least one package for each pattern.
 func requireEachPatternLoads(t *testing.T, dir string, patterns []string) {
 	t.Helper()
-	matches, err := goList(t.Context(), dir, append([]string{"-find", "-f", "{{range .Match}}{{println .}}{{end}}"}, patterns...))
-	if err != nil {
-		t.Fatal(err)
+	startEachPatternLoads(t, dir, patterns)()
+}
+
+// startEachPatternLoads starts go list over patterns in dir and returns a function that waits for
+// it and holds that go list finds at least one package for each pattern. The test's goroutine calls
+// that function, since only it may stop the test; the goroutine that runs go list only sends what
+// go list gave.
+func startEachPatternLoads(t *testing.T, dir string, patterns []string) func() {
+	t.Helper()
+	type listed struct {
+		matches []string
+		err     error
 	}
-	for _, pattern := range patterns {
-		if !slices.Contains(matches, pattern) {
-			t.Errorf("go list finds no package for %s", pattern)
+	done := make(chan listed, 1)
+	ctx, args := t.Context(), append([]string{"-find"}, patterns...)
+	go func() {
+		matches, err := goList(ctx, dir, "Match", args)
+		done <- listed{matches, err}
+	}()
+	return func() {
+		t.Helper()
+		got := <-done
+		if got.err != nil {
+			t.Fatal(got.err)
+		}
+		for _, pattern := range patterns {
+			if !slices.Contains(got.matches, pattern) {
+				t.Errorf("go list finds no package for %s", pattern)
+			}
 		}
 	}
 }
@@ -418,8 +461,19 @@ func startsWith(prefix string) func(string) bool {
 	return func(s string) bool { return strings.HasPrefix(s, prefix) }
 }
 
-func goList(ctx context.Context, dir string, args []string) ([]string, error) {
-	cmd := exec.CommandContext(ctx, "go", append([]string{"list"}, args...)...)
+// goList runs go list -json=<field>,EmbedFiles with args in dir and gives the value of field in
+// each package that go list prints: a string field's value, or each element of a list field. It
+// names the fields because, with -f or with a -json that names no field, go list fills every field
+// of each package, the build info of each main package among them, for which it runs git status
+// --porcelain and git log -1 on the checkout; where -json names neither Stale nor StaleReason it
+// reads no build info (Go 1.27.3's cmd/go/internal/list runList, SuppressBuildInfo in its load
+// options; cmd/go/internal/load (*Package).setBuildInfo; cmd/go/internal/vcs gitStatus). It names
+// EmbedFiles, which no caller reads, because go list resolves a package's //go:embed patterns only
+// where -json names EmbedFiles or names no field: there a pattern that matches no file is the
+// package's error, and it fails the listing as it does under -f (cmd/go/internal/list runList,
+// SuppressEmbedFiles, and cmd/go/internal/load (*Package).load, which calls resolveEmbed).
+func goList(ctx context.Context, dir, field string, args []string) ([]string, error) {
+	cmd := exec.CommandContext(ctx, "go", append([]string{"list", "-json=" + field + ",EmbedFiles"}, args...)...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
 	var exitErr *exec.ExitError
@@ -429,7 +483,30 @@ func goList(ctx context.Context, dir string, args []string) ([]string, error) {
 	if err != nil {
 		return nil, fmt.Errorf("go list: %w", err)
 	}
-	return strings.Fields(string(out)), nil
+	var values []string
+	for dec := json.NewDecoder(bytes.NewReader(out)); ; {
+		var pkg map[string]any
+		if err := dec.Decode(&pkg); errors.Is(err, io.EOF) {
+			return values, nil
+		} else if err != nil {
+			return nil, fmt.Errorf("go list printed what does not parse: %w", err)
+		}
+		switch value := pkg[field].(type) {
+		case nil: // go list leaves out a field that is empty.
+		case string:
+			values = append(values, value)
+		case []any:
+			for _, elem := range value {
+				s, ok := elem.(string)
+				if !ok {
+					return nil, fmt.Errorf("go list printed %s holding %v, not a string", field, elem)
+				}
+				values = append(values, s)
+			}
+		default:
+			return nil, fmt.Errorf("go list printed %s as %v, neither a string nor a list", field, value)
+		}
+	}
 }
 
 func TestEveryDispatchPackageBelongsToOneModule(t *testing.T) {
