@@ -30,9 +30,12 @@
  * through its `Supervisor`, the starters the rows of `harness-reaper.test.ts` kill or let end,
  * with what each starts, the stand-in Dispatches `prepareStandIn` of
  * `outside-agent-tailnet-stand-ins.ts` starts, the squatters `squat` of
- * `outside-agent-acceptance.test.ts` leaves running until its row ends, and the `harness-up.ts`
+ * `outside-agent-acceptance.test.ts` leaves running until its row ends, the `harness-up.ts`
  * the SIGTERM row of `harness-start.test.ts` signals while its start waits, which that row kills,
- * with the stand-in Envoy it holds, when it fails. Three subprocesses a row
+ * with the stand-in Envoy it holds, when it fails, the relay's host half that the SIGTERM row of
+ * `visual-relay.test.ts` reads a line from and signals, and the run of `e2e/visual-run.sh` that
+ * the network row of `visual-run.test.ts` holds a navigation of while it changes the host's
+ * networks. Three subprocesses a row
  * can wait for run outside it, as stated edges. One is the psql of `e2e/psql.ts` (the rows and
  * hooks of `psql-session.test.ts`, and the scratch databases of `replace-blocks-guard.test.ts`),
  * whose `sqlAt` `e2e/harness-postgres.ts` and `e2e/local-instance.ts` call too, so bounding that
@@ -145,16 +148,24 @@
  *   delay to measure before a process is listed, so it takes five seconds, as `stuckOnPurpose`
  *   does. Every run of the lane waits the whole bound. `publicRun` covers the leg's start
  *   separately.
+ * - `imagePull`, against 40 s: the slowest of five `docker pull` runs of the visual review's
+ *   pinned Playwright image (`e2e/visual-run.sh` names it), the "Pull the pinned Playwright copy"
+ *   step of `dispatch-browser / visual` in the merge-group runs 47840110216, 47840107028,
+ *   47840101084, 47817128301 and 47817125749 of 2026-12-07, on `ubuntu-24.04`: 37 s, 27 s, 27 s,
+ *   38 s and 40 s. Three times 40 s is 120 s. The network row of `visual-run.test.ts` pulls the
+ *   image so in `dispatch-ui-harness`, whose runner is `ubuntu-24.04-arm`, where no pull is read
+ *   yet.
  *
  * Where a stuck child fails. A stuck child fails at its own start bound, counted from its start,
- * on a laptop as in CI: a `short` child after 60 s, a stop row's driver (`stoppedLeg`) after
- * 90 s, a listing after 6 minutes, the generation after 6.5 minutes, a run of the Codex leg after
- * 3 minutes, a run of the public leg after 4 minutes, a provider row's child of
- * `harness-postgres-ends.test.ts` after 8 minutes, a run of the edge check after 9 minutes, and
- * the two-stack build after 30 minutes. The public T5 diagnostic child also gets 5 s from the T5
- * window line on stderr (`publicT5Diagnostic`); `publicRun` still stops it if that bound comes
- * first. The two children of the interrupted-runner row of `bounded-subprocess.test.ts` count
- * their `short` bound from the runner's interrupt instead (`armedBy`), since that bound guards it.
+ * on a laptop as in CI: a `short` child after 60 s, a pull of the visual image after 2 minutes, a
+ * stop row's driver (`stoppedLeg`) after 90 s, a listing after 6 minutes, the generation after 6.5
+ * minutes, a run of the Codex leg after 3 minutes, a run of the public leg after 4 minutes, a
+ * provider row's child of `harness-postgres-ends.test.ts` after 8 minutes, a run of the edge check
+ * after 9 minutes, and the two-stack build after 30 minutes. The public T5 diagnostic child also
+ * gets 5 s from the T5 window line on stderr (`publicT5Diagnostic`); `publicRun` still stops it if
+ * that bound comes first. The two children of the interrupted-runner row of
+ * `bounded-subprocess.test.ts` count their `short` bound from the runner's interrupt instead
+ * (`armedBy`), since that bound guards it.
  * A row's limit is what `rowLimit` reads from the bounds of what the row waits for, plus 30 s for
  * its own work, so the child's bound fires before the row's limit and the failure names the child.
  * The lane runs in the `dispatch-ui-harness` job of `.github/workflows/ci-job-dispatch-ui.yaml`,
@@ -208,6 +219,8 @@ export const bounds = Object.freeze({
   publicT5Diagnostic: 5_000,
   /** One run of `e2e/acceptance/outside-agent-public.sh` against the stand-ins of its tests. */
   publicRun: 240_000,
+  /** One `docker pull` of the visual review's pinned Playwright image. */
+  imagePull: 120_000,
 });
 
 /** The name of a bound, which is what a row and a run name rather than a number. */

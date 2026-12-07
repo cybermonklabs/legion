@@ -672,8 +672,9 @@ async function markWhatTheShotPagesRead(
 
 /** Waits, within `boundMs`, until the document service owes no document a settlement, then holds
  *  that the corpus records no check result and holds no pull request's head, so no read of a shot
- *  page has a settlement to run or a commit to ask GitHub about. */
-async function awaitNothingOwed(boundMs: number): Promise<void> {
+ *  page has a settlement to run or a commit to ask GitHub about. The abort of `signal` ends the
+ *  wait. */
+async function awaitNothingOwed(boundMs: number, signal: AbortSignal | undefined): Promise<void> {
   await awaitFact({
     boundMs,
     fact: "seedReviewRoutes: the document service owes no document of the corpus a settlement",
@@ -686,6 +687,7 @@ async function awaitNothingOwed(boundMs: number): Promise<void> {
            FROM doc_settlements_pending`
       ),
     show: (owed) => `settlements owed to ${owed}`,
+    signal,
   });
   const held = await sql(
     `SELECT (SELECT count(*) FROM check_results) || ' ' || (SELECT count(*) FROM pull_request_heads)`
@@ -701,14 +703,17 @@ async function awaitNothingOwed(boundMs: number): Promise<void> {
 }
 
 /** Seeds the review corpus into an empty database; the caller resets first. `boundMs` is the
- *  bound of the seed's waits, which `seedWorkspace` gives each of its own: the caller's, so a
- *  browser row's seed gives up at the bound that row's assertions use. */
+ *  bound of the seed's waits, which `seedWorkspace` gives each of its own, and `signal`'s abort
+ *  ends them: `Number.POSITIVE_INFINITY` is a caller whose own end is the only bound, a row's
+ *  timeout or the visual run's step. */
 export async function seedReviewRoutes({
   boundMs,
+  signal,
 }: {
   readonly boundMs: number;
+  readonly signal?: AbortSignal;
 }): Promise<ReviewSeed> {
-  const workspace = await seedWorkspace({ boundMs });
+  const workspace = await seedWorkspace({ boundMs, signal });
   // The registry with the two claim holders beside the workspace's sessions, written before any
   // of them claims an issue, so the Agents page lists them and each claim reads as held.
   await setLiveSessions(reviewSessions);
@@ -866,7 +871,7 @@ Each page is read once it is drawn.
   // learns. The rows stop every write their pages send (e2e/visual-guard.ts) and a Go test holds
   // what the server writes while it answers their reads (visual_shot_reads_test.go); these two
   // the seed must leave settled itself.
-  await awaitNothingOwed(boundMs);
+  await awaitNothingOwed(boundMs, signal);
 
   // Last, so the spec's newest version is the one its tab will show.
   const readMarks = await markWhatTheShotPagesRead(workspace.broadcast.id, issue, specId);

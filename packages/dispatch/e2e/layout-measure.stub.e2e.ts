@@ -728,7 +728,11 @@ test("the settle wait waits on the shown document's Inbox reads and on no replac
     answeredAt = Date.now();
     await shown.fulfill({ json: [] });
   })();
-  await waitForRouteSettled(page, { ready: (current) => [current.getByRole("main")] }, inFlight);
+  await waitForRouteSettled(
+    page,
+    { name: "the replacing document", ready: (current) => [current.getByRole("main")] },
+    inFlight
+  );
   const settledAt = Date.now();
   await answer;
   expect(settledAt - answeredAt).toBeGreaterThanOrEqual(250);
