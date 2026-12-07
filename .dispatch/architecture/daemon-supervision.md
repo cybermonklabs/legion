@@ -18,6 +18,7 @@ In an issue pod, the kill of a process of no role gets the line of the watch and
 `runtime.ComposePrompt` builds the system prompt of a launch from the role-prompt files, then the repository's role file (`PromptParts.RepositoryRole`), then the addressing sentence.
 After them come the deployment instructions and the instructions of each experiment arm of the launch that names them.
 The daemon reads a repository's role file only under `rebuilt`, and puts its own heading and sentence before it (`runtime.RepositoryRolePreamble`).
+The file's front matter decides the role-prompt files: Legion's whole composition under `mode: overlay` or no `mode`, and its `Working with Legion` section alone under `mode: replace` (`prompts.Composer.WorkingWithLegion`, `prompts.Composer.ControllerWorkingWithLegion`), which `New` writes beside each composition a launch reads a role file for.
 
 By default, `runtime.ComposePrompt` builds each launch's system prompt from the role prompts that the `legion` binary embeds (`prompts.New`).
 For a built-in step named in `role_prompt_files`, `Composer.ComposeStepWithPrompt` replaces its job text and keeps its profile's daemon parts.

@@ -39,6 +39,7 @@ import {
 } from "./classify";
 import { controllerNoticeReader } from "./controller-notice-reader";
 import { exitAfterHostStop, type HostStopExit } from "./host-stop";
+import type { RepositorySkillFile } from "./repository-skills";
 import { daemonControllerSlackChannels, daemonLaunchedController } from "./slack-channels";
 import {
   subscribeWatchedTopics,
@@ -108,6 +109,12 @@ export function createControllerSession(
     readonly daemon: () => LegionDaemonClient;
     readonly persistedTranscript: PersistedTranscript;
     readonly pi: PiApi;
+    /** Takes the skills of the project's default repository a registration of the controller the
+     *  daemon launched answers (`repositorySkills`, none where it answers none), which the
+     *  extension offers the session (`repository-skills.ts`). That controller registers at
+     *  `session_start`, before Oh My Pi asks for the session's skills; the operator's controller
+     *  registers after, and `legion controller start` wrote its skills where Oh My Pi finds them. */
+    readonly repositorySkills?: (files: readonly RepositorySkillFile[]) => void;
   }
 ): ControllerSession {
   const { daemon, persistedTranscript, pi } = deps;
@@ -480,6 +487,7 @@ export function createControllerSession(
     controllerSessionID = sessionID;
     controllerTranscript = launched ? sessionFile : undefined;
     progress.registered = true;
+    if (supervised) deps.repositorySkills?.(registration.repositorySkills ?? []);
     // The registration replaces the one the watched subscriptions running now were made for. The
     // abort ends their asking, and this claim makes its own once it is done. The list stays the
     // one the process's first registration named (`watchedWorkflowsKept`). A controller of

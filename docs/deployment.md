@@ -43,7 +43,9 @@ The setting also decides where the daemon's alerts and its watched workflows' fa
 Under `legacy`, the controller hears them while the variable is unset, and the daemon publishes them to the topic once it names one.
 Under `rebuilt`, the controller never hears an alert or a watched run: the daemon publishes each to the topic, and with the variable unset it logs each as undelivered, so set the variable before a project switches.
 
-Under `rebuilt`, each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, after Legion's own role text, where that file exists.
+Under `rebuilt`, each of Legion's roles also gets its repository's role file, `.legion/roles/<role>.md`, where that file exists.
+The file's front matter says how it applies: with `mode: overlay`, or with no `mode`, it comes after Legion's own role text; with `mode: replace`, it takes the place of that text, and Legion keeps only the part that gives the role its task, its handoff and its `legion` operations.
+The controller also gets the skills of its project's default repository, from that repository's `.omp/skills/` and `.claude/skills/`, read at the commit its role file is read at.
 [Guides for your repository](https://cybermonklabs.github.io/legion/legion/repository-guides/#a-file-for-each-of-legions-roles) says which file each role reads and what a failed read does.
 The daemon reads each file from GitHub at each launch with the implement App's read-only token, which needs `contents: read`, a permission the read profiles below name.
 
@@ -1015,6 +1017,7 @@ The replacement omits `roles/core/<role>.md`.
 The planner's job principles share `roles/planner.md` with its protocol, so only its `Workflow` and `Working with Legion` sections remain.
 The implementer, tester and reviewer keep all of `roles/<role>.md`, because their phase protocol spans its principles, workflow and mechanics.
 The backend's own prompt part, claim addressing and deployment instructions follow as usual.
+Where the issue's repository holds a role file whose front matter says `mode: replace`, that file takes the place of the configured file too: the launch keeps only the `Working with Legion` section of the role's default composition, then the repository's file.
 If an operator supplies `--prompt-file` to `legion claims spawn`, that file still takes the place of all these role parts for that claim.
 Roles without an entry keep their default prompts.
 This setting does not change sub-owner prompts or plan validation.

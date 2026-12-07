@@ -2306,6 +2306,16 @@ func (g *scratchGitHub) rest(method, path string, query url.Values, body map[str
 			"object": map[string]any{"sha": sha, "type": "commit"}})
 	case len(rest) >= 2 && rest[0] == "contents" && method == http.MethodGet && strings.HasPrefix(accept, "application/vnd.github.raw"):
 		return g.restContents(strings.Join(rest[1:], "/"), query.Get("ref"))
+	case len(rest) == 3 && rest[0] == "git" && rest[1] == "trees" && method == http.MethodGet:
+		return g.restTree(rest[2], query.Get("recursive") != "")
+	case len(rest) == 3 && rest[0] == "git" && rest[1] == "blobs" && method == http.MethodGet && strings.HasPrefix(accept, "application/vnd.github.raw"):
+		// A blob's raw bytes (repositoryRoles.fetchSkills reads each file of the controller's
+		// repository skills so); a sha the origin holds no blob of is a 404.
+		text, code := g.git(nil, "cat-file", "blob", rest[2])
+		if code != 0 {
+			return queuedNotFound()
+		}
+		return queuedHTTP{status: http.StatusOK, body: text, text: true}
 	}
 	return queuedHTTP{none: true}
 }
@@ -2328,6 +2338,31 @@ func (g *scratchGitHub) restContents(path, ref string) queuedHTTP {
 		return queuedNotFound()
 	}
 	return queuedHTTP{status: http.StatusOK, body: text, text: true}
+}
+
+// restTree lists the tree sha names, a commit's root tree for a commit, as GitHub's
+// `/git/trees/<sha>` lists it: each entry's path, mode, type and sha, and with recursive every
+// entry below it, trees included (repositoryRoles.fetchSkills reads the controller's repository
+// skills so). A sha the origin holds no tree of is a 404.
+func (g *scratchGitHub) restTree(sha string, recursive bool) queuedHTTP {
+	args := []string{"ls-tree"}
+	if recursive {
+		args = append(args, "-r", "-t")
+	}
+	out, code := g.git(nil, append(args, "--end-of-options", sha+"^{tree}")...)
+	if code != 0 {
+		return queuedNotFound()
+	}
+	entries := []any{}
+	for line := range strings.Lines(out) {
+		meta, path, cut := strings.Cut(strings.TrimSuffix(line, "\n"), "\t")
+		fields := strings.Fields(meta)
+		if !cut || len(fields) != 3 {
+			continue
+		}
+		entries = append(entries, map[string]any{"path": path, "mode": fields[0], "type": fields[1], "sha": fields[2]})
+	}
+	return queuedJSONOf(http.StatusOK, map[string]any{"sha": sha, "tree": entries, "truncated": false})
 }
 
 // restPullCall answers a REST call on one pull request: the pull request itself, its files,
@@ -3019,14 +3054,14 @@ func TestScratchGitHubServesPinnedRepositoryRoleFiles(t *testing.T) {
 		}
 	}
 	files := newRepositoryRoles(roleTokens{}, nil, github.server.URL, nil, "SCRATCH", nil, quietLogger())
-	if file, err := files.fetch(ctx, repository, "main", claim.RoleImplementer); err != nil || file.text != after || file.commit != moved {
+	if file, err := files.fetch(ctx, repository, "main", claim.RoleImplementer, nil); err != nil || file.text != after || file.commit != moved {
 		t.Fatalf("fetch the moved role file = %+v, %v; want its text at %s", file, err, moved)
 	}
-	if file, err := files.fetch(ctx, repository, "main", claim.RoleTester); err != nil || file.text != "" || file.commit != moved {
+	if file, err := files.fetch(ctx, repository, "main", claim.RoleTester, nil); err != nil || file.text != "" || file.commit != moved {
 		t.Fatalf("fetch the absent role file = %+v, %v; want no text at %s", file, err, moved)
 	}
 	release := repo.Commit(t, "release/v7.1", map[string]string{path: before}, "Set the release role file")
-	if file, err := files.fetch(ctx, repository, "release/v7.1", claim.RoleImplementer); err != nil || file.text != before || file.commit != release {
+	if file, err := files.fetch(ctx, repository, "release/v7.1", claim.RoleImplementer, nil); err != nil || file.text != before || file.commit != release {
 		t.Fatalf("fetch the release role file = %+v, %v; want its text at %s", file, err, release)
 	}
 }

@@ -1,4 +1,17 @@
 ## In cybermonklabs/legion
 
-- **Merges into `main`.** `CONTRIBUTING.md`, "Pull requests and merging", says how `main` takes a change. It covers squash merges through the merge queue, the `priority` label, and `bun.lock` after a merge of `main`.
-- **A base merge across a structural move** follows `tools/moves/README.md`, "Carry a branch across the moves".
+| Kind of issue | Invoke |
+| --- | --- |
+| Any pull request | `skill://legion-pr-state` |
+
+- **`main` takes squash merges through GitHub's merge queue.**
+  The pull request's title becomes the commit's subject.
+
+- **A pull request labelled `priority` merges first.**
+  The `priority-conflicts` check fails another pull request that would conflict with it: wait for it to merge.
+  Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict.
+
+- **After a merge of `main` that touched `bun.lock`**, take one side whole.
+  Commit what `bun install` writes only when it holds just the lines that the change explains, `lockfileVersion` has not moved, and no entry names a registry other than npm's.
+
+- **A base merge across a structural move** uses `legion-carry` (`tools/moves/`).

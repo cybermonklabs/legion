@@ -519,6 +519,10 @@ func (r *roleProfileRun) serveGitHub() string {
 			_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q,"private":false}`, r.repo.String(), r.branch)
 		case req.Method == http.MethodGet && strings.HasPrefix(path, repo+"/git/ref/heads/"):
 			_, _ = fmt.Fprintf(w, `{"ref":%q,"object":{"sha":%q}}`, "refs/heads/"+strings.TrimPrefix(path, repo+"/git/ref/heads/"), r.head)
+		case req.Method == http.MethodGet && strings.HasPrefix(path, repo+"/git/trees/"):
+			// The controller's read of its repository's skills (repositoryRoles.fetchSkills): the
+			// scratch repository holds no `.omp/` or `.claude/`, so each tree holds nothing.
+			_, _ = fmt.Fprintf(w, `{"sha":%q,"tree":[],"truncated":false}`, strings.TrimPrefix(path, repo+"/git/trees/"))
 		case req.Method == http.MethodPost && path == repo+"/git/refs":
 			w.WriteHeader(http.StatusCreated)
 			_, _ = io.WriteString(w, `{}`)

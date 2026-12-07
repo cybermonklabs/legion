@@ -634,12 +634,15 @@ What each part is for:
       role_profile: rebuilt
   ```
 
-  Only `rebuilt` reads a repository's role file, `.legion/roles/<role>.md`, and puts it after
-  Legion's own role text. The architect, planner, implementer, tester, reviewer and merger read
-  the file of their issue's repository at the default branch the issue records, never at the
-  issue's branch. The controller reads the file of the project's default repository in Dispatch
-  at that repository's default branch, and `legion controller start` gets it from the daemon. No
-  key names the file, and a repository without one gives the role Legion's text alone
+  Only `rebuilt` reads a repository's role file, `.legion/roles/<role>.md`, and composes it with
+  Legion's own role text as its front matter's `mode` says: after that text for `overlay` or no
+  `mode`, and in its place for `replace`, which keeps only the role's `Working with Legion`
+  section. The architect, planner, implementer, tester, reviewer and merger read the file of their
+  issue's repository at the default branch the issue records, never at the issue's branch. The
+  controller reads the file of the project's default repository in Dispatch at that repository's
+  default branch, with the skills that repository holds in `.omp/skills/` and `.claude/skills/` at
+  the same commit, and `legion controller start` gets both from the daemon. No key names the file,
+  and a repository without one gives the role Legion's text alone
   ([Guides for your repository](/legion/legion/repository-guides/#a-file-for-each-of-legions-roles)
   says what the file is for).
 

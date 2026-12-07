@@ -125,5 +125,37 @@ it would change the role's task, its handoff or its `legion` commands. No settin
   logs a warning naming the repository and the role. If the daemon has no earlier copy, the launch
   fails and the daemon retries it.
 
-A change to a role file reaches each role launched after the change merges into the default branch.
-A role that is already running keeps the text it was launched with.
+The file's YAML front matter can say how it applies, with `mode`:
+
+```markdown
+---
+mode: replace
+---
+
+| Kind of issue | Invoke |
+| --- | --- |
+| A change to the web app | `skill://ce-dogfood` |
+```
+
+- `mode: overlay`, which a file with no front matter or no `mode` also gets, puts the file after
+  Legion's role text, as above.
+- `mode: replace` puts the file in place of Legion's role text. Legion keeps only the part of its
+  text that tells the role how it works with Legion: its task, its handoff and its `legion`
+  commands, the role's `Working with Legion` section. The file follows that part, and it applies
+  except where it would change them.
+- Any other `mode`, or front matter that no line of `---` closes, counts as a read that fails: the
+  launch uses the copy the daemon last read, or fails when there is none. The model never sees the
+  front matter.
+
+Write the file short: a map from each kind of issue in your repository to the workflow skill the
+role invokes for it, and your repository's own rules for the role.
+
+A role that works your repository's checkout finds the repository's skills where its harness finds
+them, in `.omp/skills/` and `.claude/skills/`. The controller works no checkout, so the daemon
+reads those two directories of the project's default repository at the commit it reads
+`controller.md` at, and the controller is offered each skill with every file of its directory. A
+controller the daemon launches gets them at its registration; `legion controller start` writes them
+into the controller's own directory before its Oh My Pi starts.
+
+A change to a role file or a skill reaches each role launched after the change merges into the
+default branch. A role that is already running keeps the text it was launched with.

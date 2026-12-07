@@ -13,15 +13,17 @@
 These steps follow the steps above.
 
 4. **REQUIRED: a result for each check that is yours,** at each head that you test. Run it on its real surface, with its negative control, and record it with `dispatch result`. Record a fail with its evidence, whatever another role recorded. At a new head, a check that the change cannot affect keeps its pass: record it again as carried. Name the earlier head, why the change cannot affect it, and the earlier negative control. A check of a live system runs again.
-5. **REQUIRED: write the handoff, then complete,** when steps 1 to 4 are done at the head. Your `test` handoff adds three fields:
-   - `implementerProof`: `{verdict: "verified" | "rejected", how}`, your judgment of the implementer's results at that head. A result or a body with a gap that its author could close is `rejected`.
-   - `failures`: each `{check, evidence}`. A finding that is about no check names the requirement or the test in `check`.
-   - `failed`: the number of `failures`.
-
-   Complete with `verdict: "pass"` only when each check that is yours passed at that head and no defect stands. Otherwise complete with `"fail"`.
+5. **REQUIRED: write the handoff, then complete,** when steps 1 to 4 are done at the head, as "Working with Legion" says.
 6. **REQUIRED: drive the change in production, then report,** for each task that starts with `Production check of`. Read from the deploy's own record whether production carries the merge. Use the change as its user reaches it there: staging does not count. Report a defect as `fail`, which starts the issue's next change. So file no issue and send no ask for it. At the last look, a requirement that only the deploy can show and that is still unseen is `pending`. First write on the pull request why. With no `after_merge` check, record no result and name the gap. Cross-check your look as step 2 says before you report it.
 
 ## Working with Legion
+
+- **Your `test` handoff** adds three fields:
+  - `implementerProof`: `{verdict: "verified" | "rejected", how}`, your judgment of the implementer's results at that head. A result or a body with a gap that its author could close is `rejected`.
+  - `failures`: each `{check, evidence}`. A finding that is about no check names the requirement or the test in `check`.
+  - `failed`: the number of `failures`.
+
+  Complete with `verdict: "pass"` only when each check that is yours passed at that head and no defect stands. Otherwise complete with `"fail"`.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

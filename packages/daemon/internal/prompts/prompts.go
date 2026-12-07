@@ -52,10 +52,13 @@ type Parts struct {
 	RolePromptPaths []string
 }
 
-// Composer keeps the state-local prompt snapshots.
+// Composer keeps the state-local prompt snapshots: assembled, each composition's whole text, and
+// legion, the Working with Legion section alone of each composition whose launch reads its
+// repository's role file (WorkingWithLegion, ControllerWorkingWithLegion).
 type Composer struct {
 	dir       string
 	assembled map[rolePromptKey]string
+	legion    map[rolePromptKey]string
 	legacy    *legacyComposer
 }
 
@@ -150,11 +153,30 @@ func (c *Composer) ControllerPromptPaths(headless bool) ([]string, error) {
 	if c.legacy != nil {
 		return c.legacy.controller(headless), nil
 	}
-	variant := terminalController
-	if headless {
-		variant = headlessController
+	return c.prompt(claim.RoleController, controllerVariant(headless)).RolePromptPaths, nil
+}
+
+// ControllerWorkingWithLegion is ControllerPromptPaths' text cut to its `Working with Legion`
+// section, under its title: what the controller keeps of Legion's role text where its repository's
+// role file says `mode: replace` (RepositoryRole). The legacy profile reads no repository role
+// file, so it has no such text.
+func (c *Composer) ControllerWorkingWithLegion(headless bool) ([]string, error) {
+	if c == nil {
+		return nil, fmt.Errorf("controller role prompt: nil composer")
 	}
-	return c.prompt(claim.RoleController, variant).RolePromptPaths, nil
+	if c.legacy != nil {
+		return nil, fmt.Errorf("controller role prompt: the legacy profile reads no repository role file, so no file takes the place of its role text")
+	}
+	return []string{c.legion[rolePromptKey{claim.RoleController, controllerVariant(headless)}]}, nil
+}
+
+// controllerVariant is the controller's composition for its launch: the daemon's headless one, or
+// the operator's in a terminal.
+func controllerVariant(headless bool) roleVariant {
+	if headless {
+		return headlessController
+	}
+	return terminalController
 }
 
 // Part returns a snapshot path for an extra backend instruction file.
@@ -217,11 +239,33 @@ func (c *Composer) Compose(role claim.Role, isRoot bool) (Parts, error) {
 	if c.legacy != nil {
 		return c.legacy.compose(role, isRoot), nil
 	}
-	variant := workerRole
-	if role == claim.RoleArchitect && isRoot {
-		variant = rootArchitect
+	return c.prompt(role, composedVariant(role, isRoot)), nil
+}
+
+// WorkingWithLegion is Compose's text cut to its `Working with Legion` section, under its title:
+// what a launch keeps of Legion's role text where its repository's role file says `mode: replace`
+// (RepositoryRole), the part that tells the role its task, its handoff and its `legion`
+// operations. The legacy profile reads no repository role file, so it has no such text.
+func (c *Composer) WorkingWithLegion(role claim.Role, isRoot bool) (Parts, error) {
+	if c == nil {
+		return Parts{}, fmt.Errorf("compose role prompt: nil composer")
 	}
-	return c.prompt(role, variant), nil
+	if _, ok := compositions[role]; !ok {
+		return Parts{}, fmt.Errorf("compose role prompt: unsupported role %q", role)
+	}
+	if c.legacy != nil {
+		return Parts{}, fmt.Errorf("compose role prompt: the legacy profile reads no repository role file, so no file takes the place of its role text")
+	}
+	return Parts{RolePromptPaths: []string{c.legion[rolePromptKey{role, composedVariant(role, isRoot)}]}}, nil
+}
+
+// composedVariant is the composition Compose takes for role: the root architect's for an architect
+// on its tree's root, and the role's own otherwise.
+func composedVariant(role claim.Role, isRoot bool) roleVariant {
+	if role == claim.RoleArchitect && isRoot {
+		return rootArchitect
+	}
+	return workerRole
 }
 
 // subOwnerRoles are the roles the `owner` of a task can name for its sub-owner, each a role of

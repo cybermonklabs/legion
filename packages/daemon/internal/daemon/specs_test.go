@@ -597,10 +597,11 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 // file after its role text and before its addressing: a worker's from its issue's repository at the
 // default branch the issue's record names, never the issue's branch `legion/<KEY>`, read by the
 // role's own name (`architect` for a tree's root architect and a child's alike), and the
-// controller's through the controller's own read. A repository holding no file adds nothing. A read
-// that fails, which the reader answers only when it holds no earlier copy, fails the launch naming
-// the claim. A project on the legacy profile reads nothing, nor does a role the deployment defines
-// or the sub-owner.
+// controller's through the controller's own read. A file whose mode is replace keeps, of Legion's
+// role text, only its Working with Legion section, a configured job text's place taken too. A
+// repository holding no file adds nothing. A read that fails, which the reader answers only when
+// it holds no earlier copy, fails the launch naming the claim. A project on the legacy profile
+// reads nothing, nor does a role the deployment defines or the sub-owner.
 func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	t.Parallel()
 	rebuilt, err := prompts.New(t.TempDir(), config.RoleProfileRebuilt)
@@ -617,7 +618,12 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 	}
 	var reads []repositoryRoleRead
 	controllerReads := 0
-	files := map[claim.Role]string{claim.RoleTester: "the tester's file\n", claim.RoleArchitect: "the architect's file\n"}
+	files := map[claim.Role]prompts.RepositoryRole{
+		claim.RoleTester:    {Text: "the tester's file\n"},
+		claim.RoleArchitect: {Text: "the architect's file\n"},
+		claim.RoleReviewer:  {Mode: prompts.Replace, Text: "the reviewer's file\n"},
+	}
+	controllerFile := prompts.RepositoryRole{Text: "the controller's file\n"}
 	specsOf := func(t *testing.T, profile config.RoleProfile) specs {
 		composer := legacy
 		if profile == config.RoleProfileRebuilt {
@@ -628,16 +634,16 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 				return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "release/v7.1"}, nil
 			},
 			roleOf: func(name claim.Role) (config.Role, bool) { return config.Role{}, name == "designer" },
-			roleFile: func(_ context.Context, repo ghrepo.Repository, branch string, role claim.Role) (string, error) {
+			roleFile: func(_ context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error) {
 				reads = append(reads, repositoryRoleRead{repo.String(), branch, role})
 				if role == claim.RoleMerger {
-					return "", errors.New("read the merger's role file of acme/widgets: GitHub answered 502")
+					return prompts.RepositoryRole{}, errors.New("read the merger's role file of acme/widgets: GitHub answered 502")
 				}
 				return files[role], nil
 			},
-			controllerRoleFile: func(context.Context) (string, error) {
+			controllerRoleFile: func(context.Context) (prompts.RepositoryRole, error) {
 				controllerReads++
-				return "the controller's file\n", nil
+				return controllerFile, nil
 			},
 		}
 	}
@@ -679,10 +685,10 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		if err != nil {
 			t.Fatalf("SpawnSpec: %v", err)
 		}
-		if spec.Prompt.RepositoryRole != files[claim.RoleTester] {
+		if spec.Prompt.RepositoryRole != files[claim.RoleTester].Text {
 			t.Fatalf("repository role = %q, want the tester's file", spec.Prompt.RepositoryRole)
 		}
-		composed(t, spec, strings.TrimSpace(files[claim.RoleTester]))
+		composed(t, spec, strings.TrimSpace(files[claim.RoleTester].Text))
 		if want := []repositoryRoleRead{{"acme/widgets", "release/v7.1", claim.RoleTester}}; !slices.Equal(reads, want) {
 			t.Fatalf("read %+v, want the issue's repository at its recorded default branch, never legion/S1-2", reads)
 		}
@@ -691,7 +697,7 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		reads = nil
 		for _, issue := range []string{"S1-1", "S1-2"} {
 			_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), issue, claim.RoleArchitect)
-			if err != nil || spec.Prompt.RepositoryRole != files[claim.RoleArchitect] {
+			if err != nil || spec.Prompt.RepositoryRole != files[claim.RoleArchitect].Text {
 				t.Fatalf("the architect of %s: repository role %q, %v; want the architect's file", issue, spec.Prompt.RepositoryRole, err)
 			}
 		}
@@ -720,6 +726,40 @@ func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
 		if err != nil || spec.Prompt.RepositoryRole != "the controller's file\n" || controllerReads != 1 || len(reads) != 0 {
 			t.Fatalf("repository role %q, %v, %d controller reads, worker reads %+v; want the controller's file from one controller read",
 				spec.Prompt.RepositoryRole, err, controllerReads, reads)
+		}
+		composed(t, spec, "the controller's file")
+	})
+	t.Run("a worker's file whose mode is replace keeps only Legion's Working with Legion section", func(t *testing.T) {
+		s := specsOf(t, config.RoleProfileRebuilt)
+		s.rolePromptFiles = map[claim.Role]config.RolePromptFile{claim.RoleReviewer: {}}
+		_, spec, err := launch(t, s, "S1-2", claim.RoleReviewer)
+		if err != nil {
+			t.Fatalf("SpawnSpec: %v", err)
+		}
+		want, err := rebuilt.WorkingWithLegion(claim.RoleReviewer, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(spec.Prompt.RolePromptPaths, want.RolePromptPaths) || spec.Prompt.RepositoryRole != files[claim.RoleReviewer].Text {
+			t.Fatalf("role text %q and repository role %q; want %q, the reviewer's Working with Legion section in place of its whole and configured text, and the reviewer's file",
+				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want.RolePromptPaths)
+		}
+		composed(t, spec, strings.TrimSpace(files[claim.RoleReviewer].Text))
+	})
+	t.Run("the controller's file whose mode is replace keeps only Legion's Working with Legion section", func(t *testing.T) {
+		controllerFile.Mode = prompts.Replace
+		defer func() { controllerFile.Mode = prompts.Overlay }()
+		_, spec, err := launch(t, specsOf(t, config.RoleProfileRebuilt), "", claim.RoleController)
+		if err != nil {
+			t.Fatalf("SpawnSpec: %v", err)
+		}
+		want, err := rebuilt.ControllerWorkingWithLegion(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(spec.Prompt.RolePromptPaths, want) || spec.Prompt.RepositoryRole != controllerFile.Text {
+			t.Fatalf("role text %q and repository role %q; want %q, the controller's Working with Legion section, and the controller's file",
+				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want)
 		}
 		composed(t, spec, "the controller's file")
 	})

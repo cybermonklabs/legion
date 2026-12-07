@@ -63,6 +63,8 @@ The packages, by what they do, with paths under `internal/` unless a path says o
 - The daemon embeds the rebuilt role prompts under `internal/prompts/roles` and the legacy catalog under `internal/prompts/legacy`; `projects.<KEY>.role_profile` selects them at boot (`prompts.New`).
 
 - Under `rebuilt`, a repository's role file, `.legion/roles/<role>.md`, comes between the role prompt and the addressing.
+  `prompts.ParseRepositoryRole` reads its front matter as `internal/daemon`'s `repositoryRoles` loads it: under `mode: replace` the role prompt is its `Working with Legion` section alone (`Composer.WorkingWithLegion`), and a mode it refuses is a read that fails.
+  The controller's read also takes the `.omp/skills/` and `.claude/skills/` of its default repository at the same commit, which its registration and the controller secret answer carry.
 
 - A prompt names its task agents and skills in the forms `skills/AGENTS.md`, "Links and names", gives, and the boot gate (`internal/daemon/bootgate.go`) checks that Oh My Pi resolves each of them.
   Each ships where the root `ARCHITECTURE.md` says, in the item "Skills, in `skills/`".

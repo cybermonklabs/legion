@@ -26,7 +26,7 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - Read the newest `merge-window` check of the head. Go on at success or with no run. On any other verdict, or a failed read, end the turn with `WAITING merge-window:` and the cause. Do nothing more until the next CI wake.
    - A `Waiting for the queue cap:` title means capacity, not failure. A `Waiting for #` title means a lower stack layer must enter first. Enqueue nothing until the check passes.
    - Its conflict with its base is confirmed: go to step 4. It is part of a GitHub stack: go to step 7. Else go to step 2.
-2. **REQUIRED: call `handoff_complete` before each merge or enqueue,** naming the pull request, the head and any review of step 5. The call moves nothing. `HANDOFF_ALREADY_RECORDED` keeps the first answer: go on.
+2. **REQUIRED: call `handoff_complete` before each merge or enqueue,** as "Working with Legion" says.
 3. **REQUIRED: merge or enqueue the head that you read.**
    - Queue: enqueue with `expectedHeadOid` set to that head. Where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the `Dispatch:` line in the body.
    - Direct merge: match the head. Use the pull request's title and number as the subject, and an empty body.
@@ -44,6 +44,8 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
 A closed design gate holds only work that has not started. So continue an assigned merge, and leave a queued entry in the queue. On approved design news, read the named version, and move the work back only if it makes the head stale.
 
 ## Working with Legion
+
+- **`handoff_complete` before each merge or enqueue.** Name the pull request, the head and any review that a base merge of yours asked for. The call moves nothing. `HANDOFF_ALREADY_RECORDED` keeps the first answer: go on.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

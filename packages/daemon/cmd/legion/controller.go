@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -309,8 +310,19 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	if err != nil {
 		return 0, fmt.Errorf("snapshot controller role prompts: %w", err)
 	}
-	controllerPrompts, err := composer.ControllerPromptPaths(false)
+	// The repository role file is read as the daemon read it (prompts.ParseRepositoryRole): its
+	// mode decides which of Legion's controller text the controller keeps, and its text comes after
+	// that. Its repository's skills go where the controller's Oh My Pi finds a repository's skills
+	// (writeRepositorySkills).
+	repositoryRole, err := prompts.ParseRepositoryRole(answer.RepositoryRole)
 	if err != nil {
+		return 0, fmt.Errorf("read the controller's repository role file the daemon answered: %w", err)
+	}
+	controllerPrompts, err := daemon.ControllerPromptPaths(composer, false, repositoryRole.Mode)
+	if err != nil {
+		return 0, err
+	}
+	if err := writeRepositorySkills(controllerDir, answer.RepositorySkills); err != nil {
 		return 0, err
 	}
 	executable, err := os.Executable()
@@ -347,8 +359,9 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	// next start.
 	// The repository role file the daemon answered (api.ControllerSecretResponse.RepositoryRole:
 	// its project's default repository's `.legion/roles/controller.md` under `role_profile:
-	// rebuilt`) comes after the role text and before the addressing, as in the prompt of the
-	// controller the daemon launches; an answer without it, an older daemon's among them, adds none.
+	// rebuilt`), its front matter left out, comes after the role text its mode kept and before the
+	// addressing, as in the prompt of the controller the daemon launches; an answer without it, an
+	// older daemon's among them, adds none.
 	// The start message travels as LEGION_CONTROLLER_START_MESSAGE (controllerEnvironment) and the
 	// command line ends with the word daemon.ControllerStartCommand, whose doc says why.
 	addressing := daemon.DesignGateFragment(answer.DesignGateSteps) + " " + daemon.RepositoriesSentence(reach)
@@ -357,7 +370,7 @@ func controllerStart(ctx context.Context, configPath, daemonURL string, stderr, 
 	}
 	prompt, err := runtime.ComposePrompt(runtime.PromptParts{
 		RolePromptPaths:            controllerPrompts,
-		RepositoryRole:             answer.RepositoryRole,
+		RepositoryRole:             repositoryRole.Text,
 		Addressing:                 addressing,
 		DeploymentInstructionsPath: instructionsFile,
 	})
@@ -596,10 +609,50 @@ func removeDirs(created []string) {
 	}
 }
 
+// repositorySkillDirs are the directories of a repository, each relative to its root with `/`
+// between its elements, under which Oh My Pi finds the repository's skills: its own and Claude
+// Code's.
+var repositorySkillDirs = [...]string{".omp/skills", ".claude/skills"}
+
+// writeRepositorySkills writes files, the skills of the controller's project's default repository
+// the daemon answered (api.ControllerSecretResponse.RepositorySkills), into dir, the controller's
+// working directory, at the paths they have in that repository, a file git holds executable 0700
+// and any other 0600, once it has removed what an earlier start wrote under those two directories
+// (repositorySkillDirs). So the controller's Oh My Pi, which works no checkout, finds in its own
+// directory exactly the skills the repository holds, where it finds a checkout's, each with the
+// reference files beside its SKILL.md. A path under neither directory, or one that is not in its
+// clean form, is refused, naming it.
+func writeRepositorySkills(dir string, files []api.RepositorySkillFile) error {
+	for _, skills := range repositorySkillDirs {
+		if err := os.RemoveAll(filepath.Join(dir, filepath.FromSlash(skills))); err != nil {
+			return fmt.Errorf("remove the skills an earlier controller start wrote under %s: %w", skills, err)
+		}
+	}
+	for _, file := range files {
+		under := slices.ContainsFunc(repositorySkillDirs[:], func(skills string) bool { return strings.HasPrefix(file.Path, skills+"/") })
+		if !under || path.Clean(file.Path) != file.Path {
+			return fmt.Errorf("the daemon answered a repository skill file at %q, which is no clean path under %s", file.Path, strings.Join(repositorySkillDirs[:], " or "))
+		}
+		target := filepath.Join(dir, filepath.FromSlash(file.Path))
+		if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
+			return fmt.Errorf("create the directory of the repository skill file %s: %w", file.Path, err)
+		}
+		mode := os.FileMode(0o600)
+		if file.Executable {
+			mode = 0o700
+		}
+		if err := os.WriteFile(target, file.Content, mode); err != nil {
+			return fmt.Errorf("write the repository skill file %s: %w", file.Path, err)
+		}
+	}
+	return nil
+}
+
 // fetchControllerSecret is `POST /legion/v1/controller/secret` with the operator token as a
 // bearer and the plugin's daemon API contract in the body, answering the capability, the
-// design-gate steps the deployment gates, the project's watched workflows and, where there is one,
-// the controller's repository role file (`repositoryRole`, absent for none). A failed request
+// design-gate steps the deployment gates, the project's watched workflows and, where there are
+// any, the controller's repository role file (`repositoryRole`) and its repository's skills
+// (`repositorySkills`), each absent for none. A failed request
 // names the daemon URL and never tries another address; a refusal quotes the daemon's `error`,
 // except a daemon from before contract 12, which refuses the contract field itself as unknown, so
 // the refusal names the side to upgrade instead.

@@ -1,0 +1,99 @@
+import { expect, test } from "bun:test";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import path from "node:path";
+import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { type RepositorySkillFile, RepositorySkills } from "./repository-skills";
+
+const work = temporaryDirectory("pi-legion-repository-skills");
+
+const base64 = (text: string): string => Buffer.from(text).toString("base64");
+
+const FILES: readonly RepositorySkillFile[] = [
+  {
+    path: ".omp/skills/filing/SKILL.md",
+    content: base64("# Filing\n\nFollow references/procedure.md.\n"),
+  },
+  {
+    path: ".omp/skills/filing/references/procedure.md",
+    content: base64("The procedure.\n"),
+  },
+  { path: ".claude/skills/review/SKILL.md", content: base64("# Review\n") },
+  {
+    path: ".claude/skills/review/scripts/check.sh",
+    content: base64("#!/bin/sh\n"),
+    executable: true,
+  },
+];
+
+test("each file is written at its path under the skill directory paths names, decoded, executable where git holds it so", () => {
+  const skills = new RepositorySkills(path.join(work, "write"));
+  try {
+    skills.write(FILES);
+    const [omp, claude] = skills.paths();
+    expect(skills.paths()).toHaveLength(2);
+    expect(omp?.endsWith(path.join(".omp", "skills"))).toBeTrue();
+    expect(claude?.endsWith(path.join(".claude", "skills"))).toBeTrue();
+    const root = path.dirname(path.dirname(omp ?? ""));
+    for (const file of FILES) {
+      const written = path.join(root, ...file.path.split("/"));
+      expect(readFileSync(written).toString("base64")).toBe(file.content);
+      expect((statSync(written).mode & 0o100) !== 0).toBe(file.executable === true);
+    }
+    // A skill's SKILL.md and the reference it names stand in one skill directory.
+    expect(existsSync(path.join(omp ?? "", "filing", "SKILL.md"))).toBeTrue();
+    expect(existsSync(path.join(omp ?? "", "filing", "references", "procedure.md"))).toBeTrue();
+  } finally {
+    skills.dispose();
+  }
+});
+
+test("only a skill directory that holds a file is named, and no file names none", () => {
+  const skills = new RepositorySkills(path.join(work, "one"));
+  try {
+    skills.write(FILES.filter((file) => file.path.startsWith(".claude/")));
+    expect(skills.paths()).toHaveLength(1);
+    expect(skills.paths()[0]?.endsWith(path.join(".claude", "skills"))).toBeTrue();
+    skills.write([]);
+    expect(skills.paths()).toEqual([]);
+  } finally {
+    skills.dispose();
+  }
+});
+
+test("a path under neither skill directory, or not in its clean form, is refused and nothing is written", () => {
+  const skills = new RepositorySkills(path.join(work, "refused"));
+  try {
+    skills.write(FILES.slice(0, 1));
+    const before = skills.paths();
+    for (const bad of [
+      "README.md",
+      ".omp/settings.json",
+      ".omp/skills",
+      ".omp/skills/../../outside.md",
+      "/.omp/skills/filing/SKILL.md",
+      ".omp/skills//filing/SKILL.md",
+      "./.omp/skills/filing/SKILL.md",
+    ]) {
+      expect(() => skills.write([...FILES, { path: bad, content: base64("x") }])).toThrow(
+        JSON.stringify(bad)
+      );
+      expect(skills.paths()).toEqual(before);
+    }
+  } finally {
+    skills.dispose();
+  }
+});
+
+test("a later write names its own directories, and dispose removes every directory a write made", () => {
+  const skills = new RepositorySkills(path.join(work, "dispose"));
+  skills.write(FILES);
+  const first = skills.paths();
+  skills.write(FILES.slice(0, 1));
+  const second = skills.paths();
+  expect(second).not.toEqual(first);
+  // The first write's files stay while a session offered them may still read them.
+  for (const dir of [...first, ...second]) expect(existsSync(dir)).toBeTrue();
+  skills.dispose();
+  for (const dir of [...first, ...second]) expect(existsSync(dir)).toBeFalse();
+  expect(skills.paths()).toEqual([]);
+});

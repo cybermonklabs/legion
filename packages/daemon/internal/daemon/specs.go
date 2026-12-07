@@ -181,15 +181,16 @@ type specs struct {
 	// start is refused (workspace.ProvisionReviewClone), on the daemon's host (ensureReviewClone)
 	// and in a pod's role-init alike. nil for a daemon with no workflow.
 	reviewHead func(ctx context.Context, issue string) (string, error)
-	// roleFile is the text of repo's role file for role, `.legion/roles/<role>.md`, at branch, ""
-	// where repo holds none (workflowRuntime.roleFiles.read), and controllerRoleFile the
-	// controller's, from the project's default repository at its default branch, "" for a project
-	// with no default repository (repositoryRoles.controller): what a launch under
-	// `role_profile: rebuilt` composes after Legion's role text (repositoryRole). Each answers a
+	// roleFile is the role a launch composes of repo's role file for role,
+	// `.legion/roles/<role>.md`, at branch, with no text where repo holds none
+	// (workflowRuntime.roleFiles.read), and controllerRoleFile the controller's, from the project's
+	// default repository at its default branch, with no text for a project with no default
+	// repository (repositoryRoles.controller): what a launch under `role_profile: rebuilt`
+	// composes with Legion's role text as the file's mode says (repositoryRole). Each answers a
 	// read that fails from the copy it last read, and fails only when it holds none, which fails
 	// the launch. Both nil for a daemon with no workflow, whose launches read none.
-	roleFile           func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (string, error)
-	controllerRoleFile func(ctx context.Context) (string, error)
+	roleFile           func(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error)
+	controllerRoleFile func(ctx context.Context) (prompts.RepositoryRole, error)
 }
 
 // rolePromptPath is where a claim's role prompt is kept for every launch of it.
@@ -213,9 +214,11 @@ func (s specs) ownersOf(role claim.Role) []string {
 // claim's unit was drawn into, each file read again first (copies), so a launch carries what the
 // operator's files hold now — and its repository with that repository's default branch, whose
 // workspace is on the daemon's host by then when the runtime leaves workspaces to the daemon
-// (ensureWorkspace). The controller's launch (controllerSpawnSpec) is its own. Both name the
-// backend the role runs on and are told its prompt part after the role's parts (launchBackend),
-// and then, under `role_profile: rebuilt`, the repository's role file (repositoryRole).
+// (ensureWorkspace). The controller's launch (controllerSpawnSpec) is its own. Under
+// `role_profile: rebuilt` each reads its repository's role file first (repositoryRole), whose mode
+// decides which of Legion's role text the launch keeps (rolePromptPaths, ControllerPromptPaths),
+// and whose text it composes after that. Both name the backend the role runs on and are told its
+// prompt part after the role's parts (launchBackend).
 // Plugins carries the plugin pair a stale-plugin relaunch installs (stalePluginInstall), set the
 // same way for both — the controller the daemon launches (`controller: daemon`) is covered like
 // any claim.
@@ -226,7 +229,7 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	var spec runtime.SpawnSpec
 	var err error
 	if c.Role == claim.RoleController {
-		spec, err = s.controllerSpawnSpec()
+		spec, err = s.controllerSpawnSpec(ctx, c)
 	} else {
 		spec, err = s.workerSpawnSpec(ctx, c)
 	}
@@ -248,39 +251,35 @@ func (s specs) SpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnS
 	if part != "" {
 		spec.Prompt.RolePromptPaths = append(spec.Prompt.RolePromptPaths, part)
 	}
-	if spec.Prompt.RepositoryRole, err = s.repositoryRole(ctx, c, spec.Repository, spec.DefaultBranch); err != nil {
-		return runtime.SpawnSpec{}, err
-	}
 	spec.Plugins = s.stalePluginInstall(c, spec.Backend)
 	return spec, nil
 }
 
-// repositoryRole is the text of the role file of c's repository that c's launch composes after
-// Legion's role text, the backend's part included (runtime.PromptParts.RepositoryRole), "" for none:
-// read only under `role_profile: rebuilt`, so a project with no setting keeps the roles it had, and
-// only for the roles that read one, Legion's six (claim.IsBuiltin; an architect's file is
+// repositoryRole is the role file of c's repository as c's launch composes it, with no text for
+// none: read only under `role_profile: rebuilt`, so a project with no setting keeps the roles it
+// had, and only for the roles that read one, Legion's six (claim.IsBuiltin; an architect's file is
 // `architect.md` for a tree's root and a child alike) and the controller. A role the deployment
 // defines and the sub-owner read none. A worker reads its issue's repository at the default branch
 // the issue's record names (repo and branch, the launch's own), never the issue's branch, so a
 // change cannot set the rules it is reviewed by, and a launch that works no repository reads none;
 // the controller reads its project's default repository (controllerRoleFile). A read that fails
 // with no copy kept fails the launch, naming its claim.
-func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, branch string) (string, error) {
+func (s specs) repositoryRole(ctx context.Context, c supervise.Claim, repo ghrepo.Repository, branch string) (prompts.RepositoryRole, error) {
 	if s.roleProfile != config.RoleProfileRebuilt {
-		return "", nil
+		return prompts.RepositoryRole{}, nil
 	}
-	var text string
+	var role prompts.RepositoryRole
 	var err error
 	switch {
 	case c.Role == claim.RoleController && s.controllerRoleFile != nil:
-		text, err = s.controllerRoleFile(ctx)
+		role, err = s.controllerRoleFile(ctx)
 	case claim.IsBuiltin(c.Role) && s.roleFile != nil && !repo.IsZero():
-		text, err = s.roleFile(ctx, repo, branch, c.Role)
+		role, err = s.roleFile(ctx, repo, branch, c.Role)
 	}
 	if err != nil {
-		return "", fmt.Errorf("the repository role file of %s: %w", c.Token, err)
+		return prompts.RepositoryRole{}, fmt.Errorf("the repository role file of %s: %w", c.Token, err)
 	}
-	return text, nil
+	return role, nil
 }
 
 // launchBackend is the backend role runs on (backend; Oh My Pi when nil) and the path of the
@@ -310,16 +309,14 @@ func (s specs) launchBackend(role claim.Role) (runtime.Backend, string, error) {
 // that may stamp an issue key into its commits too (issueTrailer), since it is the one that
 // works a repository. It looks the claim's role up in `roles` once (roleOf): a role the
 // deployment defines runs its prompt's copy and its model, and any other role, which `roles` never
-// names, has the zero role, whose model "" is the profile's own (runtime.SpawnSpec.Model).
+// names, has the zero role, whose model "" is the profile's own (runtime.SpawnSpec.Model). Its
+// repository's role file is read once the record names the repository, before its role text is
+// chosen, which the file's mode decides (rolePromptPaths).
 func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	var role config.Role
 	defined := false
 	if s.roleOf != nil {
 		role, defined = s.roleOf(c.Role)
-	}
-	promptPaths, err := s.rolePromptPaths(c, defined)
-	if err != nil {
-		return runtime.SpawnSpec{}, err
 	}
 	spec := runtime.SpawnSpec{
 		Env:     map[string]string{},
@@ -337,6 +334,14 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
 		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
+	}
+	repositoryRole, err := s.repositoryRole(ctx, c, spec.Repository, spec.DefaultBranch)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	promptPaths, err := s.rolePromptPaths(c, defined, repositoryRole.Mode)
+	if err != nil {
+		return runtime.SpawnSpec{}, err
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
 	if c.Role == claim.RoleReviewer && s.reviewHead != nil && !spec.Repository.IsZero() {
@@ -373,6 +378,7 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	}
 	spec.Prompt = runtime.PromptParts{
 		RolePromptPaths:            promptPaths,
+		RepositoryRole:             repositoryRole.Text,
 		Addressing:                 addressing,
 		DeploymentInstructionsPath: s.instructions,
 	}
@@ -679,12 +685,18 @@ func (s specs) stalePluginInstall(c supervise.Claim, backend runtime.Backend) *r
 // issue of one, and the controller runs in neither.
 //
 // The stall limits reach it from SpawnSpec, after the fork, as they reach a worker's launch
-// (stallLimitVariables).
-func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
+// (stallLimitVariables). Under `role_profile: rebuilt` it reads its project's default repository's
+// role file first (repositoryRole), whose mode decides which of Legion's controller text it keeps
+// (ControllerPromptPaths) and whose text follows that.
+func (s specs) controllerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.SpawnSpec, error) {
 	if s.prompts == nil {
 		return runtime.SpawnSpec{}, errors.New("the daemon prompt bundle was not constructed at boot")
 	}
-	paths, err := s.prompts.ControllerPromptPaths(true)
+	repositoryRole, err := s.repositoryRole(ctx, c, ghrepo.Repository{}, "")
+	if err != nil {
+		return runtime.SpawnSpec{}, err
+	}
+	paths, err := ControllerPromptPaths(s.prompts, true, repositoryRole.Mode)
 	if err != nil {
 		return runtime.SpawnSpec{}, err
 	}
@@ -700,16 +712,30 @@ func (s specs) controllerSpawnSpec() (runtime.SpawnSpec, error) {
 		Secrets: maps.Clone(s.secrets),
 		Prompt: runtime.PromptParts{
 			RolePromptPaths:            paths,
+			RepositoryRole:             repositoryRole.Text,
 			Addressing:                 addressing,
 			DeploymentInstructionsPath: s.instructions,
 		},
 	}, nil
 }
 
+// ControllerPromptPaths is the controller's role text for its launch, headless the daemon's own
+// and otherwise the operator's in a terminal, as its repository role file's mode says: Legion's
+// whole text under prompts.Overlay, and under prompts.Replace only its Working with Legion
+// section, which the file takes the rest's place of. `legion controller start` reads it too.
+func ControllerPromptPaths(composer *prompts.Composer, headless bool, mode prompts.RepositoryRoleMode) ([]string, error) {
+	if mode == prompts.Replace {
+		return composer.ControllerWorkingWithLegion(headless)
+	}
+	return composer.ControllerPromptPaths(headless)
+}
+
 // rolePromptPaths keeps an explicit operator prompt as a narrow test override. Deployment roles
 // and configured built-in step roles use the daemon's copy of the prompt file. Other roles use
-// their default composition.
-func (s specs) rolePromptPaths(c supervise.Claim, defined bool) ([]string, error) {
+// their default composition. A role of Legion's whose repository role file says `mode: replace`
+// keeps only its composition's Working with Legion section (prompts.Composer.WorkingWithLegion),
+// configured or not: the file takes the place of the job text, `role_prompt_files`' included.
+func (s specs) rolePromptPaths(c supervise.Claim, defined bool, mode prompts.RepositoryRoleMode) ([]string, error) {
 	override := rolePromptPath(s.stateDir, c.Token)
 	if _, err := os.Stat(override); err == nil {
 		return []string{override}, nil
@@ -722,10 +748,13 @@ func (s specs) rolePromptPaths(c supervise.Claim, defined bool) ([]string, error
 	if defined {
 		return s.prompts.ComposeStep(config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
 	}
-	if _, configured := s.rolePromptFiles[c.Role]; configured {
+	compose := s.prompts.Compose
+	if mode == prompts.Replace {
+		compose = s.prompts.WorkingWithLegion
+	} else if _, configured := s.rolePromptFiles[c.Role]; configured {
 		return s.prompts.ComposeStepWithPrompt(c.Role, config.RolePromptCopy(s.stateDir, c.Role)).RolePromptPaths, nil
 	}
-	parts, err := s.prompts.Compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
+	parts, err := compose(c.Role, claim.IsTreeRoot(c.Issue, c.Tree))
 	if err != nil {
 		return nil, err
 	}

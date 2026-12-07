@@ -29,6 +29,7 @@ outside a Legion pane or the operator's controller its entry does nothing.
 - Both plugins release from one commit, with one version, and the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose interface versions differ.
 
 - The skills a Legion session gets follow `LEGION_ROLE_PROFILE`, which the daemon sends at launch: `rebuilt` gives the role's row of `packages/pi-shared/src/role-skills.json`, and omission or `legacy` gives the legacy catalog.
+  The controller the daemon launches also gets the skills of its project's default repository, which its registration carries because it works no checkout where Oh My Pi would find them: `src/repository-skills.ts` writes them into a private directory, and `resources_discover` returns its `.omp/skills` and `.claude/skills` beside the role's row.
 
 - Legion's role prompts name the task agents of `agents/` and the Legion skills; `skills/AGENTS.md`, "Links and names", says how a prompt names them, which the daemon's boot gate checks.
 

@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -173,10 +174,11 @@ type controllerDaemonOptions struct {
 	// stateStatus, set, replaces GET /legion/v1/state's HTTP status (for a transient failure, e.g.
 	// 503), leaving rawStateBody (or the real handler's own body) as the body.
 	stateStatus int
-	// roleProfile is the project's role_profile, and controllerRoleFile the daemon's read of the
-	// controller's repository role file (api.Options.ControllerRoleFile), nil for none.
-	roleProfile        config.RoleProfile
-	controllerRoleFile func(ctx context.Context) (string, error)
+	// roleProfile is the project's role_profile, and controllerRepository the daemon's read of the
+	// controller's repository role file and its repository's skills
+	// (api.Options.ControllerRepository), nil for none.
+	roleProfile          config.RoleProfile
+	controllerRepository func(ctx context.Context) (api.ControllerRepository, error)
 }
 
 // servesOneOf is the `served` predicate of a daemon serving repos (api.Options.Served): whether
@@ -265,7 +267,7 @@ func newControllerDaemonWithOptions(t *testing.T, opts controllerDaemonOptions) 
 	handler := api.NewServer("127.0.0.1", 0, api.Options{
 		Project: controllerProject, OperatorToken: controllerOperatorToken, Controller: d.controller,
 		Steps: opts.steps, WatchedWorkflows: opts.watched, Dispatch: d.dispatch, Log: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		RoleProfile: opts.roleProfile, ControllerRoleFile: opts.controllerRoleFile,
+		RoleProfile: opts.roleProfile, ControllerRepository: opts.controllerRepository,
 		Tokens: opts.tokens, Served: servesOneOf(opts.repos), RepositoryRenames: opts.renames,
 		State: fixedStateSource{repositories: opts.repositories}, StateTransactions: fixedStateTransactions{},
 	}).Handler
@@ -984,33 +986,94 @@ func TestControllerStartTellsTheControllerTheDaemonsGatedSteps(t *testing.T) {
 }
 
 // The operator's controller starts with the repository role file the daemon answers under
-// `role_profile: rebuilt`, after its role text and before its addressing, as the controller the
-// daemon launches does. An answer that carries none, as a daemon on the legacy profile and one
-// from before the field answer, adds no repository part to the prompt.
+// `role_profile: rebuilt`, its front matter left out, after its role text and before its
+// addressing, as the controller the daemon launches does: Legion's whole controller text where the
+// file's mode is overlay, and only its Working with Legion section where it is replace. The skills
+// the daemon answers are written into the controller's working directory where its Oh My Pi finds
+// a repository's, each reference file beside its SKILL.md and a script git holds executable left
+// executable, and a skill an earlier start wrote that the repository no longer holds is gone. An
+// answer that carries none, as a daemon on the legacy profile and one from before the field
+// answer, adds no repository part to the prompt.
 func TestControllerStartComposesTheRepositoryRoleFileTheDaemonAnswers(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (newControllerStart); it sets the package variable stdinIsTerminal (newControllerStart).
 	steps := config.DesignGateRootIssues.Steps()
-	t.Run("a daemon that answers the file", func(t *testing.T) {
-		d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: steps, roleProfile: config.RoleProfileRebuilt,
-			controllerRoleFile: func(context.Context) (string, error) { return "the controller's repository file\n", nil }})
-		c := newControllerStart(t, d, controllerOptions{})
-		if code, _, errb := c.run(); code != 0 {
-			t.Fatalf("legion controller start = %d, stderr %q", code, errb)
-		}
-		// A rebuilt controller's Oh My Pi is given its agent catalog before its prompt file, so
-		// systemPrompt's argv check does not hold: the copy the recording Oh My Pi made is read.
-		held, err := os.ReadFile(filepath.Join(c.record, "system-prompt"))
-		if err != nil {
-			t.Fatalf("read the prompt Oh My Pi was started with: %v", err)
-		}
-		prompt := string(held)
-		preamble, at := strings.Index(prompt, runtime.RepositoryRolePreamble), strings.Index(prompt, "the controller's repository file")
-		addressing := strings.LastIndex(prompt, daemon.DesignGateFragment(steps))
-		if preamble <= 0 || at <= preamble || addressing <= at {
-			t.Fatalf("Oh My Pi's system prompt holds the repository part at %d, the file at %d and the addressing at %d; want the part after the role text, then the file, then the addressing",
-				preamble, at, addressing)
-		}
-	})
+	composer, err := prompts.New(t.TempDir(), config.RoleProfileRebuilt)
+	if err != nil {
+		t.Fatalf("compose the rebuilt prompts: %v", err)
+	}
+	skills := []api.RepositorySkillFile{
+		{Path: ".omp/skills/filing/SKILL.md", Content: []byte("# Filing\n\nFollow references/procedure.md.\n")},
+		{Path: ".omp/skills/filing/references/procedure.md", Content: []byte("The procedure.\n")},
+		{Path: ".claude/skills/review/scripts/check.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
+	}
+	for _, tc := range []struct {
+		mode string
+		role func(headless bool) ([]string, error)
+	}{
+		{"overlay", composer.ControllerPromptPaths},
+		{"replace", composer.ControllerWorkingWithLegion},
+	} {
+		t.Run("a daemon that answers a file whose mode is "+tc.mode, func(t *testing.T) {
+			file := "---\nmode: " + tc.mode + "\n---\nthe controller's repository file\n"
+			d := newControllerDaemonWithOptions(t, controllerDaemonOptions{steps: steps, roleProfile: config.RoleProfileRebuilt,
+				controllerRepository: func(context.Context) (api.ControllerRepository, error) {
+					return api.ControllerRepository{Role: file, Skills: skills}, nil
+				}})
+			c := newControllerStart(t, d, controllerOptions{})
+			workDir := filepath.Join(c.defaultDir, "controller")
+			stale := filepath.Join(workDir, ".omp", "skills", "gone", "SKILL.md")
+			if err := os.MkdirAll(filepath.Dir(stale), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(stale, []byte("# Gone\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if code, _, errb := c.run(); code != 0 {
+				t.Fatalf("legion controller start = %d, stderr %q", code, errb)
+			}
+			// A rebuilt controller's Oh My Pi is given its agent catalog before its prompt file, so
+			// systemPrompt's argv check does not hold: the copy the recording Oh My Pi made is read.
+			held, err := os.ReadFile(filepath.Join(c.record, "system-prompt"))
+			if err != nil {
+				t.Fatalf("read the prompt Oh My Pi was started with: %v", err)
+			}
+			prompt := string(held)
+			paths, err := tc.role(false)
+			if err != nil || len(paths) != 1 {
+				t.Fatalf("the controller's role text under %s = %q, %v", tc.mode, paths, err)
+			}
+			role, err := os.ReadFile(paths[0])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.HasPrefix(prompt, strings.TrimRight(string(role), "\n")+"\n\n") {
+				t.Fatalf("Oh My Pi's system prompt = %q; want it to open with the controller's role text the mode %s keeps, %q", prompt, tc.mode, role)
+			}
+			if strings.Contains(prompt, "mode: "+tc.mode) {
+				t.Fatalf("Oh My Pi's system prompt = %q; want no front matter in it", prompt)
+			}
+			preamble, at := strings.Index(prompt, runtime.RepositoryRolePreamble), strings.Index(prompt, "the controller's repository file")
+			addressing := strings.LastIndex(prompt, daemon.DesignGateFragment(steps))
+			if preamble <= 0 || at <= preamble || addressing <= at {
+				t.Fatalf("Oh My Pi's system prompt holds the repository part at %d, the file at %d and the addressing at %d; want the part after the role text, then the file, then the addressing",
+					preamble, at, addressing)
+			}
+			for _, skill := range skills {
+				written := filepath.Join(workDir, filepath.FromSlash(skill.Path))
+				content, err := os.ReadFile(written)
+				if err != nil || !bytes.Equal(content, skill.Content) {
+					t.Errorf("the controller's directory holds %s as %q, %v; want %q", skill.Path, content, err, skill.Content)
+					continue
+				}
+				if info, err := os.Stat(written); err != nil || (info.Mode()&0o100 != 0) != skill.Executable {
+					t.Errorf("%s is written %v, %v; want it executable %t, as git holds it", skill.Path, info.Mode(), err, skill.Executable)
+				}
+			}
+			if _, err := os.Stat(stale); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("the skill an earlier start wrote stands (%v), want it gone", err)
+			}
+		})
+	}
 	t.Run("a daemon that answers none", func(t *testing.T) {
 		c := newControllerStart(t, newControllerDaemonGated(t, steps), controllerOptions{})
 		if code, _, errb := c.run(); code != 0 {

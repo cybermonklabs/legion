@@ -22,6 +22,7 @@ The manifest names its skill directory under `legion.skills`, not `omp.skills`, 
 The `resources_discover` hook gives each session the skills of its profile, as one directory of links (`src/role-skills.ts`, `sessionSkills`).
 Under `rebuilt`, this plugin supplies the role's row of `role-skills.json` through `src/role-skills.ts`, `sessionSkills`.
 Skills from the repository, deployment and Envoy plugin remain visible beside that row.
+The controller the daemon launches works no checkout, so its registration carries its default repository's skills, and the hook also returns their `.omp/skills` and `.claude/skills`, which `src/repository-skills.ts` writes into a private directory.
 The plugin pins and bundles `superpowers` and `compound-engineering` (`dependencies`, `bundledDependencies`), and runs no extension or start text of either.
 A role the deployment defines gets the implementer's Legion skills alone.
 A rebuilt launch adds `profiles/rebuilt` as an agent-only extension root before the plugin, so its agents replace those of the same name.

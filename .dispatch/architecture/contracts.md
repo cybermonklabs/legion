@@ -49,7 +49,8 @@ It is one of `POSSIBLY_DELIVERED_CAUSES`, beside it there, the list the dashboar
 `src/legion-api.ts`'s `legionIssue` is a `z.object`, which strips a key it does not name rather than refusing the body, so a field the mirror lacks costs a reader that field and nothing else; the state's memory fields are mirrored there all the same: `memoryGroup` (`memory` or `none`), `memoryDrawMode` (`off`, `on` or `random`) and `memoryDrawnAt`, each optional and absent together while nothing has drawn for the issue's tree (daemon API contract 49). The `memory` block a project's settings carry needs no schema change, since `legionSettings` stays loose, and the `fixtures/daemon-api/` goldens carry both.
 
 `src/legion-api.ts`'s `legionClaimView` and `LegionOperatorClaimResponse` carry the optional `launchProfile`, the profile of the claim's launch (daemon API entry `20261205232616`).
-`LegionControllerSecretResponse` carries the optional `roleProfile`, `legacy` or `rebuilt`, and `repositoryRole`, the text of the controller's repository role file.
+`LegionControllerSecretResponse` carries the optional `roleProfile`, `legacy` or `rebuilt`, `repositoryRole`, the text of the controller's repository role file, front matter included, and `repositorySkills`, the files of its repository's skills, each a `path`, a base64 `content` and an optional `executable`.
+`LegionControllerRegisterResponse` carries the same optional `repositorySkills` for the daemon's own controller, which pi-legion's `repository-skills.ts` writes and offers the session.
 `LegionControllerNoticeRequest` and `LegionControllerNoticeResponse` are the controller's read-back of a daemon notice by its outbox key (`POST /legion/v1/controller/notice`).
 `LegionEscalateRequest` is the body of `POST /legion/v1/escalations`: `grantId`, `requestId`, a UUID, and `reason`.
 `LegionStallStoppedRequest` is the body of `POST /legion/v1/stall/stopped`.

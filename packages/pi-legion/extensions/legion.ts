@@ -92,6 +92,7 @@ import {
 import { createControllerSession } from "../src/controller-session";
 import { ompHostStop } from "../src/host-stop";
 import { createModelFallback } from "../src/model-fallback";
+import { RepositorySkills } from "../src/repository-skills";
 import { SkillCollections, sessionSkills } from "../src/role-skills";
 import { applySessionTitle, legionSessionTitle } from "../src/session-title";
 import { controllerProcess, daemonLaunchedController } from "../src/slack-channels";
@@ -125,6 +126,12 @@ const PLUGIN_CONTRACT = daemonContract(pkg, import.meta.dir);
 // (`<pkg>/dist/legion.js` packed, `<pkg>/extensions/legion.ts` in the repository).
 const skillCollections = new SkillCollections(path.resolve(import.meta.dir, ".."));
 process.once("exit", () => skillCollections.dispose());
+
+// The skills of the project's default repository the daemon's own controller is given at its
+// registration (src/repository-skills.ts), which the controller's session offers beside its row,
+// since it works no checkout where Oh My Pi would find them; removed as the process exits.
+const repositorySkills = new RepositorySkills();
+process.once("exit", () => repositorySkills.dispose());
 
 // Fatal bootstrap failures call this instead of `process.exit` directly, so a
 // test can substitute a throwing stand-in without killing the test runner. The stall watch's
@@ -238,8 +245,10 @@ export default function legionExtension(pi: PiApi): void {
   pi.on("resources_discover", async () => {
     await applyAgentProfile();
     try {
-      const { key, skills } = sessionSkills(classifySession(process.env));
-      return { skillPaths: [skillCollections.collection(key, skills)] };
+      const kind = classifySession(process.env);
+      const { key, skills } = sessionSkills(kind);
+      const repository = kind.kind === "controller" ? repositorySkills.paths() : [];
+      return { skillPaths: [skillCollections.collection(key, skills), ...repository] };
     } catch (error) {
       logger.error("Legion gives this session none of its role's skills", {
         error: messageFor(error),
@@ -561,6 +570,17 @@ export default function legionExtension(pi: PiApi): void {
     pi,
     exitProcess: (code) => exitProcess(code),
     hostStop: ompHostStop,
+    // A file the daemon answered at a path no skill has is the daemon's defect: the controller
+    // goes on with none of its repository's skills, and the log says why.
+    repositorySkills: (files) => {
+      try {
+        repositorySkills.write(files);
+      } catch (error) {
+        logger.error("Legion gives the controller none of its repository's skills", {
+          error: messageFor(error),
+        });
+      }
+    },
   });
 
   /** A Dispatch client of the session's own Dispatch, as pi-envoy's session reads it (Oh My Pi's

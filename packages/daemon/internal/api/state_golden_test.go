@@ -695,8 +695,8 @@ var goldenWatchedWorkflows = []WatchedWorkflow{
 
 // What `legion controller start` fetches with the operator's bearer: the capability, the
 // design-gate steps the deployment gates, in the order it gates them, the project's watched
-// workflows, and the controller's repository role file, which only a project on the rebuilt role
-// profile whose default repository holds one is answered.
+// workflows, and the controller's repository role file and its repository's skills, which only a
+// project on the rebuilt role profile whose default repository holds them is answered.
 func TestControllerSecretResponseGolden(t *testing.T) {
 	golden(t, "controller-secret.json", ControllerSecretResponse{
 		Secret:           "Q2FwYWJpbGl0eUZvclRoZUNvbnRyb2xsZXI",
@@ -704,7 +704,15 @@ func TestControllerSecretResponseGolden(t *testing.T) {
 		WatchedWorkflows: goldenWatchedWorkflows,
 		RoleProfile:      config.RoleProfileRebuilt.Word(),
 		RepositoryRole:   "# Controller\n\nAnswer each request in its thread.\n",
+		RepositorySkills: goldenRepositorySkills,
 	})
+}
+
+// goldenRepositorySkills are the skill files of the default repository the controller goldens
+// carry: one skill of its `.omp/skills/`, its SKILL.md and a script git holds executable.
+var goldenRepositorySkills = []RepositorySkillFile{
+	{Path: ".omp/skills/filing/SKILL.md", Content: []byte("# Filing\n\nRun scripts/file.sh.\n")},
+	{Path: ".omp/skills/filing/scripts/file.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
 }
 
 // What `legion controller start` fetches for the review App's read-only tokens, one per owner,

@@ -2456,6 +2456,15 @@ const legionWatchedWorkflow = z.object({
   events: z.array(nonEmptyString).min(1),
 });
 
+/** One file of a skill of the controller's project's default repository (`api.RepositorySkillFile`,
+ * contract entry 20261205222410): its path in that repository, under `.omp/skills/` or
+ * `.claude/skills/`, its bytes in base64, and whether git holds it executable. */
+const legionRepositorySkillFile = z.object({
+  path: nonEmptyString,
+  content: z.string(),
+  executable: z.boolean().optional(),
+});
+
 /** `api.ControllerRegisterResponse`, for a session that registered as the project's controller
  * (the `bootToken` of `POST /legion/v1/claims/register` is the secret `legion controller start`
  * fetched, or a daemon-launched controller's own boot token): the project's controller role token,
@@ -2466,7 +2475,10 @@ const legionWatchedWorkflow = z.object({
  * `previous_session_id` in its Envoy role claim. `watchedWorkflows` (contract entry
  * 20261127193422) is the project's watched workflows, whose default-branch topics the plugin
  * subscribes once its claim is done: absent for a project that watches none, and from a daemon
- * before the entry, which reads as none. */
+ * before the entry, which reads as none. `repositorySkills` (contract entry 20261205222410) is the
+ * files of the default repository's skills the daemon read with its own controller's repository
+ * role file, which the plugin writes where it offers the session its skills; only the daemon's
+ * own controller under `role_profile: rebuilt` is answered them, and its absence reads as none. */
 export const LegionControllerRegisterResponse = z.object({
   claimToken: nonEmptyString,
   role: z.literal("controller").optional(),
@@ -2474,6 +2486,7 @@ export const LegionControllerRegisterResponse = z.object({
   secret: nonEmptyString,
   replaces: nonEmptyString.optional(),
   watchedWorkflows: z.array(legionWatchedWorkflow).optional(),
+  repositorySkills: z.array(legionRepositorySkillFile).optional(),
 });
 
 export type LegionControllerRegistration = z.output<typeof LegionControllerRegisterResponse>;
@@ -2484,13 +2497,15 @@ export type LegionControllerRegistration = z.output<typeof LegionControllerRegis
  * controller (contract 55), and the project's watched workflows, which it tells the controller in
  * the same prompt (contract entry 20261127193422). Each list is empty for a deployment that names
  * none and is never absent. `repositoryRole` is the text of the controller's repository role file,
- * `.legion/roles/controller.md` of the project's default repository, under `role_profile:
- * rebuilt` (contract entry 20261205222410); it is absent where there is none and on an older
- * daemon, and either reads as no file. The CLI reads it; the plugin never does. */
+ * `.legion/roles/controller.md` of the project's default repository, front matter included, under
+ * `role_profile: rebuilt` (contract entry 20261205222410), and `repositorySkills` the files of
+ * that repository's skills at the same commit; each is absent where there is none and on an older
+ * daemon, and reads as none. The CLI reads them; the plugin never does. */
 export const LegionControllerSecretResponse = z.object({
   secret: nonEmptyString,
   roleProfile: z.enum(["legacy", "rebuilt"]).optional(),
   repositoryRole: z.string().optional(),
+  repositorySkills: z.array(legionRepositorySkillFile).optional(),
   designGateSteps: z.array(legionDesignStep),
   watchedWorkflows: z.array(legionWatchedWorkflow),
 });
@@ -3684,7 +3699,9 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
   // `controller-session.ts` checks the controller's claim token, mints every controller grant
   // with the secret, names `replaces` in the role claim, sends the generation on
   // `claims/ready`, and subscribes each watched workflow's default-branch topic for each of its
-  // events, built from its owner, repository and workflow file.
+  // events, built from its owner, repository and workflow file. The daemon's own controller hands
+  // each repository skill file to `repository-skills.ts`, which writes its content at its path,
+  // executable where it says so (contract entry 20261205222410).
   LegionControllerRegisterResponse: [
     "claimToken",
     "generation",
@@ -3695,6 +3712,10 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "watchedWorkflows[].repo",
     "watchedWorkflows[].workflow",
     "watchedWorkflows[].events",
+    "repositorySkills",
+    "repositorySkills[].path",
+    "repositorySkills[].content",
+    "repositorySkills[].executable",
   ],
   LegionGrantResponse: ["grantId"],
   // `controller-notice-reader.ts` hands the notice it read back to pi-envoy, which shows the

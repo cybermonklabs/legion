@@ -5296,6 +5296,33 @@ test("LegionControllerSecretResponse reads repositoryRole, and an answer without
   const { repositoryRole: _role, ...before } = secret;
   expect(LegionControllerSecretResponse.parse(before).repositoryRole).toBeUndefined();
 });
+// Contract entry 20261205222410: the secret's answer carries the skill files of the controller's
+// default repository beside its role file, as the golden does, and so may the registration of the
+// daemon's own controller. Each file names its path and its base64 content, and may say it is
+// executable; one without a path is refused, since the plugin writes each file at its path. An
+// answer without the key, which a repository with no skill and a daemon before the entry write,
+// reads as none.
+test("both controller answers read repositorySkills, and an answer without it as none", () => {
+  const secret = fixture("controller-secret.json") as Record<string, unknown>;
+  const skills = LegionControllerSecretResponse.parse(secret).repositorySkills;
+  expect(skills?.length).toBeGreaterThan(0);
+  expect(skills?.some((file) => file.executable === true)).toBeTrue();
+  const { repositorySkills: _skills, ...before } = secret;
+  expect(LegionControllerSecretResponse.parse(before).repositorySkills).toBeUndefined();
+
+  const registration = fixture("register-controller.json") as Record<string, unknown>;
+  expect(LegionControllerRegisterResponse.parse(registration).repositorySkills).toBeUndefined();
+  expect(
+    LegionControllerRegisterResponse.parse({ ...registration, repositorySkills: skills })
+      .repositorySkills
+  ).toEqual(skills);
+  const [first] = skills ?? [];
+  const { path: _path, ...pathless } = first ?? { path: "", content: "" };
+  expect(
+    LegionControllerRegisterResponse.safeParse({ ...registration, repositorySkills: [pathless] })
+      .success
+  ).toBeFalse();
+});
 // The owner-acts-task contract entry: sign_off, retry_or_escalate and request_backward_move take
 // an optional non-empty `task` naming the task of the issue's plan the act is of; a request with
 // no `task` is the request of the release before, and an empty string is refused.

@@ -1,24 +1,30 @@
 ## In cybermonklabs/legion
 
-- **The architecture sources** are the root `ARCHITECTURE.md`, each affected package's `ARCHITECTURE.md`, their `.dispatch/architecture/<id>.md` notes, The Spec and `STRATEGY.md`.
-  Give these sources to the fresh reader of a spec and to `plan-reviewer` for a plan.
-  When a design changes architecture or a principle, require the affected `ARCHITECTURE.md` update in the spec.
+| Kind of issue | Invoke |
+| --- | --- |
+| A change to the daemon, Envoy, Dispatch, a plugin or a script | `skill://brainstorming` for the spec, then `skill://writing-plans` for the plan |
+| A change to a role prompt, a skill or a task agent | `skill://brainstorming`, and name `skill://writing-skills` on each task that writes the text |
+| A change to what Legion and Dispatch are for (`STRATEGY.md`) | `skill://ce-strategy` |
+| A tree whose work stops converging | `skill://legion-stalled-work` |
+| An acceptance | `skill://legion-pr-state` |
+
+- **The architecture sources** are the root `ARCHITECTURE.md`, the `ARCHITECTURE.md` of each package that the design touches, their `.dispatch/architecture/<id>.md` notes, the spec and `STRATEGY.md`.
+  Give them to the fresh reader of a spec and to `plan-reviewer` for a plan.
 
 - **The architecture records.**
-  When a component's responsibilities or dependencies change, update its package's `ARCHITECTURE.md` and `.dispatch/architecture/<id>.md` note.
-  Make both updates in the same pull request.
+  When a design changes a component's responsibilities or dependencies, the spec requires the update of its package's `ARCHITECTURE.md` and of its `.dispatch/architecture/<id>.md` note, both in the same pull request.
+  When it changes a principle, the spec requires the update of the root `ARCHITECTURE.md`.
 
-- **The guides of this repository.**
-  `AGENTS.md` lists the guides and the packages that have their own `AGENTS.md`.
-  `CONTRIBUTING.md` holds the pull request process.
-  `docs/testing.md` holds the rules of its tests.
+- **A change to the daemon API** (`packages/daemon/internal/api`) needs a contract entry: the spec names it, and the plan gives it a task.
 
-- **A check that CI proves.**
-  `CONTRIBUTING.md` says which job runs a suite, and in which lane.
-  `.github/ci-notes/ci.md`, "Which lane a job runs in: the pull request or the merge queue", gives each job's lane.
+- **A check that CI proves** names the CI job that runs it.
+  A pull request runs the fast checks, and the merge queue runs a slow suite when the queue's generator selects it.
   A slow suite runs on a pull request only under its `lane:<output>` label.
 
 - **A live proof of a launch, a pod or the daemon's run** is a script of `scripts/e2e/`.
-  `scripts/e2e/README.md` says how each runs, and which ones run only on a hosted runner.
+  Some of these scripts run only on a hosted runner.
 
-- **A base merge across a structural move** follows `tools/moves/README.md`, "Carry a branch across the moves".
+- **This repository is public.**
+  No spec or plan names the private infrastructure that Legion deploys into: use placeholders.
+
+- **A base merge across a structural move** uses `legion-carry` (`tools/moves/`).

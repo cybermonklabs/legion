@@ -12,11 +12,13 @@ import (
 
 	"github.com/sjawhar/envoy/githubrate"
 
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 )
 
 // repositoryRolePath is where a repository keeps its role file for role, `.legion/roles/<role>.md`:
@@ -26,26 +28,30 @@ func repositoryRolePath(role claim.Role) string {
 }
 
 // repositoryRoles reads a repository's role file (repositoryRolePath), which a launch under
-// `role_profile: rebuilt` composes after Legion's own role text (specs.repositoryRole,
-// runtime.PromptParts.RepositoryRole): a worker's from its issue's repository at the default
-// branch the issue's record names (read), and the controller's from its project's default
-// repository at that repository's default branch (controller). Each read asks GitHub, as the
-// implement App with a read token for the owner GitHub holds the repository under now
-// (repositories.serving), first for the commit the branch stands at (/git/ref/heads/<branch>), and
-// then for the file's own bytes at that commit (githubrest.Client.GetRaw), never at the branch,
-// which could move between the two reads; a 404 is no file, and adds nothing. It is never read at
-// an issue's branch, so a change cannot set the rules it is reviewed by. Each read GitHub answers
-// logs one INFO line naming the repository, the role, the path and the commit, so what a launch
-// was given can be told from the log.
+// `role_profile: rebuilt` composes with Legion's own role text as the file's front matter says
+// (prompts.ParseRepositoryRole; specs.repositoryRole, runtime.PromptParts.RepositoryRole): a
+// worker's from its issue's repository at the default branch the issue's record names (read), and
+// the controller's from its project's default repository at that repository's default branch
+// (controller), with the skills that repository holds for an agent's harness at the same commit
+// (repositorySkillDirs), since the controller works no checkout to find them in. Each read asks
+// GitHub, as the implement App with a read token for the owner GitHub holds the repository under
+// now (repositories.serving), first for the commit the branch stands at
+// (/git/ref/heads/<branch>), and then for the file's own bytes at that commit
+// (githubrest.Client.GetRaw), never at the branch, which could move between the two reads; a 404
+// is no file, and adds nothing. It is never read at an issue's branch, so a change cannot set the
+// rules it is reviewed by. Each read GitHub answers logs one INFO line naming the repository, the
+// role, the path and the commit, so what a launch was given can be told from the log.
 //
 // Every answer GitHub gives is kept, in memory, as the last good copy of that repository's file
-// for that role, with the commit it was read at, a missing file's among them. A read that fails
-// in any other way — the mint, either call, GitHub's refusal or its rate limit — is answered from
-// that copy, and the daemon logs one WARN naming the repository, the role, the path, the copy's
-// commit and the error, as it does for an instructions file that no longer reads
-// (instructionsCopies.refresh). With no copy kept the read fails, naming the repository and the
-// role, and so does the launch, which the supervisor retries after its backoff. A read whose
-// context ended is that end and never a fallback.
+// for that role, with the commit it was read at, a missing file's among them, and the controller's
+// with its skills. A read that fails in any other way — the mint, any call, GitHub's refusal or its
+// rate limit — is answered from that copy, and the daemon logs one WARN naming the repository, the
+// role, the path, the copy's commit and the error, as it does for an instructions file that no
+// longer reads (instructionsCopies.refresh). So is a file GitHub answered whose front matter
+// prompts.ParseRepositoryRole refuses, such as one naming a mode that is neither overlay nor
+// replace: no launch reads a file as other than its writer meant. With no copy kept the read
+// fails, naming the repository and the role, and so does the launch, which the supervisor retries
+// after its backoff. A read whose context ended is that end and never a fallback.
 type repositoryRoles struct {
 	tokens    appauth.Tokens
 	repos     *repositories
@@ -64,18 +70,29 @@ type repositoryRoles struct {
 	kept map[string]roleFile
 }
 
-// roleFile is one answer for a repository's role file: its text, "" for a file GitHub answered
-// 404 for, and the commit of the branch it was read at, "" for the answer of a project with no
-// default repository, which read nothing.
+// roleFile is one answer for a repository's role file: its text, front matter included, "" for a
+// file GitHub answered 404 for; the role a launch composes of it (prompts.ParseRepositoryRole); the
+// commit of the branch it was read at, "" for the answer of a project with no default repository,
+// which read nothing; and, for the controller's alone, the files of its repository's skill
+// directories at that commit, with each blob it read by its sha, which a later read of the same
+// blob takes rather than asking GitHub again.
 type roleFile struct {
 	text   string
+	role   prompts.RepositoryRole
 	commit string
+	skills []api.RepositorySkillFile
+	blobs  map[string][]byte
 }
 
-// controllerRoleKey keeps the controller's last answer (repositoryRoles.controller): the reads of
-// its project's default repository and that repository's default branch come before any read of a
-// file, so the copy a failure of one of those falls back to is not one repository's.
+// controllerRoleKey keeps the controller's last answer (repositoryRoles.controllerFile): the reads
+// of its project's default repository and that repository's default branch come before any read
+// of a file, so the copy a failure of one of those falls back to is not one repository's.
 const controllerRoleKey = "the controller"
+
+// repositorySkillDirs are the directories under which a repository keeps its skills for an
+// agent's harness, each in its `skills/`: Oh My Pi's and Claude Code's, where a role on a checkout
+// finds them.
+var repositorySkillDirs = [...]string{".omp", ".claude"}
 
 // newRepositoryRoles is the reader of role files under githubAPI, GitHub's REST root ("" is
 // https://api.github.com), minting through tokens for the repository repos serves each one under,
@@ -92,23 +109,24 @@ func roleFileKey(repo ghrepo.Repository, role claim.Role) string {
 	return strings.ToLower(repo.String()) + " " + string(role)
 }
 
-// read is repo's role file for role at the commit branch stands at: specs.roleFile, at a worker's
-// launch, given the issue's repository and the default branch its record names.
-func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (string, error) {
+// read is the role a launch composes of repo's role file for role at the commit branch stands at:
+// specs.roleFile, at a worker's launch, given the issue's repository and the default branch its
+// record names.
+func (r *repositoryRoles) read(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error) {
 	file, err := r.readFile(ctx, repo, branch, role)
-	return file.text, err
+	return file.role, err
 }
 
 // readFile is read's answer with the commit it was read at: GitHub's, logged and kept, or the copy
 // kept from an earlier read where GitHub's read fails (fallBack).
 func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
 	key := roleFileKey(repo, role)
-	file, err := r.fetch(ctx, repo, branch, role)
+	file, err := r.fetch(ctx, repo, branch, role, r.keptFile(key).blobs)
 	switch {
 	case err == nil:
 		r.keep(key, file)
 		r.log.Info("legion launch reads the repository role file at the commit its default branch stands at",
-			"repo", repo.String(), "role", role, "path", repositoryRolePath(role), "commit", file.commit)
+			"repo", repo.String(), "role", role, "path", repositoryRolePath(role), "commit", file.commit, "skillFiles", len(file.skills))
 		return file, nil
 	case ctx.Err() != nil:
 		return roleFile{}, err
@@ -116,31 +134,51 @@ func (r *repositoryRoles) readFile(ctx context.Context, repo ghrepo.Repository, 
 	return r.fallBack(key, repo.String(), role, err)
 }
 
-// controller is the controller's role file: specs.controllerRoleFile, and the controller secret's
-// answer to `legion controller start` (api.Options.ControllerRoleFile). It is the file of the
+// controller is the role the controller composes of its role file: specs.controllerRoleFile
+// (controllerFile).
+func (r *repositoryRoles) controller(ctx context.Context) (prompts.RepositoryRole, error) {
+	file, err := r.controllerFile(ctx)
+	return file.role, err
+}
+
+// controllerRepository is the controller's role file, front matter included, and its repository's
+// skills (controllerFile): the controller secret's answer to `legion controller start`
+// (api.Options.ControllerRepository).
+func (r *repositoryRoles) controllerRepository(ctx context.Context) (api.ControllerRepository, error) {
+	file, err := r.controllerFile(ctx)
+	return api.ControllerRepository{Role: file.text, Skills: file.skills}, err
+}
+
+// controllerSkills are the skills of the controller's last answer (controllerFile), with no read of
+// GitHub: what the registration of the daemon's own controller answers
+// (api.Options.ControllerSkills), its launch having read them with its role file.
+func (r *repositoryRoles) controllerSkills() []api.RepositorySkillFile {
+	return r.keptFile(controllerRoleKey).skills
+}
+
+// controllerFile is the controller's role file and its repository's skills. They are those of the
 // project's default repository as Dispatch lists it, at the commit that repository's default
-// branch as GitHub names it (defaultBranches.Named) stands at, and "" for a project with no
+// branch as GitHub names it (defaultBranches.Named) stands at, and none for a project with no
 // default repository, which reads nothing of GitHub. A failed read of Dispatch's list or of the
-// default branch is answered from the controller's last answer, as read answers a failed read of
-// a file.
-func (r *repositoryRoles) controller(ctx context.Context) (string, error) {
+// default branch is answered from the controller's last answer, as readFile answers a failed read
+// of a file.
+func (r *repositoryRoles) controllerFile(ctx context.Context) (roleFile, error) {
 	repo, branch, err := r.projectRepository(ctx)
 	switch {
 	case err != nil && ctx.Err() != nil:
-		return "", err
+		return roleFile{}, err
 	case err != nil:
-		file, err := r.fallBack(controllerRoleKey, "the default repository of project "+r.project, claim.RoleController, err)
-		return file.text, err
+		return r.fallBack(controllerRoleKey, "the default repository of project "+r.project, claim.RoleController, err)
 	case repo.IsZero():
 		r.keep(controllerRoleKey, roleFile{})
-		return "", nil
+		return roleFile{}, nil
 	}
 	file, err := r.readFile(ctx, repo, branch, claim.RoleController)
 	if err != nil {
-		return "", err
+		return roleFile{}, err
 	}
 	r.keep(controllerRoleKey, file)
-	return file.text, nil
+	return file, nil
 }
 
 // projectRepository is the project's default repository and its default branch, the zero
@@ -166,8 +204,10 @@ func (r *repositoryRoles) projectRepository(ctx context.Context) (ghrepo.Reposit
 
 // fetch is GitHub's answer for repo's role file for role at the commit branch stands at: that
 // commit first (/git/ref/heads/<branch>, as ghbranch reads a branch's head), then the file at it,
-// with no text for a file GitHub answers 404 for.
-func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role) (roleFile, error) {
+// with no text for a file GitHub answers 404 for, read as a launch composes it
+// (prompts.ParseRepositoryRole), whose refusal fails the read; and, for the controller, its
+// repository's skills at the same commit (fetchSkills), taking each blob held in blobs.
+func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, branch string, role claim.Role, blobs map[string][]byte) (roleFile, error) {
 	ctx = githubrate.WithCaller(ctx, callerRoleFile)
 	served := r.repos.serving(repo)
 	lease, err := r.tokens.ReadToken(ctx, appauth.Implement, served.Owner())
@@ -187,15 +227,128 @@ func (r *repositoryRoles) fetch(ctx context.Context, repo ghrepo.Repository, bra
 	if commit == "" {
 		return roleFile{}, fmt.Errorf("read the commit branch %s of %s stands at: GitHub named none", branch, repo)
 	}
+	file := roleFile{commit: commit}
 	text, err := github.GetRaw(ctx, "/contents/"+repositoryRolePath(role)+"?ref="+url.QueryEscape(commit))
 	var answer *githubrest.Answer
 	switch {
 	case errors.As(err, &answer) && answer.Status == http.StatusNotFound:
-		return roleFile{commit: commit}, nil
 	case err != nil:
 		return roleFile{}, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
+	default:
+		if file.role, err = prompts.ParseRepositoryRole(text); err != nil {
+			return roleFile{}, fmt.Errorf("read %s of %s at %s: %w", repositoryRolePath(role), repo, commit, err)
+		}
+		file.text = text
 	}
-	return roleFile{text: text, commit: commit}, nil
+	if role == claim.RoleController {
+		if file.skills, file.blobs, err = r.fetchSkills(ctx, github, repo, commit, blobs); err != nil {
+			return roleFile{}, err
+		}
+	}
+	return file, nil
+}
+
+// gitTree is GitHub's answer for a tree (/git/trees/<sha>): each entry's path under the tree, its
+// mode, its type and its object's sha, and whether GitHub listed fewer entries than the tree holds.
+type gitTree struct {
+	Tree []struct {
+		Path string `json:"path"`
+		Mode string `json:"mode"`
+		Type string `json:"type"`
+		SHA  string `json:"sha"`
+	} `json:"tree"`
+	Truncated bool `json:"truncated"`
+}
+
+// subtree is the sha of the tree t holds at name, and whether it holds one.
+func (t gitTree) subtree(name string) (string, bool) {
+	for _, entry := range t.Tree {
+		if entry.Path == name && entry.Type == "tree" {
+			return entry.SHA, true
+		}
+	}
+	return "", false
+}
+
+// Git's modes of a file: one git checks out executable, and one it does not.
+const (
+	gitFileMode       = "100644"
+	gitExecutableMode = "100755"
+)
+
+// fetchSkills is every file under the `skills/` of each of repo's skill directories
+// (repositorySkillDirs) at commit, by its path in repo, read as a checkout holds it: the commit's
+// tree first, then each directory's tree and its `skills/` tree whole (/git/trees/<sha>?recursive=1),
+// then each file's blob, raw (/git/blobs/<sha>), but where blobs holds it by its sha already. A
+// repository with neither directory costs the one read of the commit's tree. A symbolic link or a
+// submodule under `skills/` is no file a checkout's harness reads as a skill's, so it is left out,
+// and the daemon logs one WARN naming it. A tree GitHub lists only in part fails the read, as does
+// any call GitHub refuses.
+func (r *repositoryRoles) fetchSkills(ctx context.Context, github githubrest.Client, repo ghrepo.Repository, commit string,
+	blobs map[string][]byte) ([]api.RepositorySkillFile, map[string][]byte, error) {
+	tree := func(sha, what string, recursive bool) (gitTree, error) {
+		path := "/git/trees/" + url.PathEscape(sha)
+		if recursive {
+			path += "?recursive=1"
+		}
+		var read gitTree
+		if err := github.Get(ctx, path, &read); err != nil {
+			return gitTree{}, fmt.Errorf("read the tree of %s of %s at %s: %w", what, repo, commit, err)
+		}
+		if read.Truncated {
+			return gitTree{}, fmt.Errorf("read the tree of %s of %s at %s: GitHub listed only part of it", what, repo, commit)
+		}
+		return read, nil
+	}
+	root, err := tree(commit, "the commit", false)
+	if err != nil {
+		return nil, nil, err
+	}
+	var files []api.RepositorySkillFile
+	read := map[string][]byte{}
+	for _, dir := range repositorySkillDirs {
+		harness, held := root.subtree(dir)
+		if !held {
+			continue
+		}
+		holder, err := tree(harness, dir, false)
+		if err != nil {
+			return nil, nil, err
+		}
+		skills, held := holder.subtree("skills")
+		if !held {
+			continue
+		}
+		listed, err := tree(skills, dir+"/skills", true)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, entry := range listed.Tree {
+			path := dir + "/skills/" + entry.Path
+			switch {
+			case entry.Type == "tree":
+				continue
+			case entry.Type != "blob" || (entry.Mode != gitFileMode && entry.Mode != gitExecutableMode):
+				r.log.Warn("legion launch gives the controller no file of a repository skill that is no plain file",
+					"repo", repo.String(), "path", path, "mode", entry.Mode, "type", entry.Type, "commit", commit)
+				continue
+			}
+			content, held := read[entry.SHA]
+			if !held {
+				content, held = blobs[entry.SHA]
+			}
+			if !held {
+				raw, err := github.GetRaw(ctx, "/git/blobs/"+url.PathEscape(entry.SHA))
+				if err != nil {
+					return nil, nil, fmt.Errorf("read %s of %s at %s: %w", path, repo, commit, err)
+				}
+				content = []byte(raw)
+			}
+			read[entry.SHA] = content
+			files = append(files, api.RepositorySkillFile{Path: path, Content: content, Executable: entry.Mode == gitExecutableMode})
+		}
+	}
+	return files, read, nil
 }
 
 // keep keeps file as the last good copy under key.
@@ -203,6 +356,13 @@ func (r *repositoryRoles) keep(key string, file roleFile) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.kept[key] = file
+}
+
+// keptFile is the last good copy kept under key, the zero file where none is.
+func (r *repositoryRoles) keptFile(key string) roleFile {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.kept[key]
 }
 
 // fallBack answers a read of key that failed with err from the copy kept under key, logging one
