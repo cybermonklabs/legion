@@ -126,6 +126,10 @@ func LockIssueRank(project string) Take {
 
 func LockSpecTerms(root string) Take { return take(&SpecTerms, Exclusive, Transaction, root, root) }
 
+// LockLensKind takes the lock of lens kind id, as the catalogue's add does before it reads
+// whether it holds that id (graphstore.AddLensKind).
+func LockLensKind(id string) Take { return take(&LensKind, Exclusive, Transaction, id, id) }
+
 func LockPersonMarks(login string, mode Mode) Take {
 	return take(&PersonMarks, mode, Transaction, login, PersonMarksNamespace, login)
 }

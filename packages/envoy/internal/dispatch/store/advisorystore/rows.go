@@ -151,6 +151,7 @@ const (
 	`
 	issueRankSQL             = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
+	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
 	personMarksExclusive     = `select pg_advisory_xact_lock($1, hashtext($2::text))`
 	testHookSQL              = `select pg_try_advisory_lock($1, $2)`
@@ -283,6 +284,13 @@ var (
 		Name: "spec-terms", Key: single(hashInput("spec-terms:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards: "The term list of a spec root against concurrent updates.", ChanceMeeting: chance32,
 		Statements: []Statement{{Exclusive, Transaction, specTermsSQL}},
+	}
+	LensKind = Row{
+		Name: "lens-kind", Key: single(hashInput("lens-kind:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
+		Guards:        "The lens catalogue's read of whether it holds a kind's id against a second add of that id.",
+		ChanceMeeting: chance32,
+		KeyCapturedAt: "5e25760c",
+		Statements:    []Statement{{Exclusive, Transaction, lensKindSQL}},
 	}
 	PersonMarks = Row{
 		Name: "person-marks", Key: pair(literal(int64(PersonMarksNamespace)), hashInput("")), Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
@@ -459,7 +467,7 @@ var (
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
 var Rows = []*Row{
 	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
-	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies,
+	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies, &LensKind,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &PersonMarks, &TestHook, &StoretestTemplateBuild,
 	&StoretestTemplateHold, &DashboardAssets, &DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue,
 	&ProjectCopies, &DecisionStep, &DecisionRestore,

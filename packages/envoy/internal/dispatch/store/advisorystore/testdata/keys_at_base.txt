@@ -68,3 +68,5 @@ storetest-template-build|exclusive|session|class=envoy dispatch storetest templa
 storetest-template-hold|shared|session|class=envoy dispatch storetest template hold;template=dispatch_shared_v1_0123456789abcdef_0123456789ab|advisory|4188066835|3699877334|2|ShareLock
 # captured at e957641d (internal/dispatch/store/storetest/server_template.go:513)
 storetest-template-hold|tried|session|class=envoy dispatch storetest template hold;template=dispatch_shared_v1_0123456789abcdef_0123456789ab|advisory|4188066835|3699877334|2|ExclusiveLock
+# captured at 5e25760c (internal/dispatch/graphstore/lens_catalogue.go:84)
+lens-kind|exclusive|transaction|id=fixture-kind|advisory|4294967295|3708521622|1|ExclusiveLock

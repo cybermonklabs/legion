@@ -1248,7 +1248,7 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 	case record.CheckLook:
 		return r.checkLook(ctx, row, value)
 	case record.CheckBound:
-		return r.checkBound(ctx, row)
+		return r.checkBound(ctx, row, value)
 	case record.RetroBound:
 		return r.retroBound(ctx, row, value)
 	case record.PhaseEnded:
@@ -6319,23 +6319,15 @@ func (r *outbox) taskBranchWaitsForItsPod(issue record.Issue, start record.Super
 	return wait.Errorf("%s%s of %s on %s, in the pod %s: %w", pods.StartWaitsForPodPrefix, start.Role, issue.Key, start.Branch, pod, runtime.ErrAwaitsPodUpdate)
 }
 
-// checkLookHolds is the production check a check start row still has a look to start in, nil for
-// none: its issue's production check is open, the one the row names (record.ProductionCheck.NamedBy),
-// at the look the row names, with that look open, the issue's work not running again
-// (record.RunsAgain: out of the workflow, or waiting in verifying for the checks of its goal), and
-// the row's look id the one the check holds for that look (record.ProductionCheck.CurrentLookID). A
-// check closed since (a report, its last look, a next change's start), a check a later merge
-// replaced, a look its bound or a hold ended, a later look's start, or an issue running again (a
-// root reopened inside its linger, or a done child set back to todo, since the row was queued: a
-// look would resume the check's own role and relaunch the Sandbox under the run; the look ends at
-// its own bound) leave the row nothing to start, and so does a row with no look id (an older
-// daemon queued it, and its task gives no id) or with an id that is not the look's own (the check
-// holds none for this look, or another start of the look took its place): it finishes without
-// acting, logged with why (record.WhyLookDoesNotHold, the reason record.LookHolds rejects it for).
-// The line names the look by its number, and never the id or the task (R3 of
-// dispatch://INFRA-3518).
+// checkLookHolds reads the check and look named by the start row. The issue must be out of the
+// workflow or in verifying. An unrecorded, different or closed check cannot start. Neither can a
+// wrong or ended look, nor a row with a missing or mismatched look ID (record.WhyLookDoesNotHold).
+// A rejected row finishes without acting. The log gives the look number and reason, never the ID
+// or task. A root reopened during linger or a child set back to todo is running again. The row must
+// not resume the checking role or relaunch its sandbox during that run. The look's own bound ends
+// it if it is still open (checkLook).
 func (r *outbox) checkLookHolds(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, issue record.Issue) (*record.ProductionCheck, error) {
-	check, err := r.productionCheck(ctx, row.Issue)
+	check, err := r.productionCheck(ctx, row.Issue, payload.CheckOpenedAt)
 	if err != nil {
 		return nil, err
 	}
@@ -6484,9 +6476,8 @@ func (r *outbox) runRetro(ctx context.Context, issue string, run uint64) (*recor
 // finishes without acting. Its cause names the holder — `operator hold` or `controller hold` —
 // so the retry the look names says whose resume it waited on. The event is the
 // issue, the check (record.ProductionCheck.ID) and the look: the same look held twice is one
-// fact, and a later check's look 1 another than the replaced check's. The boot's new task of a
-// look that is open already (record.SuperviseRequest.LookReissue) never comes here: it waits for
-// the resume as a phase start does.
+// fact, and look 1 of another check is a different fact. A boot's reissued task for an
+// open look (record.SuperviseRequest.LookReissue) waits for the resume like a phase start.
 func (r *outbox) checkLookHeld(ctx context.Context, row record.OutboxRow, payload record.SuperviseRequest, check record.ProductionCheck,
 	holds supervise.SuspendSource) error {
 	r.log.Info("production check start finishes without acting", "row", row.ID, "issue", row.Issue, "look", payload.CheckLook,
@@ -6500,26 +6491,24 @@ func (r *outbox) checkLookHeld(ctx context.Context, row record.OutboxRow, payloa
 
 // checkLook is a look's bound coming due (record.CheckLook): the look it names ends as one nobody
 // reported (intake.CheckLookEnded, cause `look bound`), which the workflow applies only while the
-// check is open at that look with the look open, so a look reported in time changes nothing. The
-// check is read first: a row of no open check, or of a check a later merge replaced (NamedBy),
-// finishes without acting, and the event is the issue, the check read (record.ProductionCheck.ID)
-// and the look, so the row run again is a duplicate and a later check's look 1 is a fact of its
-// own rather than the replaced check's. A look that began before the end of the project's latest
-// pause has its bound counted from the time its role could take a turn again, and the row waits
+// named check and look are still open, so a look reported in time changes nothing. The
+// executor reads the named check first and finishes without acting if it is unknown or closed.
+// The event includes the issue, the check (record.ProductionCheck.ID), and the look. The same
+// row run again is a duplicate, while look 1 of another check is a different fact. A look
+// that began before the end of the project's latest pause counts its bound from the time
+// its role could take a turn again, and the row waits
 // until then (lookBoundAfterPause).
 func (r *outbox) checkLook(ctx context.Context, row record.OutboxRow, payload record.CheckLook) error {
-	check, err := r.productionCheck(ctx, row.Issue)
+	check, err := r.productionCheck(ctx, row.Issue, payload.OpenedAt)
 	if err != nil {
 		return err
 	}
 	var why string
 	switch {
 	case check == nil:
-		why = "the issue has no production check"
+		why = "the row names no recorded production check"
 	case !check.Open():
 		why = fmt.Sprintf("the check closed as %s", check.Outcome)
-	case !check.NamedBy(payload.OpenedAt):
-		why = fmt.Sprintf("the check it names was replaced by the one opened %s", check.OpenedAt.UTC().Format(time.RFC3339))
 	}
 	if why != "" {
 		r.log.Info("outbox check look bound finished without acting", "row", row.ID, "issue", row.Issue, "look", payload.Look, "why", why)
@@ -6615,21 +6604,20 @@ func (r *outbox) checkWake(ctx context.Context, row record.OutboxRow, payload re
 // an event of this row's own rather than the check's, since a bound the workflow defers — a look
 // open at the bound, an earlier check's bound — is queued again as a new row, whose apply must be
 // fresh rather than a duplicate of this one's.
-func (r *outbox) checkBound(ctx context.Context, row record.OutboxRow) error {
+func (r *outbox) checkBound(ctx context.Context, row record.OutboxRow, payload record.CheckBound) error {
 	if _, err := intake.ApplyFact(ctx, r.pool, "outbox", fmt.Sprintf("check-bound:%s:%d", row.Issue, row.ID),
-		intake.CheckBound{Issue: row.Issue}, r.handlers...); err != nil {
+		intake.CheckBound{Issue: row.Issue, OpenedAt: payload.OpenedAt}, r.handlers...); err != nil {
 		return fmt.Errorf("apply the bound of %s's production check: %w", row.Issue, err)
 	}
 	return nil
 }
 
-// productionCheck is issue's production check as recorded, nil for none, read in a transaction of
-// its own just before the executor acts on a row.
-func (r *outbox) productionCheck(ctx context.Context, issue string) (*record.ProductionCheck, error) {
+// productionCheck reads the check named by the row just before the executor acts.
+func (r *outbox) productionCheck(ctx context.Context, issue string, openedAt time.Time) (*record.ProductionCheck, error) {
 	var check *record.ProductionCheck
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		check, err = r.records.ProductionCheck(ctx, tx, issue)
+		check, err = r.records.ProductionCheckAt(ctx, tx, issue, openedAt)
 		return err
 	}); err != nil {
 		return nil, fmt.Errorf("read the production check of %s: %w", issue, err)

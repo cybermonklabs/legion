@@ -182,6 +182,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		return LockIssueRank(in["project"])
 	case &SpecTerms:
 		return LockSpecTerms(in["root"])
+	case &LensKind:
+		return LockLensKind(in["id"])
 	case &PersonMarks:
 		return LockPersonMarks(in["login"], mode)
 	case &TestHook:

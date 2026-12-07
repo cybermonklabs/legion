@@ -467,11 +467,13 @@ func ReadRecords(dir string) ([]Record, map[string]bool, error) {
 // takes the approval lock of the person it removes, a group's name and then that group's owner
 // before a project's owner lock (access.LockForAccessWrite, access.PutGroup), and the session
 // owners' lock last (store.RecordReachedProjects); a pull request's head write takes its link-read
-// lock before any owner lock (delivery.UpsertPullRequestHead); and the priority members' lock
+// lock before any owner lock (delivery.UpsertPullRequestHead); the lens catalogue's add takes a
+// kind's lock first in its own transaction (graphstore.AddLensKind); and the priority members' lock
 // comes after every lock a transaction takes, since the deferred triggers of priority_members and
 // issue_resolved take it at the commit and each boot fill's batch takes no other.
 // dispatch-store.md states it between its order markers (TestTheStoreNoteStatesThePublishedOrder).
 var Order = []string{
+	LensKind.Name,
 	ProjectIssueDependencies.Name,
 	DeploymentIssueDependencies.Name,
 	PersonMarks.Name,

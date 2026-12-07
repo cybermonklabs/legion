@@ -411,4 +411,12 @@ select pg_try_advisory_lock(hashtext(:'hold_class'), hashtext(:'template')) \g /
 \echo '# captured at e957641d (internal/dispatch/store/storetest/server_template.go:513)'
 select 'storetest-template-hold', 'tried', 'session', 'class=' || :'hold_class' || ';template=' || :'template', * from fixture_advisory_locks;
 select pg_advisory_unlock_all() \g /dev/null
+
+-- 5e25760c internal/dispatch/graphstore/lens_catalogue.go:84
+\set lens_kind fixture-kind
+begin;
+select pg_advisory_xact_lock(hashtext('lens-kind:' || :'lens_kind')) \g /dev/null
+\echo '# captured at 5e25760c (internal/dispatch/graphstore/lens_catalogue.go:84)'
+select 'lens-kind', 'exclusive', 'transaction', 'id=' || :'lens_kind', * from fixture_advisory_locks;
+rollback;
 \endif
