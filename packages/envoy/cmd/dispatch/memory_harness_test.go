@@ -1257,7 +1257,7 @@ func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssu
 	t.Helper()
 	textDB, issue := writes.open(t)
 	artifactID := issue.PrimaryArtifactID
-	dispatchSlots.reserve(t, 3)
+	dispatchSlots.reserve(t, 2)
 	group := atOnce(t)
 	var answer response
 	edit := &memoryWindow{
@@ -1280,17 +1280,20 @@ func coldPeaks(t *testing.T, name, run string, writes memoryTemplate[createdIssu
 }
 
 // coldReadSchedule reads the document artifactID cold, each time on a server that has not loaded
-// it. A text read on textDB, a clone of from, runs beside a websocket load on another clone of
-// from, and a snapshot whose key ends in key keeps what the load left. The load can settle the
-// document, so four text reads at once and edit then each start from a clone of that snapshot.
-// The text read and the websocket load each hold at most the bound (recordColdRead), and the four
-// reads are logged.
+// it, in two steps of two servers each. In the first, a text read on textDB, a clone of from, runs
+// beside a websocket load on another clone of from, and a snapshot whose key ends in key keeps what
+// the load left. The load can settle the document, so in the second, four text reads at once and
+// edit each start from a clone of that snapshot. The second step waits for the first: it reads the
+// snapshot the first built, and its two servers take the slots the first's held, so the schedule
+// joins the text read before it starts them. The text read and the websocket load each hold at
+// most the bound (recordColdRead), and the four reads are logged.
 //
-// The caller opens textDB from from and reserves three slots for these windows, beside those of
-// any window it started on group itself. It builds edit with no harness: the schedule gives edit
-// its own clone. With rollWindow, an earlier build is registered on the websocket load's database
-// and on each window's (registerWindowEarlierBuild). The schedule returns once group.wait has
-// joined every window of group, so the caller then reads edit's peak and what its operation wrote.
+// The caller opens textDB from from, reserves two slots for these servers, and joins any window it
+// started on group itself before it calls the schedule. It builds edit with no harness: the
+// schedule gives edit its own clone. With rollWindow, an earlier build is registered on the
+// websocket load's database and on each window's (registerWindowEarlierBuild). The schedule returns
+// once group.wait has joined every window of group, so the caller then reads edit's peak and what
+// its operation wrote.
 func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, from *storetest.Built, textDB *memoryHarness, artifactID string, rollWindow bool, edit *memoryWindow) {
 	t.Helper()
 	if rollWindow {
@@ -1322,6 +1325,7 @@ func coldReadSchedule(t *testing.T, group *memoryWindowGroup, name, key string, 
 		name: "four text reads", harness: fourDB, kill: true,
 		during: func(p *memoryServer) error { return p.tryColdTextReads(artifactID, 4) },
 	}
+	group.waitFor(text)
 	group.start(four, edit)
 	group.wait()
 

@@ -868,10 +868,12 @@ func TestTheMarginStaysWithinTheMemoryBound(t *testing.T) {
 // rendering's elements and its trial load - and taken. Both edits start from the same stored
 // document; only one has the margin. Each edit is read by the most heap its server's collections
 // found live while it ran, above idle: resident memory above idle moves by more than a margin
-// adds (memory_live_heap_test.go). Independent readings run together on separate clones: the
-// no-margin edit runs beside coldReadSchedule's readings of the document with its margin, whose
-// edit is the full-margin one. What the edit holds without a margin is the element limit's own
-// (logged), which the margin's bounds do not move.
+// adds (memory_live_heap_test.go). The readings run on separate clones in three steps of two
+// servers each: the no-margin edit runs beside the writer that fills the margin; then, in
+// coldReadSchedule's two steps, a cold text read of the document with its margin runs beside a
+// websocket load, and four text reads run beside the full-margin edit. Each step waits for the one
+// before it, whose snapshot it reads and whose two slots its servers take. What the edit holds
+// without a margin is the element limit's own (logged), which the margin's bounds do not move.
 func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
 	replacement := strings.Repeat("a", 255_000)
@@ -881,7 +883,7 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 			t.Parallel()
 			stored := storedCopyForConsumer(t, shape)
 			noMarginDB, artifactID := stored.open(t)
-			dispatchSlots.reserve(t, 4)
+			dispatchSlots.reserve(t, 2)
 
 			group := atOnce(t)
 			var noMarginAnswer, fullMarginAnswer response
@@ -923,6 +925,7 @@ func TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound(t *testing.
 				return taken
 			})
 			textDB, taken := margin.open(t)
+			group.waitFor(noMargin)
 			name := shape.name + " with a full margin"
 			fullMargin := &memoryWindow{
 				name: "full-margin edit", kind: liveHeapWindow, kill: true,
