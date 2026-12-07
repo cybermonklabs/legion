@@ -1014,18 +1014,33 @@ check passes.
 
 ## The quality report in the lint job
 
-The last steps of the lint job, after its targets, build tools/quality/cmd/quality and run
-`quality report`: for each of eight standard linters (golangci-lint, tsc, dependency-cruiser,
-Knip, ShellCheck, sqruff, ryl and markdownlint), the findings the change adds, removes and keeps,
-read on the merge commit's first parent (the base) and on the merge commit (the head), with the
-head's tool versions and the base's configuration files. A tool runs only when the change touches
-a file of a class it reads (tools/quality/internal/census/classes.go), so with no such file the
-report installs nothing. The job summary holds the table and the findings, the artifact
-`quality-report` holds report.json for 30 days, and a step posts the check run `quality-report` on
-the pull request's head.
-These steps are the lint job's only steps that install a tool, and the only checks of the lint job
-that are no target of the lint configuration: whether the report becomes one is still to be
-decided.
+The last steps of the lint job, after its targets, put the Bun Bazel fetched on PATH, build
+tools/quality/cmd/quality and run `quality report`: for each of eight standard linters
+(golangci-lint, tsc, dependency-cruiser, Knip, ShellCheck, sqruff, ryl and markdownlint), the
+findings the change adds, removes and keeps, read on the merge commit's first parent (the base)
+and on the merge commit (the head), with the head's tool versions and the base's configuration
+files. A tool runs only when the change touches a file of a class it reads
+(tools/quality/internal/census/classes.go), so with no such file the report installs nothing. The
+job summary holds the table and the findings, the artifact `quality-report` holds report.json for
+30 days, and a step posts the check run `quality-report` on the pull request's head.
+
+These steps are R8's second exception (dispatch://INFRA-7803/spec, R8): on a pull request alone,
+after the job's targets, they install the report's tools and the workspace's packages at run time,
+as the report does on `main`. The report runs a bare `bun`, so the first step,
+`.github/scripts/quality-bun-path.sh`, puts Bazel's own pinned Bun (`@bun//:bun`, held to the
+digest of its `.github/ci-tools.yaml` row) on PATH with three Bazel commands and no
+`--config=ci`: `bazel fetch --repo=@bun`, `bazel info output_base` and
+`bazel cquery --output=files @bun//:bun`, which build, test and run no target. It reads the file
+under the output base, where the fetch puts it, since the execution root's `external/` holds only
+the repositories of the last command that ran actions. Then the report
+itself installs the workspace's packages in the head checkout and in the base worktree
+(`tools/quality/internal/tools/jsenv.go#PrepareJS`), its npm tools
+(`tools/quality/internal/tools/jsenv.go#NpmTools`), and
+golangci-lint, and runs ShellCheck's and sqruff's images. None of these steps builds a target or
+writes a cache entry, and no merge-group, `main` or daily run runs them, so nothing they install
+reaches a target's key. Their time is part of the lint job, which `ci-ok` needs, so R11's
+pull-request feedback time counts it. `c-quality-exception` of dispatch://INFRA-7803 checks each of
+these limits. The report and its tools are INFRA-6473's.
 
 The report's tools write the tree they read: on a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile` and builds packages/contracts.
 On a pull request the report takes the job's checkout for the head side, as `tools/quality/cmd/quality/report.go#headTree` does where HEAD is the head, and the `all_files` of each package (`glob(["**"])`) holds every file under `packages/dispatch`, `.tsbuild/` among them once it exists.
@@ -1038,7 +1053,7 @@ setup this job has already done; and it would hold the daemon's read of the head
 while it ran (`packages/daemon/internal/daemon/merge_state_query.go#headChecks` waits on every
 running check run).
 
-The build and report steps run on `pull_request` alone, never on a merge group or a dispatch, so
+The Bun, build and report steps run on `pull_request` alone, never on a merge group or a dispatch, so
 the merge queue runs none of it. Each step carries `continue-on-error`, and the report step has
 `timeout-minutes: 15` beside the report's own deadline of 14 minutes, so a finding, a tool that
 cannot read its input or a hang never fails lint, and ci-ok never depends on the report. The
@@ -2476,7 +2491,9 @@ the files at its commit, never from the job.
 
 A job that builds, tests or lints prepares its runner with the checkout, `.github/actions/setup-bazel`
 and the service containers its tests reach, and no other step installs a tool (R8 of
-dispatch://INFRA-7803/spec). Each tool a test runs that the runner image does not carry is in the
+dispatch://INFRA-7803/spec), but for two exceptions: the lint job's `--runner-worker` case of
+`.github/scripts/gh-read.test.sh`, which installs nothing, and the quality report's steps
+(#the-quality-report-in-the-lint-job). Each tool a test runs that the runner image does not carry is in the
 data of the target that runs it: a `ci_tool` repository of a `.github/ci-tools.yaml` row
 (`bazel/tools/repositories.bzl`), a Debian package that `bazel/deb/packages.lock.json` pins, the
 Chromium that `bazel/playwright/browsers.lock.json` pins, or the Go SDK Bazel fetched for

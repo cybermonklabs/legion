@@ -614,6 +614,12 @@ jobs:
         run: .github/scripts/gh-read.test.sh --runner-worker
       # The quality report's steps, after the targets so the binary its build writes into the
       # checkout is in no target's tree; on a pull request alone, and none of them fails the job.
+      # The first puts Bazel's own Bun on PATH, since the report runs a bare `bun`.
+      # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
+      - name: Put the Bun Bazel fetched on PATH for the quality report
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && vars.QUALITY_REPORT != 'off' }}
+        continue-on-error: true
+        run: .github/scripts/quality-bun-path.sh
       # why: .github/ci-notes/ci.md#the-quality-report-in-the-lint-job
       - id: quality-build
         name: Build the quality report
