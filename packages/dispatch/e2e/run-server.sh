@@ -248,17 +248,38 @@ if [ "${DISPATCH_E2E_EMBEDDER:-}" = "fake" ]; then
   )
 fi
 
-# The stand-in model, read before the sweep below: FAKE_MODEL_PORT names e2e/fake-model.ts, which
-# the harness starts beside the fake Envoy (e2e/harness-listeners.ts), and the server takes it as
+# The model Rewrite and Define call, read before the sweep below. A caller whose environment sets
+# DISPATCH_REWRITE_DEFINE_MODEL_KIND configures the server's real model group, as a deployment
+# does: a preview of a commit points it at a model gateway, so the person who presses Rewrite or
+# Define there reads the real model's answer. Each DISPATCH_REWRITE_DEFINE_MODEL_* variable the
+# caller exported is passed on as it set it, except that a *_FILE path relative to the caller's
+# directory is made absolute first, since the server reads the file from packages/envoy, where
+# this script changes directory below. That group wins over the stand-in below: the harness starts
+# the stand-in on every local run, so FAKE_MODEL_PORT is set beside the group. No
+# DISPATCH_TEST_MODEL_URL is passed with the group, since the server refuses its endpoint and key
+# file beside the stand-in's URL, which takes their place. The server also refuses a group set
+# only in part, naming each setting missing, so this block checks nothing of it.
+#
+# Otherwise FAKE_MODEL_PORT names the stand-in model, e2e/fake-model.ts, which the harness starts
+# beside the fake Envoy (e2e/harness-listeners.ts), and the server takes it as
 # DISPATCH_TEST_MODEL_URL under the DISPATCH_TEST_HOOKS=1 below, so every model group a run sets
 # calls it, over plain HTTP and with no credential. The one group set here is Rewrite and
-# Define's, which a person chooses to use and which answers 503 with no group:
-# its calls name the deployment stand-in-rewrite-define, which the rows of e2e/ask-card-*.e2e.ts
-# script the stand-in by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or
-# Define. A caller that starts no stand-in (an acceptance script, the skill-scenarios rig) sets no
-# FAKE_MODEL_PORT, and its server has neither the stand-in nor the group, so it calls no model.
+# Define's, which a person chooses to use and which answers 503 with no group: its calls name the
+# deployment stand-in-rewrite-define, which the rows of e2e/ask-card-*.e2e.ts script the stand-in
+# by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or Define. A caller that
+# starts no stand-in (an acceptance script, the skill-scenarios rig) sets no FAKE_MODEL_PORT, and
+# its server has neither the stand-in nor the group, so it calls no model.
 model_env=()
-if [ -n "${FAKE_MODEL_PORT:-}" ]; then
+if [ -n "${DISPATCH_REWRITE_DEFINE_MODEL_KIND:-}" ]; then
+  mapfile -t model_names < <(compgen -e DISPATCH_REWRITE_DEFINE_MODEL_)
+  for name in "${model_names[@]}"; do
+    model_value="${!name}"
+    if [[ "$name" == *_FILE && -n "$model_value" && "$model_value" != /* ]]; then
+      model_value="$PWD/$model_value"
+    fi
+    model_env+=("$name=$model_value")
+  done
+elif [ -n "${FAKE_MODEL_PORT:-}" ]; then
   model_env=(
     DISPATCH_TEST_MODEL_URL="http://127.0.0.1:$FAKE_MODEL_PORT"
     DISPATCH_REWRITE_DEFINE_MODEL_KIND=anthropic
