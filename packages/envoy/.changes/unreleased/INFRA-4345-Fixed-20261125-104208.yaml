@@ -31,14 +31,18 @@ body: |-
   the characters they typed alone, not on the next paragraph's second character. A bold or italic
   span whose text runs past a link's edge is written with the emphasis outside the link, so the
   space beside that edge needs no `&#32;`: `**[Sami ](https://u.example/1)X[
-  bold](https://u.example/1)**`. A `replace` whose `with` is blocks, in a paragraph that has no
-  block id yet, takes the spaces off the cut as it does in a paragraph that has one, so a bold run
-  split there ends with no `&#32;`. After the block index indexes an owed comment or ask again, the
-  comment list that holds a reply to one of its blocks answers a new `ETag` and the block's new
-  text, not `304` or the old text. One Shift-Enter at the end of a paragraph, with nothing typed
-  after it, is stored as the paragraph's text alone: no backslash, and a tight list it stands in
-  stays tight. A hard break that ends a heading or a table cell is stored as nothing too, and a task
-  item whose first paragraph holds only a break before another block keeps its checkbox, as before.
+  bold](https://u.example/1)**`. A `doc-edit` `replace` whose result is so written is taken, where
+  it was refused `400 FIND_CROSSES_SPAN` saying markdown could not write the bold or italic span's
+  delimiters: `[**bold**](https://u.example/1) now` with `**X**` over `See [**Sami said
+  bold**](https://u.example/1) now.` stores `See **[Sami said ](https://u.example/1)X**.`. A
+  `replace` whose `with` is blocks, in a paragraph that has no block id yet, takes the spaces off
+  the cut as it does in a paragraph that has one, so a bold run split there ends with no `&#32;`.
+  After the block index indexes an owed comment or ask again, the comment list that holds a reply to
+  one of its blocks answers a new `ETag` and the block's new text, not `304` or the old text. One
+  Shift-Enter at the end of a paragraph, with nothing typed after it, is stored as the paragraph's
+  text alone: no backslash, and a tight list it stands in stays tight. A hard break that ends a
+  heading or a table cell is stored as nothing too, and a task item whose first paragraph holds only
+  a break before another block keeps its checkbox, as before.
 time: 2026-11-25T10:42:08Z
 custom:
     Issue: INFRA-4345
