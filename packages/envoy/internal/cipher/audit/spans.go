@@ -84,13 +84,14 @@ type SpanPosition struct {
 // fill, not one Projection.Window call: its cursor and transaction stay open
 // across every early Window return, lookahead replay and descriptor prepass
 // until the caller's buffer is full, the row ends or an error, and are closed,
-// with the connection released, before that fill returns; replays reposition
-// that same cursor. A run (the store's AuditProjectionRun) reads a bounded
-// sequence of rows through one transaction and one forward-only cursor, each
-// row's spans once into a bounded buffer that answers all of that row's reads,
-// replays included; it ends its transaction at a row boundary, before any of
-// its caller's output is written out. This interface exports no live reader,
-// database handle, or public trusted cursor.
+// with the connection released, before that fill returns. A read that starts
+// inside the spans of the fill's last FETCH is answered from them, and any
+// other, a replay's included, repositions that same cursor. A run (the store's
+// AuditProjectionRun) reads a bounded sequence of rows through one transaction
+// and one forward-only cursor, each row's spans once into a bounded buffer that
+// answers all of that row's reads, replays included; it ends its transaction at
+// a row boundary, before any of its caller's output is written out. This
+// interface exports no live reader, database handle, or public trusted cursor.
 type ProjectionSpanSource interface {
 	ReadSpans(context.Context, SpanPosition, []ProjectionSpan) (int, error)
 }

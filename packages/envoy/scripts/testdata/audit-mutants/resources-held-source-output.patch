@@ -2,7 +2,7 @@
 # must fail: no-source-during-output
 --- a/packages/envoy/internal/cipher/store/audit_projection.go
 +++ b/packages/envoy/internal/cipher/store/audit_projection.go
-@@ -181,6 +181,13 @@
+@@ -192,6 +192,13 @@
  	if err := ctx.Err(); err != nil {
  		return 0, false, err
  	}
@@ -16,7 +16,7 @@
  	pool, err := p.store.WorkPool(ctx)
  	if err != nil {
  		return 0, false, err
-@@ -200,6 +207,10 @@
+@@ -211,6 +218,10 @@
  			err = fmt.Errorf("%w: %w", err, cause)
  		}
  	}
@@ -24,10 +24,10 @@
 +		resourceHeldFill[p] = f
 +		return n, false, nil
 +	}
- 	if endErr := f.end(ctx, err == nil); endErr != nil {
- 		err = errors.Join(err, endErr)
- 	}
-@@ -209,6 +220,9 @@
+ 	endErr := f.end(ctx, err == nil)
+ 	p.statements += f.sent
+ 	if endErr != nil {
+@@ -222,6 +233,9 @@
  	return n, done, nil
  }
  

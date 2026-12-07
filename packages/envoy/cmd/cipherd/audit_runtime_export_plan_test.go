@@ -19,11 +19,14 @@ func exportLagPlan(t *testing.T, r *exportRig, generation audit.SourceGeneration
 		t.Fatal("prepare real backlog visibility statistics: ", err)
 	}
 	cursor := r.cursor(generation)
-	query := `select least((select min(at) from audit where source_generation=$1 and xact_id is null and id>$2),(select min(at) from audit where source_generation=$1 and xact_id is not null))`
+	query := `select least(
+	(select min(at) from (select at from audit where source_generation = $1 and xact_id is null and id > $2 order by id offset 0) as legacy),
+	(select min(at) from (select at from audit where source_generation = $1 and xact_id is not null order by xact_id, id offset 0) as xact))`
 	arg := any(cursor.AuditID)
 	args := []any{generation.String(), arg}
 	if cursor.Phase == audit.CursorXact {
-		query = `select min(at) from audit where source_generation=$1 and xact_id is not null and (xact_id,id)>($2::text::xid8,$3)`
+		query = `select min(at) from (select at from audit
+	where source_generation = $1 and xact_id is not null and (xact_id, id) > ($2::text::xid8, $3) order by xact_id, id offset 0) as tail`
 		args = []any{generation.String(), strconv.FormatUint(cursor.XactID, 10), cursor.AuditID}
 	}
 	var raw []byte

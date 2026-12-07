@@ -33,6 +33,24 @@ const auditExportSubpage = 1000
 // auditLagStatementTimeout bounds each statement of the lag sample.
 const auditLagStatementTimeout = "5s"
 
+// auditLagLegacySQL and auditLagXactSQL are the lag sample's reads of one generation's oldest
+// unexported at, from a position in its legacy phase and from one in its xid phase. Each min(at)
+// aggregates a subquery that OFFSET 0 keeps apart, so PostgreSQL cannot take its min/max path for
+// it: an at-ordered walk of audit_at_id that passes, with a heap fetch each, every exported row
+// the filter rejects, which PostgreSQL 18 took for a plain min(at). The subquery is ordered by
+// the key of its INCLUDE (at) index, audit_generation_legacy's or audit_generation_xact's, which
+// that index answers with no Sort, so the range is read from the index alone even where it is
+// most of the table and VACUUM has yet to mark its pages all-visible; unordered, such a range was
+// read by a Seq Scan or a Bitmap Heap Scan. The order changes no answer: min(at) reads the whole
+// range either way.
+const (
+	auditLagLegacySQL = `select least(
+	(select min(at) from (select at from audit where source_generation = $1 and xact_id is null and id > $2 order by id offset 0) as legacy),
+	(select min(at) from (select at from audit where source_generation = $1 and xact_id is not null order by xact_id, id offset 0) as xact))`
+	auditLagXactSQL = `select min(at) from (select at from audit
+	where source_generation = $1 and xact_id is not null and (xact_id, id) > ($2::text::xid8, $3) order by xact_id, id offset 0) as tail`
+)
+
 // boundIdleSource is the first statement of each read-only source transaction of the exporter,
 // and of each projection fill (AuditProjection): a backend left idle inside it, its client gone,
 // ends after 30 seconds, whatever the pool's own default or the database URL says, rather than
@@ -363,8 +381,9 @@ func AdvanceAuditExport(ctx context.Context, pool *pgxpool.Pool, from, to audit.
 // failed validation, counted from its last verified position. Each generation's whole tail is
 // read, every committed row the snapshot sees, those behind a still-running transaction's xmin
 // included, since cursor order is not at order: min(at) over the INCLUDE (at) keysets by an
-// index-only scan, never the tail's first row. It runs in its own short REPEATABLE READ
-// transaction whose statements each stop after auditLagStatementTimeout.
+// index-only scan (auditLagLegacySQL, auditLagXactSQL), never the tail's first row. It runs in
+// its own short REPEATABLE READ transaction whose statements each stop after
+// auditLagStatementTimeout.
 func SampleAuditExportLag(ctx context.Context, pool *pgxpool.Pool, from map[audit.SourceGeneration]audit.Cursor) (float64, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -406,14 +425,9 @@ func SampleAuditExportLag(ctx context.Context, pool *pgxpool.Pool, from map[audi
 	for _, c := range positions {
 		var at *time.Time
 		if c.Phase == audit.CursorLegacy {
-			err = tx.QueryRow(ctx, `select least(
-					(select min(at) from audit where source_generation = $1 and xact_id is null and id > $2),
-					(select min(at) from audit where source_generation = $1 and xact_id is not null))`,
-				uuid.UUID(c.Generation), c.AuditID).Scan(&at)
+			err = tx.QueryRow(ctx, auditLagLegacySQL, uuid.UUID(c.Generation), c.AuditID).Scan(&at)
 		} else {
-			err = tx.QueryRow(ctx, `select min(at) from audit
-				where source_generation = $1 and xact_id is not null and (xact_id, id) > ($2::text::xid8, $3)`,
-				uuid.UUID(c.Generation), strconv.FormatUint(c.XactID, 10), c.AuditID).Scan(&at)
+			err = tx.QueryRow(ctx, auditLagXactSQL, uuid.UUID(c.Generation), strconv.FormatUint(c.XactID, 10), c.AuditID).Scan(&at)
 		}
 		if err != nil {
 			return 0, fmt.Errorf("sample audit generation %s's oldest unexported row: %w", c.Generation, err)

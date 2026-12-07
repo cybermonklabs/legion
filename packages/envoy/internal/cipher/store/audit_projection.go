@@ -88,9 +88,12 @@ var ErrAuditProjectionRowMissing = errors.New("store: no audit row has the proje
 // (boundIdleSource), and in it opens one SCROLL WITHOUT HOLD cursor over the source
 // query, which selects the row once, and reads the row's header, the span count of each segment.
 // It then drives the pure audit.Projection's Window over that same cursor, through every early
-// return, lookahead replay and descriptor prepass, until dst is full, the row ends or an error. A
-// read moves the cursor to a span's native row with MOVE ABSOLUTE and FETCHes a bounded batch in
-// binary, and checks every row's identity and coordinates against the header's counts: a mismatch
+// return, lookahead replay and descriptor prepass, until dst is full, the row ends or an error.
+// The pure projection reads the same spans through several readers, so a read that starts inside
+// the rows of the fill's last FETCH is answered from those rows, with no statement. Any other read
+// moves the cursor to its span's native row with MOVE ABSOLUTE, unless the cursor is there
+// already, and FETCHes a bounded batch in binary, whose rows replace the last FETCH's. It checks
+// every row's identity and coordinates against the header's counts as the row arrives: a mismatch
 // fails the fill rather than drop or reorder a span. Before Window returns it closes the cursor
 // and ends the transaction and gives the connection back, so no native resource lives between
 // calls, and only the projection's private continuation carries the row forward; the next call
@@ -115,8 +118,9 @@ type AuditProjection struct {
 	// fetchRows and pureWindow are 0 in production, auditProjectionFetchRows and the rest of
 	// dst; a test sets a smaller FETCH, or a smaller pure Window, to vary them.
 	fetchRows, pureWindow int
-	// fills and windows count caller fills and pure Window calls, including failed calls.
-	fills, windows int
+	// fills, windows and statements count caller fills, pure Window calls and the statements the
+	// fills sent, including failed calls.
+	fills, windows, statements int
 }
 
 // NewAuditProjection returns the projection, under the recorded codec version, of the audit row
@@ -143,7 +147,8 @@ func (p *AuditProjection) PureWindowCalls() int { return p.windows }
 // Window is one caller fill: it writes at most len(dst) bytes of the row's projection, and done
 // reports its last byte. On an error it clears dst and returns (0, false, err), and every later
 // call returns the same error. Each fill logs its safe operation counts at INFO after native
-// cleanup has finished; the returned byte count and done flag describe no partial output on error.
+// cleanup has finished, among them the statements it sent on its connection, BEGIN through
+// COMMIT or ROLLBACK; the returned byte count and done flag describe no partial output on error.
 func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done bool, err error) {
 	if p.err != nil {
 		clear(dst)
@@ -156,7 +161,7 @@ func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done b
 		p.err = errors.New("store: an audit projection fill needs a buffer")
 		return 0, false, p.err
 	}
-	before := p.windows
+	before, sent := p.windows, p.statements
 	defer func() {
 		logger := slog.Default()
 		if logger.Enabled(ctx, slog.LevelInfo) {
@@ -166,6 +171,7 @@ func (p *AuditProjection) Window(ctx context.Context, dst []byte) (n int, done b
 				slog.Int("fill", p.fills),
 				slog.Int("bytes", n),
 				slog.Int("window_calls", p.windows-before),
+				slog.Int("statements", p.statements-sent),
 				slog.Bool("done", done),
 				slog.Bool("success", err == nil))
 		}
@@ -205,7 +211,9 @@ func (p *AuditProjection) fill(ctx context.Context, dst []byte) (int, bool, erro
 			err = fmt.Errorf("%w: %w", err, cause)
 		}
 	}
-	if endErr := f.end(ctx, err == nil); endErr != nil {
+	endErr := f.end(ctx, err == nil)
+	p.statements += f.sent
+	if endErr != nil {
 		err = errors.Join(err, endErr)
 	}
 	if err != nil {
@@ -264,8 +272,9 @@ func (s *projectionSource) ReadSpans(ctx context.Context, at audit.SpanPosition,
 }
 
 // projectionFill is one source operation's native state: its connection, transaction and cursor,
-// and, for a caller fill, the header's counts and where the cursor stands. A run
-// (AuditProjectionRun) uses its connection, transaction, cursor and cleanup alone.
+// and, for a caller fill, the header's counts, where the cursor stands and the window, the spans
+// of its last FETCH. A run (AuditProjectionRun) uses its connection, transaction, cursor and
+// cleanup alone.
 type projectionFill struct {
 	conn *pgxpool.Conn
 	tx   pgx.Tx
@@ -292,8 +301,16 @@ type projectionFill struct {
 	bases     [auditProjectionSegments]int64
 	// position is the native row the cursor is on, -1 where a failed statement left it unknown.
 	position int64
-	// data holds the payloads of the last ReadSpans call.
+	// window holds the checked spans of the last FETCH, windowSpans of them from windowAt: a read
+	// that starts inside them is answered from them, and only the next FETCH replaces them.
+	window      [auditProjectionFetchRows]audit.ProjectionSpan
+	windowAt    audit.SpanPosition
+	windowSpans int
+	// data holds the payloads of the window's spans.
 	data []byte
+	// sent counts the statements the operation sent on its connection, BEGIN through COMMIT or
+	// ROLLBACK: a caller fill logs it, and a run, which counts its own FETCHes, reads it nowhere.
+	sent int
 	// err is the first error a read met, which the pure projection reports only by a code.
 	err error
 }
@@ -302,7 +319,9 @@ type projectionFill struct {
 // cleanup bound, pgmigrate.LockTimeout, sends the backend a cancel request within it, and cuts
 // the statement in flight, closing the connection, if it is still running when the bound passes.
 func watchFill(ctx context.Context, conn *pgxpool.Conn, identity audit.ProjectionIdentity, fetchRows int) *projectionFill {
-	if fetchRows <= 0 {
+	// A FETCH's rows become the window, which holds auditProjectionFetchRows: a test may ask for
+	// fewer, never more.
+	if fetchRows <= 0 || fetchRows > auditProjectionFetchRows {
 		fetchRows = auditProjectionFetchRows
 	}
 	f := newFill(ctx, conn, auditProjectionCursor)
@@ -341,15 +360,18 @@ func (f *projectionFill) cancelNative() {
 // open begins the fill's transaction, bounds its idle time, declares its cursor and reads the
 // header, native row 1.
 func (f *projectionFill) open() error {
+	f.sent++
 	tx, err := f.conn.BeginTx(f.statements, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return err
 	}
 	f.tx = tx
+	f.sent++
 	if _, err := tx.Exec(f.statements, boundIdleSource); err != nil {
 		return err
 	}
 	id := f.identity
+	f.sent++
 	if _, err := tx.Exec(f.statements, "declare "+auditProjectionCursor+" scroll cursor without hold for "+auditProjectionSourceSQL,
 		pgx.QueryExecModeDescribeExec, pgtype.UUID{Bytes: id.SourceGeneration, Valid: true}, id.At, id.AuditID); err != nil {
 		return err
@@ -397,7 +419,10 @@ func projectionHeader(row *projectionRow) (counts, bases [auditProjectionSegment
 }
 
 // readSpans is ReadSpans on the fill's cursor: at most len(dst) spans of at's segment from at,
-// and (0, io.EOF) only past the segment's end.
+// and (0, io.EOF) only past the segment's end. A read that starts inside the window is answered
+// from it with no statement, with as many of its spans from at as dst holds. Any other moves the
+// cursor to at's native row unless it stands just before it, and FETCHes at most len(dst) spans,
+// the fill's FETCH bound and what is left of the segment; those spans, checked, become the window.
 func (f *projectionFill) readSpans(ctx context.Context, at audit.SpanPosition, dst []audit.ProjectionSpan) (int, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
@@ -409,10 +434,14 @@ func (f *projectionFill) readSpans(ctx context.Context, at audit.SpanPosition, d
 	if at.Ordinal >= count {
 		return 0, io.EOF
 	}
+	if at.Segment == f.windowAt.Segment && at.Ordinal >= f.windowAt.Ordinal && at.Ordinal-f.windowAt.Ordinal < int64(f.windowSpans) {
+		return copy(dst, f.window[at.Ordinal-f.windowAt.Ordinal:f.windowSpans]), nil
+	}
 	want := min(int64(len(dst)), f.fetchRows, count-at.Ordinal)
 	row := f.bases[at.Segment] + at.Ordinal
 	if f.position != row-1 {
 		f.position = -1
+		f.sent++
 		tag, err := f.tx.Exec(f.statements, "move absolute "+strconv.FormatInt(row-1, 10)+" in "+auditProjectionCursor)
 		if err != nil {
 			return 0, err
@@ -422,6 +451,7 @@ func (f *projectionFill) readSpans(ctx context.Context, at audit.SpanPosition, d
 		}
 		f.position = row - 1
 	}
+	f.windowSpans = 0
 	f.data = f.data[:0]
 	got, err := f.fetch("fetch forward "+strconv.FormatInt(want, 10)+" from "+auditProjectionCursor, func(i int, r *projectionRow) error {
 		if int64(i) >= want {
@@ -431,7 +461,7 @@ func (f *projectionFill) readSpans(ctx context.Context, at audit.SpanPosition, d
 		if err != nil {
 			return err
 		}
-		dst[i] = span
+		f.window[i] = span
 		return nil
 	})
 	if err != nil {
@@ -443,10 +473,11 @@ func (f *projectionFill) readSpans(ctx context.Context, at audit.SpanPosition, d
 		return 0, fmt.Errorf("store: a projection FETCH answered %d of the %d rows its header counts", got, want)
 	}
 	f.position = row - 1 + want
-	if err := checkSpanContinuity(dst[:got], at.Ordinal, count); err != nil {
+	if err := checkSpanContinuity(f.window[:got], at.Ordinal, count); err != nil {
 		return 0, err
 	}
-	return got, nil
+	f.windowAt, f.windowSpans = at, got
+	return copy(dst, f.window[:got]), nil
 }
 
 // span checks one native span row against its place, at ordinal of segment, and the row's own
@@ -585,6 +616,7 @@ func (f *projectionFill) fetch(sql string, each func(int, *projectionRow) error)
 // maxAuditProjectionRowBytes and every column to its type. An error, each's included, starts
 // the operation's native cancellation before the rest of the answer is drained.
 func (f *projectionFill) fetchRaw(sql string, each func(int, [][]byte) error) (n int, err error) {
+	f.sent++
 	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeDescribeExec, pgx.QueryResultFormats{pgx.BinaryFormatCode})
 	if err != nil {
 		return 0, err
@@ -743,12 +775,15 @@ func wantWidth(oid uint32) int {
 // completed fill's close or commit. The watch it stops is the one armed last (watch).
 func (f *projectionFill) end(ctx context.Context, completed bool) error {
 	defer f.cut()
-	f.data = nil
+	f.data, f.windowSpans = nil, 0
+	clear(f.window[:])
 	pg := f.conn.Conn().PgConn()
 	var err error
 	committed := false
 	if completed && ctx.Err() == nil {
+		f.sent++
 		if _, err = f.conn.Exec(f.statements, "close "+f.cursor); err == nil {
+			f.sent++
 			err = f.tx.Commit(f.statements)
 			committed = err == nil
 		}
@@ -782,6 +817,7 @@ func (f *projectionFill) end(ctx context.Context, completed bool) error {
 		defer cancel()
 	}
 	if !pg.IsClosed() {
+		f.sent++
 		if _, rollbackErr := f.conn.Exec(cleanup, "rollback"); rollbackErr == nil && !pg.IsClosed() && pg.TxStatus() == 'I' {
 			f.conn.Release()
 			return err

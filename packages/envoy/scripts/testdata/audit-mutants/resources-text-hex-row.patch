@@ -20,10 +20,10 @@
  	// auditProjectionSegments is how many segments projection v1 has, audit.SegmentXactID through
  	// audit.SegmentFacts, each a count in the header row.
  	auditProjectionSegments = int(audit.SegmentFacts) + 1
-@@ -585,7 +586,13 @@
- // maxAuditProjectionRowBytes and every column to its type. An error, each's included, starts
+@@ -617,7 +618,13 @@
  // the operation's native cancellation before the rest of the answer is drained.
  func (f *projectionFill) fetchRaw(sql string, each func(int, [][]byte) error) (n int, err error) {
+ 	f.sent++
 -	rows, err := f.tx.Query(f.statements, sql, pgx.QueryExecModeDescribeExec, pgx.QueryResultFormats{pgx.BinaryFormatCode})
 +	// Fault: the payload column arrives as text/hex bytea, about twice its bytes on the wire.
 +	formats := make(pgx.QueryResultFormats, auditProjectionColumns)
@@ -35,7 +35,7 @@
  	if err != nil {
  		return 0, err
  	}
-@@ -604,7 +611,7 @@
+@@ -636,7 +643,7 @@
  				return 0, fmt.Errorf("store: the projection cursor answers %d columns, want %d", len(fields), auditProjectionColumns)
  			}
  			for i, field := range fields {
@@ -44,7 +44,7 @@
  					return 0, fmt.Errorf("store: the projection cursor's column %d is type %d in format %d, want type %d in binary", i, field.DataTypeOID, field.Format, auditProjectionColumnTypes[i])
  				}
  			}
-@@ -613,6 +620,16 @@
+@@ -645,6 +652,16 @@
  		if size := encodedDataRowBytes(raw); size > maxAuditProjectionRowBytes {
  			return 0, fmt.Errorf("store: a projection native row encodes in %d bytes, over the %d-byte bound", size, maxAuditProjectionRowBytes)
  		}

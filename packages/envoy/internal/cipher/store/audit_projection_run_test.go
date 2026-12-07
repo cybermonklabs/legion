@@ -319,8 +319,8 @@ func TestAuditProjectionRunMatchesThePerRowFill(t *testing.T) {
 }
 
 // TestAuditProjectionRunReadsEachRowOnceInOneReadOnlyTransaction reads the corpus and a row whose
-// unfinished PEM header runs past the projection's lookahead, which the per-row fill replays by
-// moving its cursor back, through one run with pure windows of 7 bytes. The run is one READ ONLY
+// unfinished PEM header runs past the projection's lookahead, which ends a pure Window early and
+// is replayed by the next, through one run with pure windows of 7 bytes. The run is one READ ONLY
 // transaction on one backend: BEGIN, the idle bound, its DECLARE, FETCH FORWARD only, CLOSE and
 // COMMIT, with no transaction ID and a 30-second idle bound at its DECLARE and its CLOSE, while
 // the session's own stays the URL's 0. Its FETCHes answer each row's native rows once, the
@@ -349,10 +349,10 @@ func TestAuditProjectionRunReadsEachRowOnceInOneReadOnlyTransaction(t *testing.T
 	want := make([][]byte, len(identities))
 	natives := int64(0)
 	for i, identity := range identities {
-		h.trace.reset()
-		want[i], _, _ = h.read(identity, redactor, 0, 0, 8<<20)
-		if identity == replayed && !slices.ContainsFunc(h.trace.fills(), fillMovesBack) {
-			t.Fatal("the per-row fill of the replayed row never moved its cursor back: the fixture holds no replay")
+		var p *AuditProjection
+		want[i], _, p = h.read(identity, redactor, 0, 0, 8<<20)
+		if identity == replayed && p.windows <= p.fills {
+			t.Fatalf("the per-row read of the replayed row made %d pure Window calls in %d fills: the fixture holds no replay", p.windows, p.fills)
 		}
 		natives += h.natives(identity.AuditID)
 	}

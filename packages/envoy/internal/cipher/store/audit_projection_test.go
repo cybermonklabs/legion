@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"math"
 	"net/url"
 	"regexp"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -836,6 +838,83 @@ func TestProjectionFillHasOneSelectedAuditRow(t *testing.T) {
 	}
 }
 
+// TestProjectionFillAnswersRereadsFromItsLastFetch reads, in one caller fill of the archive's
+// 8-MiB record budget, a judged row whose calls are 2,000 objects of four short strings, 36,029
+// spans, the shape of the row whose fills broke the ten-second source premise. The pure
+// projection reads each of those spans through several readers in turn (the structure, the calls
+// prepass, a key's policy, a scalar's match and output readers), so a fill that sends a MOVE and a
+// FETCH for almost every read sends tens of thousands of statements for it. A fill that answers a
+// read from the rows of its last FETCH FETCHes each segment once, 16 rows at a time, and the
+// detail once more for the calls prepass: its MOVE and FETCH statements stay within those FETCHes
+// and a constant, which holds the MOVE back to the calls after the prepass and the MOVE past a
+// piece the prepass skips at a batch's edge. The projection equals the in-memory source's, and
+// the fill's log line counts the statements the trace recorded, BEGIN through COMMIT.
+func TestProjectionFillAnswersRereadsFromItsLastFetch(t *testing.T) {
+	h := newProjectionHarness(t)
+	calls := make([]any, 2000)
+	for i := range calls {
+		calls[i] = map[string]any{"key": fmt.Sprintf("KEY_%04d", i), "verdict": "deny", "error": "timeout", "reason": fmt.Sprintf("short reason %d", i)}
+	}
+	detail, err := json.Marshal(map[string]any{"calls": calls, "model": "model-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity := h.insert(sourceRow{kind: string(audit.KindRequestJudged), actor: "judge:model-1", request: new(uuid.NewString()), detail: string(detail)})
+	columns := h.storedColumns(identity.AuditID)
+	want := readMemory(t, identity, newMemorySource(t, columns, audit.MaxProjectionPayloadBytes, 16), audit.Redactor{}, 1<<20)
+	counts, _ := h.header(identity.AuditID)
+	spans, bound := int64(0), int64(0)
+	for _, count := range counts {
+		spans += count
+		bound += (count + auditProjectionFetchRows - 1) / auditProjectionFetchRows
+	}
+	// The calls prepass FETCHes the detail's spans once more; 16 holds the few MOVEs and the
+	// FETCHes a MOVE leaves short of a batch.
+	bound += (counts[audit.SegmentDetail]+auditProjectionFetchRows-1)/auditProjectionFetchRows + 16
+
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	h.trace.reset()
+	got, sizes, p := h.read(identity, audit.Redactor{}, 0, 0, 8<<20)
+	if !bytes.Equal(got, want) {
+		t.Fatalf("the store's projection (%d bytes, sha256 %x) differs from the in-memory source's (%d bytes, sha256 %x)", len(got), sha256.Sum256(got), len(want), sha256.Sum256(want))
+	}
+	fills := h.trace.fills()
+	if len(fills) != 1 || len(sizes) != 1 {
+		t.Fatalf("the row took %d caller fills and the trace holds %d source transactions; want the whole row in one fill", len(sizes), len(fills))
+	}
+	reads, moves := int64(0), 0
+	for _, statement := range fills[0] {
+		if fillMiddle.MatchString(statement.sql) {
+			reads++
+		}
+		if moveTarget.MatchString(statement.sql) {
+			moves++
+		}
+	}
+	t.Logf("%d spans, %d bytes in one fill of %d pure Window calls: %d statements, %d of them MOVE and FETCH (%d MOVE), within a bound of %d",
+		spans, len(got), p.windows, len(fills[0]), reads, moves, bound)
+	if reads > bound {
+		t.Fatalf("the fill sent %d MOVE and FETCH statements (%d MOVE) for %d spans; want at most %d: one FETCH a 16-row batch of each segment, the calls once more for the prepass, and a constant",
+			reads, moves, spans, bound)
+	}
+	var logged []int64
+	for _, record := range records.Records() {
+		if record.Message != "audit projection fill" {
+			continue
+		}
+		record.Attrs(func(attr slog.Attr) bool {
+			if attr.Key == "statements" {
+				logged = append(logged, attr.Value.Int64())
+			}
+			return true
+		})
+	}
+	if len(logged) != 1 || logged[0] != int64(len(fills[0])) {
+		t.Fatalf("the fill's log lines count %v statements; want one line that counts the %d the trace recorded", logged, len(fills[0]))
+	}
+}
+
 // TestProjectionContinuationUsesImmutableSources starts a row's projection with one small caller
 // fill, then changes everything around the row that a live read could see: a backfill freezes
 // facts for it (the row's own facts are SQL NULL, as an older broker wrote them), its request and
@@ -1125,7 +1204,7 @@ func TestProjectionSourceErrorFailsTheFill(t *testing.T) {
 	}{
 		{"the header FETCH", func(sql string, _ int64) bool { return sql == "fetch absolute 1 from "+auditProjectionCursor }},
 		{"a FETCH inside the scalar during the search", func(sql string, position int64) bool {
-			return fetchCount.MatchString(sql) && position+1 == detail+17
+			return fetchCount.MatchString(sql) && position+1 == detail+16
 		}},
 		{"the MOVE back once a search read the whole scalar", func(sql string, position int64) bool {
 			return moveTarget.MatchString(sql) && cursorAfter(position, sql) == detail && position > detail+16
