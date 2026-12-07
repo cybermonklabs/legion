@@ -1376,6 +1376,12 @@ func TestAlternatingViewsSettleWhenTheStoreConverges(t *testing.T) {
 	}
 }
 
+// TestAPartialRereadOnAPodBehindTheHeadCommitsNothing: a partial reread of KEY on pod P stamps no
+// validation. Where its candidate equals the head (equal_notification) it adopts the head with the
+// validation the head holds; where it differs it takes one catch-up load, whose full listing alone
+// validates the head it commits or confirms, at that listing's start. A head P's generation,
+// profile file or configuration cannot reach (immutable_*) is POLICY_STALE with no listing, and so
+// is a head that moves again during the catch-up's listing (catchup_head_moves).
 func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 	t.Parallel()
 	for _, row := range []string{"equal_notification", "other_name_differs", "catchup_keeps_reread_anchor", "immutable_generation", "immutable_file", "immutable_configuration", "catchup_head_moves"} {
@@ -1424,6 +1430,15 @@ func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 			if row == "catchup_head_moves" {
 				view.FirstList = func() { r.retag("OTHER", policy.TagGuidance, "another observed revision"); mustRefresh(t, peer) }
 			}
+			// The clock moves before the reread, so a validation it stamped would read later than
+			// the head's. The catch-up's listing records its start and then moves the clock again,
+			// so its validation must be the start of its listing and not a later instant.
+			r.clock.Advance(time.Minute)
+			var listedAt time.Time
+			view.Fetched = func() {
+				listedAt = r.clock.Now()
+				r.clock.Advance(time.Second)
+			}
 			before, published := r.head(), p.Get()
 			counts, rows := r.counts()
 			listed := view.ListCount.Load()
@@ -1469,8 +1484,13 @@ func TestAPartialRereadOnAPodBehindTheHeadCommitsNothing(t *testing.T) {
 					t.Fatal("did not adopt the equal complete head")
 				}
 			}
-			if !r.head().ValidatedAt.Equal(before.ValidatedAt) {
-				t.Fatal("partial read borrowed or refreshed validation")
+			after := r.head()
+			if row == "equal_notification" {
+				if after.ValidatedRevision != before.ValidatedRevision || !after.ValidatedAt.Equal(before.ValidatedAt) {
+					t.Fatalf("the partial reread left the head validated at revision %d at %s; want the validation it found, revision %d at %s", after.ValidatedRevision, after.ValidatedAt, before.ValidatedRevision, before.ValidatedAt)
+				}
+			} else if after.ValidatedRevision != after.Revision || !after.ValidatedAt.Equal(listedAt) {
+				t.Fatalf("the catch-up left the head validated at revision %d at %s; want its revision %d at its listing's start, %s", after.ValidatedRevision, after.ValidatedAt, after.Revision, listedAt)
 			}
 		})
 	}

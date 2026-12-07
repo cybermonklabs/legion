@@ -1325,9 +1325,10 @@ var errJudgedAdminSecret = errors.New("judged administrator's secret")
 // whether that name is withheld from its session, by any withheld name of the same source
 // (policy.Set.Withholds), and whether a person approves every release of the secret
 // (policy.Secret.PersonApprovesEveryRelease: an administrator's, or an Anthropic federation
-// secret): the one question the broker's model judge asks the machine before it decides a pending
-// request (judge.Requests, whose other two methods are the writes a verdict makes —
-// ApplyJudgeDecision and LogJudged, in machine_state.go).
+// secret): one of the reads the broker's model judge makes of the machine before it decides a
+// pending request (judge.Requests, whose others are JudgeProject, JudgeRequestState and
+// RecordScope, and whose writes, the ones a verdict makes, are ApplyJudgeDecision, DenyJudged and
+// LogJudged, in machine_state.go).
 //
 // It re-reads everything now rather than taking what the request froze. The policy comes from
 // m.Policy.Get(), the snapshot a request made minutes ago may no longer have been decided under,

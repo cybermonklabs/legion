@@ -110,7 +110,8 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 }
 
 // loadConfig is LoadConfig with BROKER_VM_SERVICES' parse given as bindings, which it asks for
-// where LoadConfig always read the setting, so every refusal keeps its order.
+// after the issuer and audience checks and before the settings that follow it in LoadConfig's
+// order, so each refusal comes in that order whichever caller parsed the setting.
 func loadConfig(getenv func(string) string, bindings func() (ServiceBindings, error)) (Config, error) {
 	c := Config{
 		Issuer:         orDefault(strings.TrimSpace(getenv("BROKER_GOOGLE_OIDC_ISSUER")), DefaultIssuer),

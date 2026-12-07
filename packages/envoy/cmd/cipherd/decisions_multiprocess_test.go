@@ -1,10 +1,10 @@
 //go:build multiprocess
 
-// The decisions of a broker fleet (INFRA-6454, R2 to R8), driven through built cmd/cipherd
-// processes on one Postgres, over HTTP alone: each process's API port, its approval page, its
-// airlock proxy port and its metrics port, and nothing of the broker's in-process. What every row
-// reads is what the processes left behind: the rows of the database they share, the lines of each
-// process's own log and the samples of each one's /metrics. A health answer proves nothing here.
+// The decisions of a broker fleet, driven through built cmd/cipherd processes on one Postgres,
+// over HTTP alone: each process's API port, its approval page, its airlock proxy port and its
+// metrics port, and nothing of the broker's in-process. What every row reads is what the processes
+// left behind: the rows of the database they share, the lines of each process's own log and the
+// samples of each one's /metrics. A health answer proves nothing here.
 //
 // Each test has a fleet of its own (fleet): one database (storetest.URL), one memory secrets file,
 // one listed caller and one sign-in provider, every process of it started from the one binary the

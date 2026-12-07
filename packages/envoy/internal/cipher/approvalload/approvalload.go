@@ -1,4 +1,5 @@
 // packages/envoy/internal/cipher/approvalload/approvalload.go
+
 // Package approvalload counts the person decisions of a period, and the waits that asked for
 // them, from the broker's grant-log lines (store.LogGrantEvent) as Cloud Logging keeps them: a
 // JSON array of log entries as `gcloud logging read --format=json` writes them, each entry's
@@ -28,7 +29,8 @@
 // approval-chain checks. The count says how many waits had no recorded scope.
 //
 // Each wait is put in one of eight repeat classes by L, the latest earlier request of its key in
-// the period, whatever decided L:
+// the period, whatever decided L. L's grant is the one its request.granted line records, or, for a
+// request the policy granted when it was created, the one its request.created line records:
 //
 //   - first ask: the key has no earlier request in the period.
 //   - beside a covering live grant: L's grant is live at the wait and has no expiry, or expires no
@@ -50,9 +52,10 @@
 // invents no ending.
 //
 // The period is the UTC days from and to, [from 00:00, the day after to 00:00) (Period). A line
-// outside it is not read, so L is in the period too. The lines are ordered by their entries'
-// timestamps, the order of the input breaking a tie, and each wait is classified by what the lines
-// before it say. A wait of several names counts once in the totals and once under each name.
+// outside it is decoded, and refused when malformed, as any line is, and counts nothing, so L is
+// in the period too. The lines are ordered by their entries' timestamps, the order of the input
+// breaking a tie, and each wait is classified by what the lines before it say. A wait of several
+// names counts once in the totals and once under each name.
 package approvalload
 
 import (
@@ -247,8 +250,9 @@ type request struct {
 
 // Count reads the log entries input holds and answers the period [from, until)'s waits and person
 // decisions. It refuses input that is not a JSON array of entries, a grant-log entry with no
-// timestamp, a line whose raw is not a JSON object, a line the count reads that names no request,
-// and a request with two request.created lines.
+// timestamp, a grant-log line whose payload does not decode or whose raw is not a JSON object, a
+// line of a kind the count reads that names no request, inside the period or outside it, and a
+// request with two request.created lines.
 func Count(input io.Reader, from, until time.Time) (Report, error) {
 	lines, err := read(input, from, until)
 	if err != nil {
@@ -364,10 +368,15 @@ func classify(l, w *request) (Class, string) {
 	}
 }
 
-// created is the request a request.created line makes, and the key it is counted under.
+// created is the request a request.created line makes, and the key it is counted under. A request
+// the policy granted when it was created has its grant from this line, the only line that records
+// it.
 func created(l line) (*request, string, error) {
 	ev := l.ev
 	r := &request{id: ev.RequestID, at: l.at, asked: ev.LifetimeSeconds, deniedAtCreation: ev.State == "denied"}
+	if ev.State == "granted" {
+		r.grant = &grant{at: l.at, lifetime: ev.LifetimeSeconds}
+	}
 	for _, s := range ev.Secrets {
 		r.names = append(r.names, s.Name)
 		r.wait = r.wait || s.Decision == policy.Approval
@@ -425,8 +434,10 @@ type entry struct {
 }
 
 // read decodes input, a JSON array of log entries, and answers the grant-log lines of the period
-// [from, until), ordered by their timestamps and, for one timestamp, by their order in input.
-// JSON null is not an array; an empty array holds no lines.
+// [from, until), ordered by their timestamps and, for one timestamp, by their order in input. It
+// decodes and checks every grant-log line, one outside the period too, before it drops a line
+// outside the period, so a malformed line is refused wherever it is. JSON null is not an array; an
+// empty array holds no lines.
 func read(input io.Reader, from, until time.Time) ([]line, error) {
 	var entries []json.RawMessage
 	decoder := json.NewDecoder(input)
@@ -459,9 +470,6 @@ func read(input io.Reader, from, until time.Time) ([]line, error) {
 		if e.Timestamp == nil {
 			return nil, fmt.Errorf("entry %d: a %q line with no timestamp", i, store.GrantLogMessage)
 		}
-		if e.Timestamp.Before(from) || !e.Timestamp.Before(until) {
-			continue
-		}
 		l := line{at: *e.Timestamp, index: i}
 		if err := json.Unmarshal(e.JSONPayload, &l.ev); err != nil {
 			return nil, fmt.Errorf("entry %d: %w", i, err)
@@ -471,6 +479,9 @@ func read(input io.Reader, from, until time.Time) ([]line, error) {
 		}
 		if l.ev.RequestID == "" && slices.Contains(countedKinds, l.ev.Kind) {
 			return nil, fmt.Errorf("entry %d: a %s line names no request", i, l.ev.Kind)
+		}
+		if l.at.Before(from) || !l.at.Before(until) {
+			continue
 		}
 		lines = append(lines, l)
 	}

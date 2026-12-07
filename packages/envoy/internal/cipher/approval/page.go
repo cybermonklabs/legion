@@ -650,7 +650,6 @@ func outcome(d requests.RecordDetail, login string, now time.Time, refusal strin
 }
 
 // pageMAC signs the v2 form, its expiry and each record=digest line in page order.
-// It accepts no v1 MAC, even when a record names no profile.
 func pageMAC(secret []byte, expires int64, printed []string, digests map[string]string) []byte {
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte("approve-page/v2\n" + strconv.FormatInt(expires, 10)))

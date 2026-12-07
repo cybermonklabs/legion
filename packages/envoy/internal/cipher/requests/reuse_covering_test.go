@@ -1,5 +1,5 @@
 // packages/envoy/internal/cipher/requests/reuse_covering_test.go
-// A live grant that covers a repeat ask answers it (R8). A session that asks for exactly the
+// A live grant that covers a repeat ask answers it. A session that asks for exactly the
 // names, the target and the GitHub narrowing of a live grant it holds, in a request that names no
 // lifetime, gets that grant back when the grant has no expiry, when the asked lifetime (the
 // default Create would write on a new request) is set and ends no later than the grant's expiry,
@@ -215,13 +215,12 @@ func askAtExpiry(t *testing.T, s *coverScene, compact string, b atExpiry) (Reque
 	return answer.value, expiry, answer.err
 }
 
-// TestALiveGrantThatCoversTheAskedLifetimeAnswersIt is c-reuse-covering's table. Each row's
-// session holds one live grant and asks again. Where the grant answers the ask, the answer is the
-// grant's own request and grant, the grant keeps its expiry, and the ask writes no request, record,
-// event or audit row and hands nothing to the fake judge or the fake approver. Where it does not,
-// the ask is a new request beside a grant left as it was. Every granted answer to an ask that names
-// a lifetime carries exactly that lifetime, the one answer the deployed client's grantedLifetime
-// accepts.
+// TestALiveGrantThatCoversTheAskedLifetimeAnswersIt: each row's session holds one live grant and
+// asks again. Where the grant answers the ask, the answer is the grant's own request and grant,
+// the grant keeps its expiry, and the ask writes no request, record, event or audit row and hands
+// nothing to the fake judge or the fake approver. Where it does not, the ask is a new request
+// beside a grant left as it was. Every granted answer to an ask that names a lifetime carries
+// exactly that lifetime, the one answer the deployed client's grantedLifetime accepts.
 //
 // The default_ and session_default_ rows name no lifetime; the named_ rows name one. Every grant
 // but other_target's and other_narrowing's is the operator's approval of DEEL_API_KEY, their own

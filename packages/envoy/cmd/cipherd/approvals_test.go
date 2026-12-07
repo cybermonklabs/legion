@@ -15,13 +15,13 @@ import (
 // approvalsEntries is the file of scrubbed real grant-log entries the binary counts
 // (testdata/README.md): a wait of two names, a session's wait, its own revoke and its next wait,
 // written out of order, a line whose message is not the grant log's, and the pair of lines the
-// branch's dev broker wrote for a request that expired undecided.
+// dev broker wrote for a request that expired undecided.
 const approvalsEntries = "testdata/approvals-entries.json"
 
-// TestApprovalsCountPrintsDecisionsAndWaitsBySecretAndClass is c-approval-command: the built
-// binary, in an empty environment, so with no configuration, no database and no listener, counts
-// approvalsEntries and prints the totals, the classes with their scope-unverified parts, the
-// waits without recorded scope metadata and the names, in class and name order.
+// TestApprovalsCountPrintsDecisionsAndWaitsBySecretAndClass: the built binary, in an empty
+// environment, so with no configuration, no database and no listener, counts approvalsEntries and
+// prints the totals, the classes with their scope-unverified parts, the waits without recorded
+// scope metadata and the names, in class and name order.
 //
 // The named reverts: read every entry whatever its message, and the line that is not the grant
 // log's is a fifth wait; order the lines as the file holds them, and the wait after the session's
@@ -142,7 +142,8 @@ func TestApprovalsCountAcceptsAnEmptyArray(t *testing.T) {
 
 // TestApprovalsCountRefusesABadPeriodAndInputItCannotRead: a day that is no date, a --to before
 // --from, a missing or second file and a missing second word are usage errors, exit 2 with the
-// usage line; a file that cannot be read, or is no JSON array of log entries, is exit 1 naming
+// usage line; a file that cannot be read, is no JSON array of log entries, or holds a grant-log
+// line whose payload does not decode, outside the period as well as inside it, is exit 1 naming
 // why; and none of them prints a report.
 func TestApprovalsCountRefusesABadPeriodAndInputItCannotRead(t *testing.T) {
 	t.Parallel()
@@ -157,6 +158,12 @@ func TestApprovalsCountRefusesABadPeriodAndInputItCannotRead(t *testing.T) {
 	}
 	null := filepath.Join(dir, "null.json")
 	if err := os.WriteFile(null, []byte(`null`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// A grant-log line of a day after the period whose lifetime is a string, not a number.
+	outside := filepath.Join(dir, "outside.json")
+	if err := os.WriteFile(outside, []byte(`[{"timestamp": "2026-12-05T10:00:00Z", "jsonPayload": {"message": "broker: grant log", "kind": "request.created",
+		"request_id": "00000000-0000-4000-8000-000000000001", "lifetime_seconds": "900"}}]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, row := range []struct {
@@ -174,6 +181,7 @@ func TestApprovalsCountRefusesABadPeriodAndInputItCannotRead(t *testing.T) {
 		{"malformed JSON", []string{"--from", "2026-11-24", "--to", "2026-11-30", malformed}, 1, "is no JSON array of log entries"},
 		{"a JSON object", []string{"--from", "2026-11-24", "--to", "2026-11-30", object}, 1, "is no JSON array of log entries"},
 		{"JSON null", []string{"--from", "2026-11-24", "--to", "2026-11-30", null}, 1, "is no JSON array of log entries"},
+		{"a malformed grant-log line outside the period", []string{"--from", "2026-11-24", "--to", "2026-11-30", outside}, 1, "entry 0: "},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

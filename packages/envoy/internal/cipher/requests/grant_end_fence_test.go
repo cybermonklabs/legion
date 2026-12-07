@@ -1,5 +1,5 @@
 // packages/envoy/internal/cipher/requests/grant_end_fence_test.go
-// A policy-driven grant end commits only under the fence of the set that decided it (R2): endGrant
+// A policy-driven grant end commits only under the fence of the set that decided it: endGrant
 // takes the caller's fenced transaction (fencedTx), so a process behind the committed head ends no
 // grant the head's policy approved.
 package requests

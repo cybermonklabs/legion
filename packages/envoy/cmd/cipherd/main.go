@@ -1850,7 +1850,7 @@ func judgeDispatch(cfg config.Config) *judge.Dispatch {
 
 // The request machine answers every question the model judge asks of the broker. The assertion
 // lives here, where the two already meet, and never in internal/cipher/requests: that package
-// must not import the judge, since the judge imports it. Breaking either of the three methods
+// must not import the judge, since the judge imports it. Breaking any method of judge.Requests
 // fails this build rather than a deployment's first judged request.
 var _ judge.Requests = (*requests.Machine)(nil)
 
@@ -2060,11 +2060,11 @@ func checkSignInClient(ctx context.Context, signIn approval.SignIn, st *store.St
 	}
 }
 
-// endSessionsCommand and versionsCommand are two of the seven subcommands the broker takes in
-// place of serving; the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand),
-// `profiles check` (profilesCommand, profilescheck.go), `approvals count` (approvalsCommand,
-// approvals.go), `policy-config` (policyConfigCommand, policyconfig.go) and `policy-head`
-// (policyHeadCommand, policyhead.go).
+// endSessionsCommand and versionsCommand are subcommands the broker takes in place of serving;
+// the others are `revoke-dispatch-signins` (revokeDispatchSignInsCommand), `profiles check`
+// (profilesCommand, profilescheck.go), `approvals count` (approvalsCommand, approvals.go),
+// `policy-config` (policyConfigCommand, policyconfig.go) and `policy-head` (policyHeadCommand,
+// policyhead.go).
 const (
 	endSessionsCommand = "end-sessions"
 	versionsCommand    = "versions"
@@ -2073,8 +2073,8 @@ const (
 // runSubcommand runs the subcommand args name and answers its exit code. It is every argument
 // this binary takes: an unknown name, a missing or malformed argument to a name it knows, is
 // refused with 2 and a usage line, never a fall-through to serving. A removed subcommand is
-// refused the same way, naming the one that replaced it. There are eight names, so a switch still
-// reads as one thing (cmd/dispatch/subcommands.go keeps a table for its eleven).
+// refused the same way, naming the one that replaced it. The names are few enough that a switch
+// reads as one thing, where cmd/dispatch/subcommands.go, with many more, keeps a table.
 func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case endSessionsCommand:

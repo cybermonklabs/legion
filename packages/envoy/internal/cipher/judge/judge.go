@@ -130,10 +130,10 @@ type check struct {
 	Final  bool   `json:"final,omitempty"`
 }
 
-// Requests is what a run asks of the broker's request machine: the three questions it must ask
-// again before it decides, and the three writes a verdict makes. It is declared here, in the
-// consumer, so that this package depends on no concrete machine; *requests.Machine answers all
-// six, and requests imports nothing of this package.
+// Requests is what a run asks of the broker's request machine: the reads it makes of a request
+// before it decides, and the writes a verdict makes. It is declared here, in the consumer, so that
+// this package depends on no concrete machine; *requests.Machine answers every method, and
+// requests imports nothing of this package.
 type Requests interface {
 	// JudgePolicy answers, for the enrollment that made a pending request, what the live
 	// policy says about one of its names at this moment: the decision policy.Set.Evaluate

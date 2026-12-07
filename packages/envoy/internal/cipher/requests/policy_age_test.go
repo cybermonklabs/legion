@@ -1,7 +1,7 @@
 // packages/envoy/internal/cipher/requests/policy_age_test.go
 // Approvals and releases need the committed head's shared full-validation observation, of the
-// head's revision and younger than PolicyAgeLimit by the machine's clock (R4). Create and denials
-// are exempt from that bound alone. Every row runs the machine and its policy on one fake clock
+// head's revision and younger than PolicyAgeLimit by the machine's clock. Create and denials are
+// exempt from that bound alone. Every row runs the machine and its policy on one fake clock
 // (clocktest.Fake, through policy.NewCurrentOn), as cmd/cipherd gives both one clock, so an age
 // is exactly what the row moves the clock by.
 package requests
@@ -23,8 +23,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// specAge is R4's bound, 600 seconds, written out rather than read from PolicyAgeLimit, so that
-// a change of the constant fails the rows that hold the broker to it.
+// specAge is the bound on a validation's age, 600 seconds, written out rather than read from
+// PolicyAgeLimit, so that a change of the constant fails the rows that hold the broker to it.
 const specAge = 600 * time.Second
 
 // onAFakeClock puts m, whose fixture loads file (fenceLoader), on a fake clock started now: the
