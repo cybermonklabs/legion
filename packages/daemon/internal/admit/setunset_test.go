@@ -26,9 +26,12 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 			pool := migratedPool(t)
 			seedArchitectWakeRoot(t, pool, upgradedRoot("LEGION-998", supervise.StateIdle))
 			applyArchitectUpgrade(t, pool)
+			// An empty schema_version reads as no versions, a value both copies print, rather than a
+			// NULL the scan refuses: a helper that left the table empty differs as this value, where
+			// a failed scan would end the copy before the comparison.
 			var versions, phases string
 			err := pool.QueryRow(context.Background(), `select
-				(select string_agg(version::text, ',' order by version) from schema_version),
+				(select coalesce(string_agg(version::text, ',' order by version), '') from schema_version),
 				(select coalesce(jsonb_agg(to_jsonb(p) order by issue, role)::text, '[]') from phases p)`).Scan(&versions, &phases)
 			setunset.Value(t, "applyArchitectUpgrade: database %s, versions %s, phases %s, error %v", setunset.Normalize(pool.Config().ConnConfig.Database), versions, setunset.Normalize(phases), err)
 			if err != nil {
