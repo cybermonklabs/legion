@@ -951,6 +951,7 @@ func TestCensusExemptsAMigrationOfOnlyCatalogStatementsFromTheTableLimit(t *test
 // limit at one byte the census exempts it, refuses nothing, and prints events above that limit with
 // why the migration is exempt, whatever events holds.
 func TestCensusExemptsTheEventsPublishedOwedTriggerAtAnyTableSize(t *testing.T) {
+	t.Parallel()
 	requireTriggerMigrationExempt(t, 20261122100121, 20261122100122, "20261122100122_events_published_owed.up.sql")
 }
 
@@ -961,6 +962,7 @@ func TestCensusExemptsTheEventsPublishedOwedTriggerAtAnyTableSize(t *testing.T) 
 // 20261122100122 with the limit at one byte the census exempts it, refuses nothing, and prints
 // events above that limit with why the migration is exempt, whatever events holds.
 func TestCensusExemptsTheEventsInboxOwedTriggerAtAnyTableSize(t *testing.T) {
+	t.Parallel()
 	requireTriggerMigrationExempt(t, 20261122100122, 20261122100123, "20261122100123_events_inbox_owed.up.sql")
 }
 

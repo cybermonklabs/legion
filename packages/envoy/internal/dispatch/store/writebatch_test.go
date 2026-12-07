@@ -217,6 +217,7 @@ func (*sentBatches) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndD
 // write already committed. Neither touches its transaction or its pool when it refuses, so the
 // test hands them none.
 func TestEachBatchSenderRefusesTheOtherSendersReads(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	refused := func(t *testing.T, what string, err error, want string) {
 		t.Helper()
