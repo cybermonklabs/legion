@@ -6,9 +6,13 @@ publish request, saved beside the request that drew it. The requests carry
 `dedupe_key`, `keep: false` and `handoff: false`, and no `source_session`.
 
 The fixtures come from live listeners: every answer the listener at
-`1917c68c619e8ead89046ff83011df4e392d5810` gives that request, and the `receipt_timeout` 504 of
-the older listener at `d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's
-receipt: 20 answers, each answer the route's code can give that request (the files and functions
+`1917c68c619e8ead89046ff83011df4e392d5810` gives that request but the two 413s of a message past
+the server's max payload; those two, `413-too-large-before-role` and `413-forward-too-large`, of
+the listener at `43f31250427b7084ac960d97b0d37d2947e3cfbb`, which refuses an envelope past that
+bound before it resolves the role, and gives the forward's own 413 only to an envelope within it
+(below); and the `receipt_timeout` 504 of the older listener at
+`d05a4bb416e691aafc56df0016894fd367116e2a`, which waited for its holder's receipt: 21 answers,
+each answer the route's code can give that request (the files and functions
 `capturedAnswerRules` names) except `400-forward-refused`, which the route never gives it (below).
 Each is the answer as the listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
@@ -31,9 +35,10 @@ with `Read`, which refuses a member the type does not hold.
 - `<id>.json`: one fixture per answer, named by the answer's id (`200-holder.json`). The id opens
   with the answer's status.
 - `<id>.request.json.gz`: the request body of a fixture whose body passes 256 KiB, gzipped, which
-  the fixture's `request.body_gzip` names: `413-body` (a 4.5 MiB payload) and
-  `413-forward-too-large` (1.5 MiB). Every other fixture's request body is inline. The tests check
-  each body, inline or gzipped, against its `body_sha256`.
+  the fixture's `request.body_gzip` names: `413-body` (a 4.5 MiB payload),
+  `413-too-large-before-role` (1.5 MiB) and `413-forward-too-large` (just under 1 MiB). Every other
+  fixture's request body is inline. The tests check each body, inline or gzipped, against its
+  `body_sha256`.
 - `capture.sh`: makes the fixtures (below).
 - `../../publishcapture/main.go`: the capture program, outside `testdata/` so that `go build ./...`
   and `go vet ./...` compile it. It builds an owner-step notice, calls `Publish` of the daemon it
@@ -84,7 +89,8 @@ own issue, so its own role: `ACME-9001` is the role a live holder holds.
 | `404-lapsed-gone` | A holder whose session record `DELETE /v1/sessions/<id>` removed, in a project that says it answers and whose registry names it, as for `404-unclaimed`. |
 | `403-capability` | A payload whose `delivery.mode` is `steer`, which the holder, registered with no capability, does not advertise. |
 | `403-publish-denied` | A holder whose agent subject the listener's NATS user may not publish (`permissions.publish.deny`). |
-| `413-forward-too-large` | A payload of 1.5 MiB: the body is read whole, and the forward is past NATS's `max_payload` of 1 MiB. |
+| `413-too-large-before-role` | The listener at `43f31250427`, and a payload of 1.5 MiB: the envelope, as the route builds it, is past NATS's `max_payload` of 1 MiB by itself, so the route refuses it before it resolves the role (`refuseTooLargeToPublish`). |
+| `413-forward-too-large` | The listener at `43f31250427`, and a payload sized so that the envelope, as the route builds it, is NATS's `max_payload` (1 MiB) itself: the route passes it, and the forward to the holder, under the forward's own dedupe key and with its `Nats-Msg-Id` header, is past it (below). |
 | `400-forward-refused` | Not in the list: no session can hold an id whose agent subject is invalid, so the route never gives that answer to this request. A live holder's session record copied under the session id `ses_capture..dotted`, whose agent subject has an empty token, was refused by `nats kv put` (`nats: error: nats: invalid key`: nats.go refuses `..` in a key, as the listener's own reads do), and `nats pub --jetstream '$KV.envoy_sessions.ses_capture..dotted'` was answered `nats: error: nats: no responders available for request`: the NATS server captures no such subject in the bucket's stream, so it stores no such record. |
 | `500-claim-unreadable` | `nats kv put envoy_roles <role> '{}'`: a claim that names no holder. |
 | `503-bus-unanswered` | The NATS server stopped under the listener after `/v1` opened. |
@@ -105,6 +111,26 @@ cluster writes no role claim, so the send cannot be turned to another holder whi
 with no refusal as an unanswered one is, and moves the role to a holder whose copy it removed
 beforehand.
 
+`413-too-large-before-role` and `413-forward-too-large` are one answer from two places of the
+route: the 413 of `bus.ErrTooLarge`, in the bus's one wording for a message past the server's max
+payload (`pastMaxPayload`), which names the size of the message refused and the bound.
+`refuseTooLargeToPublish` counts the envelope as the route builds it, before the role is
+resolved, with no `Nats-Msg-Id` header, since a role lane goes over core NATS
+(`bus.Client.TooLargeToPublish`). The forward to the holder (`bus.Client.StartRequestStoredTo`,
+answered by `roleSend.refused`) counts the envelope under the forward's own dedupe key, the
+request's with `envoy.role.forward.` before it, 19 bytes longer, and its `Nats-Msg-Id` header,
+102 bytes here: `NATS/1.0`, the header's name and the message id
+`envoy.role.forward.legion-outbox:113:notifications.agent.ses_capture_holder`, with their line
+ends. So an envelope from the max payload less 120 bytes up to the max payload itself passes the
+route and is refused at the forward, and `capture.sh` sends `413-forward-too-large` the top of
+that band. It reads what the route counts of an envelope from the route's 413 to
+`413-too-large-before-role`'s request, which it sends again for this: the two requests have one
+topic, one message and dedupe keys of one length, and their notices differ in their tasks'
+lengths alone, so the band's task is shorter than that one by what that envelope is past the
+bound. Nothing in the two answers tells them apart but the size each names, so the test's list
+holds each to the 413 and those words, and `notify.HTTPPublisher.Publish` reads both as
+`ErrMessageRefused`.
+
 These fixtures were captured in a build Job by `capture.sh` at the commit each fixture's `base`
 names, from listeners built at the commits each fixture's `listener` names, with `CAPTURE_RUN`
 set to the placeholder `job/<capture-job>`. Every name in them is the script's own: the neutral
@@ -117,24 +143,27 @@ Run it in a build Job, never in an issue pod: it compiles the listener, and runs
 to five NATS servers. Run it from a checkout of this repository at the commit the fixtures are to
 be made at, in which `git status` shows no change under `packages/daemon` or `packages/envoy`,
 with `CAPTURE_OUT` at a scratch directory outside the checkout, and copy the fixtures into this
-directory once both runs passed:
+directory once every run passed:
 
 ```sh
 export CAPTURE_RUN='job/<capture-job>' CAPTURE_OUT="$(mktemp -d)"
 packages/daemon/internal/notify/testdata/publish/capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
 packages/daemon/internal/notify/testdata/publish/capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
+packages/daemon/internal/notify/testdata/publish/capture.sh 43f31250427b7084ac960d97b0d37d2947e3cfbb 413-too-large-before-role 413-forward-too-large
 cp "$CAPTURE_OUT"/*.json "$CAPTURE_OUT"/*.request.json.gz packages/daemon/internal/notify/testdata/publish/
 ```
 
 It takes the commit of the listener, and answer ids where it makes only those; with none it makes
-every answer of a listener that confirms a role message before it answers, which is every answer
-but `504-receipt-timeout`. It builds `packages/envoy/cmd/listener` at that commit in a worktree of
+every answer of a listener that confirms a role message before it answers but the two 413s of a
+message past the server's max payload, which is every answer but those two and
+`504-receipt-timeout`. Each of those three it makes only when it is named, from the listener the
+test's list names for it. It builds `packages/envoy/cmd/listener` at that commit in a worktree of
 its own, `nats-server` at the version that commit's `packages/envoy/go.mod` requires (v2.15.1 for
-both listeners), natscli v0.5.2, and, at the checkout's own commit, the capture program and the
-notify package's test binary (`go test -c`). Every listener and NATS server it starts listens on
-loopback alone, and each listener starts under `env -i`, with an explicit `PATH`, a `HOME` of its
-own and the settings the script gives it. The capture program reads each bearer from a file in
-`CAPTURE_WORK` (`-token-file`).
+each of the three listeners), natscli v0.5.2, and, at the checkout's own commit, the capture
+program and the notify package's test binary (`go test -c`). Every listener and NATS server it
+starts listens on loopback alone, and each listener starts under `env -i`, with an explicit
+`PATH`, a `HOME` of its own and the settings the script gives it. The capture program reads each
+bearer from a file in `CAPTURE_WORK` (`-token-file`).
 
 Its environment:
 

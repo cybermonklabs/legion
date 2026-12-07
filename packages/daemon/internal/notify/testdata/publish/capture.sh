@@ -12,11 +12,14 @@
 #   CAPTURE_RUN=<run> capture.sh <listener commit> [<answer id>...]
 #
 # With no answer id it makes every answer of a listener that confirms a role message before it
-# answers. 504-receipt-timeout is the answer of an older listener, which waits for its holder's
-# receipt, and is made only when it is named:
+# answers but the two 413s of a message past the server's max payload. Those two are the answers
+# of a newer listener, which refuses an envelope past that bound before it resolves the role, and
+# 504-receipt-timeout is the answer of an older listener, which waits for its holder's receipt;
+# each is made only when it is named:
 #
 #   capture.sh 1917c68c619e8ead89046ff83011df4e392d5810
 #   capture.sh d05a4bb416e691aafc56df0016894fd367116e2a 504-receipt-timeout
+#   capture.sh 43f31250427b7084ac960d97b0d37d2947e3cfbb 413-too-large-before-role 413-forward-too-large
 #
 # It is heavy work: it compiles the listener and runs up to five NATS servers and two listeners at
 # once, so it runs in a build Job or a CI step, never in an issue pod. It needs go, git, curl and
@@ -88,27 +91,31 @@ logs=$work/logs
 mkdir -p "$bin" "$logs" "$work/setup" "$out"
 
 # The answers this script makes, each listed once, under the listener that makes it: main_ids
-# the main listener's and those of the listeners started beside it, cluster_ids the frozen
-# cluster's and full_ids the full stream's, which together, confirming, are every answer of a
-# listener that confirms a role message before it answers and 400-forward-refused, which the run
-# tries (forward_refused); and receipt_ids the older listener's. Which answers the route gives,
-# and what each must hold, is the test's list (capturedAnswerRules), which judges each fixture and
-# refuses one of an id it does not hold.
+# the main listener's and those of the listeners started beside it, too_large_ids the main
+# listener's two 413s of a message past the server's max payload, cluster_ids the frozen
+# cluster's and full_ids the full stream's; and receipt_ids the older listener's. With no answer
+# id it makes confirming, every answer of a listener that confirms a role message before it
+# answers but the two 413s, and 400-forward-refused, which the run tries (forward_refused); the
+# 413s and 504-receipt-timeout are made only when named (named_only), each from the listener the
+# test's list names for it. Which answers the route gives, and what each must hold, is the test's
+# list (capturedAnswerRules), which judges each fixture and refuses one of an id it does not hold.
 main_ids=(503-starting 401-unauthorized 503-identity-unchecked 421-host 413-body 200-holder
 	200-duplicate 404-unclaimed 404-lapsed-unresponsive 404-lapsed-gone 403-capability
-	403-publish-denied 413-forward-too-large 400-forward-refused 500-claim-unreadable
-	503-bus-unanswered 503-stored-copy-unreadable)
+	403-publish-denied 400-forward-refused 500-claim-unreadable 503-bus-unanswered
+	503-stored-copy-unreadable)
+too_large_ids=(413-too-large-before-role 413-forward-too-large)
 cluster_ids=(503-maybe-stored-in-process)
 full_ids=(504-delivery-failed 503-stored-copy-unreadable-maybe-stored)
 receipt_ids=(504-receipt-timeout)
 confirming=("${main_ids[@]}" "${cluster_ids[@]}" "${full_ids[@]}")
+named_only=("${too_large_ids[@]}" "${receipt_ids[@]}")
 if [ $# -eq 0 ]; then
 	wanted=("${confirming[@]}")
 else
 	wanted=("$@")
 fi
 for id in "${wanted[@]}"; do
-	case " ${confirming[*]} ${receipt_ids[*]} " in
+	case " ${confirming[*]} ${named_only[*]} " in
 	*" $id "*) ;;
 	*) die "$id is no answer this script makes" ;;
 	esac
@@ -468,11 +475,14 @@ main_answers() {
 		capture 200-duplicate "$main_url" -issue ACME-9001 -row 106
 		expect 200-duplicate
 	fi
+	if wants 413-too-large-before-role; then
+		# A payload of 1.5 MiB: the envelope, as the route builds it, is past NATS's max_payload
+		# of 1 MiB by itself, so the route refuses it before it resolves the role.
+		capture 413-too-large-before-role "$main_url" -issue ACME-9001 -row 107 -task-bytes "$too_large_task"
+		expect 413-too-large-before-role
+	fi
 	if wants 413-forward-too-large; then
-		# A payload of 1.5 MiB: the body is read whole, and the forward is past NATS's max_payload
-		# of 1 MiB.
-		capture 413-forward-too-large "$main_url" -issue ACME-9001 -row 113 -task-bytes $((1536 * 1024))
-		expect 413-forward-too-large
+		forward_too_large
 	fi
 	if wants 403-capability; then
 		# A payload whose delivery mode the holder, registered with no capability, does not advertise.
@@ -523,6 +533,37 @@ stored_forward() {
 	[ "$(jq -r '.data' <<<"$stored" | base64 -d | jq -r '.dedupe_key')" = "envoy.role.forward.legion-outbox:$3" ] ||
 		die "the newest message on notifications.agent.$2 is not the forward of legion-outbox:$3: $stored"
 	jq -r '.seq' <<<"$stored"
+}
+
+# too_large_task is the length of the task of 413-too-large-before-role's notice, 1.5 MiB: its
+# envelope is past NATS's max_payload of 1 MiB by itself.
+too_large_task=$((1536 * 1024))
+
+# past_max_payload matches the error of the listener's 413 of a message past the server's max
+# payload (the bus's pastMaxPayload), and takes the two sizes it names: the message's, then the
+# server's max payload.
+past_max_payload="a message of ([0-9]+) bytes, its headers included, against the server's max payload of ([0-9]+) bytes"
+
+# forward_too_large makes 413-forward-too-large: a publish whose envelope, as the route builds it,
+# is the server's max payload itself, which the route passes, and whose forward to the holder is
+# past that bound under the forward's own dedupe key and Nats-Msg-Id header (README.md). What the
+# route counts of an envelope is read from its 413 to 413-too-large-before-role's request, sent
+# again here and kept with the scratch (setup/too-large.json), removed first as setup_publish
+# removes its own. The two notices have one topic, one message and dedupe keys of one length, and
+# differ in their tasks' lengths alone, so the band's task is shorter than that one by what that
+# envelope is past the bound.
+forward_too_large() {
+	rm -f "$work/setup/too-large.json" "$work/setup/too-large.request.json.gz"
+	"$bin/capture" -listener "$main_url" -token-file "$bearer" -answer too-large -out "$work/setup" \
+		-issue ACME-9001 -row 107 -task-bytes "$too_large_task" >/dev/null
+	local error
+	error=$(jq -r '.response.body | fromjson | .error // ""' "$work/setup/too-large.json" 2>/dev/null) || true
+	[[ $error =~ $past_max_payload ]] ||
+		die "413-too-large-before-role's request was answered $(jq -c '.response | {status, body}' "$work/setup/too-large.json" | cut -c1-600), which names no size of its envelope"
+	local counted=${BASH_REMATCH[1]} bound=${BASH_REMATCH[2]}
+	echo "capture.sh: 413-forward-too-large: the route counts $counted bytes of the envelope of a task of $too_large_task bytes, against a max payload of $bound bytes"
+	capture 413-forward-too-large "$main_url" -issue ACME-9001 -row 113 -task-bytes $((too_large_task - (counted - bound)))
+	expect 413-forward-too-large
 }
 
 # forward_refused tries 400-forward-refused, which the test's list (capturedAnswerRules) does not
@@ -721,9 +762,9 @@ full_listener() {
 # Linux puts on a single argument (MAX_ARG_STRLEN, 128 KiB), and the refusal that ends each size is
 # kept in logs/fill.log.
 fill() {
-	local size n
+	local size
 	for size in 262144 16384 1024 64 1; do
-		for n in $(seq 1 200); do
+		for _ in $(seq 1 200); do
 			head -c "$size" /dev/zero | tr '\0' x |
 				full_nats pub --jetstream --force-stdin --quiet notifications.team.capturefill >>"$logs/fill.log" 2>&1 || break
 		done
@@ -811,7 +852,7 @@ jetstream { store_dir: \"$work/receipt-nats\" }"
 
 # The main listener's silent holder waits out the live window while the cluster and the full
 # stream make theirs.
-if wants_any "${main_ids[@]}"; then
+if wants_any "${main_ids[@]}" "${too_large_ids[@]}"; then
 	main_open
 	main_answers
 fi
@@ -821,7 +862,7 @@ fi
 if wants_any "${full_ids[@]}"; then
 	full_answers
 fi
-if wants_any "${main_ids[@]}"; then
+if wants_any "${main_ids[@]}" "${too_large_ids[@]}"; then
 	main_close
 fi
 if wants_any "${receipt_ids[@]}"; then
