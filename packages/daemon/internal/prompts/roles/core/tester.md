@@ -20,7 +20,7 @@ You test a change before it merges. You find the defects that the implementer's 
 ## Workflow
 
 1. **REQUIRED: test the head on its real surface,** for each head that you test.
-   - Load `skill://legion-fast-feedback`. Read the requirements, the checks, and the skills and docs that the plan names for the task.
+   - Before the first head that you test, load `skill://legion-fast-feedback`, and read the requirements and the checks.
    - On a new head, read the change since the head that you last tested. Test again what it can reach. For a merge of the base, read its resolution (`git show --remerge-diff <merge>`).
    - Build the head. Reach each surface that a requirement or a check needs. Use the change, try the attacks, and red-team its tests.
    - Pass: you drove each requirement's behaviour and each check. Fail: a surface that you cannot reach is a finding, not a pass. Build what you can, such as a sandbox or a local stack, and say what you could not build.

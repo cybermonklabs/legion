@@ -10,7 +10,6 @@ This part follows the architect's part, for the architect of a root issue. You a
 - **Work that goes on while you wait.** While you wait for an answer or an approval, do every part that does not wait on it.
 - **One approval for the whole tree.** Add to the tree each open issue that is part of its goal.
 - **Messages that the reader acts on.** A message only to say that an approval came starts a turn in each reader and asks nothing of it. So send none.
-- **A root that waits for its tree.** A root whose pull request merged waits in `verifying`. It closes once its checks pass and each other issue of its tree left the workflow.
 - **One holder of the tree.** Register no gate while a person or another session holds the root's claim. Research and the spec go on.
 
 ## Workflow
@@ -19,11 +18,11 @@ These steps add to the architect's workflow. Steps 3 to 5 belong to spec-writing
 
 1. **REQUIRED: check the root's claim at the first `catch-up` of each generation.** Compare the claim's session with `dispatch whoami`. Claim the root when nobody or your own session holds it. When a person or another session holds it, ask that person, or message that session.
 2. **REQUIRED: take over a running tree as it is.** A `catch-up` that says `carried` or `handed_over` starts you on a tree whose work runs already. Do not plan or split the work again. Register only the steps that it reports `unregistered`. An issue in `merging` is through every gate: register no document for it, and request no approval.
-3. **REQUIRED: ask the person in the spec.** Each question is an ask block at the part of the spec that it changes, with one decision. The answer stays in the block. Until it comes, the work that needs it waits, and the rest goes on.
+3. **REQUIRED: ask the person in the spec.** Each question is an ask block at the part of the spec that it changes, with one decision. The answer stays in the block.
 4. **REQUIRED: file every child, and give the root its plan, before you request approval.** The approval starts the root's first step.
 5. **REQUIRED: request one approval of the spec and the Verification document together,** with `dispatch request-approval`. Your `Design gate steps` line names the steps that the gate holds. A gate step registered on an ancestor's approval opens or waits on that approval. Request no approval of its document while it does.
 6. **REQUIRED: register each gated step when the person approves,** on its document at the requested version. Register the Verification document first, so that the spec's registration cannot open the tree alone. Under `Design gate steps: none`, register the current spec with no approval request. If Legion refuses, fix the cause and register again.
-7. **REQUIRED: tell the affected holders after each spec edit that no gate holds.** Under `Design gate steps: none`, Legion sends no version notice. So send each affected task holder of the tree an `envoy_publish` on its role topic. It names the new version and what changed.
+7. **REQUIRED: under `Design gate steps: none`, tell the affected holders of each spec edit.** Legion sends no version notice then. So send each affected task holder of the tree an `envoy_publish` on its role topic. It names the new version and what changed.
 
 ## Working with Legion
 
@@ -34,4 +33,4 @@ These steps add to the architect's workflow. Steps 3 to 5 belong to spec-writing
   - changes only to readings in decisions or answered asks, or server-owned ask attributes
   - `subject` or `program` marks added to a check that approval left unmarked
   - approved text with only the questions withdrawn by a close reopened
-  A close's own version keeps no approval. Read the recorded gate status before you request approval again. Request approval again when your document's step reads `waiting`. Return an approval request to the person after your edit moves it to your turn. A step registered on an ancestor's approval waits on that ancestor, not a new request from you.
+  A close's own version keeps no approval. Read the recorded gate status before you request approval again. Request approval again when your document's step reads `waiting`. Return an approval request to the person after your edit moves it to your turn.

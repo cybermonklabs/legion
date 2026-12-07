@@ -10,8 +10,7 @@ task (packages/daemon/internal/workflow/awaiting_reconcile.go).
 no-owning-mode takes the owning-the-work mode out of the architect's role texts
 (packages/daemon/internal/prompts/roles/): from architect.md the paragraph that says the architect
 works in two modes, with its list, up to and with the line that names what serves both modes; and
-from architect-child.md each sentence that names owning the work, the switch to it or what follows
-it ("From then on").
+from architect-child.md each sentence that names owning the work or the switch to it.
 
 Each prints its diff and exits 1 where a file holds nothing it takes out, so a control whose mutation
 no longer applies fails rather than run the head unchanged.
@@ -47,7 +46,7 @@ def drop_modes(text):
 
 
 SENTENCE = re.compile(r"(?<=[.!?])\s+")
-OWNING = re.compile(r"(?i)owning the work|switch|from then on")
+OWNING = re.compile(r"(?i)owning the work|switch")
 
 
 def drop_sentences(text):

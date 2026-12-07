@@ -77,8 +77,8 @@ func eachPart(visit func(name string, body []byte) error) error {
 }
 
 // RoleReferences are the task agents and skills the role prompt parts name, each file named
-// `roles/<path>`: the daemon hands these prompts to every worker, so a gate or an image probe
-// resolves what they name beside the plugin's own.
+// `roles/<path>`, or `legacy/<path>` for the legacy catalog: the daemon hands these prompts to
+// every worker, so a gate or an image probe resolves what they name beside the plugin's own.
 func RoleReferences() promptrefs.Names {
 	names := promptrefs.New()
 	if err := eachPart(func(name string, body []byte) error {
@@ -91,8 +91,9 @@ func RoleReferences() promptrefs.Names {
 	return names
 }
 
-// New snapshots the selected role catalog. Omission and explicit legacy preserve main's roles.
-// Each profile has its own snapshots, so changing the setting in either direction is reversible.
+// New snapshots the selected role catalog. Omission and explicit legacy preserve the legacy
+// catalog's roles. Each profile has its own snapshots, so changing the setting in either direction
+// is reversible.
 func New(stateDir string, profiles ...config.RoleProfile) (*Composer, error) {
 	profile := config.RoleProfileLegacy
 	if len(profiles) > 1 {

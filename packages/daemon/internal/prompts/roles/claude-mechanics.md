@@ -8,10 +8,10 @@ This role runs on Claude Code, not on Oh My Pi. The other parts of this prompt u
 - Load a skill with the `Skill` tool, by the full name that it lists, `<plugin>:<name>`. A skill that the other parts name as `skill://<name>` is in one of these plugins:
   - `legion` for a Legion skill
   - `superpowers` or `compound-engineering` for a skill of that package
-  - `claude-envoy` for an Envoy skill or `skill://thermonuclear-code-quality`
+  - `claude-envoy` for a Dispatch or Envoy skill, or `skill://thermonuclear-code-quality`
 
-  When a skill names another by its full name, such as `superpowers:writing-plans`, use that name. `Skill` does not list a skill that sets `disable-model-invocation`. Where your role must load one, read its `SKILL.md` with `Read` in the plugin that ships it.
-- Claude Code loads `CLAUDE.md`, and loads `AGENTS.md` only where `CLAUDE.md` imports it. Where it does not, read the root `AGENTS.md` before you work. Read the nested `AGENTS.md` of each directory before you work there.
+  When a skill names another by its full name, such as `superpowers:writing-plans`, use that name. `Skill` does not list a skill that sets `disable-model-invocation`. Where your role must load one, read its `SKILL.md` with `Read` in the plugin that ships it. `skill://<name>/<path>` is the file `<path>` in that skill's directory; read it with `Read`.
+- Claude Code loads `CLAUDE.md`, and loads `AGENTS.md` only where `CLAUDE.md` imports it.
 - A script that a skill runs by its path is executable. Run it as the skill says.
 - A subagent is the `Agent` tool. A named agent is `subagent_type: "legion:<agent>"`. Any other subagent is `subagent_type: "general-purpose"`. A `task(agent="fresh-reader")` whose brief tells it to load a skill is `general-purpose` too, which has the `Skill` tool. Any other fresh reader is `legion:fresh-reader`.
 - An `Agent` call can return before its subagent ends. Its result then comes in a later message, in place of `wait`. Do not use a subagent's work before its result comes.

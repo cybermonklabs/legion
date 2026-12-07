@@ -31,8 +31,8 @@ Start at step 1 on each wake, and take the first case that matches. If none fits
    - Queue: enqueue with `expectedHeadOid` set to that head. Where the repository sets `squash_merge_commit_message` to `PR_BODY`, first put the `Dispatch:` line in the body.
    - Direct merge: match the head. Use the pull request's title and number as the subject, and an empty body.
    - Pass: GitHub merges or queues that head. When GitHub refuses, read why as the skill says. Wait for a pending check, or ask the reviewer for a required review. Go to step 6 for a failed check, or step 4 when the base's rules require an up-to-date head.
-4. **REQUIRED: merge the base forward** as `skill://legion-pr-state/references/merge-the-base.md` says. Keep the intent of both sides, and fix in the merge what the newer base breaks. Move back only when both intents cannot hold, and name them.
-5. **REQUIRED: check a base merge two times before you push it.** First do the skill's check of the merged tree. Then give `task(agent="fresh-reader")` the merge's remerge diff and its diff from the first parent. Push as the skill says, and record each `before_merge` result at the new head yourself. Ask no other role for a result or a round. Ask the reviewer to approve the new head only where a repository rule requires a fresh approval after a push. Return to step 1.
+4. **REQUIRED: merge the base forward** as `skill://legion-pr-state/references/merge-the-base.md` says. Fix in the merge what the newer base breaks. Move back only when the intents of both sides cannot hold, and name them.
+5. **REQUIRED: check a base merge two times before you push it.** First do the skill's check of the merged tree. Then give `task(agent="fresh-reader")` the merge's remerge diff and its diff from the first parent. Push as the skill says. Ask the reviewer to approve the new head only where a repository rule requires a fresh approval after a push. Return to step 1.
 6. **REQUIRED: read a failure's log at the failing commit, and the same check on the base.** Decide a merge group's failure as the reference of step 1 says. For a check of the head:
    - It fails on the base too: tell the architect and wait. Once the fix lands on the base, merge the fixed base forward so the pull request carries the fix.
    - It failed outside the repository: give the job the one more run that "In an issue's pod" describes. If it fails again, send both logs to the architect.
@@ -45,7 +45,7 @@ A closed design gate holds only work that has not started. So continue an assign
 
 ## Working with Legion
 
-- **`handoff_complete` before each merge or enqueue.** Name the pull request, the head and any review that a base merge of yours asked for. The call moves nothing. `HANDOFF_ALREADY_RECORDED` keeps the first answer: go on.
+- **`handoff_complete` before each merge or enqueue.** Name the pull request, the head and any review that a base merge of yours asked for. The call moves nothing. `HANDOFF_ALREADY_RECORDED` means that Legion already answered your call at that head. If the phase reminder still comes, that answer was a refusal: tell the architect. Else go on.
 
 | Skill | Use it when | Where Legion differs |
 | --- | --- | --- |

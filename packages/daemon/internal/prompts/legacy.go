@@ -63,7 +63,8 @@ func legacyArchitect(isRoot bool) string {
 // legacyWorkerCommon is the daemon part every phase worker ends with, and every step's prompt too.
 const legacyWorkerCommon = "worker-common.md"
 
-// legacyRoleParts preserves main's fragment order. The built-in role set is shared with Compose.
+// legacyRoleParts preserves the legacy catalog's fragment order. The built-in role set is shared
+// with Compose.
 func legacyRoleParts(role claim.Role, isRoot bool) (shared, daemon []string) {
 	switch role {
 	case claim.RoleArchitect:
