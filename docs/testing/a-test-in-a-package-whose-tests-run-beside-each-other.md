@@ -8,7 +8,7 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   `internal/dispatch/delivery`, `internal/bus`, `cmd/listener`, the broker's
   `internal/cipher/requests`, `internal/cipher/api`, `internal/cipher/oauth`, `cmd/cipherd` and
   `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
-  agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "[A test in
+  agent-secrets helper's `internal/cipher/helper`, and the 21 smaller packages of "[A test in
   Dispatch's smaller packages runs beside the others](a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md#a-test-in-dispatchs-smaller-packages-runs-beside-the-others)" below, with `internal/dispatch/refs` and
   `internal/dispatch/store`;
 
