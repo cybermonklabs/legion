@@ -60,7 +60,7 @@ func loadInteractionNodes(ctx context.Context, q Queryer, who model.Actor, _ str
 		if project != nil {
 			node.Project = *project
 		}
-		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, storedActors); err != nil {
+		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, StoredActors); err != nil {
 			return err
 		}
 		nodes[[2]string{graphstore.KindInteraction, node.ID}] = resolvedNode{GraphNode: node, text: words, wholeText: true}

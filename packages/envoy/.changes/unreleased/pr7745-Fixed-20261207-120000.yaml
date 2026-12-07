@@ -4,8 +4,10 @@ body: |-
   `404 NOT_FOUND` for a block the newest version holds. A write of more than 2,000 blocks leaves
   the block index to the block-index reconciliation, which runs every 30 s, and until it runs
   `document_blocks` holds the earlier version's rows, or none. A decision or a reading of that
-  version now resolves through the node its write stated, as it does once indexed. Every other
-  block of the document, an earlier version's row standing for it or not, answers
+  version now resolves through the node its write stated. The references read answers such a
+  block's last change as the reconciliation will record it, but for a block whose text only another
+  renderer version's respelling moved, which answers the owed version until the reconciliation
+  runs. Every other block of the document, an earlier version's row standing for it or not, answers
   `409 BLOCK_INDEX_OWED` with `Retry-After: 30`, naming the document and the owed version. The
   routes are `POST /api/v1/issues/{key}/nodes/{id}/state`, `/settle`, `/findings` and `/pointers`
   (the node and its `to` and `from`), `POST /api/v1/issues/{key}/lenses` (`on`, `triggered_by`),

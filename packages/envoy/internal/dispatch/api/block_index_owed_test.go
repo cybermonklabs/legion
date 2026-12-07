@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
-	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -99,38 +98,16 @@ func (r owedSpecRig) reconcile() {
 	}
 }
 
-// requireOwed fails unless response is 409 BLOCK_INDEX_OWED with a Retry-After of the
-// reconciliation's period, naming the spec and its owed version as words of their own.
-func (r owedSpecRig) requireOwed(name string, response *httptest.ResponseRecorder) {
+// requireOwed fails unless response is 409 BLOCK_INDEX_OWED naming the spec and its owed version
+// as words of their own (requireRefusedNaming), with a Retry-After of the reconciliation's period,
+// and answers the refusal.
+func (r owedSpecRig) requireOwed(name string, response *httptest.ResponseRecorder) refusalAnswer {
 	r.t.Helper()
-	if response.Code != http.StatusConflict {
-		r.t.Fatalf("%s: status=%d body=%s, want 409 BLOCK_INDEX_OWED", name, response.Code, response.Body.String())
-	}
-	code, text := refusalOf(r.t, response)
-	if code != "BLOCK_INDEX_OWED" || !graphstoretest.NamesAsAWord(text, r.spec, strconv.Itoa(r.owed)) {
-		r.t.Fatalf("%s: 409 %s %q, want BLOCK_INDEX_OWED naming %s and version %d", name, code, text, r.spec, r.owed)
-	}
+	refusal := requireRefusedNaming(r.t, name, response, http.StatusConflict, "BLOCK_INDEX_OWED", r.spec, strconv.Itoa(r.owed))
 	if got, want := response.Header().Get("Retry-After"), strconv.Itoa(int(docs.BlockIndexReconcileInterval/time.Second)); got != want {
 		r.t.Fatalf("%s: Retry-After %q, want %q, the block-index reconciliation's period", name, got, want)
 	}
-}
-
-// requireAnswered fails unless response is status, naming the status it got.
-func requireAnswered(t *testing.T, name string, response *httptest.ResponseRecorder, status int) *httptest.ResponseRecorder {
-	t.Helper()
-	if response.Code != status {
-		t.Fatalf("%s: status=%d body=%s, want %d", name, response.Code, response.Body.String(), status)
-	}
-	return response
-}
-
-// requireRefusedAs fails unless response is status with code, naming what it got.
-func requireRefusedAs(t *testing.T, name string, response *httptest.ResponseRecorder, status int, code string) {
-	t.Helper()
-	requireAnswered(t, name, response, status)
-	if got, text := refusalOf(t, response); got != code {
-		t.Fatalf("%s: %d %s %q, want %d %s", name, response.Code, got, text, status, code)
-	}
+	return refusal
 }
 
 // The state route on a spec whose block index is owed: a decision of the owed version takes a
@@ -139,15 +116,15 @@ func requireRefusedAs(t *testing.T, name string, response *httptest.ResponseReco
 func TestTheStateRouteWritesAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
 	t.Parallel()
 	rig := newOwedSpecRig(t)
-	decided := requireAnswered(t, "proposed on the owed version's decision d1",
+	decided := wantStatus(t, "proposed on the owed version's decision d1",
 		writeStateAs(t, rig.handler, rig.issue, rig.address("d1"), graphstore.StateProposed, "alice"), http.StatusOK)
 	before := decodeBody[nodeStateWritten](t, decided)
 	rig.requireOwed("proposed on the owed version's requirement r1", writeStateAs(t, rig.handler, rig.issue, rig.address("r1"), graphstore.StateProposed, "alice"))
 	rig.requireOwed("proposed on the owed version's check k1", writeStateAs(t, rig.handler, rig.issue, rig.address("k1"), graphstore.StateProposed, "alice"))
 
 	rig.reconcile()
-	requireAnswered(t, "proposed on r1 once indexed", writeStateAs(t, rig.handler, rig.issue, rig.address("r1"), graphstore.StateProposed, "alice"), http.StatusOK)
-	after := decodeBody[nodeStateWritten](t, requireAnswered(t, "proposed on d2 once indexed",
+	wantStatus(t, "proposed on r1 once indexed", writeStateAs(t, rig.handler, rig.issue, rig.address("r1"), graphstore.StateProposed, "alice"), http.StatusOK)
+	after := decodeBody[nodeStateWritten](t, wantStatus(t, "proposed on d2 once indexed",
 		writeStateAs(t, rig.handler, rig.issue, rig.address("d2"), graphstore.StateProposed, "alice"), http.StatusOK))
 	if before.Node.Address != rig.address("d1") || after.Node.Address != rig.address("d2") ||
 		before.Node.Kind != after.Node.Kind || before.Node.State != after.Node.State ||
@@ -175,7 +152,7 @@ func TestAWriteOnABlockTheOwedVersionDroppedIsRefused(t *testing.T) {
 	}
 
 	rig.reconcile()
-	requireRefusedAs(t, "proposed on r9 once indexed", writeStateAs(t, rig.handler, rig.issue, rig.address("r9"), graphstore.StateProposed, "alice"),
+	requireRefusedNaming(t, "proposed on r9 once indexed", writeStateAs(t, rig.handler, rig.issue, rig.address("r9"), graphstore.StateProposed, "alice"),
 		http.StatusConflict, "NODE_GONE")
 }
 
@@ -184,16 +161,10 @@ func TestAWriteOnABlockTheOwedVersionDroppedIsRefused(t *testing.T) {
 func TestAnOwedSpecsBlockIsNotFoundForACallerWhoMayNotSeeIt(t *testing.T) {
 	t.Parallel()
 	rig := newOwedSpecRig(t)
-	created := requireAnswered(t, "create a second issue", dispatchRequest(t, rig.handler, http.MethodPost, "/api/v1/issues", map[string]string{
-		"project": "OWED", "title": "Another issue of the project", "spec": ":::requirement{#r7}\nAnother issue's requirement.\n:::\n",
-	}, "alice"), http.StatusCreated)
-	other := decodeBody[struct {
-		Key string `json:"key"`
-	}](t, created).Key
+	other := createProjectIssue(t, rig.handler, "OWED", "Another issue of the project", ":::requirement{#r7}\nAnother issue's requirement.\n:::\n")
 	requireNodeNotFound := func(name, key string, response *httptest.ResponseRecorder) {
 		t.Helper()
-		requireRefusedAs(t, name, response, http.StatusNotFound, "NOT_FOUND")
-		if _, text := refusalOf(t, response); text != nodeNotFound(key, rig.address("r1")).Error() {
+		if text := requireRefusedNaming(t, name, response, http.StatusNotFound, "NOT_FOUND").Error; text != nodeNotFound(key, rig.address("r1")).Error() {
 			t.Fatalf("%s: 404 %q, want the words of a node nobody holds, %q", name, text, nodeNotFound(key, rig.address("r1")).Error())
 		}
 	}
@@ -215,15 +186,15 @@ func TestTheSettleSettlesAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.
 	settle := func(address string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, rig.handler, http.MethodPost, statePath(rig.issue, address, "settle"), nil, "alice")
 	}
-	requireAnswered(t, "proposed on the owed version's decision d1", writeStateAs(t, rig.handler, rig.issue, rig.address("d1"), graphstore.StateProposed, "alice"), http.StatusOK)
-	before := decodeBody[nodeStateWritten](t, requireAnswered(t, "the settle of d1", settle(rig.address("d1")), http.StatusOK))
+	wantStatus(t, "proposed on the owed version's decision d1", writeStateAs(t, rig.handler, rig.issue, rig.address("d1"), graphstore.StateProposed, "alice"), http.StatusOK)
+	before := decodeBody[nodeStateWritten](t, wantStatus(t, "the settle of d1", settle(rig.address("d1")), http.StatusOK))
 	rig.requireOwed("the settle of the owed version's requirement r1", settle(rig.address("r1")))
 
 	rig.reconcile()
-	requireAnswered(t, "proposed on r1 once indexed", writeStateAs(t, rig.handler, rig.issue, rig.address("r1"), graphstore.StateProposed, "alice"), http.StatusOK)
-	requireAnswered(t, "the settle of r1 once indexed", settle(rig.address("r1")), http.StatusOK)
-	requireAnswered(t, "proposed on d2 once indexed", writeStateAs(t, rig.handler, rig.issue, rig.address("d2"), graphstore.StateProposed, "alice"), http.StatusOK)
-	after := decodeBody[nodeStateWritten](t, requireAnswered(t, "the settle of d2 once indexed", settle(rig.address("d2")), http.StatusOK))
+	wantStatus(t, "proposed on r1 once indexed", writeStateAs(t, rig.handler, rig.issue, rig.address("r1"), graphstore.StateProposed, "alice"), http.StatusOK)
+	wantStatus(t, "the settle of r1 once indexed", settle(rig.address("r1")), http.StatusOK)
+	wantStatus(t, "proposed on d2 once indexed", writeStateAs(t, rig.handler, rig.issue, rig.address("d2"), graphstore.StateProposed, "alice"), http.StatusOK)
+	after := decodeBody[nodeStateWritten](t, wantStatus(t, "the settle of d2 once indexed", settle(rig.address("d2")), http.StatusOK))
 	if before.Node.State != graphstore.StateSettled || before.Node.Kind != after.Node.Kind || before.Node.State != after.Node.State ||
 		before.Node.Visibility != after.Node.Visibility || before.Previous != after.Previous {
 		t.Fatalf("the settle of d1 while owed answers %+v, and of d2 once indexed %+v: want the same answer but the address", before, after)
@@ -256,11 +227,11 @@ func TestTheFindingRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *test
 func TestThePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
 	t.Parallel()
 	rig := newOwedSpecRig(t)
-	constraint := decodeBody[constraintRead](t, requireAnswered(t, "write a constraint", rig.post("/constraints",
+	constraint := decodeBody[constraintRead](t, wantStatus(t, "write a constraint", rig.post("/constraints",
 		map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}, "alice"), http.StatusCreated))
-	premortem := decodeBody[lensInvoked](t, requireAnswered(t, "invoke a pre-mortem on the issue", rig.post("/lenses",
+	premortem := decodeBody[lensInvoked](t, wantStatus(t, "invoke a pre-mortem on the issue", rig.post("/lenses",
 		map[string]any{"on": "dispatch://" + rig.issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
-	risk := decodeBody[riskWritten](t, requireAnswered(t, "write a risk under it", rig.post("/risks", map[string]any{
+	risk := decodeBody[riskWritten](t, wantStatus(t, "write a risk under it", rig.post("/risks", map[string]any{
 		"lens": premortem.Address, "heading": "A write runs twice.", "early_warning": "Rows double.", "prevention": "Key every write.",
 	}, "alice"), http.StatusCreated))
 	constrained := func(from string) *httptest.ResponseRecorder {
@@ -273,17 +244,17 @@ func TestThePointerRouteReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *test
 			"kind": graphstore.TuplePreventedBy, "action": pointerAppend, "to": check,
 		}, "alice")
 	}
-	requireRefusedAs(t, "a constrained_by out of the owed version's decision d1", constrained(rig.address("d1")), http.StatusBadRequest, "INVALID_POINTER")
+	requireRefusedNaming(t, "a constrained_by out of the owed version's decision d1", constrained(rig.address("d1")), http.StatusBadRequest, "INVALID_POINTER")
 	rig.requireOwed("a constrained_by out of the owed version's requirement r1", constrained(rig.address("r1")))
 	rig.requireOwed("a prevented_by to the owed version's check k1", prevented(rig.address("k1")))
 
 	rig.reconcile()
-	requireAnswered(t, "a constrained_by out of r1 once indexed", constrained(rig.address("r1")), http.StatusOK)
-	written := decodeBody[pointerWritten](t, requireAnswered(t, "a prevented_by to k1 once indexed", prevented(rig.address("k1")), http.StatusOK))
+	wantStatus(t, "a constrained_by out of r1 once indexed", constrained(rig.address("r1")), http.StatusOK)
+	written := decodeBody[pointerWritten](t, wantStatus(t, "a prevented_by to k1 once indexed", prevented(rig.address("k1")), http.StatusOK))
 	if written.To.Address != rig.address("k1") {
 		t.Fatalf("the prevented_by once indexed is at %+v, want k1 at %s", written.To, rig.address("k1"))
 	}
-	requireRefusedAs(t, "a constrained_by out of d2 once indexed", constrained(rig.address("d2")), http.StatusBadRequest, "INVALID_POINTER")
+	requireRefusedNaming(t, "a constrained_by out of d2 once indexed", constrained(rig.address("d2")), http.StatusBadRequest, "INVALID_POINTER")
 }
 
 // A lens invoked on a spec whose block index is owed: on the owed version's decision it is written
@@ -295,12 +266,12 @@ func TestTheLensRouteInvokesOnAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *tes
 	invoke := func(on string) *httptest.ResponseRecorder {
 		return rig.post("/lenses", map[string]any{"on": on, "kind": "trade-off"}, "alice")
 	}
-	before := decodeBody[lensInvoked](t, requireAnswered(t, "a lens on the owed version's decision d1", invoke(rig.address("d1")), http.StatusCreated))
+	before := decodeBody[lensInvoked](t, wantStatus(t, "a lens on the owed version's decision d1", invoke(rig.address("d1")), http.StatusCreated))
 	rig.requireOwed("a lens on the owed version's requirement r1", invoke(rig.address("r1")))
 
 	rig.reconcile()
-	requireAnswered(t, "a lens on r1 once indexed", invoke(rig.address("r1")), http.StatusCreated)
-	after := decodeBody[lensInvoked](t, requireAnswered(t, "a lens on d2 once indexed", invoke(rig.address("d2")), http.StatusCreated))
+	wantStatus(t, "a lens on r1 once indexed", invoke(rig.address("r1")), http.StatusCreated)
+	after := decodeBody[lensInvoked](t, wantStatus(t, "a lens on d2 once indexed", invoke(rig.address("d2")), http.StatusCreated))
 	if before.On != rig.address("d1") || after.On != rig.address("d2") || before.Kind != after.Kind ||
 		before.State != after.State || before.Visibility != after.Visibility {
 		t.Fatalf("the lens on d1 while owed answers %+v, and on d2 once indexed %+v: want the same answer but its on", before, after)
@@ -314,7 +285,7 @@ func TestTheLensRouteInvokesOnAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *tes
 func TestTheRiskRouteReadsAnOwedSpecsDecisionAndRefusesItsCheck(t *testing.T) {
 	t.Parallel()
 	rig := newOwedSpecRig(t)
-	premortem := decodeBody[lensInvoked](t, requireAnswered(t, "invoke a pre-mortem on the issue", rig.post("/lenses",
+	premortem := decodeBody[lensInvoked](t, wantStatus(t, "invoke a pre-mortem on the issue", rig.post("/lenses",
 		map[string]any{"on": "dispatch://" + rig.issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
 	risk := func(check string) *httptest.ResponseRecorder {
 		return rig.post("/risks", map[string]any{
@@ -322,27 +293,28 @@ func TestTheRiskRouteReadsAnOwedSpecsDecisionAndRefusesItsCheck(t *testing.T) {
 			"prevention": "Key every write.", "prevented_by": check,
 		}, "alice")
 	}
-	requireRefusedAs(t, "a risk prevented by the owed version's decision d1", risk(rig.address("d1")), http.StatusBadRequest, "INVALID_POINTER")
+	requireRefusedNaming(t, "a risk prevented by the owed version's decision d1", risk(rig.address("d1")), http.StatusBadRequest, "INVALID_POINTER")
 	rig.requireOwed("a risk prevented by the owed version's check k1", risk(rig.address("k1")))
 
 	rig.reconcile()
-	written := decodeBody[riskWritten](t, requireAnswered(t, "a risk prevented by k1 once indexed", risk(rig.address("k1")), http.StatusCreated))
+	written := decodeBody[riskWritten](t, wantStatus(t, "a risk prevented by k1 once indexed", risk(rig.address("k1")), http.StatusCreated))
 	if !slices.Equal(written.PreventedBy, []string{rig.address("k1")}) {
 		t.Fatalf("the risk once indexed is prevented by %v, want k1 at %s", written.PreventedBy, rig.address("k1"))
 	}
-	requireRefusedAs(t, "a risk prevented by d2 once indexed", risk(rig.address("d2")), http.StatusBadRequest, "INVALID_POINTER")
+	requireRefusedNaming(t, "a risk prevented by d2 once indexed", risk(rig.address("d2")), http.StatusBadRequest, "INVALID_POINTER")
 }
 
 // The pre-mortem conversion's map naming a check of a spec whose block index is owed is 409
 // BLOCK_INDEX_OWED, naming the entry, the spec and the owed version, in a dry run as in a real one,
-// until one pass of the reconciliation, after which the dry run answers the risk prevented by that
-// check. A decision of the owed version is no check, 400 ARTIFACT_INPUT as once indexed.
+// and writes nothing, until one pass of the reconciliation, after which the dry run answers the
+// risk prevented by that check. A decision of the owed version is no check, 400 ARTIFACT_INPUT as
+// once indexed.
 func TestThePremortemConversionRefusesAnOwedSpecsCheck(t *testing.T) {
 	t.Parallel()
 	rig := newOwedSpecRig(t)
 	capture := readPremortemCapture(t)
 	document := uploadDocument(t, rig.handler, "/api/v1/issues/"+rig.issue, "graph-premortem.md", capture.Document.Markdown)
-	convert := func(check string) *httptest.ResponseRecorder {
+	convert := func(check string, dryRun bool) *httptest.ResponseRecorder {
 		entries := make([]map[string]any, 0, 11)
 		for risk := range 11 {
 			checks := []string{}
@@ -351,21 +323,34 @@ func TestThePremortemConversionRefusesAnOwedSpecsCheck(t *testing.T) {
 			}
 			entries = append(entries, map[string]any{"risk": risk, "checks": checks, "reason": fmt.Sprintf("Risk %d's checks.", risk)})
 		}
-		return rig.post("/artifacts/"+document.Artifact.Slug+"/premortem-convert", map[string]any{"prevented_by": entries, "dry_run": true}, "alice")
+		return rig.post("/artifacts/"+document.Artifact.Slug+"/premortem-convert", map[string]any{"prevented_by": entries, "dry_run": dryRun}, "alice")
 	}
-	owed := convert(rig.address("k1"))
-	rig.requireOwed("a conversion whose risk 0 names the owed version's check k1", owed)
-	if _, text := refusalOf(t, owed); !strings.HasPrefix(text, "prevented_by entry 1 (risk 0): ") {
-		t.Fatalf("the conversion's 409 reads %q, want it naming entry 1 and risk 0", text)
+	storeCounts := func() (counts [2]int) {
+		t.Helper()
+		if err := rig.database.Pool.QueryRow(context.Background(),
+			`select (select count(*) from graph_nodes), (select count(*) from graph_tuples)`).Scan(&counts[0], &counts[1]); err != nil {
+			t.Fatalf("count the store's nodes and tuples: %v", err)
+		}
+		return counts
 	}
-	requireRefusedAs(t, "a conversion whose risk 0 names the owed version's decision d1", convert(rig.address("d1")), http.StatusBadRequest, "ARTIFACT_INPUT")
+	stored := storeCounts()
+	for _, dryRun := range []bool{true, false} {
+		name := fmt.Sprintf("a conversion with dry_run %t whose risk 0 names the owed version's check k1", dryRun)
+		if text := rig.requireOwed(name, convert(rig.address("k1"), dryRun)).Error; !strings.HasPrefix(text, "prevented_by entry 1 (risk 0): ") {
+			t.Fatalf("%s: the 409 reads %q, want it naming entry 1 and risk 0", name, text)
+		}
+		if after := storeCounts(); after != stored {
+			t.Fatalf("%s left %v nodes and tuples, want the %v it found", name, after, stored)
+		}
+	}
+	requireRefusedNaming(t, "a conversion whose risk 0 names the owed version's decision d1", convert(rig.address("d1"), true), http.StatusBadRequest, "ARTIFACT_INPUT")
 
 	rig.reconcile()
-	report := decodeBody[PremortemReport](t, requireAnswered(t, "a conversion naming k1 once indexed", convert(rig.address("k1")), http.StatusOK))
+	report := decodeBody[PremortemReport](t, wantStatus(t, "a conversion naming k1 once indexed", convert(rig.address("k1"), true), http.StatusOK))
 	if len(report.Risks) == 0 || !slices.Equal(report.Risks[0].PreventedBy, []string{rig.address("k1")}) {
 		t.Fatalf("the dry run once indexed answers %+v, want risk 0 prevented by k1 at %s", report.Risks, rig.address("k1"))
 	}
-	requireRefusedAs(t, "a conversion naming d2 once indexed", convert(rig.address("d2")), http.StatusBadRequest, "ARTIFACT_INPUT")
+	requireRefusedNaming(t, "a conversion naming d2 once indexed", convert(rig.address("d2"), true), http.StatusBadRequest, "ARTIFACT_INPUT")
 }
 
 // The lens read of a spec whose block index is owed: the owed version's decision, with a lens
@@ -379,16 +364,16 @@ func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.
 	}
 	invoke := func(on string) {
 		t.Helper()
-		requireAnswered(t, "a lens on "+on, rig.post("/lenses", map[string]any{"on": on, "kind": "trade-off"}, "alice"), http.StatusCreated)
+		wantStatus(t, "a lens on "+on, rig.post("/lenses", map[string]any{"on": on, "kind": "trade-off"}, "alice"), http.StatusCreated)
 	}
 	invoke(rig.address("d1"))
-	before := decodeBody[nodeLenses](t, requireAnswered(t, "the lens read of the owed version's decision d1", read(rig.address("d1")), http.StatusOK))
+	before := decodeBody[nodeLenses](t, wantStatus(t, "the lens read of the owed version's decision d1", read(rig.address("d1")), http.StatusOK))
 	rig.requireOwed("the lens read of the owed version's requirement r1", read(rig.address("r1")))
 
 	rig.reconcile()
-	requireAnswered(t, "the lens read of r1 once indexed", read(rig.address("r1")), http.StatusOK)
+	wantStatus(t, "the lens read of r1 once indexed", read(rig.address("r1")), http.StatusOK)
 	invoke(rig.address("d2"))
-	after := decodeBody[nodeLenses](t, requireAnswered(t, "the lens read of d2 once indexed", read(rig.address("d2")), http.StatusOK))
+	after := decodeBody[nodeLenses](t, wantStatus(t, "the lens read of d2 once indexed", read(rig.address("d2")), http.StatusOK))
 	if before.On.Address != rig.address("d1") || after.On.Address != rig.address("d2") || before.On.Kind != after.On.Kind ||
 		before.On.State != after.On.State || before.On.Visibility != after.On.Visibility ||
 		len(before.Lenses) != 1 || len(after.Lenses) != 1 {
@@ -413,19 +398,19 @@ func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *te
 	v2 := func(address string) *httptest.ResponseRecorder {
 		return dispatchRequest(t, rig.handler, http.MethodGet, "/api/v2/references?to="+url.QueryEscape(address), nil, "alice")
 	}
-	before := decodeBody[nodeRead](t, requireAnswered(t, "?to= the owed version's decision d1",
+	before := decodeBody[nodeRead](t, wantStatus(t, "?to= the owed version's decision d1",
 		referencesAt(t, rig.handler, "to", rig.address("d1"), "alice"), http.StatusOK)).Node
 	if before.Kind != refs.BlockNodeKind || before.ID != rig.refKey+"#d1" || before.BlockID != "d1" || before.Ref != rig.address("d1") ||
 		before.Document != rig.spec || before.ChangedVersion != rig.owed || !strings.Contains(before.Text, "The heavy spec decides once.") {
 		t.Fatalf("?to= d1 while owed answers %+v, want the block d1 of %s at version %d with its words", before, rig.spec, rig.owed)
 	}
-	kept := decodeBody[nodeRead](t, requireAnswered(t, "?to= d0, which both versions hold",
+	kept := decodeBody[nodeRead](t, wantStatus(t, "?to= d0, which both versions hold",
 		referencesAt(t, rig.handler, "to", rig.address("d0"), "alice"), http.StatusOK)).Node
 	if kept.ID != rig.refKey+"#d0" || !strings.Contains(kept.Text, "The spec keeps one decision.") ||
 		kept.ChangedVersion != 1 || kept.ParentVersion == nil || *kept.ParentVersion != 1 {
 		t.Fatalf("?to= d0 while owed answers %+v, want the block d0 with its words, last changed at version 1, which wrote them", kept)
 	}
-	if read := decodeBody[nodeRead](t, requireAnswered(t, "GET /api/v2/references?to= d1", v2(rig.address("d1")), http.StatusOK)).Node; read.ID != before.ID {
+	if read := decodeBody[nodeRead](t, wantStatus(t, "GET /api/v2/references?to= d1", v2(rig.address("d1")), http.StatusOK)).Node; read.ID != before.ID {
 		t.Fatalf("GET /api/v2/references?to= d1 while owed answers %+v, want the block d1", read)
 	}
 	rig.requireOwed("?to= the owed version's requirement r1", referencesAt(t, rig.handler, "to", rig.address("r1"), "alice"))
@@ -433,7 +418,7 @@ func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *te
 	rig.requireOwed("GET /api/v2/references?to= r1", v2(rig.address("r1")))
 
 	rig.reconcile()
-	after := decodeBody[nodeRead](t, requireAnswered(t, "?to= d1 once indexed",
+	after := decodeBody[nodeRead](t, wantStatus(t, "?to= d1 once indexed",
 		referencesAt(t, rig.handler, "to", rig.address("d1"), "alice"), http.StatusOK)).Node
 	same := before.Kind == after.Kind && before.ID == after.ID && before.BlockID == after.BlockID && before.Ref == after.Ref &&
 		before.Document == after.Document && before.Project == after.Project && before.State == after.State &&
@@ -447,16 +432,16 @@ func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *te
 	if after.ChangedVersion != rig.owed {
 		t.Fatalf("?to= d1 once indexed answers changed_version %d, want %d, the version that wrote it", after.ChangedVersion, rig.owed)
 	}
-	keptAfter := decodeBody[nodeRead](t, requireAnswered(t, "?to= d0 once indexed",
+	keptAfter := decodeBody[nodeRead](t, wantStatus(t, "?to= d0 once indexed",
 		referencesAt(t, rig.handler, "to", rig.address("d0"), "alice"), http.StatusOK)).Node
 	if keptAfter.ChangedVersion != kept.ChangedVersion || keptAfter.ParentVersion == nil || *keptAfter.ParentVersion != *kept.ParentVersion ||
 		kept.ChangedAt == nil || keptAfter.ChangedAt == nil || !keptAfter.ChangedAt.Equal(*kept.ChangedAt) {
 		t.Fatalf("?to= d0 while owed answers changed_version %d at %v, and once indexed %d at %v: want the same last change",
 			kept.ChangedVersion, kept.ChangedAt, keptAfter.ChangedVersion, keptAfter.ChangedAt)
 	}
-	if read := decodeBody[nodeRead](t, requireAnswered(t, "?to= r1 once indexed",
+	if read := decodeBody[nodeRead](t, wantStatus(t, "?to= r1 once indexed",
 		referencesAt(t, rig.handler, "to", rig.address("r1"), "alice"), http.StatusOK)).Node; read.ID != rig.refKey+"#r1" {
 		t.Fatalf("?to= r1 once indexed answers %+v, want the block r1", read)
 	}
-	requireAnswered(t, "?to= r9 once indexed", referencesAt(t, rig.handler, "to", rig.address("r9"), "alice"), http.StatusNotFound)
+	wantStatus(t, "?to= r9 once indexed", referencesAt(t, rig.handler, "to", rig.address("r9"), "alice"), http.StatusNotFound)
 }

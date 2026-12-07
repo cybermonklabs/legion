@@ -806,33 +806,32 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 	if !found {
 		return model.GraphNode{}, errorf(apicode.NotFound, "no document at %s", documentKey)
 	}
-	if ref.Pin == 0 {
-		node, stated, owed, err := owedBlock(ctx, pool, who, "", query.ID)
-		switch {
-		case err != nil:
+	if ref.Pin != 0 {
+		node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
+		if err != nil {
 			return model.GraphNode{}, err
-		case owed && !stated:
-			return s.movedBlockNode(ctx, who, query.ID, ref, document)
-		case owed:
-			if node.Text, err = s.owedBlockText(ctx, document.ID, ref.Block); err != nil {
-				return model.GraphNode{}, err
-			}
-			err = keepUnchangedVersion(ctx, pool, document.ID, &node)
-			return node, err
 		}
+		return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
 	}
-	node, current, err := refs.Node(ctx, pool, who, "block", query.ID, true)
-	if err != nil {
+	node, current, owed, err := owedBlock(ctx, pool, who, "", query.ID)
+	if err == nil && !owed {
+		node, current, err = refs.Node(ctx, pool, who, "block", query.ID, true)
+	}
+	switch {
+	case err != nil:
 		return model.GraphNode{}, err
-	}
-	if ref.Pin == 0 {
-		if !current {
-			return s.movedBlockNode(ctx, who, query.ID, ref, document)
+	case !current:
+		return s.movedBlockNode(ctx, who, query.ID, ref, document)
+	case owed:
+		if node.Text, err = s.owedBlockText(ctx, document.ID, ref.Block); err != nil {
+			return model.GraphNode{}, err
 		}
+		err = keepUnchangedVersion(ctx, pool, document.ID, &node)
+		return node, err
+	default:
 		node.Text, err = refs.CurrentBlockText(ctx, pool, document.ID, ref.Block)
 		return node, err
 	}
-	return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
 }
 
 // owedBlockText is the whole text of block blockID of the document artifactID as the document
@@ -890,7 +889,7 @@ func keepUnchangedVersion(ctx context.Context, q refs.Queryer, artifactID string
 	if sum != refs.BlockTextSum(node.Text) {
 		return nil
 	}
-	changers, err := versionAuthors(authors)
+	changers, err := refs.StoredActors(authors)
 	if err != nil {
 		return fmt.Errorf("decode the authors of version %d of block %s: %w", changed, node.ID, err)
 	}

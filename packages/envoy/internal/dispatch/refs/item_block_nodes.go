@@ -112,7 +112,7 @@ func itemBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind ItemKi
 			return nil, fmt.Errorf("scan %s block node: %w", string(kind), err)
 		}
 		block.documentName = projectDocumentName(issueKey, project, slug, name)
-		authors, err := storedActor(author)
+		authors, err := StoredActor(author)
 		if err != nil {
 			return nil, fmt.Errorf("decode the author of block %s: %w", nodeID, err)
 		}
@@ -187,7 +187,7 @@ func loadMessageBlockNodes(ctx context.Context, q Queryer, who model.Actor, kind
 			&stored.State, &stored.Visibility}, marks.targets()...)...); err != nil {
 			return fmt.Errorf("scan message block node: %w", err)
 		}
-		authors, err := storedActor(author)
+		authors, err := StoredActor(author)
 		if err != nil {
 			return fmt.Errorf("decode the author of message block %s: %w", nodeID, err)
 		}

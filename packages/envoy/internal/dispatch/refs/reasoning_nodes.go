@@ -370,7 +370,7 @@ type placedNode struct {
 
 // pinnedParentSQL is the read of the node whose kind and id, as a part_of tuple names them, are
 // the SQL kindExpr and idExpr, where a version, a retirement or a revision took it out of its
-// issue: one row, the columns of its document that documentColumns reads, or of the item whose
+// issue: one row, the columns of its document that DocumentColumns reads, or of the item whose
 // block it is (item_issue_key, item_project, item_slug, as itemRef reads them), the id of a
 // document's block (block_id), and the version of the document or the revision of the item a node
 // standing on it names it at (version), which pinnedParentColumns selects, and no row for any
@@ -460,12 +460,12 @@ func PinnedKinds() []string {
 }
 
 // pinnedParentColumns selects, from the row pinnedParentSQL reads aliased alias, what
-// pinnedParent.targets scans, in its order: its document's columns (documentColumns), its item's,
+// pinnedParent.targets scans, in its order: its document's columns (DocumentColumns), its item's,
 // its block's id and its version. They are read off the row rather than inside the read, so a
 // node the read finds no row for, which a left join answers null, scans as no document and no
 // item.
 func pinnedParentColumns(alias string) string {
-	return documentColumns(alias) + `, ` + alias + `.item_issue_key, ` + alias + `.item_project, ` + alias + `.item_slug, ` +
+	return DocumentColumns(alias) + `, ` + alias + `.item_issue_key, ` + alias + `.item_project, ` + alias + `.item_slug, ` +
 		alias + `.block_id, ` + alias + `.version`
 }
 
@@ -614,7 +614,7 @@ func loadReasoningNodes(ctx context.Context, q Queryer, who model.Actor, kind st
 		if kind == graphstore.KindLensBlock {
 			_, node.BlockID, _ = graphstore.ParseFindingID(node.ID)
 		}
-		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, storedActors); err != nil {
+		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, StoredActors); err != nil {
 			rows.Close()
 			return err
 		}

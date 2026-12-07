@@ -1037,7 +1037,7 @@ func loadStoreNodes(ctx context.Context, q Queryer, who model.Actor, kind string
 		if err := rows.Scan(&node.ID, &madeBy, &madeAt, &node.State, &node.Visibility); err != nil {
 			return fmt.Errorf("scan %s node: %w", kind, err)
 		}
-		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, storedActors); err != nil {
+		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, StoredActors); err != nil {
 			return err
 		}
 		nodes[[2]string{kind, node.ID}] = resolvedNode{GraphNode: node}
@@ -1077,7 +1077,7 @@ func loadIssueNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 			return fmt.Errorf("scan issue node: %w", err)
 		}
 		node := model.GraphNode{Kind: "issue", ID: key, IssueKey: new(key), Project: project, Ref: "dispatch://" + key, Parent: issueParent(parentKey)}
-		if err := setMadeAndChanged(&node, createdBy, createdAt, changedBy, changedAt, storedActor); err != nil {
+		if err := setMadeAndChanged(&node, createdBy, createdAt, changedBy, changedAt, StoredActor); err != nil {
 			return err
 		}
 		setStored(&node, stored)
@@ -1164,7 +1164,7 @@ func loadArtifactNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 			continue
 		}
 		node := model.GraphNode{Kind: "artifact", ID: id, IssueKey: issueKey, Project: project, Ref: ArtifactRef(issueKey, project, session, slug, kind, primary)}
-		if err := setMadeAndChanged(&node, createdBy, createdAt, authors, versionAt, storedActors); err != nil {
+		if err := setMadeAndChanged(&node, createdBy, createdAt, authors, versionAt, StoredActors); err != nil {
 			return err
 		}
 		setStored(&node, stored)
@@ -1220,7 +1220,7 @@ func loadBlockNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 	storedJoin, storedColumns, seen := visibleStoredKind("block", "d.node_id", "$2")
 	rows, err := q.Query(ctx, `
 		select d.node_id, d.block_id, d.excerpt, d.changed_version, d.changed_at, changed.authors,
-		       `+documentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
+		       `+DocumentColumns("a")+`, `+blockFirstColumns("first")+`, `+storedColumns+`
 		from document_blocks d
 		cross join lateral (
 			select a.id, a.issue_key, a.project_key, a.session_id, a.slug, a.kind, a.is_primary
@@ -1249,7 +1249,7 @@ func loadBlockNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _
 		if err := rows.Scan(append(append(targets, first.targets()...), &stored.State, &stored.Visibility)...); err != nil {
 			return fmt.Errorf("scan block node: %w", err)
 		}
-		changers, err := storedActors(changedBy)
+		changers, err := StoredActors(changedBy)
 		if err != nil {
 			return fmt.Errorf("decode the last change of block %s: %w", nodeID, err)
 		}
@@ -1401,7 +1401,7 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 	storedJoin, storedColumns := storedNode("ask", "k.id::text")
 	rows, err := q.Query(ctx, `
 		select k.id::text, k.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), k.question,
-		       k.author, k.created_at, k.edited_at, edit.edited_by, `+documentColumns("doc")+`,
+		       k.author, k.created_at, k.edited_at, edit.edited_by, `+DocumentColumns("doc")+`,
 		       case
 		         when `+anchorArtifact+` is not null then `+anchorVersion("k")+`
 		         when k.block_artifact_id is not null then case when first.known then first.version end
@@ -1447,7 +1447,7 @@ func loadAskNodes(ctx context.Context, q Queryer, who model.Actor, _ string, _ b
 			return fmt.Errorf("scan ask node: %w", err)
 		}
 		node := model.GraphNode{Kind: "ask", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("ask", issueKey, project, slug, id)}
-		if err := setMadeAndChanged(&node, author, createdAt, editedBy, editedAt, storedActor); err != nil {
+		if err := setMadeAndChanged(&node, author, createdAt, editedBy, editedAt, StoredActor); err != nil {
 			return err
 		}
 		setStored(&node, stored)
@@ -1479,7 +1479,7 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 	storedJoin, storedColumns := storedNode("comment", "c.id::text")
 	rows, err := q.Query(ctx, `
 		select c.id::text, c.issue_key, coalesce(i.project_key, a.project_key, ''), coalesce(a.slug, ''), coalesce(a.name, ''), c.body,
-		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+documentColumns("doc")+`,
+		       c.author, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.reply_to::text, c.replies_to_block, c.ask_id::text, `+DocumentColumns("doc")+`,
 		       case when c.anchor->>'artifact_id' is not null then `+anchorVersion("c")+` else c.written_version end,
 		       `+storedColumns+`
 		from comments c
@@ -1509,7 +1509,7 @@ func loadCommentNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 			return fmt.Errorf("scan comment node: %w", err)
 		}
 		node := model.GraphNode{Kind: "comment", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("comment", issueKey, project, slug, id), EditedAt: editedAt}
-		if err := setMadeAndChanged(&node, author, createdAt, author, editedAt, storedActor); err != nil {
+		if err := setMadeAndChanged(&node, author, createdAt, author, editedAt, StoredActor); err != nil {
 			return err
 		}
 		setStored(&node, stored)
@@ -1566,7 +1566,7 @@ func loadMessageNodes(ctx context.Context, q Queryer, who model.Actor, _ string,
 			return fmt.Errorf("scan message node: %w", err)
 		}
 		node := model.GraphNode{Kind: "message", ID: id, IssueKey: issueKey, Project: project, Ref: itemRef("message", issueKey, project, "", id), EditedAt: editedAt}
-		if err := setMadeAndChanged(&node, author, createdAt, author, editedAt, storedActor); err != nil {
+		if err := setMadeAndChanged(&node, author, createdAt, author, editedAt, StoredActor); err != nil {
 			return err
 		}
 		setStored(&node, stored)
@@ -1646,14 +1646,14 @@ func itemParent(kind string, issueKey *string, project, slug, id string) *model.
 	return &model.NodeParent{Kind: kind, ID: id, Ref: itemRef(kind, issueKey, project, slug, id)}
 }
 
-// documentColumns selects, from the artifacts row aliased alias, what a document parent's node
+// DocumentColumns selects, from the artifacts row aliased alias, what a document parent's node
 // id and reference are made of, in documentParent.targets' order.
-func documentColumns(alias string) string {
+func DocumentColumns(alias string) string {
 	return alias + `.id::text, ` + alias + `.issue_key, coalesce(` + alias + `.project_key, ''), ` +
 		alias + `.session_id, ` + alias + `.slug, ` + alias + `.kind, ` + alias + `.is_primary`
 }
 
-// documentParent is the document a node belongs to, as documentColumns selects it; a left join
+// documentParent is the document a node belongs to, as DocumentColumns selects it; a left join
 // that found no document leaves id nil.
 type documentParent struct {
 	id, issueKey, session, slug, kind *string
@@ -1674,11 +1674,11 @@ func (d documentParent) parent() *model.NodeParent {
 	return &model.NodeParent{Kind: "artifact", ID: *d.id, Ref: ArtifactRef(d.issueKey, d.project, d.session, *d.slug, *d.kind, *d.primary)}
 }
 
-// storedActor decodes a single-actor column (a creator, an author, an event's actor, an edit's
+// StoredActor decodes a single-actor column (a creator, an author, an event's actor, an edit's
 // editor) as a node's actors, a list of that one actor. SQL NULL (a left join that found no row,
 // an edit that names no editor) and JSON null are nobody recorded, the empty list; any other value
 // that does not decode as a model.Actor fails the read.
-func storedActor(raw []byte) ([]model.Actor, error) {
+func StoredActor(raw []byte) ([]model.Actor, error) {
 	var actor *model.Actor
 	if raw != nil {
 		if err := json.Unmarshal(raw, &actor); err != nil {
@@ -1691,10 +1691,10 @@ func storedActor(raw []byte) ([]model.Actor, error) {
 	return []model.Actor{*actor}, nil
 }
 
-// storedActors decodes a list column (a version's authors) as a node's actors. SQL NULL (a left
+// StoredActors decodes a list column (a version's authors) as a node's actors. SQL NULL (a left
 // join that found no version) and JSON null are nobody recorded, the empty list, as is an empty
 // list; any other value that does not decode as a list of model.Actor fails the read.
-func storedActors(raw []byte) ([]model.Actor, error) {
+func StoredActors(raw []byte) ([]model.Actor, error) {
 	var actors []model.Actor
 	if raw != nil {
 		if err := json.Unmarshal(raw, &actors); err != nil {
@@ -1707,11 +1707,11 @@ func storedActors(raw []byte) ([]model.Actor, error) {
 	return actors, nil
 }
 
-// setMadeAndChanged sets node's maker, the single-actor column madeBy (storedActor), and its last
+// setMadeAndChanged sets node's maker, the single-actor column madeBy (StoredActor), and its last
 // change, which is the maker until changedAt is set and then changedBy as decodeChanged reads it
-// (storedActor or storedActors). A column that does not decode fails, naming node's kind and id.
+// (StoredActor or StoredActors). A column that does not decode fails, naming node's kind and id.
 func setMadeAndChanged(node *model.GraphNode, madeBy []byte, madeAt time.Time, changedBy []byte, changedAt *time.Time, decodeChanged func([]byte) ([]model.Actor, error)) error {
-	makers, err := storedActor(madeBy)
+	makers, err := StoredActor(madeBy)
 	if err != nil {
 		return fmt.Errorf("decode the maker of %s %s: %w", node.Kind, node.ID, err)
 	}

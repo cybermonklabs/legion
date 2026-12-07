@@ -530,17 +530,19 @@ func checkPremortemMap(ctx context.Context, q refs.Queryer, who model.Actor, doc
 // the read registry with who's visibility (decodeNodeAddress, then refs.Nodes), as the lens read
 // reads its node: a block of any issue's document, since a risk of one issue may be prevented by
 // a check of another; that the check stands in the risk's project is the store's to hold when the
-// conversion writes (refusedPrevention), as it holds the pointer route's. Every address is read at
-// once, in one read of the registry and one read of the blocks' types, however many entries name
-// it. An address that decodes to no document block, a block no current version holds, one who may
-// not see, one that is gone and one that is no check are all absent, alike, so the answer tells
-// nothing of a node who may not see.
+// conversion writes (refusedPrevention), as it holds the pointer route's. Each address is read
+// once, however many entries name it: one read names which of the documents the addresses name
+// owe their block index (owedDocuments), and every other address is read at once, in one read of
+// the registry and one read of the blocks' types. An address that decodes to no document block, a
+// block no current version holds, one who may not see, one that is gone and one that is no check
+// are all absent, alike, so the answer tells nothing of a node who may not see.
 //
-// A block of a document whose block index is owed is read first, each on its own (owedBlock): no
-// check of such a document resolves before the block-index reconciliation indexes it, since the
-// accepting write states no check's node, so each address naming one who may see is answered in
-// owed, by address, with its 409 BLOCK_INDEX_OWED. A decision or a reading that write stated is
-// no check, and a block who may not see is none either, so both are absent.
+// Only a block of a document that read names is read on its own (owedBlock), and joins the read at
+// once where owedBlock finds the index no longer owed: no check of such a document resolves before
+// the block-index reconciliation indexes it, since the accepting write states no check's node, so
+// each address naming one who may see is answered in owed, by address, with its 409
+// BLOCK_INDEX_OWED. A decision or a reading that write stated is no check, and a block who may not
+// see is none either, so both are absent.
 func premortemChecks(ctx context.Context, q refs.Queryer, who model.Actor, entries []PremortemEntry) (map[string]premortemCheck, map[string]error, error) {
 	named := map[string]refs.Target{}
 	var targets []refs.Target
@@ -562,12 +564,17 @@ func premortemChecks(ctx context.Context, q refs.Queryer, who model.Actor, entri
 	}
 	checks := make(map[string]premortemCheck, len(named))
 	owed := map[string]error{}
-	if len(targets) == 0 {
-		return checks, owed, nil
+	owing, err := owedDocuments(ctx, q, targets)
+	if err != nil {
+		return nil, nil, err
 	}
 	refusals := map[refs.Target]error{}
 	indexed := make([]refs.Target, 0, len(targets))
 	for _, target := range targets {
+		if document, _, addressed := strings.Cut(target.ID, "#"); !addressed || !slices.Contains(owing, document) {
+			indexed = append(indexed, target)
+			continue
+		}
 		_, _, isOwed, err := owedBlock(ctx, q, who, "", target.ID)
 		var refusal *apiError
 		switch {

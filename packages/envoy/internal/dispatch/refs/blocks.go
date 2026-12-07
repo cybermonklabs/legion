@@ -1914,12 +1914,12 @@ func (f *blockFirst) targets() []any {
 
 // maker is who made the block and when: the authors and time of the version that first held it
 // when Dispatch knows the block was made there, else nobody recorded at no time. Authors that do
-// not decode (storedActors) fail.
+// not decode (StoredActors) fail.
 func (f blockFirst) maker() ([]model.Actor, *time.Time, error) {
 	if f.known == nil || !*f.known {
 		return []model.Actor{}, nil, nil
 	}
-	authors, err := storedActors(f.authors)
+	authors, err := StoredActors(f.authors)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -1933,7 +1933,7 @@ func (f blockFirst) maker() ([]model.Actor, *time.Time, error) {
 // the document at the latest version a block-aware build indexed below removedVersion, the last
 // one known to hold it (null when none is), and at the state and visibility the store holds for
 // it (storedNode), which the index pass that deleted it stated gone. The caller adds its pin.
-// Authors that do not decode (storedActors) fail the read.
+// Authors that do not decode (StoredActors) fail the read.
 func RemovedBlockNode(ctx context.Context, q Queryer, document model.GraphNode, nodeID, blockID string, removedVersion int) (model.GraphNode, error) {
 	var first blockFirst
 	var removedBy []byte
@@ -1957,7 +1957,7 @@ func RemovedBlockNode(ctx context.Context, q Queryer, document model.GraphNode, 
 	if err != nil {
 		return model.GraphNode{}, fmt.Errorf("decode the maker of removed block %q of %s: %w", blockID, documentID, err)
 	}
-	changedBy, err := storedActors(removedBy)
+	changedBy, err := StoredActors(removedBy)
 	if err != nil {
 		return model.GraphNode{}, fmt.Errorf("decode the last change of removed block %q of %s: %w", blockID, documentID, err)
 	}

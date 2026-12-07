@@ -26,7 +26,9 @@ var _ = declareRow(func(s *server) routeRow {
 			"400 POSITION_INVALID naming the parameter and source_seq. An unpinned reference to a block of a document whose " +
 			"block index is owed - a version the block-index reconciliation has not indexed yet - is 409 BLOCK_INDEX_OWED " +
 			"with Retry-After: 30, naming the document and that version, but for a decision or a reading, whose node the " +
-			"write that accepted the version stated and which answers as it will once indexed.",
+			"write that accepted the version stated and which answers as it will once indexed, but for a block whose text " +
+			"only another renderer version's respelling moved, whose last change answers the owed version until the " +
+			"reconciliation runs.",
 		Handler:  s.listReferencesV2,
 		Resource: "references", Kind: kindLog, Position: sourceSeqPosition,
 		Query: referencesV2Query{},

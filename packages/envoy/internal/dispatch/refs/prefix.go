@@ -392,7 +392,7 @@ func artifactPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, 
 		return nil, nil
 	}
 	var args queryArgs
-	query := `select ` + documentColumns("a") + `, a.name
+	query := `select ` + DocumentColumns("a") + `, a.name
 		from artifacts a
 		where a.id >= ` + args.param(lower) + `::uuid and a.id <= ` + args.param(upper) + `::uuid`
 	if scope.IssueKey != "" {
@@ -442,7 +442,7 @@ func blockPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, sco
 	}
 	var args queryArgs
 	document, written := args.param(scope.Document), args.param(strings.ToLower(prefix))
-	query := `select d.block_id, d.excerpt, ` + documentColumns("a") + `
+	query := `select d.block_id, d.excerpt, ` + DocumentColumns("a") + `
 		from document_blocks d
 		join artifacts a on a.id = d.artifact_id
 		where a.ref_key = ` + document + ` and starts_with(lower(d.block_id), ` + written + `)` +
@@ -450,7 +450,7 @@ func blockPrefixCandidates(ctx context.Context, q Queryer, who *model.Actor, sco
 		order by d.block_id limit ` + prefixLimit
 	if scope.Version > 0 {
 		version := args.param(scope.Version)
-		query = `select t.block_id, t.text, ` + documentColumns("a") + `
+		query = `select t.block_id, t.text, ` + DocumentColumns("a") + `
 			from artifacts a
 			cross join lateral (
 				select distinct on (b.block_id) b.block_id, b.text

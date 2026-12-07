@@ -194,7 +194,7 @@ func ReadIndexedVersion(ctx context.Context, q Queryer, artifactID string, versi
 	if issue != nil {
 		record.Issue = *issue
 	}
-	writers, err := storedActors(authors)
+	writers, err := StoredActors(authors)
 	if err != nil {
 		return IndexedVersion{}, fmt.Errorf("decode the authors of version %d of %s: %w", version, artifactID, err)
 	}

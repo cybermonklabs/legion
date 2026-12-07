@@ -3,9 +3,9 @@ package api
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -151,17 +151,24 @@ func writeStatedBlock(alias string) string {
 		alias + `.state <> '` + graphstore.StateGone + `'`
 }
 
+// blockIndexOwedSQL is the predicate that the document of the artifacts row alias names owes its
+// block index: no document_block_versions row of it holds a version, the predicate the Decisions
+// read takes (decisionread).
+func blockIndexOwedSQL(alias string) string {
+	return `not exists (select 1 from document_block_versions b where b.artifact_id = ` + alias + `.id and b.version is not null)`
+}
+
 // owedBlockQuery reads the block whose node id is $1, of the document whose ref_key is $2, for the
-// reader bound at $3 (refs.VisibilityArg), where that document's block index is owed: no
-// document_block_versions row of it holds a version, the predicate the Decisions read takes
-// (decisionread). It answers the document's address, whether the reader may see both the document
-// and the block (each kind's predicate, refs.VisibleKind), the owed version - the newest version
-// holding markdown, the one the reconciliation indexes - with its time and its authors, and the
-// block's node where the accepting write stated it (writeStatedBlock): its maker, its time and its
-// stored state and visibility, all null where it stated none. A document whose block index stands
-// at a version, and one with no version to index, answer no row.
+// reader bound at $3 (refs.VisibilityArg), where that document's block index is owed
+// (blockIndexOwedSQL). It answers the document's address (refs.DocumentColumns), whether the
+// reader may see both the document and the block (each kind's predicate, refs.VisibleKind), the
+// owed version - the newest version holding markdown, the one the reconciliation indexes - with its
+// time and its authors, and the block's node where the accepting write stated it
+// (writeStatedBlock): its maker, its time and its stored state and visibility, all null where it
+// stated none. A document whose block index stands at a version, and one with no version to index,
+// answer no row.
 var owedBlockQuery = `
-	select a.id::text, a.issue_key, coalesce(a.project_key, ''), a.session_id, a.slug, a.kind, a.is_primary,
+	select ` + refs.DocumentColumns("a") + `,
 	       ` + refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3") + `
 	         and ` + refs.VisibleKind(refs.BlockNodeKind, "$1", "$3") + `,
 	       owed.number, owed.created_at, owed.authors,
@@ -178,7 +185,7 @@ var owedBlockQuery = `
 		where n.kind = '` + refs.BlockNodeKind + `' and n.id = $1 and ` + writeStatedBlock("n") + `
 	) stated on true
 	where a.ref_key = $2
-	  and not exists (select 1 from document_block_versions b where b.artifact_id = a.id and b.version is not null)`
+	  and ` + blockIndexOwedSQL("a")
 
 // owedBlock is the block of a document whose node id is address, read for who, where that
 // document's block index is owed (owedBlockQuery): document_blocks then holds an earlier version's
@@ -227,15 +234,11 @@ func owedBlock(ctx context.Context, q refs.Queryer, who model.Actor, key, addres
 	if madeAt == nil {
 		return model.GraphNode{}, false, true, blockIndexOwed(cmp.Or(document, refKey), cmp.Or(refs.BlockRef(document, blockID), address), version)
 	}
-	var maker *model.Actor
-	if err := json.Unmarshal(madeBy, &maker); err != nil {
+	makers, err := refs.StoredActor(madeBy)
+	if err != nil {
 		return model.GraphNode{}, false, true, fmt.Errorf("decode the maker of block %s: %w", address, err)
 	}
-	makers := []model.Actor{}
-	if maker != nil {
-		makers = []model.Actor{*maker}
-	}
-	changers, err := versionAuthors(authors)
+	changers, err := refs.StoredActors(authors)
 	if err != nil {
 		return model.GraphNode{}, false, true, fmt.Errorf("decode the authors of version %d of %s: %w", version, refKey, err)
 	}
@@ -250,17 +253,27 @@ func owedBlock(ctx context.Context, q refs.Queryer, who model.Actor, key, addres
 	return node, true, true, nil
 }
 
-// versionAuthors decodes a version's authors column as a node's actors: SQL NULL, JSON null and an
-// empty list are nobody recorded, the empty list.
-func versionAuthors(raw []byte) ([]model.Actor, error) {
-	var actors []model.Actor
-	if raw != nil {
-		if err := json.Unmarshal(raw, &actors); err != nil {
-			return nil, err
+// owedDocuments is the ref_key of each document whose block index is owed (blockIndexOwedSQL) of
+// the documents whose blocks targets name by node id, `<ref_key>#<block id>`, read in one query;
+// a target with no `#` names no such block. A caller reads a block of only those documents on its
+// own (owedBlock), and every other block as the block index holds it.
+func owedDocuments(ctx context.Context, q refs.Queryer, targets []refs.Target) ([]string, error) {
+	documents := make([]string, 0, len(targets))
+	for _, target := range targets {
+		if document, _, addressed := strings.Cut(target.ID, "#"); addressed && !slices.Contains(documents, document) {
+			documents = append(documents, document)
 		}
 	}
-	if actors == nil {
-		return []model.Actor{}, nil
+	if len(documents) == 0 {
+		return nil, nil
 	}
-	return actors, nil
+	rows, err := q.Query(ctx, `select a.ref_key from artifacts a where a.ref_key = any($1) and `+blockIndexOwedSQL("a"), documents)
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d documents owe their block index: %w", len(documents), err)
+	}
+	owing, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which of %d documents owe their block index: %w", len(documents), err)
+	}
+	return owing, nil
 }

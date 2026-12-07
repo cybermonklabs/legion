@@ -207,7 +207,7 @@ func artifactShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor,
 	}
 	lows, highs, issues := shortIDRanges(ids)
 	args := queryArgs{values: []any{lows, highs, issues}}
-	rows, err := q.Query(ctx, `select p.n, `+documentColumns("a")+`, a.name
+	rows, err := q.Query(ctx, `select p.n, `+DocumentColumns("a")+`, a.name
 		from unnest($1::text[], $2::text[], $3::text[]) with ordinality as p (low, high, issue_key, n)
 		cross join lateral (
 			select a.id
@@ -254,7 +254,7 @@ func blockShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor, id
 	args := queryArgs{values: []any{documents, prefixes}}
 	var query string
 	if !pinned {
-		query = `select p.n, d.block_id, d.excerpt, ` + documentColumns("a") + `
+		query = `select p.n, d.block_id, d.excerpt, ` + DocumentColumns("a") + `
 		from unnest($1::text[], $2::text[]) with ordinality as p (document, prefix, n)
 		join artifacts a on a.ref_key = p.document
 		cross join lateral (
@@ -271,7 +271,7 @@ func blockShortIDCandidates(ctx context.Context, q Queryer, who *model.Actor, id
 			pins[index] = int64(id.Scope.Version)
 		}
 		args.values = append(args.values, pins)
-		query = `select p.n, t.block_id, t.text, ` + documentColumns("a") + `
+		query = `select p.n, t.block_id, t.text, ` + DocumentColumns("a") + `
 			from unnest($1::text[], $2::text[], $3::bigint[]) with ordinality as p (document, prefix, pin, n)
 			join artifacts a on a.ref_key = p.document
 			cross join lateral (
