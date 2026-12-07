@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "storetext",
+    srcs = [
+        "storetext.go",
+        "strings.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/store/storetext",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = ["//packages/daemon/internal/redact"],
+)
+
+go_test(
+    name = "storetext_test",
+    srcs = ["storetext_test.go"],
+    embed = [":storetext"],
+    deps = ["//packages/daemon/internal/redact"],
+)

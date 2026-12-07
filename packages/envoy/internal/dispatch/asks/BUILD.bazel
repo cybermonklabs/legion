@@ -1,0 +1,43 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "asks",
+    srcs = [
+        "followers.go",
+        "invalid.go",
+        "node_answer.go",
+        "settle.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/asks",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/pmdoc/schemanodes",
+        "//packages/envoy/internal/dispatch/store",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_test(
+    name = "asks_test",
+    srcs = [
+        "follow_caused_test.go",
+        "follower_row_mark_test.go",
+        "followers_lock_steps_test.go",
+        "main_test.go",
+        "node_answer_test.go",
+    ],
+    embed = [":asks"],
+    deps = [
+        "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/graphstore/graphstoretest",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/dispatch/store/storetest/lockstep",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

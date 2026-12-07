@@ -21,9 +21,7 @@
 #
 # The conclusions and the job are arguments rather than keys of the step's `env:`, for the reason
 # .github/ci-notes/dispatch-browser.md#the-shard-jobs-shell-rule-its-measured-steps-and-its-budget
-# gives: a step `env:` key outside ci_filter_coverage.py's ENV_ALLOWED drops that job
-# out of check-ci-filters.sh's reduction of what a go command compiles. GH_TOKEN is in that set,
-# so that reason does not hold for the token, which is a key of the step's `env:`.
+# gives. The token is a key of the step's `env:`, never an argument, as said above.
 #
 # It reads $RUNNER_TEMP/selected-blobs, which holds one blob report and one row count per leg and
 # each shard leg's two row lists, and $RUNNER_TEMP/report.json, the merged report; it writes $RUNNER_TEMP/jobs.json, which
@@ -100,9 +98,8 @@ how_ended() {
 # this workflow already holds it.
 # This run's attempt's jobs, read once here and read again by reading three below.
 # The call writes $RUNNER_TEMP/jobs.json: the array of {id, name, conclusion, leg}
-# that both readings take. The jobs API also lists other callers of this workflow, such as
-# dispatch-references beside dispatch-browser-pr when a pull request changes the reference
-# rows' inputs. The script therefore holds the
+# that both readings take. The jobs API also lists the jobs of the run's other callers and of
+# the outer workflow's own. The script therefore holds the
 # name to `<caller> / `, or `<outer> / <caller> / ` where ci.yaml is itself called (as
 # `.github/workflows/large-pr-lanes.yaml#approval` calls it), and to this lane's jobs. Only shard
 # and alone matrix rows have a leg; a failed producer remains identifiable by its job name.
@@ -144,9 +141,8 @@ how_ended() {
 # script's head says the rest.
 .github/scripts/dispatch-browser-run-reads.sh jobs "$jobs" "$caller"
 # The legs this lane owed, read from those jobs rather than written out a second time
-# here. A leg the lane does not run is skipped by its job's own `if:` - the alone and
-# multiprocess jobs on the pull-request lane, and those two, the embedder job and the
-# visual job on the references lane - and owes nothing. A leg that failed before it
+# here. A leg the lane does not run is skipped by its job's own `if:` - the alone,
+# multiprocess and visual jobs on the pull-request lane - and owes nothing. A leg that failed before it
 # could upload is in the list and still owes its blob.
 # A read that fails leaves the list empty, and the check below says so: `|| true` keeps
 # pipefail and `set -e` from ending the script on jq's status first.

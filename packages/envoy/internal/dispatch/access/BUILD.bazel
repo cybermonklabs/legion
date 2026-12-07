@@ -1,0 +1,61 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "access",
+    srcs = [
+        "access.go",
+        "answer.go",
+        "credential.go",
+        "header.go",
+        "items.go",
+        "listed.go",
+        "provisioned.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/access",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/principal",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "access_test",
+    timeout = "long",  # keep
+    srcs = [
+        "access_test.go",
+        "clause_answers_test.go",
+        "credential_covers_test.go",
+        "document_clause_test.go",
+        "group_delete_race_test.go",
+        "listed_rule_test.go",
+        "listed_test.go",
+        "m10_role_project_clause_test.go",
+        "not_signed_in_test.go",
+        "owner_writes_test.go",
+        "person_error_test.go",
+        "project_lock_test.go",
+        "project_made_private_test.go",
+        "session_access_notify_test.go",
+        "session_content_function_test.go",
+        "session_projects_filled_test.go",
+        "slack_channels_test.go",
+        "store_test.go",
+    ],
+    embed = [":access"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/events",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/storetest",
+        "//packages/envoy/internal/explaintest",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)

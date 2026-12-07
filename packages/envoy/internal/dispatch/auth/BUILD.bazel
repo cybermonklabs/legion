@@ -1,0 +1,35 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "auth",
+    srcs = [
+        "agent_token.go",
+        "app.go",
+        "callback.go",
+        "people.go",
+        "session.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/auth",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/githubappjwt",
+        "//packages/envoy/internal/oidc",
+    ],
+)
+
+go_test(
+    name = "auth_test",
+    srcs = [
+        "agent_token_test.go",
+        "forwarded_address_context_test.go",
+        "session_test.go",
+        "trusted_proxy_test.go",
+    ],
+    embed = [":auth"],
+    deps = [
+        "//packages/envoy/internal/cipher/netaddr",
+        "//packages/envoy/internal/dispatch/accesslog",
+        "//packages/envoy/internal/logtest",
+    ],
+)

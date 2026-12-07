@@ -22,6 +22,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghroute/ghroutetest"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
+
+	"github.com/sjawhar/envoy/testcheckout"
 )
 
 // loggingGh is a stand-in real gh that writes one line to log for every process `legion gh` runs
@@ -224,9 +226,11 @@ func TestGhHelpKeepAnswersEveryPathAsEachEditedHelp(t *testing.T) {
 
 // savedHelpPaths is every path TestGhHelpKeepAnswersEveryPathAsGhsSavedHelp reads in dir, a
 // directory of gh's saved help, as that test says, and how many of them, the first, are a file's.
+// It lists the checkout's copy of dir: under Bazel each file of the runfiles tree is a link, which
+// no saved help is.
 func savedHelpPaths(t *testing.T, dir string) (paths [][]string, files int) {
 	t.Helper()
-	entries, err := os.ReadDir(dir)
+	entries, err := os.ReadDir(testcheckout.In(t, dir))
 	if err != nil {
 		t.Fatal(err)
 	}

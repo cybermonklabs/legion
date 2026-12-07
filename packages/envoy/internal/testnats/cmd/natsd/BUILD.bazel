@@ -1,0 +1,29 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "natsd_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testnats/cmd/natsd",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/testnats",
+        "@com_github_nats_io_nats_server_v2//server",
+        "@com_github_nats_io_nkeys//:nkeys",
+    ],
+)
+
+go_binary(
+    name = "natsd",
+    embed = [":natsd_lib"],
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "natsd_test",
+    srcs = ["main_test.go"],
+    embed = [":natsd_lib"],
+    deps = [
+        "@com_github_nats_io_nkeys//:nkeys",
+        "@com_github_stretchr_testify//require",
+    ],
+)

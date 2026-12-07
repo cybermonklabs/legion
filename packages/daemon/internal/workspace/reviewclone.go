@@ -122,8 +122,9 @@ func ReviewRootOf(dir string) (string, error) {
 // that another role's git writes at that moment as git reads any repository it shares. Log, when
 // set, is told each stale lock a refresh removes, each review clone made again because it named
 // another object store, because its head is only at origin, because it holds more commits than
-// its bound or because jj could not update its stale working copy, and each bound past which a
-// provision fetches no tree that jj's reads of the review would read (reviewTreeCommits).
+// its bound, because jj could not update its stale working copy or because its exclude file could
+// not be written, and each bound past which a provision fetches no tree that jj's reads of the
+// review would read (reviewTreeCommits).
 type ReviewRequest struct {
 	Clone, Dir           string
 	Repo                 ghrepo.Repository
@@ -288,7 +289,7 @@ const oldReviewStagingPrefix = ".review-"
 // jj finds stale is updated (`jj workspace update-stale`), since a provision cut off after its jj
 // recorded an operation and before it updated the working copy leaves one, which `jj new` refuses;
 // and `jj new <head>` puts the working copy on the head, leaving what the reviewer wrote there
-// before in a change of its own. Four such clones are made again instead, each with a line to
+// before in a change of its own. Five such clones are made again instead, each with a line to
 // request.Log. One whose object store names another (objects/info/alternates, which on the tmux
 // runtime any pane can write, every pane running as one user; remakeNamingAnotherStore) is removed
 // first, so it neither reaches the reviewer nor stops every start of it after. One whose head the
@@ -301,9 +302,19 @@ const oldReviewStagingPrefix = ".review-"
 // clone is over the bound too the provision is refused, leaving the clone there as it was.
 // One whose stale working copy jj cannot update (errStaleWorkingCopy), as where @ was moved to a
 // commit whose files the clone lacks, which jj reads and never fetches, is made again beside it
-// and replaces it once whole.
+// and replaces it once whole. One whose .git/info/exclude the refresh cannot write `.codegraph/`
+// into, whatever the error (errExcludeUnwritable), such as a symlink or a fifo the reviewer left
+// there, is made again beside it the same way rather than refused at every start of the reviewer
+// after, since a new clone's exclude file is git's own; what the reviewer wrote in the old clone
+// goes with it.
 // Whichever way a clone comes to the head, its HEAD is then read, and a clone that stands anywhere
 // but the head is refused, naming both commits (requireReviewHead).
+//
+// The review clone's own .git/info/exclude holds `.codegraph/`, as the shared clone's does
+// (excludeCodegraphDirectory), written into a new clone before its `jj git init` and into one
+// already there before its first jj, so the warm-up's `codegraph init` there (WarmCodegraphIndex)
+// leaves the reviewer's working copy clean: the review clone is a git repository of its own and
+// reads no exclude file of the shared clone's.
 //
 // No other role's run writes it: a fetch copies neither the shared clone's configuration nor its
 // hooks, and no normal git operation rewrites an object file of another clone's. Its init,
@@ -387,6 +398,10 @@ func provisionReviewClone(ctx context.Context, run Runner, request ReviewRequest
 			if request.Log != nil {
 				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, and replaces it once whole", request.Dir, err))
 			}
+		case errors.Is(err, errExcludeUnwritable):
+			if request.Log != nil {
+				request.Log(fmt.Sprintf("review clone %s: %v; a clone is made again beside it, whose exclude file is git's own, and replaces it once whole", request.Dir, err))
+			}
 		default:
 			return err
 		}
@@ -460,6 +475,9 @@ func makeReviewClone(ctx context.Context, run Runner, request ReviewRequest, rep
 	if err != nil {
 		return err
 	}
+	if err := excludeCodegraphDirectory(temporary); err != nil {
+		return err
+	}
 	if err := restoreGitHubRemote(ctx, run, temporary, request.Repo, request.DefaultBranch); err != nil {
 		return err
 	}
@@ -521,7 +539,8 @@ var errStaleWorkingCopy = errors.New("jj could not update the review clone's sta
 
 // refreshReviewClone brings the review clone at request.Dir to the head (ProvisionReviewClone):
 // the stale locks under its git directory and the packed-refs.new a killed git left at its top
-// removed (removeLocksUnder), since the prune of the fetch below writes packed-refs, origin set
+// removed (removeLocksUnder), since the prune of the fetch below writes packed-refs, `.codegraph/`
+// written into its .git/info/exclude (excludeCodegraphDirectory), origin set
 // again to the shared clone, its upload-pack and its refspec, or none where the daemon names no
 // default branch, and core.abbrev to the shared clone's length (restoreSharedOrigin),
 // and, under the shared clone's store lock, its history bounded again (boundReviewHistory, with at
@@ -533,8 +552,8 @@ var errStaleWorkingCopy = errors.New("jj could not update the review clone's sta
 // built again (`jj debug reindex`), the working copy updated where jj finds it stale (`jj workspace
 // update-stale`), and `jj new <head>` in the clone. A clone that holds more than commitBound
 // commits, as a clone of an earlier release's does, which holds every commit of the shared clone,
-// answers errOverReviewBound, and one whose stale working copy jj cannot update answers
-// errStaleWorkingCopy.
+// answers errOverReviewBound, one whose stale working copy jj cannot update answers
+// errStaleWorkingCopy, and one whose exclude file cannot be written answers errExcludeUnwritable.
 func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, commitBound int) error {
 	log := request.Log
 	if log == nil {
@@ -543,6 +562,9 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 	why := "a review clone's only writer is its reviewer, which is not running while its launch provisions"
 	if err := removeLocksUnder(filepath.Join(request.Dir, ".git"), time.Now(), log, why); err != nil {
 		return err
+	}
+	if err := excludeCodegraphDirectory(request.Dir); err != nil {
+		return fmt.Errorf("%w: %w", errExcludeUnwritable, err)
 	}
 	head, err := func() (string, error) {
 		store := &storeLock{locker: request.StoreLock}
@@ -602,6 +624,12 @@ func refreshReviewClone(ctx context.Context, run Runner, request ReviewRequest, 
 	}
 	return requireReviewHead(ctx, run, request.Dir, head)
 }
+
+// errExcludeUnwritable is a refresh's answer where it cannot write `.codegraph/` into the review
+// clone's .git/info/exclude (excludeCodegraphDirectory), wrapping that function's error, whatever
+// it is: the clone already there is made again (ProvisionReviewClone), and the new one's exclude
+// file is git's own.
+var errExcludeUnwritable = errors.New("its .git/info/exclude cannot be written")
 
 // restoreSharedOrigin sets the review clone's origin at dir to the shared clone's file:// URL, its
 // upload-pack to reviewUploadPack, its one fetch refspec to the default branch's record at origin

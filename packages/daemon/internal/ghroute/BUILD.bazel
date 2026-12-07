@@ -1,0 +1,55 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "ghroute",
+    srcs = [
+        "dir.go",
+        "help.go",
+        "reads.go",
+        "remotes.go",
+        "route.go",
+        "selectors.go",
+        "shown.go",
+    ],
+    importpath = "github.com/sjawhar/legion/daemon/internal/ghroute",
+    visibility = ["//packages/daemon:__subpackages__"],
+    deps = [
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/leakguard",
+        "//packages/daemon/internal/procgroup",
+        "//packages/daemon/internal/programbound",
+        "//packages/daemon/internal/redact",
+    ],
+)
+
+go_test(
+    name = "ghroute_test",
+    srcs = [
+        "help_read_test.go",
+        "help_walk_test.go",
+        "main_test.go",
+        "printed_test.go",
+        "reads_test.go",
+        "route_test.go",
+        "shown_test.go",
+    ],
+    data = [
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
+        "//packages/daemon/cmd/legion:files_testdata_gh_help_any",  # keep
+        "//packages/daemon/cmd/legion:files_testdata_gh_help_walk_all",  # keep
+    ],
+    embed = [":ghroute"],
+    deps = [
+        "//packages/daemon/internal/execfile",
+        "//packages/daemon/internal/fixtureenv",
+        "//packages/daemon/internal/fixturegit",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghroute/ghroutetest",
+        "//packages/daemon/internal/programbound",
+        "//packages/daemon/internal/redact",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/testwait",
+        "//packages/envoy/testparallel",
+    ],
+)

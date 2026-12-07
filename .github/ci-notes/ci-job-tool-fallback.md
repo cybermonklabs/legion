@@ -18,8 +18,9 @@ own. The notes on that job,
 .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red,
 say what the proof is and why it is permanent.
 
-The split is for the filters. The tool_fallback filter names this file beside ci.yaml, so a
-change to these steps selects this job alone, where a change to ci.yaml selects every job.
+The split keeps this job's steps out of ci.yaml: on a pull request a change to this file runs
+this job whole, beside tool-fallback-arm and the jobs whose targets read every workflow file
+(test, ci-filters, envoy-go-build), while a change to ci.yaml runs every job whole.
 
 The job id here is the one ci.yaml calls this file under, and it has to stay: a composite
 action reads `github.job` as the id of the job that called it, and .github/actions/setup-bun
@@ -46,10 +47,10 @@ ladder: the kept case's own fetch at 63 s, the probe's reserved control name, an
 honest fetches of the package, npm, PyPI, get.pulumi.com and the local origin, none of
 which took more than a second (1), the bytes the installs and the twenty cases move,
 over npm, PyPI, get.pulumi.com, the package and loopback, the two 107 MB Bun tarballs
-among them (3), and the readings, the `ladder-report` step, the stop-fault step and the
-report (1).
-That is 12, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
-limit carries ten minutes over the sum.
+and the Bazel rows' 89 MB (below) among them (4), and the readings, the `ladder-report`
+step, the stop-fault step and the report (1).
+That is 13, and a job its own limit cuts off reports `cancelled`, which ci-ok fails, so the
+limit of 22 carries nine minutes over the sum.
 The first item's minute holds the base step. The set-up and the two checkouts take about 13 s.
 The base step's fetch, the first pass of edited-migrations-base.sh's, took 9 s to 20 s where the
 changes and text-checks jobs ran that pass on dispatches of four branches, the slowest in
@@ -88,8 +89,19 @@ second, as the other shortened fetches of that item do.
 The gotestsum row adds a faulted install, a timed install with nowhere to go and two
 corrupted-payload cases. Its tarball is 2,622,918 bytes: `stage`, the faulted install
 and the two corrupted cases move about 10.5 MB in all. The arranged network failures
-use the shortened ladder. The extra work fits the same budget: 12 minutes plus 10
-minutes of headroom, for a 22-minute limit.
+use the shortened ladder. The extra work fits the same budget and its 22-minute limit.
+
+The bazelisk, bazel and bazel-diff rows add one faulted install, the head's own
+`setup-bazel`, which fetches all three: bazelisk's binary of about 7.8 MB, Bazel's of about
+65 MB and bazel-diff's of about 16 MB (the x86-64 builds of the rows'
+versions), about 89 MB from the package, under the fault.
+Each primary is a GitHub release asset the fault refuses and the stand-in shortens, so the
+cost is those bytes, less than one of the two Bun tarballs: with them the bytes item is 4
+minutes and the sum 13.
+The limit is 22, which no change raises, so the headroom over the
+sum is nine minutes.
+The action restores no Bazel cache here: the job runs no Bazel build or test, so its step
+passes `restore-cache: "false"`, and .github/workflows/ci-caches.yaml fills none for it.
 
 EVERY INSTALL STEP OF THIS JOB AND OF tool-fallback-arm DECLARES `timeout-minutes: 11`,
 and the twenty-nine installs whose control accepts a failure are timed as well, against
@@ -101,7 +113,7 @@ The eleven minutes is derived from the installs as they ran before the ladders s
 sleeping: over the green runs of these two jobs between 2026-11-09T19:38Z and
 2026-11-10T10:51Z, 2422 install steps — the sixteen-install shape this job carried for
 part of that window counted as well as the thirty-two-install shape it carried for the
-rest; it carries thirty-nine now — gave a median of
+rest; it carries forty now — gave a median of
 64 s, a 99th percentile of 128 s and a maximum of 326 s, which is `install-jj` on five
 slow runs. Eleven minutes is twice that maximum, rounded up to the minute the key takes,
 so no step that would have finished is ended by it. Since the ladders stopped sleeping
@@ -301,8 +313,8 @@ on one of them is otherwise silent: each carries `continue-on-error` and the con
 accepts a step whose `outcome` is `failure`, which is exactly what the runner leaves
 behind when it ends a step at its bound. The clock is the one signal that tells the two
 apart, since GitHub gives a later step nothing that says an earlier one was cut.
-$GITHUB_OUTPUT rather than $GITHUB_ENV: a step of a job that writes $GITHUB_ENV or
-$GITHUB_PATH makes ci_filter_coverage.py's job_reason non-empty for the whole job.
+$GITHUB_OUTPUT rather than $GITHUB_ENV: each mark step passes its timestamp straight to the control
+step without mutating the job's environment.
 
 ## Why elan is taken away before the control installs
 
