@@ -209,7 +209,13 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 	if !reached {
 		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForFence, Serial: serial})
 	}
-	held, err := e.store.HeadStates(ctx, tx, issue.Key, repo, head)
+	// Planted fault: read the states at the head of the pull request on record, not at the head
+	// of the test record.
+	read := head
+	if pr != nil && pr.HeadSHA != "" {
+		read = pr.HeadSHA
+	}
+	held, err := e.store.HeadStates(ctx, tx, issue.Key, repo, read)
 	if err != nil {
 		return err
 	}
