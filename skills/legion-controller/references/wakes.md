@@ -4,7 +4,7 @@ Read this when the skill's wake table sends you here, and for the every-turn che
 
 ## Trees waiting on a root claim
 
-A root architect whose claim on its root was refused waits, and nothing tells it when the holder lets go. `dispatch read` each root (a record whose `tree` is its own key) that the summary's `active` line names and whose own line reads `<KEY> admitted <status>`. When `Claimed by:` is `nobody` or ends `· not running`, post `<KEY>: the claim is free; claim it again.` as a Dispatch comment on `<KEY>` that mentions `role:<token>`. Build the token as `skill://legion-controller/references/operations.md#a-request-to-another-session` says.
+A root architect whose claim on its root was refused waits, and nothing tells it when the holder lets go. `dispatch read` each root (a record whose `tree` is its own key) that the summary's `active` line names and whose own line reads `<KEY> admitted <status>`. When `Claimed by:` is `nobody` or ends `· not running`, post `The claim on this root, which <what it delivers> (dispatch://<KEY>), is free; claim it again.` as a Dispatch comment on `<KEY>` that mentions `role:<token>`. Build the token as `skill://legion-controller/references/operations.md#a-request-to-another-session` says.
 
 ## `tick`
 
@@ -43,6 +43,10 @@ The daemon could not ask the session store for a role's start. Open one finding 
 ## `provider-errors`
 
 Six turns of `role` in a row ended in a provider error; the daemon keeps prompting. It tells an architect too, except for a tree root architect's own run, which comes to you alone. Name the run and its model in the day's report, and send no architect anything. When one agent stays stuck, `compact` it; `fresh_session` it only when a later notice says it is still refused. A dead role (`CLAIM_NOT_RUNNING`) takes `fresh_session`.
+
+## `workspace-kept`, `workspace-taken`
+
+Read `skill://legion-controller/references/workspace-notices.md`.
 
 ## A root architect's stuck tool call
 

@@ -125,7 +125,6 @@ cut -d: -f1,2 "$matches" | sort -u | while IFS=: read -r path line; do
   allowed "$path" || printf '%s:%s: %s\n' "$path" "$line" "$label"
 done > "$hits"
 
-# File and directory names.
 : > "$matches"
 run grep -i -F -e "$old_package" "$paths"
 while IFS= read -r path; do

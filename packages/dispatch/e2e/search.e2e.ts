@@ -1,3 +1,4 @@
+/** @stack real the server's search hits; the server's answer for the query */
 import {
   answerAsk,
   createAsk,
@@ -826,5 +827,111 @@ test("the palette's keyboard hints show for a pointer and not for a touch reader
     }
   } finally {
     await alice.close();
+  }
+});
+
+// CSS Highlight Inheritance (css-pseudo-4): a `::highlight(dispatch-search)` rule on `:root` paints
+// no highlight in an engine that does not inherit `::highlight()` from `:root` to descendant
+// elements, as Firefox does not. Exercises the `@firefox` and `@webkit` CSS custom highlight
+// inheritance clause in e2e/README.md, "The Playwright configuration".
+test("a search highlight in a document paints the highlight background in light and dark @firefox @webkit", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({
+    project: "CORE",
+    spec: "Review the astrolabe calibration notes.",
+    title: "Search highlight paint",
+  });
+  const context = await asUser(browser, "alice");
+  try {
+    const page = await context.newPage();
+    await page.goto(`/issues/${issue.key}/spec?q=${searchTerm}`);
+    const editor = documentEditor(page);
+    await expect(editor).toContainText(searchTerm);
+    await expect(editor).toBeInViewport();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          // Playwright's TypeScript context lacks CSS Highlight API declarations.
+          const css = CSS as unknown as { highlights?: Map<string, Highlight> };
+          const highlight = css.highlights?.get("dispatch-search");
+          if (highlight === undefined) return false;
+          const match = [...highlight].find(
+            (range): range is Range => range instanceof Range && range.toString() === "astrolabe"
+          );
+          if (match === undefined) return false;
+          const rect = match.getBoundingClientRect();
+          return rect.width >= 8 && rect.height >= 8;
+        })
+      )
+      .toBe(true);
+
+    const dominantColour = async (): Promise<string> => {
+      const box = await page.evaluate(() => {
+        // Playwright's TypeScript context lacks CSS Highlight API declarations.
+        const css = CSS as unknown as { highlights?: Map<string, Highlight> };
+        const highlight = css.highlights?.get("dispatch-search");
+        const match = highlight
+          ? [...highlight].find(
+              (range): range is Range => range instanceof Range && range.toString() === "astrolabe"
+            )
+          : undefined;
+        const rect = match?.getBoundingClientRect();
+        return rect === undefined
+          ? { height: 0, width: 0, x: 0, y: 0 }
+          : { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
+      });
+      const clip = {
+        height: Math.max(1, Math.floor(box.height) - 2),
+        width: Math.max(1, Math.floor(box.width) - 2),
+        x: Math.ceil(box.x) + 1,
+        y: Math.ceil(box.y) + 1,
+      };
+      const png = await page.screenshot({ clip });
+      return page.evaluate(async (base64: string) => {
+        const img = new Image();
+        img.src = `data:image/png;base64,${base64}`;
+        await img.decode();
+        const canvas = document.createElement("canvas");
+        canvas.width = img.width;
+        canvas.height = img.height;
+        const ctx = canvas.getContext("2d");
+        if (ctx === null) return "";
+        ctx.drawImage(img, 0, 0);
+        const data = ctx.getImageData(0, 0, img.width, img.height).data;
+        const counts = new Map<string, number>();
+        for (let i = 0; i < data.length; i += 4) {
+          const r = data[i] ?? 0;
+          const g = data[i + 1] ?? 0;
+          const b = data[i + 2] ?? 0;
+          const key = `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+        let best = "";
+        let bestCount = -1;
+        for (const [colour, count] of counts) {
+          if (count > bestCount) {
+            best = colour;
+            bestCount = count;
+          }
+        }
+        return best;
+      }, png.toString("base64"));
+    };
+
+    for (const [scheme, expected] of [
+      ["light", "#fee685"],
+      ["dark", "#973c00"],
+    ] as const) {
+      await page.emulateMedia({ colorScheme: scheme });
+      await expect
+        .poll(() => dominantColour(), {
+          message: `dispatch-search highlight background in ${scheme} scheme`,
+        })
+        .toBe(expected);
+    }
+  } finally {
+    await context.close();
   }
 });

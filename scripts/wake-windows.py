@@ -231,8 +231,6 @@ def print_minutes(wakes):
     per_minute = collections.Counter(wake["at"].strftime("%Y-%m-%dT%H:%MZ") for wake in paced)
     for minute in sorted(per_minute):
         print(minute, per_minute[minute])
-    # The earliest of the minutes that hold the most, so a reader who compares one minute with
-    # the rate and burst is pointed at the first minute that reached it.
     highest, count = min(per_minute.items(), key=lambda item: (-item[1], item[0]))
     print("highest paced minute", highest, count)
     named = collections.Counter((wake["rate"], wake["burst"]) for wake in paced)

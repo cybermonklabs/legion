@@ -157,7 +157,7 @@ func releaseBackstop(cfg config.Config) time.Duration {
 // (store.PodRecords.TakePodWake with pods.WakePause, which cancels the role's own backstop)
 // with its start row (workflow.PauseWakeRow) — or, owed none as the worker of one of the issue's
 // steps that take work (workflow.OpenWorkers), its backstop, where it gets one by the rule a
-// release's backstop reads (getsBackstop,
+// release's backstop reads (getsBackstop, handed the issue with its running steps,
 // dispatch://INFRA-2746 R1). That rule reads the run and the entry the worker serves from the
 // whole claim, as the owed answer reads them (supervise.Claim.ServingAt), so the stop reads no run
 // of its own and asks it whatever run the claim was left serving: a fresh claim whose first task
@@ -294,7 +294,7 @@ func (p *projectPause) stopTx(ctx context.Context, tx pgx.Tx, c supervise.Claim,
 			return made, pauseStopRefused(err)
 		}
 		if !owed && issue != nil && p.backstop > 0 && slices.Contains(workflow.OpenWorkers(*issue), c.Role) {
-			_, gets, err := getsBackstop(ctx, p.records, tx, issue.Phase, issue.Generation, c)
+			_, gets, err := getsBackstop(ctx, p.records, tx, *issue, c)
 			if err != nil {
 				return made, err
 			}

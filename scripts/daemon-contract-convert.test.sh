@@ -124,24 +124,17 @@ step() {
   echo "== $*"
 }
 
-# excerpt FILE [N] prints the result lines of a go test log, at most N (40).
 excerpt() {
   grep -E '^(---|FAIL|ok|panic)|_test.go:[0-9]+:' "$1" | head -"${2:-40}" || true
 }
 
-# The goldens a numbered entry wrote with `-update`, as the rule before the cutover said.
 goldens='^(TestDaemonAPIVersionGolden|TestStateGolden|TestStateNarrowedRepositoriesGolden|TestAnswersGolden|TestEnumeratedFieldsGolden|TestContractShapesFixture|TestRequestShapesFixture)$'
 
-# write_goldens WHAT writes them in the branch of the current directory, and fails naming WHAT
-# where they are not written.
 write_goldens() {
   (cd packages/daemon && go test -count=1 ./internal/api/ -update -run "$goldens" >"$scratch/goldens.txt" 2>&1) ||
     { cat "$scratch/goldens.txt"; fail "$1: the goldens were not written"; }
 }
 
-# numbered_text VERSION_GO NUMBER LINE... adds numbered entry NUMBER's text to the file VERSION_GO
-# as an author did before the cutover: a `// NUMBER: ` paragraph of the LINEs above the const line,
-# and the const line raised to NUMBER.
 numbered_text() {
   python3 - "$@" <<'PY'
 import re, sys
@@ -159,11 +152,6 @@ with open(path, "w") as f:
 PY
 }
 
-# numbered_entry NUMBER WORD [PAUSE_FIELD] adds numbered entry NUMBER to the branch of the current
-# directory as an author did before the cutover: its text (numbered_text); its constant
-# convert<Word>Contract after the last contract of shaping.go, appended to SupportedContracts;
-# where PAUSE_FIELD is given, that field of the body of `POST /legion/v1/project/pause`; its
-# manifests; and its goldens. The caller commits it.
 numbered_entry() {
   local change="which changes nothing of the contract."
   [ -z "${3:-}" ] || change="the field \`$3\` of the body of \`POST /legion/v1/project/pause\`."
@@ -225,8 +213,6 @@ added_entry_files() {
   git diff --no-renames --name-only --diff-filter=A "$1" HEAD -- "$api" | grep -E '/contract_[0-9]{14}_[a-z0-9-]+\.go$' | sort || true
 }
 
-# stacked_alone REF WHAT prints the entry file that HEAD adds over REF, and fails, naming WHAT,
-# unless that is the one file HEAD adds and the stacked entry's (convert-stacked).
 stacked_alone() {
   local added
   mapfile -t added < <(added_entry_files "$1")
@@ -235,14 +221,11 @@ stacked_alone() {
   echo "${added[0]}"
 }
 
-# entry_file_blob ID SLUG CONSTANT TEXT writes to git, and prints the blob of, an entry file as a
-# conversion writes it: TEXT after `// ID SLUG: `, and CONSTANT declared as ID and registered.
 entry_file_blob() {
   printf '%s\n' "package api" "" "// $1 $2: $4" "const $3 = $1" "" "func init() {" \
     "	registerEntry(contractEntry{id: $3, slug: \"$2\"})" "}" | git hash-object -w --stdin
 }
 
-# fixture_of ENTRY_FILE prints the path of the entry's fixture.
 fixture_of() {
   sed -E "s|.*/contract_([0-9]{14})_(.*)\\.go\$|$fixtures/contracts/\\1_\\2.json|" <<<"$1"
 }
@@ -258,9 +241,6 @@ tree_with() {
   rm -f "$scratch/index"
 }
 
-# fails WHAT TEXT... -- OPTION... runs the script with OPTION... on the branch of the current
-# directory, its output in $scratch/fails.txt, and fails unless it exits non-zero and prints each
-# TEXT.
 fails() {
   local what=$1 status=0 text texts=()
   shift
@@ -274,7 +254,6 @@ fails() {
   echo "exit $status: $(cat "$scratch/fails.txt")"
 }
 
-# refused WHAT TEXT... -- OPTION... runs fails, and fails unless the branch is as it was too.
 refused() {
   local at
   at=$(git rev-parse HEAD)
@@ -379,7 +358,6 @@ for manifest in ("packages/pi-legion/package.json", "packages/claude-envoy/packa
 PY
 gofmt -w "$api/version.go" "$api/shaping.go" "$api/answers.go" "$api/convert_probe_band.go" "$api/contract_shapes_test.go"
 write_goldens "the branch's entry $k"
-# The branch holds every copy the rule before the cutover asked of an entry.
 [ "$(jq '.daemonApiVersion' "$fixtures/version.json")" = "$k" ] || fail "the branch: version.json holds no $k"
 [ "$(jq -c '.contract' "$fixtures/state.json")" = "{\"daemon\":$k,\"caller\":$k}" ] || fail "the branch: state.json's marks are not $k"
 jq -e --argjson k "$k" 'any(.[]; .since == $k)' "$fixtures/answers.json" >/dev/null || fail "the branch: answers.json has no row since $k"
@@ -390,7 +368,6 @@ jq -e --argjson k "$k" 'any(.[]; .contract == $k)' "$fixtures/request-shapes.jso
 git add -A
 git commit -q -m "feat(daemon): the conversion test's entry $k"
 echo "branch: $(git diff --name-only "$base" HEAD | tr '\n' ' ')"
-# The commit of entry $k, which the stacked branch below starts from.
 entry_commit=$(git rev-parse HEAD)
 
 step "the stacked branch: numbered entry $((k + 1)) on the first branch's commit of entry $k"
@@ -431,8 +408,6 @@ refused "the conversion against this change with no version.go" \
   "$no_version (${no_version:0:10}) holds no $api/version.go that git can read" -- --base "$no_version"
 
 step "a base branch that has not merged the cutover is refused"
-# The first branch, not converted yet, still declares `const DaemonAPIVersion`: the stacked branch
-# converts after it.
 cd "$repo_stacked"
 refused "the conversion of the stacked branch over $branch, not converted yet," \
   "$branch (${entry_commit:0:10}) declares \`const DaemonAPIVersion\`" "it has not merged the cutover" \
@@ -471,8 +446,6 @@ refused "the conversion of an entry with no constant over a main whose entry fil
   "Or another change took that name: give the entry a constant of another name in the branch" -- --base "$named_main"
 
 step "--report leaves out an entry whose name another change took, and does not call the branch empty"
-# The entry is the branch's own: the report names the file that declares its name, and prints no
-# "nothing to convert".
 status=0
 bash "$root/scripts/daemon-contract-convert.sh" --report --base "$named_main" >"$scratch/report-named.txt" 2>&1 || status=$?
 [ "$status" = 0 ] || { cat "$scratch/report-named.txt"; fail "--report over ${named_main:0:10} exits $status"; }
@@ -673,7 +646,6 @@ git checkout -q -b "$branch_rebased" "$branch_crossed"
 ! git rebase -q "$entry_commit" >"$scratch/rebase-plain.txt" 2>&1 ||
   fail "a plain rebase of the crossed branch onto ${entry_commit:0:10} replays the merged commit's numbered entry and does not stop"
 git rebase --abort
-# The sequence editor: drops each commit of the todo list that the ref, its first argument, holds.
 cat >"$scratch/drop-held.py" <<'PY'
 import subprocess, sys
 
@@ -711,7 +683,6 @@ stacked=$(stacked_alone "$branch" "the stacked branch")
 git merge-base --is-ancestor "$branch" HEAD || fail "the stacked branch does not hold its base branch $branch after the conversion"
 [[ $(git log -1 --format=%s) == *", and merge $branch" ]] ||
   fail "the stacked branch's conversion commit names no merge of its base branch $branch: $(git log -1 --format=%s)"
-# The body names the ref merged and its commit, the base branch's, which is not main's.
 body=$(git log -1 --format=%b | tr '\n' ' ')
 [[ $body == *"and merged $branch ($(git rev-parse "$branch")) into the branch."* ]] ||
   fail "the stacked branch's conversion commit does not say it merged $branch at $(git rev-parse --short "$branch"): ${body:0:300}"
@@ -752,7 +723,6 @@ for word in first second; do
   git commit -q -m "feat(daemon): the conversion test's entry $number, the $word of two"
   number=$((number + 1))
 done
-# The branch's records of the request, as `-update` wrote them at each number: the probe's fields.
 recorded() {
   jq -c --argjson contract "$1" --arg route "$route" \
     '[.[] | select(.contract == $contract and .route == $route) | .fieldPaths[] | select(startswith("convert"))]' \
@@ -772,11 +742,8 @@ git merge-base --is-ancestor "$this" HEAD || fail "the second branch does not ho
 step "each entry's fixture records its own request change alone"
 mapfile -t pair < <(added_entry_files "$this")
 [ "${#pair[@]}" -eq 2 ] || fail "the second branch adds ${#pair[@]} entry files, want 2: ${pair[*]}"
-# The ids follow the numbers, so the first file of the two in id order is entry $k's.
 [[ ${pair[0]} == */contract_*_convert-first.go && ${pair[1]} == */contract_*_convert-second.go ]] ||
   fail "the entry files are ${pair[*]}: want convert-first's, entry $k's, then convert-second's"
-# holds_alone ENTRY_FILE FIELD NUMBER fails unless the fixture of the entry records one request
-# change: FIELD added to the route, the change of version.go's NUMBER.
 holds_alone() {
   local path
   path=$(fixture_of "$1")

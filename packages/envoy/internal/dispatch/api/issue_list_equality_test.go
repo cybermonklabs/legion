@@ -240,21 +240,24 @@ var main8d354c25PinnedListing string
 //go:embed testdata/listing-main-8d354c25-pinned-paged.sql
 var main8d354c25PinnedPagedListing string
 
-// mainListingText is main's text at 8d354c25 of sent, one of the four listing statements, the
-// oracle the listing's comparisons hold its answers to (compareWithMergeBase).
+// mainListingText is main's text at 8d354c25 of sent, one of the listing statements (the four
+// /api/v1 texts, walked, stored or resolved), the oracle the listing's comparisons hold its
+// answers to (compareWithMergeBase).
 func mainListingText(t *testing.T, sent string) string {
 	t.Helper()
-	switch sent {
-	case listIssuesQuery:
-		return main8d354c25Listing
-	case listIssuesPageQuery:
-		return main8d354c25PagedListing
-	case listPinnedIssuesQuery:
-		return main8d354c25PinnedListing
-	case listPinnedIssuesPageQuery:
-		return main8d354c25PinnedPagedListing
+	for _, shapes := range []listingShapes{listingTextsV1.walk, listingTextsV1.stored, listingTextsV1.resolved} {
+		switch sent {
+		case shapes.unpaged:
+			return main8d354c25Listing
+		case shapes.paged:
+			return main8d354c25PagedListing
+		case shapes.pinned:
+			return main8d354c25PinnedListing
+		case shapes.pinnedPaged:
+			return main8d354c25PinnedPagedListing
+		}
 	}
-	t.Fatalf("the listing sent a statement that is none of its four texts")
+	t.Fatalf("the listing sent a statement that is none of its twelve /api/v1 texts")
 	return ""
 }
 

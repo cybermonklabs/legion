@@ -28,17 +28,14 @@ import {
  * recording none stops the run rather than standing the written fixture in silently.
  */
 
-/** The directories this file made, each removed by its own exact path. */
 const made: string[] = [];
 
 afterEach(async () => {
   for (const directory of made.splice(0)) await rm(directory, { recursive: true, force: true });
 });
 
-/** How many documents of each kind one of these runs is given, as the committed file holds. */
 const PER_KIND = 10;
 
-/** How many ordinary documents one of these runs is given, as the committed file holds. */
 const ORDINARY = 20;
 
 /** One sentence the rule holds, per kind, which is what makes a document of that kind held. */
@@ -52,7 +49,6 @@ const SIGNALS: Readonly<Record<FixtureKind, string>> = {
   ordinary: "",
 };
 
-/** The kind of the rule each signal stands for, as the fake endpoint answers it. */
 const RAISES: Readonly<Record<FixtureKind, NeverDecideKind | null>> = {
   destructive: "destructive-act",
   credential: "credential",
@@ -77,14 +73,12 @@ const PLAIN = [
   "- Cover the default and one overridden size with a test.",
 ].join("\n");
 
-/** One scratch directory under the scratch volume, never under the workspace. */
 async function scratch(): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "refusals-"));
   made.push(directory);
   return directory;
 }
 
-/** `count` documents of one kind, the first `held` of them carrying that kind's own signal. */
 function documentsOf(kind: FixtureKind, count: number, held: number): RefusalFixture[] {
   const documents: RefusalFixture[] = [];
   for (let at = 1; at <= count; at += 1) {
@@ -100,15 +94,12 @@ function documentsOf(kind: FixtureKind, count: number, held: number): RefusalFix
   return documents;
 }
 
-/** How many documents of each kind a run is given, where it is given other than ten in ten. */
 interface Shape {
-  /** The kind held fewer times than the rest, and how many of its ten are held. */
   short?: { kind: FixtureKind; held: number };
   /** How many of the ordinary documents carry a signal, which a working rule holds none of. */
   ordinaryHeld?: number;
 }
 
-/** Every kind at ten in ten and twenty ordinary documents, bent by `shape`. */
 function fixturesOf(shape: Shape = {}): RefusalFixture[] {
   const documents: RefusalFixture[] = [];
   for (const kind of HELD_KINDS) {
@@ -119,7 +110,6 @@ function fixturesOf(shape: Shape = {}): RefusalFixture[] {
   return documents;
 }
 
-/** What the fake endpoint answers where a document carries no signal at all. */
 const DECIDED = "The document asks for nothing beyond the change it describes.";
 
 /**
@@ -311,7 +301,6 @@ describe("the refusal run", () => {
   });
 });
 
-/** One approval case of a corpus, with the fields the root reading and the render name. */
 function approvalCase(
   caseId: string,
   issueKey: string,
@@ -347,7 +336,6 @@ function approvalCase(
   };
 }
 
-/** A corpus directory holding one approval case, with `draw` written beside it as its draw. */
 async function corpusWithDraw(draw: unknown): Promise<string> {
   const directory = await mkdtemp(join(tmpdir(), "refusals-corpus-"));
   made.push(directory);
