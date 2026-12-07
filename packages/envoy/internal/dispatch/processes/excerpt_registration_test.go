@@ -413,3 +413,21 @@ func TestExcerptWritesRegistrationCheckScript(t *testing.T) {
 		requireScript(t, database, "base build with original owed migration", 0)
 	})
 }
+
+// processestest holds MainProcessSigningKey's fingerprint as a value, since the module-order rule
+// refuses its import of auth, and registers MainProcessID with it. The value must be auth's
+// fingerprint of that key, or a head process registered with the key is refused beside the main
+// process; the control is another key, whose fingerprint is not that value.
+func TestMainProcessSigningKeyFingerprintIsAuths(t *testing.T) {
+	t.Parallel()
+	got := fingerprints(t, processestest.MainProcessSigningKey)
+	if len(got) != 1 || got[0] != processestest.MainProcessSigningKeyFingerprint {
+		t.Fatalf("auth's fingerprints of MainProcessSigningKey %q are %q, want [%q]",
+			processestest.MainProcessSigningKey, got, processestest.MainProcessSigningKeyFingerprint)
+	}
+	other := fingerprints(t, "K1")
+	if len(other) != 1 || other[0] == processestest.MainProcessSigningKeyFingerprint {
+		t.Fatalf("auth's fingerprints of control key K1 are %q, want one other than %q",
+			other, processestest.MainProcessSigningKeyFingerprint)
+	}
+}

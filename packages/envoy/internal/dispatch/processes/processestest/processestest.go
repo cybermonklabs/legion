@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -44,6 +43,13 @@ const (
 	// MainProcessSigningKey is the DISPATCH_SIGNING_KEY setting whose fingerprints MainProcessID
 	// carries, so head registrations using the same key are admitted beside it.
 	MainProcessSigningKey = "K0"
+
+	// MainProcessSigningKeyFingerprint is auth's fingerprint of MainProcessSigningKey, the one
+	// fingerprint MainProcessID registers. The package holds the value rather than computing it
+	// because the module-order rule dispatch-module-order-platform refuses an import of auth from
+	// internal/dispatch/processes; processes' TestMainProcessSigningKeyFingerprintIsAuths holds it
+	// to auth.ParseSigningKeys(MainProcessSigningKey).Fingerprints().
+	MainProcessSigningKeyFingerprint = "bd835cc9563c4d6c9d29d628b96d72a7"
 
 	// OriginalExcerptMigrationVersion is the excerpt registration migration rewritten in place.
 	OriginalExcerptMigrationVersion = 20261205112557
@@ -83,11 +89,6 @@ const (
 // it. It runs this build's 20261202072449, which main 8684184e did not have, so the database has
 // no server_processes.keyword_spec_vectors column. It is passed to storetest.OpenFrom.
 func MigrateUpgradedFromMain8684184e(databaseURL string) error {
-	keys, err := auth.ParseSigningKeys(MainProcessSigningKey)
-	if err != nil {
-		return fmt.Errorf("parse signing key %q: %w", MainProcessSigningKey, err)
-	}
-
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
 	if err != nil {
@@ -117,7 +118,7 @@ func MigrateUpgradedFromMain8684184e(databaseURL string) error {
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
 			legion_state_intake, excerpts_owed_by_document)
 		values ($1, '8684184e', 'build-8684184e', $2, $3, $4, '', false, $5, 1, true)`,
-		MainProcessID, keys.Fingerprints(), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol,
+		MainProcessID, []string{MainProcessSigningKeyFingerprint}, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol,
 	); err != nil {
 		return fmt.Errorf("register main 8684184e process %s: %w", MainProcessID, err)
 	}
@@ -163,16 +164,12 @@ func MigrateUpgradedFromMain8e961beb(databaseURL string) error {
 		return fmt.Errorf("migrate through main 8e961beb tip (20261206113015): %w", err)
 	}
 
-	keys, err := auth.ParseSigningKeys(MainProcessSigningKey)
-	if err != nil {
-		return fmt.Errorf("parse signing key %q: %w", MainProcessSigningKey, err)
-	}
 	if _, err := database.Pool.Exec(ctx, `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
 			schema_version, schema_creatable, embedder_identity, file_store, owner_lock_protocol,
 			legion_state_intake, keyword_spec_vectors, excerpts_owed_by_document)
 		values ($1, '8e961beb', 'build-8e961beb', $2, $3, $4, '', false, $5, 1, 1, true)`,
-		MainProcessID, keys.Fingerprints(), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol,
+		MainProcessID, []string{MainProcessSigningKeyFingerprint}, pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol,
 	); err != nil {
 		return fmt.Errorf("register main 8e961beb process %s: %w", MainProcessID, err)
 	}
