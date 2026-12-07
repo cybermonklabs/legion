@@ -553,7 +553,7 @@ for role in "${ROLES[@]}"; do
   fi
   await_health "$role" "$url" || stack_failed "$WHY"
   brokers_json="$(jq -c --arg role "$role" --arg url "$url" --arg metrics "$metrics" --arg proxy "$proxy" \
-    '. + {($role): {url: $url, metrics: $metrics, proxy: $proxy}}' <<<"$brokers_json")"
+    --argjson pid "${BROKER_PID[$role]}" '. + {($role): {url: $url, metrics: $metrics, proxy: $proxy, pid: $pid}}' <<<"$brokers_json")"
 done
 jq -n --argjson brokers "$brokers_json" --arg clock "$CLOCK_FILE" '{brokers: $brokers, clock_offset_file: $clock}' \
   >"$PROBE_DIR/brokers.json.next"

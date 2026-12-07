@@ -11,7 +11,10 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
 	"net/url"
+	"slices"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -100,9 +103,10 @@ const (
 // answers that in the broker's place. A batch call's tokens are read from its JSON body, a scalar
 // introspection's from its form.
 type holderTransport struct {
-	base   http.RoundTripper
-	delay  atomic.Int64
-	inject func(tokens []string) fault
+	base    http.RoundTripper
+	delay   atomic.Int64
+	inject  func(tokens []string) fault
+	measure *transportMeasure
 
 	mu      sync.Mutex
 	holds   []*held
@@ -134,6 +138,115 @@ func newProductionTransport() *holderTransport {
 func newHolderTransportOver(base *http.Transport) *holderTransport {
 	return &holderTransport{base: base, tracked: map[[32]byte]bool{}, status: map[int]int{}}
 }
+
+// transportMeasure is what tenfold mode measures on a scalar verifier's transport: each
+// introspection's send and round trip (its send to the broker's whole answer read), the valid_for
+// of each live answer, how many requests went on a new connection and how many on a reused one
+// (httptrace's GotConn), and each token's latest flights, whether or not the transport tracks it.
+type transportMeasure struct {
+	mu       sync.Mutex
+	trips    []trip
+	validFor map[string]int
+	newConns int
+	reused   int
+	recent   map[[32]byte][]flight
+}
+
+// trip is one introspection's send and round trip.
+type trip struct {
+	sent time.Time
+	took time.Duration
+}
+
+// recentFlights is how many of a token's latest flights transportMeasure keeps: a token is
+// validated once every 8 s, so four reach back past the flight before its latest validation.
+const recentFlights = 4
+
+func newTransportMeasure() *transportMeasure {
+	return &transportMeasure{validFor: map[string]int{}, recent: map[[32]byte][]flight{}}
+}
+
+func (m *transportMeasure) gotConn(info httptrace.GotConnInfo) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if info.Reused {
+		m.reused++
+	} else {
+		m.newConns++
+	}
+}
+
+// record takes one answered introspection of tokens: its trip, each live answer's valid_for in
+// seconds ("none" for a live answer whose valid_for ciphertoken.ValidFor refuses), and a flight
+// of each token.
+func (m *transportMeasure) record(tokens []string, answers []*oauthwire.Introspection, sent, written time.Time, status int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.trips = append(m.trips, trip{sent: sent, took: written.Sub(sent)})
+	for i, token := range tokens {
+		f := flight{token: tokenKey(token), sent: sent, written: written, status: status}
+		if i < len(answers) && answers[i] != nil && answers[i].Active {
+			f.active = true
+			key := "none"
+			if validFor, err := ciphertoken.ValidFor(*answers[i]); err == nil {
+				f.validFor, f.hasValid = validFor, true
+				key = strconv.FormatFloat(validFor.Seconds(), 'f', -1, 64)
+			}
+			m.validFor[key]++
+		}
+		kept := m.recent[f.token]
+		if len(kept) == recentFlights {
+			kept = append(kept[:0], kept[1:]...)
+		}
+		m.recent[f.token] = append(kept, f)
+	}
+}
+
+// flightsOf is token's latest flights, oldest first.
+func (m *transportMeasure) flightsOf(token string) []flight {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return slices.Clone(m.recent[tokenKey(token)])
+}
+
+// tripsBetween is the round trip of each introspection sent at or after from and before to.
+func (m *transportMeasure) tripsBetween(from, to time.Time) []time.Duration {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var took []time.Duration
+	for _, t := range m.trips {
+		if !t.sent.Before(from) && t.sent.Before(to) {
+			took = append(took, t.took)
+		}
+	}
+	return took
+}
+
+// summary is the whole run's measure: every round trip, the valid_for counts, and the requests
+// on new connections and on reused ones.
+func (m *transportMeasure) summary() ([]time.Duration, map[string]int, int, int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	took := make([]time.Duration, len(m.trips))
+	for i, t := range m.trips {
+		took[i] = t.took
+	}
+	counts := make(map[string]int, len(m.validFor))
+	for key, n := range m.validFor {
+		counts[key] = n
+	}
+	return took, counts, m.newConns, m.reused
+}
+
+// callTiming is what a holderTransport writes for the request whose context carries it
+// (callTimingKey): when the request left, when the broker's whole answer had been read, and how
+// long the transport then held the answer (an armed hold and its delay).
+type callTiming struct {
+	sent, written time.Time
+	held          time.Duration
+}
+
+type callTimingKey struct{}
 
 func tokenKey(token string) [32]byte { return sha256.Sum256([]byte(token)) }
 
@@ -216,6 +329,10 @@ func tokensOf(r *http.Request) []string {
 
 func (h *holderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	tokens := tokensOf(r)
+	timing, _ := r.Context().Value(callTimingKey{}).(*callTiming)
+	if m := h.measure; m != nil {
+		r = r.WithContext(httptrace.WithClientTrace(r.Context(), &httptrace.ClientTrace{GotConn: m.gotConn}))
+	}
 	if h.inject != nil {
 		switch h.inject(tokens) {
 		case fault503:
@@ -264,6 +381,9 @@ func (h *holderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	h.mu.Unlock()
 	answers := answersOf(r.URL.Path, response.StatusCode, body, len(tokens))
+	if h.measure != nil {
+		h.measure.record(tokens, answers, sent, written, response.StatusCode)
+	}
 	recorded := make([]flight, 0, len(tracked))
 	for _, i := range tracked {
 		f := flight{token: tokenKey(tokens[i]), sent: sent, written: written, status: response.StatusCode}
@@ -293,6 +413,9 @@ func (h *holderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	delivered := time.Now()
+	if timing != nil {
+		timing.sent, timing.written, timing.held = sent, written, delivered.Sub(written)
+	}
 	if len(recorded) > 0 {
 		h.mu.Lock()
 		for _, f := range recorded {
@@ -536,20 +659,39 @@ func (b *renewer) hold(tokens []string) {
 	b.tokens = tokens
 }
 
-// renew makes one call, through the slow client where slow is set, and applies its answers. It
-// answers the call's send, the HTTP status (0 for a call that got none), how many positions the
-// call named and how many of them were live.
-func (b *renewer) renew(ctx context.Context, slow bool) (time.Time, int, int, int, error) {
+// renewOutcome is one renewer call: its send, the HTTP status (0 for a call that got none), how
+// many positions it named and how many of them were live, and its error; its round trip, from the
+// transport's send to the broker's whole answer read, and how long the transport then held the
+// answer (callTiming); and how many positions arrived at or after the deadline their token's
+// previous answer had installed, with the largest such lateness.
+type renewOutcome struct {
+	sent      time.Time
+	status    int
+	positions int
+	live      int
+	err       error
+	roundTrip time.Duration
+	held      time.Duration
+	late      int
+	lateness  time.Duration
+}
+
+// renew makes one call, through the slow client where slow is set, and applies its answers.
+func (b *renewer) renew(ctx context.Context, slow bool) renewOutcome {
 	b.mu.Lock()
 	tokens := b.tokens
 	b.mu.Unlock()
+	out := renewOutcome{positions: len(tokens)}
 	body, err := json.Marshal(oauthwire.IntrospectionBatchRequest{Tokens: tokens})
 	if err != nil {
-		return time.Time{}, 0, len(tokens), 0, err
+		out.err = err
+		return out
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, b.base+batchPath, bytes.NewReader(body))
+	timing := &callTiming{}
+	request, err := http.NewRequestWithContext(context.WithValue(ctx, callTimingKey{}, timing), http.MethodPost, b.base+batchPath, bytes.NewReader(body))
 	if err != nil {
-		return time.Time{}, 0, len(tokens), 0, err
+		out.err = err
+		return out
 	}
 	request.Header.Set("Authorization", "Bearer "+b.bearer)
 	request.Header.Set("Content-Type", "application/json")
@@ -560,6 +702,7 @@ func (b *renewer) renew(ctx context.Context, slow bool) (time.Time, int, int, in
 	// The renewer's own send, from which each answer's validity counts, so the time the answer
 	// takes to arrive is spent from it.
 	sent := time.Now()
+	out.sent = sent
 	b.mu.Lock()
 	b.calls = append(b.calls, sent)
 	b.mu.Unlock()
@@ -568,22 +711,27 @@ func (b *renewer) renew(ctx context.Context, slow bool) (time.Time, int, int, in
 		b.mu.Lock()
 		b.failed++
 		b.mu.Unlock()
-		return sent, 0, len(tokens), 0, err
+		out.err = err
+		return out
 	}
 	defer response.Body.Close()
+	out.status = response.StatusCode
+	if !timing.sent.IsZero() {
+		out.roundTrip, out.held = timing.written.Sub(timing.sent), timing.held
+	}
 	var read oauthwire.IntrospectionBatch
 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&read) != nil || len(read.Results) != len(tokens) {
 		b.mu.Lock()
 		b.failed++
 		b.mu.Unlock()
-		return sent, response.StatusCode, len(tokens), 0, fmt.Errorf("the batch call answered %d with %d results for %d tokens", response.StatusCode, len(read.Results), len(tokens))
+		out.err = fmt.Errorf("the batch call answered %d with %d results for %d tokens", response.StatusCode, len(read.Results), len(tokens))
+		return out
 	}
 	arrived := time.Now()
 	from := sent
 	if renewerValidity == "receipt" {
 		from = arrived
 	}
-	live := 0
 	b.ledger.mu.Lock()
 	for i, item := range read.Results {
 		token := tokens[i]
@@ -596,9 +744,11 @@ func (b *renewer) renew(ctx context.Context, slow bool) (time.Time, int, int, in
 			}
 			if previous, ok := b.ledger.kept[token]; ok && !arrived.Before(previous.until) {
 				b.ledger.lapses++
+				out.late++
+				out.lateness = max(out.lateness, arrived.Sub(previous.until))
 			}
 			b.ledger.kept[token] = renewal{sent: sent, until: from.Add(validFor)}
-			live++
+			out.live++
 		case item.Answer != nil:
 			delete(b.ledger.kept, token)
 		}
@@ -607,7 +757,7 @@ func (b *renewer) renew(ctx context.Context, slow bool) (time.Time, int, int, in
 	b.mu.Lock()
 	b.applied++
 	b.mu.Unlock()
-	return sent, response.StatusCode, len(tokens), live, nil
+	return out
 }
 
 // admits reports whether the renewer's ledger keeps a live answer for token now, and the send of

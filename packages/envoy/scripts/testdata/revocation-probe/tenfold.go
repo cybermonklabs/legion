@@ -5,7 +5,9 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
+	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -62,8 +64,8 @@ func tenfoldRows() []string {
 	return rows
 }
 
-// phaseStats is one phase's scalar demand: what was offered, issued when, how each ended, and
-// what each broker-unreachable answer's cause was.
+// phaseStats is one phase's scalar demand: what was offered, issued when, how each ended, what
+// each broker-unreachable answer's cause was, and each errRanOut validation's class (ranOut).
 type phaseStats struct {
 	name       string
 	start, end time.Time
@@ -77,6 +79,101 @@ type phaseStats struct {
 	maxLag     atomic.Int64
 	mu         sync.Mutex
 	causes     map[string]int
+	ranOuts    ranOutTally
+}
+
+// ranOutText is the words of ciphertoken's errRanOut (internal/ciphertoken/introspect.go), which
+// the package does not export: Verify's refusal of an answer whose send plus valid_for is not
+// after the holder's clock at admission.
+const ranOutText = "its answer ran out before the caller was admitted"
+
+// ranOutTally is one phase's errRanOut validations by class (phaseStats.ranOut): the age at the
+// validation's start of each "cached answer at its deadline", the round trip of each "flight
+// slower than its validity", and for each "other" its age and its flight's round trip where it
+// has them.
+type ranOutTally struct {
+	cachedAges []time.Duration
+	slowTrips  []time.Duration
+	other      int
+	otherAges  []time.Duration
+	otherTrips []time.Duration
+}
+
+// ranOut classifies one errRanOut validation, from started to ended, by flights, the latest
+// flights of its token the verifier's transport saw (transportMeasure). last is the latest one
+// sent before the validation started, and its age the time from its send to the start. The class
+// is "cached answer at its deadline" when no introspection of the token was sent during the
+// validation and last's age is within 1 s of its valid_for; "flight slower than its validity"
+// when one sent during it took at least its own valid_for from its send to its whole answer; and
+// "other" for every other.
+func (s *phaseStats) ranOut(flights []flight, started, ended time.Time) {
+	var last, during, slow *flight
+	for i := range flights {
+		f := &flights[i]
+		switch {
+		case f.sent.Before(started):
+			if last == nil || f.sent.After(last.sent) {
+				last = f
+			}
+		case !f.sent.After(ended):
+			if during == nil {
+				during = f
+			}
+			if slow == nil && f.hasValid && f.written.Sub(f.sent) >= f.validFor {
+				slow = f
+			}
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case during == nil && last != nil && last.hasValid && max(started.Sub(last.sent)-last.validFor, last.validFor-started.Sub(last.sent)) <= time.Second:
+		s.ranOuts.cachedAges = append(s.ranOuts.cachedAges, started.Sub(last.sent))
+	case slow != nil:
+		s.ranOuts.slowTrips = append(s.ranOuts.slowTrips, slow.written.Sub(slow.sent))
+	default:
+		s.ranOuts.other++
+		if last != nil {
+			s.ranOuts.otherAges = append(s.ranOuts.otherAges, started.Sub(last.sent))
+		}
+		if during != nil {
+			s.ranOuts.otherTrips = append(s.ranOuts.otherTrips, during.written.Sub(during.sent))
+		}
+	}
+}
+
+// ranOutReport is the phase's errRanOut classes in words and as detail.
+func (s *phaseStats) ranOutReport() (string, map[string]any) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	t := s.ranOuts
+	words := fmt.Sprintf("cached answer at its deadline %d (age %s); flight slower than its validity %d (round trip %s); other %d (age %s; round trip %s)",
+		len(t.cachedAges), spreadWords(t.cachedAges), len(t.slowTrips), spreadWords(t.slowTrips), t.other, spreadWords(t.otherAges), spreadWords(t.otherTrips))
+	return words, map[string]any{
+		"cached_answer_at_its_deadline":   map[string]any{"count": len(t.cachedAges), "age_seconds": spread(t.cachedAges)},
+		"flight_slower_than_its_validity": map[string]any{"count": len(t.slowTrips), "round_trip_seconds": spread(t.slowTrips)},
+		"other":                           map[string]any{"count": t.other, "age_seconds": spread(t.otherAges), "round_trip_seconds": spread(t.otherTrips)},
+	}
+}
+
+// spread is the min, median, 99th percentile and max of ds in seconds, nil for none.
+func spread(ds []time.Duration) map[string]float64 {
+	if len(ds) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(ds)
+	slices.Sort(sorted)
+	at := func(q float64) float64 { return seconds(sorted[int(math.Ceil(q*float64(len(sorted))))-1]) }
+	return map[string]float64{"min": seconds(sorted[0]), "median": at(0.5), "p99": at(0.99), "max": seconds(sorted[len(sorted)-1])}
+}
+
+// spreadWords is spread as min/median/p99/max in seconds, "none" for none.
+func spreadWords(ds []time.Duration) string {
+	s := spread(ds)
+	if s == nil {
+		return "none"
+	}
+	return fmt.Sprintf("min/median/p99/max %.3f/%.3f/%.3f/%.3f s", s["min"], s["median"], s["p99"], s["max"])
 }
 
 // addressText is an IPv4 address with its port, as a transport error names one: the port of a
@@ -126,23 +223,69 @@ func (s *phaseStats) topCauses(n int) []causeCount {
 	return counted[:min(n, len(counted))]
 }
 
-// renewalCall is one batch call of a renewer: its phase, whether it was held below its deadline,
-// and how it ended.
+// renewalCall is one batch call of a renewer: its phase, which renewer, whether it was held
+// below its deadline, and how it ended.
 type renewalCall struct {
-	phase     int
-	renewer   string
-	slow      bool
-	status    int
-	positions int
-	live      int
-	err       error
+	renewOutcome
+	phase   int
+	renewer string
+	slow    bool
 }
 
-// tenfoldWorld is tenfold mode's brokers, population, holders and tallies.
+// cpuSeconds is the user plus system CPU time of process pid, "self" for this one: fields 14
+// and 15 of /proc/<pid>/stat, read past the command's closing parenthesis, in clock ticks of
+// USER_HZ, which Linux fixes at 100 for /proc.
+func cpuSeconds(pid string) (float64, error) {
+	data, err := os.ReadFile("/proc/" + pid + "/stat")
+	if err != nil {
+		return 0, err
+	}
+	text := string(data)
+	fields := strings.Fields(text[strings.LastIndexByte(text, ')')+1:])
+	// fields[0] is field 3, the state, so utime (14) and stime (15) are fields[11] and [12].
+	if len(fields) < 13 {
+		return 0, fmt.Errorf("/proc/%s/stat has %d fields after the command", pid, len(fields))
+	}
+	utime, errU := strconv.ParseFloat(fields[11], 64)
+	stime, errS := strconv.ParseFloat(fields[12], 64)
+	if err := errors.Join(errU, errS); err != nil {
+		return 0, err
+	}
+	return (utime + stime) / 100, nil
+}
+
+// readCPU is the CPU seconds of the probe and of each broker now, by name, with an error's words
+// in place of a process that could not be read.
+func (w *tenfoldWorld) readCPU() map[string]any {
+	read := map[string]any{}
+	pids := map[string]string{"probe": "self"}
+	for role, pid := range w.pids {
+		pids[role] = strconv.Itoa(pid)
+		if pid == 0 {
+			pids[role] = ""
+		}
+	}
+	for name, pid := range pids {
+		if pid == "" {
+			read[name] = "brokers.json names no pid"
+			continue
+		}
+		if cpu, err := cpuSeconds(pid); err == nil {
+			read[name] = cpu
+		} else {
+			read[name] = err.Error()
+		}
+	}
+	return read
+}
+
+// tenfoldWorld is tenfold mode's brokers, population, holders and tallies, and the CPU seconds
+// of the probe and of each broker (pids, from brokers.json) at each phase's start and end.
 type tenfoldWorld struct {
 	o         options
 	rep       *report
 	a, b      *broker
+	pids      map[string]int
 	clockFile string
 	apiToken  string
 	key       *ecdsa.PrivateKey
@@ -153,6 +296,7 @@ type tenfoldWorld struct {
 	verifiers  [2]*ciphertoken.Verifier
 	transports []*holderTransport
 	stats      []*phaseStats
+	cpu        map[string][2]map[string]any
 
 	mu    sync.Mutex
 	calls []renewalCall
@@ -184,7 +328,9 @@ func runTenfold(ctx context.Context, rep *report, o options) error {
 		return err
 	}
 	w := &tenfoldWorld{o: o, rep: rep, a: newBroker(stack.Brokers["candidate-a"]), b: newBroker(stack.Brokers["candidate-b"]),
-		clockFile: stack.ClockFile, apiToken: iss.mint(apiAccount, brokerAudience, ""), key: key, session: "revocation-tenfold-session"}
+		pids:      map[string]int{"candidate-a": stack.Brokers["candidate-a"].PID, "candidate-b": stack.Brokers["candidate-b"].PID},
+		clockFile: stack.ClockFile, apiToken: iss.mint(apiAccount, brokerAudience, ""), key: key, session: "revocation-tenfold-session",
+		cpu: map[string][2]map[string]any{}}
 	if err := setClockOffset(w.clockFile, "0s"); err != nil {
 		return err
 	}
@@ -298,6 +444,7 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 	// transport: no production consumer of the batch route exists in this tree to model.
 	for i, b := range []*broker{w.a, w.b} {
 		transport := newProductionTransport()
+		transport.measure = newTransportMeasure()
 		transport.inject = inject
 		for _, token := range w.samples {
 			transport.track(token)
@@ -397,10 +544,9 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 						renewers[0].hold(w.tokens)
 					}
 					slow := i%4 == 3
-					_, status, positions, live, err := renewers[r].renew(runCtx, slow)
+					out := renewers[r].renew(runCtx, slow)
 					w.mu.Lock()
-					w.calls = append(w.calls, renewalCall{phase: phase, renewer: "renewer-" + strconv.Itoa(r+1), slow: slow, status: status,
-						positions: positions, live: live, err: err})
+					w.calls = append(w.calls, renewalCall{renewOutcome: out, phase: phase, renewer: "renewer-" + strconv.Itoa(r+1), slow: slow})
 					w.mu.Unlock()
 				}(phase, r, i, at)
 			}
@@ -446,13 +592,14 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 		}
 	}()
 
-	// The phases' boundaries: the status tallies at each, the warm-up's end, and the broker's clock
-	// a second ahead for the failover phase.
+	// The phases' boundaries: the status tallies and the processes' CPU seconds at each, the
+	// warm-up's end, and the broker's clock a second ahead for the failover phase.
 	for i, phase := range w.stats {
 		if !pause(runCtx, time.Until(phase.start)) {
 			break
 		}
 		snapshot(phase.name, 0)
+		startCPU := w.readCPU()
 		if i == 1 {
 			steady.Store(true)
 		}
@@ -463,6 +610,7 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 			break
 		}
 		snapshot(phase.name, 1)
+		w.cpu[phase.name] = [2]map[string]any{startCPU, w.readCPU()}
 	}
 	lapses, ended := edge.lapsed(w.tokens, end)
 	pause(runCtx, tenfoldValidation+time.Second)
@@ -509,6 +657,9 @@ func (w *tenfoldWorld) validate(ctx context.Context, done *sync.WaitGroup, n int
 	case errUnreachable(err):
 		phase.unready.Add(1)
 		phase.unreachable(err)
+		if strings.Contains(err.Error(), ranOutText) {
+			phase.ranOut(w.transports[k%2].measure.flightsOf(w.tokens[k]), issued, finished)
+		}
 	default:
 		phase.other.Add(1)
 	}
@@ -544,7 +695,7 @@ func (w *tenfoldWorld) revokeSamples(ctx context.Context, p int, phase *phaseSta
 		ticker := time.NewTicker(time.Duration(tenfoldRenewSeconds) * time.Second)
 		defer ticker.Stop()
 		for {
-			_, _, _, _, _ = sampleRenewer.renew(probeCtx, false)
+			_ = sampleRenewer.renew(probeCtx, false)
 			select {
 			case <-probeCtx.Done():
 				return
@@ -612,16 +763,27 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 		for i, c := range causes {
 			named[i] = fmt.Sprintf("%d: %s", c.Count, c.Cause)
 		}
+		ranOutWords, ranOutDetail := stats.ranOutReport()
+		var processTrips []string
+		tripDetail := map[string]any{}
+		for i, role := range []string{"candidate-a", "candidate-b"} {
+			trips := w.transports[i].measure.tripsBetween(stats.start, stats.end)
+			processTrips = append(processTrips, fmt.Sprintf("%s %d introspections, %s", role, len(trips), spreadWords(trips)))
+			tripDetail[role] = map[string]any{"introspections": len(trips), "round_trip_seconds": spread(trips)}
+		}
 		w.rep.check("tenfold."+name+".scalar.completed", succeeded == scheduled && succeeded == offered,
 			"every scheduled unaffected validation is admitted within its 5 s deadline: 100% successful completion",
-			fmt.Sprintf("%d of %d admitted in time (%.1f a second); late %d, timeouts %d, broker unreachable %d (most frequent causes: [%s]), not active %d, other %d",
+			fmt.Sprintf("%d of %d admitted in time (%.1f a second); late %d, timeouts %d, broker unreachable %d (most frequent causes: [%s]), not active %d, other %d; ran out: %s; introspection round trips in the phase: %s",
 				succeeded, offered, float64(succeeded)/span, stats.late.Load(), stats.timeouts.Load(), stats.unready.Load(), strings.Join(named, "; "),
-				stats.inactive.Load(), stats.other.Load()),
+				stats.inactive.Load(), stats.other.Load(), ranOutWords, strings.Join(processTrips, "; ")),
 			map[string]any{"succeeded": succeeded, "succeeded_per_second": float64(succeeded) / span, "timeouts": stats.timeouts.Load(),
-				"unreachable": stats.unready.Load(), "unreachable_causes": causes, "not_active": stats.inactive.Load(), "late": stats.late.Load()})
+				"unreachable": stats.unready.Load(), "unreachable_causes": causes, "not_active": stats.inactive.Load(), "late": stats.late.Load(),
+				"ran_out": ranOutDetail, "introspection_round_trips": tripDetail})
 
 		w.mu.Lock()
-		calls, positions, live, failures, slow := 0, 0, 0, 0, 0
+		calls, positions, live, failures, slow, latePositions := 0, 0, 0, 0, 0, 0
+		var callTrips, lateness []time.Duration
+		var described []map[string]any
 		for _, call := range w.calls {
 			if call.phase != p+1 {
 				continue
@@ -635,8 +797,19 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 			if call.slow {
 				slow++
 			}
+			if call.roundTrip > 0 {
+				callTrips = append(callTrips, call.roundTrip)
+			}
+			if call.late > 0 {
+				latePositions += call.late
+				lateness = append(lateness, call.lateness)
+			}
+			described = append(described, map[string]any{"renewer": call.renewer, "sent": call.sent.UTC().Format(time.RFC3339Nano),
+				"round_trip_seconds": seconds(call.roundTrip), "held_seconds": seconds(call.held), "positions": call.positions,
+				"late_positions": call.late, "lateness_seconds": seconds(call.lateness), "error": errText(call.err)})
 		}
 		w.mu.Unlock()
+		slices.SortFunc(described, func(a, b map[string]any) int { return strings.Compare(a["sent"].(string), b["sent"].(string)) })
 		wantCalls := 2 * tenfoldSteadySeconds / tenfoldRenewSeconds
 		if p == 1 {
 			wantCalls = tenfoldSteadySeconds / tenfoldRenewSeconds
@@ -644,9 +817,10 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 		w.rep.check("tenfold."+name+".batch.renewals",
 			calls == wantCalls && positions == 2*tenfoldPopulation*tenfoldSteadySeconds/int(tenfoldCycle/time.Second) && live == positions && failures == 0 && lapses == 0 && ended == 0,
 			"the renewers make every scheduled call (32 then 16, 347,200 positions each phase), every position live, each token renewed before the deadline its previous answer installed, every fourth call held 2 s below it",
-			fmt.Sprintf("%d calls, %d positions, %d live, %d failed, %d held 2 s; across the run %d renewals came at or after their deadline and %d tokens were held by no live answer at its end",
-				calls, positions, live, failures, slow, lapses, ended),
-			map[string]any{"calls": calls, "positions": positions, "live": live, "held_calls": slow})
+			fmt.Sprintf("%d calls, %d positions, %d live, %d failed, %d held 2 s; round trips %s; in the phase %d calls arrived late at %d positions, the latest position of each %s past its deadline; across the run %d renewals came at or after their deadline and %d tokens were held by no live answer at its end",
+				calls, positions, live, failures, slow, spreadWords(callTrips), len(lateness), latePositions, spreadWords(lateness), lapses, ended),
+			map[string]any{"calls": calls, "positions": positions, "live": live, "held_calls": slow, "round_trip_seconds": spread(callTrips),
+				"late_calls": len(lateness), "late_positions": latePositions, "lateness_seconds": spread(lateness), "each_call": described})
 
 		before, after := statuses[name][0], statuses[name][1]
 		tooMany := after[http.StatusTooManyRequests] - before[http.StatusTooManyRequests]
@@ -700,10 +874,38 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 		"the verifier's cache capacity is at least twice the measured peak of distinct live tokens",
 		fmt.Sprintf("capacity %d against live peaks %d and %d (%d together)", ciphertoken.CacheCapacity, peaks[0], peaks[1], peaks[0]+peaks[1]),
 		map[string]any{"capacity": ciphertoken.CacheCapacity, "live_peaks": peaks})
+	var verifierWords []string
+	verifierDetail := map[string]any{}
+	for i, role := range []string{"candidate-a", "candidate-b"} {
+		trips, validFor, newConns, reused := w.transports[i].measure.summary()
+		verifierWords = append(verifierWords, fmt.Sprintf("%s: %d introspections, round trip %s, valid_for %v, %d on new connections and %d on reused ones",
+			role, len(trips), spreadWords(trips), validFor, newConns, reused))
+		verifierDetail[role] = map[string]any{"introspections": len(trips), "round_trip_seconds": spread(trips), "valid_for_seconds": validFor,
+			"new_connections": newConns, "reused_connections": reused}
+	}
+	cpu := map[string]any{}
+	var cpuWords []string
+	for _, phase := range w.stats {
+		readings, ok := w.cpu[phase.name]
+		if !ok {
+			continue
+		}
+		used := map[string]any{}
+		for name, start := range readings[0] {
+			began, beganOK := start.(float64)
+			stopped, stoppedOK := readings[1][name].(float64)
+			if beganOK && stoppedOK {
+				used[name] = math.Round((stopped-began)*100) / 100
+			}
+		}
+		cpu[phase.name] = map[string]any{"start": readings[0], "end": readings[1], "used": used}
+		cpuWords = append(cpuWords, fmt.Sprintf("%s %v", phase.name, used))
+	}
 	w.rep.add("tenfold.report", true, "the run's identity, population, schedule, intervals, replicas, caller classes and rates",
-		fmt.Sprintf("head %s, two broker processes on one database, %d tokens every %s, renewers every %ds, phases %v", shortCommit(w.o.head), tenfoldPopulation, tenfoldCycle, tenfoldRenewSeconds, tenfoldPhases),
+		fmt.Sprintf("head %s, two broker processes on one database, %d tokens every %s, renewers every %ds, phases %v; scalar verifiers: %s; CPU seconds used in each phase: %s",
+			shortCommit(w.o.head), tenfoldPopulation, tenfoldCycle, tenfoldRenewSeconds, tenfoldPhases, strings.Join(verifierWords, "; "), strings.Join(cpuWords, "; ")),
 		map[string]any{"head": w.o.head, "control": w.o.control, "replicas": 2, "population": tenfoldPopulation, "cycle_seconds": tenfoldCycle.Seconds(),
 			"scheduled_per_second": float64(tenfoldPopulation) / tenfoldCycle.Seconds(), "steady_seconds": tenfoldSteadySeconds, "renew_seconds": tenfoldRenewSeconds,
 			"caller_classes": []string{"scalar verifier (two processes)", "batch renewer 1", "batch renewer 2", "50,000-position call", "scalar revocation sample", "batch revocation sample"},
-			"phases":         phaseRows})
+			"phases":         phaseRows, "scalar_verifiers": verifierDetail, "cpu_seconds": cpu})
 }

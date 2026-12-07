@@ -16,11 +16,11 @@
 // One run is a handshake with the script. The probe starts its stand-ins and writes, into --dir,
 // broker-<role>.env (the settings each broker role takes from the stand-ins, one NAME=value a
 // line) and ready; the script starts the brokers with those settings and writes brokers.json (each
-// role's URL, metrics URL and proxy address, and the introspection clock's offset file); the probe
-// then runs the mode's rows. Each row is one JSON line appended to --summary and one PASS or FAIL
-// line on standard output. A row the mode expects and never reported is written as FAIL at the
-// end, so a cut-off run never reads as a pass. It exits 0 when every row passed, 1 when one did
-// not, and 2 on a usage error.
+// role's URL, metrics URL, proxy address and pid, and the introspection clock's offset file); the
+// probe then runs the mode's rows. Each row is one JSON line appended to --summary and one PASS or
+// FAIL line on standard output. A row the mode expects and never reported is written as FAIL at
+// the end, so a cut-off run never reads as a pass. It exits 0 when every row passed, 1 when one
+// did not, and 2 on a usage error.
 //
 // No line it prints or writes is a credential: tokens, proofs, placeholders and values stay in
 // this process's memory, and an answer is reported by its status, its code and the fields a row
@@ -284,11 +284,13 @@ func runCleanups() {
 
 // --- The handshake with the script --------------------------------------------------------------
 
-// brokerRole is one broker the script started, as brokers.json names it.
+// brokerRole is one broker the script started, as brokers.json names it: its URL, metrics URL,
+// proxy address and process id, whose CPU time tenfold mode reads from /proc.
 type brokerRole struct {
 	URL     string `json:"url"`
 	Metrics string `json:"metrics"`
 	Proxy   string `json:"proxy"`
+	PID     int    `json:"pid"`
 }
 
 // stackFile is brokers.json.
