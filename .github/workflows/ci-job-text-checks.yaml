@@ -158,11 +158,9 @@ jobs:
       - name: Test the supervise table's two pure pins (no database)
         run: ../../.github/scripts/harness-pool.sh start supervise-table gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/supervise-table.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -run '^(TestNoTwoEventTypesShareAKind|TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState)$' ./internal/supervise/
         working-directory: packages/daemon
-      # The tools module's unit tests (tools/, the quality report's command and its packages, and
-      # legion-carry's under tools/moves): its own workspace, tools/go.work, so it runs from inside
-      # that directory. Its tests that need a real linter skip here, since no step sets
-      # QUALITY_REQUIRE_TOOLS; the report's own run in the lint job reads the real tools on every
-      # pull request. legion-carry's adapter and carry tests run jj checkouts, and on GitHub Actions
+      # The tools module's unit tests, legion-carry's under tools/moves among them: its own
+      # workspace, tools/go.work, so it runs from inside that directory.
+      # legion-carry's adapter and carry tests run jj checkouts, and on GitHub Actions
       # fail rather than skip without jj (`tools/moves/internal/testrepo/testrepo.go#RequireJJ`), so
       # jj is installed first. The checkout is one commit deep and holds no origin/main, so the
       # step before the tests points origin/main at the commit this run's tree lands onto.

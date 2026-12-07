@@ -746,40 +746,22 @@ def legion_release_paths_runs():
     return out
 
 
-# lint's boundary step (.github/ci-notes/ci.md#dispatch-reaches-envoy-through-public-packages):
-# from packages/envoy it reads golangci-lint's version from
-# `tools/quality/internal/tools/golangci.go#GolangciVersion`, the one pin, and installs that
-# release; DISPATCH_MODULES_MODE picks `check` or `check --exact`, and the step runs
-# `go run ./cmd/dispatch-modules` with it, its `prove` with the golangci-lint it installed, and
-# that golangci-lint with the envoy module's boundary configuration over the patterns of
-# BOUNDARY_PACKAGE_FILE that `patterns` prints. Its version read, its install and its run are
-# outside the simple form, so .github/ci-gates/lint.go_notices.py pins the step whole: one Run for
-# the dispatch-modules command, and one for what golangci-lint loads, BOUNDARY_PACKAGES without
-# their tests, since BOUNDARY_CONFIG sets run.tests to false. `patterns` prints the list's patterns
-# that cover a package, so those load no package the whole list does not. The install names a
-# version, so go builds golangci-lint outside the workspace and reads no file of this repository.
-# It installs into the directory the quality report later in the job installs that version into
-# (`tools/quality/internal/tools/golangci.go#golangciInstall`), so the report finds the binary
-# there and builds none.
-BOUNDARY_STEP = "Dispatch reaches Envoy through public packages"
-BOUNDARY_CONFIG = f"{ENVOY}/.golangci-boundaries.yml"
+# lint prepares the boundary task's modules before mise runs with GOPROXY=off. Its go list
+# loads the lint-packages.txt patterns without tests, as golangci-lint does, and the command
+# that prints them. The proof also imports two real packages outside that closure; its
+# contextEnv loads those with GOWORK=off. The module step's shell is outside rule 4's simple
+# form, so its whole text is pinned, with build-mode Runs for those three loads.
+BOUNDARY_MODULES_STEP = "Prepare the Dispatch boundary check's module dependencies"
 BOUNDARY_PACKAGE_FILE = "internal/dispatch/tables/lint-packages.txt"
 BOUNDARY_PACKAGES = (REPO / ENVOY / BOUNDARY_PACKAGE_FILE).read_text().split()
-GOLANGCI_PIN = "tools/quality/internal/tools/golangci.go"
 DISPATCH_MODULES_MODE = ".github/scripts/dispatch-modules-mode.sh"
-BOUNDARY_SCRIPT = r'''
-version=$(sed -n 's/^const GolangciVersion = "\(v[0-9][0-9.]*\)"$/\1/p' ../../tools/quality/internal/tools/golangci.go) || true
-[ -n "$version" ] || { echo "::error file=tools/quality/internal/tools/golangci.go::this step reads golangci-lint's version from the line const GolangciVersion = \"v<version>\" of this file, and found none"; exit 1; }
-golangci_dir="$RUNNER_TEMP/quality-cache/golangci-lint-$version"
-GOBIN="$golangci_dir" go install "github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$version"
-golangci="$golangci_dir/golangci-lint"
-mode=$(../../.github/scripts/dispatch-modules-mode.sh)
-status=0
-go run ./cmd/dispatch-modules $mode || status=1
-go run ./cmd/dispatch-modules prove --golangci-lint "$golangci" || status=1
-patterns=$(go run ./cmd/dispatch-modules patterns) || status=1
-if [ -n "$patterns" ]; then "$golangci" run -c .golangci-boundaries.yml $patterns || status=1; else echo "::error::go run ./cmd/dispatch-modules patterns printed no pattern, so the lint would load nothing"; status=1; fi
-exit "$status"
+DISPATCH_MODULES_MODE_STEP = "Choose the Dispatch module check mode"
+BOUNDARY_MODULES_SCRIPT = r'''
+patterns=$(go -C packages/envoy run ./cmd/dispatch-modules patterns)
+[ -n "$patterns" ] || { echo "::error::dispatch-modules patterns printed no package to prepare"; exit 1; }
+# shellcheck disable=SC2086 # patterns prints a whitespace-separated package list
+go -C packages/envoy list -deps ./cmd/dispatch-modules $patterns > /dev/null
+GOWORK=off go -C packages/envoy list -deps ./internal/cipher/oauthwire ./internal/explaintest > /dev/null
 '''.strip()
 
 
@@ -2754,12 +2736,10 @@ TEXT_CHECK_MODULES = (ENVOY, INFRA, DAEMON)
 TEXT_CHECK_STEPS = {module: f"Check the text {module} pins" for module in TEXT_CHECK_MODULES}
 TEXT_CHECK_ENTRIES = {module: f"text-{module.rsplit('/', 1)[-1]}" for module in TEXT_CHECK_MODULES}
 # The tools module (tools/, its own workspace tools/go.work, outside the root go.work): this job
-# runs its unit tests in one step (.github/ci-gates/text-checks.py), and the lint job builds the
-# quality report's command from it in another (.github/ci-gates/lint.go_notices.py).
+# runs its unit tests in one step (.github/ci-gates/text-checks.py).
 TOOLS_TEST_STEP = "Test the tools module"
 # The step before it that gives tools/moves/registry's TestRegistryMoves its origin/main.
 TOOLS_MAIN_STEP = "Point origin/main at the commit this run's tree lands onto"
-QUALITY_BUILD_STEP = "Build the quality report"
 GUARD_PACKAGE = "./internal/dispatch/api"
 GUARD_STEP = "Test the Dispatch API's source guards (no database)"
 GUARD_SCRIPT = (f"{gotestsum_prefix('dispatch-api-source-guards')} -count=1 -run "
@@ -2964,8 +2944,6 @@ BASE_IMAGES_STEP = "Read the smoke image's base images"
 FOLD_CHECK_STEP = "Check every changelog fragment renders"
 CHECK_STEP = "Check every CI filter matches every file its job reads"
 TC_LINKS_STEP = "Check no command or self-starting test binary links testcontainers-go"
-ACTIONLINT_STEP = "Check every workflow file with actionlint"
-GUIDES_STEP = "Check the guides' semantic line breaks"
 COPY_STEP = "Copy every image the package does not hold"
 PACKAGE_STEP = "Check the package holds every row of .github/ci-images.yaml"
 TOOL_COPY_STEP = "Fill the copy of every tool asset the package does not hold"
@@ -3039,26 +3017,6 @@ PRIVATE_NAMES_PORT_BUILD = script_run(
     '(cd "$repo_root/packages/daemon" && go build -o "$engine" ./cmd/legion) || {',
     at(PRIVATE_NAMES_PORT_JOB, PRIVATE_NAMES_PORT_STEP), DAEMON, [LEGION_BUILD], mode="build")
 
-
-# The guide-layout step's own reads, declared once, for its gate
-# (.github/ci-gates/tooling-checks.guide_layout.py). The tooling-checks job's filter takes them
-# too, as it takes every step gate's reads: a job's `if:` may test one changes output only
-# (ci_filter_coverage refuses a second), so the step's gate decides nothing until the job's own
-# filter selects the job for the same change.
-GUIDE_LAYOUT_READS = reads(
-    ("scripts/semantic-line-breaks.guides.test.ts", at(TOOLING_JOB, GUIDES_STEP)),
-) + bun_test_step(TOOLING_JOB, GUIDES_STEP) + reads(
-    ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.guides.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.guides.test.ts#SCRIPT`"),
-    ("AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
-    ("CONTRIBUTING.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
-    ("scripts/e2e/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
-    ("docs/kubernetes.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
-    ("docs/testing.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file of `scripts/semantic-line-breaks.guides.test.ts#GUIDES`"),
-    ("docs/testing/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the repository guides keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#testingGuideFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#TESTING`"),
-    ("docs/rollbacks/*.md", "`scripts/semantic-line-breaks.guides.test.ts#the rollback files keep the layout` runs the checker over each file `scripts/semantic-line-breaks.guides.test.ts#rollbackFiles` reads from `scripts/semantic-line-breaks.guides.test.ts#ROLLBACKS`"),
-    ("packages/envoy/AGENTS.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
-    ("packages/envoy/cmd/dispatch/README.md", "`scripts/semantic-line-breaks.guides.test.ts#the Envoy guide and the Dispatch server README keep the layout` runs the checker over it"),
-)
 
 # docs-pages.yaml builds and publishes main's site in a workflow of its own (its header says why),
 # so its on.push.paths stands in for the docs filter on main.

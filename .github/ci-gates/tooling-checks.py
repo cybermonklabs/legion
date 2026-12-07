@@ -1,5 +1,5 @@
 # The test job's other half, which a pull request runs (ci-job-test.yaml's tooling-checks
-# job): the Claude Code plugin build, the changelog fold, the guides' layout, and the lint and
+# job): the Claude Code plugin build, the changelog fold, and the lint and
 # typecheck of the script directories that are no workspace. No go command runs here. The
 # typechecks' programs are check-ts-filters.sh's to list (ci_ts_programs.py); what is declared
 # here is what a step reads outside any program.

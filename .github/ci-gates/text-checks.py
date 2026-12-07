@@ -4,8 +4,7 @@
 # binds packages/daemon and packages/envoy, packages/envoy's own binds itself alone,
 # packages/envoy/infra's own binds itself and packages/envoy, and tools/go.work binds tools alone -
 # so each Run's workspace names the module files it reads. No Bun and no database: nothing here
-# starts either, and the tools module's tests that need a real linter skip unless
-# QUALITY_REQUIRE_TOOLS=1, which no step sets.
+# starts either.
 #
 # Each of those six steps queues its go test through .github/scripts/harness-pool.sh (pooled), so
 # its run: starts with the pool's path and is outside the simple form check-ci-filters.sh reduces:
