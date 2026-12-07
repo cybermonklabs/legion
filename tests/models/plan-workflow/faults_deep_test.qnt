@@ -21,7 +21,7 @@ module deep_fault {
   pure val START: str = if (FIXTURE != "") FIXTURE else "early"
   pure val ONE: List[Setup] = FIXTURES.select(r => r.name == START)
 
-  import workflow(PLANS = [], TEXTS = Set("approved", "variant", "variant2"), SETUPS = ONE,
+  import workflow(PLANS = [], TEXTS = Set("approved", "variant", "variant2", "variant3"), SETUPS = ONE,
     DROP = FAULT, FOCUS = FIXTURE, REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0,
     CLEANUPS = 0, MERGE_REFUSALS = 1, STOPS = 0, VERSIONS = 0, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
 

@@ -13,12 +13,24 @@
  *     approved_<shard>.qnt and variant3_<shard>.qnt, which check them under one text each as the
  *     deeper run checks a plan family; refusing any shard of more than 2,000 plans. The deeper
  *     run writes the shard it checks at run time: no shard is committed (README.md, "Files").
+ *   bun tests/models/plan-workflow/gen/families.ts plan <family> <count> <plan id> <text>
+ *       [--out <dir>] [--shapes <file>]
+ *     writes into shards/ the plans of the shard of <count> of a named family that holds plan
+ *     <plan id>, the plan's place in the family's plans (p<n>), in plans_<shard>.qnt as `shards`
+ *     writes them, and the main module <plan id>_<text>.qnt, which checks that plan alone under the
+ *     text <text> at the family's bounds, as a shard's main module binds them, and declares every
+ *     `hold` and `violate` property by its name. Before it writes anything, it checks the plan
+ *     against its committed shape in gen/plan-shapes.json (or <file>), and fails, naming the plan and
+ *     both shapes, where they differ: an id is a place in the generator's output, so a change to the
+ *     generator can give it to another plan. It refuses a plan with no committed shape, a text that
+ *     is none of TEXTS, and a shard of more than 2,000 plans.
  *
  * Named families: ci_small, ci_struct, ci_sample, ci_shape_1232, ci_shape_1232_sample, sim12.
  * Flags after a family's name override its spec. Flags with no family name before them change the
  * spec of ci_small without canonicalisation, and `write` names that family `custom`. `shards` takes
- * no flag but `--out`.
+ * no flag but `--out`, and `plan` none but `--out` and `--shapes`.
  */
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   at,
@@ -37,8 +49,11 @@ import {
 
 export const PLANS_DIR = join(import.meta.dir, "..", "plans");
 
-/** Where `shards` writes a shard: the sibling of PLANS_DIR, which `.gitignore` keeps out of git. */
+/** Where `shards` and `plan` write: the sibling of PLANS_DIR, which `.gitignore` keeps out of git. */
 export const SHARDS_DIR = join(import.meta.dir, "..", "shards");
+
+/** The committed shapes of the plans that `plan` writes (README.md, "Files"). */
+export const SHAPES_FILE = join(import.meta.dir, "plan-shapes.json");
 
 export const MAX_WRITE_PLANS = 2_000;
 
@@ -2800,8 +2815,15 @@ function renderFamilyModule(
 // Shards of a family, which the deeper run writes at run time
 // ---------------------------------------------------------------------------
 
+/**
+ * The model's texts (README.md, "The four texts"), each the text of a main module: `plan` writes a plan's
+ * module under any of them, and gen/deadends.ts counts under each.
+ */
+export const TEXTS = ["approved", "variant", "variant2", "variant3"] as const;
+export type ModelText = (typeof TEXTS)[number];
+
 /** The texts of a shard's main modules, one module each: the deeper run checks a shard under these. */
-const SHARD_TEXTS = ["approved", "variant3"] as const;
+const SHARD_TEXTS = ["approved", "variant3"] as const satisfies readonly ModelText[];
 type ShardText = (typeof SHARD_TEXTS)[number];
 
 /**
@@ -2844,9 +2866,42 @@ export const SHARD_KEEPS: Readonly<Record<ShardText, readonly string[]>> = {
   variant3: ["attestedMerge", "oneRetroPerMerge", "noSilentStuck"],
 };
 
+/**
+ * The `violate` properties of README.md's table of properties, each by its name, which the main module of one plan
+ * of a family (`plan`) declares beside SHARD_HOLDS, so that a check of a break over the family can name any of them.
+ * `families.test.ts` checks the list against the README's table.
+ */
+export const VIOLATES = [
+  "attestedMerge",
+  "onlyAllowedStarts",
+  "oneRetroPerMerge",
+  "completion",
+  "noSilentStuck",
+];
+
 /** Shard `shard` of `count` of `plans`: the plans i of `plans` with i mod count == shard, in order. */
 export function shardPlans(plans: Plan[], count: number, shard: number): Plan[] {
   return plans.filter((_, i) => i % count === shard);
+}
+
+/**
+ * The imports of a main module of shards/ on `plans` of the shard `place` of a family under one text: `workflow`
+ * bound as the deeper run checks a plan family, with one failed report for each step, every other count 0, the
+ * scope `chains+uncoded`, no setup and no witness flag.
+ */
+function shardMainImports(
+  familyName: string,
+  place: ShardPlace,
+  plans: string,
+  text: ModelText
+): string[] {
+  return [
+    '  import plan_form.REDUCE_CHAINS_UNCODED from "../plan_form"',
+    `  import ${shardModuleName(familyName, place)} as shard from "./plans_${place.shard}"`,
+    `  import workflow(PLANS = ${plans}, TEXTS = Set("${text}"), SETUPS = List(), DROP = "", FOCUS = "",`,
+    "    REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,",
+    '    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = false) as wf from "../workflow"',
+  ];
 }
 
 /**
@@ -2872,11 +2927,7 @@ function renderShardMain(
     "// false). The deeper run writes it at run time, by the command above: it is not committed",
     "// (tests/models/plan-workflow/.gitignore).",
     `module ${text}_${shard} {`,
-    '  import plan_form.REDUCE_CHAINS_UNCODED from "../plan_form"',
-    `  import ${shardModuleName(familyName, place)} as shard from "./plans_${shard}"`,
-    `  import workflow(PLANS = shard::PLANS, TEXTS = Set("${text}"), SETUPS = List(), DROP = "", FOCUS = "",`,
-    "    REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,",
-    '    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = false) as wf from "../workflow"',
+    ...shardMainImports(familyName, place, "shard::PLANS", text),
     "",
     "  action init = wf::init",
     "  action step = wf::step",
@@ -2908,22 +2959,52 @@ export function renderShard(
   command: string
 ): Map<string, string> {
   const place = { shard, count, familyCount: familyPlans.length };
-  const plans = shardPlans(familyPlans, count, shard);
-  const files = new Map([
-    [
-      `plans_${shard}.qnt`,
-      renderFamilyModule(familyName, command, spec, plans, fullBoundCount(spec), place),
-    ],
-  ]);
+  const files = new Map([renderShardPlans(familyName, spec, place, familyPlans, command)]);
   for (const text of SHARD_TEXTS) {
     files.set(`${text}_${shard}.qnt`, renderShardMain(familyName, command, place, text));
   }
   return files;
 }
 
+/** The file `plans_<shard>.qnt` of the shard `place` of a family whose plans, in order, are `familyPlans`. */
+function renderShardPlans(
+  familyName: string,
+  spec: FamilySpec,
+  place: ShardPlace,
+  familyPlans: Plan[],
+  command: string
+): [string, string] {
+  const plans = shardPlans(familyPlans, place.count, place.shard);
+  return [
+    `plans_${place.shard}.qnt`,
+    renderFamilyModule(familyName, command, spec, plans, fullBoundCount(spec), place),
+  ];
+}
+
 /**
- * Writes shard `shard` of `count` of a family into `outDir` (`renderShard`). It refuses a shard of
- * more than MAX_WRITE_PLANS plans by the family's count, before it enumerates the family, once.
+ * The plans of a family, in order, for its shard `shard` of `count`, with the shard's count of plans. It refuses a
+ * shard of more than MAX_WRITE_PLANS plans by the family's count, before it enumerates the family, once.
+ */
+function familyPlansForShard(
+  familyName: string,
+  spec: FamilySpec,
+  count: number,
+  shard: number
+): { familyPlans: Plan[]; size: number } {
+  const res = countFamily(spec);
+  const k = BigInt(shard);
+  const size = k < res.familyCount ? (res.familyCount - 1n - k) / BigInt(count) + 1n : 0n;
+  if (size > BigInt(MAX_WRITE_PLANS)) {
+    throw new Error(
+      `refusing to write shard ${shard} of ${count} of ${familyName}: ${size.toLocaleString("en-US")} plans exceeds limit of ${MAX_WRITE_PLANS.toLocaleString("en-US")}`
+    );
+  }
+  return { familyPlans: res.plans ?? enumeratePlans(spec).plans, size: Number(size) };
+}
+
+/**
+ * Writes shard `shard` of `count` of a family into `outDir` (`renderShard`), refusing a shard of
+ * more than MAX_WRITE_PLANS plans as `familyPlansForShard` does.
  */
 export async function writeShard(
   familyName: string,
@@ -2933,20 +3014,238 @@ export async function writeShard(
   outDir: string,
   command: string
 ): Promise<{ paths: string[]; plans: number }> {
-  const res = countFamily(spec);
-  const k = BigInt(shard);
-  const size = k < res.familyCount ? (res.familyCount - 1n - k) / BigInt(count) + 1n : 0n;
-  if (size > BigInt(MAX_WRITE_PLANS)) {
-    throw new Error(
-      `refusing to write shard ${shard} of ${count} of ${familyName}: ${size.toLocaleString("en-US")} plans exceeds limit of ${MAX_WRITE_PLANS.toLocaleString("en-US")}`
-    );
-  }
-  const familyPlans = res.plans ?? enumeratePlans(spec).plans;
+  const { familyPlans, size } = familyPlansForShard(familyName, spec, count, shard);
   const files = await writeFiles(
     outDir,
     renderShard(familyName, spec, count, shard, familyPlans, command)
   );
-  return { paths: files.map((f) => join(outDir, f)), plans: Number(size) };
+  return { paths: files.map((f) => join(outDir, f)), plans: size };
+}
+
+// ---------------------------------------------------------------------------
+// One plan of a family alone, which the deeper run writes at run time for a break over the family
+// ---------------------------------------------------------------------------
+
+/**
+ * The shape of a plan that `plan` checks against its committed shape: the plan's value in Quint but its name, so
+ * every field of the plan that the model reads. For each task, its parent, its sub-owner (`sub`, `subAgent`), its
+ * needs, `merges`, its attests (`attests`, `hasAttests`) and whether it is an added part; for each step, its task,
+ * its role, its agent and its place (`pos`). Not the plan's `Shape` (`shape` of gen/plans.ts), which counts.
+ */
+export interface PlanShape {
+  tasks: Omit<TaskDef, "id">[];
+  steps: Omit<StepDef, "label">[];
+}
+
+/** The shape of plan `p` (PlanShape). */
+export function planShape(p: Plan): PlanShape {
+  return {
+    tasks: p.tasks.map(({ parent, sub, subAgent, needs, merges, attests, hasAttests, added }) => ({
+      parent,
+      sub,
+      subAgent,
+      needs,
+      merges,
+      attests,
+      hasAttests,
+      added,
+    })),
+    steps: p.steps.map(({ task, role, agent, pos }) => ({ task, role, agent, pos })),
+  };
+}
+
+/** A committed shape of a plan, as read from JSON, and the file it is read from. */
+export interface CommittedShape {
+  shape: unknown;
+  file: string;
+}
+
+/** Whether `x` is a JSON object (not an array): the one guard of gen/ for a value read from JSON. */
+function isRecord(x: unknown): x is Record<string, unknown> {
+  return typeof x === "object" && x !== null && !Array.isArray(x);
+}
+
+/**
+ * The committed shape of plan `planId` of the family `familyName` in `file`, a JSON object of each family's plans by
+ * their ids. It refuses a plan that the file holds no shape of, naming the ones it holds.
+ */
+export async function committedShape(
+  file: string,
+  familyName: string,
+  planId: string
+): Promise<CommittedShape> {
+  let shapes: unknown;
+  try {
+    shapes = JSON.parse(await readFile(file, "utf8"));
+  } catch (e) {
+    throw new Error(`cannot read the committed shapes in ${file}: ${(e as Error).message}`);
+  }
+  const family = isRecord(shapes) ? shapes[familyName] : undefined;
+  const shape = isRecord(family) ? family[planId] : undefined;
+  if (shape === undefined) {
+    const held = isRecord(family) ? Object.keys(family) : [];
+    throw new Error(
+      `no committed shape of plan ${planId} of ${familyName} in ${file}, which holds ${held.length === 0 ? "none" : held.join(", ")} of ${familyName}`
+    );
+  }
+  return { shape, file };
+}
+
+/** The first place, as `tasks[1].needs`, where two values read from JSON differ, with each one's value there. */
+function firstShapeDifference(
+  committed: unknown,
+  generated: unknown,
+  place = ""
+): { place: string; committed: unknown; generated: unknown } | undefined {
+  if (Array.isArray(committed) && Array.isArray(generated)) {
+    for (let i = 0; i < Math.max(committed.length, generated.length); i++) {
+      const d = firstShapeDifference(committed[i], generated[i], `${place}[${i}]`);
+      if (d !== undefined) return d;
+    }
+    return undefined;
+  }
+  if (isRecord(committed) && isRecord(generated)) {
+    for (const key of new Set([...Object.keys(generated), ...Object.keys(committed)])) {
+      const d = firstShapeDifference(
+        committed[key],
+        generated[key],
+        place ? `${place}.${key}` : key
+      );
+      if (d !== undefined) return d;
+    }
+    return undefined;
+  }
+  return committed === generated ? undefined : { place, committed, generated };
+}
+
+/**
+ * The guard of `plan`: it throws, naming the plan and both shapes, where plan `planId` of the family `familyName`,
+ * `plan` as the generator writes it, differs from its committed shape. A plan's id is its place in the generator's
+ * output, so a change to the generator can give the id of a measured plan to another plan.
+ */
+export function checkPlanShape(
+  familyName: string,
+  planId: string,
+  plan: Plan,
+  committed: CommittedShape
+): void {
+  const generated = planShape(plan);
+  const d = firstShapeDifference(committed.shape, generated);
+  if (d === undefined) return;
+  const value = (x: unknown) => (x === undefined ? "nothing" : JSON.stringify(x));
+  throw new Error(
+    `plan ${planId} of ${familyName} differs from its committed shape in ${committed.file}: ` +
+      `at ${d.place || "the top"}, the committed shape has ${value(d.committed)} and the generator's plan ` +
+      `${value(d.generated)}, so the id names another plan than the one the shape was written from\n` +
+      `  committed: ${JSON.stringify(committed.shape)}\n  generator: ${JSON.stringify(generated)}`
+  );
+}
+
+/** The place of plan `planId`, `p<n>`, in its family's plans: n, refusing an id of another form. */
+function planIndex(planId: string): number {
+  if (!/^p(0|[1-9]\d*)$/.test(planId)) {
+    throw new Error(`the plan id must be p<n>, the plan's place in the family, got "${planId}"`);
+  }
+  return Number(planId.slice(1));
+}
+
+/** Whether `text` is one of TEXTS. */
+function isModelText(text: string): text is ModelText {
+  return (TEXTS as readonly string[]).includes(text);
+}
+
+/**
+ * The main module `<planId>_<text>` of plan `planId` of a family alone, named as its file so that Quint's default
+ * `--main` is right: `workflow` on that plan, `p<local>` of its shard's plans, under one text, bound as a shard's
+ * main module is, with `init`, `step`, and each property of SHARD_HOLDS and of VIOLATES by its own name.
+ */
+function renderPlanMain(
+  familyName: string,
+  command: string,
+  place: ShardPlace,
+  planId: string,
+  local: number,
+  text: ModelText
+): string {
+  const { shard, count } = place;
+  return [
+    "// Generated by tests/models/plan-workflow/gen/families.ts; do not edit.",
+    `// Command: ${command}`,
+    `// Plan ${planId} of the family ${familyName} alone (p${local} of shard ${shard} of ${count}, plans_${shard}.qnt), under the text "${text}".`,
+    "// The main module of the deeper run's TLC runs of a break over the family on its plan: the plan with one",
+    "// failed report for each step and no other act of the environment or the owner, under the deeper run's",
+    '// reduction (REDUCE, the scope `chains+uncoded`; README.md, "Reductions"), bound as a shard\'s main module is',
+    "// (WITNESS_FLAGS false). The command checked the plan against its committed shape before it wrote this",
+    "// module. The deeper run writes it at run time, by the command above: it is not committed",
+    "// (tests/models/plan-workflow/.gitignore).",
+    `module ${planId}_${text} {`,
+    ...shardMainImports(familyName, place, `[shard::p${local}]`, text),
+    "",
+    "  action init = wf::init",
+    "  action step = wf::step",
+    "",
+    "  // Each `hold` property and each `violate` property, by its name: a check names the ones it checks.",
+    ...[...SHARD_HOLDS, ...VIOLATES].map((name) => `  val ${name} = wf::${name}`),
+    "}",
+    "",
+  ].join("\n");
+}
+
+/**
+ * The files of plan `planId` of a family whose plans, in order, are `familyPlans`, alone under `text`: the plans of
+ * its shard of `count` in `plans_<shard>.qnt`, as `renderShard` writes them, and the main module
+ * `<planId>_<text>.qnt`, which imports the plan from them. It throws where the plan differs from its committed
+ * shape (`checkPlanShape`), and where the family has no plan `planId`.
+ */
+export function renderFamilyPlan(
+  familyName: string,
+  spec: FamilySpec,
+  count: number,
+  familyPlans: Plan[],
+  planId: string,
+  text: ModelText,
+  committed: CommittedShape,
+  command: string
+): Map<string, string> {
+  const index = planIndex(planId);
+  const plan = familyPlans[index];
+  if (plan === undefined) {
+    throw new Error(
+      `no plan ${planId} in ${familyName}, whose ${familyPlans.length.toLocaleString("en-US")} plans are p0 to p${familyPlans.length - 1}`
+    );
+  }
+  checkPlanShape(familyName, planId, plan, committed);
+  const place = { shard: index % count, count, familyCount: familyPlans.length };
+  const local = Math.floor(index / count);
+  return new Map([
+    renderShardPlans(familyName, spec, place, familyPlans, command),
+    [`${planId}_${text}.qnt`, renderPlanMain(familyName, command, place, planId, local, text)],
+  ]);
+}
+
+/**
+ * Writes plan `planId` of a family alone under `text` into `outDir` (`renderFamilyPlan`), only once the plan is the
+ * plan of its committed shape in `shapesFile`. It refuses a plan with no committed shape before it enumerates the
+ * family, and the plan's shard of `count` where `familyPlansForShard` refuses it.
+ */
+export async function writeFamilyPlan(
+  familyName: string,
+  spec: FamilySpec,
+  count: number,
+  planId: string,
+  text: ModelText,
+  outDir: string,
+  command: string,
+  shapesFile = SHAPES_FILE
+): Promise<{ paths: string[]; shard: number }> {
+  const committed = await committedShape(shapesFile, familyName, planId);
+  const shard = planIndex(planId) % count;
+  const { familyPlans } = familyPlansForShard(familyName, spec, count, shard);
+  const files = await writeFiles(
+    outDir,
+    renderFamilyPlan(familyName, spec, count, familyPlans, planId, text, committed, command)
+  );
+  return { paths: files.map((f) => join(outDir, f)), shard };
 }
 
 // ---------------------------------------------------------------------------
@@ -2973,7 +3272,26 @@ type ParsedArgs =
       count: number;
       shard: number;
       outDir: string;
+    }
+  | {
+      command: "plan";
+      familyName: string;
+      spec: FamilySpec;
+      count: number;
+      planId: string;
+      text: ModelText;
+      outDir: string;
+      shapesFile: string;
     };
+
+/** The count of shards of a `shards` or `plan` command line, refusing one that is not an integer of at least 1. */
+function parseShardCount(countArg: string): number {
+  const count = Number(countArg);
+  if (!/^\d+$/.test(countArg) || count < 1) {
+    throw new Error(`the count of shards must be an integer of at least 1, got "${countArg}"`);
+  }
+  return count;
+}
 
 /**
  * The arguments of `shards <family> <count> <shard> [--out <dir>]`. It refuses an unknown family, a
@@ -2986,10 +3304,7 @@ function parseShardArgs(args: string[]): ParsedArgs {
     throw new Error("usage: families.ts shards <family> <count> <shard> [--out <dir>]");
   }
   const spec = namedFamily(familyName);
-  const count = Number(countArg);
-  if (!/^\d+$/.test(countArg) || count < 1) {
-    throw new Error(`the count of shards must be an integer of at least 1, got "${countArg}"`);
-  }
+  const count = parseShardCount(countArg);
   const shard = Number(shardArg);
   if (!/^\d+$/.test(shardArg) || shard >= count) {
     throw new Error(`the shard must be an integer in 0..${count - 1}, got "${shardArg}"`);
@@ -3003,12 +3318,50 @@ function parseShardArgs(args: string[]): ParsedArgs {
   return { command: "shards", familyName, spec, count, shard, outDir };
 }
 
+/**
+ * The arguments of `plan <family> <count> <plan id> <text> [--out <dir>] [--shapes <file>]`. It refuses an unknown
+ * family, a count of shards that is not an integer of at least 1, a plan id that is not `p<n>` and a text that is
+ * none of TEXTS; `writeFamilyPlan` refuses a plan id that has no committed shape.
+ */
+function parsePlanArgs(args: string[]): ParsedArgs {
+  const [familyName, countArg, planId, text, ...flags] = args;
+  if (
+    familyName === undefined ||
+    countArg === undefined ||
+    planId === undefined ||
+    text === undefined
+  ) {
+    throw new Error(
+      "usage: families.ts plan <family> <count> <plan id> <text> [--out <dir>] [--shapes <file>]"
+    );
+  }
+  const spec = namedFamily(familyName);
+  const count = parseShardCount(countArg);
+  planIndex(planId);
+  if (!isModelText(text)) {
+    throw new Error(`unknown text "${text}" (known: ${TEXTS.join(", ")})`);
+  }
+  let outDir = SHARDS_DIR;
+  let shapesFile = SHAPES_FILE;
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i];
+    if (flag !== "--out" && flag !== "--shapes") throw new Error(`unknown option "${flag}"`);
+    if (i + 1 >= flags.length) throw new Error(`missing value for ${flag}`);
+    const value = at(flags, ++i);
+    if (flag === "--out") outDir = value;
+    else shapesFile = value;
+  }
+  return { command: "plan", familyName, spec, count, planId, text, outDir, shapesFile };
+}
+
 export function parseArgs(args: string[]): ParsedArgs {
   const [command, first, ...rest] = args;
   if (command === "shards") return parseShardArgs(args.slice(1));
+  if (command === "plan") return parsePlanArgs(args.slice(1));
   if (command !== "count" && command !== "write") {
     throw new Error(
-      "usage: families.ts count|write <family> [options...] | shards <family> <count> <shard> [--out <dir>]"
+      "usage: families.ts count|write <family> [options...] | shards <family> <count> <shard> [--out <dir>] | " +
+        "plan <family> <count> <plan id> <text> [--out <dir>] [--shapes <file>]"
     );
   }
   let familyName: string;
@@ -3105,6 +3458,23 @@ async function main(args: string[]) {
     const written = await writeShard(familyName, spec, count, shard, outDir, writeCommand(args));
     console.log(
       `wrote shard ${shard} of ${count} of ${familyName}, ${written.plans.toLocaleString("en-US")} plans, to ${written.paths.join(", ")}`
+    );
+    return;
+  }
+  if (parsed.command === "plan") {
+    const { familyName, spec, count, planId, text, outDir, shapesFile } = parsed;
+    const written = await writeFamilyPlan(
+      familyName,
+      spec,
+      count,
+      planId,
+      text,
+      outDir,
+      writeCommand(args),
+      shapesFile
+    );
+    console.log(
+      `wrote plan ${planId} of ${familyName} under the text "${text}", with shard ${written.shard} of ${count}, to ${written.paths.join(", ")}`
     );
     return;
   }

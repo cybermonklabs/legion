@@ -1,4 +1,4 @@
-// The deeper run's exhaustive check (R4 of the issue's spec; TLC): the three texts, the moves of
+// The deeper run's exhaustive check (R4 of the issue's spec; TLC): the four texts, the moves of
 // Legion to quiescence but those of REDUCE_CHAINS_UNCODED (REDUCE, with the scope `chains+uncoded`:
 // only the two chains that one transaction of today's daemon makes and the moves with no daemon code
 // yet; README.md, "Reductions"), the setups of examples.qnt (FIXTURES and WITNESSES)
@@ -11,7 +11,7 @@ module deep {
   import examples.FIXTURES from "./examples"
   import examples.WITNESSES from "./examples"
   import corpus_INFRA_1232_normal as INFRA_1232_normal from "./corpus/INFRA-1232-normal"
-  import workflow(PLANS = [INFRA_1232_normal::PLAN], TEXTS = Set("approved", "variant", "variant2"),
+  import workflow(PLANS = [INFRA_1232_normal::PLAN], TEXTS = Set("approved", "variant", "variant2", "variant3"),
     SETUPS = FIXTURES.concat(WITNESSES), DROP = "", FOCUS = "", REDUCE = true,
     REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 1, STOPS = 0,
     VERSIONS = 0, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"

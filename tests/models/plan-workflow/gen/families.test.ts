@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   allowedGroupMasks,
   allPermutations,
   canonicalise,
+  committedShape,
   countByBurnside,
   countFamily,
   countLabelledExact,
@@ -16,18 +17,25 @@ import {
   fullBoundSpec,
   MAX_WRITE_PLANS,
   PLANS_DIR,
+  type PlanShape,
   parseArgs,
   patternAssignments,
   permuteBasePlan,
+  planShape,
+  renderFamilyPlan,
   renderShard,
+  SHAPES_FILE,
   SHARD_HOLDS,
   SHARD_KEEPS,
   SHARDS_DIR,
   samplePlans,
   shapeEquals,
   shardPlans,
+  TEXTS,
+  VIOLATES,
   writeCommand,
   writeFamily,
+  writeFamilyPlan,
   writeShard,
 } from "./families";
 import {
@@ -36,6 +44,7 @@ import {
   get,
   type Plan,
   planOf,
+  renderPlanValue,
   type StepDef,
   shape,
   type TaskDef,
@@ -51,6 +60,23 @@ let ciShape1232: Plan[] | undefined;
 function ciShape1232Plans(): Plan[] {
   ciShape1232 ??= enumeratePlans(FAMILIES.ci_shape_1232).plans;
   return ciShape1232;
+}
+
+/**
+ * The `hold` and the `violate` properties of README.md's table of properties, by its Kind column: the properties
+ * that the main modules of shards/ declare, each by its name.
+ */
+async function readmeProperties(): Promise<{ holds: string[]; violates: string[] }> {
+  const readme = await readFile(join(PLANS_DIR, "..", "README.md"), "utf8");
+  const start = readme.indexOf("\n## Properties\n");
+  const end = readme.indexOf("\n## ", start + 1);
+  expect(start).toBeGreaterThan(-1);
+  const table = readme.slice(start, end);
+  const named = (row: RegExp) => [...table.matchAll(row)].map((m) => at(m, 1));
+  return {
+    holds: named(/^\| [^|]+ \| `(\w+)` \| .* \| hold \|$/gm),
+    violates: named(/^\| [^|]+ \| `(\w+)` \| .* \| violate \(finding\) \|$/gm),
+  };
 }
 
 test("full-bound counter reproduces the first model's numbers", () => {
@@ -405,22 +431,14 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with t
   );
   // Each main module declares each `hold` property of README.md's table of properties (its Kind
   // column), which the deeper run's TLC checks on a shard.
-  const readme = await readFile(join(PLANS_DIR, "..", "README.md"), "utf8");
-  const start = readme.indexOf("\n## Properties\n");
-  const end = readme.indexOf("\n## ", start + 1);
-  expect(start).toBeGreaterThan(-1);
-  const holds = [
-    ...readme.slice(start, end).matchAll(/^\| [^|]+ \| `(\w+)` \| .* \| hold \|$/gm),
-  ].map((m) => at(m, 1));
+  const { holds, violates } = await readmeProperties();
   expect(holds.length).toBeGreaterThan(0);
   expect([...SHARD_HOLDS].sort()).toEqual(holds.sort());
   // Each main module declares, after them, the `violate` properties of SHARD_KEEPS for its text,
   // each a `violate` property of that table: its `val <name> = wf::<name>` lines, as the deep run's
   // shard step reads them (sed's `^  val \([A-Za-z]*\) = wf::.*` in ci-job-models.yaml), are
   // exactly the properties of its one TLC run.
-  const violates = [
-    ...readme.slice(start, end).matchAll(/^\| [^|]+ \| `(\w+)` \| .* \| violate \(finding\) \|$/gm),
-  ].map((m) => at(m, 1));
+  expect(violates.length).toBeGreaterThan(0);
   for (const [text, keeps] of Object.entries(SHARD_KEEPS)) {
     for (const name of keeps) expect(violates).toContain(name);
     const main = await readFile(join(out, `${text}_3.qnt`), "utf8");
@@ -446,6 +464,217 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with t
     "refusing to write shard 0 of 8 of ci_shape_1232: 2,048 plans exceeds limit of 2,000"
   );
   expect(await readdir(refused)).toEqual([]);
+}, 60_000);
+
+/** The plan `id` of the shape `s`, with a blank id for each task and a blank label for each step. */
+function planOfShape(id: string, s: PlanShape): Plan {
+  return {
+    name: id,
+    tasks: s.tasks.map((d) => ({ id: "", ...d })),
+    steps: s.steps.map((step) => ({ ...step, label: "" })),
+    addedFor: [],
+  };
+}
+
+// The plans of the breaks over ci_shape_1232 that the deep run's setups part runs one by one, each with a text in
+// which it breaks (README.md, "The deep run's parts"), and the shard of 16 that holds it and its place there.
+const FAMILY_PLANS = [
+  { id: "p662", text: "approved", shard: 6, local: 41 },
+  { id: "p6406", text: "approved", shard: 6, local: 400 },
+  { id: "p6031", text: "variant2", shard: 15, local: 376 },
+] as const;
+
+test("plan writes p662, p6406 and p6031 of ci_shape_1232 each alone under its text, with its shard's plans, as its committed shape", async () => {
+  const plans = ciShape1232Plans();
+  const spec = FAMILIES.ci_shape_1232;
+  const { violates } = await readmeProperties();
+  expect([...VIOLATES].sort()).toEqual(violates.sort());
+  const uncommented = (quint: string) => quint.replace(/ \/\/ .*$/gm, "");
+  for (const { id, text, shard, local } of FAMILY_PLANS) {
+    const args = ["plan", "ci_shape_1232", "16", id, text];
+    expect(parseArgs(args)).toEqual({
+      command: "plan",
+      familyName: "ci_shape_1232",
+      spec,
+      count: 16,
+      planId: id,
+      text,
+      outDir: SHARDS_DIR,
+      shapesFile: SHAPES_FILE,
+    });
+    const committed = await committedShape(SHAPES_FILE, "ci_shape_1232", id);
+    const out = await scratch();
+    await writeFiles(
+      out,
+      renderFamilyPlan("ci_shape_1232", spec, 16, plans, id, text, committed, writeCommand(args))
+    );
+    expect((await readdir(out)).sort()).toEqual([`${id}_${text}.qnt`, `plans_${shard}.qnt`]);
+    // The shard's plans, as `shards` writes them, hold the plan of the committed shape under the name that the main
+    // module imports.
+    const shardFile = await readFile(join(out, `plans_${shard}.qnt`), "utf8");
+    expect(
+      renderShard("ci_shape_1232", spec, 16, shard, plans, writeCommand(args)).get(
+        `plans_${shard}.qnt`
+      )
+    ).toBe(shardFile);
+    const start = shardFile.indexOf(`  pure val p${local}: Plan = {\n`);
+    expect(start).toBeGreaterThan(-1);
+    const value = shardFile.slice(start, shardFile.indexOf("\n  }\n", start) + "\n  }".length);
+    expect(uncommented(value)).toBe(
+      uncommented(
+        `  pure val p${local}: Plan = ${renderPlanValue(planOfShape(id, committed.shape as PlanShape))}`
+      )
+    );
+    // The main module: that plan alone, under the text alone, at the family's bounds, as a shard's main module binds
+    // them, with every `hold` and `violate` property by its name.
+    const main = await readFile(join(out, `${id}_${text}.qnt`), "utf8");
+    expect(main).toContain(`\nmodule ${id}_${text} {\n`);
+    expect(main).toContain(
+      `  import plans_ci_shape_1232_shard16_${shard} as shard from "./plans_${shard}"\n` +
+        `  import workflow(PLANS = [shard::p${local}], TEXTS = Set("${text}"), SETUPS = List(), DROP = "", FOCUS = "",\n` +
+        "    REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,\n" +
+        '    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = false) as wf from "../workflow"\n'
+    );
+    const declared = [...main.matchAll(/^ {2}val ([A-Za-z]*) = wf::/gm)].map((m) => at(m, 1));
+    expect(declared).toEqual([...SHARD_HOLDS, ...VIOLATES]);
+  }
+}, 60_000);
+
+test("plan refuses a plan that differs from its committed shape in one field, naming the plan and both shapes, and writes nothing", async () => {
+  const plans = ciShape1232Plans();
+  const spec = FAMILIES.ci_shape_1232;
+  const committed = await committedShape(SHAPES_FILE, "ci_shape_1232", "p6031");
+  const generated = JSON.stringify(planShape(at(plans, 6031)));
+  expect(JSON.stringify(committed.shape)).toBe(generated);
+  const refusal = (shape: unknown) => () =>
+    renderFamilyPlan(
+      "ci_shape_1232",
+      spec,
+      16,
+      plans,
+      "p6031",
+      "variant2",
+      { shape, file: "scratch.json" },
+      "test"
+    );
+  const expectRefused = (shape: unknown, place: string) => {
+    expect(refusal(shape)).toThrow(
+      `plan p6031 of ci_shape_1232 differs from its committed shape in scratch.json: at ${place}, `
+    );
+    expect(refusal(shape)).toThrow(
+      `\n  committed: ${JSON.stringify(shape)}\n  generator: ${generated}`
+    );
+  };
+  // One field of each kind changed, each failing at its place.
+  const changes: [list: string, index: number, field: string, value: unknown, place: string][] = [
+    ["tasks", 0, "parent", 1, "tasks[0].parent"],
+    ["tasks", 1, "sub", true, "tasks[1].sub"],
+    ["tasks", 1, "subAgent", 5, "tasks[1].subAgent"],
+    ["tasks", 0, "needs", [1], "tasks[0].needs[1]"],
+    ["tasks", 2, "merges", true, "tasks[2].merges"],
+    ["tasks", 0, "attests", [1], "tasks[0].attests[0]"],
+    ["tasks", 0, "hasAttests", true, "tasks[0].hasAttests"],
+    ["tasks", 2, "added", true, "tasks[2].added"],
+    ["steps", 0, "task", 1, "steps[0].task"],
+    ["steps", 1, "role", "Test", "steps[1].role"],
+    ["steps", 2, "agent", 2, "steps[2].agent"],
+    ["steps", 3, "pos", 1, "steps[3].pos"],
+  ];
+  for (const [list, index, field, value, place] of changes) {
+    const shape = structuredClone(committed.shape) as Record<string, Record<string, unknown>[]>;
+    at(get(shape, list), index)[field] = value;
+    expectRefused(shape, place);
+  }
+  // A task more, and a step fewer.
+  const more = structuredClone(committed.shape) as PlanShape;
+  more.tasks.push({ ...at(more.tasks, 2) });
+  expectRefused(more, "tasks[3]");
+  const fewer = structuredClone(committed.shape) as PlanShape;
+  fewer.steps.pop();
+  expectRefused(fewer, "steps[4]");
+  // The command checks before it writes: a scratch copy of the committed shapes with one field changed.
+  const dir = await scratch();
+  const shapes = JSON.parse(await readFile(SHAPES_FILE, "utf8"));
+  shapes.ci_shape_1232.p6031.steps[4].role = "Impl";
+  const file = join(dir, "plan-shapes.json");
+  await writeFile(file, JSON.stringify(shapes));
+  await expect(
+    writeFamilyPlan("ci_shape_1232", spec, 16, "p6031", "variant2", join(dir, "out"), "test", file)
+  ).rejects.toThrow(
+    `plan p6031 of ci_shape_1232 differs from its committed shape in ${file}: at steps[4].role, the committed shape has "Impl" and the generator's plan "Other"`
+  );
+  expect(await readdir(dir)).toEqual(["plan-shapes.json"]);
+}, 60_000);
+
+test("plan refuses a plan id that is not p<n> or has no committed shape, a text that is none of the model's, and a shard of more than 2,000 plans", async () => {
+  const spec = FAMILIES.ci_shape_1232;
+  expect(
+    parseArgs([
+      "plan",
+      "ci_shape_1232",
+      "16",
+      "p6031",
+      "variant3",
+      "--out",
+      "elsewhere",
+      "--shapes",
+      "shapes.json",
+    ])
+  ).toMatchObject({ text: "variant3", outDir: "elsewhere", shapesFile: "shapes.json" });
+  expect(() => parseArgs(["plan", "ci_shape_1232", "16", "p6031"])).toThrow(
+    "usage: families.ts plan <family> <count> <plan id> <text>"
+  );
+  expect(() => parseArgs(["plan", "ci_shape", "16", "p6031", "variant2"])).toThrow(
+    'unknown family "ci_shape"'
+  );
+  expect(() => parseArgs(["plan", "ci_shape_1232", "0", "p6031", "variant2"])).toThrow(
+    'the count of shards must be an integer of at least 1, got "0"'
+  );
+  for (const id of ["6031", "p06031", "p-1", "q6031", "p6031x"]) {
+    expect(() => parseArgs(["plan", "ci_shape_1232", "16", id, "variant2"])).toThrow(
+      `the plan id must be p<n>, the plan's place in the family, got "${id}"`
+    );
+  }
+  expect(TEXTS).toEqual(["approved", "variant", "variant2", "variant3"]);
+  for (const text of ["variant4", "Approved", ""]) {
+    expect(() => parseArgs(["plan", "ci_shape_1232", "16", "p6031", text])).toThrow(
+      `unknown text "${text}" (known: approved, variant, variant2, variant3)`
+    );
+  }
+  expect(() =>
+    parseArgs(["plan", "ci_shape_1232", "16", "p6031", "variant2", "--shard", "15"])
+  ).toThrow('unknown option "--shard"');
+
+  const out = await scratch();
+  await expect(
+    writeFamilyPlan("ci_shape_1232", spec, 16, "p1", "approved", out, "test")
+  ).rejects.toThrow(
+    `no committed shape of plan p1 of ci_shape_1232 in ${SHAPES_FILE}, which holds p662, p6031, p6406 of ci_shape_1232`
+  );
+  await expect(
+    writeFamilyPlan("ci_small", FAMILIES.ci_small, 16, "p1", "approved", out, "test")
+  ).rejects.toThrow(
+    `no committed shape of plan p1 of ci_small in ${SHAPES_FILE}, which holds none of ci_small`
+  );
+  await expect(
+    writeFamilyPlan("ci_shape_1232", spec, 8, "p6031", "variant2", out, "test")
+  ).rejects.toThrow(
+    "refusing to write shard 7 of 8 of ci_shape_1232: 2,047 plans exceeds limit of 2,000"
+  );
+  expect(await readdir(out)).toEqual([]);
+  const committed = await committedShape(SHAPES_FILE, "ci_shape_1232", "p6031");
+  expect(() =>
+    renderFamilyPlan(
+      "ci_shape_1232",
+      spec,
+      16,
+      ciShape1232Plans(),
+      "p16377",
+      "variant2",
+      committed,
+      "test"
+    )
+  ).toThrow("no plan p16377 in ci_shape_1232, whose 16,377 plans are p0 to p16376");
 }, 60_000);
 
 test("sim12 generates plans with at least 12 tasks, 24 steps, and 3 levels of parts (depth 4)", () => {

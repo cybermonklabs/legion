@@ -32,10 +32,10 @@ import { closeSync, openSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { TEXTS } from "./families";
 import { MODEL_DIR } from "./faults";
 import { at, get } from "./plans";
 
-export const TEXTS = ["approved", "variant", "variant2"];
 const DEFAULT_BUDGET = 1800;
 /** TLC's workers and heap. */
 const TLC_CONFIG = { workers: 4, maxHeap: "-Xmx12G" };
