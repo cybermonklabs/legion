@@ -1,9 +1,5 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { HANG_GUARD_MS } from "@legion/test-fixtures/hang-guard";
+import { afterEach, describe, expect, test } from "bun:test";
 import { connectedClients } from "../../test/nats-server";
-
-// Each row waits on facts its stand-in monitor reports, never on a span; the bound is a hang guard.
-setDefaultTimeout(HANG_GUARD_MS);
 
 /**
  * A stand-in NATS monitor on 127.0.0.1: its first /connz request is answered with `first` (none
@@ -79,7 +75,7 @@ describe("connectedClients", () => {
     const monitor = standInMonitor(["leftover-client"]);
     monitors.push(monitor);
     const window = new AbortController();
-    monitor.held.then(() => window.abort());
+    void monitor.held.then(() => window.abort());
     expect(await connectedClients(monitor.address, window.signal, ["leftover-client"])).toEqual([
       "leftover-client",
     ]);
