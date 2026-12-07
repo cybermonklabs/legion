@@ -34,6 +34,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -373,6 +374,16 @@ func (r *mnwRig) slotted(key string) bool {
 func (r *mnwRig) tick() {
 	r.t.Helper()
 	r.w.applyControllerTick(r.ctx, r.clock())
+}
+
+// ranked answers each delivery-rank read admission asked for, from the rig's records
+// (testrank.Drain), as the daemon's rank reader answers it from Dispatch, and applies each answer
+// through every handler. Admission promotes no issue of its line until a rank decision that covers
+// the line stands (blockers.JudgeLine's RankCurrent), and the rig runs no reader of its own, so a
+// test whose issue must leave admitted for its first phase answers the read first.
+func (r *mnwRig) ranked() {
+	r.t.Helper()
+	testrank.Drain(r.t, r.pool, r.handlers...)
 }
 
 // told is how many controller notices of kind the workflow queued: the rows that stand, and the

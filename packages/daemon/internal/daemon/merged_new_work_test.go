@@ -49,6 +49,9 @@ func TestAClearedMergedChildRecoversItsMergeFromDispatch(t *testing.T) {
 	r.waits(mnwChild, 1, record.RequesterPerson)
 
 	r.readMerge(mnwChild, 20)
+	// The change waits at admitted until admission's pass, which follows Dispatch's delivery rank,
+	// has the rank it asked for: its answer starts the change's first phase.
+	r.ranked()
 
 	got := r.started(mnwChild, 2, record.RequesterPerson)
 	if got.Tree != mnwRoot || got.Parent == nil || *got.Parent != mnwRoot {
@@ -349,8 +352,11 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	reserved("after the close whose release failed")
 	before := launches()
 
-	// A person's todo: the root's next change waits at admitted as a queued root.
+	// A person's todo: the root's next change waits at admitted as a queued root. Admission's pass
+	// follows Dispatch's delivery rank, so the rank the todo's pass asked for is answered here: the
+	// pass its answer runs reaches the root, and the reserved cleanup is what holds it.
 	r.apply("dispatch", mnwMove(mnwRoot, "", "todo", mnwSeq+1, "person"))
+	r.ranked()
 	got := r.started(mnwRoot, 2, record.RequesterPerson)
 	if got.Phase != phase.Admitted || r.slotted(mnwRoot) {
 		t.Fatalf("%s's next change stands in %s holding a slot %t, want it waiting at admitted with none: its tree's cleanup is reserved",
@@ -383,8 +389,10 @@ func TestAReservedCleanupFinishesBeforeReopenLaunches(t *testing.T) {
 	}
 
 	// The next admission pass promotes the root: its tree's next epoch opens, and the architect
-	// launches bound to it.
+	// launches bound to it. Where the tick's pass asked for the delivery rank again, the pass its
+	// answer runs is the one that promotes.
 	r.tick()
+	r.ranked()
 	for range 5 {
 		if launches() > before {
 			break
