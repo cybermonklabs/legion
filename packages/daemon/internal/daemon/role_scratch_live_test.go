@@ -23,13 +23,19 @@
 //   - Each issue's phase worker started through the daemon's own start path, as
 //     approved_version_news_sessions_setup_live_test.go's seed starts it (startRoles, takeStart):
 //     the claim is a launch the boot relaunches, holding the task that start wrote, with any note
-//     the check puts after it (note), which the daemon sends once the pane reports ready; or, for
-//     a claim a check gives its task later (hold), no task: the daemon gives that pane its phase's
-//     resume task once it is ready (workflow's readyWorkerTask), and the check delivers its own
-//     task through the operator's route after that turn. The runtime launches the claims the
-//     world seeded and no other (roleScratchRuntime), and can launch a role with one sentence of
-//     its composed prompt taken out, a negative control's mutation (mutate), from a copy of the
-//     prompt files outside the checkout.
+//     the check puts after it (note), which the daemon sends once the pane reports ready. A claim
+//     a check gives its task later (hold) is seeded suspended by the operator, with no process and
+//     no task: the operator's suspension holds against every rule of the daemon, so nothing
+//     launches it (supervise's RuleMayResume; admit's owedOf passes it over), and the check
+//     releases it through the operator's deliver route (deliverStart), which queues the check's
+//     task and revives the claim for it (supervise's deliverResuming). The ready of that launch
+//     finds the claim holding the check's task, so the workflow gives it no resume task (workflow's
+//     readyWorkerTask, applied before the send: supervise's finishReady), and that task is the
+//     role's first turn. No launch is refused while the claim is held, so the hold spends no launch
+//     budget however long it lasts. The runtime launches the claims the world seeded and no other,
+//     a held one only once its check released it (roleScratchRuntime), and can launch a role with
+//     one sentence of its composed prompt taken out, a negative control's mutation (mutate), from
+//     a copy of the prompt files outside the checkout.
 //   - Deployment skills, in the profile's own skill directory, and repository skills in the
 //     repository, where a check gives them.
 //   - The model: the model gateway the run names (rigModelGateway), at the fleet's thinking
@@ -142,9 +148,10 @@ type roleScratch struct {
 	repo    *githubtest.GitRepo
 	git     fixturegit.Runner
 	members []*scratchMember
-	// launchable is every claim the world seeded, the only ones its runtime launches, and ended
-	// each a check ended (end), whose relaunch its runtime refuses too; mutate is each role's
-	// mutation of its composed prompt, for a control that removes a sentence.
+	// launchable is every claim the world seeded but a held one, and a held one from its release
+	// (deliverStart): the only claims its runtime launches. ended is each a check ended (end), whose
+	// relaunch its runtime refuses too; mutate is each role's mutation of its composed prompt, for a
+	// control that removes a sentence.
 	launchable map[claim.Token]bool
 	ended      map[claim.Token]bool
 	mutate     map[claim.Role]roleMutation
@@ -159,8 +166,9 @@ type roleScratch struct {
 	// relayed is each review the world relayed to the daemon as GitHub's webhook (relayReview).
 	relayed []map[string]any
 	// refused is each launch the runtime refused, as its claim: a role the daemon started that
-	// the world did not seed, such as a tester the merger's work would start. The relaunch of a
-	// member a check ended is no such role, and is left out.
+	// the world did not seed, such as a tester the merger's work would start, or a held member the
+	// daemon launched before its check released it. The relaunch of a member a check ended is no
+	// such role, and is left out.
 	refused []string
 	// trail is each phase the daemon's state named for each issue, in order, as watchPhases
 	// read it.
@@ -187,12 +195,11 @@ type scratchMember struct {
 	// pull is the pull request the issue's record carries, 0 for none; head its head at the seed.
 	pull int
 	head string
-	// hold seeds the claim with its start task taken and no delivery. Its pane holds no work once
-	// it is ready, so the daemon gives it its phase's resume task then (workflow's
-	// readyWorkerTask); the check delivers its own task after that turn (deliverStart), since the
-	// operator's route refuses a task while the claim holds a delivery. note is a sentence a check
-	// puts after the start task of a member it does not hold, which the seed sends with that task
-	// as one, once the pane is ready.
+	// hold seeds the claim suspended by the operator, with no process and no task, so its role
+	// runs no turn until the check releases it (deliverStart): the release queues the check's task
+	// and launches the claim, and that task is its first turn. note is a sentence a check puts
+	// after the start task of a member it does not hold, which the seed sends with that task as
+	// one, once the pane is ready.
 	hold  bool
 	note  string
 	start string
@@ -547,7 +554,9 @@ func (w *roleScratch) repositorySkills(skills map[string]string) {
 // daemon's own start path, as approved_version_news_sessions_setup_live_test.go's seed does for a
 // root: the issue with its pull request, admitted, its lifecycle open, and its role's start taken
 // off the outbox and written onto a claim the boot relaunches, holding that start's task with the
-// member's note after it, or none for a member the check holds.
+// member's note after it. A member the check holds is written suspended by the operator instead,
+// level with the entry its start raised and holding no task, which nothing but the check's release
+// launches (deliverStart).
 func (w *roleScratch) seed() {
 	t := w.t
 	t.Helper()
@@ -617,11 +626,16 @@ func (w *roleScratch) seed() {
 			t.Fatalf("seed: the start of the %s of %s raised no entry to hold its start task at, and no check delivers it", m.role, m.key)
 		}
 		m.start = start.Task
-		w.launchable[m.token] = true
+		if !m.hold {
+			w.launchable[m.token] = true
+		}
 		now := time.Now()
 		seeded := supervise.Claim{
 			Token: m.token, Project: w.project, Tree: m.key, Issue: m.key, Role: m.role, Generation: 1,
 			State: supervise.StateLaunching, BootTokenHash: supervise.HashBootToken("interrupted-" + randomSuffix(t)),
+		}
+		if m.hold {
+			seeded.State, seeded.SuspendedBy = supervise.StateSuspended, supervise.SuspendedByOperator
 		}
 		if start.Entry > 0 {
 			seeded.ServingGeneration, seeded.GivenEntry = 1, start.Entry
@@ -631,11 +645,11 @@ func (w *roleScratch) seed() {
 			}
 		}
 		if _, err := w.st.AdmitClaim(ctx, seeded); err != nil {
-			t.Fatalf("record the %s's unfinished launch on %s: %v", m.role, m.key, err)
+			t.Fatalf("record the %s's claim on %s, %s: %v", m.role, m.key, seeded.State, err)
 		}
 		writeProofFile(t, filepath.Join(w.evidence, "start-"+string(m.token)+".txt"), m.start+"\n")
 		if m.hold {
-			w.note("seeded %s's %s (%s), its start task held for the check to deliver", m.key, m.role, m.token)
+			w.note("seeded %s's %s (%s) suspended by the operator, with no process and no task: it runs no turn until the check releases it with its task", m.key, m.role, m.token)
 			continue
 		}
 		task := m.withNote(m.note)
@@ -675,8 +689,9 @@ func (w *roleScratch) begin() {
 	w.note("the daemon booted; the gh stand-in is %s", filepath.Join(workerbin.LauncherDir(w.cfg.StateDir), "gh"))
 }
 
-// roleScratchRuntime is the rig's runtime with every launch refused but the seeded claims', and
-// each launch of a role the check mutates named the mutated copies of its prompt's files.
+// roleScratchRuntime is the rig's runtime with every launch refused but the seeded claims', a held
+// one's until its check releases it, and each launch of a role the check mutates named the mutated
+// copies of its prompt's files.
 type roleScratchRuntime struct {
 	*localRuntime
 	w *roleScratch
@@ -696,8 +711,8 @@ func (s *roleScratchRuntime) Resume(ctx context.Context, prev *runtime.Locator, 
 	return s.localRuntime.Resume(ctx, prev, spec)
 }
 
-// admitLaunch refuses a claim the world did not seed, and points a mutated role's launch at the
-// mutated copies of its prompt's files.
+// admitLaunch refuses a claim the world did not seed or still holds, and points a mutated role's
+// launch at the mutated copies of its prompt's files.
 func (w *roleScratch) admitLaunch(spec *runtime.SpawnSpec) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -705,7 +720,7 @@ func (w *roleScratch) admitLaunch(spec *runtime.SpawnSpec) error {
 		if !w.ended[spec.Claim] {
 			w.refused = append(w.refused, string(spec.Claim))
 		}
-		return fmt.Errorf("spawn %s: this proof starts only the sessions its world seeded", spec.Claim)
+		return fmt.Errorf("spawn %s: this proof starts only the sessions its world seeded, and a held one once its check releases it", spec.Claim)
 	}
 	mutation, ok := w.mutate[spec.Role]
 	if !ok {
@@ -749,17 +764,33 @@ func (m *scratchMember) withNote(note string) string {
 	return m.start + "\n\n" + note
 }
 
-// deliverStart gives m's held claim its start task, with more after it where the check adds a
-// note, through the operator's route, as `legion claims deliver` does.
+// deliverStart releases m's held claim with its start task, with more after it where the check
+// adds a note. It first reads the claim still held: suspended, holding no task. The claim is made
+// launchable, and the task goes through the operator's route, as `legion claims deliver` sends it,
+// which queues the task on the suspended claim and revives the claim for it (supervise's
+// deliverResuming), answering once the launch is written. So the task is the first prompt of the
+// pane that launch starts, and the workflow gives that pane no resume task at its ready.
 func (w *roleScratch) deliverStart(m *scratchMember, more string) {
 	w.t.Helper()
+	held := w.claim(m.token)
+	if held.State != string(supervise.StateSuspended) || held.Pending != nil {
+		pending := "no task"
+		if held.Pending != nil {
+			pending = "task " + held.Pending.ID
+		}
+		w.fails("held", "the %s of %s is %s holding %s before its release, want suspended with no task: the hold did not hold",
+			m.role, m.key, held.State, pending)
+	}
 	task := m.withNote(more)
+	w.mu.Lock()
+	w.launchable[m.token] = true
+	w.mu.Unlock()
 	status, body := w.d.request(http.MethodPost, "/legion/v1/operator/claims/"+string(m.token)+"/deliver", api.DeliverRequest{Task: task}, true)
 	if status/100 != 2 {
 		w.fails("deliver", "deliver %s's task to %s = %d %s", m.key, m.token, status, body)
 	}
 	writeProofFile(w.t, filepath.Join(w.evidence, "delivered-"+string(m.token)+".txt"), task+"\n")
-	w.note("delivered %s its task through the operator's route:\n%s", m.token, indentOutput(task))
+	w.note("released %s with its task through the operator's route, which launches it for that task:\n%s", m.token, indentOutput(task))
 }
 
 // follow is the member of a claim the daemon starts itself once a seeded role's work moves its

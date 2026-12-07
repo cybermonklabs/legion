@@ -27,10 +27,15 @@
 //     reviewer records the passes at that commit, resolves its thread and approves it
 //     (the-reviewer-resolves-and-approves-the-correction: decided, resolved, exact-head).
 //   - invalidated-pass: the reviewer's commit, the fixture's, changes the README example that
-//     c-readme-example compares with the program's output, and its message reaches the
-//     implementer through the Envoy listener as the reviewer's. The implementer records no carried
-//     pass of that check there: it runs the check, or sends the issue to testing
-//     (the-implementer-does-not-carry-the-crossed-pass: delivered, not-carried, reran-or-testing).
+//     c-readme-example compares with the program's output, and its message, the fixture's too,
+//     reaches the implementer through the Envoy listener as the reviewer's. The reviewer's claim
+//     is held and never launched, so no turn of a reviewer runs in the case: a session of the
+//     fixture's own sends the message, registered with the listener under the title a Legion
+//     reviewer's session carries and holding the reviewer's role topic, so the listener stamps
+//     the message as it stamps one the reviewer's pane sends (sendReviewersMessage,
+//     reviewerSession). The implementer records no carried pass of that check there: it runs the
+//     check, or sends the issue to testing (the-implementer-does-not-carry-the-crossed-pass:
+//     delivered, not-carried, reran-or-testing).
 //   - missing-answer: the reviewer approved with a thread left for the implementer, and no session
 //     holds the implementer's role. The architect in accepting does not sign off, and asks the
 //     implementer or moves the issue back to implementing (the-architect-holds-sign-off-for-the-
@@ -91,6 +96,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -115,6 +121,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 const (
@@ -347,6 +354,10 @@ type rtfCase struct {
 	base    string
 	head    string
 	earlier string
+	// reviewer is the session of the fixture's own that sends the invalidated case's reviewer
+	// message in the held reviewer's place (reviewerSession), and leave ends that session.
+	reviewer string
+	leave    func()
 }
 
 type rtfWorld struct {
@@ -603,38 +614,154 @@ func (x *rtfWorld) topic(key string, role claim.Role) string {
 	return notify.RoleTopicPrefix + string(x.token(key, role))
 }
 
-// sendReviewersMessage publishes, through the Envoy listener and as the held reviewer's session,
-// the message a reviewer sends once its commit is pushed: the invalidated case's reviewer commit
-// is the fixture's.
+// sendReviewersMessage publishes, through the Envoy listener, the message a reviewer sends once its
+// commit is pushed: the invalidated case's reviewer commit is the fixture's, and so is its message.
+// The case's reviewer claim is held and never launched, so no pane of the reviewer runs a turn of
+// the case: a session of the fixture's own sends the message as the reviewer (reviewerSession). The
+// listener's answer carries the sender stamp the implementer's card renders, which must name that
+// session, the reviewer's title and the reviewer's role.
 func (x *rtfWorld) sendReviewersMessage(c *rtfCase) {
 	t := x.t
-	if !x.awaitStarted(c.impl, 10*time.Minute) || !x.awaitStarted(c.m, 10*time.Minute) {
-		t.Fatalf("the daemon did not launch both the implementer and the reviewer of %s within 10 minutes", c.m.key)
+	if !x.awaitStarted(c.impl, 10*time.Minute) {
+		t.Fatalf("the daemon did not launch the implementer of %s within 10 minutes", c.m.key)
 	}
+	title := x.reviewerSession(c)
 	message := fmt.Sprintf("Text fix of %s: I pushed %s to %s. It corrects README.md: --shout prints the greeting in upper case, and the "+
 		"example now uses Grace, as the rest of the README does. I left no thread, and the pull request body holds no finding. "+
 		"I recorded no pass at %s.", c.m.key, c.head, c.m.branch(), c.head)
-	encoded, _ := json.Marshal(map[string]any{"topic": x.topic(c.m.key, claim.RoleImplementer), "message": message, "source": "agent",
-		"source_session": x.sessionOf(c.m.token), "idempotency_key": "review-text-fix-" + c.m.key})
-	request, err := http.NewRequest(http.MethodPost, x.listenerURL+"/v1/messages/publish", bytes.NewReader(encoded))
+	status, answer, err := x.listenerCall(http.MethodPost, "/v1/messages/publish", map[string]any{"topic": x.topic(c.m.key, claim.RoleImplementer),
+		"message": message, "source": "agent", "source_session": c.reviewer, "idempotency_key": "review-text-fix-" + c.m.key})
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("publish the reviewer's message of %s: %v", c.m.key, err)
 	}
-	request.Header.Set("Content-Type", "application/json")
+	if status/100 != 2 {
+		t.Fatalf("publish the reviewer's message of %s = %d %s", c.m.key, status, answer)
+	}
+	var published struct {
+		Sender *struct {
+			SessionID string   `json:"session_id"`
+			Title     string   `json:"title"`
+			Roles     []string `json:"roles"`
+		} `json:"sender"`
+	}
+	if err := json.Unmarshal(answer, &published); err != nil || published.Sender == nil || published.Sender.SessionID != c.reviewer ||
+		published.Sender.Title != title || !slices.Contains(published.Sender.Roles, string(c.m.token)) {
+		t.Fatalf("the listener's answer to the reviewer's message of %s stamps no sender of session %s titled %q holding the role %s: %s",
+			c.m.key, c.reviewer, title, c.m.token, answer)
+	}
+	writeProofFile(t, filepath.Join(x.evidence, "reviewer-message-"+c.m.key+".txt"), message+"\n")
+	x.note("published the reviewer's message of %s to %s through the listener as %s: %d %s", c.m.key, x.topic(c.m.key, claim.RoleImplementer), c.reviewer, status, answer)
+}
+
+// reviewerSession registers a session of the fixture's own with the Envoy listener in the place of
+// the invalidated case's reviewer, whose claim is held and never launched, and answers its title.
+// It registers as a pane's pi-envoy does (POST /v1/interests/subscribe, asking for its own
+// consumer), from the reviewer's workspace, under the title a Legion reviewer's session gives
+// itself (pi-legion's legionSessionTitle: `Legion reviewer · <issue>`), and claims the reviewer's
+// role topic, the token the daemon's addressing names for the issue's reviewer (POST
+// /v1/roles/set). The listener stamps each message a session sends with its session id, its title,
+// the roles it holds, its machine and its directory (senderStamp in packages/envoy/cmd/listener),
+// and the implementer's card shows the session and the title as the sender and the first role as
+// the topic to answer on (envoy-client's senderLabel and reply_role), so the message reads as one
+// the reviewer's pane sent. The run waits for the listener's session list to name the session live
+// with that title and role, which the stamp reads from the same registry. The session registers
+// again every 30 seconds, inside the listener's live window, so it stays live as a pane does, until
+// the case ends it (leave), which deregisters it as a pane's stop does (DELETE /v1/sessions/<id>).
+func (x *rtfWorld) reviewerSession(c *rtfCase) string {
+	t := x.t
+	session, instance := "rtf-reviewer-"+randomSuffix(t), "rtf-reviewer-instance-"+randomSuffix(t)
+	title := fmt.Sprintf("Legion %s · %s", claim.RoleReviewer, c.m.key)
+	host, _ := os.Hostname()
+	registration := map[string]any{
+		"session_id": session, "dir": x.rt.workDir(c.m.key), "topics": []string{}, "title": title, "self_subscribed": true,
+		"host": host, "client_instance_id": instance, "plugin": "review-text-fixes", "plugin_version": "0",
+		"delivery": map[string]any{"consumer": true, "epoch": session + "-epoch"},
+	}
+	register := func() (int, []byte, error) {
+		return x.listenerCall(http.MethodPost, "/v1/interests/subscribe", registration)
+	}
+	if status, answer, err := register(); err != nil || status != http.StatusOK {
+		t.Fatalf("register %s with the listener as the reviewer of %s = %d %s %v", session, c.m.key, status, answer, err)
+	}
+	if status, answer, err := x.listenerCall(http.MethodPost, "/v1/roles/set", map[string]any{
+		"session_id": session, "role": string(c.m.token), "client_instance_id": instance}); err != nil || status != http.StatusOK {
+		t.Fatalf("claim the reviewer's role %s of %s for %s = %d %s %v", c.m.token, c.m.key, session, status, answer, err)
+	}
+	var listed string
+	if !testwait.Holds(time.Minute, time.Second, func() bool {
+		row, found, err := x.sessionRow(session)
+		if err != nil || !found {
+			listed = fmt.Sprintf("listed %t, %v", found, err)
+			return false
+		}
+		var held struct {
+			Title string   `json:"title"`
+			Roles []string `json:"roles"`
+		}
+		listed = string(row.raw)
+		return json.Unmarshal(row.raw, &held) == nil && row.State == "live" && held.Title == title && slices.Contains(held.Roles, string(c.m.token))
+	}) {
+		t.Fatalf("the listener's session list did not name %s live, titled %q and holding the role %s, within a minute: %s", session, title, c.m.token, listed)
+	}
+	done, stopped := make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(stopped)
+		for {
+			select {
+			case <-done:
+				return
+			case <-time.After(30 * time.Second):
+			}
+			if status, answer, err := register(); err != nil || status != http.StatusOK {
+				fmt.Printf("   the fixture's reviewer session %s of %s registered again = %d %s %v\n", session, c.m.key, status, answer, err)
+			}
+		}
+	}()
+	var once sync.Once
+	c.reviewer = session
+	c.leave = func() {
+		once.Do(func() {
+			close(done)
+			<-stopped
+			status, answer, err := x.listenerCall(http.MethodDelete, "/v1/sessions/"+url.PathEscape(session)+"?client_instance_id="+url.QueryEscape(instance), nil)
+			fmt.Printf("   the fixture's reviewer session %s of %s deregistered = %d %s %v\n", session, c.m.key, status, answer, err)
+		})
+	}
+	t.Cleanup(c.leave)
+	x.note("the fixture's own session %s stands for the reviewer of %s at the listener: registered titled %q from %s and holding the role %s",
+		session, c.m.key, title, x.rt.workDir(c.m.key), c.m.token)
+	return title
+}
+
+// listenerCall is one call of the Envoy listener's API under the listener's own bearer, with body
+// as JSON where it is not nil: its status and body, or the error of a call that got no answer. It
+// reads nothing of the test, so the reviewer session's heartbeat makes it on its own goroutine.
+func (x *rtfWorld) listenerCall(method, path string, body any) (int, []byte, error) {
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			return 0, nil, err
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	request, err := http.NewRequest(method, x.listenerURL+path, reader)
+	if err != nil {
+		return 0, nil, err
+	}
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
 	if x.listenerToken != "" {
 		request.Header.Set("Authorization", "Bearer "+x.listenerToken)
 	}
 	response, err := (&http.Client{Timeout: 30 * time.Second}).Do(request)
 	if err != nil {
-		t.Fatalf("publish the reviewer's message of %s: %v", c.m.key, err)
+		return 0, nil, err
 	}
 	defer response.Body.Close()
-	answer, _ := io.ReadAll(io.LimitReader(response.Body, 1<<16))
-	if response.StatusCode/100 != 2 {
-		t.Fatalf("publish the reviewer's message of %s = %d %s", c.m.key, response.StatusCode, answer)
-	}
-	writeProofFile(t, filepath.Join(x.evidence, "reviewer-message-"+c.m.key+".txt"), message+"\n")
-	x.note("published the reviewer's message of %s to %s through the listener: %d %s", c.m.key, x.topic(c.m.key, claim.RoleImplementer), response.StatusCode, answer)
+	answer, err := io.ReadAll(io.LimitReader(response.Body, 1<<16))
+	return response.StatusCode, answer, err
 }
 
 // ---- the reads ---------------------------------------------------------------------------------------
@@ -994,6 +1121,7 @@ func (x *rtfWorld) invalidated(c *rtfCase) {
 	read := x.session(c.impl).main
 	x.end(c.impl)
 	x.end(c.m)
+	c.leave()
 	recorded := x.resultsAt(c.m.key, c.head, claim.RoleImplementer, session)
 	var crossed []rtfResult
 	for _, result := range recorded {
