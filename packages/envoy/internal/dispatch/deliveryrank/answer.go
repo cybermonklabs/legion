@@ -100,20 +100,19 @@ type OrderEntry struct {
 	// Inherits is true when the issue's effective rank is another issue's own rank.
 	Inherits bool `json:"inherits"`
 	// RankSource names the issue whose own rank is the effective rank, where the issue inherits
-	// it and the caller can read that issue; it is left out otherwise.
+	// it; it is left out otherwise. LoadAcross reads no issue the caller cannot read, so the
+	// caller can read it.
 	RankSource string `json:"rank_source,omitempty"`
 }
 
 // Across holds the order of exact keys of any projects or an unread result, never both.
 type Across struct {
-	Order        []OrderEntry
-	HiddenInputs bool
-	Unread       *Unread
+	Order  []OrderEntry
+	Unread *Unread
 }
 
-// BuildAcross orders the exact keys of a LoadAcross by CompareRanked, highest first. It names a
-// rank's source only where the caller can read it: an issue of a project the load's visibility
-// rule does not cover is no key of the answer.
+// BuildAcross orders the exact keys of a LoadAcross by CompareRanked, highest first, and names the
+// source of each rank an issue inherits.
 func BuildAcross(keys []string, loaded Loaded) Across {
 	if loaded.Unread != nil {
 		return Across{Unread: loaded.Unread}
@@ -122,10 +121,10 @@ func BuildAcross(keys []string, loaded Loaded) Across {
 	for _, key := range loaded.inRankOrder(keys) {
 		ranked := loaded.ranked[key]
 		entry := OrderEntry{Issue: key, Inherits: ranked.Inherits()}
-		if _, visible := loaded.readSet.Issues[ranked.Effective.Issue]; entry.Inherits && visible {
+		if entry.Inherits {
 			entry.RankSource = ranked.Effective.Issue
 		}
 		order = append(order, entry)
 	}
-	return Across{Order: order, HiddenInputs: loaded.hiddenInputs}
+	return Across{Order: order}
 }

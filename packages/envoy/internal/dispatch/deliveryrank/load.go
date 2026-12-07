@@ -90,50 +90,34 @@ func load(ctx context.Context, tx pgx.Tx, project string, returned, starting, ho
 	if data.sees(project, private, visible) {
 		data.readSet.Projects[project] = seq
 	}
-	return data.rank(ctx, tx, keys, visible, closureLimit)
+	return data.rank(ctx, tx, keys, everyProject, visible, closureLimit)
 }
 
 // LoadAcross reads the ranking inputs for exact keys of any projects, with the bounds and the
-// snapshot rules of Load. The caller validates the key syntax, uniqueness and MaxCandidates. A key
-// of a project the visibility rule does not cover answers exactly as a key no issue holds, so the
-// answer tells neither apart. Hidden inputs of the dependency closure still affect rank.
-func LoadAcross(ctx context.Context, tx pgx.Tx, keys []string, visible func(project string, private bool) bool) (Loaded, error) {
-	return loadAcross(ctx, tx, keys, visible, MaxClosure)
+// snapshot rules of Load, from the issues of the projects readable covers alone. An issue of any
+// other project is no input, as if it did not exist: a key of it answers exactly as a key no issue
+// holds, so the answer tells neither apart, and it lends no rank, to no issue it is blocked by and
+// through no link of a chain. The caller validates the key syntax, uniqueness and MaxCandidates.
+func LoadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable) (Loaded, error) {
+	return loadAcross(ctx, tx, keys, readable, MaxClosure)
 }
 
-func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
+func loadAcross(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, closureLimit int) (Loaded, error) {
 	if len(keys) > MaxCandidates {
 		return Loaded{}, ErrTooManyCandidates
 	}
-	rows, err := tx.Query(ctx, `
-		select p.key, p.visibility = 'private', count(*)
-		from issues i join projects p on p.key = i.project_key
-		where i.key = any($1)
-		group by p.key
-	`, keys)
-	if err != nil {
-		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
-	}
-	defer rows.Close()
 	var found int
-	for rows.Next() {
-		var project string
-		var private bool
-		var count int
-		if err := rows.Scan(&project, &private, &count); err != nil {
-			return Loaded{}, readFailure(ctx, "scan delivery rank candidates", err)
-		}
-		if covers(project, private, visible) {
-			found += count
-		}
-	}
-	if err := rows.Err(); err != nil {
+	if err := tx.QueryRow(ctx, `
+		with `+readableProjects+`
+		select count(*) from issues i join readable_projects p on p.key = i.project_key
+		where i.key = any($3)
+	`, readable.args(keys)...).Scan(&found); err != nil {
 		return Loaded{}, readFailure(ctx, "read delivery rank candidates", err)
 	}
 	if found != len(keys) {
 		return unread(RankInputMissing, "one or more requested issues were not found"), nil
 	}
-	return newLoaded().rank(ctx, tx, keys, visible, closureLimit)
+	return newLoaded().rank(ctx, tx, keys, readable, readable.Covers, closureLimit)
 }
 
 // Each holds the rank of each key of a LoadEach: Ranked holds each key whose rank was read, and
@@ -192,7 +176,7 @@ func loadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(string
 		return each, nil
 	}
 	data := newLoaded()
-	ranked, refusal, err := data.resolveRanks(ctx, tx, found, visible, closureLimit)
+	ranked, refusal, err := data.resolveRanks(ctx, tx, found, everyProject, visible, closureLimit)
 	if err != nil {
 		return Each{}, err
 	}
@@ -202,7 +186,7 @@ func loadEach(ctx context.Context, tx pgx.Tx, keys []string, visible func(string
 	}
 	for _, key := range found {
 		one := []string{key}
-		ranked, refusal, err := data.resolveRanks(ctx, tx, one, visible, closureLimit)
+		ranked, refusal, err := data.resolveRanks(ctx, tx, one, everyProject, visible, closureLimit)
 		switch {
 		case err != nil:
 			return Each{}, err
@@ -234,13 +218,15 @@ func unread(code, reason string) Loaded {
 	return Loaded{Unread: &Unread{Code: code, Reason: reason}}
 }
 
-// rank reads the unfinished dependency closure of keys and each key's own and effective rank. A
-// closure past the bound, or a cycle in any key's closure, makes the whole decision unread.
-func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
+// rank reads the unfinished dependency closure of keys and each key's own and effective rank, from
+// the issues of the projects readable covers alone, and records in the read set each input that
+// visible covers. A closure past the bound, or a cycle in any key's closure, makes the whole
+// decision unread.
+func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, visible func(string, bool) bool, closureLimit int) (Loaded, error) {
 	if len(keys) == 0 {
 		return data, nil
 	}
-	ranked, refusal, err := data.resolveRanks(ctx, tx, keys, visible, closureLimit)
+	ranked, refusal, err := data.resolveRanks(ctx, tx, keys, readable, visible, closureLimit)
 	switch {
 	case err != nil:
 		return Loaded{}, err
@@ -257,14 +243,15 @@ func (data Loaded) rank(ctx context.Context, tx pgx.Tx, keys []string, visible f
 }
 
 // resolveRanks reads the unfinished dependency closure of keys and resolves each key's own and
-// effective rank. It answers the closure's refusal where the closure exceeds closureLimit, and
-// else the rank of each key but those whose closure holds a cycle.
-func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool, closureLimit int) (map[string]Ranked, *Unread, error) {
-	closure, refusal, err := readClosure(ctx, tx, keys, closureLimit)
+// effective rank, from the issues of the projects readable covers alone. It answers the closure's
+// refusal where the closure exceeds closureLimit, and else the rank of each key but those whose
+// closure holds a cycle.
+func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, visible func(string, bool) bool, closureLimit int) (map[string]Ranked, *Unread, error) {
+	closure, refusal, err := readClosure(ctx, tx, keys, readable, closureLimit)
 	if err != nil || refusal != nil {
 		return nil, refusal, err
 	}
-	inputs, err := data.readInputs(ctx, tx, slices.Concat(keys, closure), visible)
+	inputs, err := data.readInputs(ctx, tx, slices.Concat(keys, closure), readable, visible)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -279,24 +266,27 @@ func (data *Loaded) resolveRanks(ctx context.Context, tx pgx.Tx, keys []string, 
 	return ranked, nil, nil
 }
 
-// readClosure follows unfinished dependents from the candidates. It counts a
-// key once, including a candidate reached by a dependency path.
-func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, limit int) ([]string, *Unread, error) {
+// readClosure follows unfinished dependents from the candidates, each an issue of a project
+// readable covers: a link counts only where its dependent is readable, so no rank passes from or
+// through an issue of another project. It counts a key once, including a candidate reached by a
+// dependency path.
+func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, readable Readable, limit int) ([]string, *Unread, error) {
 	var closure []string
 	if err := tx.QueryRow(ctx, `
-		with recursive unfinished_links as not materialized (
+		with recursive `+readableProjects+`, unfinished_links as not materialized (
 			select l.issue_key, l.target_key
 			from issue_links l
 			join issues i on i.key = l.issue_key and i.status <> 'done'
+			join readable_projects p on p.key = i.project_key
 			join issues target on target.key = l.target_key and target.status <> 'done'
 			where l.kind = 'blocked_by'
 		), closure(key) as (
-			select issue_key from unfinished_links where target_key = any($1)
+			select issue_key from unfinished_links where target_key = any($3)
 			union
 			select l.issue_key from closure c join unfinished_links l on l.target_key = c.key
 		)
-		select array(select key from closure limit $2)
-	`, candidates, limit+1).Scan(&closure); err != nil {
+		select array(select key from closure limit $4)
+	`, readable.args(candidates, limit+1)...).Scan(&closure); err != nil {
 		return nil, nil, readFailure(ctx, "read the delivery rank dependency closure", err)
 	}
 	if len(closure) > limit {
@@ -305,23 +295,28 @@ func readClosure(ctx context.Context, tx pgx.Tx, candidates []string, limit int)
 	return closure, nil, nil
 }
 
-// rankInputs reads each subject's own rank, its sequences and its project's, and, for an
-// unfinished subject, the subjects it is blocked by.
+// rankInputs reads each subject of a project readable covers: its own rank, its sequences and its
+// project's, and, for an unfinished subject, the subjects it is blocked by. Its arguments are
+// Readable's (Readable.args), then the subjects' keys.
 const rankInputs = `
-	with subjects as (select distinct unnest($1::text[]) as key),
+	with ` + readableProjects + `,
+	subjects as (
+		select i.key, i.project_key, p.private, p.last_seq as project_seq, i.rank, i.created_at, i.status, i.last_seq
+		from issues i join readable_projects p on p.key = i.project_key
+		where i.key = any($3::text[])
+	),
 	prerequisites as (
 		select l.issue_key, array_agg(l.target_key) as keys
 		from subjects s join issue_links l on l.issue_key = s.key and l.kind = 'blocked_by'
 		join subjects t on t.key = l.target_key
 		group by l.issue_key
 	)
-	select i.key, p.key, p.visibility = 'private', p.last_seq, i.rank, i.created_at, i.status, i.last_seq,
+	select s.key, s.project_key, s.private, s.project_seq, s.rank, s.created_at, s.status, s.last_seq,
 	       coalesce(prerequisites.keys, '{}')
-	from subjects s join issues i on i.key = s.key join projects p on p.key = i.project_key
-	left join prerequisites on prerequisites.issue_key = i.key and i.status <> 'done'`
+	from subjects s left join prerequisites on prerequisites.issue_key = s.key and s.status <> 'done'`
 
-func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, visible func(string, bool) bool) (map[string]*rankInput, error) {
-	rows, err := tx.Query(ctx, rankInputs, keys)
+func (data *Loaded) readInputs(ctx context.Context, tx pgx.Tx, keys []string, readable Readable, visible func(string, bool) bool) (map[string]*rankInput, error) {
+	rows, err := tx.Query(ctx, rankInputs, readable.args(keys)...)
 	if err != nil {
 		return nil, readFailure(ctx, "read delivery rank inputs", err)
 	}
@@ -373,6 +368,41 @@ func (data *Loaded) sees(project string, private bool, visible func(string, bool
 func covers(project string, private bool, visible func(string, bool) bool) bool {
 	return !private || (visible != nil && visible(project, private))
 }
+
+// Readable is which projects a read takes its inputs from: every project where Every is set, and
+// else each public project and each private project of Private. An issue of any other project is
+// no input of that read at all, as if it did not exist, and its row never leaves the database:
+// readableProjects states this rule for each query of the read. LoadAcross reads by the caller's
+// Readable; Load and LoadEach read every project (everyProject), since an input the caller cannot
+// see still affects their ranks. Once Postgres row security decides what a caller reads
+// (cybermonklabs/legion#6138), it takes this rule's place.
+type Readable struct {
+	Every   bool
+	Private []string
+}
+
+// everyProject is the Readable of a read whose inputs are every issue.
+var everyProject = Readable{Every: true}
+
+// Covers is the rule of Readable as the visibility rule of Load: whether it covers project, which
+// is private or not. It decides as readableProjects does.
+func (r Readable) Covers(project string, private bool) bool {
+	return r.Every || !private || slices.Contains(r.Private, project)
+}
+
+// args is the arguments of a query that joins readableProjects: Every and Private, then rest.
+func (r Readable) args(rest ...any) []any {
+	return append([]any{r.Every, r.Private}, rest...)
+}
+
+// readableProjects is Readable in SQL, the common table expression readable_projects: each project
+// a read reads, with whether it is private and its sequence. Its arguments are the first two of each
+// query that joins it (Readable.args).
+const readableProjects = `readable_projects as (
+		select p.key, p.visibility = 'private' as private, p.last_seq
+		from projects p
+		where $1::boolean or p.visibility <> 'private' or p.key = any($2::text[])
+	)`
 
 // A driver error can contain data from a hidden row. Never pass it to the caller.
 func readFailure(ctx context.Context, operation string, cause error) error {

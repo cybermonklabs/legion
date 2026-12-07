@@ -10,7 +10,9 @@ body: |-
 
   `POST /api/v1/delivery-rank` and `POST /api/v2/delivery-rank` read the delivery rank of up to
   2,000 issues of any projects from one snapshot: their order, highest first, and for each whether it
-  inherits the rank of an issue it blocks and, where the caller can read that issue, its key.
+  inherits the rank of an issue it blocks, and that issue's key. They read only the issues the
+  caller can read: any other issue lends no rank, and a key of it is answered as a key no issue
+  holds.
 
   No project has a delivery-rank setting: project responses and `project.created` and
   `project.updated` events carry no `rank_order`, in place of the `rank_order`, and its

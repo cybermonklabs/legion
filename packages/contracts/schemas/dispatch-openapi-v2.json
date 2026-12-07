@@ -8264,7 +8264,7 @@
     },
     "/api/v2/delivery-rank": {
       "post": {
-        "description": "Read the delivery rank of up to 2000 issues of any projects from one snapshot. issues is required: each a valid issue key, once. order lists them highest first: by rank, then by own rank. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. inherits says whether an issue's rank is another issue's own rank, and rank_source names that issue where the caller can read it. A credential that names one project reads each public project and each private project it names; an issue of a private project it does not name is answered unread RANK_INPUT_MISSING, as an issue that does not exist is, with words that name neither. Such an issue among the issues the read follows can affect rank but appears only as hidden_inputs. If a bound stops the read, answer unread instead of a partial order. Writes no row and appends no event.",
+        "description": "Read the delivery rank of up to 2000 issues of any projects from one snapshot. issues is required: each a valid issue key, once. order lists them highest first: by rank, then by own rank. An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks. inherits says whether an issue's rank is another issue's own rank, and rank_source names that issue. A credential that names one project reads each public project and each private project it names, and the read takes no input of any other project, as if its issues did not exist: such an issue lends no rank, and a key of it is answered unread RANK_INPUT_MISSING, as an issue that does not exist is, with words that name neither. If a bound stops the read, answer unread instead of a partial order. Writes no row and appends no event.",
         "operationId": "postApiV2DeliveryRank",
         "parameters": [
           {
@@ -32211,9 +32211,6 @@
       "DeliveryRankOrder": {
         "additionalProperties": false,
         "properties": {
-          "hidden_inputs": {
-            "type": "boolean"
-          },
           "order": {
             "items": {
               "$ref": "#/components/schemas/OrderEntry"
@@ -32227,7 +32224,6 @@
         },
         "required": [
           "order",
-          "hidden_inputs",
           "read_at"
         ],
         "type": "object"

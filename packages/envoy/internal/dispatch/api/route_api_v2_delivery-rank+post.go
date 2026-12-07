@@ -16,14 +16,14 @@ var _ = declareRow(func(s *server) routeRow {
 		Method: http.MethodPost, Pattern: "/delivery-rank", Auth: authAny,
 		Resource: "delivery-rank", Kind: kindComputation,
 		NoRequestKey: true,
-		Description:  fmt.Sprintf("Read the delivery rank of up to %d issues of any projects from one snapshot. issues is required: each a valid issue key, once. order lists them highest first: by rank, then by own rank. "+deliveryRankRule+" inherits says whether an issue's rank is another issue's own rank, and rank_source names that issue where the caller can read it. A credential that names one project reads each public project and each private project it names; an issue of a private project it does not name is answered unread RANK_INPUT_MISSING, as an issue that does not exist is, with words that name neither. Such an issue among the issues the read follows can affect rank but appears only as hidden_inputs. If a bound stops the read, answer unread instead of a partial order. Writes no row and appends no event.", deliveryrank.MaxCandidates),
+		Description:  fmt.Sprintf("Read the delivery rank of up to %d issues of any projects from one snapshot. issues is required: each a valid issue key, once. order lists them highest first: by rank, then by own rank. "+deliveryRankRule+" inherits says whether an issue's rank is another issue's own rank, and rank_source names that issue. A credential that names one project reads each public project and each private project it names, and the read takes no input of any other project, as if its issues did not exist: such an issue lends no rank, and a key of it is answered unread RANK_INPUT_MISSING, as an issue that does not exist is, with words that name neither. If a bound stops the read, answer unread instead of a partial order. Writes no row and appends no event.", deliveryrank.MaxCandidates),
 		Handler:      s.postDeliveryRankOrder,
 		Body:         requestBody{Kind: bodyJSON, Type: deliveryRankOrderRequest{}},
 		Shape: routeShape{Status: http.StatusOK, Response: deliveryRankOrder{},
 			Also: []routeAnswer{{Status: http.StatusOK, Body: deliveryRankOrderUnread{}}}},
-		// The issues the body names, of any projects, are read in the handler, which reads each
-		// one's project and its visibility and answers a key of a private project the credential
-		// does not name as a key no issue holds.
+		// The issues the body names, of any projects, are read in the handler, which reads only the
+		// issues of the projects the credential reads (deliveryRankReadable) and answers a key of
+		// a private project the credential does not name as a key no issue holds.
 		Scope: scopeProjectInBody,
 		Refusals: []apicode.Refusal{
 			undeclaredKeyRefusal, valuePastBoundRefusal,
@@ -37,9 +37,8 @@ type deliveryRankOrderRequest struct {
 }
 
 type deliveryRankOrder struct {
-	Order        []deliveryrank.OrderEntry `json:"order" nullable:"false"`
-	HiddenInputs bool                      `json:"hidden_inputs"`
-	ReadAt       time.Time                 `json:"read_at"`
+	Order  []deliveryrank.OrderEntry `json:"order" nullable:"false"`
+	ReadAt time.Time                 `json:"read_at"`
 }
 
 type deliveryRankOrderUnread struct {
@@ -74,7 +73,8 @@ func (s *server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	loaded, err := deliveryrank.LoadAcross(ctx, tx, request.Issues, deliveryRankVisibility(s.callerProject(r)))
+	caller, scoped := s.callerProject(r)
+	loaded, err := deliveryrank.LoadAcross(ctx, tx, request.Issues, deliveryRankReadable(caller, scoped))
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -88,7 +88,7 @@ func (s *server) postDeliveryRankOrder(w http.ResponseWriter, r *http.Request) {
 		WriteJSON(w, http.StatusOK, deliveryRankOrderUnread{Unread: *answer.Unread, ReadAt: readAt.UTC()})
 		return
 	}
-	WriteJSON(w, http.StatusOK, deliveryRankOrder{Order: answer.Order, HiddenInputs: answer.HiddenInputs, ReadAt: readAt.UTC()})
+	WriteJSON(w, http.StatusOK, deliveryRankOrder{Order: answer.Order, ReadAt: readAt.UTC()})
 }
 
 func (request deliveryRankOrderRequest) validate() error {

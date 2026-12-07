@@ -24,8 +24,7 @@ type rankAcross struct {
 		Inherits   bool   `json:"inherits"`
 		RankSource string `json:"rank_source"`
 	} `json:"order"`
-	HiddenInputs bool `json:"hidden_inputs"`
-	Unread       *struct {
+	Unread *struct {
 		Code   string `json:"code"`
 		Reason string `json:"reason"`
 	} `json:"unread"`
@@ -85,9 +84,6 @@ func (p *deliveryRankProof) acrossOrder() {
 	board.order(b1, a1, b2)
 	answer, _ := board.across(signedInAsThePerson, a1.Key, b1.Key, b2.Key)
 	board.ordered(answer, []scratchIssue{b1, a1, b2}, nil)
-	if answer.HiddenInputs {
-		p.t.Fatal("the answer for public issues sets hidden_inputs")
-	}
 }
 
 // acrossTie is c-across's tie paragraph: a2 of A and b3 of B have one board rank string, b3 was
@@ -126,17 +122,20 @@ func (p *deliveryRankProof) acrossInheritance() {
 	board.ordered(answer, []scratchIssue{a1, b1, b2}, map[string]string{a1.Key: b0.Key})
 }
 
-// acrossScope is c-across's scope paragraph: a caller that cannot read private project H asks for
-// an issue of H, and Dispatch answers it as it answers a key no issue holds, naming neither. An
-// issue of H that b2 blocks lends b2 its rank: the answer sets hidden_inputs and holds no key,
-// title or sequence of H's issue, and no key of H.
+// acrossScope is c-across's scope paragraph, from a fresh order fixture: a1 of A between b1 and b2
+// of B, with no link from b0 to a1. Project H is private, and its issue h, above b1, is blocked by
+// b2. A caller that cannot read H asks for h, and Dispatch answers as it answers a key no issue
+// holds, naming neither. For that caller the answer for a1, b1 and b2 lists b1, a1, b2, as if h did
+// not exist: b2 takes no rank from h, the answer has no hidden_inputs member, and it holds no key,
+// title or sequence of h, and no key of H. For a caller that can read H it lists b2 above b1, by the
+// rank b2 takes from h.
 func (p *deliveryRankProof) acrossScope() {
 	board, credential := p.scopedRankBoard()
 	a, b, h := board.project("A", 1), board.project("B", 1), board.project("H", 1)
 	const hiddenTitle = "Confidential ledger reconciliation"
-	b1 := b.file("b1: highest visible place", 2, nil)
-	b2 := b.file("b2: blocks the hidden issue", 2, nil)
-	a1 := a.file("a1: between them", 2, nil)
+	b1 := b.file("b1: highest of the three", 2, nil)
+	b2 := b.file("b2: lowest of the three, blocks h", 2, nil)
+	a1 := a.file("a1: between the two of B", 2, nil)
 	hidden := h.file(hiddenTitle, 2, map[string]any{"blocked_by": []string{b2.Key}})
 	board.order(hidden, b1, a1, b2)
 	// Production ownership routes require a signed-in team owner. Set the fixture project's
@@ -150,7 +149,8 @@ func (p *deliveryRankProof) acrossScope() {
 		p.t.Fatal(err)
 	}
 	board.boot(a, b, h)
-	_, sign := credential(b.cfg.Project)
+	_, cannotRead := credential(b.cfg.Project)
+	_, canRead := credential(h.cfg.Project)
 	noPrivate := func(body []byte) {
 		p.t.Helper()
 		for _, value := range []string{hidden.Key, hiddenTitle, strconv.Itoa(hiddenSeq), h.cfg.Project} {
@@ -160,19 +160,27 @@ func (p *deliveryRankProof) acrossScope() {
 		}
 	}
 
-	refused, refusedBody := board.across(sign, hidden.Key)
-	missing, _ := board.across(sign, b.cfg.Project+"-999999")
+	refused, refusedBody := board.across(cannotRead, hidden.Key)
+	noPrivate(refusedBody)
+	missing, _ := board.across(cannotRead, b.cfg.Project+"-999999")
 	if refused.Unread == nil || missing.Unread == nil || *refused.Unread != *missing.Unread || refused.Order != nil {
 		p.t.Fatalf("Dispatch answers %s, of a project the caller cannot read, with %+v, and a key no issue holds with %+v; want one unread answer", hidden.Key, refused.Unread, missing.Unread)
 	}
-	noPrivate(refusedBody)
 	p.note("a credential that names only %s asked for %s and for a key no issue holds: both unread %q", b.cfg.Project, hidden.Key, refused.Unread.Code)
 
-	lent, lentBody := board.across(sign, a1.Key, b1.Key, b2.Key)
-	board.ordered(lent, []scratchIssue{b2, b1, a1}, map[string]string{b2.Key: ""})
-	if !lent.HiddenInputs {
-		p.t.Fatalf("the answer with %s's rank from a hidden issue does not set hidden_inputs: %s", b2.Key, lentBody)
+	unlent, unlentBody := board.across(cannotRead, a1.Key, b1.Key, b2.Key)
+	board.ordered(unlent, []scratchIssue{b1, a1, b2}, nil)
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(unlentBody, &members); err != nil {
+		p.t.Fatal(err)
 	}
-	noPrivate(lentBody)
-	p.note("%s inherits a hidden rank: hidden_inputs, and no key, title or sequence of %s's issue", b2.Key, h.cfg.Project)
+	if _, set := members["hidden_inputs"]; set {
+		p.t.Fatalf("the answer across projects for a caller that cannot read %s sets hidden_inputs: %s", h.cfg.Project, unlentBody)
+	}
+	noPrivate(unlentBody)
+	p.note("for a credential that names only %s, %s takes no rank from %s's issue: no hidden_inputs, and no key, title or sequence of it", b.cfg.Project, b2.Key, h.cfg.Project)
+
+	lent, _ := board.across(canRead, a1.Key, b1.Key, b2.Key)
+	board.ordered(lent, []scratchIssue{b2, b1, a1}, map[string]string{b2.Key: hidden.Key})
+	p.note("for a credential that names %s, %s ranks above %s by the rank it takes from %s", h.cfg.Project, b2.Key, b1.Key, hidden.Key)
 }

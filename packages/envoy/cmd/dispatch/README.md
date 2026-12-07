@@ -7730,9 +7730,9 @@ Each item below names a path with its method and identity, then its purpose.
 
   Read the delivery rank of exact issues of any projects from one snapshot, by the rule of the project route above, which the merge window ranks by too (Merge window, above).
   The body is `{"issues": [<key>, ...]}`: a missing or null `issues`, a key that is not an issue key and a key named twice are `400 INVALID_BODY`, and more than 2,000 keys is `400 CAP_EXCEEDED`.
-  The answer is `{order, hidden_inputs, read_at}`, where `order` lists every issue the body names, highest first: by delivery rank, then by own rank, each `{issue, inherits, rank_source}`.
-  `inherits` says whether the issue's delivery rank is the own rank of another issue, one it blocks through unfinished `blocked_by` links, and `rank_source` names that issue where the caller can read it, and is left out otherwise.
-  A credential that names one project reads each public project and each private project it names, and an issue of a private project it does not name is answered as a key no issue holds is, in words that name neither; such an issue that the read follows can still raise a rank, and shows only as `hidden_inputs`.
+  The answer is `{order, read_at}`, where `order` lists every issue the body names, highest first: by delivery rank, then by own rank, each `{issue, inherits, rank_source}`.
+  `inherits` says whether the issue's delivery rank is the own rank of another issue, one it blocks through unfinished `blocked_by` links, and `rank_source` names that issue, and is left out otherwise.
+  A credential that names one project reads each public project and each private project it names, and the read takes no input of any other project, as if its issues did not exist: such an issue raises no rank, through no link of a chain, and a key of it is answered as a key no issue holds is, in words that name neither.
   A key no issue holds, or an issue the caller cannot read, answers `200` with `{unread, read_at}` in place of an order, `unread` `RANK_INPUT_MISSING`, and so does a dependency closure of more than 5,000 issues or one that holds a cycle, with `RANK_BOUND`.
   The route writes no row, appends no event and uses no `Idempotency-Key`.
 

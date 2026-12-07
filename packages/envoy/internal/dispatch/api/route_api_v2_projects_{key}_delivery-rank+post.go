@@ -42,16 +42,24 @@ type deliveryRankRequest struct {
 // deliveryRankRule is how both delivery rank routes describe the rank they order by.
 const deliveryRankRule = "An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks."
 
-// deliveryRankVisibility is the rule both delivery rank routes read an input by: a caller whose
-// credential names one project sees each public project and each private project
+// deliveryRankReadable is the rule both delivery rank routes read an input by: a caller whose
+// credential names one project reads each public project and each private project
 // access.CredentialCovers covers, as the write checks decide it, and every other caller every
-// project. An input it does not see still affects rank.
-func deliveryRankVisibility(caller string, scoped bool) func(project string, private bool) bool {
+// project. The route across projects takes no input this rule does not cover (LoadAcross); this
+// route reads every input, and one the rule does not cover still affects rank (Load).
+func deliveryRankReadable(caller string, scoped bool) deliveryrank.Readable {
 	if !scoped {
-		return func(string, bool) bool { return true }
+		return deliveryrank.Readable{Every: true}
 	}
 	credential := access.Credential{Listed: []string{caller}}
-	return func(project string, private bool) bool { return access.CredentialCovers(credential, project, private) }
+	readable := deliveryrank.Readable{Private: []string{}}
+	// Such a credential covers every public project, and a private project only where it lists it.
+	for _, project := range credential.Listed {
+		if access.CredentialCovers(credential, project, true) {
+			readable.Private = append(readable.Private, project)
+		}
+	}
+	return readable
 }
 
 type deliveryRankDecision struct {
@@ -124,7 +132,7 @@ func (s *server) postDeliveryRank(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, deliveryRankVisibility(caller, scoped))
+	loaded, err := deliveryrank.Load(ctx, tx, key, request.Returned, request.Starting, request.Holding, deliveryRankReadable(caller, scoped).Covers)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return

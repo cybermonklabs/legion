@@ -274,23 +274,22 @@ func TestAnswerHolders(t *testing.T) {
 	}
 }
 
-// TestBuildAcross orders keys of several projects by CompareRanked and names a rank's source only
-// where the read set holds it: A-1 inherits the rank of B-1, which the caller reads, and C-1 that
-// of the hidden HIDE-1.
+// TestBuildAcross orders keys of several projects by CompareRanked and names the source of each
+// rank an issue inherits: A-1 inherits the rank of B-1, and C-1 that of D-1, an issue of no key the
+// caller asked for.
 func TestBuildAcross(t *testing.T) {
 	b1, a1, c1, a2 := own("B-1", "10", 0), own("A-1", "90", 0), own("C-1", "95", 0), own("A-2", "50", 0)
-	hidden := own("HIDE-1", "20", 0)
+	d1 := own("D-1", "20", 0)
 	data := buildTestLoaded(b1, a2)
 	data.ranked[a1.Issue] = Ranked{a1, b1}
-	data.ranked[c1.Issue] = Ranked{c1, hidden}
-	data.readSet.Issues = map[string]int64{"A-1": 1, "A-2": 2, "B-1": 3, "C-1": 4}
+	data.ranked[c1.Issue] = Ranked{c1, d1}
 	got := BuildAcross([]string{"A-2", "C-1", "A-1", "B-1"}, data)
 	want := Across{Order: []OrderEntry{
 		{Issue: "B-1"},
 		{Issue: "A-1", Inherits: true, RankSource: "B-1"},
-		{Issue: "C-1", Inherits: true},
+		{Issue: "C-1", Inherits: true, RankSource: "D-1"},
 		{Issue: "A-2"},
-	}, HiddenInputs: true}
+	}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("BuildAcross = %+v, want %+v", got, want)
 	}
@@ -298,10 +297,10 @@ func TestBuildAcross(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(encoded), hidden.Issue) || strings.Count(string(encoded), "rank_source") != 1 {
-		t.Fatalf("order %s names the hidden source or a source of an issue that inherits none", encoded)
+	if strings.Count(string(encoded), "rank_source") != 2 {
+		t.Fatalf("order %s names a source of an issue that inherits none", encoded)
 	}
-	if empty := BuildAcross(nil, newLoaded()); empty.Order == nil || len(empty.Order) != 0 || empty.HiddenInputs || empty.Unread != nil {
+	if empty := BuildAcross(nil, newLoaded()); empty.Order == nil || len(empty.Order) != 0 || empty.Unread != nil {
 		t.Fatalf("BuildAcross of no keys = %+v, want an empty order", empty)
 	}
 }

@@ -70,8 +70,8 @@ func TestDeliveryRankOrderRanksIssuesOfAnyProjects(t *testing.T) {
 				call := rig.caller.presenting(t, http.MethodPost, "/api/"+version+"/delivery-rank", scopedToken, deliveryRankOrderRequest{Issues: tc.issues})
 				call.Header.Set("Idempotency-Key", "order-"+version+"-"+tc.name)
 				answer := requireDeliveryRankOrder(t, rig.serve(call))
-				if !reflect.DeepEqual(answer.Order, tc.want) || answer.HiddenInputs {
-					t.Fatalf("order %+v, hidden %v; want %+v and no hidden inputs", answer.Order, answer.HiddenInputs, tc.want)
+				if !reflect.DeepEqual(answer.Order, tc.want) {
+					t.Fatalf("order %+v, want %+v", answer.Order, tc.want)
 				}
 			})
 		}
@@ -127,48 +127,65 @@ func TestDeliveryRankOrderAnswersAnUnreadableIssueAsAMissingOne(t *testing.T) {
 			"the token that names the private project": rig.send(t, namingToken, http.MethodPost, path, deliveryRankOrderRequest{Issues: []string{visible, hidden}}),
 			"the person": rig.asPerson(t, http.MethodPost, path, deliveryRankOrderRequest{Issues: []string{visible, hidden}}),
 		} {
-			if answer := requireDeliveryRankOrder(t, response); !reflect.DeepEqual(answer.Order, want) || answer.HiddenInputs {
-				t.Fatalf("%s, %s: order %+v, hidden %v; want %+v", version, name, answer.Order, answer.HiddenInputs, want)
+			if answer := requireDeliveryRankOrder(t, response); !reflect.DeepEqual(answer.Order, want) {
+				t.Fatalf("%s, %s: order %+v, want %+v", version, name, answer.Order, want)
 			}
 		}
 	}
 }
 
-// TestDeliveryRankOrderUsesButDoesNotExposePrivateInputs: an issue of the private PRIV at the top
-// of the board is blocked by b2, at the bottom, which then ranks above a1. A token that names BRK
-// is told only that the order rests on an input it cannot read; the token that names PRIV is told
-// where b2's rank comes from.
-func TestDeliveryRankOrderUsesButDoesNotExposePrivateInputs(t *testing.T) {
+// TestDeliveryRankOrderReadsNoIssueTheCallerCannotRead: h, an issue of the private PRIV above b1,
+// is blocked by b2, and top, near the top of the board, is blocked by mid of PRIV, which is blocked
+// by foot. For a token that names BRK the order is as if h and mid did not exist: b2 and foot keep
+// their own places, and the answer holds nothing of h or mid. The token that names PRIV, and the
+// person, read both: b2 ranks above b1 by h's rank, and foot by top's.
+func TestDeliveryRankOrderReadsNoIssueTheCallerCannotRead(t *testing.T) {
 	t.Parallel()
 	rig := newPrivateProjectRig(t, testServerOptions{})
+	b1 := rig.issue(t, brokerTestProject, "b1", nil)
 	a1 := rig.issue(t, brokerTestProject, "a1", nil)
 	b2 := rig.issue(t, brokerTestProject, "b2", nil)
-	const title = "Hidden dependent lending its rank"
+	foot := rig.issue(t, brokerTestProject, "Foot of a chain through a private issue", nil)
+	const title, middle = "Hidden dependent lending its rank", "Hidden middle of a chain"
 	hidden := rig.issue(t, privateTestProject, title, map[string]any{"blocked_by": []string{b2}})
-	for issue, rank := range map[string]string{hidden: "a", a1: "m", b2: "t"} {
+	mid := rig.issue(t, privateTestProject, middle, map[string]any{"blocked_by": []string{foot}})
+	top := rig.issue(t, brokerTestProject, "Top of a chain through a private issue", map[string]any{"blocked_by": []string{mid}})
+	for issue, rank := range map[string]string{hidden: "a", top: "b", b1: "f", a1: "m", mid: "n", b2: "t", foot: "w"} {
 		setBoardRank(t, rig.database, issue, rank)
 	}
 	rig.makePrivate(t)
-	seedExec(t, rig.database, "hidden sequences", `update issues set last_seq = 800006123 where key = $1`, hidden)
+	seedExec(t, rig.database, "hidden sequences", `update issues set last_seq = 800006123 where key = any($1)`, []string{hidden, mid})
 	seedExec(t, rig.database, "hidden project sequence", `update projects set last_seq = 800007123 where key = $1`, privateTestProject)
-	request := deliveryRankOrderRequest{Issues: []string{a1, b2}}
+	request := deliveryRankOrderRequest{Issues: []string{a1, b1, foot, b2}}
 	for _, version := range []string{"v1", "v2"} {
 		path := "/api/" + version + "/delivery-rank"
 		response := rig.send(t, scopedToken, http.MethodPost, path, request)
 		answer := requireDeliveryRankOrder(t, response)
-		want := []deliveryrank.OrderEntry{{Issue: b2, Inherits: true}, {Issue: a1}}
-		if !reflect.DeepEqual(answer.Order, want) || !answer.HiddenInputs {
-			t.Fatalf("%s: order %+v, hidden %v; want %+v with hidden inputs", version, answer.Order, answer.HiddenInputs, want)
+		if want := []deliveryrank.OrderEntry{{Issue: b1}, {Issue: a1}, {Issue: b2}, {Issue: foot}}; !reflect.DeepEqual(answer.Order, want) {
+			t.Fatalf("%s: order %+v, want %+v, as if no private issue existed", version, answer.Order, want)
 		}
-		for _, secret := range []string{hidden, privateTestProject, title, "800006123", "800007123", "rank_source"} {
+		var members map[string]json.RawMessage
+		if err := json.Unmarshal(response.Body.Bytes(), &members); err != nil {
+			t.Fatal(err)
+		}
+		if _, set := members["hidden_inputs"]; set {
+			t.Fatalf("%s: the order sets hidden_inputs: %s", version, response.Body.String())
+		}
+		for _, secret := range []string{hidden, mid, privateTestProject, title, middle, "800006123", "800007123"} {
 			if strings.Contains(response.Body.String(), secret) {
 				t.Errorf("%s: the order exposes %q: %s", version, secret, response.Body.String())
 			}
 		}
-		named := requireDeliveryRankOrder(t, rig.send(t, namingToken, http.MethodPost, path, request))
-		want[0].RankSource = hidden
-		if !reflect.DeepEqual(named.Order, want) || named.HiddenInputs {
-			t.Fatalf("%s, the token that names the private project: order %+v, hidden %v; want %+v", version, named.Order, named.HiddenInputs, want)
+		want := []deliveryrank.OrderEntry{
+			{Issue: b2, Inherits: true, RankSource: hidden}, {Issue: foot, Inherits: true, RankSource: top}, {Issue: b1}, {Issue: a1},
+		}
+		for name, response := range map[string]*httptest.ResponseRecorder{
+			"the token that names the private project": rig.send(t, namingToken, http.MethodPost, path, request),
+			"the person": rig.asPerson(t, http.MethodPost, path, request),
+		} {
+			if got := requireDeliveryRankOrder(t, response); !reflect.DeepEqual(got.Order, want) {
+				t.Fatalf("%s, %s: order %+v, want %+v", version, name, got.Order, want)
+			}
 		}
 	}
 }

@@ -11,12 +11,13 @@ An issue's own rank (`Base`) is its board rank compared as bytes, then its creat
 Its effective rank (`Ranked.Effective`) is the highest (`Highest`) of its own rank and the effective rank of each unfinished issue that an unfinished `blocked_by` link says it blocks, in any project, and `CompareRanked` orders two issues by effective rank, then own rank.
 `Setting` keeps only `BoardRankAlone`, which the per-project answer names in its `rank_order` field because the deployed Legion daemons require that field.
 `Load` reads the exact line and slot holders of one project, and `LoadAcross` exact keys of any projects, each with its keys' unfinished dependency closure, in one snapshot.
-Each answers unread `RANK_BOUND` for a closure past `MaxClosure` (5,000 issues) or one that holds a cycle, and `RANK_INPUT_MISSING` for a key no issue holds, in `Load` a key no issue of its project holds, and in `LoadAcross` an issue of a project the visibility rule does not cover.
+`LoadAcross` reads only the issues of the projects its `Readable` covers, in each of its queries (`readableProjects`), so an issue of any other project is no input of its rank at all: it lends no rank, through no link of a chain, and its row never leaves the database. `Load` and `LoadEach` read every project.
+Each answers unread `RANK_BOUND` for a closure past `MaxClosure` (5,000 issues) or one that holds a cycle, and `RANK_INPUT_MISSING` for a key no issue holds, in `Load` a key no issue of its project holds, and in `LoadAcross` an issue of a project its `Readable` does not cover.
 `LoadEach` answers an unread rank for each key apart, so a key whose rank cannot be read leaves every other key ranked; the merge window reads its pull requests' issues through it.
-A private input outside the caller's scope still affects rank but does not enter the read set.
+In `Load`, a private input outside the caller's scope still affects rank but does not enter the read set.
 `BuildAnswer` answers one band, `All`, for a line that holds a key: the caller's returned keys in their order, then the starting keys by `CompareRanked`.
 It names the first waiting key of that line as `First`, and says for each holder whether `First` ranks above it.
-`BuildAcross` orders exact keys by `CompareRanked`, highest first, and names the issue a rank is inherited from only where the caller can read it.
+`BuildAcross` orders exact keys by `CompareRanked`, highest first, and names the issue each inherited rank comes from, which the caller can read, since `LoadAcross` read it.
 `CutoverActor` and `CutoverSummary` are the system actor and the published summary of the `project.updated` events the delivery-rank cutover appends (`api.DeliveryRankCutover`, `dispatch-api.md`).
 `model.Project` carries no delivery-rank setting, so neither a project route nor a `project.created` or `project.updated` event carries `rank_order`.
 

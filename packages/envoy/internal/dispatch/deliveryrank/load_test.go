@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"os"
 	"reflect"
@@ -122,7 +123,8 @@ func TestLoad(t *testing.T) {
 // one board order AA-1 sits between BB-1 and BB-2. AA-2 and BB-3 share one board rank string, and
 // BB-3 was made first, though AA-2's key sorts first. BB-4, at the top, is blocked by AA-3, which is
 // blocked by CC-1, which is blocked by AA-4, three links down. BB-5 is blocked by the done AA-5,
-// which is blocked by CC-2. HH-1 is blocked by BB-7.
+// which is blocked by CC-2. HH-1, above BB-1, is blocked by BB-7, below AA-1. BB-8, near the top, is
+// blocked by HH-2, which is blocked by AA-6, below AA-1.
 func TestLoadAcross(t *testing.T) {
 	db := storetest.Open(t)
 	seed(t, db, `
@@ -143,35 +145,45 @@ func TestLoadAcross(t *testing.T) {
 		  ('AA-5', 'AA', 5, 'done link end', '{"kind":"user","id":"alice"}', 'v', 'done', now(), '2026-12-01T09:00:00Z', 1),
 		  ('CC-2', 'CC', 2, 'beyond the done link end', '{"kind":"user","id":"alice"}', 'w', 'todo', null, '2026-12-01T09:00:00Z', 1),
 		  ('BB-7', 'BB', 7, 'prerequisite of a hidden issue', '{"kind":"user","id":"alice"}', 'u', 'todo', null, '2026-12-01T09:00:00Z', 1),
-		  ('HH-1', 'HH', 1, 'Hidden dependent', '{"kind":"user","id":"alice"}', 'c', 'todo', null, '2026-12-01T09:00:00Z', 800005123);
+		  ('HH-1', 'HH', 1, 'Hidden dependent', '{"kind":"user","id":"alice"}', 'c', 'todo', null, '2026-12-01T09:00:00Z', 800005123),
+		  ('BB-8', 'BB', 8, 'top of a chain through a hidden issue', '{"kind":"user","id":"alice"}', 'd', 'todo', null, '2026-12-01T09:00:00Z', 1),
+		  ('HH-2', 'HH', 2, 'Hidden middle', '{"kind":"user","id":"alice"}', 'n', 'todo', null, '2026-12-01T09:00:00Z', 800006123),
+		  ('AA-6', 'AA', 6, 'foot of a chain through a hidden issue', '{"kind":"user","id":"alice"}', 'r', 'todo', null, '2026-12-01T09:00:00Z', 1);
 		insert into issue_links (issue_key, kind, target_key) values
 		  ('BB-4', 'blocked_by', 'AA-3'), ('AA-3', 'blocked_by', 'CC-1'), ('CC-1', 'blocked_by', 'AA-4'),
-		  ('BB-5', 'blocked_by', 'AA-5'), ('AA-5', 'blocked_by', 'CC-2'), ('HH-1', 'blocked_by', 'BB-7');
+		  ('BB-5', 'blocked_by', 'AA-5'), ('AA-5', 'blocked_by', 'CC-2'), ('HH-1', 'blocked_by', 'BB-7'),
+		  ('BB-8', 'blocked_by', 'HH-2'), ('HH-2', 'blocked_by', 'AA-6');
 	`)
-	coversHH := func(project string, private bool) bool { return project == "HH" }
+	readsHH := Readable{Private: []string{"HH"}}
 	for _, tc := range []struct {
-		name    string
-		keys    []string
-		visible func(string, bool) bool
-		want    Across
+		name     string
+		keys     []string
+		readable Readable
+		want     Across
 	}{
-		{"one order across projects", []string{"AA-1", "BB-2", "BB-1"}, nil,
+		{"one order across projects", []string{"AA-1", "BB-2", "BB-1"}, Readable{},
 			Across{Order: []OrderEntry{{Issue: "BB-1"}, {Issue: "AA-1"}, {Issue: "BB-2"}}}},
-		{"one board rank string, earlier creation first whatever the keys", []string{"AA-2", "BB-3"}, nil,
+		{"one board rank string, earlier creation first whatever the keys", []string{"AA-2", "BB-3"}, Readable{},
 			Across{Order: []OrderEntry{{Issue: "BB-3"}, {Issue: "AA-2"}}}},
-		{"three links down inherits the top's rank across projects", []string{"BB-1", "AA-4", "CC-1"}, nil,
+		{"three links down inherits the top's rank across projects", []string{"BB-1", "AA-4", "CC-1"}, Readable{},
 			Across{Order: []OrderEntry{{Issue: "CC-1", Inherits: true, RankSource: "BB-4"}, {Issue: "AA-4", Inherits: true, RankSource: "BB-4"}, {Issue: "BB-1"}}}},
-		{"a done link end breaks inheritance", []string{"CC-2", "AA-1"}, nil,
+		{"a done link end breaks inheritance", []string{"CC-2", "AA-1"}, Readable{},
 			Across{Order: []OrderEntry{{Issue: "AA-1"}, {Issue: "CC-2"}}}},
-		{"a hidden dependent lends its rank and no name", []string{"BB-2", "BB-7", "BB-1"}, nil,
-			Across{Order: []OrderEntry{{Issue: "BB-7", Inherits: true}, {Issue: "BB-1"}, {Issue: "BB-2"}}, HiddenInputs: true}},
-		{"a covered private dependent is named", []string{"BB-2", "BB-7"}, coversHH,
-			Across{Order: []OrderEntry{{Issue: "BB-7", Inherits: true, RankSource: "HH-1"}, {Issue: "BB-2"}}}},
-		{"a covered private issue is read", []string{"HH-1", "BB-1"}, coversHH,
+		{"a dependent the caller cannot read lends no rank", []string{"AA-1", "BB-7", "BB-1"}, Readable{},
+			Across{Order: []OrderEntry{{Issue: "BB-1"}, {Issue: "AA-1"}, {Issue: "BB-7"}}}},
+		{"a dependent the caller reads lends its rank and its name", []string{"AA-1", "BB-7", "BB-1"}, readsHH,
+			Across{Order: []OrderEntry{{Issue: "BB-7", Inherits: true, RankSource: "HH-1"}, {Issue: "BB-1"}, {Issue: "AA-1"}}}},
+		{"a reader of every project reads the private dependent", []string{"AA-1", "BB-7", "BB-1"}, Readable{Every: true},
+			Across{Order: []OrderEntry{{Issue: "BB-7", Inherits: true, RankSource: "HH-1"}, {Issue: "BB-1"}, {Issue: "AA-1"}}}},
+		{"a chain through an issue the caller cannot read lends nothing past it", []string{"AA-6", "AA-1"}, Readable{},
+			Across{Order: []OrderEntry{{Issue: "AA-1"}, {Issue: "AA-6"}}}},
+		{"a chain through an issue the caller reads lends the top's rank", []string{"AA-6", "AA-1"}, readsHH,
+			Across{Order: []OrderEntry{{Issue: "AA-6", Inherits: true, RankSource: "BB-8"}, {Issue: "AA-1"}}}},
+		{"a private issue the caller reads is read", []string{"HH-1", "BB-1"}, readsHH,
 			Across{Order: []OrderEntry{{Issue: "HH-1"}, {Issue: "BB-1"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			loaded, err := LoadAcross(t.Context(), snapshot(t, db), tc.keys, tc.visible)
+			loaded, err := LoadAcross(t.Context(), snapshot(t, db), tc.keys, tc.readable)
 			if err != nil || loaded.Unread != nil {
 				t.Fatalf("LoadAcross: unread = %+v, error = %v", loaded.Unread, err)
 			}
@@ -180,29 +192,30 @@ func TestLoadAcross(t *testing.T) {
 			}
 		})
 	}
-	t.Run("the hidden dependent's key and sequences are in no part of the answer", func(t *testing.T) {
-		keys := []string{"BB-7"}
-		loaded, err := LoadAcross(t.Context(), snapshot(t, db), keys, nil)
+	t.Run("nothing of an issue the caller cannot read is in the load or the answer", func(t *testing.T) {
+		keys := []string{"BB-7", "AA-6"}
+		loaded, err := LoadAcross(t.Context(), snapshot(t, db), keys, Readable{})
 		if err != nil || loaded.Unread != nil {
 			t.Fatalf("LoadAcross: unread = %+v, error = %v", loaded.Unread, err)
 		}
-		encoded, err := json.Marshal(BuildAcross(keys, loaded).Order)
+		encoded, err := json.Marshal(BuildAcross(keys, loaded))
 		if err != nil {
 			t.Fatal(err)
 		}
-		for _, hidden := range []string{"HH", "800004123", "800005123"} {
-			if strings.Contains(string(encoded), hidden) || strings.Contains(string(mustJSON(t, loaded.readSet)), hidden) {
-				t.Fatalf("the answer %s or its read set %+v names %s", encoded, loaded.readSet, hidden)
+		held := fmt.Sprintf("%+v", loaded)
+		for _, hidden := range []string{"HH", "800004123", "800005123", "800006123"} {
+			if strings.Contains(string(encoded), hidden) || strings.Contains(held, hidden) {
+				t.Fatalf("the answer %s or the load %s names %s", encoded, held, hidden)
 			}
 		}
 	})
 	t.Run("an issue the caller cannot read answers as one that does not exist", func(t *testing.T) {
 		tx := snapshot(t, db)
-		hidden, err := LoadAcross(t.Context(), tx, []string{"AA-1", "HH-1"}, nil)
+		hidden, err := LoadAcross(t.Context(), tx, []string{"AA-1", "HH-1"}, Readable{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		missing, err := LoadAcross(t.Context(), tx, []string{"AA-1", "NONE-1"}, nil)
+		missing, err := LoadAcross(t.Context(), tx, []string{"AA-1", "NONE-1"}, Readable{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -215,14 +228,14 @@ func TestLoadAcross(t *testing.T) {
 	})
 	t.Run("the closure is bounded as the per-project read's", func(t *testing.T) {
 		tx := snapshot(t, db)
-		if atLimit, err := loadAcross(t.Context(), tx, []string{"AA-4"}, nil, 3); err != nil || atLimit.Unread != nil {
+		if atLimit, err := loadAcross(t.Context(), tx, []string{"AA-4"}, Readable{}, 3); err != nil || atLimit.Unread != nil {
 			t.Fatalf("three dependents at a limit of three: unread = %+v, error = %v", atLimit.Unread, err)
 		}
-		pastLimit, err := loadAcross(t.Context(), tx, []string{"AA-4"}, nil, 2)
+		pastLimit, err := loadAcross(t.Context(), tx, []string{"AA-4"}, Readable{}, 2)
 		if err != nil || pastLimit.Unread == nil || pastLimit.Unread.Code != RankBound {
 			t.Fatalf("three dependents at a limit of two: unread = %+v, error = %v, want %s", pastLimit.Unread, err, RankBound)
 		}
-		if got := BuildAcross([]string{"AA-4"}, pastLimit); got.Order != nil || got.HiddenInputs || got.Unread != pastLimit.Unread {
+		if got := BuildAcross([]string{"AA-4"}, pastLimit); got.Order != nil || got.Unread != pastLimit.Unread {
 			t.Fatalf("BuildAcross = %+v, want only the unread result", got)
 		}
 	})
@@ -385,7 +398,7 @@ func TestLoadCandidateLimit(t *testing.T) {
 		}
 	})
 	t.Run("an order across projects is checked before the database read", func(t *testing.T) {
-		loaded, err := LoadAcross(t.Context(), nil, make([]string, MaxCandidates+1), nil)
+		loaded, err := LoadAcross(t.Context(), nil, make([]string, MaxCandidates+1), Readable{})
 		if !errors.Is(err, ErrTooManyCandidates) || loaded.Unread != nil {
 			t.Fatalf("LoadAcross: unread = %+v, error = %v, want caller error", loaded.Unread, err)
 		}
@@ -398,15 +411,6 @@ func assertUnread(t *testing.T, answer Answer, code string) {
 		answer.Setting != "" || answer.Bands != nil || answer.First != "" || answer.Holders != nil || answer.ReadSet.Issues != nil || answer.ReadSet.Projects != nil || answer.HiddenInputs {
 		t.Fatalf("answer = %+v, unread = %+v, want only unread %q", answer, answer.Unread, code)
 	}
-}
-
-func mustJSON(t *testing.T, value any) []byte {
-	t.Helper()
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return encoded
 }
 
 func seed(t *testing.T, db *store.Store, statement string, args ...any) {
