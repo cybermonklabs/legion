@@ -1464,8 +1464,9 @@ func (s *Service) commitConsuming(ctx context.Context, tx pgx.Tx, captures []roo
 // Discard drops what a transaction that did not commit left behind: its queued writes and the
 // steps registered to follow them (AfterWrites), which never ran, its live writes, which no room
 // ever saw, and the rooms its rebuilds held. A version it wrote marked nothing it read, so its
-// authors stay where they were. After Commit only the read-backs and the queued versions (latest)
-// are left to drop. Every caller defers it, so it is where the request's use of the ledger ends.
+// authors stay where they were. After Commit only the read-backs, the queued versions (latest),
+// the seeds and the pending documents' excerpts are left to drop. Every caller defers it, so it
+// is where the request's use of the ledger ends.
 func (l *Ledger) Discard() {
 	l.sealed = true
 	l.queue = nil
@@ -1487,6 +1488,11 @@ func (l *Ledger) Discard() {
 	// seals the ledger, when the table holds them, and each holds its version's whole markdown,
 	// which the same pooled context would keep.
 	l.latest = nil
+	// The seeds (seeded) and the pending documents' excerpt records are read only until the commit
+	// credits the rooms (creditRooms), and the same pooled context would keep them: the seeds hold
+	// each seeded tree with its prepared mention scan and block texts, the excerpts the prior
+	// excerpt rows.
+	l.seeds = nil
 	l.excerpts = nil
 	l.endRebuilds()
 }

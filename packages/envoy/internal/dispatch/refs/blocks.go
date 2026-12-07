@@ -289,8 +289,8 @@ type VersionBlocks struct {
 	Located    []text.Located
 	Pointers   []Pointer
 	Origins    text.Origins
-	// Texts is the pure block-text work prepared from this same markdown, blocks and origins
-	// before a create takes its locks; nil makes the ordinary index compute it as before.
+	// Texts is the text-only block work PrepareBlockTexts prepared from this same markdown,
+	// blocks and origins; nil makes PlanBlocks compute it.
 	Texts *PreparedBlockTexts
 	// DeferredLinkStamp dates new links' feed position to the settlement event, not the
 	// version event or a document mention they inherit their time from.
@@ -858,8 +858,8 @@ func (b BlockIndexing) CitedBy(referenced map[Target][]Target, indexes map[strin
 	}
 	var cited map[Target]struct{}
 	hold := func(target Target) {
-		if target.Kind != "block" || len(target.ID) <= len(b.refKey) ||
-			target.ID[len(b.refKey)] != '#' || !strings.HasPrefix(target.ID, b.refKey) {
+		rest, ours := strings.CutPrefix(target.ID, b.refKey)
+		if target.Kind != "block" || !ours || !strings.HasPrefix(rest, "#") {
 			return
 		}
 		if cited == nil {
@@ -885,7 +885,6 @@ func (b BlockIndexing) CitedBy(referenced map[Target][]Target, indexes map[strin
 		target := Target{Kind: "block", ID: blockNodeAddress(b.refKey, id)}
 		if _, found := cited[target]; found {
 			changed = append(changed, target)
-			delete(cited, target)
 		}
 	}
 	return changed

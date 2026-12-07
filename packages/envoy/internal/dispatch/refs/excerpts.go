@@ -349,8 +349,7 @@ func (i ExcerptIndex) Replaced(version int, held []Target, excerpts map[Target]m
 				}
 				row = storedReferenceExcerpt{version: stamp}
 				if found {
-					stored := cut
-					row.block, row.text = &stored.BlockID, &stored.Text
+					row.block, row.text = &cut.BlockID, &cut.Text
 				}
 			}
 		}

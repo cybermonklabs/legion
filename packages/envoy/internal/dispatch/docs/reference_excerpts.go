@@ -481,7 +481,7 @@ func (s *Service) indexDeferredVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, versionMentions(reader, markdown, rendered), decisions.Moved(), nil, false)
+	changes, err := replaceVersionRefs(ctx, tx, artifactID, version, versionAt, versionMentions(reader, markdown, preparedReferences(rendered, markdown, s.origins)), decisions.Moved(), nil, false)
 	return changes, decisions.Stated(), err
 }
 
@@ -576,7 +576,8 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 		return model.ReferenceChanges{}, graphstore.Uncaused{}, err
 	}
 	reader := refs.NewReader(ctx, tx, record.Writer, "artifact", artifactID, s.origins)
-	located := versionMentions(reader, markdown, rendered)
+	seed := preparedReferences(rendered, markdown, s.origins)
+	located := versionMentions(reader, markdown, seed)
 	rendered.tree = versionTree(s.logger, artifactID, markdown, blocks, rendered.tree)
 	pointers := blockPointers(blocks, rendered)
 	facts, err := refs.DecisionFacts(ctx, tx, artifactID, record, blocks, rendered.tree, pointers, typedSources(ctx, tx, artifactID, rendered.tree, settled))
@@ -587,7 +588,7 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	// indexing dates a block's mention from the document's refs row for its target, which a
 	// surviving target already holds and a new one gets with this same time.
 	var texts *refs.PreparedBlockTexts
-	if seed := preparedReferences(rendered, markdown, s.origins); seed != nil {
+	if seed != nil {
 		texts = seed.texts
 	}
 	moved, indexBlocks, stated, won, err := planBlockIndex(ctx, tx, s.markingRule, refs.VersionBlocks{
@@ -607,17 +608,17 @@ func (s *Service) indexRenderedVersion(ctx context.Context, tx pgx.Tx, artifactI
 	return changes, stated, err
 }
 
-// versionMentions resolves a prepared seed's scan under this transaction's existing locks, where
-// that scan is the reader's own (preparedReferences). Every other version keeps the ordinary
-// reader's scan and database resolution.
-func versionMentions(reader *refs.Reader, markdown string, rendered renderedTree) []text.Located {
-	if seed := preparedReferences(rendered, markdown, reader.Origins()); seed != nil {
+// versionMentions resolves a prepared seed's scan of markdown under this transaction's existing
+// locks, where the caller found one that is the reader's own (preparedReferences). A nil seed
+// keeps the ordinary reader's scan and database resolution.
+func versionMentions(reader *refs.Reader, markdown string, seed *seedRenderingMetadata) []text.Located {
+	if seed != nil {
 		return reader.ResolveMentions(seed.mentions)
 	}
 	return reader.Mentions(markdown)
 }
 
-// preparedReferences is the seed's prepared mention scan and block cuts where they were cut from
+// preparedReferences is the seed's prepared mention scan and any block cuts where they were cut from
 // markdown under origins, the list the indexing service reads with. A seed prepared under any
 // other list answers nil, and the index scans and cuts the text itself.
 func preparedReferences(rendered renderedTree, markdown string, origins text.Origins) *seedRenderingMetadata {
@@ -729,16 +730,12 @@ func replaceVersionRefs(ctx context.Context, tx pgx.Tx, artifactID string, versi
 		var recorded []refs.Target
 		if pending {
 			recorded = heldExcerpts.Moved(version, replacement.Held(), excerpts)
-		} else {
-			var err error
-			if recorded, err = refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts); err != nil {
-				return model.ReferenceChanges{}, err
-			}
+		} else if recorded, err = refs.ExcerptsMoved(ctx, tx, artifactID, version, replacement.Held(), excerpts); err != nil {
+			return model.ReferenceChanges{}, err
 		}
 		counted = append(counted, recorded...)
 		writeExcerpts = func(b *store.WriteBatch) { refs.QueueRecordExcerpts(b, artifactID, version, excerpts) }
 	} else {
-		var err error
 		byRow, err = fleetOwesExcerptsByRow(ctx, tx)
 		if err != nil {
 			return model.ReferenceChanges{}, err
@@ -813,10 +810,7 @@ func planBlockIndex(ctx context.Context, tx pgx.Tx, rule int, version refs.Versi
 	if err := indexing.KeepRespelled(ctx, tx); err != nil {
 		return nil, nil, graphstore.Uncaused{}, false, err
 	}
-	// Both pending producers mint a UUID in this running transaction: createIssueFrom's
-	// owner-lock-and-number statement (api/issue_create.go), and QueueNewArtifact's
-	// select gen_random_uuid()::text (new_document.go). Stored rows cannot predate that UUID;
-	// later plans must still see every citation in this transaction's already queued records.
+	// Later plans of a pending artifact (RegisterPendingArtifact) see every citation the transaction queued.
 	var cited []refs.Target
 	ledger := queueFor(ctx, tx)
 	_, pending := pendingArtifact(ctx, version.ArtifactID)

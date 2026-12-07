@@ -877,7 +877,6 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			}
 
 			// Editing an uncited paragraph must preserve the served excerpt and its feed stamp.
-			// Judge the resulting row and both feeds, not the implementation's UPDATE count.
 			edited := editDocument(t, handler, doc.ID, map[string]any{
 				"ops":     []map[string]any{{"op": "replace", "find": "Uncited paragraph one.", "with": "Uncited paragraph two."}},
 				"summary": "Edit uncited paragraph",
@@ -892,13 +891,13 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			if got := requireIndexSettlementStream(t, database, doc.ID, &holder.Key, nil); got != stamp {
 				t.Fatalf("uncited edit replaced settlement event %d with %d", stamp, got)
 			}
-			requireNewBlockMentions(t, feeds, documentRef, stamp)
-			for _, feed := range feeds {
-				if edges := feed.read(feed.cursor); len(edges) == 1 && (edges[0].Excerpt == nil || edges[0].Excerpt.Text != citedLine) {
+			for position, edges := range requireNewBlockMentions(t, feeds, documentRef, stamp) {
+				feed := feeds[position]
+				if len(edges) == 1 && (edges[0].Excerpt == nil || edges[0].Excerpt.Text != citedLine) {
 					t.Errorf("%s unchanged mention excerpt = %+v, want %q", feed.path, edges[0].Excerpt, citedLine)
 				}
-				if edges := feed.read(stamp); len(edges) != 0 {
-					t.Errorf("%s after settlement cursor %d returned %+v, want no unchanged mention replayed", feed.path, stamp, edges)
+				if replayed := feed.read(stamp); len(replayed) != 0 {
+					t.Errorf("%s after settlement cursor %d returned %+v, want no unchanged mention replayed", feed.path, stamp, replayed)
 				}
 			}
 			fresh := readExcerptFreshness(t, database, doc.ID)

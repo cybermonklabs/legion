@@ -218,14 +218,18 @@ func mentionFeeds(t *testing.T, handler http.Handler, target, comment string, ol
 }
 
 // requireNewBlockMentions fails unless each feed, read past its cursor, answers exactly one block
-// mention from document, stamped with the settlement event stamp.
-func requireNewBlockMentions(t *testing.T, feeds []mentionFeed, document string, stamp int64) {
+// mention from document, stamped with the settlement event stamp. It answers the edges each feed
+// read, in feeds' order.
+func requireNewBlockMentions(t *testing.T, feeds []mentionFeed, document string, stamp int64) [][]model.GraphEdge {
 	t.Helper()
-	for _, feed := range feeds {
+	read := make([][]model.GraphEdge, len(feeds))
+	for position, feed := range feeds {
 		edges := feed.read(feed.cursor)
+		read[position] = edges
 		if len(edges) != 1 || edges[0].Kind != "mentions" || edges[0].Node.Kind != "block" || edges[0].Node.Document != document ||
 			edges[0].SourceSeq == nil || *edges[0].SourceSeq != stamp || stamp <= feed.cursor {
 			t.Errorf("%s after cursor %d = %+v; want one block mention from %s stamped with settlement event %d", feed.path, feed.cursor, edges, document, stamp)
 		}
 	}
+	return read
 }

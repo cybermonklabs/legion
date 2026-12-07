@@ -29,8 +29,9 @@ Later indexing sees the ledger's queued blocks, links, stand, reference targets 
 The block-parent comparison stays a read under the lock: it is keyed by the reference address, which an earlier document could have held (`heldBlockParentDifferences`).
 An upload or edit of an existing document, and settlement, has no pending registration and keeps those stored-state reads.
 
-The create prepares the mention scan and the indexable blocks' hashes and excerpt cuts before any create lock (`docs.PrepareSeed`, `PrepareBlockTexts`).
+The create prepares the mention scan and, for a spec of 2,000 blocks or fewer, the indexable blocks' hashes and excerpt cuts before any create lock (`docs.PrepareSeed`, `PrepareBlockTexts`); a new-document upload prepares them inside its transaction.
 They use the server's static origins for dashboard URLs.
+Each mentioned target's excerpt is still cut under the lock (`refs.MentionExcerpts`).
 `Reader.ResolveMentions` still resolves the prepared candidates in the indexing transaction, and `PlanBlocks` consumes the prepared block text through its ordinary plan.
 Every other version keeps that plan's existing text work.
 An ask repair that changes the seed refreshes the prepared products before they are consumed.

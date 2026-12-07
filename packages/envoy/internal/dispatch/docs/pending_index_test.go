@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -67,6 +69,9 @@ func TestOnlyAPendingArtifactSkipsTheSixPriorIndexReads(t *testing.T) {
 				t.Fatal(err)
 			}
 			statements := trace.Statements()[before:]
+			sent := func(fragment string) bool {
+				return slices.ContainsFunc(statements, func(sql string) bool { return strings.Contains(oneLineSQL(sql), fragment) })
+			}
 			for _, read := range []struct{ name, sql string }{
 				{"stored blocks", "select b.block_id, b.text_sha256"},
 				{"block references", "from block_refs where artifact_id = $1"},
@@ -75,14 +80,11 @@ func TestOnlyAPendingArtifactSkipsTheSixPriorIndexReads(t *testing.T) {
 				{"held targets", "select to_kind, to_id from refs where from_kind = $1"},
 				{"moved excerpts", "select r.to_kind, r.to_id, r.excerpt_version"},
 			} {
-				found := slices.ContainsFunc(statements, func(sql string) bool {
-					return strings.Contains(strings.Join(strings.Fields(sql), " "), read.sql)
-				})
-				if found == row.pending {
+				if found := sent(read.sql); found == row.pending {
 					t.Errorf("%s read sent = %t, pending = %t; only a pending UUID proves its stored state empty\n%s", read.name, found, row.pending, strings.Join(statements, "\n"))
 				}
 			}
-			if !slices.ContainsFunc(statements, func(sql string) bool { return strings.Contains(sql, "select block.ordinality") }) {
+			if !sent("select block.ordinality") {
 				t.Fatal("the address-keyed block-parent comparison did not run")
 			}
 		})
@@ -164,16 +166,8 @@ func TestAPendingArtifactsSecondIndexKeepsTheFirstPlansState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var blocks []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			t.Fatal(err)
-		}
-		blocks = append(blocks, id)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	blocks, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		t.Fatal(err)
 	}
 	// The requirement's paragraph has a generated id too; the dropped requirement must be gone,
@@ -194,16 +188,12 @@ func TestAPendingArtifactsSecondIndexKeepsTheFirstPlansState(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		var targets []refs.Target
-		for rows.Next() {
+		targets, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (refs.Target, error) {
 			var target refs.Target
-			if err := rows.Scan(&target.Kind, &target.ID); err != nil {
-				t.Fatal(err)
-			}
-			targets = append(targets, target)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
+			err := row.Scan(&target.Kind, &target.ID)
+			return target, err
+		})
+		if err != nil {
 			t.Fatal(err)
 		}
 		want := []refs.Target{{Kind: "artifact", ID: refKey}, {Kind: "issue", ID: "DOC-1"}}

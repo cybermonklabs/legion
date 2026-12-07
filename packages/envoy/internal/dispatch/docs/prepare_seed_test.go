@@ -197,7 +197,8 @@ func TestStoreRepairsWritesAnOpenedAsksBlockIntoTheSeed(t *testing.T) {
 				before.rendered.seed.stamp.Token == nil || *wantStamp.Token != *before.rendered.seed.stamp.Token {
 				t.Fatalf("repaired seed stamp = %+v (%v), want the repaired tree's stamp and unchanged content token", seed.rendered.seed.stamp, err)
 			}
-			mentions := versionMentions(refs.NewReader(t.Context(), nil, model.Actor{}, "artifact", "", testOrigins), seed.rendered.markdown, seed.rendered)
+			mentions := versionMentions(refs.NewReader(t.Context(), nil, model.Actor{}, "artifact", "", testOrigins), seed.rendered.markdown,
+				preparedReferences(seed.rendered, seed.rendered.markdown, testOrigins))
 			wantMentions, _ := text.PrepareMentions(seed.rendered.markdown, testOrigins).Resolve(nil)
 			beforeMentions, _ := before.rendered.seed.mentions.Resolve(nil)
 			if len(mentions) != 1 || !reflect.DeepEqual(mentions, wantMentions) || mentions[0].Offset == beforeMentions[0].Offset {
@@ -225,7 +226,7 @@ func TestPrepareSeedKeepsDashboardMentionsAtEveryServerOrigin(t *testing.T) {
 				t.Fatal(err)
 			}
 			reader := refs.NewReader(t.Context(), nil, model.Actor{}, "artifact", "", row.origins)
-			located := versionMentions(reader, seed.rendered.markdown, seed.rendered)
+			located := versionMentions(reader, seed.rendered.markdown, preparedReferences(seed.rendered, seed.rendered.markdown, row.origins))
 			var issues []text.Located
 			for _, mention := range located {
 				if mention.Ref.Kind == "issue" {

@@ -9,9 +9,9 @@ The live document surface: the collaborative websocket room, where ygo returns a
 `PrepareSeed` prepares a new document without its address or a transaction (`mutation.go`).
 It parses and renders the Markdown and checks the ask content, document limits and CI-check rules that depend on text alone.
 It encodes the first Yjs update and checks its item limit.
-The prepared value holds the read-back tree, task count, render stamp, block pointers, the lists of pointers and CI checks that still need validation, the pure mention scan and the indexable blocks' hashes and excerpt cuts.
-`PrepareSeed` takes the caller's origins for dashboard URLs; mention resolution still reads the database under the create's existing locks (`refs.Reader.ResolveMentions`).
-The index reuses the prepared scan, hashes and cuts only where the seed's origins equal the indexing service's (`preparedReferences`, `text.Origins.Equal`), and otherwise scans and cuts the text itself.
+The prepared value holds the read-back tree, task count, render stamp, block pointers, the lists of pointers and CI checks that still need validation, the pure mention scan and, for a document of 2,000 blocks or fewer, the indexable blocks' hashes and excerpt cuts.
+`PrepareSeed` takes the caller's origins for dashboard URLs; mention resolution still reads the database under the create's existing locks (`refs.Reader.ResolveMentions`), and each mentioned target's excerpt is still cut there (`refs.MentionExcerpts`).
+The index reuses the prepared scan, hashes and cuts only where the seed's markdown is the version's and the seed's origins equal the indexing service's (`preparedReferences`, `text.Origins.Equal`), and otherwise scans and cuts the text itself.
 A rolling-build ask repair that changes the seed's rendering or offsets refreshes the mention scan, hashes and excerpt cuts too (`PreparedSeed.storeRepairs`).
 In the create transaction, `SeedText` checks pointer targets and stored CI results at the pending address and queues the prepared update through `AppendUpdateTx`.
 It records the prepared rendering and read-back on the ledger for the first version.

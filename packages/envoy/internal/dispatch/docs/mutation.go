@@ -857,8 +857,8 @@ func prepareSeed(markdown string, origins text.Origins, maxItems int) (PreparedS
 		return PreparedSeed{}, fmt.Errorf("seed live document: %w", err)
 	}
 	stamp, err := stampTree(read.Tree)
-	rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: err, pointers: pmdoc.BlockPointers(read.Tree)}
-	rendered.prepareReferences(origins)
+	rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: err, pointers: pmdoc.BlockPointers(read.Tree), origins: origins}
+	rendered.prepareReferences()
 	introduced := pmdoc.IntroducedBlockPointers(rendered.tree, nil)
 	blockTypes := introducedBlockTypes(introduced, rendered.offsets)
 	// One walk of the rendered blocks, before any lock, says whether the typed-node pass has work,
@@ -922,7 +922,7 @@ func (seed *PreparedSeed) storeRepairs(r *settlementReconciliation) error {
 	stamp, stampErr := stampTree(seed.readBack.Tree)
 	seed.rendered.markdown, seed.rendered.offsets = markdown, offsets
 	seed.rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: stampErr, pointers: seed.rendered.seed.pointers, origins: seed.rendered.seed.origins}
-	seed.rendered.prepareReferences(seed.rendered.seed.origins)
+	seed.rendered.prepareReferences()
 	seed.update = update
 	return nil
 }
@@ -3243,12 +3243,17 @@ type seedRenderingMetadata struct {
 	texts    *refs.PreparedBlockTexts
 }
 
-// prepareReferences refreshes the pure reference work for this exact seed rendering. Repairs
-// can change both markdown and offsets, so they call it again rather than keep the original cuts.
-func (rendered *renderedTree) prepareReferences(origins text.Origins) {
-	rendered.seed.origins = origins
+// prepareReferences refreshes the pure reference work for this exact seed rendering, under the
+// seed's origins. Repairs can change both markdown and offsets, so they call it again rather than
+// keep the original cuts.
+func (rendered *renderedTree) prepareReferences() {
+	origins := rendered.seed.origins
 	rendered.seed.mentions = text.PrepareMentions(rendered.markdown, origins)
-	rendered.seed.texts = refs.PrepareBlockTexts(rendered.markdown, offsetBlocks(rendered.offsets), origins)
+	// Past the default bound the write defers the blocks (indexDeferredVersion reads only the
+	// mentions); nil texts make planBlockTexts cut them itself under any other bound.
+	if len(rendered.offsets) <= deferBlockIndexBlocks {
+		rendered.seed.texts = refs.PrepareBlockTexts(rendered.markdown, offsetBlocks(rendered.offsets), origins)
+	}
 }
 
 // writeVersionTx is the only path that changes the durable version protocol:
