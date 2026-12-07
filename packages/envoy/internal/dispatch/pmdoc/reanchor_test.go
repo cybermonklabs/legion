@@ -90,7 +90,7 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 		if !ok {
 			t.Fatalf("%s: mark %d (%s) is not in the tree it was placed in", name, index, ref.Type)
 		}
-		anchors[index] = anchor{quote: match.Quote, near: match.Range.From, mark: Mark{Type: ref.Type, Attrs: cloneAttrs(match.Attrs)}}
+		anchors[index] = anchor{quote: match.Quote, near: match.Range.From, mark: Mark{Type: ref.Type, Attrs: cloneMarkAttrs(match.Attrs)}}
 		if index%3 == 0 {
 			// The anchors' positions are the target's too until it is edited: marks take none.
 			if block := textblockAt(target, match.Range.From); block != nil {
@@ -376,8 +376,8 @@ func TestQuoteFinderAnswersLikeFindQuote(t *testing.T) {
 // checks pass.
 func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
 	t.Parallel()
-	comment := Mark{Type: "proofComment", Attrs: Attrs{"id": "c1", "by": "user:alice"}}
-	nested := Attrs{"id": "c1", "nested": crafted.NestedValue(expectedMaxMarkAttrNesting + 1)}
+	comment := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}}
+	nested := MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1")}, carried: carriedAttrs{"nested": crafted.NestedValue(expectedMaxMarkAttrNesting + 1)}}
 	// misaligned writes a paragraph "abc" ending in a hard break that holds text, which
 	// yTextRanges refuses, and returns the hard break.
 	misaligned := func(t *testing.T) (*crdt.Doc, *crdt.YXmlFragment, *crdt.YXmlElement) {
@@ -466,7 +466,7 @@ func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		ask := Mark{Type: "dispatchAsk", Attrs: Attrs{"id": "q1"}}
+		ask := Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("q1")}}}
 		writer := NewMarkWriter(frag)
 		doc.Transact(func(txn *crdt.Transaction) {
 			checkSame(t, "a mark the code block does not allow", writer.Mark(txn, code, ask), MarkRange(txn, frag, code, ask), "not allowed in a code block")

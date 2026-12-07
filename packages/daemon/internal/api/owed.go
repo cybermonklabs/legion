@@ -120,7 +120,7 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	if look := c.ServingCheck(); look.Look > 0 {
 		openedAt = &look.OpenedAt
 	}
-	position, err := s.handoffPosition(r.Context(), c.Issue, c.Token, openedAt)
+	position, err := s.handoffPosition(r.Context(), c.Issue, c.Role, c.Token, openedAt)
 	if err != nil {
 		s.logRequestFailure(r, err, "api: the record of a claim's issue could not be read for what it owes", "claim", req.ClaimToken)
 		s.refuse(w, r, http.StatusInternalServerError, "read the issue record: "+err.Error())
@@ -171,6 +171,15 @@ func (s *server) owningArchitect(ctx context.Context, issue record.Issue) (claim
 // (HANDOFF_NOT_CURRENT_PHASE). The other way does not hold, and it is not wanted: the route also
 // records a completion that arrives after the daemon moved the issue out of the role's phase
 // (workflow's leftItsPhase), and a phase the daemon ended is not reminded (R8).
+//
+// Where the role's row runs a step of the plan, the role's phase is owed only by the claim that
+// works the step (completionPosition's stepClaim, record.WorkerClaim read in the transaction that
+// reads the row), the one rule the completion route refuses a report by (workflow's
+// HANDOFF_NOT_THE_STEPS_WORKER). Two claims of one issue can hold one role (record.WorkerClaim),
+// and the row's entry and completion are the step worker's: the other
+// claim of the role owes nothing of the phase, since the completion route refuses its report of
+// the step and the daemon sends it none of the step's work. A row that runs no step names no
+// worker, and a claim of the role is judged by its role, as the completion route judges it.
 //
 // The record decides, and not what the claim was handed or remembers. The pending delivery is a
 // copy of the workflow's decision taken when the task was queued, and the process's memory of its
@@ -278,7 +287,8 @@ func owedBy(c supervise.Claim, position completionPosition, owner claim.Token) O
 		}
 	}
 	works := issue.RunsAt(issue.Phase, c.Role)
-	if position.lingers || !works {
+	notTheStepsWorker := position.stepClaim != "" && c.Token != "" && c.Token != position.stepClaim
+	if position.lingers || !works || notTheStepsWorker {
 		return nothing
 	}
 	serving, entry, _ := claimServes(c, *issue)

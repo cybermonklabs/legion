@@ -11,7 +11,7 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 	text, paragraph, document := synthText, synthParagraph, synthDoc
 	prose := func(value string) *Node { return document(paragraph(text(value))) }
 	link := func(url string) *Node {
-		return text(url, Mark{Type: "link", Attrs: Attrs{"href": url, "title": nil}})
+		return text(url, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(url), Title: Null[string]()}}})
 	}
 
 	// Each fragment is either Markdown syntax with no live character, or one string of
@@ -31,14 +31,14 @@ func TestRenderWithSourcesNamesTheBytesOfEachWrittenCharacter(t *testing.T) {
 	}
 
 	plain := paragraph(text("p"), text("lain", writtenCommentMark("c1")))
-	plain.Attrs = Attrs{BlockIDAttr: "plain"}
+	plain.SetID("plain")
 	table := &Node{Type: "table", Children: []*Node{
 		{Type: "table_header_row", Children: []*Node{{Type: "table_header", Children: []*Node{paragraph(text("h"))}}}},
 		{Type: "table_row", Children: []*Node{{Type: "table_cell", Children: []*Node{paragraph(text("a|b"))}}}},
 	}}
 	code := &Node{Type: "code_block", Children: []*Node{text("a\r\nb")}}
-	heading := &Node{Type: "heading", Attrs: Attrs{"level": 2}, Children: []*Node{text("Heading")}}
-	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}}
+	heading := &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: []*Node{text("Heading")}}
+	hardBreak := &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}}
 	strong, emphasis := Mark{Type: "strong"}, Mark{Type: "emphasis"}
 	unreadable, err := Parse(unreadableRun + "lorem ipsum\n")
 	if err != nil {
@@ -184,7 +184,10 @@ func TestRenderWithSourcesKeepsSegmentOrigins(t *testing.T) {
 	// The list item has an empty first paragraph the renderer skips, and the
 	// table span adds cells the live tree does not hold. Neither changes the
 	// source positions requested here.
-	doc.Children[1].Children[0].Children[0].Attrs["colspan"] = 2
+	cell := doc.Children[1].Children[0].Children[0]
+	spanned, _ := cell.Attrs.Core.(TableCellAttrs)
+	spanned.Colspan = Some(2.0)
+	cell.Attrs.Core = spanned
 	shared := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "same"}}}
 	doc.Children = append(doc.Children, shared, &Node{Type: "paragraph", Children: []*Node{
 		{Type: "text", Text: "x"},

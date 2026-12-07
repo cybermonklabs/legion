@@ -421,8 +421,8 @@ func TestAFollowerTakesNoMarkCredit(t *testing.T) {
 	service, artifactID, age, routes := newUnrecordedMarkSocketService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
 	marks := map[string]string{"bob": "bare", "user:bob": "reference"}
-	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", pmdoc.Attrs{"id": marks["bob"], "by": "bob"})
-	browserMarkWithAttrs(t, service, artifactID, "proofComment", "brown", pmdoc.Attrs{"id": marks["user:bob"], "by": "user:bob"})
+	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(marks["bob"]), By: pmdoc.Some("bob")}})
+	browserMarkWithAttrs(t, service, artifactID, "proofComment", "brown", pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(marks["user:bob"]), By: pmdoc.Some("user:bob")}})
 	joinFollower(t, routes.URL, artifactID, "bob")
 	awaitRegistered(t, service, 1, "bob's follower to be registered on the room")
 
@@ -453,7 +453,7 @@ func TestAFollowerKeepsNoDepartedComposerPresent(t *testing.T) {
 	t.Parallel()
 	service, artifactID, age, routes := newUnrecordedMarkSocketService(t)
 	seedServiceText(t, service, artifactID, "The quick brown fox")
-	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", pmdoc.Attrs{"id": "composing", "by": "bob"})
+	browserMarkWithAttrs(t, service, artifactID, "proofComment", "quick", pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some("composing"), By: pmdoc.Some("bob")}})
 	editor := connectBrowser(t, routes.URL, artifactID, "bob")
 	joinFollower(t, routes.URL, artifactID, "bob")
 	awaitRegistered(t, service, 2, "bob's editor and his follower to be registered on the room")

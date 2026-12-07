@@ -688,7 +688,7 @@ func referencedLabels(nodes []*Node) []string {
 		if node.Type != "footnote_reference" {
 			continue
 		}
-		if label, ok := node.Attrs["label"].(string); ok && !slices.Contains(labels, label) {
+		if label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get(); ok && !slices.Contains(labels, label) {
 			labels = append(labels, label)
 		}
 	}
@@ -813,7 +813,7 @@ func readAlone(block *Node) *Node {
 	case "frontmatter":
 		return &Node{Type: "doc", Children: []*Node{block}}
 	case "footnote_definition":
-		reference := &Node{Type: "footnote_reference", Attrs: Attrs{"label": block.Attrs["label"]}}
+		reference := &Node{Type: "footnote_reference", Attrs: Attrs{Core: attrsOf[FootnoteAttrs](block.Attrs.Core)}}
 		return &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Children: []*Node{reference}}, block}}
 	default:
 		lead := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "Before."}}}
@@ -994,9 +994,9 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		}
 		return &Node{Type: blockType(current), Children: children}, nil
 	case *ast.Paragraph, *ast.TextBlock:
-		return parseTextblock(node, source, footnotes, "paragraph", nil, sources)
+		return parseTextblock(node, source, footnotes, "paragraph", Attrs{}, sources)
 	case *ast.Heading:
-		return parseTextblock(current, source, footnotes, "heading", Attrs{"level": current.Level, "id": ""}, sources)
+		return parseTextblock(current, source, footnotes, "heading", Attrs{Core: HeadingAttrs{Level: Some(float64(current.Level)), ID: Some("")}}, sources)
 	case *ast.Blockquote:
 		children, err := parseBlocks(current, source, footnotes, depth, sources)
 		if err != nil {
@@ -1009,14 +1009,14 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		return parseListItem(current, source, footnotes, depth, sources)
 	case *ast.FencedCodeBlock:
 		language := string(current.Language(source))
-		var value any
+		value := Null[string]()
 		if language != "" {
-			value = language
+			value = Some(language)
 		}
 		text := sources.textRecorder()
 		block := &Node{
 			Type:     blockType(current),
-			Attrs:    Attrs{"language": value},
+			Attrs:    Attrs{Core: CodeBlockAttrs{Language: value}},
 			Children: fencedCodeText(current, source, text),
 		}
 		text.keep(block)
@@ -1025,7 +1025,7 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		text := sources.textRecorder()
 		block := &Node{
 			Type:     blockType(current),
-			Attrs:    Attrs{"language": nil},
+			Attrs:    Attrs{Core: CodeBlockAttrs{Language: Null[string]()}},
 			Children: codeBlockText(current.Lines(), source, text),
 		}
 		text.keep(block)
@@ -1037,7 +1037,7 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		if err != nil {
 			return nil, err
 		}
-		return &Node{Type: blockType(current), Attrs: Attrs{"label": decodeMarkdownText(current.Ref)}, Children: emptyParagraphFirst(children, false)}, nil
+		return &Node{Type: blockType(current), Attrs: Attrs{Core: FootnoteAttrs{Label: Some(decodeMarkdownText(current.Ref))}}, Children: emptyParagraphFirst(children, false)}, nil
 	case *typedDirective:
 		return parseTypedDirective(current, source, footnotes, depth, sources)
 	case *extensionast.Table:
@@ -1051,7 +1051,7 @@ func parseBlock(node ast.Node, source []byte, footnotes map[int]string, depth in
 		}
 		return block, nil
 	case *displayHTML:
-		return &Node{Type: "paragraph", Children: []*Node{{Type: "html", Attrs: Attrs{"value": current.value}}}}, nil
+		return &Node{Type: "paragraph", Children: []*Node{{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(current.value)}}}}}, nil
 	default:
 		// refuseBlocks refuses every block outside convertedBlocks before conversion starts.
 		panic(fmt.Sprintf("conversion reached a %s block, which refuseBlocks passed and parseBlock does not convert (convertedBlocks)", node.Kind()))
@@ -1144,12 +1144,9 @@ func opensWithAParagraph(name string) bool {
 
 func parseList(list *ast.List, source []byte, footnotes map[int]string, depth int, sources *displaySourceReader) (*Node, error) {
 	browserSpread, browser := list.Attribute(browserSpreadAttr)
-	attrs := Attrs{"spread": !list.IsTight}
+	spread := Some(!list.IsTight)
 	if browser {
-		attrs["spread"] = browserSpread
-	}
-	if list.IsOrdered() {
-		attrs["order"] = list.Start
+		spread = Some(browserSpread.(bool))
 	}
 	children := make([]*Node, 0, list.ChildCount())
 	for child := list.FirstChild(); child != nil; child = child.NextSibling() {
@@ -1162,29 +1159,36 @@ func parseList(list *ast.List, source []byte, footnotes map[int]string, depth in
 		if err != nil {
 			return nil, err
 		}
+		itemSpread := Some(!list.IsTight && item.ChildCount() > 1)
 		if browser {
-			parsed.Attrs["spread"], _ = item.Attribute(browserSpreadAttr)
-		} else {
-			parsed.Attrs["spread"] = !list.IsTight && item.ChildCount() > 1
-			if parsed.Attrs["spread"] == true {
-				attrs["spread"] = false
+			if value, ok := item.Attribute(browserSpreadAttr); ok {
+				itemSpread = Some(value.(bool))
+			} else {
+				itemSpread = Null[bool]()
 			}
+		} else if itemSpread.Value() {
+			spread = Some(false)
 		}
+		setListSpread(parsed, itemSpread)
 		children = append(children, parsed)
 	}
-	return &Node{Type: blockType(list), Attrs: attrs, Children: children}, nil
+	var core CoreAttrs = BulletListAttrs{Spread: spread}
+	if list.IsOrdered() {
+		core = OrderedListAttrs{Order: Some(float64(list.Start)), Spread: spread}
+	}
+	return &Node{Type: blockType(list), Attrs: Attrs{Core: core}, Children: children}, nil
 }
 
 func parseListItem(item *ast.ListItem, source []byte, footnotes map[int]string, depth int, sources *displaySourceReader) (*Node, error) {
-	attrs := Attrs{"label": "•", "listType": "bullet", "checked": nil, "spread": false}
+	attrs := tightListItemCore
 	if checkbox := taskCheckbox(item); checkbox != nil {
-		attrs["checked"] = checkbox.IsChecked
+		attrs.Checked = Some(checkbox.IsChecked)
 	}
 	children, err := parseBlocks(item, source, footnotes, depth, sources)
 	if err != nil {
 		return nil, err
 	}
-	return &Node{Type: blockType(item), Attrs: attrs, Children: emptyParagraphFirst(children, true)}, nil
+	return &Node{Type: blockType(item), Attrs: Attrs{Core: attrs}, Children: emptyParagraphFirst(children, true)}, nil
 }
 
 // emptyParagraphFirst is a container's blocks as the browser editor's parser reads them: a
@@ -1241,7 +1245,7 @@ func parseTableRow(row ast.Node, header bool, source []byte, footnotes map[int]s
 			// refuseBlocks refuses every block outside convertedBlocks, and goldmark builds a row of cells.
 			panic(fmt.Sprintf("conversion reached a table row holding a %s block, which parseTableRow does not convert", child.Kind()))
 		}
-		paragraph, err := parseTextblock(cell, source, footnotes, "paragraph", nil, sources)
+		paragraph, err := parseTextblock(cell, source, footnotes, "paragraph", Attrs{}, sources)
 		if err != nil {
 			return nil, err
 		}
@@ -1250,13 +1254,13 @@ func parseTableRow(row ast.Node, header bool, source []byte, footnotes map[int]s
 		// of its column, which reads back with the column's alignment. A column its delimiter row
 		// aligns nowhere (`---`) has no alignment, as the browser editor reads it; goldmark names
 		// that "none".
-		var alignment any
+		alignment := Null[string]()
 		if column := columns[index]; column != extensionast.AlignNone {
-			alignment = column.String()
+			alignment = Some(column.String())
 		}
 		children = append(children, &Node{
 			Type:     cellType,
-			Attrs:    Attrs{"colspan": 1, "rowspan": 1, "colwidth": nil, "alignment": alignment},
+			Attrs:    tableCellAttrs(alignment),
 			Children: []*Node{paragraph},
 		})
 	}
@@ -1288,18 +1292,16 @@ func parseImage(image *ast.Image, source []byte, footnotes map[int]string) (*Nod
 		case "text":
 			text.WriteString(child.Text)
 		case "image":
-			nested, _ := child.Attrs["alt"].(string)
-			text.WriteString(nested)
+			text.WriteString(attrsOf[ImageAttrs](child.Attrs.Core).Alt.Value())
 		case "html":
-			value, _ := child.Attrs["value"].(string)
-			text.WriteString(value)
+			text.WriteString(attrsOf[HTMLAttrs](child.Attrs.Core).Value.Value())
 		}
 	}
-	return &Node{Type: "image", Attrs: Attrs{
-		"src":   decodeMarkdownText(image.Destination),
-		"alt":   text.String(),
-		"title": titleOrNil(image.Title),
-	}}, nil
+	return &Node{Type: "image", Attrs: Attrs{Core: ImageAttrs{
+		Src:   Some(decodeMarkdownText(image.Destination)),
+		Alt:   Some(text.String()),
+		Title: titleOrNil(image.Title),
+	}}}, nil
 }
 
 func parseTextblock(parent ast.Node, source []byte, footnotes map[int]string, kind string, attrs Attrs, sources *displaySourceReader) (*Node, error) {
@@ -1384,7 +1386,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			}
 			children = appendTextPiece(children, value, active)
 			if hard {
-				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{"isInline": false}})
+				children = append(children, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(false)}}})
 			}
 			if soft {
 				// A soft break is a space, as CommonMark renders it; the browser editor's
@@ -1403,10 +1405,10 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 		case *ast.Emphasis:
 			var marks []Mark
 			if current.Level >= 2 {
-				marks = append(marks, Mark{Type: "strong", Attrs: Attrs{"marker": "*"}})
+				marks = append(marks, Mark{Type: "strong", Attrs: MarkAttrs{Core: StrongAttrs{Marker: Some("*")}}})
 			}
 			if current.Level%2 == 1 {
-				marks = append(marks, Mark{Type: "emphasis", Attrs: Attrs{"marker": "*"}})
+				marks = append(marks, Mark{Type: "emphasis", Attrs: MarkAttrs{Core: EmphasisAttrs{Marker: Some("*")}}})
 			}
 			content, err := within(current, marks...)
 			if err != nil {
@@ -1427,7 +1429,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			// A destination's escapes and character references are decoded, as the browser editor's
 			// parser decodes them (escapeLinkDestination writes it back).
 			href := decodeMarkdownText(current.Destination)
-			content, err := within(current, Mark{Type: "link", Attrs: Attrs{"href": href, "title": titleOrNil(current.Title)}})
+			content, err := within(current, Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: titleOrNil(current.Title)}}})
 			if err != nil {
 				return nil, nil, err
 			}
@@ -1444,7 +1446,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			// is.
 			label, href := autolinkText(current, source)
 			text.autolink(current, label, source)
-			link := Mark{Type: "link", Attrs: Attrs{"href": href, "title": nil}}
+			link := Mark{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some(href), Title: Null[string]()}}}
 			children = appendTextPiece(children, label, append(withoutMark(slices.Clone(active), "link"), link))
 		case *extensionast.Strikethrough:
 			content, err := within(current, Mark{Type: "strike_through"})
@@ -1480,7 +1482,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 			if definition := decodeMarkdownText([]byte(definitionLabel)); FootnoteLabelKey(decoded) != FootnoteLabelKey(definition) {
 				return nil, nil, fmt.Errorf("%w: footnote reference %q matches its definition %q only as written, before their character references are decoded, which the document's markdown cannot keep", ErrSchema, decoded, definition)
 			}
-			children = append(children, &Node{Type: "footnote_reference", Attrs: Attrs{"label": decoded}})
+			children = append(children, &Node{Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(decoded)}}})
 		case *ast.RawHTML:
 			value := segmentsText(current.Segments, source)
 			// An anchor mark reaches nothing inside an image's label: the label is the alt text,
@@ -1504,7 +1506,7 @@ func parseInlineMarks(parent ast.Node, source []byte, initial []Mark, footnotes 
 					continue
 				}
 			}
-			children = append(children, &Node{Type: "html", Attrs: Attrs{"value": value}})
+			children = append(children, &Node{Type: "html", Attrs: Attrs{Core: HTMLAttrs{Value: Some(value)}}})
 		default:
 			return nil, nil, fmt.Errorf("%w: unsupported markdown inline %s", ErrSchema, child.Kind())
 		}
@@ -1603,11 +1605,11 @@ func joinTexts(nodes []*Node) []*Node {
 	return out
 }
 
-func titleOrNil(title []byte) any {
+func titleOrNil(title []byte) Attr[string] {
 	if len(title) == 0 {
-		return nil
+		return Null[string]()
 	}
-	return decodeMarkdownText(title)
+	return Some(decodeMarkdownText(title))
 }
 
 func parseAnchorMark(value string) (Mark, bool) {
@@ -1619,12 +1621,12 @@ func parseAnchorMark(value string) (Mark, bool) {
 		attrs[match[1]] = match[2]
 	}
 	if kind := attrs["data-proof"]; kind == "comment" {
-		return Mark{Type: "proofComment", Attrs: Attrs{"id": attrs["data-id"], "by": attrs["data-by"]}}, true
+		return Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(attrs["data-id"]), By: Some(attrs["data-by"])}}}, true
 	} else if kind == "suggestion" {
-		return Mark{Type: "proofSuggestion", Attrs: Attrs{"id": attrs["data-id"], "by": attrs["data-by"], "kind": attrs["data-kind"]}}, true
+		return Mark{Type: "proofSuggestion", Attrs: MarkAttrs{Core: SuggestionMarkAttrs{ID: Some(attrs["data-id"]), By: Some(attrs["data-by"]), Kind: Some(attrs["data-kind"])}}}, true
 	}
 	if attrs["data-dispatch"] == "ask" {
-		return Mark{Type: "dispatchAsk", Attrs: Attrs{"id": attrs["data-id"], "by": attrs["data-by"]}}, true
+		return Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(attrs["data-id"]), By: Some(attrs["data-by"])}}}, true
 	}
 	return Mark{}, false
 }

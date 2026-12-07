@@ -29,15 +29,15 @@ type sourceTextAnswer struct {
 
 type sourceTextNode struct {
 	Type    string           `json:"type"`
-	Attrs   pmdoc.Attrs      `json:"attrs,omitempty"`
+	Attrs   map[string]any   `json:"attrs,omitempty"`
 	Text    string           `json:"text,omitempty"`
 	Marks   []sourceTextMark `json:"marks,omitempty"`
 	Content []sourceTextNode `json:"content,omitempty"`
 }
 
 type sourceTextMark struct {
-	Type  string      `json:"type"`
-	Attrs pmdoc.Attrs `json:"attrs"`
+	Type  string         `json:"type"`
+	Attrs map[string]any `json:"attrs"`
 }
 
 // readSourceText is GET /api/v1/artifacts/{id}/text as alice. Where trees, it reads the tree as a
@@ -159,7 +159,7 @@ func sourceLiveIDs(t *testing.T, peer *syncedPeer) []string {
 	}
 	ids := make([]string, len(tree.Children))
 	for i, child := range tree.Children {
-		ids[i], _ = child.Attrs[pmdoc.BlockIDAttr].(string)
+		ids[i] = child.ID()
 		if ids[i] == "" {
 			t.Fatalf("live child %d (%s) has no block ID", i, child.Type)
 		}

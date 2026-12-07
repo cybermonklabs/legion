@@ -87,7 +87,7 @@ func topLevelStampIDs(t *testing.T, tree []byte) (ids []any, held []bool) {
 	}
 	ids, held = make([]any, len(served.Children)), make([]bool, len(served.Children))
 	for i, child := range served.Children {
-		ids[i], held[i] = child.Attrs[BlockIDAttr]
+		ids[i], held[i] = child.Attrs.asMap(child.Type, false)[BlockIDAttr]
 	}
 	return ids, held
 }
@@ -261,8 +261,8 @@ func TestStampTopLevelBlockIDsJSONWritesOtherFormsAsTheDecodedStampOrDeclines(t 
 		// those after it.
 		{name: "a null child", tree: doc(paragraph, "null", paragraph),
 			segments: []AnchorMarkSegment{
-				{Mark: Mark{Type: "proofComment", Attrs: Attrs{"id": "before"}}, Range: RenderSourceRange{From: 0, To: 1, OK: true}},
-				{Mark: Mark{Type: "proofComment", Attrs: Attrs{"id": "after"}}, Range: RenderSourceRange{From: 10, To: 11, OK: true}},
+				{Mark: Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("before")}}}, Range: RenderSourceRange{From: 0, To: 1, OK: true}},
+				{Mark: Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("after")}}}, Range: RenderSourceRange{From: 10, To: 11, OK: true}},
 			},
 			decoded: `{"type":"doc","content":[{"type":"paragraph","attrs":{"blockId":"one"},"content":[{"type":"text","text":"x","marks":[{"type":"proofComment","attrs":{"id":"before"}}]}]},` +
 				`null,{"type":"paragraph","attrs":{"blockId":"three"},"content":[{"type":"text","text":"x"}]}]}`,

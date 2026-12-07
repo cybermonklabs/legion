@@ -279,7 +279,7 @@ func TestTwinsThatShareAnIDTakeNoCommentOnTheFirst(t *testing.T) {
 	peer := r.peer(t)
 	peer.edit(t, func(tree *pmdoc.Node) error {
 		first := tree.Children[0]
-		copy := &pmdoc.Node{Type: first.Type, Attrs: pmdoc.Attrs{pmdoc.BlockIDAttr: firstID}, Children: []*pmdoc.Node{{Type: "text", Text: words}}}
+		copy := &pmdoc.Node{Type: first.Type, Attrs: pmdoc.Attrs{BlockID: pmdoc.Some(firstID)}, Children: []*pmdoc.Node{{Type: "text", Text: words}}}
 		tree.Children = slices.Insert(tree.Children, 1, copy)
 		return nil
 	})
@@ -325,7 +325,7 @@ func TestAParagraphWithNoProvedIDKeepsItsMark(t *testing.T) {
 	second := sourceComment(t, handler, issue.Key, id, "heron")
 	peer.barrier(t)
 	peer.edit(t, func(tree *pmdoc.Node) error {
-		tree.Children[1].Attrs[pmdoc.BlockIDAttr] = tree.Children[0].Attrs[pmdoc.BlockIDAttr]
+		tree.Children[1].SetID(tree.Children[0].ID())
 		return nil
 	})
 	ids := sourceLiveIDs(t, peer)

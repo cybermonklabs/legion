@@ -403,7 +403,7 @@ func parsePlaceFixture(t *testing.T, markdown string, ids ...string) *Node {
 	}
 	// Apply live ids after parse, which otherwise replaces duplicate ids.
 	for index, id := range ids {
-		doc.Children[index].Attrs[BlockIDAttr] = id
+		doc.Children[index].SetID(id)
 	}
 	return doc
 }

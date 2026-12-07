@@ -55,7 +55,7 @@ func currentAnchorMarks(tree *sourceTextNode) map[string]drawnAnchor {
 
 // requireCurrentMark checks every text run that carries the mark, as well as their joined text.
 // A nil expected attribute means the key must be absent, not present with null.
-func requireCurrentMark(t *testing.T, node *sourceTextNode, id string, want drawnAnchor, attrs pmdoc.Attrs) {
+func requireCurrentMark(t *testing.T, node *sourceTextNode, id string, want drawnAnchor, attrs map[string]any) {
 	t.Helper()
 	if got := currentAnchorMarks(node)[id]; got != want {
 		t.Errorf("served mark %q = {%s %q}, want {%s %q}", id, got.kind, got.text, want.kind, want.text)
@@ -113,11 +113,15 @@ func currentAnchoredAsk(t *testing.T, handler http.Handler, issue, artifact, quo
 }
 
 func currentBrowserMark(kind docs.MarkKind, id, suggestionKind string) pmdoc.Mark {
-	attrs := pmdoc.Attrs{"id": id, "by": docs.ActorRef(currentMarkAuthor)}
-	if suggestionKind != "" {
-		attrs["kind"] = suggestionKind
+	by := pmdoc.Some(docs.ActorRef(currentMarkAuthor))
+	if kind == docs.MarkSuggestion {
+		var named pmdoc.Attr[string]
+		if suggestionKind != "" {
+			named = pmdoc.Some(suggestionKind)
+		}
+		return pmdoc.Mark{Type: string(kind), Attrs: pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{ID: pmdoc.Some(id), By: by, Kind: named}}}
 	}
-	return pmdoc.Mark{Type: string(kind), Attrs: attrs}
+	return pmdoc.Mark{Type: string(kind), Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: pmdoc.Some(id), By: by}}}
 }
 
 // currentTextRequest is a GET of a route that serves a document's current text, as alice, with its
@@ -172,7 +176,7 @@ func TestTheTextReadsTreeMarksASuggestion(t *testing.T) {
 	issue := createInteractionIssue(t, handler, "TEST", "Suggestion on one phrase", "A red knot stops to feed.")
 	comment := currentComment(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]any{"quote": currentCell}, new("sanderling"))
 	read := readSourceText(t, handler, issue.PrimaryArtifactID, true, false)
-	requireCurrentMark(t, read.Tree, comment.Anchor.MarkID, drawnAnchor{docs.MarkSuggestion, currentCell}, pmdoc.Attrs{"kind": "replace", "by": "user:alice"})
+	requireCurrentMark(t, read.Tree, comment.Anchor.MarkID, drawnAnchor{docs.MarkSuggestion, currentCell}, map[string]any{"kind": "replace", "by": "user:alice"})
 }
 
 func TestTheTextReadsTreeMarksAnAnchoredAsk(t *testing.T) {
@@ -184,7 +188,7 @@ func TestTheTextReadsTreeMarksAnAnchoredAsk(t *testing.T) {
 		t.Fatalf("anchored ask %s unexpectedly has a margin record", id)
 	}
 	read := readSourceText(t, handler, issue.PrimaryArtifactID, true, false)
-	requireCurrentMark(t, read.Tree, id, drawnAnchor{docs.MarkAsk, currentCell}, pmdoc.Attrs{"by": "user:alice", "createdAt": nil})
+	requireCurrentMark(t, read.Tree, id, drawnAnchor{docs.MarkAsk, currentCell}, map[string]any{"by": "user:alice", "createdAt": nil})
 }
 
 func TestTheTextReadsTreeMarksWordsWrittenWithAnEscape(t *testing.T) {
@@ -224,14 +228,17 @@ func TestTheTextReadsTreeMarksWordsAfterASoftLineBreak(t *testing.T) {
 	peer := connectBrowserPeer(t, documents, issue.PrimaryArtifactID)
 	comment := peerCurrentComment(t, handler, peer, issue.Key, func(tree *pmdoc.Node, mark pmdoc.Mark) {
 		tree.Children[0].Children = []*pmdoc.Node{
-			{Type: "text", Text: "The tide"}, {Type: "hardbreak", Attrs: pmdoc.Attrs{"isInline": true}},
+			{Type: "text", Text: "The tide"}, {Type: "hardbreak", Attrs: pmdoc.Attrs{Core: pmdoc.HardbreakAttrs{IsInline: pmdoc.Some(true)}}},
 			{Type: "text", Text: "turns here", Marks: []pmdoc.Mark{mark}},
 		}
 	})
 	peer.barrier(t)
 	live, err := pmdoc.Read(peer.doc.GetXmlFragment("prosemirror"))
-	if err != nil || len(live.Children[0].Children) != 3 || live.Children[0].Children[1].Type != "hardbreak" || live.Children[0].Children[1].Attrs["isInline"] != true {
+	if err != nil || len(live.Children[0].Children) != 3 || live.Children[0].Children[1].Type != "hardbreak" {
 		t.Fatalf("live document lacks the inline soft break: %#v, %v", live, err)
+	}
+	if hardbreak, _ := live.Children[0].Children[1].Attrs.Core.(pmdoc.HardbreakAttrs); !hardbreak.IsInline.Or(false) {
+		t.Fatalf("live document's hard break is not inline: %#v", live.Children[0].Children[1].Attrs)
 	}
 	read := readSourceText(t, handler, issue.PrimaryArtifactID, true, false)
 	requireSourceMarks(t, read.Tree, map[string]string{comment.Anchor.MarkID: "turns here"})
@@ -469,7 +476,7 @@ func TestTheTextReadsTreeCarriesEachMarksState(t *testing.T) {
 		t.Fatalf("comment projection createdAt=%v: %v", commentTime, err)
 	}
 	open := readSourceText(t, handler, id, true, false)
-	requireCurrentMark(t, open.Tree, commentID, drawnAnchor{docs.MarkComment, currentCell}, pmdoc.Attrs{"resolved": false, "createdAt": commentTime})
+	requireCurrentMark(t, open.Tree, commentID, drawnAnchor{docs.MarkComment, currentCell}, map[string]any{"resolved": false, "createdAt": commentTime})
 	act := func(comment model.Comment, action string) {
 		t.Helper()
 		response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/comments/"+comment.ID+"/"+action, nil, "alice")
@@ -493,7 +500,7 @@ func TestTheTextReadsTreeCarriesEachMarksState(t *testing.T) {
 		row := &pending[i]
 		row.id = uuid.NewString()
 		mark := currentBrowserMark(docs.MarkSuggestion, row.id, row.kind)
-		writeBrowserMark(t, database, documents, id, docs.MarkSpec{Kind: docs.MarkSuggestion, ID: row.id, Attrs: mark.Attrs}, row.quote)
+		writeBrowserMark(t, database, documents, id, docs.MarkSpec{Kind: docs.MarkSuggestion, ID: row.id, Attrs: &mark.Attrs}, row.quote)
 		currentComment(t, handler, issue.Key, id, map[string]any{"mark_id": row.id}, &row.content)
 		func() {
 			tx, err := database.Pool.Begin(t.Context())
@@ -541,7 +548,7 @@ func TestTheTextReadsTreeCarriesEachMarksState(t *testing.T) {
 	settledSourceWork(t, documents)
 	connectBrowserPeer(t, documents, id)
 
-	expected := map[string]pmdoc.Attrs{commentID: {"resolved": true, "createdAt": commentTime}}
+	expected := map[string]map[string]any{commentID: {"resolved": true, "createdAt": commentTime}}
 	for _, row := range pending {
 		projection, found := findMarkProjection(t, database, id, row.id)
 		if !found {
@@ -557,7 +564,7 @@ func TestTheTextReadsTreeCarriesEachMarksState(t *testing.T) {
 		if projection[key] != row.when {
 			t.Errorf("margin record for %s has %s=%v, want %s", row.id, key, projection[key], row.when)
 		}
-		attrs := pmdoc.Attrs{"kind": row.kind, "status": "pending", "createdAt": projection[key], "content": row.content}
+		attrs := map[string]any{"kind": row.kind, "status": "pending", "createdAt": projection[key], "content": row.content}
 		if row.kind == "delete" {
 			attrs["content"] = nil
 		}

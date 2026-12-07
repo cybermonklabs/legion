@@ -297,21 +297,26 @@ func renderValidTextSources(tree pmdoc.ValidDocument, warm bool) (renderedTree, 
 type anchorMarkKey struct{ markType, id, by, kind string }
 
 func anchorKey(mark pmdoc.Mark) anchorMarkKey {
-	id, _ := mark.Attrs["id"].(string)
-	by, _ := mark.Attrs["by"].(string)
-	kind, _ := mark.Attrs["kind"].(string)
-	return anchorMarkKey{mark.Type, id, by, kind}
+	key := anchorMarkKey{markType: mark.Type, id: mark.Attrs.ID().Value(), by: mark.Attrs.By().Value()}
+	if suggestion, ok := mark.Attrs.Core.(pmdoc.SuggestionMarkAttrs); ok {
+		key.kind = suggestion.Kind.Value()
+	}
+	return key
 }
 
 func (key anchorMarkKey) mark() pmdoc.Mark {
-	attrs := pmdoc.Attrs{"id": key.id}
+	id := pmdoc.Some(key.id)
+	var by, kind pmdoc.Attr[string]
 	if key.by != "" {
-		attrs["by"] = key.by
+		by = pmdoc.Some(key.by)
 	}
 	if key.kind != "" {
-		attrs["kind"] = key.kind
+		kind = pmdoc.Some(key.kind)
 	}
-	return pmdoc.Mark{Type: key.markType, Attrs: attrs}
+	if key.markType == "proofSuggestion" {
+		return pmdoc.Mark{Type: key.markType, Attrs: pmdoc.MarkAttrs{Core: pmdoc.SuggestionMarkAttrs{ID: id, By: by, Kind: kind}}}
+	}
+	return pmdoc.Mark{Type: key.markType, Attrs: pmdoc.MarkAttrs{Core: pmdoc.RecordMarkAttrs{ID: id, By: by}}}
 }
 
 func liveAnchorSegments(tree *pmdoc.Node) ([]pmdoc.RenderSourceSegment, []TextAnchorSegment) {
@@ -396,7 +401,7 @@ func readAnchorTimes(doc *crdt.Doc, tree *pmdoc.Node) anchorTimes {
 			if !pmdoc.IsAnchorMark(mark.Type) {
 				continue
 			}
-			id, _ := mark.Attrs["id"].(string)
+			id := mark.Attrs.ID().Value()
 			if _, seen := times[id]; !seen {
 				if times == nil {
 					times, margin = make(anchorTimes), doc.GetMap(marksMapName)
@@ -416,7 +421,7 @@ func (s TextSources) anchorTimes() anchorTimes {
 	times := make(anchorTimes)
 	for _, segment := range s.Anchors {
 		if segment.CreatedAt != nil {
-			id, _ := segment.Mark.Attrs["id"].(string)
+			id := segment.Mark.Attrs.ID().Value()
 			times[id] = segment.CreatedAt
 		}
 	}
@@ -425,7 +430,7 @@ func (s TextSources) anchorTimes() anchorTimes {
 
 func (s TextSources) setTimes(times anchorTimes) {
 	for i := range s.Anchors {
-		id, _ := s.Anchors[i].Mark.Attrs["id"].(string)
+		id := s.Anchors[i].Mark.Attrs.ID().Value()
 		s.Anchors[i].CreatedAt = times[id]
 	}
 }
@@ -436,7 +441,7 @@ func (s TextSources) takeMarginTimes(doc *crdt.Doc) {
 	}
 	margin := doc.GetMap(marksMapName)
 	for i := range s.Anchors {
-		id, _ := s.Anchors[i].Mark.Attrs["id"].(string)
+		id := s.Anchors[i].Mark.Attrs.ID().Value()
 		s.Anchors[i].CreatedAt = markCreationTime(margin, id)
 	}
 }
