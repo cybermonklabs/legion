@@ -61,7 +61,7 @@ func (r *exportRig) actionStalled(what string, owed []string, since time.Time, f
 	evidence := r.stallEvidence(0, since, from, rows)
 	evidence["waited_for"] = what
 	for _, property := range owed {
-		r.x.unknownWith(property, "exporter-action-stalled", "the restarted exporter reaches "+what+" within five minutes", "the restarted exporter did not reach "+what+" within five minutes", evidence)
+		r.x.unknownWith(property, "exporter-action-stalled", "the restarted exporter reaches "+what+" within five minutes", "the restarted exporter did not reach "+what+" before the action or binary-deadline bound", evidence)
 	}
 	r.stop(0, true)
 }
