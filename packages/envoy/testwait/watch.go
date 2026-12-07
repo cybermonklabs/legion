@@ -48,12 +48,16 @@ func (b observedBound) ownWait() string { return "a wait of its own until the en
 // is read during FailNow's cleanup before its wait's frames have unwound. No timer goroutine reads
 // testing.T.Failed: testing deliberately writes its done field without a lock after cleanup. name
 // is its test's, for a give-up of another test to name a bound of this one (endedBounds).
+// afterBody says it was made once its test's body had ended, during the test's cleanups or after
+// its end, when testing has already canceled the test's Context: a goroutine the test left behind
+// can take a bound then, and its cleanup, registered after the end, never runs.
 type watcher struct {
-	mu       sync.Mutex
-	name     string
-	bounds   []observedBound
-	explicit bool
-	ended    bool
+	mu        sync.Mutex
+	name      string
+	afterBody bool
+	bounds    []observedBound
+	explicit  bool
+	ended     bool
 }
 
 var watchers sync.Map
@@ -65,7 +69,10 @@ var watchers sync.Map
 // (endedBounds) and its test's cleanup records, whether the test failed or not.
 func Watch(t testing.TB, bound Bound) {
 	key := watcherKey(t)
-	value, loaded := watchers.LoadOrStore(key, &watcher{name: t.Name()})
+	value, loaded := watchers.Load(key)
+	if !loaded {
+		value, loaded = watchers.LoadOrStore(key, &watcher{name: t.Name(), afterBody: t.Context().Err() != nil})
+	}
 	w := value.(*watcher)
 	if !loaded {
 		t.Cleanup(func() { w.finish(t, key) })
@@ -107,8 +114,13 @@ func endedBounds(now time.Time) *waited {
 
 // endedBound is the longest completed wait among w's deadline bounds that ended by now, or nil. A
 // span ends by itself, not at the binary's deadline, and a bound spent when taken waited nothing.
+// A watcher made after its test's body ended counts none: its bounds are no waits of the test's
+// own, and one made after the test's end would stand for a test still running for ever.
 // Its caller holds w.mu.
 func (w *watcher) endedBound(now time.Time) *waited {
+	if w.afterBody {
+		return nil
+	}
 	var longest *waited
 	for _, b := range w.bounds {
 		if b.Span || !b.started.Before(b.End) || now.Before(b.End) {

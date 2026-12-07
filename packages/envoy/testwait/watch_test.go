@@ -267,3 +267,70 @@ func TestEndedBoundChild(t *testing.T) {
 		t.Error("the next test fails after every bound ended")
 	})
 }
+
+// lateBoundChildEnv marks the child run of TestABoundTakenAfterItsTestEndedIsNoWaitOfARunningTest.
+const lateBoundChildEnv = "TESTWAIT_LATE_BOUND_CHILD"
+
+// A deadline bound that a goroutine takes for its test after that test ended is no wait of a test
+// still running: once it has ended, a later test's spent give-up, the binary's first, names no
+// wait of the ended test, and says no completed give-up is recorded yet.
+func TestABoundTakenAfterItsTestEndedIsNoWaitOfARunningTest(t *testing.T) {
+	deadline, ok := t.Deadline()
+	if !ok {
+		t.Fatal("this row needs the test binary's deadline: run it under a -timeout")
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestLateBoundChild$", "-test.timeout="+(time.Until(deadline)-time.Second).String(), "-test.v")
+	child.Env = append(os.Environ(), lateBoundChildEnv+"=1")
+	var stdout, stderr bytes.Buffer
+	child.Stdout, child.Stderr = &stdout, &stderr
+	err := child.Run()
+	t.Logf("the child's output (%v):\n%s\nits stderr:\n%s", err, &stdout, &stderr)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("the child = %v, want exit status 1 from its spent give-up", err)
+	}
+	if strings.Contains(stdout.String()+stderr.String(), "WARNING: DATA RACE") {
+		t.Fatal("the child reported a data race")
+	}
+	if !strings.Contains(stdout.String(), "forcing fired: the ended test's deadline bound, taken after its test ended, has ended") {
+		t.Fatal("the child logged no line that its forcing fired")
+	}
+	lines := strings.Split(stdout.String(), "\n")
+	at := lineFrom(lines, 0, "testwait: TestLateBoundChild/spent: this give-up is collateral: ")
+	if at < 0 {
+		t.Fatal("the spent give-up printed no collateral line")
+	}
+	if line := lines[at]; strings.Contains(line, "TestLateBoundChild/ended") || !strings.Contains(line, "no completed testwait give-up is recorded yet") {
+		t.Errorf("the spent give-up's collateral line names a wait of the ended test, or any wait: %s", strings.TrimSpace(line))
+	}
+}
+
+// TestLateBoundChild is the child of TestABoundTakenAfterItsTestEndedIsNoWaitOfARunningTest. Its
+// "ended" test starts a goroutine and passes; once the "spent" test has begun, that goroutine takes
+// a deadline bound for the ended test that ends in a millisecond, and "spent", once it has ended,
+// gives up a wait that began after its own end. It runs only when the parent re-executes this
+// binary.
+func TestLateBoundChild(t *testing.T) {
+	if os.Getenv(lateBoundChildEnv) == "" {
+		t.Skip(lateBoundChildEnv + " is not set: this test is the child of TestABoundTakenAfterItsTestEndedIsNoWaitOfARunningTest")
+	}
+	late, taken := make(chan struct{}), make(chan time.Time)
+	t.Run("ended", func(t *testing.T) {
+		go func() {
+			<-late
+			end := time.Now().Add(time.Millisecond)
+			Watch(t, Bound{Function: "EndedTestsDeadline", End: end, EndDescription: "the ended test's deadline"})
+			taken <- end
+		}()
+	})
+	t.Run("spent", func(t *testing.T) {
+		close(late)
+		end := <-taken
+		// A span of real time is this row's subject: the late bound must have ended.
+		<-time.After(time.Until(end) + time.Millisecond)
+		t.Log("forcing fired: the ended test's deadline bound, taken after its test ended, has ended")
+		now := time.Now()
+		Fail(t, "testwait: "+t.Name()+": gave up a wait that began a second after its end",
+			Wait{What: "a fact after its end", Began: now, End: now.Add(-time.Second), Spent: true, EndDescription: "the planted end"})
+	})
+}
