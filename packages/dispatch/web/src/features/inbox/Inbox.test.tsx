@@ -11088,9 +11088,11 @@ test("a reply from a thread's column keeps Reply focused while it sends, keeps i
 // no lost connection. The Inbox holds that refusal with its ask, as it holds a refused press of
 // the same kind, so it outlives the head or card the reader moves away from. It is announced
 // once: by the head or card where Retry was pressed, where that is still drawn when the refusal
-// arrives, else by A's row. Every later display of it is plain text, and Pending changes' row of
-// the write never has an alert role. Each surface runs in two orders: the refusal after the move
-// to ask B (order 1), and before it (order 2).
+// arrives, else by A's head or card drawn again, where the reader came back to A before it
+// arrived, else by A's row. Every later display of it is plain text, and Pending changes' row of
+// the write never has an alert role. Each surface runs in three orders: the refusal after the
+// move to ask B (order 1), before it (order 2), and after the move to B and the return to A
+// (order 3).
 // ----------------------------------------------------------------------------------------
 
 /** What a row reads and sets of the mock that answers the kept write's route (`answerRoute`). */
@@ -11116,6 +11118,9 @@ interface InboxRetrySurface {
   /** Dispatch's refusal of the Retry: its code and its words. */
   readonly code: string;
   readonly words: string;
+  /** What A's head or card says while the Retry of its kept write is out, which a row of order 3
+   *  waits for once the reader has selected A again. */
+  readonly out: string;
   /** Answers the kept write's route. */
   readonly answered: () => KeptRetryRoute;
   /** Every read the Inbox and its column make, and the restore that puts them back. */
@@ -11174,6 +11179,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
       subject: "answer:ask-a",
     },
     name: "the answer card",
+    out: "Answering…",
     reads: questionColumnReads(RETRY_QUESTIONS),
     route: "/?item=ask-a",
     words: "the answer's document would be too large to load",
@@ -11188,6 +11194,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
       subject: "clarification:ask-a",
     },
     name: "the question back",
+    out: "Sending…",
     reads: questionColumnReads(RETRY_QUESTIONS),
     route: "/?item=ask-a",
     words: "this ask takes no question back now",
@@ -11202,6 +11209,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
       subject: "reply:ask-done",
     },
     name: "the reply",
+    out: "Replying…",
     reads: () => {
       const reads = [
         spyOn(api, "getInbox").mockResolvedValue([RETRY_OTHER]),
@@ -11232,6 +11240,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
       subject: "hand-on:ask-a",
     },
     name: "the hand-on",
+    out: "Handing on…",
     reads: questionColumnReads(RETRY_QUESTIONS),
     route: "/?item=ask-a",
     words: "only open asks may be handed to another person",
@@ -11246,6 +11255,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
       subject: "snooze:ask-a",
     },
     name: "the snooze",
+    out: "Snoozing…",
     reads: questionColumnReads(RETRY_QUESTIONS),
     route: "/?item=ask-a",
     words: "this ask cannot be snoozed",
@@ -11260,6 +11270,7 @@ const INBOX_RETRY_SURFACES: readonly InboxRetrySurface[] = [
       subject: "approval:ask-c",
     },
     name: "the Inbox's Approve (scope request-approval)",
+    out: "Approving…",
     reads: () => {
       const getInbox = spyOn(api, "getInbox").mockResolvedValue([...RETRY_APPROVAL_ROWS]);
       const restore = mockReviewColumnReads(RETRY_APPROVAL_ROWS);
@@ -11292,7 +11303,7 @@ async function selectRow(user: UserEvent, id: string): Promise<void> {
   await waitFor(() => expect(selectedIds()).toEqual([id]));
 }
 
-/** (b), (f): the head or card drawn for A again shows Dispatch's words, with Retry where the
+/** (b), (f), (i): the head or card drawn for A again shows Dispatch's words, with Retry where the
  *  surface offers it - each of these offers it on its kept note - and the render holds no
  *  element with role alert for the refusal. */
 async function expectShownAgainAsText(words: string): Promise<void> {
@@ -11304,11 +11315,13 @@ async function expectShownAgainAsText(words: string): Promise<void> {
 }
 
 for (const surface of INBOX_RETRY_SURFACES) {
-  for (const order of [1, 2] as const) {
+  for (const order of [1, 2, 3] as const) {
     const when =
       order === 1
         ? "order 1, refused after the move: A's row says it as its one alert, and the card drawn again says it as text"
-        : "order 2, refused before the move: the card where Retry was pressed says it as its one alert, and A's row and the card drawn again say it as text";
+        : order === 2
+          ? "order 2, refused before the move: the card where Retry was pressed says it as its one alert, and A's row and the card drawn again say it as text"
+          : "order 3, refused after the move and the return: the card drawn again says it as its one alert, and A's row and the card drawn after that say it as text";
     test(`refused own Retry in the Inbox: ${surface.name}, ${when}, and Pending changes has no alert`, async () => {
       const user = userEvent.setup();
       const narrow = widenToReadingPane();
@@ -11353,6 +11366,38 @@ for (const surface of INBOX_RETRY_SURFACES) {
           // (c)
           expectPendingChangesQuiet();
           // (b): A selected again: its head or card says the words as text, with Retry.
+          await selectRow(user, surface.a);
+          await expectShownAgainAsText(surface.words);
+          // (c)
+          expectPendingChangesQuiet();
+          return;
+        }
+
+        if (order === 3) {
+          await selectRow(user, RETRY_OTHER.id);
+          await selectRow(user, surface.a);
+          // A's head or card is drawn again while the Retry is still out.
+          await within(screen.getByTestId("inbox-pane")).findByText(surface.out);
+          expect(sent.mock.calls).toHaveLength(2);
+          await refuse();
+          // (g): at the refusal the one alert for it is inside A's head or card drawn again, and
+          // not inside A's row.
+          const [alert] = await waitFor(() => {
+            const alerts = alertsSaying(surface.words);
+            expect(alerts).toHaveLength(1);
+            return alerts;
+          });
+          expect(screen.getByTestId("inbox-pane")).toContainElement(alert ?? null);
+          expect(shortRow(surface.a)).not.toContainElement(alert ?? null);
+          // (c)
+          expectPendingChangesQuiet();
+          // (h): while B is selected, A's row says Dispatch's words, and no alert says them.
+          await selectRow(user, RETRY_OTHER.id);
+          expect(await within(shortRow(surface.a)).findByText(surface.words)).toBeInTheDocument();
+          expect(alertsSaying(surface.words)).toHaveLength(0);
+          // (c)
+          expectPendingChangesQuiet();
+          // (i): A selected again: its head or card says the words as text, with Retry.
           await selectRow(user, surface.a);
           await expectShownAgainAsText(surface.words);
           // (c)

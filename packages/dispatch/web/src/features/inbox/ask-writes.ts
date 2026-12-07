@@ -225,13 +225,17 @@ interface AskKeptRetry {
  *
  * The hold, not the surface, hears the refusal (`KeptRetryHold`), whether or not the surface that
  * pressed the Retry is still drawn for its subject (`draw`), and announces it once, as it
- * arrives. Where that surface is still drawn, the surface says it: it is told through its
- * `onKeptError`, which says it as its own `alert`, or, where it names none, its kept note is the
- * `alert` (`HeldRetryRefusal.alert`, the surface). Where it is not, the ask's row says it as its
- * `alert` (`"row"`), as it says a refused press of the same kind. From then on every display of
- * the refusal is plain text: the surface's alert ends as that surface goes, and the row's as a
- * surface drawn outside the row (`KeptRetrySurface.inRow`) is drawn for the subject again, which
- * is the ask's head or card drawn for it once the reader selects it again.
+ * arrives, on one surface drawn for the subject: the one that pressed the Retry, where it is
+ * still drawn; else, of the surfaces drawn for the subject outside the ask's row
+ * (`KeptRetrySurface.inRow`), the one drawn for it longest. This includes the ask's head or card
+ * drawn again once the reader selected the ask again while the Retry was out. That surface says
+ * it as the one that pressed would: it is told through its `onKeptError`, which says it as its own
+ * `alert`, or, where it names none, its kept note is the `alert` (`HeldRetryRefusal.alert`, the
+ * surface). Where no such surface is drawn, the ask's row says it as its `alert` (`"row"`), as it
+ * says a refused press of the same kind. From then on every display of the refusal is plain
+ * text: the surface's alert ends as that surface goes, and the row's as a surface drawn outside
+ * the row is drawn for the subject again, which is the ask's head or card drawn for it once the
+ * reader selects it again.
  *
  * The store keeps the refused write, so a surface drawn for the subject later shows it with its
  * Retry and Discard, and Pending changes names it with no `alert` role; the hold does not let it
@@ -252,7 +256,7 @@ export class AskRetryRefusals {
   readonly #held = new Map<string, AskHeldRefusal>();
   /** Each own Retry out, by the id of its write. */
   readonly #retried = new Map<number, AskKeptRetry>();
-  /** The surfaces drawn for each subject. */
+  /** The surfaces drawn for each subject, in the order they were drawn. */
   readonly #drawn = new Map<string, Set<KeptRetrySurface>>();
   readonly #listeners = new Set<() => void>();
 
@@ -351,12 +355,14 @@ export class AskRetryRefusals {
     }
   };
 
-  /** Dispatch refused `retry` with `refused`, which is no stop: the surface that pressed it says
-   *  it where it is still drawn for its subject, and the hold keeps it for every surface drawn
-   *  for the subject after it, and for the ask's row. */
+  /** Dispatch refused `retry` with `refused`, which is no stop: the surface drawn for its subject
+   *  that `#sayerOf` names says it as the surface that pressed it would, through its
+   *  `onKeptError` or, where it names none, as the `alert` of its kept note; where none is drawn,
+   *  the ask's row says it. The hold keeps it for every surface drawn for the subject after that
+   *  one, and for the ask's row. */
   #refused(retry: AskKeptRetry, write: Write, refused: Error): void {
-    const drawn = this.#drawn.get(retry.subject)?.has(retry.surface) === true;
-    const said = drawn ? retry.surface.onKeptError() : undefined;
+    const sayer = this.#sayerOf(retry);
+    const said = sayer?.onKeptError();
     if (said?.(refused, write) === true) {
       // The surface keeps the refusal in a store of its own that outlives it, and says it from
       // there: Pending changes never says it a second time.
@@ -367,13 +373,27 @@ export class AskRetryRefusals {
     if (row?.status !== "refused" || row.refusal !== refused) return;
     this.#held.delete(retry.subject);
     this.#held.set(retry.subject, {
-      alert: !drawn ? "row" : said === undefined ? retry.surface : undefined,
+      alert: sayer === undefined ? "row" : said === undefined ? sayer : undefined,
       ask: retry.ask,
       id: write.id,
       refusal: retry.refusal,
       refused,
     });
     this.#publish();
+  }
+
+  /** The surface that says Dispatch's refusal of `retry`: the one that pressed it, where that one
+   *  is still drawn for its subject; else, of the surfaces drawn for the subject outside the ask's
+   *  row (`KeptRetrySurface.inRow`), the one drawn for it longest, which is the first of them in
+   *  the subject's set in `#drawn`; else none. */
+  #sayerOf(retry: AskKeptRetry): KeptRetrySurface | undefined {
+    const drawn = this.#drawn.get(retry.subject);
+    if (drawn === undefined) return undefined;
+    if (drawn.has(retry.surface)) return retry.surface;
+    for (const surface of drawn) {
+      if (!surface.inRow) return surface;
+    }
+    return undefined;
   }
 
   /** Lets go of each refusal whose write the store holds refused with it no longer: made again,

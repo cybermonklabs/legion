@@ -3854,8 +3854,8 @@ function InboxBody({
     if (mode !== "cards") {
       // Every control a question's short row draws for its ask is drawn in the row
       // (`InAskRowContext`): a refusal the Inbox holds of a Retry the column pressed is the row's
-      // to announce where the column no longer drew the surface that pressed it when the refusal
-      // came.
+      // to announce where, when the refusal came, the column drew for its subject neither the
+      // surface that pressed it nor a head or card drawn for the ask again.
       return row.kind === "ask" ? (
         <InAskRowContext key={id} value>
           <AskShortRow

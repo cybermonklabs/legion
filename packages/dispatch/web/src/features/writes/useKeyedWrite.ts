@@ -112,8 +112,12 @@ export interface SubjectWriteOptions<TData> {
   readonly onKeptSuccess?: (data: TData | null, write: Write, body?: unknown) => void;
   /** Called when a kept write of `drawnFor` that this hook retried via `kept.retry()` is refused
    *  by Dispatch while still drawn for that subject (not a `SendStoppedError`, which shows as
-   *  `kept` again with `alert: true`). The surface says that refusal itself, as its one `alert`.
-   *  Outside a host's hold (`KeptRetryHold`) the store lets the refused write go first
+   *  `kept` again with `alert: true`). Under a host's hold (`KeptRetryHold`) it is also called on
+   *  a surface that did not press that Retry: where the surface that pressed it is no longer
+   *  drawn for the subject when the refusal arrives, the hold calls it on a surface drawn for the
+   *  subject outside its ask's row (`KeptRetrySurface.inRow`), including the ask's head or card
+   *  drawn again for it, in the pressing surface's place. The surface says that refusal as its one
+   *  `alert`. Outside a host's hold the store lets the refused write go first
    *  (`Writes.supersede`), so Pending changes never says it a second time. Under one the store
    *  keeps it, Pending changes names it with no `alert` role, and the hold keeps the refusal for
    *  every surface drawn for the subject after this one, as plain text. It answers `true` where
@@ -135,10 +139,12 @@ export interface KeptRetrySurface {
 }
 
 /** Dispatch's refusal of a surface's own Retry of a kept write as a host holds it
- *  (`KeptRetryHold.refusalOf`), with where it is an `alert` now: on the surface whose Retry it
- *  refused and that was drawn for its subject when it arrived, on its ask's row (`"row"`) where
- *  none was, and nowhere (`undefined`) once that place has said it, or where the surface said it
- *  itself (`SubjectWriteOptions.onKeptError`). Every other display of it is plain text. */
+ *  (`KeptRetryHold.refusalOf`), with where it is an `alert` now: on the surface the hold chose to
+ *  say it when it arrived - the surface whose Retry it refused, where that one was still drawn for
+ *  its subject, else a surface drawn for the subject outside its ask's row
+ *  (`KeptRetrySurface.inRow`) - on its ask's row (`"row"`) where no such surface was drawn, and
+ *  nowhere (`undefined`) once that place has said it, or where the surface said it itself
+ *  (`SubjectWriteOptions.onKeptError`). Every other display of it is plain text. */
 export interface HeldRetryRefusal extends RefusedRetry {
   readonly alert: KeptRetrySurface | "row" | undefined;
 }
@@ -147,10 +153,11 @@ export interface HeldRetryRefusal extends RefusedRetry {
  * A host's hold on Dispatch's refusals of the own Retries (`kept.retry()`) that the surfaces
  * drawn under it press, by subject: the Inbox's, one for each kind of its ask writes
  * (`useAskWrites`), which outlives the reading column's head and card. The hold, not the
- * surface, hears the refusal: it tells the surface's `onKeptError` where that surface is still
- * drawn for its subject (`draw`), and holds the refusal while the store holds the write refused
- * with it, so every surface drawn for the subject later shows the write with that refusal, as
- * plain text, with its Retry and Discard.
+ * surface, hears the refusal: it tells the `onKeptError` of one surface drawn for the subject
+ * (`draw`) - the surface that pressed the Retry, where that one is still drawn, else a surface
+ * drawn outside its ask's row (`KeptRetrySurface.inRow`) - and holds the refusal while the store
+ * holds the write refused with it, so every surface drawn for the subject later shows the write
+ * with that refusal, as plain text, with its Retry and Discard.
  */
 export interface KeptRetryHold {
   /** Draws `surface` for `subject` until the returned function is called. */
@@ -236,22 +243,25 @@ export interface LateWrite {
  *  Dispatch's verdict (`SendStoppedError`: stopped, interrupted, key spent), read straight from
  *  the store by every surface drawn for `drawnFor`, or one whose own Retry Dispatch refused
  *  (`refused`): the one this surface pressed, or, under a host's hold (`KeptRetryHold`), the one
- *  the hold holds for the subject. Shown as plain text (`alert: false`) unless this surface's own
- *  `kept.retry()` ended in this page (`alert: true`). The surface never claims it: Pending changes
- *  shows the same write, and every surface acts on the one write under its one key. */
+ *  the hold holds for the subject. Shown as plain text, or as an `alert` where `alert` says. The
+ *  surface never claims it: Pending changes shows the same write, and every surface acts on the
+ *  one write under its one key. */
 export interface KeptSurfaceWrite {
-  /** Whether this note should carry `role="alert"`: `true` only after this surface's own
-   *  `kept.retry()` ended stopped, or was refused (`refused`), in this page, `false` at load or
-   *  after another surface's act. Under a host's hold a refused one is an `alert` only where the
-   *  hold announces it (`HeldRetryRefusal.alert`): on this surface, where it pressed that Retry and
-   *  was still drawn when the refusal arrived, or on a surface drawn in the ask's row
-   *  (`KeptRetrySurface.inRow`), where none was; once that place has said it, nowhere. */
+  /** Whether this note should carry `role="alert"`: `true` after this surface's own
+   *  `kept.retry()` ended stopped in this page, `false` at load or after another surface's act.
+   *  A refused one (`refused`) is an `alert` outside a host's hold only on the surface whose own
+   *  Retry Dispatch refused, in this page. Under a host's hold it is an `alert` only where the
+   *  hold announces it (`HeldRetryRefusal.alert`): on the surface the hold chose to say it when the
+   *  refusal arrived - the one that pressed that Retry, where it was still drawn, else one drawn
+   *  for the subject outside the ask's row (`KeptRetrySurface.inRow`) that did not press it - or,
+   *  where no such surface was drawn, on a surface drawn in the ask's row; once that place has
+   *  said it, nowhere. */
   readonly alert: boolean;
   readonly id: number;
   /** The `SendStoppedError` the write ended with, which says what it may have done and what its
-   *  Retry does. Where `refused` is set, it is the one the write had when this surface's Retry
-   *  was pressed, which picks the line and controls the surface draws; the Retry then goes under
-   *  a new key, as `refused` says. */
+   *  Retry does. Where `refused` is set, it is the one the write had when the refused Retry was
+   *  pressed, which picks the line and controls the surface draws; the Retry then goes under a
+   *  new key, as `refused` says. */
   readonly refusal: SendStoppedError;
   /** Dispatch's refusal of a surface's own `kept.retry()`. Outside a host's hold it is this
    *  surface's own Retry's, where the surface names no `onKeptError`: the surface where that
@@ -1037,8 +1047,8 @@ export function useSubjectWrites<TData>({
     if (refusal === undefined || keptRequest === undefined) return undefined;
     const refused = isStoppedRow(keptRow) ? undefined : held;
     // A refused Retry is this surface's own alert outside a host's hold. Under one it is an
-    // alert only where the hold announces it: on the surface that pressed it, or on the ask's
-    // row (`HeldRetryRefusal.alert`).
+    // alert only where the hold announces it: on the surface the hold chose to say it, or on the
+    // ask's row (`HeldRetryRefusal.alert`).
     const refusedAlert =
       refused !== undefined &&
       (retries === undefined ||
