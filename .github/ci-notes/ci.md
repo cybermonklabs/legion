@@ -884,6 +884,11 @@ through the same assertTheExtractIsTheGuidesBlock), the step-variant way back's
 the package whose own check reads it. They are .txt files, which the module's `'packages/daemon/**/*.go'` in the `text_checks` filter does
 not match.
 
+## text_checks: No label term, only the every-job one
+
+The checks whose subject is text, in a job with no database (text-checks): no label term, only
+the every-job one, since it is one of the cheapest jobs of ci.yaml.
+
 ## dispatch_memory: `go test -tags memory ./cmd/dispatch`. memory_profile_test.go
 
 `go test -tags memory ./cmd/dispatch`.
@@ -1164,6 +1169,11 @@ tarball, and packages/proof-editor/proof-sdk-*.tgz, the file itself. Beside it:
 .github/scripts/ci-fault-proxy.py, the program that drives the install, and the
 two files that hold the job: ci.yaml, which carries its `if:`, and the called
 file its steps live in.
+
+## broker_client: The secrets broker's TypeScript client
+
+The secrets broker's TypeScript client, which packages/envoy-client's broker credential
+imports. It has no build: its consumers read its sources through the workspace.
 
 ## envoy_client: The Envoy client's job (envoy-client)
 
@@ -1971,14 +1981,31 @@ inherit`. Their scopes and the secret are one YAML anchor each, `go_test_permiss
 `dispatch_results_secret` on daemon-go, the first of them, which the others name as aliases: 20
 blocks written out would take ci.yaml over check-workflow-files.sh's 64,000 bytes.
 
+A pull request review's run of large-pr-lanes.yaml, which runs a large pull request's slow jobs
+of ci.yaml at its approval, reports too. Its job approval passes ci.yaml DISPATCH_RESULTS by
+name, and no other secret, since a called workflow gets a secret only from its direct caller;
+ci.yaml declares it for workflow_call, not required, and hands it on as its own runs do. The pull
+request's own pull_request run gets that secret already, and runs the same ci.yaml, so its
+approval run gives the pull request's code nothing new, and a fork's review run gets no secret
+from GitHub. Its check runs are named `approval / <ci.yaml's job> / <called file's job>`: the
+action reads large-pr-lanes.yaml through git at the token's workflow_sha and hands it to
+spec-check and ci-report as `--caller-workflow`, which take the name after `approval / ` as the
+name of a run of ci.yaml. Its token names no base_ref (run 47834167184), so the action reads the
+pull request's base from the event's payload, and Dispatch from the first parent of the merge
+commit the run tested, which must be a commit of the default branch. Each run that reads its
+token prints one notice that names the run the token names, its event, refs, commits and check
+run, and never the token.
+
 A job no check names pays the token request, one read of its check run from GitHub's API, and a
 `go build` of spec-check, which took 24 s in a pod of two CPUs with an empty build cache and the
 module cache warm, and then stops with a notice: it installs no Bun, joins no tailnet and
 builds no ci-report. On a pull request's run it also pays, before spec-check's build, a fetch of
 the pull request's head, one commit deep, since the checkout holds only the merge commit. A run of
 another event, and a fork's pull request, stop before any of that. So does a pull request into
-another branch than the repository's default branch, with a notice that names both, since its run
-tests its head merged into code the default branch does not hold and Dispatch takes none of its
+another branch than the repository's default branch, the base the event's payload names on
+either pull request event (`.pull_request.base.ref`), since GitHub sets GITHUB_BASE_REF on
+pull_request and pull_request_target alone, with a notice that names both, since its run tests
+its head merged into code the default branch does not hold and Dispatch takes none of its
 results.
 
 ## ci-ok's classes are read off each job's if

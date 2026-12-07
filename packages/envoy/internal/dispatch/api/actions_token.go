@@ -23,13 +23,16 @@ import (
 )
 
 // actionsTokenClaims are the claims of a GitHub Actions OIDC token the results route reads, as
-// GitHub names them: workflow_ref is the workflow file the run entered through and
-// job_workflow_ref the file the job is written in, which differ for a job of a called workflow,
-// and base_ref is the base branch of a pull_request run's pull request, empty on every other
-// event. Every one is a string, the run's three numbers among them, as GitHub writes them.
+// GitHub names them: workflow_ref is the workflow file the run entered through, at the commit
+// workflow_sha, and job_workflow_ref the file the job is written in, at job_workflow_sha, which
+// differ for a job of a called workflow; base_ref is the base branch of the pull request of a
+// pull_request or pull_request_target run, and empty on a pull_request_review run (run
+// 47834167184) as on a merge_group and a schedule run. Every one is a string, the run's three
+// numbers among them, as GitHub writes them.
 type actionsTokenClaims struct {
 	Repository        string `json:"repository"`
 	WorkflowRef       string `json:"workflow_ref"`
+	WorkflowSHA       string `json:"workflow_sha"`
 	JobWorkflowRef    string `json:"job_workflow_ref"`
 	JobWorkflowSHA    string `json:"job_workflow_sha"`
 	Ref               string `json:"ref"`
@@ -91,14 +94,16 @@ func (s *server) actionsTokenActor(r *http.Request, token string) (model.Actor, 
 // actionsRunOf reads claims whole as the run a GitHub Actions token names (model.ActionsRun), or
 // refuses them naming the claim that is not in its form, as "<claim> claim is not <form>": the
 // repository, the workflow_ref, the job_workflow_ref, the ref, the event and the runner
-// environment set; the commit and the commit of the job's workflow file each 40 lowercase hex
-// digits; and the run, the attempt and the check run each a positive decimal number a signed 64-bit
-// integer holds, with no sign and no leading zero, as GitHub writes them. These are the forms
-// oauthwire.ParseCIRun holds a broker's run to, but for the job_workflow_ref, which it takes only
-// at a branch (oauthwire.JobWorkflowPath): a pull request's run names refs/pull/<n>/merge, and the
-// results route reads both workflow refs at the run's own ref, whatever kind of ref that is. The
-// base_ref has no form to refuse: GitHub writes it empty on every event but pull_request, and the
-// results route holds a pull_request run's to the repository's default branch, so it is taken as
+// environment set; the commit, the commit of the run's workflow file and the commit of the job's
+// workflow file each 40 lowercase hex digits; and the run, the attempt and the check run each a
+// positive decimal number a signed 64-bit integer holds, with no sign and no leading zero, as
+// GitHub writes them. These are the forms oauthwire.ParseCIRun holds a broker's run to, but for
+// the job_workflow_ref, which it takes only at a branch (oauthwire.JobWorkflowPath): a pull
+// request's run names refs/pull/<n>/merge, and the results route reads both workflow refs at the
+// run's own ref, whatever kind of ref that is. The base_ref has no form to refuse: GitHub writes
+// it on a pull_request and a pull_request_target run and leaves it empty on a
+// pull_request_review run (run 47834167184), a merge_group run and a schedule run, and the
+// results route holds a pull request's base to the repository's default branch, so it is taken as
 // it is, empty included.
 func actionsRunOf(claims actionsTokenClaims) (model.ActionsRun, error) {
 	for _, field := range []struct{ claim, value string }{
@@ -109,13 +114,13 @@ func actionsRunOf(claims actionsTokenClaims) (model.ActionsRun, error) {
 			return model.ActionsRun{}, fmt.Errorf("%s claim is not a non-empty string", field.claim)
 		}
 	}
-	for _, field := range []struct{ claim, value string }{{"sha", claims.SHA}, {"job_workflow_sha", claims.JobWorkflowSHA}} {
+	for _, field := range []struct{ claim, value string }{{"sha", claims.SHA}, {"workflow_sha", claims.WorkflowSHA}, {"job_workflow_sha", claims.JobWorkflowSHA}} {
 		if !resultCommitSHA.MatchString(field.value) {
 			return model.ActionsRun{}, fmt.Errorf("%s claim is not 40 lowercase hex digits", field.claim)
 		}
 	}
 	run := model.ActionsRun{
-		Repository: claims.Repository, WorkflowRef: claims.WorkflowRef, JobWorkflowRef: claims.JobWorkflowRef,
+		Repository: claims.Repository, WorkflowRef: claims.WorkflowRef, WorkflowSHA: claims.WorkflowSHA, JobWorkflowRef: claims.JobWorkflowRef,
 		JobWorkflowSHA: claims.JobWorkflowSHA, Ref: claims.Ref, BaseRef: claims.BaseRef, SHA: claims.SHA,
 		EventName: claims.EventName, RunnerEnvironment: claims.RunnerEnvironment,
 	}

@@ -383,7 +383,32 @@ func TestTheBuiltBinary(t *testing.T) {
 		t.Parallel()
 		expect(t, runBinary(t, binary, "", "checks", "--dir", valid, "--check-run-name", "lint (leg 2)", "--workflow", legsWorkflow), result{
 			stdout: "[]\n",
-			stderr: "spec-check: " + legsWorkflow + `: the check run "lint (leg 2)" is a run of no job of this file: no job with no matrix in the workflow file is named "lint (leg 2)", and no matrix job of it makes a leg of that name; so no check is its job's` + "\n",
+			stderr: "spec-check: " + legsWorkflow + `: the check run "lint (leg 2)" is a run of no job of this file: no job of the workflow file can make a check run named "lint (leg 2)"; so no check is its job's` + "\n",
+		})
+	})
+	// --caller-workflow names the file a pull_request_review run entered through, whose job that
+	// calls ci.yaml starts each check run's name (R5, checkrunjob.JobOfCalled): the rest maps as a
+	// check run of a run of ci.yaml, and a name that does not start so maps to no job.
+	callerWorkflow := filepath.Join(t.TempDir(), "large-pr-lanes.yaml")
+	writeFile(t, callerWorkflow, []byte("on:\n  pull_request_review:\njobs:\n  lead:\n    runs-on: ubuntu-24.04\n  approval:\n    needs: lead\n    uses: ./.github/workflows/ci.yaml\n"))
+	t.Run("checks with --caller-workflow prints the program checks of the job the name after the caller's job maps to", func(t *testing.T) {
+		t.Parallel()
+		byJob := runBinary(t, binary, "", "checks", "--dir", valid, "--job", "go-checks")
+		expect(t, runBinary(t, binary, "", "checks", "--dir", valid, "--check-run-name", "approval / go-checks (leg 2)", "--workflow", legsWorkflow, "--caller-workflow", callerWorkflow), byJob)
+	})
+	t.Run("checks with --caller-workflow prints [] and says why for a name that does not start with the caller's job", func(t *testing.T) {
+		t.Parallel()
+		expect(t, runBinary(t, binary, "", "checks", "--dir", valid, "--check-run-name", "go-checks (leg 2)", "--workflow", legsWorkflow, "--caller-workflow", callerWorkflow), result{
+			stdout: "[]\n",
+			stderr: "spec-check: " + legsWorkflow + `: the check run "go-checks (leg 2)" is a run of no job of this file: "go-checks (leg 2)" does not start with "approval", the name of the caller workflow file's job that calls ./.github/workflows/ci.yaml, and " / "; so no check is its job's` + "\n",
+		})
+	})
+	t.Run("checks exits 2 for a caller workflow file it cannot read", func(t *testing.T) {
+		t.Parallel()
+		missing := filepath.Join(t.TempDir(), "missing.yaml")
+		expect(t, runBinary(t, binary, "", "checks", "--dir", valid, "--check-run-name", "approval / go-checks (leg 2)", "--workflow", legsWorkflow, "--caller-workflow", missing), result{
+			code:   2,
+			stderr: "spec-check: " + missing + ": cannot be read: open " + missing + ": no such file or directory\n",
 		})
 	})
 	t.Run("checks exits 2 for a workflow file it cannot read", func(t *testing.T) {
@@ -422,6 +447,7 @@ func TestTheBuiltBinary(t *testing.T) {
 			{[]string{"checks", "--dir", valid}, "checks: --job is required"},
 			{[]string{"checks", "--dir", valid, "--check-run-name", "go-checks (leg 2)"}, "checks: --workflow is required with --check-run-name"},
 			{[]string{"checks", "--dir", valid, "--workflow", "ci.yaml"}, "checks: --check-run-name is required with --workflow"},
+			{[]string{"checks", "--dir", valid, "--caller-workflow", "large-pr-lanes.yaml"}, "checks: --check-run-name is required with --caller-workflow"},
 			{[]string{"checks", "--dir", valid, "--job", "go-checks", "--check-run-name", "go-checks (leg 2)", "--workflow", "ci.yaml"}, "checks: takes --job, or --check-run-name with --workflow, and not both"},
 			{[]string{"compare", "--dir", valid}, "compare: --approved is required"},
 			{[]string{"compare", "--approved", approved}, "compare: --dir is required"},

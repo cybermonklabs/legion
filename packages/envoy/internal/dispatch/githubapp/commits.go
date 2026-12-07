@@ -1,10 +1,10 @@
 package githubapp
 
 // commits.go holds this package's reads about one repository's commits: whether the repository
-// holds a commit at all, and the reads a recorded check result is placed by — whether a
-// commit sits on a branch, a repository's default branch, and the reads of one pull request's
-// head a background pass fills Envoy's listener records in from (its check runs, its check suites
-// and its commit statuses).
+// holds a commit at all, a commit's parents, and the reads a recorded check result is placed by —
+// whether a commit sits on a branch, a repository's default branch, and the reads of one pull
+// request's head a background pass fills Envoy's listener records in from (its check runs, its
+// check suites and its commit statuses).
 // Each answers "Dispatch cannot see this repository" through CheckRepositoryResponse, the one
 // rule that says what unreadable means — delivery's own read of the pull requests GitHub names
 // for a commit (github_prs.go, through readGitHubPage's bounded retry) classifies its answer by
@@ -262,6 +262,39 @@ func responseMessage(body []byte) string {
 		return ""
 	}
 	return answer.Message
+}
+
+// CommitParents is the parents of commit sha, first parent first, as GitHub's Git database answers
+// the commit (`GET /repos/{owner}/{repo}/git/commits/{sha}`, `parents[].sha` alone): an object of
+// a few hundred bytes, where the commits read sends every file's patch too. A merge commit's
+// first parent is the commit it merged into, the base a pull request's run tested its head on.
+// A 403 or 404 is ErrRepositoryUnreadable, GitHub's answer for a repository the installation
+// cannot see and for a commit it does not hold; a parent that is not 40 lowercase hex digits is
+// an error, as an answer GitHub never writes.
+func (c *Client) CommitParents(ctx context.Context, token, owner, repo, sha string) ([]string, error) {
+	if c == nil {
+		return nil, ErrNoAppKey
+	}
+	body, _, err := c.readRepositoryJSON(ctx, token, repoPath(owner, repo)+"/git/commits/"+url.PathEscape(sha), owner+"/"+repo)
+	if err != nil {
+		return nil, err
+	}
+	var commit struct {
+		Parents []struct {
+			SHA string `json:"sha"`
+		} `json:"parents"`
+	}
+	if err := json.Unmarshal(body, &commit); err != nil {
+		return nil, fmt.Errorf("decode the commit %s of %s/%s: %w", sha, owner, repo, ShownErr(err))
+	}
+	parents := make([]string, len(commit.Parents))
+	for i, parent := range commit.Parents {
+		if !commitSHA.MatchString(parent.SHA) {
+			return nil, fmt.Errorf("the commit %s of %s/%s: GitHub names a parent %q that is no commit's", sha, owner, repo, ShownBody(parent.SHA))
+		}
+		parents[i] = parent.SHA
+	}
+	return parents, nil
 }
 
 // DefaultBranch is the name of the repository's default branch (`GET /repos/{owner}/{repo}`,

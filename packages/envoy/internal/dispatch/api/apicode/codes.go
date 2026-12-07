@@ -833,30 +833,58 @@ var (
 	// ActionsIssuerUnavailable is GitHub's issuer not answering the read of its discovery document
 	// or its keys: the token was not judged, and the job writes again.
 	ActionsIssuerUnavailable = v1Only("ACTIONS_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable)
-	// RunEventRefused refuses a GitHub Actions token of a run that no pull_request, merge_group
-	// or schedule event started.
+	// RunEventRefused refuses a GitHub Actions token of a run that no pull_request, merge_group,
+	// schedule or pull_request_review event started.
 	RunEventRefused = v1Only("RUN_EVENT_REFUSED", http.StatusForbidden)
-	// WorkflowNotCI refuses a GitHub Actions token whose workflow_ref is not its repository's
-	// .github/workflows/ci.yaml at the run's own ref, or whose job_workflow_ref is no workflow
-	// file of its repository at that ref.
+	// WorkflowNotCI refuses a GitHub Actions token of a pull_request, merge_group or schedule run
+	// whose workflow_ref is not its repository's .github/workflows/ci.yaml at the run's own ref, or
+	// whose job_workflow_ref is no workflow file of its repository at that ref.
 	WorkflowNotCI = v1Only("WORKFLOW_NOT_CI", http.StatusForbidden)
-	// PullRequestBaseNotDefault refuses a GitHub Actions token of a pull_request run whose
-	// base_ref is not its repository's default branch: such a run tests the pull request's head
-	// merged into code the default branch does not hold, so its result would stand at a commit
-	// whose own code it did not test.
+	// WorkflowNotLargePRLanes refuses a GitHub Actions token of a pull_request_review run whose
+	// workflow_ref is not its repository's .github/workflows/large-pr-lanes.yaml at the run's own
+	// ref, or whose job_workflow_ref is no workflow file of its repository at that ref.
+	WorkflowNotLargePRLanes = v1Only("WORKFLOW_NOT_LARGE_PR_LANES", http.StatusForbidden)
+	// PullRequestBaseNotDefault refuses a GitHub Actions token of a pull_request run, or of a
+	// pull_request_review run whose token names a base_ref, whose base_ref is not its repository's
+	// default branch, an empty one among them: such a run tests the pull request's head merged into
+	// code the default branch does not hold, so its result would stand at a commit whose own code it
+	// did not test.
 	PullRequestBaseNotDefault = v1Only("PULL_REQUEST_BASE_NOT_DEFAULT", http.StatusForbidden)
-	// DefaultBranchNotShown refuses a GitHub Actions token of a pull_request run whose
-	// repository GitHub refuses Dispatch for good, with its 403 or 404, so the run's base is not
-	// proven the default branch; DefaultBranchUnreadable is GitHub not answering that read: the
-	// result was not judged, and the job writes it again.
+	// DefaultBranchNotShown refuses a GitHub Actions token of a pull_request or a
+	// pull_request_review run whose repository GitHub refuses Dispatch for good, with its 403 or
+	// 404, so the run's base is not proven the default branch; DefaultBranchUnreadable is GitHub
+	// not answering that read: the result was not judged, and the job writes it again.
 	DefaultBranchNotShown   = v1Only("DEFAULT_BRANCH_NOT_SHOWN", http.StatusForbidden)
 	DefaultBranchUnreadable = v1Only("DEFAULT_BRANCH_UNREADABLE", http.StatusServiceUnavailable)
+	// TestedBaseNotDefault refuses a GitHub Actions token of a pull_request_review run that names
+	// no base_ref and whose merge commit, the token's sha, has a first parent, the base the run
+	// tested on, that is no commit of its repository's default branch, or has no parent:
+	// whatever the pull request's base reads at the write, the run tested its head merged into
+	// code the default branch does not hold.
+	TestedBaseNotDefault = v1Only("TESTED_BASE_NOT_DEFAULT", http.StatusForbidden)
+	// TestedBaseNotShown refuses that token where GitHub refuses Dispatch for good, with its 403
+	// or 404, the read of the merge commit or the compare of its first parent with the default
+	// branch, so the base the run tested on is not proven a commit of that branch;
+	// TestedBaseUnreadable is GitHub not answering either read: the result was not judged, and the
+	// job writes it again.
+	TestedBaseNotShown   = v1Only("TESTED_BASE_NOT_SHOWN", http.StatusForbidden)
+	TestedBaseUnreadable = v1Only("TESTED_BASE_UNREADABLE", http.StatusServiceUnavailable)
 	// CommitNotTheCheckRuns refuses a result written with a GitHub Actions token for another
 	// commit than the head_sha of the token's check run.
 	CommitNotTheCheckRuns = v1Only("COMMIT_NOT_THE_CHECK_RUNS", http.StatusForbidden)
 	// CheckRunNoJob refuses a result written with a GitHub Actions token whose check run's name
-	// maps to no job of the workflow file the job ran (checkrunjob.JobOf).
+	// maps to no job of the workflow file the job ran (checkrunjob.JobOf, checkrunjob.JobOfCalled):
+	// no job of the file can make it, the one that can has no job name, or, on a
+	// pull_request_review run, the name does not start with the name of the job of
+	// large-pr-lanes.yaml that calls ci.yaml.
 	CheckRunNoJob = v1Only("CHECK_RUN_NO_JOB", http.StatusConflict)
+	// CheckRunTwoJobs refuses that result where two or more jobs of the workflow file the job ran
+	// can make the check run's name (checkrunjob.TwoJobsError), so it does not say which ran.
+	CheckRunTwoJobs = v1Only("CHECK_RUN_TWO_JOBS", http.StatusConflict)
+	// CheckRunJobNameShared refuses that result where the job name the check run's name would map
+	// to is the job name of two jobs of that file, a matrix job one of them
+	// (checkrunjob.SharedJobNameError), so a check of that job would take the results of both.
+	CheckRunJobNameShared = v1Only("CHECK_RUN_JOB_NAME_SHARED", http.StatusConflict)
 
 	// The refusals Dispatch's own read of a CI-results run records (delivery.CIResults.Read, which
 	// keeps the code in spec_check_run_reads.reason_code with words that name what GitHub's record

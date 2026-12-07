@@ -82,6 +82,14 @@ Where the simulator gives `violate` an `ok`, it found no trace, and with `--tlc-
 Before the TLC steps, the step "Start the pinned Apalache server", which is no check:
 
 ```bash
+missing=()
+for setting in QUINT_HOME APALACHE_VERSION; do [[ -n ${!setting-} ]] || missing+=("$setting"); done
+[[ ${#missing[@]} -gt 0 || -x $QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc ]] ||
+  missing=("an executable $QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc")
+if [[ ${#missing[@]} -gt 0 ]]; then
+  echo "::error::the Apalache server cannot start: the environment lacks ${missing[*]}; export what '.github/actions/install-model-tools/install.sh --java <tools dir>' prints (tests/models/README.md, \"Run a model\")"
+  exit 1
+fi
 (cd "$RUNNER_TEMP" && nohup "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc" server --port=8822 > "$RUNNER_TEMP/apalache-server.log" 2>&1 &)
 for _ in $(seq 120); do
   if (: < /dev/tcp/localhost/8822) 2> /dev/null; then echo "the Apalache server answers on localhost:8822"; exit 0; fi
