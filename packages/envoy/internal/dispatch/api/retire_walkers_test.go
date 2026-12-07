@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // Test round 6 of this change: no writer that walks an issue's documents writes into a retired one.
@@ -29,8 +31,10 @@ import (
 // tries to write into the retired decisions.md, so no write into a retired document is refused and
 // the sweep logs no error; and the retired document gets no version.
 func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenAskAndASweepThatLogsNoError(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLogs, logtest.SetDefault).
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
+	t.Parallel()
+	logs := &storetest.LockedLog{}
+	logger := slog.New(slog.NewTextHandler(logs, nil))
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, logger: logger, documentLogger: logger})
 	documents := deps.Docs.(*docs.Service)
 	createReferenceAPIProject(t, handler, "CORE")
 	type converted struct {
@@ -66,7 +70,9 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 	for _, issue := range issues {
 		issue.version = latestVersion(t, database, issue.decisions).Number
 	}
-	logs := captureLogs(t)
+	// The closes' and reopens' lines are read from here on: the conversion before them is not
+	// what the test reads.
+	mark := logs.Len()
 
 	for _, issue := range issues {
 		for _, move := range []struct{ status, askState string }{{"done", "resolved"}, {"todo", "open"}} {
@@ -88,7 +94,13 @@ func TestAnIssueWhoseDecisionsDocumentTheStepRetiredClosesAndReopensWithItsOpenA
 		}
 	}
 	for _, line := range []string{"dispatch: sweep the ask blocks of a closed issue", "dispatch: refuse a write into a retired document"} {
-		if logged := logs.Lines(line); logged != "" {
+		var logged string
+		for held := range strings.Lines(logs.String()[mark:]) {
+			if strings.Contains(held, line) {
+				logged += held
+			}
+		}
+		if logged != "" {
 			t.Errorf("the closes and reopens logged %q:\n%s\nwant no such line: no writer of an issue's documents writes into its retired decisions document", line, logged)
 		}
 	}

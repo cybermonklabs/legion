@@ -3,7 +3,6 @@ package api
 import (
 	"context"
 	"encoding/json"
-	"log/slog"
 	"strconv"
 	"time"
 
@@ -395,7 +394,7 @@ func (s *server) endEventsAfterFailure(ctx context.Context, stream liveStreamer,
 	if ctx.Err() != nil {
 		return
 	}
-	slog.Warn("dispatch: an events subscription could not "+what+"; it ends, and its page subscribes again", "error", err)
+	s.log().Warn("dispatch: an events subscription could not "+what+"; it ends, and its page subscribes again", "error", err)
 	if s.clock().Sleep(ctx, eventRelayRetry) != nil {
 		return
 	}

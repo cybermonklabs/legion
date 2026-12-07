@@ -806,14 +806,14 @@ func (s *server) productionApplies(ctx context.Context, runs []delivery.Delivery
 			}
 			attributes = append(attributes, "job_names_seen", seen)
 		}
-		slog.Warn("dispatch delivery: a successfully concluded run has no job matching the configured production_job_names -- it will never count as a deploy", attributes...)
+		s.log().Warn("dispatch delivery: a successfully concluded run has no job matching the configured production_job_names -- it will never count as a deploy", attributes...)
 	}
 	for _, run := range judged.StepMissing {
 		key := warnedProductionRun{repo: run.Repo, runID: run.RunID, jobNames: names, applyStep: *production.ApplyStep}
 		if !s.firstToWarn(ctx, key, production.JobNames) {
 			continue
 		}
-		slog.Warn("dispatch delivery: a run's production job succeeded but lists no step named the configured production_apply_step_name -- it will never count as a deploy",
+		s.log().Warn("dispatch delivery: a run's production job succeeded but lists no step named the configured production_apply_step_name -- it will never count as a deploy",
 			"repo", run.Repo, "run_id", run.RunID, "configured_job_names", production.JobNames, "configured_apply_step", *production.ApplyStep)
 	}
 	return judged.Applies

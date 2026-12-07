@@ -25,7 +25,7 @@ import (
 // it ended, for the 10 s after its end. Each read's time is the time its access-log line records,
 // and a read of another route is not timed. No time the machine takes decides any of it.
 func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	t.Parallel()
 	start := time.Date(2026, time.November, 22, 12, 0, 0, 0, time.UTC)
 	fake := clocktest.New(start)
 	_, database, deps := newTestServer(t, testServerOptions{clock: fake})
@@ -36,11 +36,11 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 		return now
 	})
 	deps.AnswersLatency = latency
+	records := &logtest.Recorder{}
+	deps.Logger = slog.New(records)
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
 	const answers = "/api/v1/agents/" + answersSession + "/answers"
 
 	// A read made while the clock stands still: the Latency and the line both time it at nothing,
@@ -106,7 +106,7 @@ func TestTheAnswersReadIsTimedAsTheAccessLogTimesIt(t *testing.T) {
 // clock as the /api/v1 read is, at the time its access-log line records, and an /api/v2 read of the
 // session's messages is not timed.
 func TestTheV2AnswersReadIsTimedToo(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	t.Parallel()
 	fake := clocktest.New(time.Date(2026, time.November, 22, 12, 0, 0, 0, time.UTC))
 	_, _, deps := newTestServer(t, testServerOptions{clock: fake})
 	instants := make(chan time.Time, 8)
@@ -115,11 +115,11 @@ func TestTheV2AnswersReadIsTimedToo(t *testing.T) {
 		instants <- now
 		return now
 	})
+	records := &logtest.Recorder{}
+	deps.Logger = slog.New(records)
 	mux := http.NewServeMux()
 	served := register(mux, t.Context(), deps)
 	t.Cleanup(func() { waitBackgroundOf(t, served) })
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
 
 	if response := dispatchRequest(t, mux, http.MethodGet, "/api/v2/agents/"+answersSession+"/answers", nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("the /api/v2 answers read answered %d: %s", response.Code, response.Body.String())

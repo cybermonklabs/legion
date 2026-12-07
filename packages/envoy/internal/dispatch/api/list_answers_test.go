@@ -164,17 +164,18 @@ func TestAnUnchangedListAnswersNotModifiedToItsOwnETag(t *testing.T) {
 }
 
 func TestTimedCommentListGetsAFreshIDWhenNotModified(t *testing.T) {
-	// Not parallel: captureLog swaps the default logger.
-	handler := newTestHandler(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	handler, _, _ := newTestServer(t, testServerOptions{logger: logger})
 	_, comments, _ := listTargets(t, handler, "TIMED", 1)
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 
 	first := listRead(t, handler, comments, listReadOptions{timed: true})
 	etag := listETagOf(t, first, comments)
 	again := listRead(t, handler, comments, listReadOptions{timed: true, etag: etag})
 	requireNotModified(t, again, etag, comments)
 
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	if len(lines) != 2 {
 		t.Fatalf("two requests wrote %d access-log lines: %v", len(lines), lines)
 	}

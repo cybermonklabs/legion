@@ -492,7 +492,7 @@ func (s *server) runRelatedCheck(
 				// that a check offered nothing of another project because the store refused
 				// the leg's connection, and not because no other project held a qualifying
 				// answer.
-				slog.Warn("dispatch: the related-item check offers no answered question of another project",
+				s.log().Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", "the store refused a connection for the leg", "error", crossErr)
 			}
 			// ForConcurrentRead returns a nil context with its error (store/pool.go), so a
@@ -668,7 +668,7 @@ func (s *server) relatedMeaningStage(
 		s.goReadWorker(func() {
 			results, err := s.relatedOtherProjects(crossRead, vector, project, s.deps.Embedder.Identity())
 			if err != nil {
-				slog.Warn("dispatch: the related-item check offers no answered question of another project",
+				s.log().Warn("dispatch: the related-item check offers no answered question of another project",
 					"reason", crossProjectDropReason(crossRead, err), "error", err)
 			}
 			cross <- results
@@ -755,7 +755,7 @@ func (s *server) relatedMeaningSearch(
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
 	// The flag is read only where it can change the statement, as search reads it
 	// (runMeaningSearch): a check naming no project runs the unscoped one either way.
-	filled := project != "" && embeddingProjectKeysFilled(ctx, tx)
+	filled := project != "" && s.embeddingProjectKeysFilled(ctx, tx)
 	return s.relatedSearch(ctx, tx, relatedMeaningStatementFor(project, filled), project, picked, excluded,
 		embed.Literal(vector), searchMeaningFloor, s.deps.Embedder.Identity())
 }
@@ -1147,12 +1147,12 @@ func (s *server) recordRelatedChecks(ctx context.Context, rows ...relatedCheckRe
 func (s *server) retryRecord(err error, write func(context.Context) error, message string, attrs ...any) {
 	logged := func(err error) []any { return append(slices.Clip(attrs), "error", err) }
 	if !relatedRecordRetryable(err) {
-		slog.Warn(message, logged(err)...)
+		s.log().Warn(message, logged(err)...)
 		return
 	}
 	if s.relatedRecordRetrying.Add(1) > relatedRecordRetryLimit {
 		s.relatedRecordRetrying.Add(-1)
-		slog.Warn(message+": too many records are already being retried", logged(err)...)
+		s.log().Warn(message+": too many records are already being retried", logged(err)...)
 		return
 	}
 	s.detached.goDetached(func() {
@@ -1160,7 +1160,7 @@ func (s *server) retryRecord(err error, write func(context.Context) error, messa
 		ctx, cancel := s.clock().WithTimeout(s.lifetime, relatedRecordRetryTimeout)
 		defer cancel()
 		if err := write(ctx); err != nil {
-			slog.Warn(message, logged(err)...)
+			s.log().Warn(message, logged(err)...)
 		}
 	})
 }

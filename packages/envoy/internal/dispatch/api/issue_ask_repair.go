@@ -305,7 +305,7 @@ func (s *server) repairIssueAsksOf(ctx context.Context, issueKey string) (IssueA
 			return repair, fmt.Errorf("read the issue's closer: %w", err)
 		}
 		if !found {
-			slog.Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
+			s.log().Warn("dispatch: leave the asks of a closed issue with no issue.closed event as they are",
 				"issue", issueKey, "open_asks", open, "owes_settlement", owesSettlement)
 			return repair, nil
 		}

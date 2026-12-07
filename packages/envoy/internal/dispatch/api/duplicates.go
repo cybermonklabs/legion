@@ -431,7 +431,7 @@ func (s *server) duplicateGate(
 	case nearCopyBoundHit(err) || errors.Is(err, context.Canceled):
 		// The read ran out of its bound, or the create's own request went away under it, which
 		// answers nobody anything.
-		slog.Warn("dispatch: the near-copy check did not answer within its bound",
+		s.log().Warn("dispatch: the near-copy check did not answer within its bound",
 			"project", project, "bound", bound, "read_ms", *readMS, "read_stage", stage, "error", err)
 		return duplicateGateResult{NotMade: nearCopyNotMadeBound, ReadMS: readMS, ReadStage: stage}
 	}

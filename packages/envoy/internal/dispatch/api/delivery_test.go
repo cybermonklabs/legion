@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestGetDeliveryTimelineWithoutSettingsIs404(t *testing.T) {
@@ -740,8 +739,9 @@ func TestGetDeliveryRunListsEveryJob(t *testing.T) {
 // job's name alone. The run on main with neither configured name is the warning's case, a renamed
 // or misconfigured job, and shows the capture sees the WARN when one is written.
 func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	handler, database := newTestHandlerWithStore(t)
+	t.Parallel()
+	logs := &storetest.LockedLog{}
+	handler, database, _ := newTestServer(t, testServerOptions{logger: slog.New(slog.NewTextHandler(logs, nil))})
 	ctx := t.Context()
 	if _, err := delivery.PutSettings(ctx, database.Pool, delivery.DeliverySettings{
 		DeployRepo: "acme/widgets", DeployWorkflowPath: ".github/workflows/deploy.yml",
@@ -782,9 +782,6 @@ func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 		}
 	}
 
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
-
 	const window = "from=2026-10-10T00:00:00Z&to=2026-10-11T00:00:00Z"
 	for range 2 {
 		getDeliveryTimeline(t, handler, window)
@@ -820,8 +817,9 @@ func TestDeliveryReadsWarnOnceForAMainRunWithNoProductionJob(t *testing.T) {
 // record a warning still has it logged: a lost warning hides a misconfiguration that counts no
 // deploy, where a repeated one costs a log line.
 func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	first, database, deps := newTestServer(t, testServerOptions{})
+	t.Parallel()
+	logs := &storetest.LockedLog{}
+	first, database, deps := newTestServer(t, testServerOptions{logger: slog.New(slog.NewTextHandler(logs, nil))})
 	second := http.NewServeMux()
 	second.HandleFunc("GET /api/v1/delivery/timeline", directServer(deps).getDeliveryTimeline)
 	ctx := t.Context()
@@ -858,9 +856,6 @@ func TestAConfigurationWarningIsLoggedOnceAcrossServers(t *testing.T) {
 			t.Fatalf("seed run %d's job: %v", id, err)
 		}
 	}
-
-	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 
 	const window = "from=2026-10-10T00:00:00Z&to=2026-10-11T00:00:00Z"
 	for _, handler := range []http.Handler{first, second, first, second} {

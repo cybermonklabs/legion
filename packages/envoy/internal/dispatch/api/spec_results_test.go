@@ -522,13 +522,14 @@ func TestAJobsResultIsStoredAsAnAttestationOfItsRun(t *testing.T) {
 // CI log, the read's answer and the write's access-log line each name the run and no person,
 // and the line names the run's session as the caller.
 func TestAResultNamesItsRunAndNoPerson(t *testing.T) {
-	// Not parallel: it swaps the default logger (captureLog, logtest.SetDefault).
-	rig := newSpecResultsRig(t)
+	t.Parallel()
+	logged, logger := serverLog()
+	rig := newSpecResultsRigOn(t, testServerOptions{logger: logger})
 	person := resultsOnlyToken(rig.caller.jkt, specResultsProject).Person
-	logged := captureLog(t)
+	before := len(accessLines(t, logged))
 	written := rig.post(t, specResultsProject, rig.token(nil), passOf(probeCheck))
 	result := stored201(t, written)
-	lines := accessLines(t, logged)
+	lines := accessLines(t, logged)[before:]
 	read := rig.asPerson(t, http.MethodGet, "/api/v1/projects/"+specResultsProject+"/results?commit="+specResultsCommit, nil)
 	if read.Code != http.StatusOK {
 		t.Fatalf("the read: status=%d body=%s", read.Code, read.Body.String())

@@ -489,7 +489,7 @@ func (s *server) adviseWrite(
 }
 
 func (s *server) logAdviceError(route, issueKey, query string, err error) {
-	slog.Warn("dispatch: write advice omitted", "route", route, "issue", issueKey, "query", query, "error", err)
+	s.log().Warn("dispatch: write advice omitted", "route", route, "issue", issueKey, "query", query, "error", err)
 }
 
 // adviceSavepoint opens the savepoint one document report runs behind and bounds its statements,

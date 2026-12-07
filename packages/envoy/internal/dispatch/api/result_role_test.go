@@ -1,7 +1,6 @@
 package api
 
 import (
-	"bytes"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -115,11 +114,10 @@ func TestTheStoredRoleIsTheRoleTheSessionHolds(t *testing.T) {
 // roles arrive. Dispatch counts and logs each write that named a role, by whether it was held.
 // This is not the refusal of a named role, which a later change of dispatch://INFRA-3994 makes.
 func TestANamedRoleThatTheSessionDoesNotHoldIsNotTaken(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
-	logs := &bytes.Buffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	t.Parallel()
+	logs := &storetest.LockedLog{}
 	registry := metrics.New()
-	handler, _, _ := newTestServer(t, testServerOptions{metrics: registry})
+	handler, _, _ := newTestServer(t, testServerOptions{metrics: registry, logger: slog.New(slog.NewTextHandler(logs, nil))})
 	issue := roleIssue(t, handler, []issueRoleHolder{
 		{Role: "implementer", Session: "ses-impl"},
 		{Role: "tester", Session: "ses-tester"},

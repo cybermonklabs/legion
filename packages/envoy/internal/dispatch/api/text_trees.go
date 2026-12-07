@@ -49,7 +49,7 @@ func (s *server) storeBodyDisplayTrees(ctx context.Context, subject string, bodi
 // beside the subject, since one write can store two modes' rows and only one of them fail.
 func (s *server) storeDisplayTreesIn(ctx context.Context, mode pmdoc.DisplayMode, subject string, texts ...string) {
 	if err := texttrees.StoreFor(ctx, s.deps.Store, mode, texts...); err != nil {
-		slog.Warn("dispatch: store display trees failed", "subject", subject, "mode", int(mode), "error", err)
+		s.log().Warn("dispatch: store display trees failed", "subject", subject, "mode", int(mode), "error", err)
 	}
 }
 
@@ -434,7 +434,7 @@ func (r *displayTreeReader) storeOf(missing []int) {
 			// the caller's own address on one of them (listMyAnswers), and a person's address
 			// is not something a server log should hold; the count of texts and the error say
 			// which store failed and why.
-			slog.Warn("dispatch: store display trees failed", "texts", len(built), "error", err)
+			r.server.log().Warn("dispatch: store display trees failed", "texts", len(built), "error", err)
 		}
 	})
 }
@@ -468,7 +468,7 @@ func (s *server) storeEventDisplayTrees(ctx context.Context, events []model.Even
 		}
 	}
 	if err := texttrees.StoreModesFor(ctx, s.deps.Store, texts); err != nil {
-		slog.Warn("dispatch: store display trees failed", "subject", subject, "error", err)
+		s.log().Warn("dispatch: store display trees failed", "subject", subject, "error", err)
 	}
 }
 

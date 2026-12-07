@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 // A held send whose whole delivery cannot read the copy rule waits as a send behind an earlier
@@ -121,7 +120,7 @@ func TestASendWhoseRuleReadFailsKeepsItsPlaceAndItsClaim(t *testing.T) {
 // WARN of each is logged as it goes. Parking the failed first read as a wait behind an event (in
 // serve, park's waited without `&& !again.unread`) makes the second row fail on the gauges.
 func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	t.Parallel()
 	const warning = `msg="dispatch: a comment mention's send waits behind an earlier event of its owner"`
 	for _, row := range []struct {
 		name string
@@ -135,14 +134,14 @@ func TestASendWhoseRuleReadsKeepFailingReadsTheRuleAloneUntilOneAnswers(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			logs := &storetest.LockedLog{}
-			logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+			logger := slog.New(slog.NewTextHandler(logs, nil))
 			failer := &ruleReadsFail{}
 			listener, state := newMentionListener(t)
 			handler, database, _, served := newRegisteredTestServer(t, testServerOptions{
-				envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true, tracer: failer,
+				envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true, tracer: failer, logger: logger,
 			})
 			served.mentions.wait()
-			sender := newMentionSender(served.lifetime, nil, time.Hour, served.sendCommentMention,
+			sender := newMentionSender(served.lifetime, served.deps.Logger, time.Hour, served.sendCommentMention,
 				served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
 			timers := make(chan func(), 4)
 			sender.mu.Lock()

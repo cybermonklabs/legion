@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -59,16 +58,15 @@ func scrape(t *testing.T, registry *metrics.Registry) string {
 // ticks once an hour here (withMentionClaimRefresh), so it writes nothing in a window, and the
 // held gauges are registered again on that sender.
 func TestAHeldMentionSendIsCountedAndReportedOnce(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	t.Parallel()
 	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	database := storetest.Open(t)
 	sent := &storetest.SentStatements{}
 	registry := metrics.New()
 	listener, state := newMentionListener(t)
 	handler, _, deps, served := newRegisteredTestServer(t, testServerOptions{
 		envoyURL: listener.URL, envoyTimeout: 30 * time.Second, outboxPublishes: true, metrics: registry,
-		store: storetest.SentStore(t, database, sent),
+		store: storetest.SentStore(t, database, sent), logger: slog.New(slog.NewTextHandler(logs, nil)),
 	})
 	// A sender whose claim refresh cannot tick while the test runs, with the held gauges read off
 	// it on a registry of its own (the server's read the sender it replaces).

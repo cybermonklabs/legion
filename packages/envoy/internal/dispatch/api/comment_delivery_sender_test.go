@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -1335,7 +1336,8 @@ func TestAQueueOfOneRefusesASecondSendWhileTheFirstIsInFlight(t *testing.T) {
 }
 
 // runOutboxBeside runs the outbox beside the test, as a Dispatch process runs it beside its API,
-// publishing through publisher every event it decides on, until the test ends.
+// publishing through publisher every event it decides on and writing its lines to the server's
+// logger (deps.Logger), until the test ends.
 func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1344,7 +1346,7 @@ func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 		defer close(stopped)
 		outbox.New(outbox.Deps{
 			Store: deps.Store, Publisher: publisher, Broker: events.NewBroker(),
-			Listen: deps.Store.Pool.Listener,
+			Listen: deps.Store.Pool.Listener, Logger: deps.Logger,
 		}).Run(ctx)
 	}()
 	t.Cleanup(func() {
@@ -1355,13 +1357,13 @@ func runOutboxBeside(t *testing.T, deps Deps, publisher outbox.Publisher) {
 
 // withMentionClaimRefresh gives served a mention sender that writes the claims of its queued sends
 // again every period on the real clock, in place of the one register built, which uses
-// mentionClaimRefresh (a third of a claim lease). A test calls it before its first comment, while
-// the sender it replaces holds nothing (joinRegisteredMentions), and the server's background wait
-// waits the replacement out.
+// mentionClaimRefresh (a third of a claim lease), and writes its lines to the server's logger as
+// that one does. A test calls it before its first comment, while the sender it replaces holds
+// nothing (joinRegisteredMentions), and the server's background wait waits the replacement out.
 func withMentionClaimRefresh(t *testing.T, served *server, period time.Duration) {
 	t.Helper()
 	joinRegisteredMentions(t, served)
-	served.mentions = newMentionSender(served.lifetime, nil, period, served.sendCommentMention,
+	served.mentions = newMentionSender(served.lifetime, served.deps.Logger, period, served.sendCommentMention,
 		served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
 }
 
@@ -1374,7 +1376,7 @@ func withMentionClaimRefresh(t *testing.T, served *server, period time.Duration)
 func withMentionClaimRefreshOn(t *testing.T, served *server, refreshes *clocktest.Fake) {
 	t.Helper()
 	joinRegisteredMentions(t, served)
-	served.mentions = newMentionSenderOn(served.lifetime, nil, mentionClaimRefresh, refreshes, served.sendCommentMention,
+	served.mentions = newMentionSenderOn(served.lifetime, served.deps.Logger, mentionClaimRefresh, refreshes, served.sendCommentMention,
 		served.refreshMentionClaims, served.rereadMentionClaims, served.releaseMentionClaims)
 }
 
@@ -1400,17 +1402,19 @@ func fakeMentionClock() *clocktest.Fake {
 }
 
 // newMentionSenderOnHeld is a mention sender with the test's stand-ins for its four statements,
-// whose claim refreshes tick every mentionClaimRefresh on a held fake no test moves
-// (newMentionSenderOn, clocktest.Held): none runs but the ones a test makes itself
-// (refreshHeldClaims), and none arms a timer on a fake the test moves the sender's parks on.
+// writing its lines to logs (nil is the default logger), whose claim refreshes tick every
+// mentionClaimRefresh on a held fake no test moves (newMentionSenderOn, clocktest.Held): none runs
+// but the ones a test makes itself (refreshHeldClaims), and none arms a timer on a fake the test
+// moves the sender's parks on.
 func newMentionSenderOnHeld(
 	lifetime context.Context,
+	logs *slog.Logger,
 	send func(context.Context, mentionSend) (mentionSend, bool),
 	refresh func(context.Context, []mentionClaim) ([]mentionClaim, error),
 	reread func(context.Context, []mentionClaim) ([]mentionClaim, error),
 	release func(context.Context, []mentionClaim) error,
 ) *mentionSender {
-	return newMentionSenderOn(lifetime, nil, mentionClaimRefresh, clocktest.Held(), send, refresh, reread, release)
+	return newMentionSenderOn(lifetime, logs, mentionClaimRefresh, clocktest.Held(), send, refresh, reread, release)
 }
 
 // stopMentionSender ends sender's lifetime with stop and waits, through the shared wait, for its
@@ -1781,7 +1785,7 @@ func TestTheMentionDrainGivesBackItsClaimsAfterItsSendContextIsCancelled(t *test
 	var released []mentionClaim
 	var releaseErr error
 	// The sender's claim refresh runs on a fake no one moves, so none runs beside the drain.
-	sender := newMentionSenderOnHeld(lifetime,
+	sender := newMentionSenderOnHeld(lifetime, nil,
 		func(context.Context, mentionSend) (mentionSend, bool) {
 			close(started)
 			<-finish

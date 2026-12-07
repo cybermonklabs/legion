@@ -1517,12 +1517,19 @@ func TestAProjectScopedSearchAnswersWhileTheFillIsStillLabelling(t *testing.T) {
 // server's dependencies, and the two items a scoped search has to come back with.
 func unlabelledFillWindow(t *testing.T, project string) (http.Handler, *store.Store, Deps, string, string) {
 	t.Helper()
+	return unlabelledFillWindowLoggingTo(t, project, nil)
+}
+
+// unlabelledFillWindowLoggingTo is unlabelledFillWindow on a server that writes its lines to
+// logger (testServerOptions.logger; nil is the default logger).
+func unlabelledFillWindowLoggingTo(t *testing.T, project string, logger *slog.Logger) (http.Handler, *store.Store, Deps, string, string) {
+	t.Helper()
 	const title, spec = "A subject no fill has labelled", "Body text."
 	embedder := &fakeEmbedder{vectors: map[string][]float32{
 		"wibbleflorp":                   queryVector(),
 		issueEmbeddingText(title, spec): angledVector(0.9, 2),
 	}}
-	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder})
+	handler, database, deps := newTestServer(t, testServerOptions{embedder: embedder, logger: logger})
 	issue := createInteractionIssue(t, handler, project, title, spec)
 	comment := createThreadComment(t, handler, issue.Key, map[string]any{"body": "A remark to find."}, "alice")
 	embedWindowsAs(t, database, embedder, "comment_block", "comment/"+comment.ID, angledVector(0.9, 3))
@@ -1623,9 +1630,10 @@ func TestAProjectScopedSearchAnswersWhenTheFillsProgressRowCannotBeScanned(t *te
 // read that gave up at its lock bound fails with lock_not_available (SQLSTATE 55P03), and one that
 // waited the statement bound out with query_canceled (57014), however loaded the server is.
 func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRow(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	t.Parallel()
 	const project = "LCKD"
-	handler, database, _, issueKey, commentID := unlabelledFillWindow(t, project)
+	records := &logtest.Recorder{}
+	handler, database, _, issueKey, commentID := unlabelledFillWindowLoggingTo(t, project, slog.New(records))
 	ctx := context.Background()
 	// The lock is held for the search and released with this transaction, which is rolled back
 	// whatever the test does next: a lock left on that table would stall every later test of
@@ -1640,11 +1648,11 @@ func TestAProjectScopedSearchDoesNotWaitOutTheStatementBoundForALockedProgressRo
 	}
 
 	requireNoKeywordHit(t, handler, "q=wibbleflorp&project="+project)
-	records := &logtest.Recorder{}
-	logtest.SetDefault(t, records)
+	// The scoped search's reads are the records from here on, not the keyword search's before it.
+	before := len(records.Records())
 	response := searchResponse(t, handler, "q=wibbleflorp&project="+project)
 	var ended []string
-	for _, record := range records.Records() {
+	for _, record := range records.Records()[before:] {
 		if !strings.HasPrefix(record.Message, "dispatch: a project-scoped meaning search could not read the embeddings project_key fill's progress") {
 			continue
 		}

@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -475,13 +474,12 @@ func unguardedFileReplacementSample(t *testing.T, registry *metrics.Registry) st
 // counted on its own counter and logged with the file it replaced, so the refusal that comes back
 // for documents can cover files once every client sends a token. A replacement naming the
 // standing token is checked and not counted, a first upload replaces nothing and is not counted,
-// and a document's counter counts none of it. Serial: it sets the default logger.
+// and a document's counter counts none of it. It reads its own server's lines.
 func TestFileReplacementWithNoTokenIsTakenCountedAndLogged(t *testing.T) {
-	// Not parallel: it swaps the default logger (logtest.SetDefault).
+	t.Parallel()
 	logs := &storetest.LockedLog{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
 	registry := metrics.New()
-	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry})
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour, metrics: registry, logger: slog.New(slog.NewTextHandler(logs, nil))})
 	issue := createArtifactIssue(t, handler)
 	c := fileUpload{handler: handler, database: database, file: uploadedFiles[0], owner: uploadOwners[0], issue: issue}
 	artifactID, token := c.create(t)

@@ -17,17 +17,18 @@ import (
 )
 
 // The mention sender writes each of its WARN and ERROR lines through its log: to the logger it was
-// built with, and, built with none as the server's sender is (startMentionSender), to the default
-// logger as it is at that line. sendCommentMention, the sender's send, writes its two lines through
-// the same log. The first row builds a sender through newMentionSender with a logger of its own and
-// drives each of the ten lines in turn: the stand-ins for its three statements fail, its one send
-// waits and parks, and the park's timer never runs, so no try is in flight while the test drives
-// the rest; keepClaims first ticks an hour after the sender starts, so it refreshes nothing of its
-// own before the row stops the sender; the send's two lines run on a server whose pool is closed,
-// so each of its statements fails before it reaches a database. The second row builds the server's
-// sender through startMentionSender and writes one WARN of the sender; it then sets the default
-// logger again and writes a second WARN of the sender and an ERROR of its send. So a line of the
-// sender that writes to slog.Default() past the logger the sender was built with, or a
+// built with, and, built with none, as the sender of a server with no Deps.Logger is
+// (startMentionSender hands it that logger), to the default logger as it is at that line.
+// sendCommentMention, the sender's send, writes its two lines through the same log. The first row
+// builds a sender through newMentionSender with a logger of its own and drives each of the ten
+// lines in turn: the stand-ins for its three statements fail, its one send waits and parks, and the
+// park's timer never runs, so no try is in flight while the test drives the rest; keepClaims first
+// ticks an hour after the sender starts, so it refreshes nothing of its own before the row stops
+// the sender; the send's two lines run on a server whose pool is closed, so each of its statements
+// fails before it reaches a database. The second row builds the sender of a server with no logger
+// through startMentionSender and writes one WARN of the sender; it then sets the default logger
+// again and writes a second WARN of the sender and an ERROR of its send. So a line of the sender
+// that writes to slog.Default() past the logger the sender was built with, or a
 // newMentionSender that drops the logger it is handed, fails the first row, which finds the line in
 // the default and not in the sender's logger; a nil logger resolved once, when the sender is built
 // (in startMentionSender or newMentionSender) or when its log writes its first line, fails the
