@@ -174,12 +174,12 @@ export interface AgentStreamMessage {
   readonly id: string;
   readonly role: "user" | "assistant";
   /**
-   * The host's timestamp, in epoch milliseconds. Publishers that place a queued user message
-   * after newer turns can report that conversation position here; `sortAt`, when present,
-   * separates the journal position from the displayed time.
+   * The conversation position, in epoch milliseconds. A queued user message or card can stand
+   * after newer turns rather than at its host timestamp. Viewers draw this time and sort by
+   * `sortAt ?? at`.
    */
   readonly at: number;
-  /** When the journal's order differs from the host timestamps, use this time to sort, not draw. */
+  /** A journal's sort time, present only when it differs from the conversation position `at`. */
   readonly sortAt?: number;
   /** The publisher's position for equal sort times. Older version-1 publishers omit it.
    *  Unlike `seq`, this is not a freshness counter. */

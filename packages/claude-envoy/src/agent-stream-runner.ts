@@ -783,7 +783,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
           event.origin.kind !== "peer")
       // Read through an already-followed file before a response or delivery is drawn. Only the
       // projected frames wait; the next event still reaches the input router immediately.
-      if (firstStep || runtimeDelivery) readThrough()
+      if ((firstStep && event.at !== undefined && Number.isFinite(event.at)) || runtimeDelivery) {
+        readThrough()
+      }
       if (event.kind === "append" && seenTranscriptRows.has(event.uuid)) continue
       stream.record(framesSubject(), event, paneCard)
       // A step is the one event that can change the thinking level, and the model event is the

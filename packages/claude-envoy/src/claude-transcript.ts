@@ -610,7 +610,7 @@ function transcriptMessages(
       messages.push({
         group,
         role: "assistant",
-        streamId: kept?.stepId ?? `a:native:${group.id}`,
+        streamId: kept?.stepId === undefined ? `a:native:${group.id}` : `a:${kept.stepId}`,
         timestamp,
       })
     } else if (append !== undefined) {
@@ -626,7 +626,7 @@ function transcriptMessages(
         messages.push({
           role: "user",
           row,
-          streamId: `u:claude:${row.uuid}`,
+          streamId: `u:${row.uuid}`,
           tag: row.uuid,
           timestamp,
         })

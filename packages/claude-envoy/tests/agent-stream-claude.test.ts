@@ -304,7 +304,7 @@ test("an old non-pane prompt remains a person message", () => {
   )
   expect(messages(live.replay())).toEqual([
     expect.objectContaining({
-      id: "u1000:old-prompt",
+      id: "u:old-prompt",
       parts: [{ text: "An ordinary turn.", type: "text" }],
       role: "user",
     }),
@@ -337,7 +337,7 @@ test("a Legion pane shows a bridge task and a verified Send with the same words,
   expect(shown[1]).toMatchObject({
     at: 1_002,
     dispatchMessageId: "dispatch-sent",
-    id: "u:claude:sent-native",
+    id: "u:sent-native",
     parts: [{ text: words, type: "text" }],
     role: "user",
   })
@@ -365,9 +365,9 @@ test("terminal, composer, and plugin asUser prompts in a Legion pane remain pers
 
   const kept = messages(live.replay())
   expect(kept.map(({ id, role }) => [id, role])).toEqual([
-    ["u:claude:user", "user"],
-    ["u:claude:composer", "user"],
-    ["u:claude:plugin", "user"],
+    ["u:user", "user"],
+    ["u:composer", "user"],
+    ["u:plugin", "user"],
   ])
   expect(kept.map(textOf)).toEqual([words, words, words])
 })
@@ -649,7 +649,7 @@ test("Claude plugin notes and notices show their words, and a claimed Dispatch u
   const kept = messages(live.replay())
   expect(kept.map((message) => [message.id, message.dispatchMessageId])).toEqual([
     ["e:row-card", undefined],
-    ["u1000:row-person", "stored-dispatch-message"],
+    ["u:row-person", "stored-dispatch-message"],
     ["e:row-theirs", undefined],
     ["e:row-plugin-prompt", undefined],
     ["e:row-public", undefined],
@@ -774,7 +774,7 @@ test("a command stays personal and a model note names its model", () => {
   )
 
   expect(messages(live.replay()).map((message) => [message.id, textOf(message)])).toEqual([
-    ["u1000:row-command", "/compact"],
+    ["u:row-command", "/compact"],
     ["e:row-note", "Claude Code model sample-model:the session compacted"],
   ])
 })
@@ -864,7 +864,7 @@ test.each([
     )
 
     expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
-      ["u1000:row-model", [{ text: "/model haiku", type: "text" }]],
+      ["u:row-model", [{ text: "/model haiku", type: "text" }]],
       [
         "e:row-model-output",
         [
@@ -908,7 +908,7 @@ test.each(["composer", "unclassified"] as const)(
     )
 
     expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
-      ["u1000:row-bash-input", [{ text: "!cat notes.txt missing.txt", type: "text" }]],
+      ["u:row-bash-input", [{ text: "!cat notes.txt missing.txt", type: "text" }]],
       [
         "e:row-bash-output",
         [
@@ -916,7 +916,7 @@ test.each(["composer", "unclassified"] as const)(
           { text: "remember the milk\ncat: missing.txt: No such file or directory", type: "text" },
         ],
       ],
-      ["u1000:row-quoted", [{ text: quoted, type: "text" }]],
+      ["u:row-quoted", [{ text: quoted, type: "text" }]],
     ])
   },
 )
@@ -1060,7 +1060,7 @@ test("a pasted row of 656,014 characters of nested output tags is read within 1,
   const took = performance.now() - started
 
   expect(shown.map((message) => [message.id, message.role])).toEqual([
-    ["u1000:row-nested-tags", "user"],
+    ["u:row-nested-tags", "user"],
   ])
   expect(took).toBeLessThan(1_000)
 })
@@ -1140,8 +1140,8 @@ test.each(quotedTags)(
         message.parts,
       ]),
     ).toEqual([
-      ["u1000:row-typed", "user", undefined, [{ text: words, type: "text" }]],
-      ["u1000:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]],
+      ["u:row-typed", "user", undefined, [{ text: words, type: "text" }]],
+      ["u:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]],
     ])
   },
 )
@@ -1165,7 +1165,7 @@ test("a Dispatch Send whose whole text is a `!` command's output stays the perso
       message.dispatchMessageId,
       message.parts,
     ]),
-  ).toEqual([["u1000:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]]])
+  ).toEqual([["u:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]]])
 })
 
 /** Any control byte a terminal acts on rather than prints, but a newline and a tab. */
@@ -1287,7 +1287,7 @@ test("a `!` command with a picture put before it shows the picture, then the lin
 
   expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
     [
-      "u1000:row-bash-picture",
+      "u:row-bash-picture",
       [
         { text: "[image]", type: "text" },
         { text: "!file shot.png", type: "text" },
@@ -1627,7 +1627,7 @@ test("an unclassified pane prompt with a direct inbox picture keeps its ordinary
 
   expect(messages(live.replay())).toEqual([
     expect.objectContaining({
-      id: "u:claude:row-inbox-picture",
+      id: "u:row-inbox-picture",
       parts: [
         { text: "Look at this", type: "text" },
         { text: "[image]", type: "text" },
@@ -1840,7 +1840,7 @@ test("Claude tool messages and engine deliveries show their words and sources be
   expect(kept.map((message) => message.id)).toEqual([
     "e:tool-message",
     "e:engine-delivery",
-    "a1000",
+    "a:turn-1:0",
   ])
   expect(kept.map((message) => message.parts)).toEqual([
     [
@@ -1914,7 +1914,7 @@ test("a real 2.1.310 turn replays as the prompt, three steps and two tool result
   if (first === undefined || second === undefined || third === undefined) {
     throw new Error("Expected three assistant steps")
   }
-  expect(steps).toEqual([first.id, first.id, second.id, third.id, third.id])
+  expect(steps.map((id) => `a:${id}`)).toEqual([first.id, first.id, second.id, third.id, third.id])
   expect(textOf(kept[0] as AgentStreamMessage)).toContain("is 391 prime?")
   expect(textOf(kept[3] as AgentStreamMessage)).toBe(
     "No, 391 is not prime, because it equals 17 × 23.",

@@ -131,12 +131,12 @@ test("native response blocks group by message ID, tool results attach, and only 
   const frames = publisher.replay(SESSION).frames
   const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
   expect(messages.map(({ id }) => id)).toEqual([
-    "u:claude:u1",
+    "u:u1",
     "a:native:msg_1",
     "a:native:msg_2",
-    "u:claude:queued",
+    "u:queued",
     "e:cut",
-    "u:claude:u2",
+    "u:u2",
     "a:native:msg_3",
   ])
   expect(messages[1]).toMatchObject({
@@ -702,7 +702,7 @@ test("a warm history page from a 512 MiB Claude transcript meets the replay dead
     expect(page?.frames).toMatchObject([
       {
         kind: "message",
-        message: { id: "u:claude:first", parts: [text("older turn, before the native tail")] },
+        message: { id: "u:first", parts: [text("older turn, before the native tail")] },
       },
     ])
     expect(elapsed).toBeLessThan(AGENT_STREAM_REPLAY_TIMEOUT_MS)

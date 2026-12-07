@@ -158,6 +158,7 @@ describe("envoy OMP extension", () => {
               at: 30,
               historyTie: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
               id: "a30",
+              order: 0,
               parts: [{ text: "active branch before compaction", type: "text" }],
               role: "assistant",
               streaming: false,

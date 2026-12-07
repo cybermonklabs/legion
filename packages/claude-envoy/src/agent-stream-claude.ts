@@ -6,9 +6,9 @@
  * shares (`@legion/pi-shared/agent-stream`), and builds the two frames that describe the session
  * rather than its conversation: its model and thinking level, and its slash commands.
  *
- * A step's snapshots share its identity and first displayed timestamp. Older mods have no
- * stamp, so those steps receive distinct timestamps from the receiver's clock for identity.
- * Native response rows carry the same identity in the transcript reader's host-local index.
+ * A step's snapshots share its identity and first timestamp. Older mods have no stamp, so
+ * their messages receive increasing timestamps from the receiver's clock.
+ * Native response rows carry the step identity in the transcript reader's host-local index.
  *
  * Nothing here opens a socket or knows about NATS: a subject is a string its caller passes in.
  */
@@ -463,7 +463,7 @@ export function claudeAgentStreamCommands(
 export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgentStream {
   const { isPane, record, now } = deps
   /** Each snapshot keeps the first time and identity of its step. */
-  const steps = new Map<string, { readonly timestamp: number; readonly streamId?: string }>()
+  const steps = new Map<string, { readonly timestamp: number; readonly streamId: string }>()
   let allocated = 0
   let activeStep: { readonly at: number; readonly id: string; readonly turnId: string } | undefined
   let observed: ObservedEffort | undefined
@@ -477,9 +477,10 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     if (kept !== undefined) return kept
     const sourceTime = event.at !== undefined && Number.isFinite(event.at)
     if (!sourceTime) allocated = Math.max(now(), allocated + 1)
-    const position = sourceTime
-      ? { streamId: `a:claude:${key}`, timestamp: event.at }
-      : { timestamp: allocated }
+    const position = {
+      streamId: `a:${key}`,
+      timestamp: sourceTime ? event.at : allocated,
+    }
     steps.set(key, position)
     return position
   }
@@ -515,7 +516,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       }
     }
     const position = positionFor(event)
-    const id = position.streamId ?? `a${position.timestamp}`
+    const id = `${event.turnId}:${event.index}`
     const at = position.timestamp
     const accepted = record(
       subject,
@@ -553,17 +554,13 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       role: "assistant" | "user",
       content: readonly ClaudeStreamPart[],
     ): ClaudeStreamMessage => {
-      const stamped = event.at !== undefined && Number.isFinite(event.at)
-      const streamId =
-        role === "assistant" || stamped
-          ? `${role === "user" ? "u" : "a"}:claude:${uuid}`
-          : undefined
+      const streamId = `${role === "user" ? "u" : "a"}:${uuid}`
       return {
         content,
         role,
         tag: uuid,
         timestamp,
-        ...(streamId === undefined ? {} : { streamId }),
+        streamId,
       }
     }
     // These rows record runtime or transport metadata, not conversation events.
@@ -732,7 +729,8 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
       }
       return
     }
-    const at = event.at !== undefined && Number.isFinite(event.at) ? event.at : now()
+    const sourceTime = event.at !== undefined && Number.isFinite(event.at)
+    const at = sourceTime ? event.at : Math.max(now(), allocated + 1)
     if (event.door === "prompt" && deps.runsUnreadPrompt?.(uuid) === true) {
       deps.noteRow?.({ at, uuid, visible: false })
       return
@@ -740,6 +738,7 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     let visible = false
     for (const message of appendMessages(event, at, undefined, paneCard)) {
       visible = true
+      if (!sourceTime) allocated = at
       record(
         subject,
         message,

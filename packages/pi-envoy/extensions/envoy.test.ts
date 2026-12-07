@@ -22231,8 +22231,8 @@ console.log(JSON.stringify(args));
       });
       expect(conversation).toEqual([
         [100, "Oh My Pi date and directory reminder:"],
-        [90, "Envoy message:"],
-        [95, "Oh My Pi shell execution:"],
+        [101, "Envoy message:"],
+        [102, "Oh My Pi shell execution:"],
       ]);
       await fixture.handlers.get("session_shutdown")?.({}, context);
     });

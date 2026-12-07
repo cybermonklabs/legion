@@ -204,11 +204,7 @@ test("pane Envoy card echoes become one native event before or after ACK", async
     )
     await settle()
     const shown = () => conversation(live.frames(SESSION))
-    expect(shown().map(({ id }) => id)).toEqual([
-      "u:claude:person",
-      "u:claude:other",
-      "e:early-native",
-    ])
+    expect(shown().map(({ id }) => id)).toEqual(["u:person", "u:other", "e:early-native"])
     expect(shown()[0]?.parts).toEqual([{ text: first.text, type: "text" }])
     expect(shown()[0]?.dispatchMessageId).toBe("dispatch-person-message")
     first.ack.resolve()
@@ -230,11 +226,11 @@ test("pane Envoy card echoes become one native event before or after ACK", async
 
     const messages = shown()
     expect(messages.map(({ id }) => id)).toEqual([
-      "u:claude:person",
-      "u:claude:other",
+      "u:person",
+      "u:other",
       "e:early-native",
       "e:late-native",
-      "u:claude:dispatch-match",
+      "u:dispatch-match",
     ])
     expect(messages[4]?.dispatchMessageId).toBe("dispatch-message")
     for (const [index, words] of [
@@ -344,12 +340,7 @@ test("pane Envoy card expectations cannot survive handover or refusal", async ()
     expect(await fresh.accepted).toBe(true)
     await settle()
 
-    const expected = [
-      "u:claude:old-ack",
-      "u:claude:old-pending",
-      "u:claude:refused",
-      "e:new-native",
-    ]
+    const expected = ["u:old-ack", "u:old-pending", "u:refused", "e:new-native"]
     expect(conversation(live.frames(SESSION)).map(({ id }) => id)).toEqual(expected)
     await live.control(SESSION, replayRequest, "_INBOX.pane-handover")
     expect(
@@ -440,15 +431,15 @@ test("Claude transcript rows follow host time and task UUIDs on live and replay"
     const ids = () => conversation(live.frames(SESSION)).map((message) => message.id)
     expect(ids()).toEqual([
       "e:ready",
-      "u10000:typed",
+      "u:typed",
       "e:task-first",
       "e:task-duplicate-text",
-      "a10000",
+      "a:first:0",
     ])
 
     clock = 12_000
     live.mod.push(answer("second", "The other sample job finished too."))
-    await waitFor(async () => ids().includes("a12000"), "the second live response")
+    await waitFor(async () => ids().includes("a:second:0"), "the second live response")
     await appendFile(path, journalLine(SESSION, "late-task", 11_500, task))
     await waitFor(async () => ids().includes("e:late-task"), "the late transcript row")
     const late = conversation(live.frames(SESSION)).find((message) => message.id === "e:late-task")
@@ -466,12 +457,12 @@ test("Claude transcript rows follow host time and task UUIDs on live and replay"
     const replay = conversation(live.answered("_INBOX.transcript")?.frames ?? [])
     expect(replay.map((message) => message.id)).toEqual([
       "e:ready",
-      "u10000:typed",
+      "u:typed",
       "e:task-first",
       "e:task-duplicate-text",
-      "a10000",
+      "a:first:0",
       "e:late-task",
-      "a12000",
+      "a:second:0",
     ])
     // The late live frame and both same-time rows carry the same display keys as replay.
     expect(
@@ -1082,7 +1073,7 @@ test("Claude projects public attachment text once in live and replay order", asy
         "Claude Code saved no words for this event.",
       ],
       [1_000, "e:overflow", "Claude Code large_context:", beforePair + marker],
-      [1_001, "u:claude:queued", "My queued input."],
+      [1_001, "u:queued", "My queued input."],
       [1_001, "e:note", "Claude Code:", "Unrelated note."],
     ])
     const wire = JSON.stringify(live.frames(SESSION))

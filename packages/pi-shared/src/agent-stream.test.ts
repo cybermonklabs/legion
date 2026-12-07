@@ -2342,7 +2342,7 @@ test("journal event positions and displayed times survive an earlier history pag
     frame.kind === "message" ? [frame.message] : []
   );
   expect(shown.map(({ id }) => id)).toEqual(messages.map(({ id }) => `e:${id}`));
-  expect(shown.map(({ at }) => at)).toEqual(messages.map(({ timestamp }) => timestamp));
+  expect(shown.map(({ at }) => at)).toEqual(messages.map((_message, index) => 100 + index));
   expect(shown.every((message) => (message.sortAt ?? message.at) === 100)).toBe(true);
   expect(earlier?.earlier).toBeUndefined();
   expect(
@@ -2366,6 +2366,6 @@ test("a full journal walk after compaction restores sort time without changing d
   publisher.restore([after], undefined, () => [before, after]);
   publisher.noteViewer();
   const frame = publisher.replay("s1").frames[0];
-  expect(frame?.kind === "message" && frame.message.at).toBe(50);
+  expect(frame?.kind === "message" && frame.message.at).toBe(101);
   expect(frame?.kind === "message" && frame.message.sortAt).toBe(100);
 });

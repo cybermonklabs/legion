@@ -76,8 +76,8 @@ export type { AgentStreamHistoryRead, AgentStreamHistorySource } from "./agent-s
  * so a finished turn can never be left looking like a running one.
  *
  * ConversationOrder gives transcript pages and live messages the same history position.
- * Journal adapters can additionally fix a row's sort time and position when it is committed,
- * without changing its displayed timestamp or identity.
+ * Journal adapters can additionally fix a row's sort time and tie-break when it is committed,
+ * without changing its conversation position or identity.
  *
  * Beside the session's own turns it carries each Envoy card the session displays (an
  * `envoy-message` custom message: the brief a session launcher sends, another agent's
@@ -103,7 +103,7 @@ export interface AgentStreamEvent {
   readonly content?: unknown;
 }
 
-/** A row's position on a host's journal timeline, separate from its displayed timestamp. */
+/** A row's position on a host's journal timeline, separate from its conversation position. */
 export interface AgentStreamPosition {
   readonly sortAt: number;
   readonly order: number;
@@ -172,7 +172,6 @@ interface ReadableMessage {
 
 /** One message or tool result the session may still replay. */
 interface RingEntry extends OrderedHistoryEntry, AgentStreamPosition {
-  readonly displayAt: number;
   readonly committed: boolean;
   readonly seq: number;
   /** False once the host has settled this message; a settled entry is never replaced. */
@@ -693,10 +692,10 @@ function frameFor(
     const frame = {
       kind: "message",
       message: {
-        at: entry.displayAt,
+        at: entry.at,
         id: entry.key.slice(2),
+        ...(entry.sortAt !== entry.at && { sortAt: entry.sortAt }),
         order: entry.order,
-        ...(entry.sortAt !== entry.displayAt && { sortAt: entry.sortAt }),
         ...(hasHistory && { historyTie: historyTie(entry) }),
         parts,
         role: "user",
@@ -722,10 +721,10 @@ function frameFor(
   return {
     kind: "message",
     message: {
-      at: entry.displayAt,
+      at: entry.at,
       id: entry.key.slice(2),
+      ...(entry.sortAt !== entry.at && { sortAt: entry.sortAt }),
       order: entry.order,
-      ...(entry.sortAt !== entry.displayAt && { sortAt: entry.sortAt }),
       ...(hasHistory && { historyTie: historyTie(entry) }),
       parts: conversationParts(message.host.content),
       role: message.role === "assistant" ? "assistant" : "user",
@@ -1319,7 +1318,7 @@ export class AgentStreamPublisher {
   ): void {
     const walk = new ConversationOrder();
     const placed = this.#placed(messages, walk);
-    const slots = new Map<string, TranscriptEntry<M>>();
+    const slots = new Map<string, PositionedTranscriptEntry<M>>();
     if (this.#attachedHistory() !== undefined) {
       const { evicted, latest } = selectRestoreTail(placed);
       for (const entry of latest) slots.set(entry.key, entry);
@@ -1358,12 +1357,12 @@ export class AgentStreamPublisher {
     const { evicted, latest } = selectRestoreTail(this.#placed(transcript.messages, walk, priorTo));
     const slots = new Map<
       string,
-      { readonly at: number; readonly sortAt: number; readonly raw: Body }
+      { readonly at: number; readonly raw: Body } & AgentStreamPosition
     >();
     const collected = await transcript.withMessageBodies(async (materialize) => {
-      for (const { at, key, raw, sortAt } of latest) {
+      for (const { at, key, order, raw, sortAt } of latest) {
         if (!isCurrent() || this.#attachedHistory() !== history) return false;
-        slots.set(key, { at, sortAt, raw: await materialize(raw) });
+        slots.set(key, { at, order, sortAt, raw: await materialize(raw) });
       }
       return true;
     });
@@ -1432,7 +1431,7 @@ export class AgentStreamPublisher {
           at,
           ...(this.#deps.journalOrder
             ? { sortAt: journalPositions.get(key) ?? Math.max(journalAt, entry.sortAt) }
-            : { displayAt: at, sortAt: at }),
+            : { sortAt: at }),
         });
     }
     for (const entry of [...this.#history.values()]) {
@@ -1463,7 +1462,7 @@ export class AgentStreamPublisher {
     restartAt?: string
   ): Generator<PositionedTranscriptEntry<M>> {
     let journalAt = Number.NEGATIVE_INFINITY;
-    let index = 0;
+    let index = this.#deps.nextOrder === undefined ? 0 : 1;
     for (const raw of messages) {
       const message = readMessage(raw);
       if (message === null || message.timestamp >= priorTo) continue;
@@ -1472,41 +1471,38 @@ export class AgentStreamPublisher {
       if (key === restartAt) order.reset();
       const role = this.#deps.journalOrder ? "user" : orderRole(message);
       journalAt = Math.max(journalAt, message.timestamp);
-      const position = {
-        order: index++,
-        sortAt: this.#deps.journalOrder ? journalAt : message.timestamp,
-      };
       const held = this.#history.get(key);
-      if (held === undefined) {
-        const placed = order.place({ at: message.timestamp, key, raw }, role);
-        yield { ...placed, ...position };
-        continue;
-      }
-      order.count(held, role);
-      yield { at: held.at, key, raw, ...position };
+      const placed =
+        held === undefined
+          ? order.place({ at: message.timestamp, key, raw }, role)
+          : { at: held.at, key, raw };
+      if (held !== undefined) order.count(held, role);
+      const sortAt = this.#deps.journalOrder ? journalAt : placed.at;
+      yield { ...placed, order: index++, sortAt };
     }
   }
 
   #restoreSlots<M>(
-    slots: ReadonlyMap<string, { readonly at: number; readonly raw: M; readonly sortAt?: number }>,
+    slots: ReadonlyMap<string, { readonly at: number; readonly raw: M } & AgentStreamPosition>,
     dispatchMessageIdOf: ((message: M) => string | undefined) | undefined
   ): void {
     const held = new Map(this.#history);
     this.#history.clear();
     const firstHeld = held.values().next().value;
-    let order = firstHeld === undefined ? this.#seq + 1 : firstHeld.order - slots.size;
+    let nextOrder = firstHeld === undefined ? this.#seq + 1 : firstHeld.order - slots.size;
     let journalAt = Number.NEGATIVE_INFINITY;
-    for (const [key, { at, raw, sortAt: restoredSortAt }] of slots) {
+    for (const [key, { at, order: restoredOrder, raw, sortAt }] of slots) {
       const previous = held.get(key);
       const message = readMessage(raw);
       if (message === null) continue;
+      // History pages and restores share the transcript's counter, not this process's seq.
+      const order = this.#attachedHistory() === undefined ? nextOrder++ : restoredOrder;
       journalAt = Math.max(journalAt, message.timestamp);
-      const sortAt = restoredSortAt ?? (this.#deps.journalOrder ? journalAt : at);
       if (previous !== undefined) {
         if (!this.#deps.journalOrder) continue;
         held.delete(key);
         if (!previous.streaming) {
-          this.#history.set(key, { ...previous, committed: true, order: order++, sortAt });
+          this.#history.set(key, { ...previous, committed: true, order, sortAt });
           continue;
         }
       }
@@ -1515,7 +1511,7 @@ export class AgentStreamPublisher {
         false,
         dispatchMessageIdOf?.(raw) ?? previous?.dispatchMessageId,
         this.#deps.journalOrder ? "journal" : undefined,
-        { order: order++, sortAt },
+        { order, sortAt },
         at
       );
     }
@@ -1591,6 +1587,7 @@ export class AgentStreamPublisher {
       if (previous !== undefined) {
         this.#history.delete(key);
         if (
+          (this.#attachedHistory() === undefined || previous.at === message.timestamp) &&
           !previous.streaming &&
           (dispatchMessageId === undefined || dispatchMessageId === previous.dispatchMessageId) &&
           this.#keepsJournalOrder(previous)
@@ -1603,24 +1600,23 @@ export class AgentStreamPublisher {
         }
       }
     }
-    const role =
-      written && (!this.#deps.journalOrder || committed)
-        ? this.#deps.journalOrder
-          ? "user"
-          : orderRole(message)
-        : "none";
+    const role = written
+      ? this.#deps.journalOrder && committed
+        ? "user"
+        : orderRole(message)
+      : "none";
     const at =
-      restoredAt ??
-      (this.#deps.journalOrder && firstCommit ? undefined : previous?.at) ??
-      this.#order.place({ at: message.timestamp, key }, role).at;
-    const displayAt = this.#deps.journalOrder || message.role === "event" ? message.timestamp : at;
+      previous?.at ?? restoredAt ?? this.#order.place({ at: message.timestamp, key }, role).at;
+    if (firstCommit && previous !== undefined) this.#order.count(previous, role);
     const sortAt =
       position?.sortAt ??
-      (firstCommit ? this.#journalAt : (previous?.sortAt ?? Math.max(this.#journalAt, displayAt)));
+      (firstCommit
+        ? this.#journalAt
+        : (previous?.sortAt ??
+          Math.max(this.#journalAt, this.#deps.journalOrder ? message.timestamp : at)));
     this.#seq += 1;
     const entry: RingEntry = {
       at,
-      displayAt,
       committed: committed || previous?.committed === true,
       dispatchMessageId: dispatchMessageId ?? previous?.dispatchMessageId,
       key,
@@ -1809,8 +1805,6 @@ export class AgentStreamPublisher {
             {
               ...entry,
               committed: true,
-              displayAt:
-                this.#deps.journalOrder || message.role === "event" ? message.timestamp : entry.at,
               order: entry.order,
               sortAt: entry.sortAt,
               dispatchMessageId: transcript.dispatchMessageIdOf?.(body),
