@@ -39,8 +39,12 @@ const rankEarlierDaemonCommit = "47a8e01774cf45e16632cd7156c2213f4b5af4bb"
 // DELIVERY_RANK_EARLIER_DISPATCH_COMMIT names none: the later of the merge commits of INFRA-8306
 // and INFRA-8328, which carries INFRA-7240, the setting's table and the window's stand-down.
 // INFRA-8306 (#7664) has not merged, so it is that branch's head, which carries INFRA-7240 and
-// INFRA-8328; the variable moves the proof to the merge commit once there is one.
-const rankEarlierDispatchDefault = "7f88eb1ebdbeabd739352aa2d92d4c7e45cc333e"
+// INFRA-8328, and which this branch holds, as build-dispatch-build.sh builds only an ancestor of
+// HEAD. It holds every text of an edited migration the branch's database records, since a release
+// refuses a text it has never seen (cmd/dispatch/README.md, "The limit"): an edit main makes in
+// place moves it to a commit of that branch that holds the edit. The variable moves the proof to
+// the merge commit once there is one.
+const rankEarlierDispatchDefault = "d1d4bb70333facf4c7b871ea5ad77c8a27a1efba"
 
 // rankFloorTag is the oldest release build-dispatch-build.sh builds, which it reads by its tag.
 const rankFloorTag = "legion-envoy-v30.11.0"

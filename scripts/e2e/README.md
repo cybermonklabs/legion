@@ -4764,7 +4764,13 @@ The proof pays that cost once per run that selects steps requiring a base.
 The `c-no-setting` steps run the releases before INFRA-6648 beside the branch (`internal/daemon/delivery_rank_fleet_live_test.go`), each built once per run, on the first step that needs it:
 
 - The daemon of INFRA-7240's merge (`47a8e01774cf45e16632cd7156c2213f4b5af4bb`), archived and built as the pre-reader base's `legion` is, and run with the OMP stand-in; the steps read its line with its own `legion state`.
-- The earlier Dispatch release: `DELIVERY_RANK_EARLIER_DISPATCH_COMMIT`, by default `7f88eb1ebdbeabd739352aa2d92d4c7e45cc333e`, the head of INFRA-8306's branch (#7664), which carries INFRA-7240 and INFRA-8328's window stand-down. Once INFRA-8306 merges, the later of its and INFRA-8328's merge commits takes that place, a one-line change of `rankEarlierDispatchDefault`. `packages/envoy/scripts/build-dispatch-build.sh --commit <it>` builds it, with its web app and `dispatch` command, the directory `c-no-setting-two-builds` hands the two-build test; it runs `bun install` in the archive. `DELIVERY_RANK_EARLIER_DISPATCH_BUILD` names a directory the script wrote for that commit, which it then leaves as it is, so a second run builds nothing.
+
+- The earlier Dispatch release: `DELIVERY_RANK_EARLIER_DISPATCH_COMMIT`, by default `d1d4bb70333facf4c7b871ea5ad77c8a27a1efba`, the head of INFRA-8306's branch (#7664), which carries INFRA-7240 and INFRA-8328's window stand-down, and which this branch holds, as `build-dispatch-build.sh` builds only an ancestor of `HEAD`.
+  It must hold every text of an edited migration that the branch's database records, since a release refuses a text it has never seen (`packages/envoy/cmd/dispatch/README.md`, "The limit"): `c-no-setting-new-project-earlier` starts the earlier process after the branch migrated the database, and an earlier commit than `main`'s edit of `20261203165018_question_map_revisions` refuses that database.
+  Once INFRA-8306 merges, the later of its and INFRA-8328's merge commits takes that place, a one-line change of `rankEarlierDispatchDefault`.
+  `packages/envoy/scripts/build-dispatch-build.sh --commit <it>` builds it, with its web app and `dispatch` command, the directory `c-no-setting-two-builds` hands the two-build test; it runs `bun install` in the archive.
+  `DELIVERY_RANK_EARLIER_DISPATCH_BUILD` names a directory the script wrote for that commit, which it then leaves as it is, so a second run builds nothing.
+
 - The branch's Dispatch stamped with the checkout's `HEAD` (`-X main.buildCommit`), as the image build stamps it: the startup announcer makes the cutover only when every live server process serves its own stamped commit, and an unstamped build never agrees.
 
 Every Dispatch process of a step shares one `DISPATCH_SIGNING_KEY`, as two processes of one database must, and the earlier release migrates the step's database first, as production's is.
