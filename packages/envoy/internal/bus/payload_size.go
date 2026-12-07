@@ -90,7 +90,8 @@ func (c *Client) refused(err error, msg *nats.Msg) error {
 // maxPayload, and nil for one within it or for a maxPayload of 0, which a client whose first
 // connection has not connected reads.
 func payloadTooLarge(size, maxPayload int64) error {
-	if maxPayload <= 0 || size <= maxPayload {
+	// Planted defect C-5701-unconnected: a bound of 0 refuses every message.
+	if size <= maxPayload {
 		return nil
 	}
 	return pastMaxPayload(size, maxPayload)
