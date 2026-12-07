@@ -1411,7 +1411,7 @@ the API's of that set, the multiprocess
 and visual jobs of dispatch-browser.yaml, which build the Dispatch server with cgo on out of
 that same set, the two jobs of ci-job-dispatch-two-builds.yaml,
 whose ceiling step and twobuild test step build out of it too, the two jobs of
-ci-job-dispatch-memory.yaml, and dispatch-multiprocess; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
+ci-job-dispatch-memory.yaml, and the two of ci-job-dispatch-multiprocess.yaml; .github/ci-notes/ci.md#why-the-envoy-lanes-with-a-database-restore-go-envoy-test),
 go-browser-binaries (the binaries job of dispatch-browser.yaml, whose CGO_ENABLED=0 builds of
 the Dispatch server and the real broker's commands share most of their cache keys with a cgo
 build: net and os/user build other files without cgo, so they and every package above them have
@@ -1828,6 +1828,11 @@ pr-title, whose find-pr-payload.sh hands check-pr-text.sh every pull request of 
 .github/scripts/merge-group-entries.sh, its one reader. Each job finds it for itself: lint,
 text-checks, priority-conflicts and pr-title run when the changes job failed too, and a changes
 output carries only filter verdicts and `ref_is_main` (`.github/scripts/check-ci-filters.sh`).
+dispatch-migration-locks's check reads the same commit by the same rule without that script: once
+its job has fetched main's history, it takes `git merge-base HEAD origin/main`, on a pull request
+(where that is the merge commit's first parent) and in a merge group alike, as
+build-dispatch-build.sh does for the release it resolves
+(#the-lock-check-of-each-added-dispatch-migration).
 The ci-ok job's hold and ci-ok's report keep the event's `base_sha`: they are the queue's
 mechanics, not checks of the change. The hold waits until the queue's branch is at the group's
 parent, and the report (.github/actions/ci-ok-report) names the group's parent and the queue's
@@ -2291,7 +2296,8 @@ What that gives, with each job's 90th percentile in minutes:
   40 minutes);
 - on the pull request: envoy-go-build 6.8 and the halves split off the jobs above -
   tooling-checks 1.0, pi-legion-build 0.8 and envoy-infra-build 3.0 - dispatch-browser-pr 14.2,
-  and every other job, each at 9.8 or less.
+  dispatch-migration-locks (unmeasured when it joined; its target is 10 or less,
+  #the-lock-check-of-each-added-dispatch-migration), and every other job, each at 9.8 or less.
 
 dispatch-browser-pr is the one exception the rule names: at 14.2 minutes it is above the line,
 and it stays on the pull request, since its rows tagged `@pr` are the ones a change to the
@@ -3305,7 +3311,10 @@ test and tooling-checks call ci-job-test.yaml,
 pi-legion and pi-legion-build call ci-job-pi-legion.yaml, envoy-infra-go and envoy-infra-build
 call ci-job-envoy-infra-go.yaml,
 envoy-e2e-local and envoy-refill, which build the same listener and natsd, call
-ci-job-envoy-e2e-local.yaml, and plugin-pack and step-models-chain call ci-job-plugin-pack.yaml.
+ci-job-envoy-e2e-local.yaml, plugin-pack and step-models-chain call ci-job-plugin-pack.yaml, and
+dispatch-multiprocess and dispatch-migration-locks, which run Go tests of the Dispatch server's
+packages on one Postgres service shape, call ci-job-dispatch-multiprocess.yaml
+(#the-lock-check-of-each-added-dispatch-migration).
 Such a file holds one job per caller and takes a `job` input. Each of its jobs carries exactly
 `if: inputs.job == '<its id>'`, and each caller passes `job: <its own id>`. Each job ends with the
 ci-ok-report step under its own id. A call runs the one job named for its caller, and the other
@@ -3316,7 +3325,7 @@ ci.yaml jobs call holds a job named for any of its callers, each caller must hav
 named for itself, which must carry that `if:`, and must pass its own id, since a job that ran
 under a second caller would read files that caller's filter is never held to, and a caller with
 no job of its own there runs nothing its filter is held to.
-Each new half, envoy-refill and step-models-chain names the file it shares in its own `uses:`,
+Each job that joined another's file, envoy-refill, step-models-chain and dispatch-migration-locks, names that file in its own `uses:`,
 and `.github/scripts/ci_job_reads.py#job_file` reads it there, so its gates find their steps
 there. Each job keeps a filter of its own, and both name the shared file, so a change to it
 selects both.
@@ -4314,6 +4323,36 @@ The rows run beside each other, up to the package's eight process slots at once
 (cmd/dispatch/process_slots_test.go): run one after another they took 13 minutes, nearly all
 of it waiting, with the runner's four cores 91% idle.
 
+## The lock check of each added Dispatch migration
+
+dispatch-migration-locks runs packages/envoy/cmd/dispatch-migration-locks, which runs each forward migration a change adds to Dispatch's store on its merge base's schema while sessions hold the newest release's locks, and refuses one that would block that release's readers or writers past their bounds.
+packages/envoy/cmd/dispatch-migration-locks/main.go's package comment states the four rules: one table, the tables every page reads, the read bound and the write bound.
+`ci-ok` counts it as it counts every job an output selects: where its filter selected it, on a pull request or in a merge group, a run that does not succeed fails `ci-ok`.
+Its filter is the check's closure, which holds Dispatch's store migrations, since the store embeds them, so every change that adds one selects it.
+
+The check finds the base itself: the merge base of HEAD and origin/main, on a pull request and in a merge group alike, which is the commit a change is measured against (#the-commit-a-change-is-measured-against), never the event's `merge_group.base_sha`.
+It lists the forward migrations HEAD adds under packages/envoy/internal/dispatch/store/migrations since that base.
+Where there are none, it prints the base and the head and that no forward migration was added, and passes without opening a database: that is the run of every change that adds none.
+Otherwise it names the newest release, the commit packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve prints, which is dispatch-two-builds' earlier build: the newest legion-envoy-v* tag in the base's history.
+It applies every migration file of the base, read from the base commit, to an empty database of the job's PostgreSQL 18 service through the store's runner, as setup whose locks it never judges, and then judges each added migration in the runner's order.
+The release's non-test Go and SQL, read at the release's commit, decide which existing tables the reader and writer sessions hold and which locks they take.
+So the job checks out its own commit alone and then fetches main's history and the release tags with none of their files, as dispatch-two-builds does (#the-two-build-tests-packagesenvoycmddispatchtwobuild__testgo-each-row-starts), and git fetches each file the check reads at the base or at the release when the check reads it.
+The check's summary is the job's step summary: the base, the release, the setup files, and each added migration's verdicts and waits.
+On the daily run and a dispatch of main, HEAD is main's tip and so is its own merge base, so the check finds no added migration there; a dispatch of another branch judges what the branch adds.
+
+Every safety run applies the migration with the runner's production settings, its transactional lock bound, its index-build bound and the real clock, and judges all four rules there.
+The bounded-retry proof of an added concurrent-index migration is a run of its own, on a clone of its own: it is the one run that sets the index build's bound, to one second for that one invocation (the apply child's --index-build-timeout, the store runner's per-invocation option), keeps a holder through the runner's three attempts, and then requires a fresh process to complete on the same database.
+It proves the retry, the cleanup and the restart, not production's five-minute bound, and the summary logs the proof's bound apart from production's.
+
+After the check, the job runs the check's own tests on the same service, which is their one run: .github/go-legs.yaml names this job under envoy's `elsewhere` for the package.
+The check and its tests need the service's superuser, since the check's lock audit of a concurrent index build is an event trigger, and the vector and btree_gin extensions, which the base's migrations create; the tests run after a failed check too.
+It is a fast job, run on the pull request with no lane label, held to a pull-request 90th percentile of ten minutes or less (#which-lane-a-job-runs-in-the-pull-request-or-the-merge-queue); it was not yet measured when it joined.
+Its 45-minute timeout guards against a hung run and is no budget: a run past the target is fixed at its cause, repeated setup first, never with a cap on the tables or a dropped scenario.
+Its steps share .github/workflows/ci-job-dispatch-multiprocess.yaml with dispatch-multiprocess (#two-jobs-that-call-one-file): both run Go tests of the Dispatch server's packages against one PostgreSQL 18 service of the same shape, with its read-back and its ceiling step, and restore go-envoy-test.
+
+What it judges is the schema the base's migrations build from empty, and it reads nothing of production.
+Production can lag the base, drift from it or serve another build, and real data and real hold times stay the rollout's checks.
+
 ## The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row starts
 
 The two-build tests (packages/envoy/cmd/dispatch/twobuild_*_test.go): each row starts
@@ -4387,7 +4426,7 @@ outside the module cache on its directory.
 
 ## Why the envoy lanes with a database restore go-envoy-test
 
-dispatch-memory and dispatch-multiprocess restore go-envoy-test and save nothing, as the
+dispatch-memory, dispatch-multiprocess and dispatch-migration-locks restore go-envoy-test and save nothing, as the
 two-builds jobs and envoy-go-claim-model do; envoy-go-race and envoy-go-race-api restored it too
 until go-envoy-race, which holds the same modules, the ceiling program's objects and their race
 objects, took its place for them (.github/ci-notes/ci-caches.md#the-envoy-race-lanes-family). Until they did, they
@@ -4408,6 +4447,9 @@ that window, before #5600 took the module zips out of the entry, 676 MiB at 2026
 dispatch-memory-cistore, which has no database, restores the same entry for the same reason: its
 CI store test compiles internal/cistore and nats-server under `-tags memory`, which the entry's
 modules and plain objects hold.
+dispatch-migration-locks builds and tests cmd/dispatch-migration-locks with no tag, one of the
+packages the fill's `go test -run '^$' ./...` compiles, so the entry holds its modules and the
+plain objects of what it builds.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
 would add, so it keeps go-envoy; envoy-go-race-docs, which kept go-envoy for the same reason,

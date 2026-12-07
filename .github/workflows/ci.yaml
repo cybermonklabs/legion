@@ -156,6 +156,7 @@ jobs:
       envoy_go_race_docs: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_go_race_docs')) && steps.filter.outputs.envoy_go_race_docs || 'false' }}
       dispatch_memory: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_memory')) && steps.filter.outputs.dispatch_memory || 'false' }}
       dispatch_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_multiprocess')) && steps.filter.outputs.dispatch_multiprocess || 'false' }}
+      dispatch_migration_locks: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.dispatch_migration_locks }}
       # why: .github/ci-notes/ci.md#the-two-build-job-builds-the-previous-release-and-runs-both-halves-against
       dispatch_two_builds: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:dispatch_two_builds')) && steps.filter.outputs.dispatch_two_builds || 'false' }}
       # why: .github/ci-notes/ci.md#the-two-build-jobs-go-step-alone-behind-a-gate-of-its-own
@@ -835,6 +836,20 @@ jobs:
       checks: write
     uses: ./.github/workflows/ci-job-dispatch-multiprocess.yaml
     with:
+      job: dispatch-multiprocess
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
+
+  # why: .github/ci-notes/ci.md#the-lock-check-of-each-added-dispatch-migration
+  dispatch-migration-locks:
+    needs: changes
+    if: needs.changes.outputs.dispatch_migration_locks == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-dispatch-multiprocess.yaml
+    with:
+      job: dispatch-migration-locks
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#the-two-build-tests-packagesenvoycmddispatchtwobuild__testgo-each-row-starts
@@ -1161,6 +1176,7 @@ jobs:
       - envoy-go-race-docs
       - dispatch-memory
       - dispatch-multiprocess
+      - dispatch-migration-locks
       - dispatch-two-builds
       - listener-server-change
       - broker-multiprocess

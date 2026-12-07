@@ -1793,6 +1793,17 @@ ADOPTER_STEP = "Test the route adopter under git and jj"
 ADOPTER_PKGS = [f"./{p}/" for p in ADOPTER_PACKAGES]
 ADOPTER_TEXT = "go test -count=1 -v -timeout 4m " + " ".join(ADOPTER_PKGS)
 
+# The migration lock check, cmd/dispatch-migration-locks, whose tests ci.yaml's
+# dispatch-migration-locks job runs after the check itself, on that job's PostgreSQL 18 service:
+# their rows make and drop databases of their own as its superuser and time the lock waits they
+# cause, and the job is where a pull request that adds a migration gets the check's verdict
+# (.github/ci-notes/ci.md#the-lock-check-of-each-added-dispatch-migration). As with the packages
+# above, that step's package list (the job's gate) and the package's `elsewhere` line in
+# .github/go-legs.yaml (hold_envoy_legs) are built from this one list.
+MIGRATION_LOCKS_JOB = "dispatch-migration-locks"
+MIGRATION_LOCKS_PACKAGES = ["cmd/dispatch-migration-locks"]
+MIGRATION_LOCKS_PKGS = [f"./{p}" for p in MIGRATION_LOCKS_PACKAGES]
+
 # The packages whose skips envoy-go's unit step counts: each leg runs its packages through
 # packages/envoy/scripts/database-skips.sh --count-table, one `go test -json`, and the script
 # counts the skips of the packages of its default table (DEFAULT_PACKAGES there) among them: the
@@ -1949,8 +1960,9 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     `elsewhere` is exactly the
     packages other jobs' steps are built here to run, each with that job: envoy-go-natslive's
     integration suite, the text checks, envoy-go-build's (NOTE_AND_SPEC_PACKAGES,
-    LISTENERWIRE_PACKAGES), envoy-go-skips' route adopter (ADOPTER_PACKAGES), and the fixture
-    replay in formal-models. With go_legs.py's
+    LISTENERWIRE_PACKAGES), envoy-go-skips' route adopter (ADOPTER_PACKAGES), the fixture
+    replay in formal-models, and the migration lock check in a job of its own
+    (MIGRATION_LOCKS_PACKAGES). With go_legs.py's
     own check, every package of the module then runs
     once in the job it is built for, and every package of the counter's table in a plain leg,
     which counts its skips. check-ci-filters.sh imports this table in the changes and ci-filters
@@ -2001,6 +2013,7 @@ def hold_envoy_legs(entry: dict, root=ENVOY) -> None:
     elsewhere = {ENVOY_INTEGRATION_PACKAGE: ENVOY_NATSLIVE_JOB, TEXT_CHECK_PACKAGE: "text-checks"}
     elsewhere.update({p: "envoy-go-build" for p in NOTE_AND_SPEC_PACKAGES + LISTENERWIRE_PACKAGES})
     elsewhere.update({p: ENVOY_SKIPS_JOB for p in ADOPTER_PACKAGES})
+    elsewhere.update({p: MIGRATION_LOCKS_JOB for p in MIGRATION_LOCKS_PACKAGES})
     elsewhere["modelreplay/fixturelock"] = "formal-models"
     if (entry.get(go_legs.ELSEWHERE) or {}) != elsewhere:
         problems.append(f"it runs packages elsewhere as {entry.get(go_legs.ELSEWHERE)}, and the packages other jobs' "
@@ -3143,6 +3156,11 @@ def browser_gate(filter, job):
          "read at module load by packages/dispatch/e2e/visual-guard.ts (SHOT_READS_FILE), which "
          f"e2e/visual.e2e.ts and e2e/visual-guard.e2e.ts import: {at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)} "
          f"holds each visual row's reads and live views to it, and {at_browser(BROWSER_SHARD_SPECS)} runs the guard's own row"),
+        (f"{ENVOY}/cmd/dispatch-migration-locks/every_page_tables.json",
+         "the tables every page of the web shell reads, the list the migration lock check embeds "
+         "(`packages/envoy/cmd/dispatch-migration-locks/list.go#everyPageTablesJSON`): the browser suite's "
+         f"every-page row, e2e/every-page-tables.e2e.ts, which {at_browser(BROWSER_SHARD_SPECS)} runs, reads "
+         "it by path and holds the relations each request common to every page reads to it"),
         ("packages/contracts/schemas/dispatch-openapi.json",
          "read at module load by packages/dispatch/e2e/visual-guard.ts (OPENAPI_FILE), which "
          f"e2e/visual.e2e.ts and e2e/visual-guard.e2e.ts import: {at_browser(BROWSER_VISUAL_SPECS, BROWSER_VISUAL)} "
