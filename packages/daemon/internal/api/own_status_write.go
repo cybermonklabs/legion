@@ -59,7 +59,7 @@ const (
 )
 
 // statusWriteRoute is a route that writes an issue's status in Dispatch for its caller
-// (setDispatchStatus): its name, which the write's log line and its key name, its refusal texts,
+// (setDispatchStatus): its name, which the write's log line and its key name, its answer texts,
 // which say what its caller does next, and whether its reading is the caller's sequence alone.
 type statusWriteRoute struct {
 	// name is the route's operation: set_status, release_children or rerun_child.
@@ -107,12 +107,12 @@ func heldStatusWriteRefusal(reading dispatch.Issue) string {
 		reading.Key, reading.LastSeq, reading.Key)
 }
 
-// unsettledStatusWrite is why a status write of reading's issue to status, whose answer cause left
+// unsettledStatusWriteWhy is why a status write of reading's issue to status, whose answer cause left
 // it unsettled (ownWriteUnsettled), is answered as it is: the write may have landed, so the text
 // claims neither that Dispatch refused it nor that nothing was written. It speaks only of that
 // issue: a release may already have written another child. The route adds its own accounting and
 // retry guidance.
-func unsettledStatusWrite(reading dispatch.Issue, status string, cause error) string {
+func unsettledStatusWriteWhy(reading dispatch.Issue, status string, cause error) string {
 	return fmt.Sprintf("Dispatch's answer to the status write of %s to %s at sequence %d leaves it unsettled (%v), so the write may have landed.",
 		reading.Key, status, reading.LastSeq, cause)
 }
@@ -215,29 +215,35 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 		s.writeFailure(w, r, httpStatus, code, message)
 		return dispatch.Issue{}, false
 	}
-	// answerUnsettled answers err, Dispatch's answer that left the write unsettled
-	// (ownWriteUnsettled): the write may have landed and its row stands, so neither its line nor
-	// its answer says that Dispatch refused it or that nothing was written. KEY_COMMITTED keeps a
-	// text of its own.
-	answerUnsettled := func(err error) (dispatch.Issue, bool) {
+	// logged logs err under msg with Dispatch's code, or DISPATCH_FAILED where it names none, and
+	// answers that code and Dispatch's answer, nil where err carries none.
+	logged := func(msg string, err error) (string, *dispatch.Error) {
 		code := "DISPATCH_FAILED"
 		var answer *dispatch.Error
 		if errors.As(err, &answer) {
 			code = cmp.Or(answer.Code, code)
-			s.log.Warn(statusWriteUnsettled, append(named, "code", code, "error", answer.Message)...)
+			s.log.Warn(msg, append(named, "code", code, "error", answer.Message)...)
 		} else {
-			s.logRequestFailure(r, err, statusWriteUnsettled, append(named, "code", code)...)
+			s.logRequestFailure(r, err, msg, append(named, "code", code)...)
 		}
+		return code, answer
+	}
+	// answerUnsettled answers err, Dispatch's answer that left the write unsettled
+	// (ownWriteUnsettled): the write may have landed and its row stands, so neither its line nor
+	// its answer says that Dispatch refused it or that nothing was written. KEY_COMMITTED says what
+	// it alone shows in a sentence of its own; every unsettled answer then takes the route's
+	// accounting and retry guidance.
+	answerUnsettled := func(err error) (dispatch.Issue, bool) {
+		code, answer := logged(statusWriteUnsettled, err)
 		httpStatus := http.StatusBadGateway
+		why := unsettledStatusWriteWhy(reading, status, err)
 		switch code {
 		case dispatch.IdempotencyKeyCommitted:
-			return answerFailure(httpStatus, code,
-				fmt.Sprintf("Dispatch answered the status write of %s to %s %s: an earlier request under its key committed, which alone does not show whether the status was written: %s",
-					reading.Key, status, code, answer.Message))
+			why = fmt.Sprintf("Dispatch answered the status write of %s to %s %s: an earlier request under its key committed, which alone does not show whether the status was written: %s.",
+				reading.Key, status, code, strings.TrimSuffix(answer.Message, "."))
 		case "ISSUE_CHANGED":
 			httpStatus = http.StatusConflict
 		}
-		why := unsettledStatusWrite(reading, status, err)
 		if route.unsettled != nil {
 			return answerFailure(httpStatus, code, route.unsettled(reading, why))
 		}
@@ -267,14 +273,7 @@ func (s *server) setDispatchStatus(w http.ResponseWriter, r *http.Request, route
 		switch {
 		case err != nil:
 			// The read failed, so no status write was sent.
-			code := "DISPATCH_FAILED"
-			var refusal *dispatch.Error
-			if errors.As(err, &refusal) {
-				code = cmp.Or(refusal.Code, code)
-				s.log.Warn(statusWriteNotLanded, append(named, "code", code, "error", refusal.Message)...)
-			} else {
-				s.logRequestFailure(r, err, statusWriteNotLanded, append(named, "code", code)...)
-			}
+			code, _ := logged(statusWriteNotLanded, err)
 			return answerFailure(http.StatusBadGateway, code,
 				fmt.Sprintf("the Dispatch read of %s before its status write to %s failed, so nothing was written: %v", reading.Key, status, err))
 		case shown.LastSeq != reading.LastSeq:
@@ -337,8 +336,9 @@ func (e *ownWriteHeld) Error() string {
 // ownWriteUnsettled is sendOwnWrite's error where Dispatch's answer leaves the write unsettled, so
 // its row stands: an answer that settles nothing (dispatch.Unsettled), a transport failure among
 // them; KEY_COMMITTED (dispatch.Committed); and a refusal that settles nothing of the row's first
-// request, a fresh refusal of a write sent again under a held key or KEY_REUSED. The write may
-// have landed. It wraps Dispatch's answer, so a reader still takes its code (dispatch.Error).
+// request, a fresh refusal of a write sent again under its standing row's key or KEY_REUSED. The
+// write may have landed. It wraps Dispatch's answer, so a reader still takes its code
+// (dispatch.Error).
 type ownWriteUnsettled struct{ err error }
 
 func (e *ownWriteUnsettled) Error() string { return e.err.Error() }

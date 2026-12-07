@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -107,7 +106,9 @@ const writeBackUnsettledLine = "api: an acceptance's fact did not take, and Disp
 // may have landed says so and claims no refusal, and an answer whose write was never sent names
 // what failed in its place, not the write. rerun_child's and release_children's write that a 5xx
 // answers is answered as set_status's (the test above), with the line of a write whose outcome
-// the daemon cannot tell; release_children's also names the children the request wrote before it.
+// the daemon cannot tell; release_children's also names the children the request wrote before it,
+// and so does its write that KEY_COMMITTED answers, with that answer's own words and the same next
+// step.
 // set_status's read before its write that fails sent no write: its answer names that read, with
 // the read's code, and its line is the one of a write that did not land. A sign_off whose fact
 // fails and whose write back a 5xx answers names that write back as one that may have landed,
@@ -120,14 +121,15 @@ func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t
 	// heldAcceptance is another status write's row standing at LEGION-208's reading, which the
 	// sign-off's request finds there.
 	heldAcceptance := record.OwnWriteAsker{Issue: "LEGION-208", ReadingSeq: 7, Status: "backlog", Operation: "legion:outbox:7"}
-	// unsettledRoute is the named route of statusRoutes whose status write a 5xx answers, and the
-	// line it must leave.
-	unsettledRoute := func(route string) func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
+	committed := &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the request under this key already ran"}
+	// unsettledRoute is the named route of statusRoutes whose status write answer leaves
+	// unsettled, and the line it must leave.
+	unsettledRoute := func(route string, answer *dispatch.Error) func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
 		return func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
 			h, handlers, statuses := statusHarness(t)
-			statuses.err = failedAfterCommit
+			statuses.err = answer
 			call := statusRouteNamed(t, route)(t, h, handlers, statuses)
-			return h, call.answer, call.line("INTERNAL")
+			return h, call.answer, call.line(answer.Code)
 		}
 	}
 	for _, tc := range []struct {
@@ -143,17 +145,24 @@ func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t
 		line, cause string
 		notLines    []string
 	}{
-		{name: "rerun_child's write that a 5xx answers", run: unsettledRoute("rerun_child"),
+		{name: "rerun_child's write that a 5xx answers", run: unsettledRoute("rerun_child", failedAfterCommit),
 			status: http.StatusBadGateway, code: "INTERNAL",
 			says: []string{"Dispatch's answer to the status write of " + statusChild + " to todo at sequence 5 leaves it unsettled (INTERNAL: the server failed after its commit), so the write may have landed.",
 				"Read " + statusChild + " again before you decide again; the same rerun_child call at the same reading sends the same write again under its key."},
 			line: statusWriteUnsettled, cause: "the server failed after its commit", notLines: []string{statusNotWrittenLine, statusWrittenLine}},
-		{name: "release_children's write that a 5xx answers", run: unsettledRoute("release_children"),
+		{name: "release_children's write that a 5xx answers", run: unsettledRoute("release_children", failedAfterCommit),
 			status: http.StatusBadGateway, code: "INTERNAL",
 			says: []string{"Dispatch's answer to the status write of " + firstReleased + " to todo at sequence 6 leaves it unsettled (INTERNAL: the server failed after its commit), so the write may have landed.",
 				"This request wrote no child todo before it.",
 				"release_children of the same wave at the same reading sends the same write again under its key."},
 			line: statusWriteUnsettled, cause: "the server failed after its commit", notLines: []string{statusNotWrittenLine, statusWrittenLine}},
+		{name: "release_children's write that KEY_COMMITTED answers", run: unsettledRoute("release_children", committed),
+			status: http.StatusBadGateway, code: dispatch.IdempotencyKeyCommitted,
+			says: []string{"Dispatch answered the status write of " + firstReleased + " to todo KEY_COMMITTED: an earlier request under its key committed, " +
+				"which alone does not show whether the status was written: the request under this key already ran.",
+				"This request wrote no child todo before it.",
+				"release_children of the same wave at the same reading sends the same write again under its key."},
+			line: statusWriteUnsettled, cause: "the request under this key already ran", notLines: []string{statusNotWrittenLine, statusWrittenLine}},
 		{name: "set_status's read before its write that fails", run: func(t *testing.T) (*harness, *httptest.ResponseRecorder, map[string]string) {
 			h, _, statuses := statusHarness(t)
 			statuses.readFails = map[string]error{statusChild: starting}
@@ -226,11 +235,7 @@ func TestTheOtherAnswersOfTheDaemonsOwnStatusWritesClaimOnlyWhatTheDaemonKnows(t
 				return
 			}
 			line := oneStatusLine(t, h, tc.line)
-			for key, want := range named {
-				if line[key] != want {
-					t.Errorf("the line's %s = %q, want %q: %v", key, line[key], want, line)
-				}
-			}
+			wantLineNames(t, line, named)
 			if !strings.Contains(line["error"], tc.cause) {
 				t.Errorf("the line's error = %q, want it to hold %q: %v", line["error"], tc.cause, line)
 			}
@@ -252,7 +257,9 @@ func statusRouteNamed(t *testing.T, name string) statusCaller {
 
 // line is what the log line of c's write names, with code.
 func (c statusCall) line(code string) map[string]string {
-	return map[string]string{"route": c.route, "issue": c.issue, "status": c.status, "caller": c.caller, "sequence": strconv.FormatInt(c.sequence, 10), "code": code}
+	named := c.named()
+	named["code"] = code
+	return named
 }
 
 // loggedAcceptanceHarness is newAcceptanceHarness, with no judgement, whose server logs to the

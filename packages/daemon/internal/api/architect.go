@@ -1346,10 +1346,8 @@ func releaseChanged(reading dispatch.Issue, wrote []string) string {
 // refusal of reading's child. A Dispatch sequence refusal and a held write use the same accounting:
 // neither undoes the earlier writes or the other changes the release already made.
 func releaseRefused(reading dispatch.Issue, wrote []string, why string) string {
-	return fmt.Sprintf("%[1]s %[2]s "+
-		"What else this request did before the refused write stands too: a child it adopted into the tree, and the record of a child that was already todo. "+
-		"Read %[3]s again (dispatch read --issue %[3]s), decide again, and call release_children again with the same wave.",
-		why, releaseWroteBefore(wrote), reading.Key)
+	return fmt.Sprintf("%[1]s %[2]s Read %[3]s again (dispatch read --issue %[3]s), decide again, and call release_children again with the same wave.",
+		why, releaseAccount(wrote, "the refused write"), reading.Key)
 }
 
 // releaseUnsettled is release_children's answer to the write of reading's child whose answer left
@@ -1357,20 +1355,21 @@ func releaseRefused(reading dispatch.Issue, wrote []string, why string) string {
 // once, as for a refusal, with the same accounting of what it did before that write, which stands;
 // the same wave at the same reading sends that child's write again under its key.
 func releaseUnsettled(reading dispatch.Issue, wrote []string, why string) string {
-	return fmt.Sprintf("%[1]s %[2]s "+
-		"What else this request did before that write stands too: a child it adopted into the tree, and the record of a child that was already todo. "+
-		"Read %[3]s again (dispatch read --issue %[3]s) before you decide again; release_children of the same wave at the same reading sends the same write again under its key.",
-		why, releaseWroteBefore(wrote), reading.Key)
+	return fmt.Sprintf("%[1]s %[2]s Read %[3]s again (dispatch read --issue %[3]s) before you decide again; release_children of the same wave at the same reading sends the same write again under its key.",
+		why, releaseAccount(wrote, "that write"), reading.Key)
 }
 
-// releaseWroteBefore is the release's account of the children it wrote todo before the write its
-// answer is about, which wrote names in order.
-func releaseWroteBefore(wrote []string) string {
-	if len(wrote) == 0 {
-		return "This request wrote no child todo before it."
+// releaseAccount is the release's account of what it did before write, the write its answer is
+// about: the children it wrote todo, which wrote names in order, and its other changes, all of
+// which stand.
+func releaseAccount(wrote []string, write string) string {
+	before := "This request wrote no child todo before it."
+	if len(wrote) > 0 {
+		before = fmt.Sprintf("This request wrote %s todo before it: those writes stand, and the daemon records each of those children, at the latest from its write's event.",
+			strings.Join(wrote, ", "))
 	}
-	return fmt.Sprintf("This request wrote %s todo before it: those writes stand, and the daemon records each of those children, at the latest from its write's event.",
-		strings.Join(wrote, ", "))
+	return before + " What else this request did before " + write +
+		" stands too: a child it adopted into the tree, and the record of a child that was already todo."
 }
 
 // releasedChild is one child of a release as its answer judges it: Dispatch's view of it as the

@@ -431,21 +431,37 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 
 	// 11. One line per status write, with its caller, and its code or error where it did not land or
 	// its answer settled nothing.
-	landed := statusWriteLines(t, logs.String(), statusWriteLandedLine)
-	notLanded := statusWriteLines(t, logs.String(), statusWriteNotLandedLine)
-	unsettled := statusWriteLines(t, logs.String(), statusWriteUnsettledLine)
-	t.Logf("row 11: the daemon's lines %q:\n%s", statusWriteLandedLine, describeStatusWriteLines(landed))
-	t.Logf("row 11: the daemon's lines %q:\n%s", statusWriteNotLandedLine, describeStatusWriteLines(notLanded))
-	t.Logf("row 11: the daemon's lines %q:\n%s", statusWriteUnsettledLine, describeStatusWriteLines(unsettled))
+	text := logs.String()
+	kinds := []string{statusWriteLandedLine, statusWriteNotLandedLine, statusWriteUnsettledLine}
+	byKind := make(map[string]map[statusWriteLine][]map[string]any, len(kinds))
+	for _, kind := range kinds {
+		byKind[kind] = statusWriteLines(t, text, kind)
+		t.Logf("row 11: the daemon's lines %q:\n%s", kind, describeStatusWriteLines(byKind[kind]))
+	}
+	// only answers the lines of kind that name want, and whether they are one line that no line of
+	// another kind joins; where they are not, it records the failure.
+	only := func(kind string, want statusWriteLine) ([]map[string]any, bool) {
+		t.Helper()
+		lines := byKind[kind][want]
+		ok := len(lines) == 1
+		counts := fmt.Sprintf("%d lines %q", len(lines), kind)
+		for _, other := range kinds {
+			if other != kind {
+				ok = ok && len(byKind[other][want]) == 0
+				counts += fmt.Sprintf(", %d lines %q", len(byKind[other][want]), other)
+			}
+		}
+		if !ok {
+			t.Errorf("the log holds %s naming %+v, want one of the first and none of the others", counts, want)
+		}
+		return lines, ok
+	}
 	for _, want := range []statusWriteLine{
 		{"set_status", waiting, "todo", controllerCaller, landedAt},
 		{"release_children", first, "todo", architectCaller, firstAt},
 		{"rerun_child", commented, "todo", architectCaller, commentedAt},
 	} {
-		if lines := landed[want]; len(lines) != 1 || len(notLanded[want]) != 0 || len(unsettled[want]) != 0 {
-			t.Errorf("the log holds %d lines %q, %d lines %q and %d lines %q naming %+v, want one of the first and none of the others",
-				len(lines), statusWriteLandedLine, len(notLanded[want]), statusWriteNotLandedLine, len(unsettled[want]), statusWriteUnsettledLine, want)
-		}
+		only(statusWriteLandedLine, want)
 	}
 	for _, want := range []struct {
 		line        statusWriteLine
@@ -456,10 +472,8 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 		{line: statusWriteLine{"rerun_child", iceboxed, "todo", architectCaller, iceboxedAt}, code: "ISSUE_CHANGED"},
 		{line: statusWriteLine{"set_status", waiting, "backlog", controllerCaller, downAt}, code: "DISPATCH_FAILED", cause: "connection refused"},
 	} {
-		lines := notLanded[want.line]
-		if len(lines) != 1 || len(landed[want.line]) != 0 || len(unsettled[want.line]) != 0 {
-			t.Errorf("the log holds %d lines %q, %d lines %q and %d lines %q naming %+v, want one of the first and none of the others",
-				len(lines), statusWriteNotLandedLine, len(landed[want.line]), statusWriteLandedLine, len(unsettled[want.line]), statusWriteUnsettledLine, want.line)
+		lines, ok := only(statusWriteNotLandedLine, want.line)
+		if !ok {
 			continue
 		}
 		code, logged := lines[0]["code"], fmt.Sprint(lines[0]["error"])
@@ -473,17 +487,16 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	// stoppedDispatchCauses, since it can meet the connection its own read left pooled (row 10 says
 	// why).
 	stopped := statusWriteLine{"rerun_child", unreached, "todo", architectCaller, unreachedAt}
-	if lines := unsettled[stopped]; len(lines) != 1 || len(landed[stopped]) != 0 || len(notLanded[stopped]) != 0 {
-		t.Errorf("the log holds %d lines %q, %d lines %q and %d lines %q naming %+v, want one of the first and none of the others",
-			len(lines), statusWriteUnsettledLine, len(landed[stopped]), statusWriteLandedLine, len(notLanded[stopped]), statusWriteNotLandedLine, stopped)
-	} else if code, logged := lines[0]["code"], fmt.Sprint(lines[0]["error"]); code != "DISPATCH_FAILED" || !failedAtStoppedDispatch(logged, address) {
-		t.Errorf("the line of the write %+v whose answer settled nothing names code %v and error %q, want DISPATCH_FAILED and an error naming %s and one of %q",
-			stopped, code, logged, address, stoppedDispatchCauses)
+	if lines, ok := only(statusWriteUnsettledLine, stopped); ok {
+		if code, logged := lines[0]["code"], fmt.Sprint(lines[0]["error"]); code != "DISPATCH_FAILED" || !failedAtStoppedDispatch(logged, address) {
+			t.Errorf("the line of the write %+v whose answer settled nothing names code %v and error %q, want DISPATCH_FAILED and an error naming %s and one of %q",
+				stopped, code, logged, address, stoppedDispatchCauses)
+		}
 	}
 	// Rows 1, 2, 3 and 6 were refused before any write, so no line names their issues, and the
 	// controller's issue has the lines of rows 4, 5 and 10 alone.
 	named := map[string]int{}
-	for _, lines := range []map[statusWriteLine][]map[string]any{landed, notLanded, unsettled} {
+	for _, lines := range byKind {
 		for line, each := range lines {
 			named[line.issue] += len(each)
 		}

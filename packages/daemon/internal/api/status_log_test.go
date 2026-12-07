@@ -162,14 +162,23 @@ func TestFailedStatusWritesRecordTheirCause(t *testing.T) {
 	}
 }
 
+// named is what the log line of c's write names: its route, issue, status, caller and sequence.
+func (c statusCall) named() map[string]string {
+	return map[string]string{"route": c.route, "issue": c.issue, "status": c.status, "caller": c.caller, "sequence": strconv.FormatInt(c.sequence, 10)}
+}
+
 // wantNamedBy holds line to the route, issue, status, caller and sequence of the call.
 func (c statusCall) wantNamedBy(t *testing.T, line map[string]string) {
 	t.Helper()
-	for key, want := range map[string]string{
-		"route": c.route, "issue": c.issue, "status": c.status, "caller": c.caller, "sequence": strconv.FormatInt(c.sequence, 10),
-	} {
-		if line[key] != want {
-			t.Errorf("the line's %s = %q, want %q: %v", key, line[key], want, line)
+	wantLineNames(t, line, c.named())
+}
+
+// wantLineNames holds line to each attribute of want.
+func wantLineNames(t *testing.T, line, want map[string]string) {
+	t.Helper()
+	for key, value := range want {
+		if line[key] != value {
+			t.Errorf("the line's %s = %q, want %q: %v", key, line[key], value, line)
 		}
 	}
 }

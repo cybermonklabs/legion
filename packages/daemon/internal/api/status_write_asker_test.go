@@ -532,8 +532,9 @@ func TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker(t *testing.T)
 // A write sent again under its row's key that Dispatch answers KEY_COMMITTED learns only that an
 // earlier request under that key committed, which does not show whether the status was written.
 // The route answers 502 KEY_COMMITTED in words that claim neither that Dispatch refused the write
-// nor that it wrote the status, and keeps the row and its asker, for the write's event or the
-// issue's event log to settle.
+// nor that it wrote the status, and tell the caller, as every answer of a write that may have
+// landed does, to read the issue again before deciding again. It keeps the row and its asker, for
+// the write's event or the issue's event log to settle.
 func TestKeyCommittedClaimsNeitherARefusalNorAWrite(t *testing.T) {
 	h, _, statuses := statusHarness(t)
 	earlier := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "todo", Requester: claim.RoleController,
@@ -542,7 +543,8 @@ func TestKeyCommittedClaimsNeitherARefusalNorAWrite(t *testing.T) {
 	before := askerRowsWhole(t, h, statusChild)
 	statuses.err = &dispatch.Error{Status: http.StatusConflict, Code: dispatch.IdempotencyKeyCommitted, Message: "the request under this key already ran"}
 	want := "Dispatch answered the status write of " + statusChild + " to todo KEY_COMMITTED: an earlier request under its key committed, " +
-		"which alone does not show whether the status was written: the request under this key already ran"
+		"which alone does not show whether the status was written: the request under this key already ran. " +
+		"Read " + statusChild + " again before you decide again; the same set_status call at the same reading sends the same write again under its key."
 	refusedSaying(t, setStatusOfChild(h, h.controllerSession(), "todo", 4), http.StatusBadGateway, dispatch.IdempotencyKeyCommitted, want)
 	if sent := []string{earlier.Operation}; !slices.Equal(statuses.statusKeys, sent) {
 		t.Fatalf("Dispatch was sent the keys %v, want the standing write's own, %v", statuses.statusKeys, sent)
