@@ -824,6 +824,8 @@ type publishedCheckState struct {
 	reason string
 	roles  []string
 	ciCase string
+	// results is the result ids the event that published the row named.
+	results []string
 }
 
 // sameState reports whether the published row holds the state computed: a change of the state,
@@ -831,7 +833,7 @@ type publishedCheckState struct {
 // version alone is none.
 func (p publishedCheckState) sameState(state checkStateAt) bool {
 	return p.state == state.state && p.reason == state.reason && p.ciCase == state.ciCase &&
-		sameStringSet(p.roles, state.roles)
+		sameStringSet(p.roles, state.roles) && sameStringSet(p.results, state.results)
 }
 
 // publish appends one check.state_changed event for each state of computed that differs from the
@@ -999,8 +1001,10 @@ func (c *checkStatesSettler) retryAfter(failures int) time.Duration {
 // check_state_sets of issue, by head, read under its owner lock.
 func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[checkStateKey]publishedCheckState, map[checkSetKey][]string, error) {
 	rows, err := tx.Query(ctx, `
-		select repo, head_sha, check_block_id, state, reason, roles, ci_case
-		from check_states where issue_key = $1`, issue)
+		select s.repo, s.head_sha, s.check_block_id, s.state, s.reason, s.roles, s.ci_case,
+			array(select jsonb_array_elements_text(e.payload->'results') from events e
+				where e.issue_key = s.issue_key and e.seq = s.event_seq and e.type = 'check.state_changed')
+		from check_states s where s.issue_key = $1`, issue)
 	if err != nil {
 		return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 	}
@@ -1008,7 +1012,7 @@ func publishedCheckStates(ctx context.Context, tx pgx.Tx, issue string) (map[che
 	for rows.Next() {
 		var key checkStateKey
 		var row publishedCheckState
-		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase); err != nil {
+		if err := rows.Scan(&key.repo, &key.head, &key.check, &row.state, &row.reason, &row.roles, &row.ciCase, &row.results); err != nil {
 			rows.Close()
 			return nil, nil, fmt.Errorf("read the published check states of %s: %w", issue, err)
 		}
