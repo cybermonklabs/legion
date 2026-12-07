@@ -117,6 +117,7 @@ function auditInViewBoxes(): void {
     Object.defineProperty(Range.prototype, name, {
       configurable: true,
       value(this: Range) {
+        // This reads the stack of this very call, not the page, so one instant is the answer.
         if (inView()) {
           const own = ownNode();
           let beyond = true;
@@ -138,6 +139,7 @@ function auditInViewBoxes(): void {
   Object.defineProperty(Element.prototype, "getBoundingClientRect", {
     configurable: true,
     value(this: Element) {
+      // This reads the stack of this very call, not the page, so one instant is the answer.
       if (inView()) {
         const length = (this.textContent ?? "").length;
         boxes.push({ beyond: this !== ownNode(), kind: "Element.getBoundingClientRect", length });
