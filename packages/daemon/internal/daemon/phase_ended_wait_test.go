@@ -114,10 +114,11 @@ func TestAPhaseEndedMessagePastItsHourEndsWithItsLogLine(t *testing.T) {
 	}
 }
 
-// keptReleasedRows are the two kinds of kept role message, as a released-role test enqueues and
-// reads them: a hook prompt to the implementer of an issue in implementing, which ends with the
-// message on the issue, and a phase-ended message to the tester of an issue in testing, which ends
-// with its log line and no message on the issue.
+// keptReleasedRows are two of the three kinds of kept role message, as a released-role test
+// enqueues and reads them: a hook prompt to the implementer of an issue in implementing, which ends
+// with the message on the issue, and a phase-ended message to the tester of an issue in testing,
+// which ends with its log line and no message on the issue. The third, the review round cap's
+// prompt, takes the same flow to a released role (TestTheCapPromptReachesAReleasedRole).
 var keptReleasedRows = []struct {
 	kind    string
 	role    claim.Role

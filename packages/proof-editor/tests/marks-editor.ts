@@ -22,6 +22,8 @@ const KEYS = {
   "Mod-y": { key: "y", keyCode: 89, ctrlKey: true, shiftKey: false },
   Backspace: { key: "Backspace", keyCode: 8, ctrlKey: false, shiftKey: false },
   Enter: { key: "Enter", keyCode: 13, ctrlKey: false, shiftKey: false },
+  Tab: { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: false },
+  "Shift-Tab": { key: "Tab", keyCode: 9, ctrlKey: false, shiftKey: true },
   ArrowDown: { key: "ArrowDown", keyCode: 40, ctrlKey: false, shiftKey: false },
   "Shift-ArrowDown": { key: "ArrowDown", keyCode: 40, ctrlKey: false, shiftKey: true },
   ArrowUp: { key: "ArrowUp", keyCode: 38, ctrlKey: false, shiftKey: false },

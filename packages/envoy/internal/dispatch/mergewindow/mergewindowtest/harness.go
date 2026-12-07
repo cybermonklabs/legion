@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgconn"
+
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -65,16 +67,19 @@ type Pull struct {
 	Approvals                     []Review
 }
 
-// PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took.
+// PostedCheckRun is one create (POST) or patch (PATCH) of a check run the fake GitHub took, and
+// the token it carried.
 type PostedCheckRun struct {
-	Method                           string
-	ID                               int64
-	Head, Conclusion, Title, Summary string
-	CompletedAt                      time.Time
+	Method                                  string
+	ID                                      int64
+	Head, Conclusion, Title, Summary, Token string
+	CompletedAt                             time.Time
 }
 
 // GitHub is the harness's fake GitHub: the App's installation and token mint, the reconcile's
-// queue, search, direct and rules reads, and the check runs the evaluator posts.
+// queue, open pull request list, direct and rules reads, and the check runs the evaluator posts.
+// It also answers a search of approved open pull requests, for a negative control whose
+// reconcile searches.
 type GitHub struct {
 	t           *testing.T
 	mu          sync.Mutex
@@ -95,9 +100,10 @@ type GitHub struct {
 	servePulls bool
 	pullReads  []PullRead
 	pullGates  map[int]chan struct{}
-	// queueFailures and queuePullsHidden are FailQueueReads' and HideQueuePulls'.
+	// queueFailures and queuePullsHidden are FailQueueReads' and HideQueuePulls', and staleSearch
+	// is StaleSearch's.
 	queueFailures                                  int
-	queuePullsHidden                               bool
+	queuePullsHidden, staleSearch                  bool
 	checkCreateFault                               *CheckCreateFault
 	publicationReads                               int
 	publicationReadStatus, publicationReadFailures int
@@ -118,6 +124,15 @@ func (g *GitHub) HideQueuePulls() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.queuePullsHidden = true
+}
+
+// StaleSearch makes each later search of approved open pull requests answer no pull request at
+// all, as a search index that trails every approval does. The reconcile reads the list of open
+// pull requests, which this leaves as it is, so only a reconcile that searches misses them.
+func (g *GitHub) StaleSearch() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.staleSearch = true
 }
 
 // SetPull makes p the pull request the fake answers by p.Number.
@@ -420,16 +435,20 @@ func NewHarness(t *testing.T, database *store.Store) *Harness {
 			return delivery.LoadWindowSnapshot(ctx, database.Pool, repo, now)
 		},
 	}
-	h.exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{ci-ok}', now())`, Repo, origin.SHA("main"))
+	h.Exec(`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at) values ($1, 'main', $2, '{ci-ok}', now())`, Repo, origin.SHA("main"))
 	h.work = origin.Clone(t)
 	return h
 }
 
-func (h *Harness) exec(statement string, args ...any) {
+// Exec runs statement on the harness's database, failing the test on an error, and answers its
+// command tag.
+func (h *Harness) Exec(statement string, args ...any) pgconn.CommandTag {
 	h.t.Helper()
-	if _, err := h.Store.Pool.Exec(h.t.Context(), statement, args...); err != nil {
+	tag, err := h.Store.Pool.Exec(h.t.Context(), statement, args...)
+	if err != nil {
 		h.t.Fatalf("%s: %v", strings.TrimSpace(statement), err)
 	}
+	return tag
 }
 
 // Issue writes issue key of project at priority and board rank, as a new issue or over the one there.
@@ -439,8 +458,8 @@ func (h *Harness) Issue(key, project string, priority int, rank string) {
 	if err != nil {
 		h.t.Fatalf("issue key %q has no number", key)
 	}
-	h.exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
-	h.exec(`
+	h.Exec(`insert into projects (key, name, default_assignee) values ($1, $1, 'alice') on conflict do nothing`, project)
+	h.Exec(`
 		insert into issues (key, project_key, number, title, status, priority, created_by, rank)
 		values ($1, $2, $3, $1, 'todo', $4, '{"kind":"system","id":"merge-window-test"}', $5)
 		on conflict (key) do update set priority = excluded.priority, rank = excluded.rank`, key, project, number, priority, rank)
@@ -517,15 +536,23 @@ func (h *Harness) OpenFrom(n int, issue, head, headRef, baseRef, headRepo string
 // event requests (refresh).
 func (h *Harness) Push(n int, head string) {
 	h.t.Helper()
+	if h.PushUnread(n, head) {
+		h.refresh()
+	}
+}
+
+// PushUnread is Push with no refresh: the queue move a push of a queued pull request makes waits
+// for a read, as before the reconcile reads the queue the push wakes it for. It answers whether
+// the pull request was queued.
+func (h *Harness) PushUnread(n int, head string) bool {
+	h.t.Helper()
 	h.mu.Lock()
 	h.heads[n].head = head
 	h.mu.Unlock()
 	var queued bool
 	h.GitHub.update(n, func(p *Pull) { queued, p.Head, p.Queued = p.Queued, head, false })
 	h.Deliver(h.pr(n, "synchronize"))
-	if queued {
-		h.refresh()
-	}
+	return queued
 }
 
 // Enqueue and Dequeue change the authoritative fake first, deliver the queue invalidation,
@@ -548,6 +575,16 @@ func (h *Harness) queue(n int, queued bool) {
 // rather than failing the test, for a refresh whose read of the queue GitHub refuses.
 func (h *Harness) TryQueue(n int, queued bool) error {
 	h.t.Helper()
+	h.MoveUnread(n, queued)
+	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context())
+}
+
+// MoveUnread is a move of pull request n into the merge queue (queued) or out of it that no read
+// has answered yet: it changes the fake's queue and delivers the move, and drives no refresh, as
+// before the reconcile reads the queue the move wakes it for. A move that delivers what the last
+// read already found, a late delivery of an enqueue, is one too.
+func (h *Harness) MoveUnread(n int, queued bool) {
+	h.t.Helper()
 	payload := h.pr(n, "enqueued")
 	if !queued {
 		payload["action"] = "dequeued"
@@ -555,7 +592,6 @@ func (h *Harness) TryQueue(n int, queued bool) error {
 	head := payload["head_sha"].(string)
 	h.GitHub.update(n, func(p *Pull) { p.Head, p.Queued = head, queued })
 	h.Deliver(payload)
-	return delivery.NewWindowReconcile(h.Store.Pool, h.client, h.CI, []string{Repo}, nil).Refresh(h.t.Context())
 }
 
 // Stack delivers the listener's read of pull request n's GitHub stack: stack number, with trunk.
@@ -919,7 +955,8 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		g.nextRun++
 		id := g.nextRun
 		g.runs[id] = run.HeadSHA
-		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPost, ID: id, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title, Summary: run.Output.Summary, CompletedAt: run.CompletedAt})
+		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPost, ID: id, Head: run.HeadSHA, Conclusion: run.Conclusion, Title: run.Output.Title, Summary: run.Output.Summary,
+			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), CompletedAt: run.CompletedAt})
 		if fault != nil {
 			if fault.After != nil {
 				g.mu.Unlock()
@@ -942,7 +979,8 @@ func (g *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if err := json.NewDecoder(r.Body).Decode(&patch); err != nil || !ok {
 			g.t.Errorf("a patch of run %d: %v (known run %v)", id, err, ok)
 		}
-		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPatch, ID: id, Head: head, Title: patch.Output.Title, Summary: patch.Output.Summary})
+		g.posted = append(g.posted, PostedCheckRun{Method: http.MethodPatch, ID: id, Head: head, Title: patch.Output.Title, Summary: patch.Output.Summary,
+			Token: strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")})
 		g.encode(w, http.StatusOK, map[string]any{"id": id})
 	case r.Method == http.MethodGet && strings.HasPrefix(path, "/repos/"+Repo+"/pulls/"):
 		g.pullAnswer(w, path)
@@ -1010,9 +1048,10 @@ func labelNodes(names []string) []any {
 	return nodes
 }
 
-// graphQL answers the reconcile's three queries: the queue, the search of approved open pull
-// requests, and the direct read of numbered ones. A read of reviews that asks for the writers'
-// alone (writersOnly:true) is answered those alone.
+// graphQL answers the reconcile's three queries: the queue, the list of open pull requests, and
+// the direct read of numbered ones. It also answers a search of approved open pull requests, for
+// a negative control whose reconcile searches. A read of reviews that asks for the writers' alone
+// (writersOnly:true) is answered those alone.
 func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Query     string         `json:"query"`
@@ -1038,15 +1077,27 @@ func (g *GitHub) graphQL(w http.ResponseWriter, r *http.Request) {
 				if g.queuePullsHidden {
 					pull = nil
 				}
-				entries = append(entries, map[string]any{"headCommit": map[string]any{"oid": queueGroupHead(p.Head)}, "pullRequest": pull})
+				entries = append(entries, map[string]any{"headCommit": map[string]any{"oid": queueGroupHead(p.Head)}, "pullRequest": pull,
+					"position": len(entries) + 1, "state": "AWAITING_CHECKS"})
 			}
 		}
 		data["repository"] = map[string]any{"nameWithOwner": Repo, "defaultBranchRef": map[string]any{"name": "main", "target": map[string]any{"oid": g.base}},
 			"mergeQueue": map[string]any{"entries": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": entries}}}
+	case strings.Contains(body.Query, "pullRequests(states:OPEN"):
+		pulls := g.sorted()
+		cursor, _ := body.Variables["cursor"].(string)
+		start, _ := strconv.Atoi(cursor)
+		end := min(start+100, len(pulls))
+		nodes := make([]any, end-start)
+		for i, p := range pulls[start:end] {
+			nodes[i] = p.node(writersOnly)
+		}
+		data["repository"] = map[string]any{"nameWithOwner": Repo,
+			"pullRequests": map[string]any{"pageInfo": map[string]any{"hasNextPage": end < len(pulls), "endCursor": strconv.Itoa(end)}, "nodes": nodes}}
 	case strings.Contains(body.Query, "search("):
 		var nodes []any
 		for _, p := range g.sorted() {
-			if p.approved() {
+			if p.approved() && !g.staleSearch {
 				nodes = append(nodes, p.node(writersOnly))
 			}
 		}
