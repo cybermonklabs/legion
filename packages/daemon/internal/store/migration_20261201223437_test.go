@@ -423,13 +423,14 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
 // the rows the release before cannot decode and keeps every other. The test migrates the store
-// through 20261204000400_tree_run, and a rollback to a release before this one first runs the way
-// back of each migration above this one that the store recorded, newest first: those from the tree
-// run's down to the task copies' (runTheWaysBackFromTheTreeRunThroughTheTaskCopies), the tree run's
-// among them giving each pod row of the outbox its root's generation, 3, and then
-// 20261201223438_merged_new_work's, which changes this migration's table of defects. The store
-// holds no migration above 20261204000400, so no way back of one runs here. Block B then leaves
-// the store exactly as the store of every migration below this one, which is the store the release
+// through 20261207001429_production_check_of_each_merge, and a rollback to a release before this
+// one first runs the way back of each migration above this one that the store recorded, newest
+// first (runTheWaysBackBetween): the tree run's among them gives each pod row of the outbox its
+// root's generation, 3, and 20261201223438_merged_new_work's, the last of them, changes this
+// migration's table of defects. 20261205224500_pod_releases_issue_suspending carries no way back: a
+// rollback leaves its index and its version row standing, and the release before reads and writes
+// pod_releases the same with the index in place. Block B then leaves the store exactly as the store
+// of every migration below this one with that index beside it, which is the store the release
 // before boots on: each column, constraint, function, index and version recorded. That includes
 // 20261201022639's outbox check, with project_controller_publish among its kinds. A difference
 // shows what the block leaves of this migration or what it takes from the earlier store.
@@ -446,14 +447,11 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	t.Parallel()
 	store := emptyStore(t)
-	migrateThrough(t, store, treeRunVersion)
+	migrateThrough(t, store, checkOfEachMergeVersion)
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
-	runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t, conn)
-	if _, err := conn.run(t, wayBackOf(t, mergedNewWorkVersion, mergedNewWorkRelease), ""); err != nil {
-		t.Fatalf("run the way back of %s, which runs before this one: %v", mergedNewWorkRelease, err)
-	}
+	runTheWaysBackBetween(t, conn, doneByChecksVersion, checkOfEachMergeVersion)
 	execAll(t, store,
 		doneByChecksRow("notice", "ACME-1", `{"kind": "branch-refused", "role": "architect", "reason": "GitHub refused the move of legion/ACME-1"}`),
 		doneByChecksRow("controller_notice", "ACME-1", `{"kind": "branch-refused", "reason": "GitHub refused the move of legion/ACME-1"}`),
@@ -486,9 +484,21 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 
 	before := emptyStore(t)
 	migrateThrough(t, before, doneByChecksVersion-1)
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatalf("read the embedded migrations: %v", err)
+	}
+	for _, migration := range all {
+		if migration.Version != podReleasesIssueSuspendingVersion {
+			continue
+		}
+		if _, err := before.apply(t.Context(), migration); err != nil {
+			t.Fatalf("apply %s, which carries no way back: %v", migration.Name, err)
+		}
+	}
 	if got, want := schemaShape(t, store), schemaShape(t, before); !reflect.DeepEqual(got, want) {
 		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the store after the way back is not the store of every migration below 20261201223437:\nit holds besides: %q\nit lacks: %q", extra, missing)
+		t.Fatalf("the store after the way back is not the store of every migration below 20261201223437 with %d's index:\nit holds besides: %q\nit lacks: %q", podReleasesIssueSuspendingVersion, extra, missing)
 	}
 }
 
