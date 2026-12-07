@@ -36,7 +36,7 @@ const whoamiSharedToken = "agent-token"
 
 // whoamiFixtures is where TestWhoamiAnswersTheTokenAndTheProjectsItSees keeps each answer it
 // captured, as whoami-<row>.json: the answers internal/agenttoken's tests have their stand-in
-// Dispatch give (dispatch://INFRA-8301, task a-admission).
+// Dispatch give.
 var whoamiFixtures = filepath.Join("..", "..", "agenttoken", "testdata")
 
 // whoamiWant is what one credential's GET /api/v1/whoami and GET /api/v2/me must both answer:

@@ -3853,6 +3853,13 @@ func (d *listenerDeps) registerPass(
 	}
 	entry := sessionEntryFromSubscribe(body, machineID, outcome, projects, person)
 	entry.Edge = hold.binding()
+	// The relay subject the answer names is spelled from the entry before the entry is written,
+	// so a registration whose subject cannot be spelled (deliverySubjectOf) writes no entry that
+	// promises a subject nothing sends on.
+	subject, err := deliverySubjectOf(body.SessionID, entry)
+	if err != nil {
+		return registeredSession{}, false, nil, fmt.Errorf("spell the relay subject of session %s: %w", body.SessionID, err)
+	}
 	if err := d.sessions.PutWithin(ctx, body.SessionID, entry); err != nil {
 		// The row is stored and nothing tells another reader the session is here, so the
 		// registration travels as this error alone and no caller is handed it. The pass
@@ -3861,7 +3868,7 @@ func (d *listenerDeps) registerPass(
 		return registeredSession{}, false, nil, &sessionEntryWriteError{cause: err}
 	}
 	if outcome.answer != nil {
-		outcome.answer.Subject = deliverySubjectOf(body.SessionID, entry)
+		outcome.answer.Subject = subject
 	}
 	if outcome.relayed() {
 		// The write stands whatever the client does with the answer, so the consumer this

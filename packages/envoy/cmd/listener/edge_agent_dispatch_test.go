@@ -1,8 +1,8 @@
 package main
 
-// edge_agent_dispatch_test.go is the stand-in Dispatch an edge's rows ask about agent tokens
-// (dispatch://INFRA-8301): the live rows' rig (edge_agent_token_rig_test.go) and the relay
-// socket's in-process rig (relay_socket_fixture_test.go) both start it.
+// edge_agent_dispatch_test.go is the stand-in Dispatch an edge's rows ask about agent tokens: the
+// live rows' rig (edge_agent_token_rig_test.go) and the relay socket's in-process rig
+// (relay_socket_fixture_test.go) both start it.
 
 import (
 	"crypto/rand"

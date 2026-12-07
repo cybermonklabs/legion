@@ -3,10 +3,10 @@ package main
 // edge_forwarded.go is how an edge listener reads its caller's address. The edge is reached
 // through Google's global external Application Load Balancer, so every request comes from a
 // Google Front End proxy: the connection's own address (r.RemoteAddr) names that proxy, which many
-// callers share, and one caller's requests come from many proxies. The broker-token credential
-// keys its introspection bucket on a caller's address (ciphertoken.DefaultAddressLimit), and a
-// bucket keyed on the proxy would let a stranger's junk tokens refuse every caller behind it
-// while bounding no one caller.
+// callers share, and one caller's requests come from many proxies. The edge's gate keys its
+// per-address bucket on a caller's address (edgeAddressLimit, edgeGate.wrap), which a request
+// spends before Dispatch is asked about its token, and a bucket keyed on the proxy would let a
+// stranger's junk tokens refuse every caller behind it while bounding no one caller.
 //
 // Google writes the client's address into X-Forwarded-For: the balancer appends
 // "<client address>,<load balancer address>" to whatever the client sent, as one line
@@ -14,7 +14,7 @@ package main
 // connect from googleFrontEnds (https://cloud.google.com/load-balancing/docs/firewall-rules). A
 // request from one of them is keyed on the address netaddr.ForwardedClient reads from that one
 // line, an IPv4 address or the /64 an IPv6 address is in, and is refused 400 when it carries no
-// such line; a request from any other peer is keyed on its connection, as before, and its
+// such line; a request from any other peer is keyed on its connection, and its
 // forwarded headers choose nothing. The proxy's own address reaches the pod only with
 // container-native backends (zonal NEGs), which the edge's route uses: behind instance-group
 // backends kube-proxy rewrites the source to a node's address, outside those ranges, and every
@@ -80,14 +80,14 @@ func fromGoogleFrontEnd(remote string) bool {
 	return false
 }
 
-// callerAddressKey is the context key the address apiAuth read for a request's caller is carried
-// under (withCallerAddress).
+// callerAddressKey is the context key the address the edge's gate read for a request's caller is
+// carried under (withCallerAddress).
 type callerAddressKey struct{}
 
 // withCallerAddress carries the address an edge listener read for a request's caller
-// (edgeCallerAddress) to the introspection bucket (listenerSourceAddress). apiAuth sets it once,
-// where it refuses a request it reads no address from, so the address that decides the refusal is
-// the one the bucket keys on.
+// (edgeCallerAddress) to the gate's per-address bucket (listenerSourceAddress). Only the edge's
+// gate sets it (edgeGate.wrap), once, where it refuses a request it reads no address from, so the
+// address that decides the refusal is the one the bucket keys on.
 func withCallerAddress(ctx context.Context, address string) context.Context {
 	return context.WithValue(ctx, callerAddressKey{}, address)
 }

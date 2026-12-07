@@ -162,23 +162,26 @@ func agentFollowedTopics(projects []string) string {
 // else: bus.EdgeDeliverSubject with the record's token for an edge-bound session, and
 // bus.DeliverSubject for every other. Every writer of a session's relay subject calls it: the
 // relay's frames (publishFrame), the task frame (publishTaskFrame), the connection probe
-// (probeSessionConnection) and the registration's answer (registerPass).
-func deliverySubjectOf(sessionID string, entry session.SessionEntry) string {
+// (probeSessionConnection) and the registration's answer (registerPass). Its error is an
+// edge-bound record whose token or session id is not one subject token, for which it spells no
+// subject, and each writer then sends nothing.
+func deliverySubjectOf(sessionID string, entry session.SessionEntry) (string, error) {
 	if entry.Edge != nil {
 		return bus.EdgeDeliverSubject(entry.Edge.Token(), sessionID)
 	}
-	return bus.DeliverSubject(sessionID)
+	return bus.DeliverSubject(sessionID), nil
 }
 
 // replySubjectOf is the reply subject of one frame or probe sent to sessionID under inbox, spelled
 // from entry, its record, as deliverySubjectOf spells the relay subject: bus.EdgeSessionReplySubject
 // with the record's token for an edge-bound session, whose edge connection may publish only those
-// (bus.EdgeSessionReplies), and bus.SessionReplySubject for every other.
-func replySubjectOf(inbox, sessionID string, entry session.SessionEntry) string {
+// (bus.EdgeSessionReplies), and bus.SessionReplySubject for every other. Its error is the edge
+// builder's, as deliverySubjectOf's is.
+func replySubjectOf(inbox, sessionID string, entry session.SessionEntry) (string, error) {
 	if entry.Edge != nil {
 		return bus.EdgeSessionReplySubject(inbox, entry.Edge.Token(), sessionID)
 	}
-	return bus.SessionReplySubject(inbox, sessionID)
+	return bus.SessionReplySubject(inbox, sessionID), nil
 }
 
 // notBoundRefusal is the 403 session_not_bound of an edge-forwarded request on sessionID, whose
@@ -462,13 +465,14 @@ const edgeCheckPattern = "/v1/sessions/{session}/edge-check"
 
 // edgeCheckHandler answers the edge's check of a session (edgeCheckPattern), which the edge
 // forwards when a relay socket opens and at each of the socket's rechecks, after Dispatch accepted
-// the socket's agent token: served only on an edge-forwarded request, and 404 for every other. A
-// session whose record is bound to the request's token is answered 200 bound, and its record
-// takes the request's answer where it is due (recheckEdgeRecord). An id with no record is
-// answered 200 not bound with nothing written: the client opens its socket before it registers,
-// and the registration's create alone binds the id (bindEdgeRegistration). A record of another
-// token, or of none, is 403 session_not_bound, so the edge closes or refuses the socket. A read
-// that did not answer is the bus-unavailable 503.
+// the socket's agent token: served only on an edge-forwarded request, and 404 for every other. It
+// answers by its status alone, which is all the edge reads of it (edgeForward.check): 200 with no
+// body for a session whose record is bound to the request's token, whose record then takes the
+// request's answer where it is due (recheckEdgeRecord), and for an id with no record, with
+// nothing written, since the client opens its socket before it registers and the registration's
+// create alone binds the id (bindEdgeRegistration). A record of another token, or of none, is 403
+// session_not_bound, so the edge closes or refuses the socket. A read that did not answer is the
+// bus-unavailable 503.
 func edgeCheckHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		caller, ok := agentCallerOf(r)
@@ -493,7 +497,7 @@ func edgeCheckHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 			writeBusUnavailable(w, fmt.Errorf("read the registration of session %s: %w", sessionID, err))
 			return
 		case !written:
-			writeJSON(w, http.StatusOK, listenerwire.EdgeCheckAnswer{Bound: false})
+			w.WriteHeader(http.StatusOK)
 			return
 		case !entry.BoundTo(caller.TokenID):
 			logger.Warn("listener: the edge checked a session its agent token did not register",
@@ -502,37 +506,47 @@ func edgeCheckHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc 
 			return
 		}
 		recheckEdgeRecord(r.Context(), logger, d.sessions, sessionID, entry, caller)
-		writeJSON(w, http.StatusOK, listenerwire.EdgeCheckAnswer{Bound: true})
+		w.WriteHeader(http.StatusOK)
 	}
 }
 
 // edgeAnswerLive reports whether entry, an edge-bound session's record, holds an answer the relay
-// may still act on at now: one asked less than agenttoken.AnswerLife ago (agenttoken.Caller.Live).
+// may still act on at now: one asked less than agenttoken.AnswerLife ago (agenttoken.LiveAt of the
+// record's edge_checked_at).
 func edgeAnswerLive(entry session.SessionEntry, now time.Time) bool {
-	return agenttoken.Caller{AskedAt: time.UnixMilli(entry.Edge.CheckedAt())}.Live(now)
+	return agenttoken.LiveAt(time.UnixMilli(entry.Edge.CheckedAt()), now)
+}
+
+// edgeGitHubTopic reports whether topic, a topic or a frame's subject, is a GitHub one, in its
+// public form or a private project's (contracts.PublicForm): the one rule of the GitHub topics a
+// session at the edge never follows (listenerwire.EdgeReasonGitHubNotServed), read at its
+// registration (edgeTopicHold.refused), at each read of a session's topics (edgeScope.topics), at
+// each frame (agentFrameVerdict) and at each drop of its unserved topics (unservedTopics).
+func edgeGitHubTopic(topic string) bool {
+	return strings.HasPrefix(contracts.PublicForm(topic), contracts.GithubTopicPrefix)
 }
 
 // agentFrameVerdict is the frame rule for an edge-bound session held to projects, its record's:
 // the limited-member rule (limitedFrameVerdict), but a GitHub frame, in either form, which reaches
-// no session at the edge, is withheld (listenerwire.EdgeReasonGitHubNotServed).
+// no session at the edge, is withheld (edgeGitHubTopic).
 func agentFrameVerdict(view *privateProjects, sessionID string, projects []string, subject string, data []byte) frameVerdict {
-	if strings.HasPrefix(contracts.PublicForm(subject), contracts.GithubTopicPrefix) {
+	if edgeGitHubTopic(subject) {
 		return frameDrops(listenerwire.EdgeReasonGitHubNotServed)
 	}
 	return limitedFrameVerdict(view, sessionID, projects, subject, data)
 }
 
 // unservedTopics is the topics among topics, an edge-bound session's interest row, that its
-// record's projects no longer serve: every GitHub topic, and each other topic the edge's rule
-// refuses under projects (edgeTopicRule), a topic of a project taken off the token among them. A
-// Slack topic is judged by the session's next registration (limitedTopicRule), since only the
-// view of envoy_private_projects tells its channel's project, and a view that cannot tell for a
-// moment must not take the topic away.
+// record's projects no longer serve: every GitHub topic, in either form (edgeGitHubTopic), and each
+// other topic the edge's rule refuses under projects (edgeTopicRule), a topic of a project taken
+// off the token among them. A Slack topic is judged by the session's next registration
+// (limitedTopicRule), since only the view of envoy_private_projects tells its channel's project,
+// and a view that cannot tell for a moment must not take the topic away.
 func unservedTopics(sessionID string, projects []string, topics []string) []string {
 	var unserved []string
 	for _, topic := range topics {
 		switch {
-		case strings.HasPrefix(topic, contracts.GithubTopicPrefix):
+		case edgeGitHubTopic(topic):
 			unserved = append(unserved, topic)
 		case strings.HasPrefix(topic, slackTopicPrefix):
 		default:

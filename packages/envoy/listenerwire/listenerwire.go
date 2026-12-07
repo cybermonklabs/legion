@@ -257,16 +257,6 @@ const (
 // once Dispatch answers.
 const CodeAgentTokenUnanswered = "agent_token_unanswered"
 
-// EdgeCheckAnswer is a shared listener's 200 to an edge's check of a session
-// (POST /v1/sessions/<session>/edge-check), which the edge sends when a relay socket opens and at
-// each of its rechecks: Bound says the session's record is bound to the agent token of the request,
-// false for a session no record of which stands yet, which the session's first registration then
-// binds. A session another token or another credential registered is the 403 EdgeRefusal of
-// EdgeReasonSessionNotBound instead.
-type EdgeCheckAnswer struct {
-	Bound bool `json:"bound"`
-}
-
 // MessageBody is the message a send or a publish carries, which the listener builds the envelope
 // it puts on the bus from. A sender that leaves Source out speaks as an agent.
 type MessageBody struct {

@@ -224,16 +224,16 @@ func TestARelaySocketForwardsNoFrameWhoseReceiptNamesAnotherSession(t *testing.T
 	publisher := testnats.Connect(t, rig.owner.url)
 	header := natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for _, reply := range []string{
-		relayFrameReceipt(credential, other),
-		relayFrameReceipt(another, session),
+		relayFrameReceipt(t, credential, other),
+		relayFrameReceipt(t, another, session),
 		bus.SessionReplySubject(natsgo.NewInbox(), session),
-		relayFrameReceipt(credential, session) + ".more",
+		relayFrameReceipt(t, credential, session) + ".more",
 	} {
-		if err := publisher.PublishMsg(&natsgo.Msg{Subject: relayFrameSubject(credential, session), Reply: reply, Header: header, Data: []byte(`{"stray":true}`)}); err != nil {
+		if err := publisher.PublishMsg(&natsgo.Msg{Subject: relayFrameSubject(t, credential, session), Reply: reply, Header: header, Data: []byte(`{"stray":true}`)}); err != nil {
 			t.Fatalf("publish a frame whose receipt is %s: %v", reply, err)
 		}
 	}
-	own := &natsgo.Msg{Subject: relayFrameSubject(credential, session), Reply: relayFrameReceipt(credential, session), Data: []byte(`{"own":true}`), Header: header}
+	own := &natsgo.Msg{Subject: relayFrameSubject(t, credential, session), Reply: relayFrameReceipt(t, credential, session), Data: []byte(`{"own":true}`), Header: header}
 	if err := publisher.PublishMsg(own); err != nil {
 		t.Fatalf("publish the session's own frame: %v", err)
 	}

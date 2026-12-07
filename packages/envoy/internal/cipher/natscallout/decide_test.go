@@ -473,10 +473,10 @@ func TestADottedMachineIDStartsAndDelivers(t *testing.T) {
 // TestEdgeListenerEntryIsRefusedAtConnect: an edge listener's entry still parses, written as the
 // deployment writes it today (edge-listener/<machine id>/<KEY>=<account>), so a broker starts under
 // that setting, and the auth service refuses its connection edge_listener, naming the entry's
-// service, since no grant serves an edge listener (dispatch://INFRA-6180, R1): Decide refuses its
-// verified platform token, and on a hub behind the service the edge listener's connection is
-// refused and counted under that label. The same account listed in a listener entry instead is
-// admitted, which shows the refusal is the kind's.
+// service, since no grant serves an edge listener: Decide refuses its verified platform token,
+// and on a hub behind the service the edge listener's connection is refused and counted under
+// that label. The same account listed in a listener entry instead is admitted, which shows the
+// refusal is the kind's.
 func TestEdgeListenerEntryIsRefusedAtConnect(t *testing.T) {
 	t.Parallel()
 	const entry = "edge-listener/edge-a/OEDGE=" + edgeAccount

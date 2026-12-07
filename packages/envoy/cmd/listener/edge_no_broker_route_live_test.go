@@ -44,7 +44,7 @@ func (b *edgeAgentBrokerStandIn) received() []string {
 	return slices.Clone(b.paths)
 }
 
-// TestEdgeNoBrokerRouteForwardsOnlySessionRoutes holds R4 and task a-edge's forward. The edge,
+// TestEdgeNoBrokerRouteForwardsOnlySessionRoutes holds R4 and the edge's forward. The edge,
 // started from its settings with no broker setting, forwards each of the client's /v1 session
 // routes and its own edge-check, with an accepted agent token, to ENVOY_EDGE_UPSTREAM_URL once:
 // with its own platform token (ENVOY_EDGE_UPSTREAM_TOKEN_FILE) as the bearer, the caller's agent

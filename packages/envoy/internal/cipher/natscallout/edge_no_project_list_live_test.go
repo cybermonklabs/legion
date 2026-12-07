@@ -2,8 +2,8 @@
 
 package natscallout
 
-// edge_no_project_list_live_test.go holds the auth service's half of R3 of dispatch://INFRA-8301
-// (plan task a-callout): the grant the hub gives an edge listener's connection holds no project.
+// edge_no_project_list_live_test.go holds the auth service's half of R3: the grant the hub gives
+// an edge listener's connection holds no project.
 // It runs on the in-process hub (testnats.StartWithCalloutServer) with JetStream, the notification
 // stream and the session bucket, and the real auth service, with the stand-in Dispatch of
 // edge_session_bound_live_test.go answering GET /api/v1/whoami.
@@ -91,7 +91,7 @@ func TestEdgeNoProjectListGrantHoldsNoProject(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "edge-session/"+edgeBoundMachine+"/"+session, authorizedUser(t, server, cid))
 
-	own := bus.EdgeDeliverSubject(tokenID, session)
+	own := must(bus.EdgeDeliverSubject(tokenID, session))
 	t.Run("its grant names no project", func(t *testing.T) {
 		granted := decisions.of(token)
 		require.NotEmpty(t, granted, "no decision admitted the edge connection of session %s", session)
@@ -124,8 +124,8 @@ func TestEdgeNoProjectListGrantHoldsNoProject(t *testing.T) {
 			"private.>",
 			"notifications.>",
 			nats.InboxPrefix + ">",
-			bus.EdgeDeliverSubject(tokenID, "ses_other"),
-			bus.EdgeDeliverSubject("tok-other", session),
+			must(bus.EdgeDeliverSubject(tokenID, "ses_other")),
+			must(bus.EdgeDeliverSubject("tok-other", session)),
 			bus.DeliverSubject(session),
 		} {
 			_, err := edge.SubscribeSync(subject)

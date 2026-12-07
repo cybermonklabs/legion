@@ -7,24 +7,30 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	cipherconfig "github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestEdgeNoProjectListEdgeStartsWithNoProjectSetting holds the first clause of R3: Dispatch
-// answers the token two random project keys, and none of them is in the edge's environment, in a
-// file its environment names, in the hub's BROKER_NATS_SERVICES or in what the edge logged up to
-// its readiness, so the edge was told of neither. The edge serves both: its client's socket opens,
-// its registration of each project's topic is served, and a comment on each project reaches the
-// socket. An edge started with ENVOY_EDGE_PROJECTS beside its settings is refused at its start,
-// naming the setting and that the edge reads each token's projects from Dispatch. The negative
-// control: an edge started from a setting or a broker entry that names a project fails the row
-// naming that project.
+// TestEdgeNoProjectListEdgeStartsWithNoProjectSetting holds the first clause of R3. The edge's
+// environment is exactly the settings a listener in edge mode is documented to start with
+// (packages/envoy/README.md, "Start"; resolveEdgeSettings): its own address and machine id, the
+// shared listener's address, the file of its hop token, the Dispatch it asks, the hub and the file
+// of the platform token its session connections present, each the stack's own value, none of
+// which can carry a list; and the brokers' BROKER_NATS_SERVICES lists the edge's account in one
+// entry, of the edge-session kind, whose scope is * (no project). Dispatch answers the token two
+// random project keys, and the edge serves both: its client's socket opens, its registration of
+// each project's topic is served, and a comment on each project reaches the socket. An edge
+// started with ENVOY_EDGE_PROJECTS beside its settings is refused at its start, naming the setting
+// and that the edge reads each token's projects from Dispatch. The negative control: a rig that
+// starts the edge with one more setting, one naming a fixed project key among them, or with a
+// value that is not the stack's own, fails the row naming that setting.
 func TestEdgeNoProjectListEdgeStartsWithNoProjectSetting(t *testing.T) {
 	t.Parallel()
 	first, second := randomProjectKey(t), randomProjectKey(t)
@@ -34,32 +40,57 @@ func TestEdgeNoProjectListEdgeStartsWithNoProjectSetting(t *testing.T) {
 	const session = "ses_edge_no_list"
 	stack := startEdgeAgentStack(t, edgeAgentStackOptions{})
 	edge := stack.edges[edgeAgentMachineA]
-	startOutput := edge.Output.String()
 
-	settings := append([]string{"ENVOY_MACHINE_ID=" + edgeAgentMachineA}, stack.edgeEnv[edgeAgentMachineA]...)
-	for _, key := range []string{first, second} {
-		for _, entry := range settings {
-			if strings.Contains(entry, key) {
-				t.Errorf("the edge's setting %s names project %s", entry, key)
-			}
-			name, value, _ := strings.Cut(entry, "=")
-			if !strings.HasSuffix(name, "_FILE") {
-				continue
-			}
-			raw, err := os.ReadFile(value)
-			if err != nil {
-				t.Fatalf("read the file the edge's %s names: %v", name, err)
-			}
-			if strings.Contains(string(raw), key) {
-				t.Errorf("the file the edge's %s names holds project %s", name, key)
-			}
+	equals := func(want string) func(string) bool { return func(got string) bool { return got == want } }
+	number := func(got string) bool { _, err := strconv.Atoi(got); return err == nil }
+	documented := map[string]func(string) bool{
+		"PORT":                        equals(strconv.Itoa(edge.port)),
+		"ENVOY_LISTEN_HOST":           equals("127.0.0.1"),
+		"ENVOY_LISTEN_FD":             number,
+		"ENVOY_MACHINE_ID":            equals(edgeAgentMachineA),
+		edgeAgentEnvUpstreamURL:       equals(stack.upstream.server.URL),
+		edgeAgentEnvUpstreamTokenFile: equals(filepath.Join(stack.dir, edgeAgentMachineA+".hop-token")),
+		edgeAgentEnvDispatchURL:       equals(stack.dispatch.URL()),
+		"NATS_URLS":                   equals(stack.hub.url),
+		bus.ServiceTokenFileEnvVar:    equals(stack.hub.tokens[edgeAgentMachineA]),
+	}
+	started := map[string]bool{}
+	for _, entry := range edge.Cmd.Env {
+		name, value, _ := strings.Cut(entry, "=")
+		check, known := documented[name]
+		switch {
+		case !known:
+			t.Errorf("the edge was started with %s, which is no setting of a listener in edge mode", entry)
+		case started[name]:
+			t.Errorf("the edge was started with %s twice", name)
+		case !check(value):
+			t.Errorf("the edge was started with %s, which is not the stack's own value of %s", entry, name)
 		}
-		if strings.Contains(stack.hub.services, key) {
-			t.Errorf("the hub's BROKER_NATS_SERVICES=%q names project %s", stack.hub.services, key)
+		started[name] = true
+	}
+	for name := range documented {
+		if !started[name] {
+			t.Errorf("the edge was started with no %s, a setting it is documented to start with", name)
 		}
-		if strings.Contains(startOutput, key) {
-			t.Errorf("the edge logged project %s before any request named it:\n%s", key, startOutput)
+	}
+
+	listed, err := cipherconfig.ParseNATSServices(stack.hub.services)
+	if err != nil {
+		t.Fatalf("read the hub's BROKER_NATS_SERVICES=%q: %v", stack.hub.services, err)
+	}
+	var ofEdge []cipherconfig.NATSService
+	for _, entry := range listed {
+		if entry.Account.Address == edgeAgentAccount(edgeAgentMachineA) {
+			ofEdge = append(ofEdge, entry)
 		}
+	}
+	if len(ofEdge) != 1 {
+		t.Fatalf("the hub's BROKER_NATS_SERVICES=%q lists the edge's account %s in %d entries, want one", stack.hub.services, edgeAgentAccount(edgeAgentMachineA), len(ofEdge))
+	}
+	scoped, _, _ := strings.Cut(ofEdge[0].Text, "=")
+	if scope := scoped[strings.LastIndexByte(scoped, '/')+1:]; ofEdge[0].Kind != cipherconfig.NATSEdgeSession || scope != "*" || ofEdge[0].AllProjects {
+		t.Errorf("the edge's BROKER_NATS_SERVICES entry %q is of the kind %s with the scope %q (all projects %t), want an %s entry whose scope is *, which names no project",
+			ofEdge[0].Text, ofEdge[0].Kind, scope, ofEdge[0].AllProjects, cipherconfig.NATSEdgeSession)
 	}
 
 	token := newEdgeAgentCredential(t, "ada", "tok-no-list", first, second)

@@ -525,7 +525,8 @@ func SessionReplies(sessionID string) string {
 // two tokens and a wildcard every id, so a subject spelled with such an id could reach another
 // id's subjects. It is the rule a session's subjects hold each id they are spelled with to:
 // natsgrant's grants hold each id to it, and the builders of an edge-bound session's subjects
-// (EdgeDeliverSubject, EdgeSessionReplySubject, EdgeSessionReplies) refuse an id it refuses.
+// (EdgeDeliverSubject, EdgeSessionReplySubject, EdgeSessionReplies) answer an error for an id it
+// refuses (edgeSessionIDs).
 func SubjectToken(id string) bool {
 	return id != "" && !strings.ContainsFunc(id, func(r rune) bool {
 		return r == '.' || r == '*' || r == '>' || unicode.IsSpace(r) || unicode.IsControl(r)
@@ -540,8 +541,8 @@ func SubjectToken(id string) bool {
 // the token, so the subject holds the binding of the session to that token: the NATS auth service
 // grants an edge connection only the subject spelled with the token the connection presents, and a
 // connection whose token did not register the session is granted no subject of it. It is the one
-// builder of the subject. It refuses an id that is not one subject token (SubjectToken) by
-// answering "", which no publish and no subscribe takes.
+// builder of the subject. It answers an error for an id that is not one subject token
+// (edgeSessionIDs), so no such id becomes a subject a publish, a subscribe or a grant takes.
 //
 // The subject has two tokens after DeliverSubjectPrefix, where DeliverSubject's has one, so it is
 // no session's plain relay subject and no session's grant (natsgrant.Session) reaches it. A grant
@@ -550,26 +551,91 @@ func SubjectToken(id string) bool {
 // such an entry already receives every session's frames on the one-token subjects, and each goes
 // before a private project can open: the shared session user's (natsgrant.SessionPattern) and the
 // VM hub's host user's.
-func EdgeDeliverSubject(tokenID, sessionID string) string {
-	if !SubjectToken(tokenID) || !SubjectToken(sessionID) {
-		return ""
+func EdgeDeliverSubject(tokenID, sessionID string) (string, error) {
+	if err := edgeSessionIDs(tokenID, sessionID); err != nil {
+		return "", err
 	}
-	return DeliverSubjectPrefix + tokenID + "." + sessionID
+	return DeliverSubjectPrefix + tokenID + "." + sessionID, nil
+}
+
+// edgeSessionIDs is the one check of the ids an edge-bound session's subjects are spelled with:
+// an error naming the id for a token id or a session id that is not one subject token
+// (SubjectToken), since a dot, a wildcard or a space in it would reach another session's or
+// another token's subjects. Every builder of those subjects makes it, and so natsgrant.EdgeSession
+// does through them.
+func edgeSessionIDs(tokenID, sessionID string) error {
+	if !SubjectToken(tokenID) {
+		return fmt.Errorf("the edge session's token id %q is not one subject token", tokenID)
+	}
+	if !SubjectToken(sessionID) {
+		return fmt.Errorf("the edge session's id %q is not one subject token", sessionID)
+	}
+	return nil
 }
 
 // EdgeSessionReplySubject is the reply subject of one frame sent to session sessionID bound to the
 // agent token tokenID, <inbox>.<token id>.<session id>.<token>: inbox a reply inbox of the shared
-// listener's own (nats.NewInbox), then the token's id and the session's id, then a token of 128
-// random bits (crypto/rand.Text), as SessionReplySubject spells a session's. The two ids are
-// there so that one publish entry admits the receipts of that session's frames under that token
-// alone (EdgeSessionReplies): an edge connection cannot publish a receipt for another session's
-// frames, or for frames sent under another token, and make that session lose them. It refuses an
-// id that is not one subject token (SubjectToken) by answering "".
-func EdgeSessionReplySubject(inbox, tokenID, sessionID string) string {
-	if !SubjectToken(tokenID) || !SubjectToken(sessionID) {
-		return ""
+// listener's own (nats.NewInbox, _INBOX.<one token>), then the token's id and the session's id,
+// then a token of 128 random bits (crypto/rand.Text), as SessionReplySubject spells a session's.
+// The two ids are there so that one publish entry admits the receipts of that session's frames
+// under that token alone (EdgeSessionReplies): an edge connection cannot publish a receipt for
+// another session's frames, or for frames sent under another token, and make that session lose
+// them. It answers an error for an id that is not one subject token (edgeSessionIDs) and for an
+// inbox that is not nats.InboxPrefix and one subject token, which neither EdgeSessionReplies admits
+// nor ParseEdgeSessionReply reads, so every subject it answers reads back as what it was made of.
+func EdgeSessionReplySubject(inbox, tokenID, sessionID string) (string, error) {
+	if err := edgeSessionIDs(tokenID, sessionID); err != nil {
+		return "", err
 	}
-	return inbox + "." + tokenID + "." + sessionID + "." + rand.Text()
+	if id, ok := strings.CutPrefix(inbox, nats.InboxPrefix); !ok || !SubjectToken(id) {
+		return "", fmt.Errorf("the reply inbox %q is not %s and one subject token", inbox, nats.InboxPrefix)
+	}
+	return inbox + "." + tokenID + "." + sessionID + "." + rand.Text(), nil
+}
+
+// EdgeSessionReply is what a reply subject EdgeSessionReplySubject made names: the reply inbox it
+// was made under (_INBOX.<one token>), the agent token's id, the session's id, and the frame's
+// random token.
+type EdgeSessionReply struct {
+	Inbox     string
+	TokenID   string
+	SessionID string
+	Token     string
+}
+
+// ParseEdgeSessionReply reads subject back as an edge-bound session's reply subject
+// (EdgeSessionReplySubject): _INBOX.<inbox id>.<token id>.<session id>.<token>, each of the four
+// after nats.InboxPrefix one subject token (SubjectToken). ok is false for every other subject:
+// one under another prefix, one of another count of tokens (a session's plain reply subject,
+// SessionReplySubject's <inbox>.<session id>.<token>, has one fewer), and one with an empty token
+// or a wildcard. It is the one reader of the form: the edge's relay socket forwards a frame only
+// with a receipt that names the socket's own token and session, and the shared listener's relay
+// moves a frame only on a reply that names that frame's token and session (cmd/listener's
+// relaySocket.forward and sessionRelays.onReply). It allocates nothing: each field is a part of
+// subject.
+func ParseEdgeSessionReply(subject string) (EdgeSessionReply, bool) {
+	rest, ok := strings.CutPrefix(subject, nats.InboxPrefix)
+	if !ok {
+		return EdgeSessionReply{}, false
+	}
+	inboxID, rest, ok := strings.Cut(rest, ".")
+	if !ok || !SubjectToken(inboxID) {
+		return EdgeSessionReply{}, false
+	}
+	tokenID, rest, ok := strings.Cut(rest, ".")
+	if !ok || !SubjectToken(tokenID) {
+		return EdgeSessionReply{}, false
+	}
+	sessionID, token, ok := strings.Cut(rest, ".")
+	if !ok || !SubjectToken(sessionID) || !SubjectToken(token) {
+		return EdgeSessionReply{}, false
+	}
+	return EdgeSessionReply{
+		Inbox:     subject[:len(nats.InboxPrefix)+len(inboxID)],
+		TokenID:   tokenID,
+		SessionID: sessionID,
+		Token:     token,
+	}, true
 }
 
 // EdgeSessionReplies is the one publish entry an edge connection of session sessionID, admitted
@@ -579,13 +645,13 @@ func EdgeSessionReplySubject(inbox, tokenID, sessionID string) string {
 // either (SessionReplySubject, four tokens under nats.NewInbox's inbox), since it admits no subject
 // of fewer than five tokens. The other way does not hold: a session's own grant
 // (natsgrant.Session) publishes SessionReplies of its id, _INBOX.*.<session id>.>, which admits
-// these subjects for a token whose id is that session's id. It refuses an id that is not one
-// subject token (SubjectToken) by answering "".
-func EdgeSessionReplies(tokenID, sessionID string) string {
-	if !SubjectToken(tokenID) || !SubjectToken(sessionID) {
-		return ""
+// these subjects for a token whose id is that session's id. It answers an error for an id that is
+// not one subject token (edgeSessionIDs).
+func EdgeSessionReplies(tokenID, sessionID string) (string, error) {
+	if err := edgeSessionIDs(tokenID, sessionID); err != nil {
+		return "", err
 	}
-	return nats.InboxPrefix + "*." + tokenID + "." + sessionID + ".>"
+	return nats.InboxPrefix + "*." + tokenID + "." + sessionID + ".>", nil
 }
 
 // ConnectionProbeHeader is the one header the listener's connection probe carries on a session's

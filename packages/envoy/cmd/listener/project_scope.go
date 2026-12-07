@@ -2,7 +2,7 @@ package main
 
 // project_scope.go is the listener's hold of a session to some projects: a limited member's,
 // whose broker token's person the view of envoy_private_projects holds to the projects that person
-// sees (withLimitedHold, INFRA-6168), and one an edge listener forwarded with its caller's Dispatch
+// sees (withLimitedHold), and one an edge listener forwarded with its caller's Dispatch
 // agent token, held to the projects Dispatch answers that token sees now (withAgentHold,
 // edge_bound.go). A request that is not held is one this listener serves as every listener does.
 //
@@ -238,9 +238,9 @@ func (s *edgeScope) roles(roles []string) []string {
 
 // topics is the topics among topics, those of sessionID's interest record, that the scope shows
 // (limitedShownTopics), and for an agent token's hold none that is a GitHub topic in either form
-// (listenerwire.EdgeReasonGitHubNotServed): an outside agent follows no GitHub topic, and the topics
-// of a session it reads, an in-house one of its projects included, name repositories. topics itself
-// for a nil scope.
+// (edgeGitHubTopic): an outside agent follows no GitHub topic, and the topics of a session it
+// reads, an in-house one of its projects included, name repositories. topics itself for a nil
+// scope.
 func (s *edgeScope) topics(sessionID string, topics []string) []string {
 	if s == nil {
 		return topics
@@ -249,9 +249,7 @@ func (s *edgeScope) topics(sessionID string, topics []string) []string {
 	if s.agent == nil {
 		return shown
 	}
-	return slices.DeleteFunc(shown, func(topic string) bool {
-		return strings.HasPrefix(contracts.PublicForm(topic), contracts.GithubTopicPrefix)
-	})
+	return slices.DeleteFunc(shown, edgeGitHubTopic)
 }
 
 // shownProjects is the projects among projects, a shown session's recorded list
@@ -611,15 +609,16 @@ func edgeTopicRule(sessionID string, projects []string, topic string) string {
 }
 
 // refused is the topics among topics the hold refuses, each once, in their order, and the reason
-// a refusal naming them carries: github_not_served when each is a GitHub topic of an agent token's
-// session, topic_not_in_project otherwise (limitedTopicRule).
+// a refusal naming them carries: github_not_served when each is a GitHub topic, in either form
+// (edgeGitHubTopic), of an agent token's session, topic_not_in_project otherwise
+// (limitedTopicRule).
 func (h *edgeTopicHold) refused(topics []string) ([]string, string) {
 	reasons := make(map[string]string, len(topics))
 	for _, topic := range topics {
 		if _, judged := reasons[topic]; judged {
 			continue
 		}
-		if h.agent != nil && strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
+		if h.agent != nil && edgeGitHubTopic(topic) {
 			reasons[topic] = listenerwire.EdgeReasonGitHubNotServed
 			continue
 		}

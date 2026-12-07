@@ -123,9 +123,8 @@ func TestNATSCalloutSettings(t *testing.T) {
 			}
 		})
 	}
-	// BROKER_NATS_SERVICES alone runs no auth service, and with every entry an edge-listener one,
-	// as a broker of an earlier release read them for its API, it loads as it was given and the
-	// service stays off.
+	// BROKER_NATS_SERVICES alone runs no auth service, and with every entry an edge-listener one
+	// it loads as it was given and the service stays off.
 	t.Run("only edge-listener services is no service", func(t *testing.T) {
 		e := validEnv()
 		e["BROKER_K8S_OIDC_ISSUER"], e["BROKER_K8S_OIDC_AUDIENCE"] = "https://issuer.example", "broker"
@@ -139,8 +138,7 @@ func TestNATSCalloutSettings(t *testing.T) {
 		}
 	})
 	// An edge listener's entry needs the issuer whose identity token its account presents, as a
-	// BROKER_API_ACCOUNTS entry of the same kind does, the rule a broker of an earlier release,
-	// whose API answered an edge listener, held it to. A Google entry is a Google caller: it alone
+	// BROKER_API_ACCOUNTS entry of the same kind does. A Google entry is a Google caller: it alone
 	// lets BROKER_GOOGLE_OIDC_AUDIENCE be set, and it is refused without that audience. A
 	// Kubernetes entry is refused without the cluster issuer.
 	t.Run("a Google edge listener is the audience's Google caller", func(t *testing.T) {

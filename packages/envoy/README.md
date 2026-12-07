@@ -295,7 +295,7 @@ A listener without them admits no edge-forwarded request, and every other caller
   A delete removes the record only at a revision bound to the token (`session.DeleteConditions.EdgeToken`).
   An edge-bound session's frames go on `notifications.envoy.deliver.<token id>.<session id>` (`bus.EdgeDeliverSubject`), with receipts on a reply subject that names the token's id and the session (`bus.EdgeSessionReplySubject`), each spelled from the record alone.
   The NATS auth service grants an edge connection only the subjects spelled with the token that connection presents (`natsgrant.EdgeSession`), so the hub holds the binding too.
-  `POST /v1/sessions/{session}/edge-check`, served only on an edge-forwarded request, answers `200 {"bound":true}` for a session bound to the request's token, `200 {"bound":false}` with nothing written for an id with no record, since a client opens its socket before it registers, and `403 session_not_bound` for every other (`edgeCheckHandler`).
+  `POST /v1/sessions/{session}/edge-check`, served only on an edge-forwarded request, answers by its status alone, with no body: `200` for a session bound to the request's token, `200` with nothing written for an id with no record, since a client opens its socket before it registers, and `403 session_not_bound` for every other (`edgeCheckHandler`).
 
 - **The recheck**: every edge-forwarded request on a bound session, and each edge check, writes Dispatch's answer on the record when its projects changed or the record's answer is 15 seconds old (`recheckEdgeRecord`), and writes nothing over the record a first registration still holds the binding with.
   Every write of the token's own writes the projects of its answer only where that answer was asked after the one the record holds, so a request whose ask began before Dispatch took a project off the token puts no project back.
@@ -313,7 +313,7 @@ A held request is a limited member's on a broker token (`withLimitedHold`) or on
 The header of `cmd/listener/project_scope.go` lists the rules and the function that holds each:
 
 - **Topics**: a registration follows only the session's own agent subject, the topics of the hold's projects, a GitHub topic for a limited member's session and none for an agent token's, and a Slack topic of one exact channel that a project of the hold names in the view of `envoy_private_projects` (`edgeTopicHold`, `limitedTopicRule`).
-  The `403` of a refused registration lists each refused topic, with the reason `github_not_served` when each is a GitHub topic of an agent token's session and `topic_not_in_project` otherwise, and nothing of the registration is stored.
+  The `403` of a refused registration lists each refused topic, with the reason `github_not_served` when each is a GitHub topic of an agent token's session, in its public form or a private project's (`edgeGitHubTopic`), and `topic_not_in_project` otherwise, and nothing of the registration is stored.
   The topics the session's interest record already holds, which another listener may have stored under another credential, are held to the same rule at each registration, a registration planned again after a conflict included.
   Each one the rule refuses is removed from the record and from the session's consumer, and the answer's `warnings` name it.
 

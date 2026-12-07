@@ -686,8 +686,13 @@ func TestEdgeSessionGrantNamesOnlyItsOwnDeliverySubject(t *testing.T) {
 		Publish:   []string{"_INBOX.*." + tokenID + ".ses_a.>"},
 		Subscribe: []string{"notifications.envoy.deliver." + tokenID + ".ses_a"},
 	}, grant)
-	require.Equal(t, bus.EdgeSessionReplies(tokenID, sessionID), grant.Publish[0])
-	require.Equal(t, bus.EdgeDeliverSubject(tokenID, sessionID), grant.Subscribe[0])
+	spelled := func(subject string, err error) string {
+		t.Helper()
+		require.NoError(t, err)
+		return subject
+	}
+	require.Equal(t, spelled(bus.EdgeSessionReplies(tokenID, sessionID)), grant.Publish[0])
+	require.Equal(t, spelled(bus.EdgeDeliverSubject(tokenID, sessionID)), grant.Subscribe[0])
 	direction, open := natsgrant.OpenDirection(grant)
 	require.False(t, open, "EdgeSession opens its %s direction", direction)
 	entry, named := natsgrant.NamesSystemSubject(grant)
@@ -695,10 +700,10 @@ func TestEdgeSessionGrantNamesOnlyItsOwnDeliverySubject(t *testing.T) {
 
 	inbox := "_INBOX.Fq3kZ"
 	unreached := []string{
-		bus.EdgeDeliverSubject("tok-other", sessionID),
-		bus.EdgeDeliverSubject(tokenID, "ses_b"),
-		bus.EdgeSessionReplySubject(inbox, "tok-other", sessionID),
-		bus.EdgeSessionReplySubject(inbox, tokenID, "ses_b"),
+		spelled(bus.EdgeDeliverSubject("tok-other", sessionID)),
+		spelled(bus.EdgeDeliverSubject(tokenID, "ses_b")),
+		spelled(bus.EdgeSessionReplySubject(inbox, "tok-other", sessionID)),
+		spelled(bus.EdgeSessionReplySubject(inbox, tokenID, "ses_b")),
 		bus.DeliverSubject(sessionID),
 		bus.SessionReplySubject(inbox, sessionID),
 		inbox,
@@ -721,7 +726,7 @@ func TestEdgeSessionGrantNamesOnlyItsOwnDeliverySubject(t *testing.T) {
 		}
 		require.True(t, natsserver.SubjectsCollide(">", subject), "control: > does not reach %q", subject)
 	}
-	require.True(t, natsserver.SubjectsCollide(grant.Publish[0], bus.EdgeSessionReplySubject(inbox, tokenID, sessionID)),
+	require.True(t, natsserver.SubjectsCollide(grant.Publish[0], spelled(bus.EdgeSessionReplySubject(inbox, tokenID, sessionID))),
 		"EdgeSession's publish does not reach its own receipts")
 
 	for _, bad := range []string{"a.b", "*", ">", "", "a b", "a\tb", "a\x00b"} {

@@ -119,7 +119,9 @@ func TestEdgeSessionCredentialPresentsTheSessionThePlatformTokenAndTheAgentToken
 	require.Equal(t, "edge-session/"+edgeMachine+"/"+session, authorizedUser(t, rig.server, cid))
 	require.Equal(t, []string{agentToken}, dispatch.bearers(), "the bearers Dispatch was asked about")
 
-	_, err = nc.SubscribeSync(bus.EdgeDeliverSubject(tokenID, session))
+	deliver, err := bus.EdgeDeliverSubject(tokenID, session)
+	require.NoError(t, err)
+	_, err = nc.SubscribeSync(deliver)
 	require.NoError(t, err)
 	_, err = nc.SubscribeSync(bus.DeliverSubject(session))
 	require.NoError(t, err)

@@ -13,18 +13,22 @@ import (
 )
 
 // TestEdgeCurrentProjectsGitHubTopicIsRefused holds the hold's rule of its own for GitHub: an
-// edge-forwarded registration that names a GitHub topic is refused 403 github_not_served, naming
-// each GitHub topic it refused and no other, and stores nothing, not even the record of its
-// binding; beside a topic of a project the token does not see it is topic_not_in_project, naming
-// both; a publish to a GitHub subject is refused as no publish of a session at the edge; and the
-// same registration with the GitHub topic dropped is served. An in-house registration of a GitHub
-// topic on the same listener is served as it is today.
+// edge-forwarded registration that names a GitHub topic, in its public form or in the private form
+// of a project the token sees (private.<P>.notifications.github.…), is refused 403
+// github_not_served, naming each GitHub topic it refused and no other, and stores nothing, not
+// even the record of its binding; beside a topic of a project the token does not see it is
+// topic_not_in_project, naming both; a publish to a GitHub subject is refused as no publish of a
+// session at the edge; and the same registration with the GitHub topic dropped is served. An
+// in-house registration of a GitHub topic on the same listener is served as it is today. Control:
+// a registration rule that reads a GitHub topic in its public form alone takes the private form
+// as a topic of the seen project, and the refusal does not name it.
 func TestEdgeCurrentProjectsGitHubTopicIsRefused(t *testing.T) {
 	t.Parallel()
 	const (
-		sessionID = "ses_current_github"
-		github    = "notifications.github.acme.site.pr.>"
-		wildcard  = "notifications.github.>"
+		sessionID     = "ses_current_github"
+		github        = "notifications.github.acme.site.pr.>"
+		wildcard      = "notifications.github.>"
+		privateGitHub = "private." + boundSeen + ".notifications.github.acme.site.pr.>"
 	)
 	rig := newBoundRig(t, edgeAgentShared)
 	shared := rig.startShared(t, edgeAgentShared, rig.hub.url)
@@ -32,12 +36,12 @@ func TestEdgeCurrentProjectsGitHubTopicIsRefused(t *testing.T) {
 	rig.dispatch.live(t, token)
 	seen := issueTopic(boundSeen, boundSeen+"-50")
 
-	status, body := rig.register(t, shared, token, sessionID, "epoch-"+sessionID, seen, github, wildcard)
+	status, body := rig.register(t, shared, token, sessionID, "epoch-"+sessionID, seen, github, wildcard, privateGitHub)
 	requireEdgeRefusalReason(t, status, body, http.StatusForbidden, listenerwire.EdgeReasonGitHubNotServed,
 		"the registration of "+sessionID+" naming GitHub topics")
 	var refusal listenerwire.EdgeRefusal
-	if err := json.Unmarshal([]byte(body), &refusal); err == nil && !slices.Equal(refusal.Refused, []string{github, wildcard}) {
-		t.Errorf("the refusal names %v, want exactly the GitHub topics %v", refusal.Refused, []string{github, wildcard})
+	if err := json.Unmarshal([]byte(body), &refusal); err == nil && !slices.Equal(refusal.Refused, []string{github, wildcard, privateGitHub}) {
+		t.Errorf("the refusal names %v, want exactly the GitHub topics %v", refusal.Refused, []string{github, wildcard, privateGitHub})
 	}
 	if _, found := rig.record(t, sessionID); found {
 		t.Errorf("the refused registration of %s stored a record", sessionID)

@@ -132,7 +132,7 @@ func registerScopeSession(t *testing.T, rig *scopeRig, session string, topics ..
 func watchRelay(t *testing.T, rig *scopeRig, credential edgeAgentCredential, session string) *natsgo.Subscription {
 	t.Helper()
 	conn := testnats.Connect(t, rig.owner.url)
-	subject := relayFrameSubject(credential, session)
+	subject := relayFrameSubject(t, credential, session)
 	sub, err := conn.SubscribeSync(subject)
 	if err != nil {
 		t.Fatalf("watch %s: %v", subject, err)

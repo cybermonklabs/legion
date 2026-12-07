@@ -26,7 +26,7 @@ type edgeAgentRoute struct {
 func (r edgeAgentRoute) String() string { return r.method + " " + r.path }
 
 // edgeAgentInventory is every route the listener serves today, each with its pattern filled in
-// for session, role and project, and every route the edge forwards (task a-edge, "The forward"):
+// for session, role and project, and every route the edge forwards (edgeForwardedPatterns):
 // the client's /v1 session routes and the edge's own POST /v1/sessions/{session}/edge-check, the
 // relay socket, the routes only a shared listener serves (the registry, the Legion agents, the
 // successors, the interests' delete, /metrics, the webhooks), the broker's paths, /v1 itself and

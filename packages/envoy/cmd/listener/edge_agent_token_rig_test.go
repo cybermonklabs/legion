@@ -2,9 +2,9 @@
 
 package main
 
-// edge_agent_token_rig_test.go is the rig of the edge listener that admits a Dispatch agent token
-// (dispatch://INFRA-8301): every piece is the one a deployment runs, started from its settings,
-// with stand-ins only for Dispatch and the platform's token issuer.
+// edge_agent_token_rig_test.go is the rig of the edge listener that admits a Dispatch agent token:
+// every piece is the one a deployment runs, started from its settings, with stand-ins only for
+// Dispatch and the platform's token issuer.
 //
 //   - The hub is the in-process nats-server with the real auth service in front of it
 //     (testnats.StartWithCalloutServer, natscallout.Start), as testnatscallout runs it, listing a
@@ -13,8 +13,9 @@ package main
 //     agent token (natscallout.Deps.AgentTokens, an agenttoken.Admission) and gives each edge user
 //     a life of edgeAgentUserLife (natscallout.Deps.EdgeSessionLife), so a row sees users decided
 //     again within its run.
-//   - Dispatch is a stand-in answering GET /api/v1/whoami with the body task a-dispatch writes
-//     (kind, owner, scopes, token_id, projects), which a row changes at a moment it records.
+//   - Dispatch is a stand-in answering GET /api/v1/whoami with the body Dispatch writes for an
+//     agent token (kind, owner, scopes, token_id, projects), which a row changes at a moment it
+//     records.
 //   - The shared listener and each edge replica are this build's envoy-listener binary
 //     (cmdtest.Build), each started from its environment alone: the shared listener with
 //     ENVOY_EDGE_ACCOUNTS, ENVOY_AGENT_TOKEN_DISPATCH_URL and the edge hop's own issuer and
@@ -23,7 +24,7 @@ package main
 //     NATS_URLS and NATS_SERVICE_TOKEN_FILE. The edge's upstream is a recording proxy in front of
 //     the shared listener, so a row reads every request the edge forwarded.
 //   - The client is a websocket and HTTP client of the edge presenting the agent token as its
-//     bearer, as packages/envoy-client does once task a-client lets a bearer open the relay socket.
+//     bearer, as packages/envoy-client does where a bearer opens the relay socket.
 //
 // The listeners run on the machine's own clock with the production timers (the socket's recheck
 // every relaySocketCheckDefault, an answer's life agenttoken.AnswerLife, the relaying replica's
@@ -76,7 +77,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// The settings the rows start the listeners with, as the plan of dispatch://INFRA-8301 names them.
+// The settings the rows start the listeners with.
 const (
 	edgeAgentEnvUpstreamURL       = "ENVOY_EDGE_UPSTREAM_URL"
 	edgeAgentEnvUpstreamTokenFile = "ENVOY_EDGE_UPSTREAM_TOKEN_FILE"

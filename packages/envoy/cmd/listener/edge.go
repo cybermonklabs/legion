@@ -1,8 +1,8 @@
 package main
 
-// edge.go is the listener's edge mode (dispatch://INFRA-8301): the listener an outside person's
-// agents reach Envoy through, with the agent token that person made in Dispatch and the edge's
-// address alone. It is on when ENVOY_EDGE_UPSTREAM_URL is set, and the edge is then a front of its
+// edge.go is the listener's edge mode: the listener an outside person's agents reach Envoy
+// through, with the agent token that person made in Dispatch and the edge's address alone. It is
+// on when ENVOY_EDGE_UPSTREAM_URL is set, and the edge is then a front of its
 // own, which shares nothing of a shared listener's start: it holds no store, no bucket, no stream
 // read, no session consumer, no role lane and no NATS connection of its own, and no setting of it
 // names a project. It serves three things.
@@ -654,8 +654,9 @@ func (f *edgeForward) unreached(w http.ResponseWriter, path string, err error) {
 	writeJSONError(w, http.StatusServiceUnavailable, "the edge could not reach the listener it forwards to; try again shortly")
 }
 
-// upstreamAnswer is the shared listener's answer to the edge's check of a session: its status, the
-// headers a refusal is written back with, and its body.
+// upstreamAnswer is the shared listener's answer to the edge's check of a session: its status,
+// which is all the check answers by (edgeCheckHandler writes no body on a 200), and the headers and
+// body a refusal is written back to the client with (write).
 type upstreamAnswer struct {
 	status int
 	header http.Header
@@ -666,9 +667,9 @@ type upstreamAnswer struct {
 const edgeCheckBodyLimit = 64 << 10
 
 // check forwards the edge's check of session, POST /v1/sessions/<session>/edge-check, as the token
-// token's caller, and answers the shared listener's answer, or an error for a check that got none
-// (a hop token that cannot be read, a transport error, ctx's end, a redirect, a body past
-// edgeCheckBodyLimit).
+// token's caller, and answers the shared listener's answer, whose status alone says the socket may
+// open or stay (200) or why not, or an error for a check that got none (a hop token that cannot be
+// read, a transport error, ctx's end, a redirect, a body past edgeCheckBodyLimit).
 func (f *edgeForward) check(ctx context.Context, session, token string) (upstreamAnswer, error) {
 	hop, err := f.hopToken.Read()
 	if err != nil {

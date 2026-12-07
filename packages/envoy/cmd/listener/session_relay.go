@@ -1874,9 +1874,18 @@ func (m *sessionRelays) pullEnded(sessionID string, err error) relayOutcome {
 // entry is the session's record as the relay read it for this frame (relayNATS): the frame's relay
 // and reply subjects are spelled from it alone (deliverySubjectOf, replySubjectOf), so an
 // edge-bound session's frame goes out on the subject of the token its record names, and a session
-// another credential took since goes back to its plain subjects.
+// another credential took since goes back to its plain subjects. A record whose subjects cannot be
+// spelled sends nothing, and its error is returned before the frame is awaited, as a publish that
+// failed.
 func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus.SessionMessage, streamID string, gap bool, entry session.SessionEntry) error {
-	reply := replySubjectOf(m.inbox, run.sessionID, entry)
+	subject, err := deliverySubjectOf(run.sessionID, entry)
+	if err != nil {
+		return err
+	}
+	reply, err := replySubjectOf(m.inbox, run.sessionID, entry)
+	if err != nil {
+		return err
+	}
 	token := reply[strings.LastIndexByte(reply, '.')+1:]
 	frame := &relayFrame{run: run, acker: msg.SessionAcker, sentAt: m.clk().Now(), sentMark: m.delivery.mark(), delivered: msg.Delivered, edgeToken: entry.Edge.Token()}
 	m.framesMu.Lock()
@@ -1898,8 +1907,8 @@ func (m *sessionRelays) publishFrame(ctx context.Context, run *relayRun, msg bus
 	if gap {
 		header.Set(relayHeaderGap, "true")
 	}
-	err := m.delivery.consumers.Publish(ctx, &nats.Msg{
-		Subject: deliverySubjectOf(run.sessionID, entry),
+	err = m.delivery.consumers.Publish(ctx, &nats.Msg{
+		Subject: subject,
 		Reply:   reply,
 		Header:  header,
 		Data:    msg.Data,
@@ -1959,10 +1968,15 @@ func (m *sessionRelays) passTooLarge(run *relayRun, msg bus.SessionMessage, stre
 // admits no publish (natsgrant.Session admits replies only under bus.SessionReplies), and the
 // server would refuse it as a permissions violation. The subject is spelled from entry, the
 // session's record the task relay weighed the value on (taskVerdict, deliverySubjectOf), which
-// relays no task value to a session bound to an agent token.
+// relays no task value to a session bound to an agent token; a record whose subject cannot be
+// spelled sends nothing, and the error is returned.
 func (m *sessionRelays) publishTaskFrame(ctx context.Context, sessionID string, entry session.SessionEntry, header nats.Header, data []byte) error {
+	subject, err := deliverySubjectOf(sessionID, entry)
+	if err != nil {
+		return err
+	}
 	return m.delivery.consumers.Publish(ctx, &nats.Msg{
-		Subject: deliverySubjectOf(sessionID, entry),
+		Subject: subject,
 		Header:  header,
 		Data:    data,
 	})
@@ -2082,29 +2096,24 @@ func relayNakDelayFor(first time.Duration, delivered uint64) time.Duration {
 //
 // An edge-bound session's frame is answered on a subject that names the agent token the frame was
 // sent under before the session (replySubjectOf, bus.EdgeSessionReplySubject), the one form its
-// edge connection may publish (bus.EdgeSessionReplies): such a reply moves the frame only where it
-// names that frame's token and session, and a reply of either form on a token of a frame of the
-// other form is a token no frame of its form holds, ignored as one.
+// edge connection may publish (bus.EdgeSessionReplies), read back by bus.ParseEdgeSessionReply
+// alone: such a reply moves the frame only where it names that frame's token and session, and a
+// reply of either form on a token of a frame of the other form is a token no frame of its form
+// holds, ignored as one.
 func (m *sessionRelays) onReply(msg *nats.Msg) {
 	rest, ok := strings.CutPrefix(msg.Subject, m.replyPrefix)
 	if !ok {
 		return
 	}
-	// Neither a session id (bus.SessionConsumerName) nor a token id (bus.SubjectToken) holds a dot,
-	// so the rest is the session and the frame's token, or the token id, the session and the
-	// frame's token; a rest of any other count of tokens names no frame.
-	first, after, ok := strings.Cut(rest, ".")
-	if !ok {
-		return
-	}
+	// An edge-bound session's reply under this listener's inbox is the token id, the session and
+	// the frame's token (bus.ParseEdgeSessionReply). A session id holds no dot
+	// (bus.SessionConsumerName), so every other reply's rest is the session and the frame's token;
+	// a rest of any other count of tokens names no frame.
 	var edgeToken, sessionID, token string
-	switch second, third, edge := strings.Cut(after, "."); {
-	case !edge:
-		sessionID, token = first, after
-	case strings.Contains(third, "."):
+	if edge, ok := bus.ParseEdgeSessionReply(msg.Subject); ok && edge.Inbox == m.inbox {
+		edgeToken, sessionID, token = edge.TokenID, edge.SessionID, edge.Token
+	} else if sessionID, token, ok = strings.Cut(rest, "."); !ok || strings.Contains(token, ".") {
 		return
-	default:
-		edgeToken, sessionID, token = first, second, third
 	}
 	reply := string(bytes.TrimSpace(msg.Data))
 	switch reply {

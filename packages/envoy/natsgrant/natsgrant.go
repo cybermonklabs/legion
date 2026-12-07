@@ -521,19 +521,19 @@ func Session(sessionID string) (Permissions, error) {
 // A connection whose token did not register the session is granted the subjects spelled with its
 // own token, which nothing publishes on, and none of the session's: the binding of a session to
 // the token that registered it is held by the subject itself, with no read of the session's record.
-// Either id that is not one subject token (bus.SubjectToken) is refused naming it, since a dot, a
+// Either id that is not one subject token is refused naming it, by the check of the builders it
+// spells its entries with (bus.EdgeDeliverSubject, bus.EdgeSessionReplies), since a dot, a
 // wildcard or a space in it would reach another session's or another token's subjects.
 func EdgeSession(tokenID, sessionID string) (Permissions, error) {
-	if !bus.SubjectToken(tokenID) {
-		return Permissions{}, fmt.Errorf("natsgrant: the edge session's token id %q is not one subject token", tokenID)
+	deliver, err := bus.EdgeDeliverSubject(tokenID, sessionID)
+	if err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: %w", err)
 	}
-	if !bus.SubjectToken(sessionID) {
-		return Permissions{}, fmt.Errorf("natsgrant: the edge session's id %q is not one subject token", sessionID)
+	replies, err := bus.EdgeSessionReplies(tokenID, sessionID)
+	if err != nil {
+		return Permissions{}, fmt.Errorf("natsgrant: %w", err)
 	}
-	return Permissions{
-		Publish:   []string{bus.EdgeSessionReplies(tokenID, sessionID)},
-		Subscribe: []string{bus.EdgeDeliverSubject(tokenID, sessionID)},
-	}, nil
+	return Permissions{Publish: []string{replies}, Subscribe: []string{deliver}}, nil
 }
 
 // MachineIDToken is bus.SubjectToken's rule with the dot allowed: whether id can name the machine

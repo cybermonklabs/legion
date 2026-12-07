@@ -75,7 +75,7 @@ func TestEdgeSessionBoundRefusesAnotherTokensSession(t *testing.T) {
 }
 
 // TestEdgeSessionBoundSurvivesEveryWrite holds what each writer of a session's record does to its
-// binding, one row each (task a-shared, "The binding"), on one shared listener:
+// binding, one row each, on one shared listener:
 //
 //   - the bound token's second registration, its heartbeat, its role claim and its renewal (a later
 //     answer of Dispatch naming other projects, which its edge check writes), and a write by a
@@ -94,7 +94,8 @@ func TestEdgeSessionBoundRefusesAnotherTokensSession(t *testing.T) {
 //     first token then registers it, and its frames reach that token's connection and none of a
 //     second token's connection for the same id.
 //
-// The rows that need the edge's own relay socket are task a-edge's: a second token's socket on the
+// The rows that need the edge's own relay socket are
+// TestEdgeSessionBoundSocketsAreTheRegisteringTokens': a second token's socket on the
 // session, and on an in-house session's id, refused at its open; a new session's first socket
 // opened before any record, which the registration then binds; and a second token's socket on an
 // id nobody registered, closed 4403 at its next check once the first token registers the id.
@@ -326,7 +327,7 @@ func TestEdgeSessionBoundRelaysOnTheRegisteringTokensSubject(t *testing.T) {
 	shared := rig.startShared(t, edgeAgentShared, rig.hub.url)
 	token := newEdgeAgentCredential(t, "ada", "tok-relays", boundSeen, boundAlsoSeen)
 	rig.dispatch.live(t, token)
-	want := bus.EdgeDeliverSubject(token.id, sessionID)
+	want := relayFrameSubject(t, token, sessionID)
 	plain := rig.tapPlain(t, sessionID)
 	edge := rig.edgeConn(t, token, sessionID)
 

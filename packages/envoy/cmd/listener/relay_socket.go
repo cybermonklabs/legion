@@ -1,8 +1,8 @@
 package main
 
-// relay_socket.go is the edge listener's relay socket (dispatch://INFRA-8301): GET
-// /v1/sessions/{session}/relay, a WebSocket on which a session that holds no NATS connection of
-// its own (an outside person's agent, reaching the edge over HTTPS with its Dispatch agent token)
+// relay_socket.go is the edge listener's relay socket: GET /v1/sessions/{session}/relay, a
+// WebSocket on which a session that holds no NATS connection of its own (an outside person's
+// agent, reaching the edge over HTTPS with its Dispatch agent token)
 // receives its relay frames and answers them, for as long as Dispatch accepts the token and the
 // shared listener holds the session bound to it. Only an edge serves it (edge.go); a shared
 // listener answers the path 404 (relaySocketNotServed).
@@ -79,7 +79,6 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -602,7 +601,9 @@ func (socket *relaySocket) badFrame(sid *int64) {
 
 // subscribe takes a sub: the session's relay subject alone, as the client names it
 // (bus.DeliverSubject), subscribed spelled with the socket's token (bus.EdgeDeliverSubject) on the
-// pair's connection and flushed before the reader reads on.
+// pair's connection and flushed before the reader reads on. A subject that cannot be spelled with
+// the token and the session is no subject the pair's grant holds, and is answered
+// subject_not_granted.
 func (socket *relaySocket) subscribe(frame relayClientFrame) {
 	if frame.SID == nil {
 		socket.badFrame(nil)
@@ -626,7 +627,14 @@ func (socket *relaySocket) subscribe(frame relayClientFrame) {
 		socket.refuse(frame.SID, relayErrSubscriptionLimit)
 		return
 	}
-	sub, err := socket.nc.Subscribe(bus.EdgeDeliverSubject(socket.admitted.TokenID, socket.session), func(msg *nats.Msg) { socket.forward(sid, msg) })
+	subject, err := bus.EdgeDeliverSubject(socket.admitted.TokenID, socket.session)
+	if err != nil {
+		socket.sockets.logger.Warn("edge: the relay socket cannot spell its relay subject",
+			slog.String("session_id", socket.session), slog.String("error", err.Error()))
+		socket.refuse(frame.SID, relayErrSubjectNotGranted)
+		return
+	}
+	sub, err := socket.nc.Subscribe(subject, func(msg *nats.Msg) { socket.forward(sid, msg) })
 	if err != nil {
 		socket.endNATS("subscribe", err)
 		return
@@ -721,17 +729,13 @@ func (socket *relaySocket) forward(sid int64, msg *nats.Msg) {
 }
 
 // edgeReceiptOf reports whether reply is the receipt subject of a relay frame of session sent
-// under the token tokenID: _INBOX.<inbox>.<token id>.<session id>.<token>
-// (bus.EdgeSessionReplySubject), each one subject token, which the pair's grant publishes
+// under the token tokenID, as bus.ParseEdgeSessionReply reads one (bus.EdgeSessionReplySubject's
+// _INBOX.<inbox>.<token id>.<session id>.<token>), which the pair's grant publishes
 // (bus.EdgeSessionReplies). So the client of one session is handed no other session's receipt to
 // publish, whoever put a frame on its relay subject.
 func edgeReceiptOf(reply, tokenID, session string) bool {
-	rest, ok := strings.CutPrefix(reply, nats.InboxPrefix)
-	if !ok {
-		return false
-	}
-	tokens := strings.Split(rest, ".")
-	return len(tokens) == 4 && !slices.Contains(tokens, "") && tokens[1] == tokenID && tokens[2] == session
+	parsed, ok := bus.ParseEdgeSessionReply(reply)
+	return ok && parsed.TokenID == tokenID && parsed.SessionID == session
 }
 
 // endSlowConsumer ends the socket 1013 slow_consumer, for why: its client opens it again after 5 s,
@@ -937,7 +941,7 @@ func (socket *relaySocket) answered() time.Time {
 // untilAnswerAges is how long until the last answer that held the socket reaches
 // agenttoken.AnswerLife, at least a millisecond.
 func (socket *relaySocket) untilAnswerAges() time.Duration {
-	return max(socket.answered().Add(agenttoken.AnswerLife).Sub(socket.sockets.now()), time.Millisecond)
+	return max(agenttoken.AnswerEnds(socket.answered()).Sub(socket.sockets.now()), time.Millisecond)
 }
 
 // ping writes a ping to the client on a goroutine of its own, one at a time: gorilla/websocket
@@ -1028,7 +1032,7 @@ func (socket *relaySocket) verdict() (int, string) {
 		}
 		unanswered = relaySocketReasonUpstreamUnavailable
 	}
-	if (agenttoken.Caller{AskedAt: socket.answered()}).Live(socket.sockets.now()) {
+	if agenttoken.LiveAt(socket.answered(), socket.sockets.now()) {
 		return 0, ""
 	}
 	logger.Warn("edge: the last answer that held the relay socket open is past its life; it is closed",

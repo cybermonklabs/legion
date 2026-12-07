@@ -39,8 +39,7 @@ import (
 //   - a broker token, an OIDC caller and the shared token are served, and a request with no
 //     credential refused 401, as today.
 //
-// The open listener sets no ENVOY_API_TOKEN and no ENVOY_OIDC_* (the plan's condition of
-// dispatch://INFRA-8301/comment/8b7f487e-6258-40a2-8dfe-9f41876c6490): the edge hop's verifier
+// The open listener sets no ENVOY_API_TOKEN and no ENVOY_OIDC_*: the edge hop's verifier
 // does not close it, so a caller with no credential is served and registers a session as today,
 // while an agent token with no proven hop, or beside an unlisted account's hop, is refused 401,
 // and the proven hop is admitted.

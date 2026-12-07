@@ -43,24 +43,25 @@ func TestASessionReplySubjectNamesItsSessionAndARandomToken(t *testing.T) {
 // id>.<token>, the token 26 characters of crypto/rand.Text and new on every call. The publish entry
 // of that token and session admits its reply subjects, and neither another token's nor another
 // session's, nor a session's plain reply subject; the session's plain relay subject and its plain
-// reply entry reach neither of its edge-bound subjects. Each builder answers "" for an id that is
-// not one subject token, in either place.
+// reply entry reach neither of its edge-bound subjects. Each builder answers an error naming the
+// id, and no subject, for an id that is not one subject token, in either place; the reply
+// subject's builder does for an inbox that is not _INBOX. and one token too.
 func TestEdgeBoundSessionSubjectsSpellTheTokenAndTheSession(t *testing.T) {
 	t.Parallel()
 	const tokenID, sessionID = "00000000-0000-4000-8000-000000000001", "ses_one"
-	deliver := bus.EdgeDeliverSubject(tokenID, sessionID)
+	deliver := mustEdgeSubject(t)(bus.EdgeDeliverSubject(tokenID, sessionID))
 	if deliver != "notifications.envoy.deliver."+tokenID+"."+sessionID {
 		t.Fatalf("EdgeDeliverSubject(%q, %q) = %q, want notifications.envoy.deliver.%s.%s", tokenID, sessionID, deliver, tokenID, sessionID)
 	}
 	if bus.SubjectContains(bus.DeliverSubject(sessionID), deliver) || bus.SubjectContains(deliver, bus.DeliverSubject(sessionID)) {
 		t.Fatalf("the plain relay subject %s and the edge-bound %s reach each other", bus.DeliverSubject(sessionID), deliver)
 	}
-	if bus.EdgeDeliverSubject("tok-two", sessionID) == deliver || bus.EdgeDeliverSubject(tokenID, "ses_two") == deliver {
+	if mustEdgeSubject(t)(bus.EdgeDeliverSubject("tok-two", sessionID)) == deliver || mustEdgeSubject(t)(bus.EdgeDeliverSubject(tokenID, "ses_two")) == deliver {
 		t.Fatalf("another token's or another session's relay subject is %s", deliver)
 	}
 
 	inbox := natsgo.NewInbox()
-	first, second := bus.EdgeSessionReplySubject(inbox, tokenID, sessionID), bus.EdgeSessionReplySubject(inbox, tokenID, sessionID)
+	first, second := mustEdgeSubject(t)(bus.EdgeSessionReplySubject(inbox, tokenID, sessionID)), mustEdgeSubject(t)(bus.EdgeSessionReplySubject(inbox, tokenID, sessionID))
 	for _, reply := range []string{first, second} {
 		token, ok := strings.CutPrefix(reply, inbox+"."+tokenID+"."+sessionID+".")
 		if !ok || len(token) != 26 || strings.Trim(token, "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567") != "" {
@@ -70,14 +71,14 @@ func TestEdgeBoundSessionSubjectsSpellTheTokenAndTheSession(t *testing.T) {
 	if first == second {
 		t.Fatalf("two reply subjects of one edge-bound session are both %q", first)
 	}
-	own := bus.EdgeSessionReplies(tokenID, sessionID)
+	own := mustEdgeSubject(t)(bus.EdgeSessionReplies(tokenID, sessionID))
 	if own != "_INBOX.*."+tokenID+"."+sessionID+".>" {
 		t.Fatalf("EdgeSessionReplies(%q, %q) = %q, want _INBOX.*.%s.%s.>", tokenID, sessionID, own, tokenID, sessionID)
 	}
 	if !bus.SubjectContains(own, first) {
 		t.Fatalf("%s does not admit %s", own, first)
 	}
-	for _, other := range []string{bus.EdgeSessionReplies("tok-two", sessionID), bus.EdgeSessionReplies(tokenID, "ses_two"), bus.SessionReplies(sessionID)} {
+	for _, other := range []string{mustEdgeSubject(t)(bus.EdgeSessionReplies("tok-two", sessionID)), mustEdgeSubject(t)(bus.EdgeSessionReplies(tokenID, "ses_two")), bus.SessionReplies(sessionID)} {
 		if bus.SubjectContains(other, first) {
 			t.Fatalf("%s admits %s, the reply subject of session %s under token %s", other, first, sessionID, tokenID)
 		}
@@ -91,15 +92,64 @@ func TestEdgeBoundSessionSubjectsSpellTheTokenAndTheSession(t *testing.T) {
 			t.Fatalf("SubjectToken takes %q or refuses %q", bad, tokenID)
 		}
 		for _, ids := range [][2]string{{bad, sessionID}, {tokenID, bad}} {
-			for name, got := range map[string]string{
-				"EdgeDeliverSubject":      bus.EdgeDeliverSubject(ids[0], ids[1]),
-				"EdgeSessionReplySubject": bus.EdgeSessionReplySubject(inbox, ids[0], ids[1]),
-				"EdgeSessionReplies":      bus.EdgeSessionReplies(ids[0], ids[1]),
+			for name, build := range map[string]func() (string, error){
+				"EdgeDeliverSubject":      func() (string, error) { return bus.EdgeDeliverSubject(ids[0], ids[1]) },
+				"EdgeSessionReplySubject": func() (string, error) { return bus.EdgeSessionReplySubject(inbox, ids[0], ids[1]) },
+				"EdgeSessionReplies":      func() (string, error) { return bus.EdgeSessionReplies(ids[0], ids[1]) },
 			} {
-				if got != "" {
-					t.Fatalf("%s(%q, %q) = %q, want the refusal \"\"", name, ids[0], ids[1], got)
+				if got, err := build(); got != "" || err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", bad)) {
+					t.Fatalf("%s(%q, %q) = %q, %v; want no subject and an error naming %q", name, ids[0], ids[1], got, err, bad)
 				}
 			}
+		}
+	}
+	for _, bad := range []string{"", "_INBOX", "_INBOX.", "_INBOX.a.b", "_INBOX.*", "relay.reply"} {
+		if got, err := bus.EdgeSessionReplySubject(bad, tokenID, sessionID); got != "" || err == nil || !strings.Contains(err.Error(), fmt.Sprintf("%q", bad)) {
+			t.Fatalf("EdgeSessionReplySubject(%q, %q, %q) = %q, %v; want no subject and an error naming the inbox", bad, tokenID, sessionID, got, err)
+		}
+	}
+}
+
+// mustEdgeSubject is a check of an edge-bound session's subject builder that refuses nothing in
+// its row: it fails the test on a builder's error and answers the subject.
+func mustEdgeSubject(t *testing.T) func(string, error) string {
+	return func(subject string, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("an edge-bound session's subject of ids that are subject tokens: %v", err)
+		}
+		return subject
+	}
+}
+
+// ParseEdgeSessionReply reads every reply subject EdgeSessionReplySubject makes back to the inbox,
+// the token's id, the session's id and the frame's token it was made of, and reads nothing else as
+// one: a session's plain reply subject (one token fewer), a subject with a token past the frame's,
+// one under another prefix, one with an empty token and one with a wildcard. The control is the
+// round trip, which a parser that refused everything would fail.
+func TestAnEdgeSessionReplySubjectReadsBackAsWhatItWasMadeOf(t *testing.T) {
+	t.Parallel()
+	const tokenID, sessionID = "00000000-0000-4000-8000-000000000001", "ses_one"
+	inbox := natsgo.NewInbox()
+	reply := mustEdgeSubject(t)(bus.EdgeSessionReplySubject(inbox, tokenID, sessionID))
+	got, ok := bus.ParseEdgeSessionReply(reply)
+	if !ok || got.Inbox != inbox || got.TokenID != tokenID || got.SessionID != sessionID || reply != inbox+"."+tokenID+"."+sessionID+"."+got.Token {
+		t.Fatalf("ParseEdgeSessionReply(%q) = %+v, %t; want inbox %s, token id %s, session %s and the frame's token", reply, got, ok, inbox, tokenID, sessionID)
+	}
+	for _, refused := range []string{
+		bus.SessionReplySubject(inbox, sessionID),
+		reply + ".more",
+		"relay.reply." + tokenID + "." + sessionID + "." + got.Token,
+		strings.TrimPrefix(reply, "_"),
+		inbox + "." + tokenID + ".." + got.Token,
+		inbox + "." + tokenID + "." + sessionID + ".",
+		inbox + ".*." + sessionID + "." + got.Token,
+		inbox + "." + tokenID + ".>",
+		"_INBOX." + tokenID + "." + sessionID + "." + got.Token,
+		"",
+	} {
+		if parsed, ok := bus.ParseEdgeSessionReply(refused); ok {
+			t.Errorf("ParseEdgeSessionReply(%q) = %+v, want no edge-bound session's reply", refused, parsed)
 		}
 	}
 }

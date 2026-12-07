@@ -7,7 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// R14 of dispatch://INFRA-3589 at the relay socket (#4819): the socket publishes a session's
+// A receipt survives the relay socket's reconnect: the socket publishes a session's
 // receipt on the session's own NATS connection, whose user the auth service gives a life of a few
 // seconds, so it reconnects at each end of that life. A receipt published while it reconnects is
 // held in the connection's reconnect buffer and goes out once the connection is back, and the

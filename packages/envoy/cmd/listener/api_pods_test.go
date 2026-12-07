@@ -389,8 +389,8 @@ func TestARoleSetWhoseRegistrationWriteLosesEveryRaceAnswers503(t *testing.T) {
 
 // Deployed envoy-client reads a 503 as the message bus not answering only when its error opens
 // with busUnansweredPrefix (isBusUnanswered, packages/envoy-client/src/transport.ts), and reads any
-// other 503 of a registration, but the edge's repositories_unknown (github_withheld), as a refusal
-// that left the session no consumer (refusalKind, packages/envoy-client/src/inbound-outage.ts). A
+// other 503 of a registration as a refusal that left the session no consumer (the refused kind of
+// inboundUnavailable, packages/envoy-client/src/inbound-outage.ts). A
 // write that lost its compare-and-set to another writer on every attempt and ends as
 // session.ErrWriteConflict, store.ErrInterestTopicsNotMerged or store.ErrInterestTopicsNotRemoved
 // stored nothing and took no consumer away, so writeNATSError, handed one, answers it as a 503 with

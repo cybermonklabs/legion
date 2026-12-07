@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // The project every token of this file's rig sees, and the person each row's tokens act for
@@ -47,8 +46,9 @@ const (
 )
 
 // relaySocketUpstream is a stand-in shared listener at the edge's ENVOY_EDGE_UPSTREAM_URL, which
-// answers the edge check of a session (POST /v1/sessions/<session>/edge-check) 200 bound, as
-// edgeCheckHandler writes it, or the refusal a row set for that session.
+// answers the edge check of a session (POST /v1/sessions/<session>/edge-check) 200 with no body,
+// as edgeCheckHandler writes it for a session bound to the token, or the refusal a row set for
+// that session.
 type relaySocketUpstream struct {
 	server *httptest.Server
 
@@ -77,7 +77,7 @@ func newRelaySocketUpstream(t *testing.T) *relaySocketUpstream {
 			_, _ = w.Write([]byte(refusal.body))
 			return
 		}
-		writeJSON(w, http.StatusOK, listenerwire.EdgeCheckAnswer{Bound: true})
+		w.WriteHeader(http.StatusOK)
 	})
 	upstream.server = httptest.NewServer(routes)
 	t.Cleanup(upstream.server.Close)
@@ -667,14 +667,29 @@ func (rig *relaySocketRig) sessionConn(t *testing.T, credential edgeAgentCredent
 // relayFrameReceipt is a receipt subject of a relay frame of session sent under credential's
 // token, as the shared listener names one (bus.EdgeSessionReplySubject, edgeReceiptOf): a reply
 // inbox, the token's id, the session and a token of its own.
-func relayFrameReceipt(credential edgeAgentCredential, session string) string {
-	return bus.EdgeSessionReplySubject(natsgo.NewInbox(), credential.id, session)
+func relayFrameReceipt(t testing.TB, credential edgeAgentCredential, session string) string {
+	t.Helper()
+	return mustEdgeSubject(t)(bus.EdgeSessionReplySubject(natsgo.NewInbox(), credential.id, session))
 }
 
 // relayFrameSubject is the subject a relay frame of session bound to credential's token is sent
 // on (bus.EdgeDeliverSubject), the one its socket subscribes.
-func relayFrameSubject(credential edgeAgentCredential, session string) string {
-	return bus.EdgeDeliverSubject(credential.id, session)
+func relayFrameSubject(t testing.TB, credential edgeAgentCredential, session string) string {
+	t.Helper()
+	return mustEdgeSubject(t)(bus.EdgeDeliverSubject(credential.id, session))
+}
+
+// mustEdgeSubject is a check of an edge-bound session's subject builder (bus.EdgeDeliverSubject,
+// bus.EdgeSessionReplySubject) given ids that are subject tokens: it fails t on the builder's
+// error and answers the subject.
+func mustEdgeSubject(t testing.TB) func(string, error) string {
+	return func(subject string, err error) string {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("spell an edge-bound session's subject: %v", err)
+		}
+		return subject
+	}
 }
 
 // publishRelayFrame publishes, on the relay subject of session bound to credential's token, a
@@ -690,8 +705,8 @@ func publishRelayFrame(t *testing.T, url string, credential edgeAgentCredential,
 	subject := "notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"
 	header.Set(relayHeaderSubject, subject)
 	msg := &natsgo.Msg{
-		Subject: relayFrameSubject(credential, session),
-		Reply:   relayFrameReceipt(credential, session),
+		Subject: relayFrameSubject(t, credential, session),
+		Reply:   relayFrameReceipt(t, credential, session),
 		Header:  header,
 		Data:    marshalListenerEnvelope(t, listenerTestEnvelope(subject, "row-"+t.Name())),
 	}
@@ -917,7 +932,7 @@ func flood(t *testing.T, url string, credential edgeAgentCredential, session str
 	data := bytes.Repeat([]byte("x"), 512<<10)
 	header := natsgo.Header{relayHeaderSubject: {"notifications.dispatch.issue." + relaySocketProject + "." + relaySocketProject + "-1.comment.created"}}
 	for i := range n {
-		if err := publisher.PublishMsg(&natsgo.Msg{Subject: relayFrameSubject(credential, session), Reply: relayFrameReceipt(credential, session), Header: header, Data: data}); err != nil {
+		if err := publisher.PublishMsg(&natsgo.Msg{Subject: relayFrameSubject(t, credential, session), Reply: relayFrameReceipt(t, credential, session), Header: header, Data: data}); err != nil {
 			t.Fatalf("publish frame %d: %v", i, err)
 		}
 	}

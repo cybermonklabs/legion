@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// TestEdgeSessionBoundSocketsAreTheRegisteringTokens holds the binding (task a-shared, "The
-// binding") at the edge's relay socket, the rows of TestEdgeSessionBoundSurvivesEveryWrite that
+// TestEdgeSessionBoundSocketsAreTheRegisteringTokens holds the binding at the edge's relay socket,
+// the rows of TestEdgeSessionBoundSurvivesEveryWrite that
 // need the edge's own socket, on one deployment (edgeAgentStack): a shared listener and an edge,
 // each started from its settings. A socket's open forwards the session's edge check, which the
 // shared listener answers 403 session_not_bound for a session another token or an in-house

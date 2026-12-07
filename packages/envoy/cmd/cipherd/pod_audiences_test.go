@@ -274,9 +274,7 @@ func requireRefusal(t *testing.T, who string, got readerRefusal, want readerWant
 // to no pod. The token exchange (X1) refuses a pod's token of each listed audience as minted for
 // another audience and mints for the pod's token of its own. A broker with neither
 // BROKER_K8S_OIDC_ISSUER nor BROKER_K8S_OIDC_AUDIENCE has no token login and no account tokens.
-// The test fails for a member with no row. M1 to M6 and X1 are the plan's names for the readers
-// (dispatch://INFRA-5514/artifact/plan-md); its M7, the edge listener's GET
-// /v1/project-repositories, went with that route.
+// The test fails for a member with no row. M1 to M6 and X1 name the readers.
 //
 // The token login spends its source address's bucket (a burst of 10) before it verifies the
 // token, and its account's (a burst of 5) once the token verifies, and each broker process holds

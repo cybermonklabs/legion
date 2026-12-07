@@ -489,8 +489,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 // the user's expiry (nats-server client.go, the expiration timer) and the edge reconnects it, so
 // every 30 seconds the service asks Dispatch about the agent token again and refuses one it no
 // longer accepts. With the shared listener's own recheck of the token, that keeps the delivery of a
-// revoked token's session, or of a project its token lost, under the 60 seconds
-// dispatch://INFRA-8301 bounds it to.
+// revoked token's session, or of a project its token lost, under 60 seconds.
 const edgeSessionLife = 30 * time.Second
 
 // decideEdgeSession is the answer to an edge session's request: user
@@ -510,7 +509,7 @@ const edgeSessionLife = 30 * time.Second
 // token, on which nothing of the session is sent, and the server refuses its subscribe to the
 // session's delivery subject and its receipt of the session's frames. Its user expires at the
 // earliest of Deps.EdgeSessionLife after the decision (edgeSessionLife unless a test sets it), the
-// end of the life of Dispatch's answer (agenttoken.Caller.Live, the bound every holder of an answer
+// end of the life of Dispatch's answer (agenttoken.AnswerEnds, the bound every holder of an answer
 // keeps) and the platform token's expiry.
 func decideEdgeSession(ctx context.Context, deps Deps, services []config.NATSService, req Request) (Decision, error) {
 	caller, err := serviceCaller(ctx, deps, req.Password)
@@ -548,7 +547,7 @@ func decideEdgeSession(ctx context.Context, deps Deps, services []config.NATSSer
 		life = edgeSessionLife
 	}
 	expires := deps.now().Add(life)
-	if answered := agent.AskedAt.Add(agenttoken.AnswerLife); answered.Before(expires) {
+	if answered := agenttoken.AnswerEnds(agent.AskedAt); answered.Before(expires) {
 		expires = answered
 	}
 	if caller.Expiry.Before(expires) {

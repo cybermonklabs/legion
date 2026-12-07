@@ -75,11 +75,26 @@ const connectionProbeTimeout = 1 * time.Second
 // A fake's context reports its parent's deadline and none of its own, and RequestCore bounds a
 // ctx that reports none by a wait of its own on the wall clock (storedMessageWait), which this
 // probe reads as connected too; such a test gives ctx a parent that reports a deadline.
+//
+// A session whose record names an edge binding its subjects cannot be spelled with
+// (deliverySubjectOf) is probed on no subject and counts as connected, as every other error does,
+// and is logged: the record says nothing about whether the session still reads.
 func probeSessionConnection(ctx context.Context, c clock.Clock, client *bus.Client, sessionID string, entry session.SessionEntry, logger *logging.Logger) bool {
 	probeCtx, cancel := c.WithTimeout(ctx, sendRequestBound(connectionProbeTimeout))
 	defer cancel()
-	reply := replySubjectOf(client.Connection().NewInbox(), sessionID, entry)
-	_, err := client.RequestCore(probeCtx, deliverySubjectOf(sessionID, entry), reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})
+	subject, err := deliverySubjectOf(sessionID, entry)
+	if err != nil {
+		logger.Warn("listener connection probe has no relay subject to ask on; the session counts as connected",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		return true
+	}
+	reply, err := replySubjectOf(client.Connection().NewInbox(), sessionID, entry)
+	if err != nil {
+		logger.Warn("listener connection probe has no reply subject to ask on; the session counts as connected",
+			slog.String("session_id", sessionID), slog.String("error", err.Error()))
+		return true
+	}
+	_, err = client.RequestCore(probeCtx, subject, reply, nats.Header{bus.ConnectionProbeHeader: []string{"1"}})
 	switch {
 	case err == nil, errors.Is(err, context.DeadlineExceeded):
 		return true

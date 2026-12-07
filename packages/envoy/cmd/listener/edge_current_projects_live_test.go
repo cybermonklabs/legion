@@ -10,13 +10,12 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/agenttoken"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // The projects of the state table: the row's token sees stateSeen and stateAlsoSeen, P and Q of
-// the plan's table, and not stateUnseen, R.
+// the table, and not stateUnseen, R.
 const (
 	stateSeen     = "PSTATE"
 	stateAlsoSeen = "QSTATE"
@@ -29,8 +28,8 @@ const (
 	// stateWatch is how long a timing row watches its socket from the change in Dispatch: R2's
 	// bound and two seconds past it, so a frame delivered after the bound is seen.
 	stateWatch = edgeAgentStopBound + 2*time.Second
-	// stateRecordRead is how often the replica that relays an edge-bound session reads its record
-	// (task a-shared, "The recheck").
+	// stateRecordRead is how long R2's bound gives the replica that relays an edge-bound session
+	// to read the record's change.
 	stateRecordRead = 5 * time.Second
 	// stateQuiet is how long a row watches for a frame that must not come, after a frame stored
 	// later has arrived: past the relay's receipt wait (relayReceiptWait), after which a frame with
@@ -48,7 +47,7 @@ type stateRow struct {
 	issues     map[string]string
 }
 
-// TestEdgeCurrentProjectsStateTable holds the state table of dispatch://INFRA-8301's plan, one
+// TestEdgeCurrentProjectsStateTable holds the state table of the edge's 60-second bound, one
 // subtest a row, on one deployment (edgeAgentStack) of a shared listener and two edge replicas,
 // each row with a token and a person of its own. The listeners run on the machine's own clock
 // with the production timers: the edge's socket asks Dispatch every relaySocketCheckDefault (20 s)
@@ -214,7 +213,7 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 	t.Run("row 6: a revoked token's open stream closes 4403 and its frames stop before T+60s", func(t *testing.T) {
 		t.Parallel()
 		row := start(t, 6, true, stateSeen)
-		tap := stack.hub.listen(t, bus.EdgeDeliverSubject(row.credential.id, row.session))
+		tap := stack.hub.listen(t, relayFrameSubject(t, row.credential, row.session))
 		flow := flowing(t, row, stateSeen)
 		at := stack.dispatch.revoke(row.credential)
 		code, text, closedAt := row.socket.awaitClose(t, relaySocketCheckDefault+10*time.Second, "token "+row.credential.id+" revoked")
@@ -267,7 +266,7 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 	t.Run("rows 9 and 10: while Dispatch does not answer the frames stop and are held, and once it answers each held frame reaches the host", func(t *testing.T) {
 		t.Parallel()
 		row := start(t, 9, true, stateSeen)
-		tap := stack.hub.listen(t, bus.EdgeDeliverSubject(row.credential.id, row.session))
+		tap := stack.hub.listen(t, relayFrameSubject(t, row.credential, row.session))
 		flow := flowing(t, row, stateSeen)
 		refusedBefore := stack.hub.refused(t, "edge_dispatch_unavailable")
 		at := stack.dispatch.stopAnswering(row.credential)
@@ -292,11 +291,11 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 
 		// Row 10: Dispatch answers again, the token still live. The client opens its socket again,
 		// as it does after a 1013, and every frame the socket had not received reaches the host.
-		// The wire may carry a frame again: plan task a-edge, the relay socket's paragraph, "a frame
-		// published while it reconnects gets no receipt and the shared listener's relay sends it
-		// again", and the relay sends again from the session's ack floor. envoy-client answers such
-		// a frame done and hands it nobody (edgeAgentClient.handOnce), so the row holds that none is
-		// lost and that the stream flows on after the re-sends.
+		// The wire may carry a frame again: a frame published while the connection reconnects
+		// gets no receipt, so the shared listener's relay sends it again from the session's ack
+		// floor. envoy-client answers such a frame done and hands it nobody
+		// (edgeAgentClient.handOnce), so the row holds that none is lost and that the stream flows
+		// on after the re-sends.
 		received := map[string]bool{}
 		for _, delivery := range row.socket.received() {
 			received[delivery.eventID] = true

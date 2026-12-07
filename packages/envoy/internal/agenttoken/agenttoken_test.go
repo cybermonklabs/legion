@@ -509,6 +509,8 @@ func TestAdmitAsksDispatchAtEveryCall(t *testing.T) {
 // TestACallerIsLiveForAnswerLife: AnswerLife is 40 s, and a caller is live while the clock is
 // before its AskedAt and 40 s: at 39 s it is, at 40 s it is not. AskedAt is the moment the ask
 // began: the clock moves 3 s while Dispatch holds the request, and AskedAt is still the start.
+// LiveAt answers the same of the ask's time alone, which is what a holder that stores no Caller
+// keeps (a session's record, a socket's last answer), and AnswerEnds is the moment both turn.
 func TestACallerIsLiveForAnswerLife(t *testing.T) {
 	t.Parallel()
 	if agenttoken.AnswerLife != 40*time.Second {
@@ -541,12 +543,15 @@ func TestACallerIsLiveForAnswerLife(t *testing.T) {
 	if r.err != nil || !r.caller.AskedAt.Equal(start) {
 		t.Fatalf("Admit = %+v, %v; want a caller asked at %s, the moment the ask began", r.caller, r.err, start)
 	}
+	if ends := agenttoken.AnswerEnds(start); !ends.Equal(start.Add(40 * time.Second)) {
+		t.Errorf("AnswerEnds(%s) = %s, want 40 s later", start, ends)
+	}
 	fake.Set(start.Add(39 * time.Second))
-	if !r.caller.Live(fake.Now()) {
-		t.Errorf("the caller is not live at 39 s after its ask began")
+	if !r.caller.Live(fake.Now()) || !agenttoken.LiveAt(start, fake.Now()) {
+		t.Errorf("the caller is not live at 39 s after its ask began: Live %t, LiveAt %t", r.caller.Live(fake.Now()), agenttoken.LiveAt(start, fake.Now()))
 	}
 	fake.Advance(time.Second)
-	if r.caller.Live(fake.Now()) {
-		t.Errorf("the caller is still live at 40 s after its ask began")
+	if r.caller.Live(fake.Now()) || agenttoken.LiveAt(start, fake.Now()) {
+		t.Errorf("the caller is still live at 40 s after its ask began: Live %t, LiveAt %t", r.caller.Live(fake.Now()), agenttoken.LiveAt(start, fake.Now()))
 	}
 }

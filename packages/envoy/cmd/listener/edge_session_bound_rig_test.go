@@ -3,7 +3,7 @@
 package main
 
 // edge_session_bound_rig_test.go is the rig of the shared listener's hold of an edge-forwarded
-// session (task a-shared of dispatch://INFRA-8301): the in-process hub with the real auth service
+// session: the in-process hub with the real auth service
 // in front of it (startEdgeAgentHub), a stand-in Dispatch, and shared listeners started from their
 // settings as processes of this build. No edge listener runs: the test is the edge. It forwards a
 // request as the edge does, with the edge's projected platform token as its bearer and the
@@ -117,14 +117,16 @@ func (r *boundRig) check(t *testing.T, listener *listenerProcess, credential edg
 	return r.edge(t, listener, credential, http.MethodPost, "/v1/sessions/"+session+"/edge-check", "")
 }
 
-// requireServed fails the test unless credential's check of session is answered 200 bound: the
-// token's next request on the session is served.
+// requireServed fails the test unless credential's check of session is answered 200 while the
+// session's record is bound to credential's token: the token's next request on the session is
+// served. The check answers by its status alone (edgeCheckHandler), which is 200 for an id with
+// no record too, so the record's binding is read from the bucket (requireBoundTo).
 func (r *boundRig) requireServed(t *testing.T, listener *listenerProcess, credential edgeAgentCredential, session, after string) {
 	t.Helper()
-	status, body := r.check(t, listener, credential, session)
-	if status != http.StatusOK || !strings.Contains(body, `"bound":true`) {
-		t.Errorf("%s: token %s's next request on session %s was answered %d %s, want 200 bound", after, credential.id, session, status, strings.TrimSpace(body))
+	if status, body := r.check(t, listener, credential, session); status != http.StatusOK {
+		t.Errorf("%s: token %s's next request on session %s was answered %d %s, want 200", after, credential.id, session, status, strings.TrimSpace(body))
 	}
+	r.requireBoundTo(t, session, credential, after)
 }
 
 // requireNotBound fails the test unless status and body are the 403 session_not_bound.
@@ -393,7 +395,7 @@ func (r *boundRig) edgeConn(t *testing.T, credential edgeAgentCredential, sessio
 			t.Errorf("the edge connection of session %s with token %s met permissions violations: %v", session, credential.id, tap.violations)
 		}
 	})
-	if _, err := conn.Subscribe(bus.EdgeDeliverSubject(credential.id, session), tap.take(conn)); err != nil {
+	if _, err := conn.Subscribe(relayFrameSubject(t, credential, session), tap.take(conn)); err != nil {
 		t.Fatalf("subscribe the edge connection of session %s with token %s: %v", session, credential.id, err)
 	}
 	if err := conn.Flush(); err != nil {

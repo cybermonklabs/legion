@@ -1,19 +1,17 @@
 // Package agenttoken admits a Dispatch agent token: it asks Dispatch who the token is at that
 // moment, and answers the caller (the id of the token, the person it acts for and the projects it
 // sees now) or why the token is refused. It is this module's one admission of an agent token, made
-// a unit of its own so that another perimeter may reuse it as it is: dispatch://INFRA-7057's
-// envoy-edge class for outside agents is to reuse it, or to take over the path that calls it. In
-// dispatch://INFRA-8301 the edge listener's request gate and socket recheck, the shared listener's
-// hold of an edge-forwarded session and the NATS auth service's admission of an edge session's
-// connection each call Admit.
+// a unit of its own so that another perimeter may reuse it as it is. The edge listener's request
+// gate and socket recheck, the shared listener's hold of an edge-forwarded session and the NATS
+// auth service's admission of an edge session's connection each call Admit.
 //
 // # Nothing is kept
 //
 // Every Admit is one GET <DispatchURL>/api/v1/whoami with the token as its bearer. No call takes
 // another call's answer, whether the two run at once or one after the other, so a request that
 // arrives after Dispatch revoked a token, or took a project off it, is never answered from an ask
-// that began before that. A holder of an answer keeps it for AnswerLife at most (Caller.Live): the
-// one bound every holder obeys.
+// that began before that. A holder of an answer keeps it for AnswerLife at most (LiveAt): the one
+// bound every holder obeys.
 //
 // # What is refused, and how
 //
@@ -70,9 +68,23 @@ import (
 
 // AnswerLife is how long a holder may act on one answer, from the moment its ask began
 // (Caller.AskedAt): the edge's request gate and socket recheck, the shared listener's hold and its
-// relay, and the NATS auth service each act on an answer only while Caller.Live holds. Past it the
-// holder asks again; a caller that Dispatch has since refused is then refused.
+// relay, and the NATS auth service each act on an answer only while LiveAt holds, and the auth
+// service ends an edge session's user by AnswerEnds at the latest. Past it the holder asks again;
+// a caller that Dispatch has since refused is then refused.
 const AnswerLife = 40 * time.Second
+
+// AnswerEnds is the moment an answer whose ask began at askedAt stops being one a holder may act
+// on: askedAt + AnswerLife. Every holder that bounds something by an answer's life reads it here,
+// a holder that stores only the ask's time (a session's record, a socket's last answer) included.
+func AnswerEnds(askedAt time.Time) time.Time {
+	return askedAt.Add(AnswerLife)
+}
+
+// LiveAt reports whether a holder may still act at now on an answer whose ask began at askedAt:
+// now is before AnswerEnds(askedAt).
+func LiveAt(askedAt, now time.Time) bool {
+	return now.Before(AnswerEnds(askedAt))
+}
 
 // askTimeout bounds one ask of Dispatch, the dial and the read of the body included, on the
 // Admission's clock: past it the ask is an UnavailableError.
@@ -195,9 +207,9 @@ type Caller struct {
 	AskedAt time.Time
 }
 
-// Live reports whether a holder may still act on c at now: now is before AskedAt + AnswerLife.
+// Live reports whether a holder may still act on c at now (LiveAt of c.AskedAt).
 func (c Caller) Live(now time.Time) bool {
-	return now.Before(c.AskedAt.Add(AnswerLife))
+	return LiveAt(c.AskedAt, now)
 }
 
 // Admit asks Dispatch who raw is now, in one GET of whoami with raw as its bearer, and answers the

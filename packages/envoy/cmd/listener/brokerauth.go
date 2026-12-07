@@ -213,12 +213,12 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		Account:   b.config.account(),
 		Origins:   []string{strings.TrimSuffix(b.config.Origin, "/")},
 		Replay:    spentProofs{kv: kv},
-		// The listener trusts a forwarding header for this only where it is the edge behind
-		// Google's load balancer, and only from that balancer's own proxies (edgeCallerAddress,
-		// which the edge's gate reads, edgeGate.wrap): a bucket keyed on a header any caller
-		// writes bounds nothing.
-		// Everywhere else the connection is what is left, which is right for the listener's other
-		// deployments, where /v1 is reached directly.
+		// The introspection bucket is keyed on the connection's own address
+		// (listenerSourceAddress): an edge listener runs no broker verifier (validateEdgeMode
+		// refuses every broker setting beside it), and only the edge's gate reads a forwarding
+		// header (edgeCallerAddress, edgeGate.wrap), so no header a caller writes chooses this
+		// bucket's key. That is right for the listeners that verify broker tokens, where /v1 is
+		// reached directly.
 		Address: listenerSourceAddress,
 	})
 	if err != nil {
@@ -284,9 +284,11 @@ func (b *brokerTokens) describe() string {
 	return "broker tokens at " + redact.URL(b.config.BrokerURL) + " as " + identity
 }
 
-// listenerSourceAddress is the address one introspection bucket is keyed on: the address an edge
-// listener read for the caller from Google's load balancer (withCallerAddress), and otherwise the
-// connection's own, with its port dropped so a caller's every connection shares one bucket.
+// listenerSourceAddress is the address a per-address bucket is keyed on: the address an edge
+// listener's gate read for the caller from Google's load balancer (withCallerAddress), for the
+// gate's own bucket (edgeGate.wrap), and otherwise the connection's own, with its port dropped so
+// a caller's every connection shares one bucket, which is what the broker verifier's introspection
+// bucket reads on a listener that is no edge.
 func listenerSourceAddress(r *http.Request) string {
 	if address, ok := r.Context().Value(callerAddressKey{}).(string); ok {
 		return address

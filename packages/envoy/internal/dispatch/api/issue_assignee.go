@@ -169,8 +169,8 @@ type whoamiUser struct {
 // refuses (writeNeedsASignedInPerson).
 //
 // Projects and TokenID answer who a personal agent token is now, which an Envoy listener reads
-// to admit an agent token (dispatch://INFRA-8301): the projects the credential sees at the
-// moment of the request and the id of the token row it presents.
+// to admit an agent token: the projects the credential sees at the moment of the request and the
+// id of the token row it presents.
 type whoamiAgent struct {
 	// Cut is the past time a read-only credential reads at (model.Credential.Cut), as an RFC 3339
 	// time in UTC, and null for a credential that names no cut, which is every credential that

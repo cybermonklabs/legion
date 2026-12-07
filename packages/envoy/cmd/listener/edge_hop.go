@@ -1,8 +1,8 @@
 package main
 
 // edge_hop.go is a shared listener's admission of a Dispatch agent token that an edge listener
-// forwards (dispatch://INFRA-8301): the edge admits the caller's agent token and forwards each of
-// the listener's /v1 session routes here, proving the hop with its own projected platform token as
+// forwards: the edge admits the caller's agent token and forwards each of the listener's /v1
+// session routes here, proving the hop with its own projected platform token as
 // the bearer and carrying the caller's token in the Envoy-Agent-Token header
 // (listenerwire.AgentTokenHeader). This listener verifies the hop with a verifier of its own,
 // ENVOY_EDGE_HOP_OIDC_ISSUER and ENVOY_EDGE_HOP_OIDC_AUDIENCE, apart from its ENVOY_OIDC_* pair,

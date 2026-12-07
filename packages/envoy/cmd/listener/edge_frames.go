@@ -6,11 +6,18 @@ package main
 // a project the session is held to, when it is the session's own message, or when it is a GitHub
 // event the hold passes (limitedFrameVerdict, agentFrameVerdict).
 //
-// The projects are never a stored record's that the bus could forge: the relay holds the token
-// this replica admitted the session's registration on, in memory (sessionAdmissions), and an
-// edge-bound session's record, which only the bound token's own requests write Dispatch's answer
-// on (edge_bound.go). Every frame the rule drops is acknowledged undelivered and logged under its
-// verdict's reason (frameVerdict.reason); frameAction names the other way it withholds one.
+// The projects a frame is weighed against come from one source for each kind of session. A limited
+// member's session's are the projects of the broker token this replica admitted its registration
+// or role claim on, held in memory (sessionAdmissions), never a stored record's
+// (sessionRelays.edgeWithholds). An edge-bound session's are its record's, as this listener's
+// copy of the session bucket holds it (sessionRelays.edgeBoundVerdict), since an agent token's
+// answer reaches every relaying replica only there: only an edge-forwarded request of the bound
+// token writes an answer on the record (recheckEdgeRecord, registerPass), and any other
+// credential's write ends the binding and the record's answer with it (edge_bound.go). Neither a
+// session's own grant (natsgrant.Session) nor an edge connection's (natsgrant.EdgeSession) writes
+// the bucket, so no session, inside or at the edge, writes the record its frames are weighed by.
+// Every frame the rule drops is acknowledged undelivered and logged under its verdict's reason
+// (frameVerdict.reason); frameAction names the other way it withholds one.
 
 import (
 	"bytes"

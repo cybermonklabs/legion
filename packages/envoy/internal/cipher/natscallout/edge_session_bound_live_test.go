@@ -3,12 +3,12 @@
 package natscallout
 
 // edge_session_bound_live_test.go holds the auth service's half of the binding of an edge-bound
-// session to the token that registered it (dispatch://INFRA-8301, plan task a-callout): the hub
-// grants an edge connection only the delivery subject and the receipts spelled with the token the
-// connection presents (natsgrant.EdgeSession), so a connection whose token did not register a
-// session gets no subject of it, and the server refuses its subscribe and its receipt by name.
-// It runs on the in-process hub (testnats.StartWithCalloutServer) and the real auth service, with
-// a stand-in Dispatch answering GET /api/v1/whoami as task a-dispatch writes its body.
+// session to the token that registered it: the hub grants an edge connection only the delivery
+// subject and the receipts spelled with the token the connection presents (natsgrant.EdgeSession),
+// so a connection whose token did not register a session gets no subject of it, and the server
+// refuses its subscribe and its receipt by name. It runs on the in-process hub
+// (testnats.StartWithCalloutServer) and the real auth service, with a stand-in Dispatch answering
+// GET /api/v1/whoami with the body Dispatch writes for an agent token.
 
 import (
 	"context"
@@ -40,14 +40,14 @@ const (
 	edgeBoundMachine = "example-edge"
 	edgeBoundAccount = "system:serviceaccount:example-ns:example-edge"
 	// edgeBoundLife is the user life the hub gives each edge connection (Deps.EdgeSessionLife): a
-	// few seconds, as task a-callout says a test sets it, and above what the rows take between a
-	// connect and their last frame, so no row's frame meets the reconnect at the user's end.
+	// few seconds, and above what the rows take between a connect and their last frame, so no
+	// row's frame meets the reconnect at the user's end.
 	edgeBoundLife = 10 * time.Second
 )
 
 // edgeWhoami is a stand-in Dispatch: GET /api/v1/whoami answers each agent token the test names
-// with the body Dispatch writes for a person's agent token (whoamiAgent, with task a-dispatch's
-// token_id and projects), and 401 for every other bearer. It counts the asks of each token.
+// with the body Dispatch writes for a person's agent token (whoamiAgent, with its token_id and
+// projects), and 401 for every other bearer. It counts the asks of each token.
 type edgeWhoami struct {
 	server *httptest.Server
 
@@ -211,7 +211,7 @@ func TestEdgeSessionBoundGrantSpellsTheConnectingToken(t *testing.T) {
 		Metrics:         NewMetrics(metrics.New()),
 	}, decisions.wrap(Decide))
 
-	ownSubject := bus.EdgeDeliverSubject(t1ID, session)
+	ownSubject := must(bus.EdgeDeliverSubject(t1ID, session))
 	require.Equal(t, "notifications.envoy.deliver."+t1ID+"."+session, ownSubject,
 		"the delivery subject of session %s bound to token %s", session, t1ID)
 	admin, err := testnats.ConnectSeed(t, url, adminSeed)
@@ -225,7 +225,7 @@ func TestEdgeSessionBoundGrantSpellsTheConnectingToken(t *testing.T) {
 	require.NoError(t, admin.Flush())
 	publishFrame := func(t *testing.T, data string) string {
 		t.Helper()
-		reply := bus.EdgeSessionReplySubject(inbox, t1ID, session)
+		reply := must(bus.EdgeSessionReplySubject(inbox, t1ID, session))
 		require.True(t, strings.HasPrefix(reply, inbox+"."+t1ID+"."+session+"."),
 			"the receipt subject %q of session %s bound to token %s, want %s.%s.%s.<token>", reply, session, t1ID, inbox, t1ID, session)
 		require.NoError(t, admin.PublishMsg(&nats.Msg{Subject: ownSubject, Reply: reply, Data: []byte(data)}))
@@ -264,7 +264,7 @@ func TestEdgeSessionBoundGrantSpellsTheConnectingToken(t *testing.T) {
 		require.NotEmpty(t, granted, "no decision admitted token %s's connection for session %s", t2ID, session)
 		ofS := []string{
 			ownSubject,
-			bus.EdgeSessionReplySubject(inbox, t1ID, session),
+			must(bus.EdgeSessionReplySubject(inbox, t1ID, session)),
 			bus.DeliverSubject(session),
 			bus.SessionReplySubject(inbox, session),
 		}
@@ -308,7 +308,7 @@ func TestEdgeSessionBoundGrantSpellsTheConnectingToken(t *testing.T) {
 	})
 
 	t.Run("the server refuses its receipt for the session's frame", func(t *testing.T) {
-		reply := bus.EdgeSessionReplySubject(inbox, t1ID, session)
+		reply := must(bus.EdgeSessionReplySubject(inbox, t1ID, session))
 		require.NoError(t, other.Publish(reply, []byte("done")))
 		require.NoError(t, other.Flush())
 		awaitEdgeRefusal(t, other.errs, `Permissions Violation for Publish to "`+reply+`"`,

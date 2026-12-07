@@ -150,7 +150,7 @@ func TestARelaySocketRefusesASubjectAndAReplyItWasNotGranted(t *testing.T) {
 	}
 
 	watcher := testnats.Connect(t, rig.owner.url)
-	never := relayFrameReceipt(credential, session)
+	never := relayFrameReceipt(t, credential, session)
 	heard, err := watcher.SubscribeSync(never)
 	if err != nil {
 		t.Fatalf("watch %s: %v", never, err)
