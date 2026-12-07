@@ -35,7 +35,9 @@ type windowQueue struct {
 // next read, which its notification wakes (WindowReconcile.Run). The reads are made one at a
 // time under the reconcile's lease, so a read writes over an older one only. A row the read
 // would leave as it is gets no write, so a read that changes nothing wakes no evaluator. It also
-// records the queue whole, its entries in order (recordWindowQueue), in a table that wakes nobody.
+// records the queue whole, its entries in order (recordWindowQueue), in a table that wakes nobody,
+// and, in the same transaction, its entries by merge group (recordQueueRead), the merge bot's one
+// record of which pull requests each merge group held.
 //
 // Each entry's head is a merge group, recorded with the default branch's head as its base_sha:
 // the read does not ask for the entry's own base commit, and nothing reads the column. A group no
@@ -234,6 +236,9 @@ func (r *WindowReconcile) readQueue(ctx context.Context, repo windowRepo, cost *
 	if err := recordWindowQueue(ctx, tx, repo.full, read.started, recorded); err != nil {
 		return read, err
 	}
+	if err := recordQueueRead(ctx, tx, repo.full, read.started, recorded); err != nil {
+		return read, err
+	}
 	return read, tx.Commit(ctx)
 }
 
@@ -294,5 +299,47 @@ func recordWindowQueue(ctx context.Context, tx pgx.Tx, repo string, started time
 	_, err := tx.Exec(ctx, `
 		insert into merge_window_queues (repo, read_at, entries) values ($1, $2, $3)
 		on conflict (repo) do update set read_at = excluded.read_at, entries = excluded.entries`, repo, started, entries)
+	return err
+}
+
+// windowQueueReadGroup is one merge group of a queue read as merge_bot_queue_reads keeps it, the
+// shape the merge bot's store reads (mergebotstore's queueGroupRow): the group's head commit,
+// absent for the entries GitHub builds no merge group for, and its entries front first.
+type windowQueueReadGroup struct {
+	GroupSHA string                 `json:"group_sha,omitempty"`
+	Entries  []windowQueueReadEntry `json:"entries"`
+}
+
+// windowQueueReadEntry is one entry of a windowQueueReadGroup: the pull request it names at the
+// head it names, neither where GitHub named none, and its place as GitHub numbers it.
+type windowQueueReadEntry struct {
+	Number   int    `json:"number,omitempty"`
+	Head     string `json:"head,omitempty"`
+	Position int    `json:"position"`
+}
+
+// recordQueueRead records entries, repo's merge queue as a read that began at started found it,
+// by the merge group each entry's head commit names (windowQueueEntry.Group), as one row of
+// merge_bot_queue_reads: each group once, where its first entry stands, with its entries in queue
+// order, and the entries with no head commit under no group. merge_window_queues keeps only the
+// last read and merge_window_merge_groups no members, so this row is the only record of which
+// pull requests each merge group held. It runs in the read's transaction, so a read that fails
+// records none. A second read begun at the same moment, which the reads' one-at-a-time lease
+// leaves to no more than the database clock's resolution, writes over the first.
+func recordQueueRead(ctx context.Context, tx pgx.Tx, repo string, started time.Time, entries []windowQueueEntry) error {
+	groups := []windowQueueReadGroup{} // never nil: a nil slice is SQL null, which the column refuses
+	at := map[string]int{}
+	for _, entry := range entries {
+		k, found := at[entry.Group]
+		if !found {
+			k = len(groups)
+			at[entry.Group] = k
+			groups = append(groups, windowQueueReadGroup{GroupSHA: entry.Group})
+		}
+		groups[k].Entries = append(groups[k].Entries, windowQueueReadEntry{Number: entry.Number, Head: entry.Head, Position: entry.Position})
+	}
+	_, err := tx.Exec(ctx, `
+		insert into merge_bot_queue_reads (repo, read_at, groups) values ($1, $2, $3)
+		on conflict (repo, read_at) do update set groups = excluded.groups`, repo, started, groups)
 	return err
 }
