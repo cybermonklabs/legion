@@ -115,8 +115,10 @@ func (w *watcher) finish(t testing.TB, key any) {
 		When:           "read at " + clockOf(now) + ", as the test ended, " + now.Sub(candidate.End).Round(time.Millisecond).String() + " after the end of " + candidate.String(),
 	}
 	diagnostics := Diagnostics(t, wait)
+	// now is the moment the header says the stacks were read; the test ends as this line prints.
+	ended := time.Now()
 	Print(t, diagnostics+fmt.Sprintf("testwait: %s: the test ended failed at %s, %s after those stacks were read\n",
-		t.Name(), clockOf(now), now.Sub(candidate.End).Round(time.Millisecond)))
+		t.Name(), clockOf(ended), ended.Sub(now).Round(time.Millisecond)))
 }
 
 // latest is the latest bound that ended and can explain this failure. A span is excluded where the
