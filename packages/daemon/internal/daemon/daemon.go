@@ -2371,12 +2371,14 @@ type supervision struct {
 	// transaction each. The workflow sets it where it attaches, before supervision restores or
 	// launches any claim, as it sets the supervisor's durable-state callback there.
 	applySweepFacts func(ctx context.Context, facts []sweptFact) error
-	// openRuns reads, for each of owners, the open run of that owner's own acceptance, by its claim
+	// openRuns reads, for each of owners, the open run its silence is keyed on, by its claim
 	// (workflowRuntime.openRuns), in one read-only transaction; nil in a deployment with no
-	// workflow. The silence sweep reads it for the owners it finds idle, so the fact it mints for
-	// such an owner is keyed on the run of the acceptance it is silent over (ownerSilentEventID),
-	// the run the handler judges: a run that starts later is a new fact, and an owner with no open
-	// acceptance of its own mints none.
+	// workflow: the newest open run of the tasks that owner owns, for an architect the newest open
+	// run of its issue whose task is no part (every run of an issue with no part or no plan rows),
+	// and for a task's sub-owner the open run of its own acceptance. The silence sweep reads it for
+	// the owners it finds idle, so the fact it mints for such an owner is keyed on that run
+	// (ownerSilentEventID): a run that starts later is a new fact, and an owner with no such run
+	// mints none.
 	openRuns func(ctx context.Context, owners []supervise.Claim) (map[claim.Token]record.IssueStepRun, error)
 	// backstopMu guards backstopOwed: the owner notices of turns the stall backstop ended that
 	// the store has refused, by claim, waiting for the next sweep to write them

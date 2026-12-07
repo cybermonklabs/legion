@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -439,35 +440,85 @@ func TestTheOutboxsConsumptionOfAHandOverIsLogged(t *testing.T) {
 	}
 }
 
-// A carried root's workers resume from what the carry kept. A carried merger is told the head the
-// carried review round approved, the one head its READY may name, so it does not send the round
-// back to review. A carried root held from a phase starts no worker, and the only held notice went
-// to the old tree's architect, so its own architect is told of the hold at promotion, to retry or
-// escalate it.
+// A carried root's workers resume from what the carry kept. A carried merger is resumed into the
+// merging it stood in, with no head named: the merge it makes is the head it reads for itself. A
+// carried root held from a phase starts no worker, and the only held notice went to the old tree's
+// architect, so the owner of its held task is told of the hold at the root's promotion
+// (startMidPhaseMembers, which queues workflow.HeldNotice), to retry or escalate it. The row read
+// is the held notice the promotion queues, its role, its phase and the claim it names (To):
+//
+//   - a run with no plan rows held from testing names the tester and no claim, so it goes to the
+//     root's own architect by the walk;
+//   - a run whose plan holds the part f1 of task f held from testing names the tester and f's
+//     sub-owner, the owner of f1;
+//   - a run whose plan holds f1 held from testing and the task top of the top level held from
+//     implementing stands held from implementing, top's hold, the earlier phase, so the notice
+//     names the implementer and no claim: top is the root's own architect's.
+//
+// The controls: admission setting the notice's To from the first held task in task id order
+// (standingScopeOn) names f's sub-owner for top's hold and fails the row of f1 and top; and a
+// HeldNotice that sets no To fails the row of f1 alone.
 func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
+	const root, child = "LEGION-208", "LEGION-209"
+	project, err := claim.ProjectToken(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	subOwnerOfF, err := claim.AgentToken(project, child, plan.SubOwnerAgent("f"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// heldTask is task id of the child's run, a part of partOf ("" for a task of the top level),
+	// held at its one step, role's.
+	type heldTask struct{ id, partOf, role string }
 	for _, tc := range []struct {
 		name string
 		at   phase.Phase
 		hold *record.Hold
+		// held is each held task of the child's plan, beside task f, which names a sub-owner; none
+		// for a run with no plan rows.
+		held []heldTask
+		// role and to are the role and the claim the held notice names ("" for none).
+		role claim.Role
+		to   claim.Token
 	}{
 		{name: "merging", at: phase.Merging},
-		{name: "held from testing", at: phase.Held, hold: &record.Hold{From: phase.Testing, Reason: record.HoldEscalated}},
+		{name: "held from testing", at: phase.Held, hold: &record.Hold{From: phase.Testing, Reason: record.HoldEscalated}, role: claim.RoleTester},
+		{name: "a part held from testing", at: phase.Held, hold: &record.Hold{From: phase.Testing, Reason: record.HoldEscalated},
+			held: []heldTask{{id: "f1", partOf: "f", role: "tester"}}, role: claim.RoleTester, to: subOwnerOfF},
+		{name: "a part held from testing beside a task of the top level held from implementing", at: phase.Held,
+			hold: &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated},
+			held: []heldTask{{id: "f1", partOf: "f", role: "tester"}, {id: "top", role: "implementer"}}, role: claim.RoleImplementer},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			admission := newAdmission(t, 1, slog.New(slog.NewTextHandler(io.Discard, nil)))
 			engine := workflow.New(record.NewStore(), workflow.Config{Project: testProject, Repositories: testRepositories, Steps: config.DesignGateRootIssues.Steps(), Linger: time.Hour, Clock: func() time.Time { return fixedNow }}, nil)
-			const root, child = "LEGION-208", "LEGION-209"
 			until := fixedNow.Add(time.Hour)
 			parent := root
 			inTx(t, pool, func(tx pgx.Tx) {
 				records := record.NewStore()
-				for _, put := range []error{
+				puts := []error{
 					records.PutIssue(context.Background(), tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: root, Phase: phase.Done, Generation: 1, Status: "done", LingerUntil: &until}),
 					records.PutIssue(context.Background(), tx, record.Issue{Key: child, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root, Project: testProject, Title: child, Parent: &parent, Phase: tc.at, Hold: tc.hold, Generation: 1, Status: "retro", Rank: "B", LastDispatchSeq: 1}),
 					records.PutPhase(context.Background(), tx, record.PhaseRow{Issue: child, Role: claim.RoleReviewer, Claim: "reviewer-claim", Decision: &record.ReviewDecision{State: "approved", Head: "approved-head"}}),
 					records.PutHandover(context.Background(), tx, record.Handover{Issue: child, Tree: root, Generation: 1}),
-				} {
+				}
+				if tc.held != nil {
+					version := record.PlanVersion{Issue: child, Generation: 1, Version: 1, ArtifactID: pathsArtifact, Source: record.PlanSourceOwner,
+						GivenBy: architectClaim(t, root), GivenAt: fixedNow.Add(-time.Hour)}
+					tasks := []record.PlanTask{{Issue: child, Generation: 1, Task: "f", PlanVersion: 1, BlockText: "Own the widget.", OwnerRole: "architect",
+						State: record.TaskWaiting}}
+					var steps []record.PlanStep
+					for _, held := range tc.held {
+						tasks = append(tasks, record.PlanTask{Issue: child, Generation: 1, Task: held.id, PlanVersion: 1, PartOf: held.partOf,
+							BlockText: "Do " + held.id + ".", State: record.TaskHeld, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}})
+						steps = append(steps, record.PlanStep{Issue: child, Generation: 1, Task: held.id, Position: 1, Role: held.role,
+							Type: plan.BuiltinRoles()[held.role].Type})
+					}
+					puts = append(puts, records.PutPlan(context.Background(), tx, version, tasks, steps))
+				}
+				for _, put := range puts {
 					if put != nil {
 						t.Fatalf("seed: %v", put)
 					}
@@ -499,7 +550,7 @@ func TestACarriedRootResumesFromTheApprovedHeadAndTheHold(t *testing.T) {
 				}
 				return
 			}
-			want := record.Notice{Kind: "held", Role: claim.RoleTester, Phase: phase.Testing, Reason: string(record.HoldEscalated)}
+			want := record.Notice{Kind: "held", Role: tc.role, Phase: tc.hold.From, Reason: string(tc.hold.Reason), To: tc.to}
 			if len(held) != 1 || !reflect.DeepEqual(held[0], want) {
 				t.Fatalf("held notices to the carried root = %+v, want %+v once", held, want)
 			}

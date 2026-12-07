@@ -22,13 +22,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
-// sweep is the real silence sweep (tellSilentPhaseWorkers) at the moment at over the owner's
-// claim, idle and silent since stepped, with the open runs the workflow reads (openRuns), each fact
-// it mints applied through the engine at at.
+// sweep is the real silence sweep (tellSilentPhaseWorkers) at the moment at over the architect's
+// claim, idle and silent since stepped (sweepOver).
 func (r *acceptanceRig) sweep(at, stepped time.Time) {
 	r.t.Helper()
+	r.sweepOver(r.idleOwner(r.token, claim.RoleArchitect, stepped), at)
+}
+
+// sweepOver is the real silence sweep at the moment at over owner, an owner's claim as the sweep
+// reads it (idleOwner), with the open runs the workflow reads (openRuns), each fact it mints
+// applied through the engine at at.
+func (r *acceptanceRig) sweepOver(owner supervise.Claim, at time.Time) {
+	r.t.Helper()
 	engine := ownerEngine(r.t, r.st, r.records, at)
-	r.sweepWith(at, stepped, func(ctx context.Context, facts []sweptFact) error {
+	r.sweepWith(owner, at, func(ctx context.Context, facts []sweptFact) error {
 		for _, fact := range facts {
 			if _, err := intake.ApplyFact(ctx, r.pool, "supervise", fact.ID, fact.Fact, engine); err != nil {
 				r.t.Fatalf("apply the sweep's fact %s: %v", fact.ID, err)
@@ -38,26 +45,31 @@ func (r *acceptanceRig) sweep(at, stepped time.Time) {
 	})
 }
 
-// minted is the facts the real sweep at the moment at mints over the owner's claim, idle and
+// minted is the facts the real sweep at the moment at mints over the architect's claim, idle and
 // silent since stepped, applied to nothing: a fact the intake applies later than the sweep.
 func (r *acceptanceRig) minted(at, stepped time.Time) []sweptFact {
 	r.t.Helper()
 	var minted []sweptFact
-	r.sweepWith(at, stepped, func(_ context.Context, facts []sweptFact) error {
+	r.sweepWith(r.idleOwner(r.token, claim.RoleArchitect, stepped), at, func(_ context.Context, facts []sweptFact) error {
 		minted = append(minted, facts...)
 		return nil
 	})
 	return minted
 }
 
-// sweepWith is the real sweep at the moment at over the owner's claim, idle and silent since
-// stepped, handing what it mints to apply. The supervisor's store answers the sweep's read of the
-// issues waiting on another issue (issuesReleasedForWait) from the rig's own store.
-func (r *acceptanceRig) sweepWith(at, stepped time.Time, apply func(context.Context, []sweptFact) error) {
+// idleOwner is token's claim, the owner of role on the rig's issue, up and idle and silent since
+// stepped, as the sweep reads a live claim.
+func (r *acceptanceRig) idleOwner(token claim.Token, role claim.Role, stepped time.Time) supervise.Claim {
+	return supervise.Claim{Token: token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key, Role: role, Generation: 1,
+		ServingGeneration: 1, State: supervise.StateIdle, Step: supervise.StepRecord{At: stepped}}
+}
+
+// sweepWith is the real sweep at the moment at over owner, handing what it mints to apply. The
+// supervisor's store answers the sweep's read of the issues waiting on another issue
+// (issuesReleasedForWait) from the rig's own store.
+func (r *acceptanceRig) sweepWith(owner supervise.Claim, at time.Time, apply func(context.Context, []sweptFact) error) {
 	r.t.Helper()
 	w := &workflowRuntime{pool: r.pool, records: r.records}
-	owner := supervise.Claim{Token: r.token, Project: "legion", Tree: r.issue.Tree, Issue: r.issue.Key, Role: claim.RoleArchitect, Generation: 1,
-		ServingGeneration: 1, State: supervise.StateIdle, Step: supervise.StepRecord{At: stepped}}
 	s := &supervision{cfg: config.Config{WorkerSilence: ownerBound, WorkerBackground: 4 * time.Hour}, log: quietLogger(),
 		plan: plan{clock: &heldClock{at: at}}, supervisor: &supervisor{store: r.st}, applySweepFacts: apply, openRuns: w.openRuns}
 	s.tellSilentPhaseWorkers(r.ctx, []supervise.Claim{owner})

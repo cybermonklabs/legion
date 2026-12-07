@@ -1293,7 +1293,7 @@ func (n ControllerNotice) MarshalJSON() ([]byte, error) {
 // chain's bottom refusing deterministically costs one request every ten minutes. It is one of the
 // two kinds of these that the owner of the claim's task is told as well (a part's sub-owner, named
 // in To, else an architect), in a notice row of its own, with claim-write-refused below
-// (validNoticeKinds; the daemon's providerErrorRunReached says which architect, and for which run
+// (validNoticeKinds; the daemon's providerErrorRunReached says which owner, and for which run
 // none). A tree-stalled notice names a root of the daemon's own
 // whose tree has stopped: nothing of the tree has moved for longer than
 // `stalled_tree_notice_hours`, no claim of it is at work, and it does not wait by design (admit's

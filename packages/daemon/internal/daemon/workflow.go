@@ -2856,22 +2856,40 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 	w.workspaceHeld = workspaceHeldBy(supervision.supervisor.deps.Runtime, w.stateDir)
 }
 
-// openRuns is, for each of owners, idle owners' claims, the open run of that owner's own
-// acceptance, read in one read-only transaction: what the silence sweep keys an idle owner's fact
-// on (supervision.openRuns, ownersSilent). The acceptance is the step of the first task in task id
-// order whose acceptance that claim owns of those its issue stands in (workflow.OwnAcceptancePlaces,
-// the read the handler's ownerSilent makes), and its run the one at that place that started at the
-// issue's generation and has not ended. So where a part's acceptance and one of the top level are
-// open at once, each owner's fact names its own acceptance's run, the run the handler judges again,
-// and another task's newer run delays no telling. An owner that owns no acceptance standing, or
-// whose acceptance's run has ended, has none, and the sweep mints it no fact: the handler would tell
-// it nothing, and the run of a later acceptance is a fact of its own. Each issue is read once.
+// openRuns is, for each of owners, idle owners' claims, the open run the silence sweep keys that
+// owner's fact on (supervision.openRuns, ownersSilent), read in one read-only transaction: the
+// newest open run of the tasks that owner owns (record.OwnerClaim, by the task's PartOf).
+//
+//   - An architect's fact is keyed on the run that started last among the open runs of its issue
+//     whose task is no part, of any generation: a part's run is its sub-owner's, so a part's run
+//     that started later delays the architect nothing. Whether a run's task is a part is read from
+//     the plan of the issue's generation (record.Store.PlansOf, one statement for every such issue,
+//     made only for an issue that holds an open run); a task that plan does not hold, and every run
+//     of an issue with no plan rows at its generation, is the architect's. So in a run with no
+//     part, and in a run with no plan rows, the key is the newest open run of the issue.
+//   - A task's sub-owner's fact is keyed on the open run of its own acceptance: the step of the
+//     first task in task id order whose acceptance that claim owns of those its issue stands in
+//     (workflow.OwnAcceptancePlaces, the read the handler's ownerSilent makes), and the run at that
+//     place that started at the issue's generation and has not ended. A sub-owner that owns no
+//     acceptance standing, or whose acceptance's run has ended, has none, and the sweep mints it no
+//     fact: the handler would tell it nothing, and the run of a later acceptance is a fact of its
+//     own.
+//
+// The runs of every issue are read once, and an issue's record and plan for its sub-owner only
+// where a sub-owner of it is among owners.
 func (w *workflowRuntime) openRuns(ctx context.Context, owners []supervise.Claim) (map[claim.Token]record.IssueStepRun, error) {
 	open := make(map[claim.Token]record.IssueStepRun, len(owners))
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		issues := make([]string, 0, len(owners))
+		architects := make(map[string]bool, len(owners))
+		var subOwned []string
 		for _, c := range owners {
 			issues = append(issues, c.Issue)
+			if c.Role == claim.RoleSubOwner {
+				subOwned = append(subOwned, c.Issue)
+			} else {
+				architects[c.Issue] = true
+			}
 		}
 		slices.Sort(issues)
 		issues = slices.Compact(issues)
@@ -2879,9 +2897,35 @@ func (w *workflowRuntime) openRuns(ctx context.Context, owners []supervise.Claim
 		if err != nil {
 			return err
 		}
-		places := make(map[string]map[claim.Token]record.StepPlace, len(issues))
-		generations := make(map[string]uint64, len(issues))
-		for _, key := range issues {
+		// planned is each architect's issue that holds an open run, in issue order (StepRuns'),
+		// whose plan says which of those runs are parts'.
+		var planned []string
+		for _, run := range runs {
+			if run.Run == record.RunOpen && architects[run.Issue] && (len(planned) == 0 || planned[len(planned)-1] != run.Issue) {
+				planned = append(planned, run.Issue)
+			}
+		}
+		plans, err := w.records.PlansOf(ctx, tx, planned)
+		if err != nil {
+			return err
+		}
+		newest := make(map[string]record.IssueStepRun, len(planned))
+		for _, run := range runs {
+			if run.Run != record.RunOpen || !architects[run.Issue] {
+				continue
+			}
+			if task, ok := plans[run.Issue].TaskOf(run.Place.Task); ok && task.PartOf != "" {
+				continue
+			}
+			if kept, ok := newest[run.Issue]; !ok || run.StartedAt.After(kept.StartedAt) {
+				newest[run.Issue] = run
+			}
+		}
+		slices.Sort(subOwned)
+		subOwned = slices.Compact(subOwned)
+		places := make(map[string]map[claim.Token]record.StepPlace, len(subOwned))
+		generations := make(map[string]uint64, len(subOwned))
+		for _, key := range subOwned {
 			issue, err := w.records.Issue(ctx, tx, key)
 			if err != nil {
 				return err
@@ -2895,6 +2939,12 @@ func (w *workflowRuntime) openRuns(ctx context.Context, owners []supervise.Claim
 			generations[key] = issue.Generation
 		}
 		for _, c := range owners {
+			if c.Role != claim.RoleSubOwner {
+				if run, ok := newest[c.Issue]; ok {
+					open[c.Token] = run
+				}
+				continue
+			}
 			place, owns := places[c.Issue][c.Token]
 			if !owns {
 				continue

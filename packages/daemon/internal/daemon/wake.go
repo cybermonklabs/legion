@@ -137,8 +137,8 @@ func (w *workflowRuntime) wakeTick(ctx context.Context, now time.Time, first boo
 // where the owner is not silent yet (workflow's ownerBackstopFired). So beside a part alone at its
 // acceptance the part's sub-owner is armed its own backstop, which tells the part's owner-step and
 // wakes the sub-owner, and the architect's, armed too, wakes no one, since the architect owns no
-// acceptance there. A failed read or arm is logged, and the owner's catch-up at its next launch
-// still tells it.
+// acceptance there. A failed read or arm is logged, and the owner's next ready still tells it: an
+// architect's after its catch-up, and a sub-owner's, which has no catch-up, at the ready itself.
 func (w *workflowRuntime) armMissedOwnerBackstops(ctx context.Context, now time.Time) {
 	owners, err := w.idleStore.ReleasedOwnersWithNoBackstop(ctx, w.projectID)
 	if err != nil {

@@ -34,7 +34,9 @@ const ownerBound = 30 * time.Minute
 // the top level, f1 and top each at its acceptance with its run open since started, and f's
 // sub-owner's claim, subOwner, in the owner's state: task is top, the architect's. With topMerges
 // top needs f, so top is the plan's one task that merges, as plan.Supported asks of a plan
-// (record.StoredPlan.MergingTask); without it no task needs f or top, and no task merges.
+// (record.StoredPlan.MergingTask); without it no task needs f or top, and no task merges. With
+// twoTasks, the plan holds the tasks a and b of the top level, both the architect's, each at its
+// acceptance with its run open since started, and no task merges: task is a.
 type acceptanceRig struct {
 	ownerBase
 	st       *store.Store
@@ -53,6 +55,7 @@ type ownerAt struct {
 	planRows         bool
 	parts            bool
 	topMerges        bool
+	twoTasks         bool
 }
 
 func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
@@ -79,6 +82,10 @@ func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
 	case at.planRows:
 		r.task = "a"
 		r.seedPlan(issue.Key, r.token, acceptingTask("a", "", "Build the widget."))
+	case at.twoTasks:
+		r.task = "a"
+		r.seedPlan(issue.Key, r.token, acceptingTask("a", "", "Build the widget."), acceptingTask("b", "", "Ship the widget."))
+		seedAcceptanceRun(t, r.pool, issue.Key, "b", 1, r.token, record.RunOpen, at.started)
 	}
 	putOwnerClaim(t, r.st, r.token, issue.Tree, issue.Key, at.state, at.by, "ses-owner")
 	var reminder *time.Time
@@ -480,37 +487,77 @@ func TestAReleasedOwnersAcceptanceIsWokenAndToldAgain(t *testing.T) {
 	}
 }
 
-// The periodic pass over a silent owner weighs that owner's own acceptance: where the part f1 of
-// task f and the task top of the top level stand at their acceptances at once, the real sweep over
-// the architect, idle past the bound, tells top's acceptance once, naming no claim, and not f1's,
-// which sorts first and is f's sub-owner's. It does so too where f1's run started after top's,
-// within the bound: the sweep keys the architect's fact on top's run, its own acceptance's, which
-// the handler judges again (the daemon's openRuns).
+// The periodic pass over a silent owner weighs that owner's own acceptance, and the real sweep
+// keys each owner's fact on the newest open run of the tasks that owner owns (the daemon's
+// openRuns): an architect's on the newest open run of its issue whose task is no part, a
+// sub-owner's on the run of its own acceptance. Each row's later run started ten minutes before
+// the sweep, within the bound, and every other run two hours before it:
 //
-// The controls: ownerSilent weighing the silent claim against the owner of the first task in task
-// id order that stands at accepting (standingScopeOn), f's sub-owner, spends the architect's
-// silence and tells nothing; and a sweep that keys an owner's fact on the latest open run of its
-// issue reads f1's newer run, whose silence is within the bound, mints no fact, and fails the row
-// of the newer run.
-func TestAnOwnersSilenceIsToldItsOwnAcceptanceBesideAPartsAcceptance(t *testing.T) {
+//   - the part f1 of task f and the task top of the top level stand at their acceptances, both runs
+//     started together: the sweep over the architect, idle past the bound, tells top's acceptance
+//     once, naming no claim, and not f1's, which sorts first and is f's sub-owner's;
+//   - the same, f1's run started later: f1's run is the sub-owner's, so the architect's fact is
+//     keyed on top's run, and the sweep tells top's acceptance once;
+//   - the tasks a and b of the top level stand at their acceptances, both the architect's, b's run
+//     started later: the architect's fact is keyed on b's run, the newer, so the sweep tells
+//     nothing, and a sweep past b's bound tells a's acceptance, the architect's own, once;
+//   - f1 and top stand at their acceptances, top's run started later: the sweep over f's sub-owner
+//     tells f1's acceptance once, to the sub-owner's claim, since top's newer run keys no fact of
+//     the sub-owner's.
+//
+// The controls, each a change to the code under test: ownerSilent weighing the silent claim
+// against the owner of the first task in task id order that stands at accepting
+// (standingScopeOn), f's sub-owner, spends the architect's silence, tells nothing, and fails the
+// first two rows; an openRuns that keys the architect's fact on the run of its own acceptance, the
+// first task whose acceptance it owns, reads a's older run, past the bound, tells a's acceptance at
+// the first sweep, and fails the third row; an openRuns that keys the architect's fact on the
+// newest open run of any task, parts included, reads f1's newer run, within the bound, mints no
+// fact, and fails the second row; and an openRuns that keys a sub-owner's fact on the issue's
+// newest open run reads top's newer run, within the bound, mints no fact, and fails the last row.
+func TestAnOwnersSilenceIsToldItsOwnAcceptanceBesideAnotherTasksAcceptance(t *testing.T) {
 	t.Parallel()
+	subOwnerOfF := agentClaimToken(t, ownerRoot(phase.Accepting, "needs_review").Key, planwords.SubOwnerAgent("f"))
 	for _, tc := range []struct {
 		name string
-		// partStarted is how long before the sweep f1's run started, beside top's two hours.
-		partStarted time.Duration
+		// twoTasks seeds the plan of the tasks a and b of the top level, and else that of f1 and top.
+		twoTasks bool
+		// later is the task whose run started later, "" for none.
+		later string
+		// subOwner sweeps f's sub-owner's claim, and else the architect's.
+		subOwner bool
+		// told is each owner-step the sweep queues, as ownerStepsTold reads it; past, where it is
+		// not nil, is each one the outbox holds after a second sweep past the later run's bound.
+		told, past []string
 	}{
-		{name: "both runs started together", partStarted: 2 * time.Hour},
-		{name: "the part's run started later, within the bound", partStarted: 10 * time.Minute},
+		{name: "both runs started together", told: []string{"top to "}},
+		{name: "the part's run started later, within the bound", later: "f1", told: []string{"top to "}},
+		{name: "two tasks of the top level, b's run started later, within the bound", twoTasks: true, later: "b", past: []string{"a to "}},
+		{name: "f's sub-owner, top's run started later, within the bound", later: "top", subOwner: true,
+			told: []string{"f1 to " + string(subOwnerOfF)}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			base := time.Now().UTC().Truncate(time.Second)
 			stepped := base.Add(-3 * time.Hour)
-			r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour), parts: true})
-			r.exec(`update step_starts set started_at = $1 where issue = $2 and task = 'f1'`, base.Add(-tc.partStarted), r.issue.Key)
-			r.sweep(base, stepped)
-			if told := r.ownerStepsTold(); !slices.Equal(told, []string{"top to "}) {
-				t.Fatalf("the pass over the silent architect told the owner-steps %q, want top's alone, naming no claim", told)
+			r := newOwnerRig(t, ownerAt{state: supervise.StateIdle, stepped: stepped, started: base.Add(-2 * time.Hour), parts: !tc.twoTasks,
+				twoTasks: tc.twoTasks})
+			if tc.later != "" {
+				r.exec(`update step_starts set started_at = $1 where issue = $2 and task = $3`, base.Add(-10*time.Minute), r.issue.Key, tc.later)
+			}
+			owner := r.idleOwner(r.token, claim.RoleArchitect, stepped)
+			if tc.subOwner {
+				owner = r.idleOwner(r.subOwner, claim.RoleSubOwner, stepped)
+			}
+			r.sweepOver(owner, base)
+			if told := r.ownerStepsTold(); !slices.Equal(told, tc.told) {
+				t.Fatalf("the pass over the silent %s told the owner-steps %q, want %q", owner.Role, told, tc.told)
+			}
+			if tc.past == nil {
+				return
+			}
+			r.sweepOver(owner, base.Add(ownerBound))
+			if told := r.ownerStepsTold(); !slices.Equal(told, tc.past) {
+				t.Fatalf("the pass over the silent %s past the bound of %s's run told the owner-steps %q, want %q", owner.Role, tc.later, told, tc.past)
 			}
 		})
 	}
@@ -783,10 +830,10 @@ func (r *acceptanceRig) count(kind record.OutboxKind, key, value string) int {
 //
 // No row tells top's acceptance, the architect's, and no ready queues a catch-up.
 //
-// The controls: a sub-owner's ready that is told nothing more, as at 5c1be743, fails the first two
-// rows; one that reads no mark fails the third; one that tells each owner's acceptance, or the
-// issue's own architect's, tells top's too and fails every row; and one that queues the
-// architect's catch-up fails every row.
+// The controls: a ready that returns after the conflict replay for a sub-owner, and so tells it
+// nothing more, fails the first two rows; one that reads no mark fails the third; one that tells
+// each owner's acceptance, or the issue's own architect's, tells top's too and fails every row; and
+// one that queues the architect's catch-up fails every row.
 func TestASubOwnersReadyInASessionNotToldIsToldItsOwnAcceptance(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)
@@ -839,9 +886,9 @@ func TestASubOwnersReadyInASessionNotToldIsToldItsOwnAcceptance(t *testing.T) {
 // ready of the sub-owner's next launch, which resumes the session told, is then told f1's
 // acceptance once.
 //
-// The controls: a claimFailed that forgets the mark of an architect's failure alone, as at
-// 5c1be743, keeps f1's mark and fails; one that forgets the issue's own architect's acceptance
-// for the sub-owner's failure clears top's mark and keeps f1's, and fails.
+// The controls: a claimFailed that forgets the told mark only for an architect's failure, and none
+// for a sub-owner's, keeps f1's mark and fails; one that forgets the issue's own architect's
+// acceptance for the sub-owner's failure clears top's mark and keeps f1's, and fails.
 func TestASubOwnersFailureForgetsWhomItsOwnAcceptanceReached(t *testing.T) {
 	t.Parallel()
 	base := time.Now().UTC().Truncate(time.Second)

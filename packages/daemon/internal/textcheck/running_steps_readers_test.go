@@ -197,7 +197,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 	// (HeldNotice's To).
 	{file: "internal/workflow/plan_stop.go", fn: "heldStep"}: {calls: 1, tests: []string{
 		"TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn", "TestACarriedRootResumesFromTheApprovedHeadAndTheHold",
-		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks", "TestACarriedRootsHoldIsToldToTheOwnerOfItsHeldTask"}},
+		"TestARestartNamingAClaimRestartsNoStepAnotherClaimWorks"}},
 	// The suspended owner of each running step at the boot, the worker of each open step on its own
 	// task's scope and row (OpenStepWorkers), one per claim, never per role.
 	{file: "internal/workflow/resume.go", fn: "Engine.suspendedPhaseOwners"}: {calls: 1, tests: []string{
