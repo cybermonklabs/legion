@@ -71,6 +71,41 @@ export const AGENT_STREAM_LIMITS = {
 
 export const AGENT_STREAM_TRUNCATION_SUFFIX = "\n… truncated";
 
+/** Sequence for a transcript-only copy, so it never replaces a live or replayed copy. */
+export const AGENT_STREAM_TRANSCRIPT_SEQ = 1;
+
+/** A SHA-256 digest encoded as unpadded base64url, including zero padding bits. */
+export const AGENT_STREAM_HISTORY_TIE_PATTERN = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+
+export function isAgentStreamHistoryTie(value: unknown): value is string {
+  return typeof value === "string" && AGENT_STREAM_HISTORY_TIE_PATTERN.test(value);
+}
+
+interface AgentStreamHistoryPosition {
+  readonly at: number;
+  readonly historyTie?: string;
+}
+
+function wireHistoryTie(position: AgentStreamHistoryPosition): string | undefined {
+  return position.historyTie;
+}
+
+/** Compare times, then ties bytewise. At the same time, positions without a tie come last.
+ *  A caller can break any remaining equality using its own sequence or identity rules. */
+export function compareAgentStreamHistoryPosition<T extends AgentStreamHistoryPosition>(
+  left: T,
+  right: T,
+  tieOf: (position: T) => string | undefined = wireHistoryTie
+): number {
+  if (left.at !== right.at) return left.at - right.at;
+  const leftTie = tieOf(left);
+  const rightTie = tieOf(right);
+  if (leftTie === rightTie) return 0;
+  if (leftTie === undefined) return 1;
+  if (rightTie === undefined || leftTie < rightTie) return -1;
+  return 1;
+}
+
 export type AgentStreamPart =
   | { readonly type: "text"; readonly text: string }
   | { readonly type: "reasoning"; readonly text: string }
@@ -138,13 +173,21 @@ export interface AgentStreamMessage {
   /** `e:` is reserved for runtime events. Pi Envoy cards use `c<timestamp>:<card>`. */
   readonly id: string;
   readonly role: "user" | "assistant";
-  /** The host's own timestamp for the message, in epoch milliseconds. */
+  /**
+   * The host's timestamp, in epoch milliseconds. Publishers that place a queued user message
+   * after newer turns can report that conversation position here; `sortAt`, when present,
+   * separates the journal position from the displayed time.
+   */
   readonly at: number;
   /** When the journal's order differs from the host timestamps, use this time to sort, not draw. */
   readonly sortAt?: number;
   /** The publisher's position for equal sort times. Older version-1 publishers omit it.
    *  Unlike `seq`, this is not a freshness counter. */
   readonly order?: number;
+  /** Optional history tie-breaker in `AGENT_STREAM_HISTORY_TIE_PATTERN` format, compared bytewise
+   *  at the same position. Readers ignore absent or unrecognized ties, not the enclosing frame.
+   *  The tie does not change the message's identity. */
+  readonly historyTie?: string;
   /** A runtime event's first text part is its source heading (`<origin>:`); later parts carry the
    *  body. A Pi Envoy card puts `Envoy message:` or `Envoy message from <sender>:` at the start of
    *  its first text part, then a blank line and the body. */
@@ -241,6 +284,29 @@ export interface AgentStreamSettingsUnreported {
 
 export type AgentStreamSettings = AgentStreamSettingsReported | AgentStreamSettingsUnreported;
 
+/** Announces the active chain on the frames subject, including when the chain is empty.
+ *  `id` is stable across publisher restarts. `seq` orders announcements, not identities. */
+export interface AgentStreamConversationFrame {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "conversation";
+  readonly seq: number;
+  readonly id: string;
+  /** This publisher observed a replacement rather than just taking up an existing chain. */
+  readonly changed?: true;
+}
+
+/**
+ * Sent only on the live frames subject, on the first arm of a transcript attachment or after
+ * keeping more records while unwatched. `seq` is the attachment's sequence or the last such
+ * record's sequence, not a transcript restore sequence. A new attachment can follow a process
+ * that left unpublished turns on disk. The viewer can ask for a bounded replay and page from it.
+ */
+export interface AgentStreamReplayNeededFrame {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "replay-needed";
+  readonly seq: number;
+}
+
 /**
  * The latest turn state for this session. The session sends it at start, at each turn's start and
  * end, and when its stop ability changes. The frame opens the replay's tail, before settings,
@@ -260,13 +326,15 @@ export type AgentStreamTurnFrame = {
   );
 
 /**
- * One frame. `seq` is the session's own monotonic counter, monotonic across the session's
- * processes too: a session relaunched with `--resume` numbers its frames above every frame the
- * earlier process sent, so a page held open across the relaunch keeps applying them. The publisher
- * seeds it from its clock (milliseconds × 1,000), so that holds while a process averages under
+ * A conversation or state frame. Live and replay frames use the session's own `seq` counter,
+ * monotonic across the session's processes too: a session relaunched with `--resume` numbers its
+ * frames above what the page already applied. The publisher seeds it from its clock
+ * (milliseconds × 1,000), so that holds while a process averages under
  * 1,000 frames a millisecond and the clock does not run back across a relaunch. Frames for one
  * message arrive in any order the host's concurrent handlers produce them, so a viewer applies a
  * frame only when its `seq` beats the one it already holds for that id.
+ * A history page may use a lower sequence for a transcript-only copy, which must not replace
+ * the version already held by a viewer.
  * Output frames can also carry epoch milliseconds for live timing: the session's `publishedAt`
  * and Dispatch's `relayedAt`. Neither changes the message's own `at` or how frames are applied.
  */
@@ -298,6 +366,7 @@ export type AgentStreamFrame =
       readonly kind: "conversation-cleared";
       readonly seq: number;
     }
+  | AgentStreamConversationFrame
   | AgentStreamTurnFrame
   | AgentStreamSettings
   /**
@@ -375,6 +444,34 @@ export type AgentStreamFrame =
 export interface AgentStreamControlMessage {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly type: "replay" | "watch";
+}
+
+export const AGENT_STREAM_HISTORY_PROBE = "probe" as const;
+export const AGENT_STREAM_HISTORY_CURSOR_BYTES = 256;
+
+/** A page request on the control subject. It needs a reply subject and does not arm a viewer. */
+export interface AgentStreamHistoryRequest {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly type: "history";
+  readonly before: string;
+}
+
+const historyCursorEncoder = new TextEncoder();
+
+export function parseAgentStreamHistoryRequest(value: unknown): AgentStreamHistoryRequest | null {
+  if (!isWireObject(value)) return null;
+  const { v, type, before } = value;
+  if (
+    v !== AGENT_STREAM_PROTOCOL ||
+    type !== "history" ||
+    typeof before !== "string" ||
+    before.length === 0 ||
+    before.length > AGENT_STREAM_HISTORY_CURSOR_BYTES ||
+    historyCursorEncoder.encode(before).length > AGENT_STREAM_HISTORY_CURSOR_BYTES
+  ) {
+    return null;
+  }
+  return { v, type, before };
 }
 
 /** A stop request on the control subject. It needs a reply subject and does not arm a viewer. */
@@ -492,6 +589,22 @@ export interface AgentStreamReplay {
   readonly v: typeof AGENT_STREAM_PROTOCOL;
   readonly session_id: string;
   readonly frames: readonly AgentStreamFrame[];
+  /** The active chain on this route. Older publishers omit it and their replays still merge. */
+  readonly conversation?: AgentStreamConversationFrame;
+  /** Omitted without a history source, null at the start, or a cursor for an older page. */
+  readonly earlier?: string | null;
+  /** Covers any queued `replay-needed` notice through this sequence, even if some turns need a page. */
+  readonly unwatchedThrough?: number;
+}
+
+/** A session's answer on the request's reply subject, strictly before `before`, oldest first. */
+export interface AgentStreamHistoryPage {
+  readonly v: typeof AGENT_STREAM_PROTOCOL;
+  readonly kind: "history";
+  readonly session_id: string;
+  readonly frames: readonly AgentStreamFrame[];
+  /** Omitted when there is nothing older to request. */
+  readonly earlier?: string;
 }
 
 /**

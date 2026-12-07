@@ -1,4 +1,5 @@
 import type { AgentConversationMessage, MessageWithTrees } from "@legion/contracts";
+import { compareAgentStreamHistoryPosition } from "@legion/contracts/agent-stream";
 import { type RefObject, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import type { CreateAgentMessageInput } from "../../api/types";
@@ -350,11 +351,14 @@ interface PlacedTranscript {
 const messageTime = (message: TranscriptMessage): number =>
   message.stream?.at ?? message.createdAt?.getTime() ?? 0;
 
-/** Arrival against a Send: the sort time, the publisher's position, then the first snapshot's
- *  sequence, which a later snapshot of the same turn keeps. */
+/** Arrival against a Send: sort time, publisher position, history tie, then the first snapshot's
+ * sequence, which a later snapshot of the same turn keeps. */
 function compareStream(left: StreamPosition, right: StreamPosition): number {
   return (
-    left.at - right.at || (left.order ?? 0) - (right.order ?? 0) || left.sequence - right.sequence
+    left.at - right.at ||
+    (left.order ?? 0) - (right.order ?? 0) ||
+    compareAgentStreamHistoryPosition(left, right) ||
+    left.sequence - right.sequence
   );
 }
 
@@ -509,6 +513,7 @@ export function placeSendRows(
     return (
       left.at - right.at ||
       (left.order ?? 0) - (right.order ?? 0) ||
+      compareAgentStreamHistoryPosition(left, right) ||
       left.id.localeCompare(right.id)
     );
   }

@@ -381,7 +381,7 @@ function publicText(type: string, attachment: Record<string, unknown>, text: str
 }
 
 /** Project only main-loop events whose conversation record is not supplied by the mod. */
-function readEvent(
+export function readClaudeTranscriptEvent(
   row: Record<string, unknown>,
   id: string,
   timestamp: number,
@@ -579,7 +579,7 @@ export function followClaudeTranscriptEvents(
           if (compaction !== undefined && row["parentUuid"] === compaction.event.id) {
             finishCompaction()
           }
-          const event = readEvent(row, id, timestamp)
+          const event = readClaudeTranscriptEvent(row, id, timestamp)
           if (event !== undefined) emit({ event, position })
         },
         {

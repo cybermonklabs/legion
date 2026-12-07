@@ -6,6 +6,8 @@ import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WATCH_TTL_MS,
   type AgentStreamFrame,
+  type AgentStreamReplayNeededFrame,
+  agentStreamFramesSubject,
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts";
 import { renderInbound } from "@legion/envoy-client/delivery";
@@ -28,17 +30,19 @@ function timed(interval: number): AgentStreamContextTiming {
 
 const SUBJECT = "agentstream.s1.frames";
 
+type LiveFrame = AgentStreamFrame | AgentStreamReplayNeededFrame;
+
 /** The sequence number a `harness()` publisher counts on from: its clock's milliseconds at
  *  construction, a thousand to each. */
 const SEQ_START = 1_000 * 1_000;
 
 function harness(startAt = 1_000) {
-  const published: AgentStreamFrame[] = [];
+  const published: LiveFrame[] = [];
   let clock = startAt;
   const publisher = new AgentStreamPublisher({
     now: () => clock,
     publish: (_subject, payload) => {
-      published.push(JSON.parse(payload) as AgentStreamFrame);
+      published.push(JSON.parse(payload) as LiveFrame);
     },
   });
   return {
@@ -51,7 +55,7 @@ function harness(startAt = 1_000) {
 }
 
 /** Live frames as a replay serves them: only a live send carries `publishedAt`. */
-function unstamped(frames: readonly AgentStreamFrame[]): AgentStreamFrame[] {
+function unstamped(frames: readonly LiveFrame[]): LiveFrame[] {
   return frames.map((frame) => {
     if (frame.kind !== "message" && frame.kind !== "tool-result") return frame;
     const { publishedAt: _publishedAt, ...rest } = frame;
@@ -125,7 +129,9 @@ describe("AgentStreamPublisher", () => {
       SEQ_START + 1,
       SEQ_START + 1,
     ]);
-    expect(publisher.replay("s1").frames).toEqual(unstamped([published[3], published[1]]));
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(
+      unstamped([published[3], published[1]])
+    );
 
     const resumed = harness();
     resumed.publisher.record(SUBJECT, assistant(50, []), true);
@@ -149,7 +155,7 @@ describe("AgentStreamPublisher", () => {
     // The host can now prune its journal copy without changing the settled snapshot.
     publisher.record(SUBJECT, assistant(50, []), false);
     expect(published.map(textOf)).toEqual(["The settled reply.", "A later prompt."]);
-    expect(publisher.replay("s1").frames).toEqual(unstamped(published));
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(unstamped(published));
   });
 
   for (const earlier of [40, 50]) {
@@ -177,7 +183,9 @@ describe("AgentStreamPublisher", () => {
       expect(corrected?.kind === "message" && corrected.message.sortAt).toBe(
         earlier === 50 ? undefined : 50
       );
-      expect(publisher.replay("s1").frames).toEqual(unstamped([published[1], corrected]));
+      expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(
+        unstamped([published[1], corrected])
+      );
     });
   }
 
@@ -216,29 +224,57 @@ describe("AgentStreamPublisher", () => {
     expect(published).toEqual([]);
     // Handing the ring to a caller is publishing too: one bare replay request must not draw
     // the conversation out of a session nobody has opened.
-    expect(publisher.replay("s1").frames).toEqual([]);
+    expect(publisher.replay("s1")).toEqual({ frames: [], session_id: "s1", v: 1 });
 
     // The ring kept filling while nobody watched, which is what lets the first viewer to open
     // this session see the turn it is already in.
     publisher.noteViewer();
+    const replay = publisher.replay("s1");
     expect(
-      publisher
-        .replay("s1")
-        .frames.map((frame) => (frame.kind === "message" ? frame.message.role : "tool"))
+      replay.frames.map((frame) => (frame.kind === "message" ? frame.message.role : "tool"))
     ).toEqual(["user", "assistant"]);
+    // Hosts without a history source keep the prior watch and replay behavior.
+    expect(replay).not.toHaveProperty("unwatchedThrough");
+    publisher.publishState(SUBJECT);
+    expect(published).toEqual([]);
   });
 
   test("the watch window expires, and a fresh viewer re-arms it", () => {
     const { advance, published, publisher } = harness();
+    publisher.attachHistory("s1", { read: () => undefined });
+    publisher.restore([assistant(5, [{ text: "native restore", type: "text" }])]);
+    publisher.record(agentStreamFramesSubject("other"), assistant(6, []), false);
     publisher.noteViewer();
+    publisher.publishState(SUBJECT);
+    expect(published).toEqual([{ kind: "replay-needed", seq: SEQ_START + 1, v: 1 }]);
+    // A restore or a write to another session did not advance the attachment's notice.
+    expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 1);
     publisher.record(SUBJECT, assistant(10, [{ text: "one", type: "text" }]), false);
-    advance(60_000);
+    advance(AGENT_STREAM_WATCH_TTL_MS);
     publisher.record(SUBJECT, assistant(20, [{ text: "two", type: "text" }]), false);
-    expect(published).toHaveLength(1);
+    publisher.record(SUBJECT, assistant(25, [{ text: "also unwatched", type: "text" }]), false);
+    expect(published).toHaveLength(2);
+    expect(publisher.replay("s1")).toEqual({ frames: [], session_id: "s1", v: 1 });
 
     publisher.noteViewer();
+    expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 6);
+    // The same watch can accompany an explicit replay; its queued notice carries no turn bodies.
+    publisher.publishState(SUBJECT);
+    publisher.publishState(SUBJECT);
+    expect(published.slice(2)).toEqual([{ kind: "replay-needed", seq: SEQ_START + 6, v: 1 }]);
     publisher.record(SUBJECT, assistant(30, [{ text: "three", type: "text" }]), false);
-    expect(published).toHaveLength(2);
+    expect(published.map(({ kind }) => kind)).toEqual([
+      "replay-needed",
+      "message",
+      "replay-needed",
+      "message",
+    ]);
+    expect(publisher.replay("s1").unwatchedThrough).toBe(published[2]?.seq);
+
+    advance(AGENT_STREAM_WATCH_TTL_MS);
+    publisher.noteViewer();
+    publisher.publishState(SUBJECT);
+    expect(published).toHaveLength(4);
   });
 
   test("token deltas coalesce, and the settled message is always published", () => {
@@ -555,7 +591,7 @@ describe("the session's turn state", () => {
     expect(published).toEqual([
       { ...idle, kind: "turn", seq: SEQ_START + 2, v: AGENT_STREAM_PROTOCOL },
     ]);
-    expect(publisher.replay("s1").frames).toEqual(published);
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(published);
 
     const changed = { ...idle, reason: "This session cannot stop turns." };
     publisher.setTurn(SUBJECT, changed);
@@ -566,7 +602,7 @@ describe("the session's turn state", () => {
       seq: SEQ_START + 3,
       v: AGENT_STREAM_PROTOCOL,
     });
-    expect(publisher.replay("s1").frames).toEqual(published.slice(1));
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(published.slice(1));
   });
 
   test("a turn state equal to the slot publishes nothing", () => {
@@ -575,7 +611,7 @@ describe("the session's turn state", () => {
     publisher.setTurn(SUBJECT, running);
     publisher.setTurn(SUBJECT, { turnId: running.turnId, stoppable: true, running: true });
     expect(published).toHaveLength(1);
-    expect(publisher.replay("s1").frames).toEqual(published);
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(published);
 
     publisher.setTurn(SUBJECT, { ...running, turnId: "turn-2" });
     expect(published).toHaveLength(2);
@@ -658,7 +694,7 @@ describe("the session's turn state", () => {
 
     publisher.setTurn(SUBJECT, running);
     expect(published.map((frame) => frame.seq)).toEqual([SEQ_START + 1, SEQ_START + 2]);
-    expect(publisher.replay("s2").frames).toEqual(published.slice(1));
+    expect<readonly LiveFrame[]>(publisher.replay("s2").frames).toEqual(published.slice(1));
   });
 });
 
@@ -1260,18 +1296,43 @@ describe("a message the host has settled", () => {
 });
 
 describe("the session this publisher serves", () => {
-  test("takes none of the previous session's conversation into the next one", () => {
-    const { publisher } = harness();
-    publisher.noteViewer();
-    publisher.record(SUBJECT, assistant(50, [{ text: "the old session", type: "text" }]), false);
-    expect(publisher.replay("s1").frames).toHaveLength(1);
+  test.each(["branch", "session"])(
+    "takes none of the previous conversation into a new %s",
+    (change) => {
+      const { published, publisher } = harness();
+      const history = { read: () => undefined };
+      publisher.attachHistory("s1", history);
+      publisher.record(SUBJECT, assistant(50, [{ text: "the old session", type: "text" }]), false);
+      publisher.noteViewer();
+      expect(publisher.replay("s1").frames).toHaveLength(1);
+      expect(publisher.replay("s1").unwatchedThrough).toBe(SEQ_START + 2);
 
-    // What `/new`, `/resume`, a fork or a tree navigation does to the extension instance.
-    publisher.reset();
-    expect(publisher.watched).toBe(false);
-    publisher.noteViewer();
-    expect(publisher.replay("s2").frames).toEqual([]);
-  });
+      if (change === "session") {
+        publisher.reset();
+        expect(publisher.watched).toBe(false);
+        publisher.noteViewer();
+      } else {
+        publisher.resetConversation();
+        expect(publisher.watched).toBe(true);
+      }
+      const next = change === "session" ? "s2" : "s1";
+      publisher.attachHistory(next, history);
+      publisher.publishState(agentStreamFramesSubject(next));
+      const notice: AgentStreamReplayNeededFrame = {
+        kind: "replay-needed",
+        seq: SEQ_START + 3,
+        v: 1,
+      };
+      expect(published).toEqual([notice]);
+      expect(publisher.replay(next)).toEqual({
+        earlier: null,
+        frames: [],
+        session_id: next,
+        unwatchedThrough: notice.seq,
+        v: 1,
+      });
+    }
+  );
 
   // A page held open while its session is relaunched with `--resume` keeps every frame the earlier
   // process sent, and keeps a later `settings` or `commands` frame only when its `seq` beats the one
@@ -1371,7 +1432,7 @@ function user(timestamp: number, text: string) {
   return { content: [{ text, type: "text" }], role: "user", timestamp };
 }
 
-function dispatchIds(frames: readonly AgentStreamFrame[]): (string | undefined)[] {
+function dispatchIds(frames: readonly LiveFrame[]): (string | undefined)[] {
   return frames.map((frame) =>
     frame.kind === "message" ? frame.message.dispatchMessageId : undefined
   );
@@ -1575,7 +1636,7 @@ function card(timestamp: number, content: unknown, details: object = {}, display
 }
 
 /** The text of a message frame's parts, joined. */
-function textOf(frame: AgentStreamFrame | undefined): string | undefined {
+function textOf(frame: LiveFrame | undefined): string | undefined {
   if (frame?.kind !== "message") return undefined;
   return frame.message.parts.map((part) => (part.type === "text" ? part.text : "")).join("");
 }
@@ -1621,7 +1682,7 @@ describe("an Envoy card the session displays", () => {
     publisher.noteViewer();
     publisher.record(SUBJECT, card(20, rendered({ payload: words })), false);
     expect(textOf(published[0])).toBe(`Envoy message from agent:\n\n${words}`);
-    expect(publisher.replay("s1").frames).toEqual(unstamped(published));
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(unstamped(published));
   });
 
   test("names the agent that sent it, and a short message's words from its summary", () => {
@@ -1819,7 +1880,7 @@ describe("an Envoy card the session displays", () => {
     ]) {
       expect(serialized).not.toContain(privateValue);
     }
-    expect(publisher.replay("s1").frames).toEqual(unstamped(published));
+    expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(unstamped(published));
   });
 });
 
@@ -1855,11 +1916,11 @@ test("keeps a 109,033-character native event body whole live and on restored rep
       }),
     }),
   ]);
-  expect(publisher.replay("s1").frames).toEqual(unstamped(published));
+  expect<readonly LiveFrame[]>(publisher.replay("s1").frames).toEqual(unstamped(published));
   const restored = harness().publisher;
   restored.restore([event]);
   restored.noteViewer();
-  expect(restored.replay("s1").frames).toEqual(unstamped(published));
+  expect<readonly LiveFrame[]>(restored.replay("s1").frames).toEqual(unstamped(published));
 });
 
 test("caps native events only at the serialized replay byte limit", () => {
@@ -1883,7 +1944,7 @@ test("caps native events only at the serialized replay byte limit", () => {
       false
     );
     const { frames } = publisher.replay("s1");
-    expect(frames).toEqual(unstamped(published));
+    expect<readonly LiveFrame[]>(frames).toEqual(unstamped(published));
     const frame = frames[0];
     if (frame?.kind !== "message") throw new Error("no native event frame");
     return frame;
@@ -2250,4 +2311,61 @@ describe("a session this process takes up with turns already in its transcript",
     expect(resumed.publisher.replay("s1")).toEqual(fresh.publisher.replay("s1"));
     expect(resumed.published).toEqual(fresh.published);
   });
+});
+
+test("journal event positions and displayed times survive an earlier history page", async () => {
+  const messages = Array.from({ length: AGENT_STREAM_LIMITS.historyMessages + 5 }, (_, index) => ({
+    role: "event",
+    id: `journal-${index}`,
+    origin: "Oh My Pi",
+    timestamp: 100 - index,
+    content: `event ${index}`,
+  }));
+  const publisher = new AgentStreamPublisher({
+    now: () => 1_000,
+    journalOrder: true,
+    publish: () => undefined,
+  });
+  publisher.replaceConversation(SUBJECT);
+  publisher.attachHistory("s1", {
+    read: () => ({
+      messages,
+      withMessageBodies: (use) => use(async (message) => message),
+    }),
+  });
+  publisher.restore(messages);
+  publisher.noteViewer();
+  const replay = publisher.replay("s1");
+  if (typeof replay.earlier !== "string") throw new Error("Expected an earlier page");
+  const earlier = await publisher.history("s1", replay.earlier);
+  const shown = [...(earlier?.frames ?? []), ...replay.frames].flatMap((frame) =>
+    frame.kind === "message" ? [frame.message] : []
+  );
+  expect(shown.map(({ id }) => id)).toEqual(messages.map(({ id }) => `e:${id}`));
+  expect(shown.map(({ at }) => at)).toEqual(messages.map(({ timestamp }) => timestamp));
+  expect(shown.every((message) => (message.sortAt ?? message.at) === 100)).toBe(true);
+  expect(earlier?.earlier).toBeUndefined();
+  expect(
+    earlier?.frames.every(
+      (frame) =>
+        (frame.kind !== "message" && frame.kind !== "tool-result") ||
+        frame.conversationSeq === undefined
+    )
+  ).toBe(true);
+});
+
+test("a full journal walk after compaction restores sort time without changing display time", () => {
+  const before = { role: "event", id: "before-cut", origin: "Oh My Pi", timestamp: 100 };
+  const after = { role: "event", id: "after-cut", origin: "Oh My Pi", timestamp: 50 };
+  const publisher = new AgentStreamPublisher({
+    now: () => 1_000,
+    journalOrder: true,
+    publish: () => undefined,
+  });
+  publisher.attachHistory("s1", { read: () => undefined }, () => true);
+  publisher.restore([after], undefined, () => [before, after]);
+  publisher.noteViewer();
+  const frame = publisher.replay("s1").frames[0];
+  expect(frame?.kind === "message" && frame.message.at).toBe(50);
+  expect(frame?.kind === "message" && frame.message.sortAt).toBe(100);
 });

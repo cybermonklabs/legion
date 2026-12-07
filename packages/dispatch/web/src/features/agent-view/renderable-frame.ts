@@ -5,6 +5,7 @@
 import type { AgentStreamCommand, AgentStreamFrame } from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_TRUNCATION_SUFFIX,
   isAgentStreamTurnFrame,
   isTypableCommandName,
@@ -86,11 +87,13 @@ function isSettings(frame: Record<string, unknown>): boolean {
  * throw takes the whole page to the route's error screen — on every load, because the session's
  * ring serves the same frame again. A frame that does not check out is dropped instead.
  */
-export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
+export function isRenderableFrame(
+  value: unknown
+): value is Exclude<AgentStreamFrame, { kind: "conversation" }> {
   if (typeof value !== "object" || value === null) return false;
   // Read as the frame it claims to be; every field below is checked before anything trusts it.
   const frame = value as AgentStreamFrame;
-  if (frame.v !== 1 || typeof frame.seq !== "number") return false;
+  if (frame.v !== AGENT_STREAM_PROTOCOL || typeof frame.seq !== "number") return false;
   if (frame.kind === "conversation-cleared") return Number.isSafeInteger(frame.seq);
   if (
     (frame.kind === "message" || frame.kind === "tool-result") &&
@@ -144,7 +147,7 @@ export function isRenderableFrame(value: unknown): value is AgentStreamFrame {
   if (frame.kind !== "message") return false;
   const { message } = frame;
   if (message === undefined || message === null) return false;
-  if (typeof message.id !== "string" || typeof message.at !== "number") return false;
+  if (typeof message.id !== "string" || !Number.isFinite(message.at)) return false;
   if (message.sortAt !== undefined && !Number.isFinite(message.sortAt)) return false;
   if (message.order !== undefined && !Number.isSafeInteger(message.order)) return false;
   if (message.role !== "user" && message.role !== "assistant") return false;

@@ -35,6 +35,7 @@ import {
   CLAUDE_EFFORT_LEVELS,
   CLAUDE_THINKING_HIDDEN,
   type ClaudeAgentStream,
+  type ClaudeRowIdentity,
   claudeAgentStreamCommands,
   createClaudeAgentStream,
 } from "../src/agent-stream-claude"
@@ -73,6 +74,7 @@ interface HarnessOptions {
   readonly runsCommandRow?: (row: string) => boolean
   readonly runsUnreadPrompt?: (row: string) => boolean
   readonly appendedRow?: (row: string) => boolean
+  readonly noteRow?: (row: ClaudeRowIdentity) => void
 }
 
 /** A publisher a viewer is already watching, with a clock the test moves itself: a real one would
@@ -90,6 +92,7 @@ function harness(options: HarnessOptions = {}): Harness {
     now,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
+    ...(options.noteRow === undefined ? {} : { noteRow: options.noteRow }),
     ...(options.appendedRow === undefined ? {} : { appendedRow: options.appendedRow }),
     ...(options.runsCommandRow === undefined ? {} : { runsCommandRow: options.runsCommandRow }),
     ...(options.runsUnreadPrompt === undefined
@@ -370,7 +373,9 @@ test("terminal, composer, and plugin asUser prompts in a Legion pane remain pers
 })
 
 test("a person's message shows as their own, and the prompt pointing at a row it left shows nothing", () => {
+  const annotations: ClaudeRowIdentity[] = []
   const live = harness({
+    noteRow: (row) => void annotations.push(row),
     // The session claims the row of the prompt it submitted at the row that turn never read
     // (`../src/mod-session`, `runsUnreadPrompt`), which is how this view knows the row from a
     // person's own prompt.
@@ -407,6 +412,11 @@ test("a person's message shows as their own, and the prompt pointing at a row it
   // Tagged with the Dispatch message it is, so the page shows it once rather than beside the
   // copy Dispatch stored.
   expect(kept[0]?.dispatchMessageId).toBe("msg-7")
+  expect(annotations).toMatchObject([
+    { uuid: "row-sent", visible: true },
+    { uuid: "row-nudge", visible: false },
+    { uuid: "row-as-user", visible: true },
+  ])
 })
 
 // An Envoy card reaches the conversation in one of two shapes, and the view draws each of them
@@ -1858,7 +1868,8 @@ test("a thinking block with text publishes the text", () => {
 
 test("a real 2.1.310 turn replays as the prompt, three steps and two tool results", async () => {
   const recorded = await fixture("claude-2.1.310-turn")
-  const live = harness()
+  const annotations: ClaudeRowIdentity[] = []
+  const live = harness({ noteRow: (row) => void annotations.push(row) })
   for (const event of recorded.events) {
     live.feed(event)
     live.tick(1)
@@ -1866,14 +1877,20 @@ test("a real 2.1.310 turn replays as the prompt, three steps and two tool result
   const replay = live.replay()
   const kept = messages(replay)
 
-  // The prompt, then one assistant message per step of the turn. The three `response` rows the
-  // session also appended added nothing.
+  // The prompt, then one assistant message per step. Each response block annotates the
+  // step that was streaming when it arrived, without publishing a separate message.
   expect(kept.map((message) => message.role)).toEqual([
     "user",
     "assistant",
     "assistant",
     "assistant",
   ])
+  const steps = annotations.flatMap(({ stepId }) => (stepId === undefined ? [] : [stepId]))
+  const [, first, second, third] = kept
+  if (first === undefined || second === undefined || third === undefined) {
+    throw new Error("Expected three assistant steps")
+  }
+  expect(steps).toEqual([first.id, first.id, second.id, third.id, third.id])
   expect(textOf(kept[0] as AgentStreamMessage)).toContain("is 391 prime?")
   expect(textOf(kept[3] as AgentStreamMessage)).toBe(
     "No, 391 is not prime, because it equals 17 × 23.",
