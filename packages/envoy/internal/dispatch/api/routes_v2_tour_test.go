@@ -191,12 +191,18 @@ func tourSteps() []tourStep {
 //     naming each read's ETag in If-None-Match (requireConditionalReads): a JSON answer carries a
 //     strong ETag and Cache-Control: private, no-cache, or its route's own, and answers 304 with no
 //     body to its own tag, and a row that names NoETag carries no ETag.
+//
+// Each subtest runs beside the others, on a tour of its own (newRouteTour) with steps of its own
+// (tourSteps): unknown-keys fingerprints the whole database around each write step and replays
+// counts the whole event log, so a write a subtest beside them made on a shared tour would read
+// as the step's own.
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
-	tour := newRouteTour(t)
-	steps := tourSteps()
 
 	t.Run("every-route-has-a-step", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		stepped := map[string]bool{}
 		for _, step := range steps {
 			stepped[step.route()] = true
@@ -215,6 +221,9 @@ func TestV2RouteTour(t *testing.T) {
 	})
 
 	t.Run("contract", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		contract := newTourContract(t)
 		recorded := map[string]bool{}
 		for _, step := range steps {
@@ -242,6 +251,9 @@ func TestV2RouteTour(t *testing.T) {
 	})
 
 	t.Run("unknown-keys", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		for _, step := range steps {
 			t.Run(step.name(), func(t *testing.T) {
 				route := tour.stepRoute(t, step)
@@ -271,6 +283,9 @@ func TestV2RouteTour(t *testing.T) {
 	// caller with no credential, so neither makes a subtest below: a skipped subtest reads as a pass
 	// and fails the skip counter (scripts/database-skips.sh).
 	t.Run("undeclared-members", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
 				continue
@@ -297,6 +312,9 @@ func TestV2RouteTour(t *testing.T) {
 	})
 
 	t.Run("missing-objects", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		for _, step := range steps {
 			for _, missing := range step.Missing {
 				t.Run(step.name()+" "+missing.Param, func(t *testing.T) {
@@ -322,6 +340,9 @@ func TestV2RouteTour(t *testing.T) {
 	})
 
 	t.Run("unauthenticated", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		for _, step := range steps {
 			if tour.stepRoute(t, step).Auth == authPublic {
 				continue
@@ -340,6 +361,9 @@ func TestV2RouteTour(t *testing.T) {
 	})
 
 	t.Run("replays", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		for _, step := range steps {
 			route := tour.stepRoute(t, step)
 			// A route that does not accept an Idempotency-Key has no replay to check.
@@ -383,6 +407,9 @@ func TestV2RouteTour(t *testing.T) {
 	// A step whose answer is no JSON gets its line and no assertion, since the layer tags only
 	// JSON; it never skips, which the skip counter would fail (scripts/database-skips.sh).
 	t.Run("conditional-reads", func(t *testing.T) {
+		t.Parallel()
+		tour := newRouteTour(t)
+		steps := tourSteps()
 		held := 0
 		for _, step := range steps {
 			if step.Method != http.MethodGet || step.Status != http.StatusOK {
