@@ -39,7 +39,8 @@ import (
 const sharedReviewLiveIssue = "REVIEW-1"
 
 // sharedReviewLiveWait bounds each of the driver's waits on the script: for the commits it makes as
-// the implementer, and for the moved head it makes once its reads at the first head are done.
+// the implementer, for the moved head it makes once its reads at the first head are done, and for
+// the end of its reads at the moved head.
 const sharedReviewLiveWait = 30 * time.Minute
 
 // TestSharedReviewerInKindLive writes the proof's legion.yaml and launches the root architect of
@@ -50,14 +51,17 @@ const sharedReviewLiveWait = 30 * time.Minute
 // (runtime.SpawnSpec's ReviewHead and ReviewBase), and writes `<namespace>/<pod> <base> <head>` to
 // LEGION_E2E_RESULT. It then waits for the script to write the moved head to LEGION_E2E_MOVED,
 // launches the reviewer's next generation at it, which stops the first, and writes
-// `<namespace>/<pod> <base> <moved head>` to LEGION_E2E_RELAUNCHED. Each file is written whole
-// and renamed into place.
+// `<namespace>/<pod> <base> <moved head>` to LEGION_E2E_RELAUNCHED. Last it waits for the script to
+// write LEGION_E2E_DONE once its reads at the moved head are done: a role's shim starts its agent
+// only once this process's worker stream acknowledges its hello, and the stream ends with this
+// test, so the driver serves it through every read the script makes in the pod. Each file is
+// written whole and renamed into place.
 func TestSharedReviewerInKindLive(t *testing.T) {
 	// Not parallel: it gives the process back the operator's own environment, as t.Setenv does (fixtureenv.Live).
 	fixtureenv.Live(t)
 	env := map[string]string{}
 	for _, name := range []string{"LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT", "LEGION_E2E_IMAGE", "LEGION_E2E_STREAM_HOST", "LEGION_E2E_WORK",
-		"LEGION_E2E_POD", "LEGION_E2E_COMMITS", "LEGION_E2E_RESULT", "LEGION_E2E_MOVED", "LEGION_E2E_RELAUNCHED"} {
+		"LEGION_E2E_POD", "LEGION_E2E_COMMITS", "LEGION_E2E_RESULT", "LEGION_E2E_MOVED", "LEGION_E2E_RELAUNCHED", "LEGION_E2E_DONE"} {
 		if env[name] = os.Getenv(name); env[name] == "" {
 			t.Fatalf("%s is unset; scripts/e2e/shared-review-kind.sh sets it", name)
 		}
@@ -101,6 +105,7 @@ func TestSharedReviewerInKindLive(t *testing.T) {
 	}
 	roots.launchInPod(pod, claim.RoleReviewer, 2, moved, base)
 	writeSharedReviewLiveFile(t, env["LEGION_E2E_RELAUNCHED"], where+" "+base+" "+moved)
+	awaitSharedReviewLiveFile(ctx, t, env["LEGION_E2E_DONE"], "the end of its reads as the reviewer at "+moved)
 }
 
 // launchInPod launches generation of role for the issue whose root made pod, through the runtime's

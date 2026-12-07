@@ -565,9 +565,13 @@ hand_to_driver() {
 # await_reviewer HEAD waits, three minutes at most, until the reviewer's agent runs told HEAD:
 # a launch returns once its start is sent, and the role's init prepares the review's objects before
 # it starts the agent; a generation's start stops the one before it, whose init may still be ending.
+# The role's shim starts its agent only once the pod driver's worker stream acknowledges its hello,
+# so a driver that has ended fails the wait at once, naming its log.
 await_reviewer() {
   local deadline=$((SECONDS + 180)) told=''
   until told=$(as_role reviewer - printenv LEGION_REVIEW_HEAD 2>"$work/await-reviewer.err") && [ "$told" = "$1" ]; do
+    kill -0 "$driver" 2>/dev/null ||
+      fail "the pod driver ended while the reviewer's agent waited to be told $1, so no worker stream answers its shim: $(tail -n 5 "$evidence/pod-driver.log" | tr '\n' ' ')(the whole log: $evidence/pod-driver.log)"
     [ "$SECONDS" -lt "$deadline" ] ||
       fail "the reviewer's agent was not told $1 within 180s: it was told '$told'; $(tr '\n' ' ' <"$work/await-reviewer.err")"
     sleep 3
@@ -640,16 +644,17 @@ edit_as_implementer() {
 }
 
 begin pod-driver
-pod_file=$work/pod commits_file=$work/commits result_file=$work/result moved_file=$work/moved relaunched_file=$work/relaunched
+pod_file=$work/pod commits_file=$work/commits result_file=$work/result moved_file=$work/moved relaunched_file=$work/relaunched done_file=$work/done
 # The driver's container (lib/kind-sandbox.sh's kind_sandbox_on_kind) runs in the background, so
-# the shell stays free to answer the driver's handshake. Its output goes to its log alone, which
-# the run prints once the driver has ended and reads its --- PASS line from whole.
+# the shell stays free to answer the driver's handshake, and its worker stream serves the pod's
+# shims until the script writes done_file after its last read in the pod. Its output goes to its
+# log alone, which the run prints once the driver has ended and reads its --- PASS line from whole.
 # shellcheck disable=SC2016 # expanded by the driver container's shell
 kind_sandbox_on_kind driver "$work" \
   -e LEGION_E2E_KUBECONFIG="$work/kubeconfig-internal" -e LEGION_E2E_KUBE_CONTEXT="$kind_context" \
   -e LEGION_E2E_IMAGE="$image" -e LEGION_E2E_WORK="$work" -e LEGION_E2E_POD="$pod_file" \
   -e LEGION_E2E_COMMITS="$commits_file" -e LEGION_E2E_RESULT="$result_file" \
-  -e LEGION_E2E_MOVED="$moved_file" -e LEGION_E2E_RELAUNCHED="$relaunched_file" -- \
+  -e LEGION_E2E_MOVED="$moved_file" -e LEGION_E2E_RELAUNCHED="$relaunched_file" -e LEGION_E2E_DONE="$done_file" -- \
   sh -c 'LEGION_E2E_STREAM_HOST=$(ip -4 -o addr show eth0 | awk "{print \$4}" | cut -d/ -f1) exec "$0" -test.count=1 -test.timeout=55m -test.v -test.run "^TestSharedReviewerInKindLive\$"' "$work/shared-review.test" \
   >"$evidence/pod-driver.log" 2>&1 &
 driver=$!
@@ -788,10 +793,6 @@ moved=$(as_role implementer "$workspace" sh -c '
 [[ $moved =~ ^[0-9a-f]{40}$ ]] || fail "the moved head is '$moved', want a full commit ID"
 hand_to_driver "$moved_file" "$moved"
 await_driver_file "$relaunched_file" "the reviewer it launched again at $moved"
-wait "$driver" || fail "the pod driver failed: $(tail -n 5 "$evidence/pod-driver.log" | tr '\n' ' ')(the whole log: $evidence/pod-driver.log)"
-sed 's/^/   driver: /' "$evidence/pod-driver.log"
-missing=$(go_tests_passed "$evidence/pod-driver.log" TestSharedReviewerInKindLive) ||
-  fail "the pod driver's log holds no --- PASS line for $missing"
 note "the driver launched the reviewer's next generation: $(cat "$relaunched_file")"
 await_reviewer "$moved"
 keep_launch 2
@@ -823,6 +824,15 @@ in_pod sh -c 'if [ ! -e "$1" ]; then echo absent; elif [ -z "$(ls -A "$1")" ]; t
 in_pod find "$arm_state" -type d -path '*/objects/pack' -prune -print >"$work/packs" || fail "find the Git object stores under $arm_state in pod $pod"
 sed 's#/pack$##' "$work/packs" >"$pod_evidence/object-stores"
 judge_no_clone "$pod_evidence"
+pass
+
+begin pod-driver-end
+# The pod's last read is done: the driver, whose worker stream served each read, may end.
+hand_to_driver "$done_file" "reads done"
+wait "$driver" || fail "the pod driver failed: $(tail -n 5 "$evidence/pod-driver.log" | tr '\n' ' ')(the whole log: $evidence/pod-driver.log)"
+sed 's/^/   driver: /' "$evidence/pod-driver.log"
+missing=$(go_tests_passed "$evidence/pod-driver.log" TestSharedReviewerInKindLive) ||
+  fail "the pod driver's log holds no --- PASS line for $missing"
 pass
 
 # This run's drivers relaunch the reviewer at the moved head through the runtime;

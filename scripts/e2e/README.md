@@ -1805,7 +1805,8 @@ a reviewer pane on a private tmux server of the host (`newRig`), told the commit
 It makes every read under the pane agent's own environment and in its own working directory, and moves the head by starting the reviewer again on its session (`Resume`).
 The pod arm's driver, `TestSharedReviewerInKindLive` (`internal/daemon/shared_review_live_test.go`, `-tags e2e`), launches the root architect of `REVIEW-1` on `octocat/Hello-World`, its implementer and its reviewer, all in the issue's one pod, and moves the head by launching the reviewer's next generation, which stops the first.
 The script makes the commits there as the implementer, through the image's git wrapper, and every read as the reviewer, with `kubectl exec` in the `roles` container, inside the role's namespaces ([`lib/role-namespaces.sh`](lib/role-namespaces.sh)'s `role_enter_sh`) and under its agent's own environment, read from `/proc/<agent>/environ`;
-the driver and the script hand each other the pod, the commits and the moved head through files, as `issue-pod-start-kind.sh`'s do.
+the driver and the script hand each other the pod, the commits, the moved head and the end of the script's reads through files, as `issue-pod-start-kind.sh`'s do.
+A role's shim starts its agent only once the driver's worker stream acknowledges its hello, so the driver serves that stream until the script's last read in the pod, and a wait for the reviewer's agent fails at once, naming the driver's log, when the driver has ended.
 The worker image has no strace, so the pod arm takes Debian trixie's, the release the image is built on: `strace` 6.13+ds-1 and `libunwind8` 1.8.1-0.1 from snapshot.debian.org, each package and each file pinned by sha256, copied into the reviewer's own `/tmp`, checked there, and run by the image's own loader with that directory as its library path, so no variable reaches a traced read.
 
 Each observation is one file of the arm's evidence directory (`tmux/`, `pod/`), and one check that judges it the same way for both arms, named `<arm>-<observation>`;
@@ -1832,6 +1833,7 @@ The fixture is `review-proof.txt`: `same-before`, `base`, `same-after` at the ba
 |`<arm>-moved-launch`|a commit onto the recorded head, made with Git's plumbing so no checkout moves, and the reviewer started again at it, told the moved head over the same base|
 |`<arm>-moved-file`, `<arm>-moved-diff`, `<arm>-moved-local`|after a second edit of the implementer's checkout, the reads print the moved head's file and diff, and the checkout keeps the recorded head and holds `second-local-edit`|
 |`<arm>-no-clone`|the state directory holds no `reviews/` (an issue pod's role-init makes it empty, to cover it) and one Git object store, the shared clone's|
+|`pod-driver-end`|the script tells the driver its reads in the pod are done; the driver, whose worker stream served every one of them, exits 0 and prints its own `--- PASS` line ([`lib/go-tests-passed.sh`](#libgo-tests-passedsh))|
 
 The moved head is the driver's relaunch through the runtime, not the daemon's own: [`review-head-relaunch.sh`](#review-head-relaunchsh) proves that a booted daemon sends a moved pull request to a review launched at the new commit.
 What the pod arm stands in for lies outside the review read, as `shared-clone-kind.sh`'s does:
