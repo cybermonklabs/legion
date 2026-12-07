@@ -200,9 +200,9 @@ func TestTheBootOpensTheRunOfEachIssueInAStepNoStartCounted(t *testing.T) {
 			move(t, pool, stepEngine(nil), "LEGION-208", TriggerImplementationReady, record.TaskPlace{}, record.PhaseRow{})
 			raised := stepClock.Add(30 * time.Minute)
 			if tc.uncounted {
-				// The run an earlier release started after a rollback began when its start raised
-				// the tester's entry (record.Run.StartedAt), and the roll forward marks it uncounted.
-				execSQL(t, pool, `update step_starts set started_at = $1 where issue = 'LEGION-208' and task = 'default' and kind = 'step' and place = 3`, raised)
+				// An earlier release running after a rollback raises the worker's entry and its
+				// moment on phases, leaving step_starts as the roll forward marked it (uncounted).
+				execSQL(t, pool, `update phases set entry = 2, entry_raised_at = $1 where issue = 'LEGION-208' and role = 'tester'`, raised)
 				execSQL(t, pool, `update step_starts set run = 'uncounted' where issue = 'LEGION-208'`)
 			} else {
 				// The release before raised the tester's entry on its row, before the runs held

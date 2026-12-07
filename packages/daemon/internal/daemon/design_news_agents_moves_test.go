@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 // The cases of an agent's own record of the approved design that moves, comes back, is named
@@ -31,15 +33,21 @@ type agentStep struct {
 	agent claim.Agent
 }
 
-// agentPlan records the rig's root at step with a plan of tasks, each the steps tasks gives it in
-// order, written as plan rows since register_plan refuses a plan of two tasks in this release,
-// every task waiting. Each agent the steps name has an idle claim of the root (stepToken), in
-// session "ses-<agent>", given entry 1. It answers each agent's claim token.
+// agentPlan gives the rig's root a plan of tasks, each the steps tasks gives it in order, written as
+// plan rows since register_plan refuses a plan of two tasks in this release, every task waiting.
+// The rig stands the root in reviewing on the default plan, so the root goes back to admitted
+// first, its task default waiting at no act, and the plan's version removes that task as a later
+// version removes a waiting one (record.Store.DeleteTasks); the root stands at step once runStep
+// starts a step of one of its tasks. Each agent the steps name has an idle claim of the root
+// (stepToken), in session "ses-<agent>", given entry 1. It answers each agent's claim token.
 func (r *newsReconcileRig) agentPlan(tasks map[string][]agentStep) map[claim.Agent]claim.Token {
 	r.t.Helper()
-	r.member(reconcileRoot, "", phase.Step)
+	r.member(reconcileRoot, "", phase.Admitted)
 	tokens := map[claim.Agent]claim.Token{}
 	r.inTx(func(tx pgx.Tx) error {
+		if err := r.records.DeleteTasks(r.ctx, tx, reconcileRoot, 1, []string{planwords.DefaultTask}); err != nil {
+			return err
+		}
 		v := record.PlanVersion{Issue: reconcileRoot, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: mustClaimToken(r.t, reconcileRoot, claim.RoleArchitect), GivenAt: time.Now().UTC()}
 		var planned []record.PlanTask
@@ -77,7 +85,8 @@ func (r *newsReconcileRig) stepToken(role claim.Role) claim.Token {
 // runStep moves task to its step at position, running, worked in role by the claim token, as the
 // step's start writes it: the task's place on the plan rows, the run of that step under that claim
 // raising entry (record.RunStart.Entry; the run of the task's earlier step ended, as its move ends
-// it), and role's phases row naming that claim at that step.
+// it), role's phases row naming that claim at that step, and the root where its tasks then put it
+// (standsAsRows).
 func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, token claim.Token, entry int64) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -97,8 +106,28 @@ func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, t
 			}}); err != nil {
 			return err
 		}
-		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: role, Claim: token, StepTask: task, StepPlace: position})
+		if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: role, Claim: token, StepTask: task,
+			StepPlace: position}); err != nil {
+			return err
+		}
+		return r.standsAsRows(tx)
 	})
+}
+
+// standsAsRows writes the rig's root where its plan rows now put it, as a step's start writes its
+// issue through the workflow's one writer (workflow.Engine.WriteIssue): with no state of its own,
+// which a move of a task onto a step of its line clears (workflow's moveTask), so a root whose task
+// runs at a step of a role the deployment defines stands at step.
+func (r *newsReconcileRig) standsAsRows(tx pgx.Tx) error {
+	issue, err := r.records.Issue(r.ctx, tx, reconcileRoot)
+	if err != nil {
+		return err
+	}
+	if issue == nil {
+		return fmt.Errorf("the record holds no %s", reconcileRoot)
+	}
+	issue.OwnState = record.IssueStateNone
+	return workflow.New(r.records, workflow.Config{Project: issue.Project}, quietLogger()).WriteIssue(r.ctx, tx, *issue)
 }
 
 // endRunsOf ends each open run of task of the rig's root, as a move of the task off its step does.
@@ -450,13 +479,15 @@ func TestARetriedAgentCarriesItsNews(t *testing.T) {
 	r.wantRecord("after p's retry", reconcileRoot, "q", 5)
 }
 
-// The news of an accepting member is credited to the record of its accepting step's agent alone.
-// A child of the root stands in accepting, which the root's architect holds in the holder form, and
-// two agents of the child have records of their own at version 4 of the spec: its reviewer, whose
-// step ran before, and the agent of its accepting step. The root architect's news-only start
-// carries the child's news on the accepting step's agent's record, and its turn takes it, which
-// raises that record to 5 and leaves the reviewer's at 4. With one record for the issue, the
-// architect's credit would raise the record the reviewer reads too.
+// The news of an accepting member is credited to the record of its accepting step alone. A child
+// of the root stands in accepting, which the root's architect holds in the holder form, and two
+// records of the child stand at version 4 of the spec: its reviewer's own, whose step ran before,
+// and the record of its accepting step, the owner's acceptance, whose agent has no name on the
+// issue (record.RunningStep.Agent ""), so the step reads and writes the issue's own record
+// (record.DesignTold.Agent ""), which its entry keeps. The root architect's news-only start
+// carries the child's news on that record, and its turn takes it, which raises that record to 5
+// and leaves the reviewer's at 4. With one record for the issue, the architect's credit would
+// raise the record the reviewer reads too.
 func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -464,7 +495,9 @@ func TestAnAcceptingMembersNewsIsCreditedToItsAcceptingAgentAlone(t *testing.T) 
 	r.member(reconcileChild, reconcileRoot, phase.Accepting)
 	r.told(reconcileRoot, record.AudienceHolder, 5)
 	r.told(reconcileChild, record.AudienceHolder, 4)
-	reviewer, accepting := claim.Agent(claim.RoleReviewer), claim.Agent(claim.RoleArchitect)
+	// The owner's acceptance names no agent on the issue (record.PlaceAgent), so its step's record
+	// is the issue's own.
+	reviewer, accepting := claim.Agent(claim.RoleReviewer), claim.Agent("")
 	r.enter(reconcileChild, reviewer, "ses-reviewer", "")
 	r.enter(reconcileChild, accepting, "", reviewer)
 	r.record(reconcilePair, "")

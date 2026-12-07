@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -59,7 +60,7 @@ func TestTheCapPromptReachesAReleasedRole(t *testing.T) {
 		if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleReviewer, Claim: reviewer}); err != nil {
 			return err
 		}
-		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Rounds: 2})
+		return records.PutReturnCounts(ctx, tx, "LEGION-208", 1, planwords.DefaultTask, record.ReturnCounts{Rounds: 2})
 	}); err != nil {
 		t.Fatalf("seed the issue's pull request and rounds: %v", err)
 	}

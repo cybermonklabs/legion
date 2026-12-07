@@ -175,10 +175,10 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 4 || conflicts != 1 {
 		t.Fatalf("rounds = %d of which %d conflict rounds, want 4 and the same 1: the round at the merged head is counted", rounds, conflicts)
 	}
-	want := "Issue reached review_round_cap=3: 3 rounds counted, 1 conflict rounds not counted." + capPromptedOnDefault
-	messages, blocked := capPosts(t, pool)
-	if len(messages) != 1 || messages[0] != want || blocked != 1 {
-		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message %q and one notice", messages, blocked, want)
+	reached := capReached(3, 3, 1)
+	posted, blocked := capPosts(t, pool)
+	if !capOpens(posted, reached) || blocked != 1 {
+		t.Fatalf("the cap posted %q and %d pr-blocked notices, want one message opening %q and one notice", posted, blocked, reached)
 	}
 
 	// The issue now stands at the cap. A conflict round made there costs nothing either: it posts
@@ -202,9 +202,9 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 6 || conflicts != 2 {
 		t.Fatalf("rounds = %d of which %d conflict rounds, want 6 and the same 2: the round at the remerged head is counted", rounds, conflicts)
 	}
-	messages, blocked = capPosts(t, pool)
-	if len(messages) != 1 || messages[0] != want || blocked != 1 {
-		t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want still the one message %q and the one notice the round that reached the cap wrote: the cap is told once for each value it holds", messages, blocked, want)
+	messages, blocked := capPosts(t, pool)
+	if !sameStrings(messages, posted) || blocked != 1 {
+		t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want still the one message %q and the one notice the round that reached the cap wrote: the cap is told once for each value it holds", messages, blocked, posted)
 	}
 	if pass := implementerPass(t, pool); pass != 6 {
 		t.Fatalf("the six moves back counted %d passes, want 6: the pass rises on every one of them, counted or excused", pass)

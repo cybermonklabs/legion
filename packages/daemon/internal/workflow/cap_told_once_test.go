@@ -91,10 +91,10 @@ func TestTheArchitectIsToldOncePerCapValue(t *testing.T) {
 			t.Fatalf("the implementer's row counts %d review rounds of which %d conflict rounds, want the %d reviews of the %d moves and no conflict round: no head here is held conflicting, so every round is counted",
 				rounds, conflicts, capReviews, capMoves)
 		}
-		want := "Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." + capPromptedOnDefault
+		want := toldAt(3, 3)
 		messages, blocked := capPosts(t, pool)
-		if len(messages) != 1 || messages[0] != want || blocked != 1 {
-			t.Fatalf("over %d moves back the cap posted %q and %d pr-blocked notices, want the one message %q and one notice: the cap is told once for each value it holds",
+		if !capOpens(messages, want) || blocked != 1 {
+			t.Fatalf("over %d moves back the cap posted %q and %d pr-blocked notices, want the one message opening %q and one notice: the cap is told once for each value it holds",
 				capMoves, messages, blocked, want)
 		}
 		if finished := capNotices(t, pool, "phase-finished"); finished != capMoves {
@@ -116,8 +116,8 @@ func TestTheArchitectIsToldOncePerCapValue(t *testing.T) {
 				want = want[:1]
 			}
 			messages, blocked := capPosts(t, pool)
-			if !sameStrings(messages, want) || blocked != len(want) {
-				t.Fatalf("after round %d under a cap of 5 the cap posted %q and %d pr-blocked notices, want %q and %d: a raised cap tells once at its new number",
+			if !capOpens(messages, want...) || blocked != len(want) {
+				t.Fatalf("after round %d under a cap of 5 the cap posted %q and %d pr-blocked notices, want the messages opening %q and %d: a raised cap tells once at its new number",
 					round, messages, blocked, want, len(want))
 			}
 		}
@@ -133,8 +133,8 @@ func TestTheArchitectIsToldOncePerCapValue(t *testing.T) {
 			reviewerRequestsChanges(t, pool, lowered, strconv.Itoa(round), headOne)
 			want := []string{toldAt(3, 3), toldAt(2, 4)}
 			messages, blocked := capPosts(t, pool)
-			if !sameStrings(messages, want) || blocked != len(want) {
-				t.Fatalf("after round %d under a cap lowered to 2 the cap posted %q and %d pr-blocked notices, want %q and %d: the row told 3, so the first round under the lower cap tells once at 2 and the rounds after it tell nothing",
+			if !capOpens(messages, want...) || blocked != len(want) {
+				t.Fatalf("after round %d under a cap lowered to 2 the cap posted %q and %d pr-blocked notices, want the messages opening %q and %d: the row told 3, so the first round under the lower cap tells once at 2 and the rounds after it tell nothing",
 					round, messages, blocked, want, len(want))
 			}
 		}
@@ -157,20 +157,18 @@ func TestTheArchitectIsToldOncePerCapValue(t *testing.T) {
 				want = append(want, toldAt(3, 3))
 			}
 			messages, blocked := capPosts(t, pool)
-			if !sameStrings(messages, want) || blocked != len(want) {
-				t.Fatalf("after round %d of the new generation the cap posted %q and %d pr-blocked notices, want %q and %d: the cleared row tells again at the new generation's own first crossing of the cap, and once",
+			if !capOpens(messages, want...) || blocked != len(want) {
+				t.Fatalf("after round %d of the new generation the cap posted %q and %d pr-blocked notices, want the messages opening %q and %d: the cleared row tells again at the new generation's own first crossing of the cap, and once",
 					crossing, messages, blocked, want, len(want))
 			}
 		}
 	})
 }
 
-// toldAt is the message the cap posts when a row reaches it: the cap value and the rounds
-// counted against it, with no conflict round among them, and the agents of the default steps it
-// prompted (recordRound).
+// toldAt is the fixed start of the message the cap posts when a row reaches it (capReached): the
+// cap value and the rounds counted against it, with no conflict round among them (recordRound).
 func toldAt(value, counted int) string {
-	return "Issue reached review_round_cap=" + strconv.Itoa(value) + ": " + strconv.Itoa(counted) +
-		" rounds counted, 0 conflict rounds not counted." + capPromptedOnDefault
+	return capReached(value, counted, 0)
 }
 
 // toldAtThree drives the three review rounds that reach a cap of 3 and holds that the cap was
@@ -184,8 +182,8 @@ func toldAtThree(t *testing.T, pool *pgxpool.Pool) int {
 		reviewerRequestsChanges(t, pool, engine, strconv.Itoa(round), headOne)
 	}
 	messages, blocked := capPosts(t, pool)
-	if want := []string{toldAt(3, 3)}; !sameStrings(messages, want) || blocked != 1 {
-		t.Fatalf("the three rounds that reach a cap of 3 posted %q and %d pr-blocked notices, want %q and one notice", messages, blocked, want)
+	if want := []string{toldAt(3, 3)}; !capOpens(messages, want...) || blocked != 1 {
+		t.Fatalf("the three rounds that reach a cap of 3 posted %q and %d pr-blocked notices, want the one message opening %q and one notice", messages, blocked, want)
 	}
 	return 4
 }

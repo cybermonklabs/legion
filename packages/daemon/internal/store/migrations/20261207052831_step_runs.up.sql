@@ -76,8 +76,9 @@
 -- the issue's current generation names the pull request of its branch where one is stored.
 --
 -- A run with no plan rows gets a plan of one task. Each issue with a step_starts row of its current
--- generation, or a phases row its current generation handed work (phases.entry_given_generation),
--- and no plan rows at that generation gets version 0 of the source default, with no document and
+-- generation, a phases row its current generation handed work (phases.entry_given_generation), or a
+-- working phase (any phase other than admitted, awaiting_person, verifying and done), and no plan
+-- rows at that generation gets version 0 of the source default, with no document and
 -- no giver, and one task, default, whose block names no step, with the steps such a run walks:
 -- today's line, phase.Order, which is the built-in default_steps (planner, implementer, tester,
 -- reviewer, acceptance of the key owner), each named for its role and the acceptance named for
@@ -268,7 +269,8 @@ with unplanned as (
     and (exists (select 1 from step_starts s where s.issue = i.key
           and coalesce((s.record->>'generation')::bigint, i.generation) = i.generation)
       or exists (select 1 from phases p where p.issue = i.key and p.entry_given_entry > 0
-          and p.entry_given_generation = i.generation))
+          and p.entry_given_generation = i.generation)
+      or i.phase not in ('admitted', 'awaiting_person', 'verifying', 'done'))
 ), placed as (
   select u.*,
     case when u.at in ('planning', 'implementing', 'testing', 'reviewing', 'accepting') then 'step'
