@@ -11,7 +11,7 @@ import (
 // server closes a connection that has sent nothing for 40 to 80 s, so a hung replica of the auth
 // service leaves the callout's queue group (nats_ping_live_test.go).
 const calloutPingLines = "# a replica of the auth service that answers nothing is dropped from the callout's queue group within 80 s\n" +
-	"ping_interval: \"3s\"\n" +
+	"ping_interval: \"20s\"\n" +
 	"ping_max: 2\n"
 
 // TestACalloutRendersThePingLines: with a callout, ping_interval and ping_max end the text, after

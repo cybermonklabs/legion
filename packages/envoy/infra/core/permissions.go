@@ -27,25 +27,14 @@ func rules(grant natsgrant.Permissions) Permissions {
 // ListenerPermissions is the grant envoy-listener needs as machine machineID (natsgrant.Listener),
 // the session consumers' calls and the task bucket's reads included.
 func ListenerPermissions(machineID string) Permissions {
-	return withoutSessionConsumerCreate(rules(natsgrant.Listener(machineID)))
-}
-
-func withoutSessionConsumerCreate(p Permissions) Permissions {
-	var kept []string
-	for _, s := range p.Publish.Allow {
-		if s != "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*" && s != "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>" {
-			kept = append(kept, s)
-		}
-	}
-	p.Publish.Allow = kept
-	return p
+	return rules(natsgrant.Listener(machineID))
 }
 
 // ListenerHostPermissions is the grant of a listener's own NATS user, one no session shares, as
 // machine machineID (natsgrant.ListenerHost): ListenerPermissions and a subscribe to every
 // notification topic. HostPermissions stays the set of a user a host's sessions share.
 func ListenerHostPermissions(machineID string) Permissions {
-	return withoutSessionConsumerCreate(rules(natsgrant.ListenerHost(machineID)))
+	return rules(natsgrant.ListenerHost(machineID))
 }
 
 // WebhookListenerHostPermissions is the grant of the user of the listener that receives GitHub's
@@ -83,15 +72,7 @@ func DispatchPermissions(machineID string) Permissions {
 // on that user holds the same set, so one session can read another's relay frames; a session the
 // auth service admits holds natsgrant.Session instead, which names its own id alone.
 func SessionPermissions() Permissions {
-	p := rules(natsgrant.SessionPattern())
-	var kept []string
-	for _, s := range p.Subscribe.Allow {
-		if s != "notifications.envoy.deliver.*" {
-			kept = append(kept, s)
-		}
-	}
-	p.Subscribe.Allow = kept
-	return p
+	return rules(natsgrant.SessionPattern())
 }
 
 // DaemonPermissions is the NATS grant one Legion daemon needs (natsgrant.Daemon), which the
@@ -103,7 +84,5 @@ func DaemonPermissions() Permissions {
 // HostPermissions is the grant of a host's one NATS user, which its listener and every session on
 // the host share (natsgrant.Host).
 func HostPermissions(machineID string) Permissions {
-	p := rules(natsgrant.Host(machineID))
-	p.Publish.Allow = append(p.Publish.Allow, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*")
-	return p
+	return rules(natsgrant.Host(machineID))
 }
