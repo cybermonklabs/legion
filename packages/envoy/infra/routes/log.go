@@ -291,7 +291,13 @@ func ownLines(r *Report, pod string, lines []logLine) {
 // not yet on the pod, no line can be placed after it, and the env roll's lines name the old IPs of
 // the pods it rolled. The reload must have finished, and the runtime must have read its marker more
 // than startDelay after the container's start, or a start line a process wrote in that span through
-// a route's name could pass the start line rule; each is Unknown otherwise.
+// a route's name could pass the start line rule; each is Unknown otherwise. Forged lines clear two
+// Unknowns here, since the check cannot tell them from the server's: a peer that writes "Reloaded
+// server configuration" through a route's name after the marker silences the finding that the
+// reload logged no end, and one that writes the hangup line between the routes stage's reload and
+// the marker silences the finding that the log holds no hangup, and opens the window at its own
+// line. Neither finding is the verdict on authorization: the route port's INFO read (authOff,
+// checkLog) stays it.
 func authorizationWindow(r *Report, s server, lines []logLine, auth authState) ([]logLine, bool) {
 	pod := s.pod.Name
 	at := slices.IndexFunc(lines, func(l logLine) bool { return l.is("INF", clusterReloadedMessage) })
