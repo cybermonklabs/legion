@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/testbin"
 	"github.com/sjawhar/legion/daemon/internal/testnkeys"
 )
@@ -582,9 +583,9 @@ func TestProbeImageMarksTheOKLineWithWhetherOhMyPiTakesSessionID(t *testing.T) {
 		{"taken", "", " omp-version=omp/18.18.6 omp-session-id=taken", ""},
 		{"absent", "LEGION_TEST_NO_SESSION_ID", " omp-version=omp/18.18.6 omp-session-id=absent", ""},
 		{"unread", "LEGION_TEST_HELP_FAIL", " omp-version=omp/18.18.6 omp-session-id=unread",
-			"legion probe-image: whether Oh My Pi takes --session-id not read; the OK line says omp-session-id=unread, which a daemon that sets runtime.kubernetes.agent_secrets.exchange_audience refuses: " + omp + " --help exited 1: fake omp: --help failed\n"},
+			"legion probe-image: whether Oh My Pi takes --session-id not read; the OK line says omp-session-id=unread, which a daemon that sets runtime.kubernetes.agent_secrets.exchange_audience refuses: " + shellprefix.Word(omp) + " --help exited 1: fake omp: --help failed\n"},
 		{"version unread", "LEGION_TEST_VERSION_FAIL", " omp-version=unread omp-session-id=taken",
-			"legion probe-image: Oh My Pi's version not read; the OK line says omp-version=unread: " + omp + " --version exited 1: fake omp: --version failed\n"},
+			"legion probe-image: Oh My Pi's version not read; the OK line says omp-version=unread: " + shellprefix.Word(omp) + " --version exited 1: fake omp: --version failed\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if tc.env != "" {
@@ -1016,8 +1017,8 @@ func TestProbeImageJudgesTheOmpMarksReadsByTheDeadline(t *testing.T) {
 		// noVerdict are what the no-verdict line holds.
 		noVerdict []string
 	}{
-		{"a help read the deadline cuts", "LEGION_TEST_HELP_SLOW", "omp --help", []string{"omp-session-id: " + omp + " --help"}},
-		{"a version read the deadline cuts", "LEGION_TEST_VERSION_SLOW", "omp --version", []string{"omp-version: " + omp + " --version", "omp-session-id: "}},
+		{"a help read the deadline cuts", "LEGION_TEST_HELP_SLOW", "omp --help", []string{"omp-session-id: " + shellprefix.Word(omp) + " --help"}},
+		{"a version read the deadline cuts", "LEGION_TEST_VERSION_SLOW", "omp --version", []string{"omp-version: " + shellprefix.Word(omp) + " --version", "omp-session-id: "}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv(tc.env, "1")
