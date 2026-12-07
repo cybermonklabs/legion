@@ -1,4 +1,4 @@
-// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check guide layout and rollback carry", behind the guide_layout filter, which names the guides below, every Markdown file of scripts/e2e/docs, docs/testing, docs/rollbacks and docs/rollbacks/sections and the checker it spawns.
+// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check the guides' semantic line breaks", behind the guide_layout filter, which names the guides below, every Markdown file of scripts/e2e/docs, docs/testing, docs/rollbacks and docs/rollbacks/sections and the checker it spawns.
 import { expect, test } from "bun:test";
 import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,7 +6,6 @@ import { join, resolve } from "node:path";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { gfmFromMarkdown } from "mdast-util-gfm";
 import { gfm } from "micromark-extension-gfm";
-import { STUBBED, splitGuide } from "./kubernetes-rollback-layout.ts";
 
 const SCRIPT = resolve(import.meta.dir, "semantic-line-breaks.ts");
 const REPO_ROOT = resolve(import.meta.dir, "..");
@@ -94,58 +93,201 @@ test("the rollback files keep the layout", () => {
   expect(exitCode).toBe(0);
 });
 
+/** Whether each of `lines` stands in a fenced code block, the fence lines among them. */
+function fenced(lines: string[]): boolean[] {
+  let open: string | undefined;
+  return lines.map((line) => {
+    const fence = /^[ \t]*(```|~~~)/.exec(line)?.[1];
+    if (open === undefined) {
+      open = fence;
+      return fence !== undefined;
+    }
+    if (fence === open) open = undefined;
+    return true;
+  });
+}
+
+/**
+ * The anchor GitHub gives a heading: lower case, each space a hyphen, and every character but a
+ * letter, a digit, a hyphen and an underscore dropped.
+ */
+function anchorOf(heading: string): string {
+  return heading
+    .toLowerCase()
+    .replaceAll(" ", "-")
+    .replaceAll(/[^\p{L}\p{N}_-]/gu, "");
+}
+
+/** The heading of a rollback section, which stays in the guide above the pointer to its page. */
+const ROLLBACK_HEADING = /^#### ((?:Rolling back |Rolling out and rolling back ).*?)\s*$/;
+/** The one line a moved section leaves under its heading: its page under ROLLBACKS, and its anchor. */
+const SECTION_POINTER =
+  /^This section is a file of its own: \[`docs\/(rollbacks\/[^`]+\.md)`\]\(\1#([^)]+)\)\.$/;
+/** The ledger's last sentence, after which the later ways back stood, and the pointer to their files. */
+const LEDGER_AFTER = "The test runs no way back but the two blocks.";
+const LEDGER_POINTER =
+  "A later release whose rollback runs a way back before the two blocks says so in its migration's file in [`docs/rollbacks/`](rollbacks/README.md).";
+/** The pointer the list of migrations above the phase entry left, and the sentence after the list. */
+const LIST_POINTER =
+  "Each migration recorded above the phase entry has its entry in a file of its own in [`docs/rollbacks/`](rollbacks/README.md), named for the migration.";
+const LIST_END = "The `20261111225552` is the identifier of ";
+
 test("the Kubernetes doc holds no rollback section's text: the split moves nothing", () => {
-  const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
-  const layout = splitGuide(guide);
+  // Refused: a `Rolling back …` or `Rolling out and rolling back …` section of the guide whose text
+  // stands under its heading rather than one pointer to its page under docs/rollbacks with the
+  // heading's anchor, a link in the guide to such a heading rather than to its page, and a ledger
+  // of later ways back or a list of migrations whose entries stand in the guide rather than behind
+  // its pointer.
+  const lines = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8").split("\n");
+  const inFence = fenced(lines);
+  const anchors = new Set<string>();
+  const inline: string[] = [];
+  for (const [start, line] of lines.entries()) {
+    const heading = ROLLBACK_HEADING.exec(line)?.[1];
+    if (heading === undefined || inFence[start]) continue;
+    anchors.add(anchorOf(heading));
+    let end = start + 1;
+    while (end < lines.length && (inFence[end] || !/^#{1,4}[ \t]/.test(lines[end] ?? ""))) end++;
+    const body = lines
+      .slice(start + 1, end)
+      .filter((text) => text.trim() !== "" && !/^<a id="[^"]*"><\/a>$/.test(text));
+    const pointer = body.length === 1 ? SECTION_POINTER.exec(body[0] ?? "") : null;
+    if (pointer?.[2] !== anchorOf(heading)) inline.push(heading);
+  }
   expect(
-    [...layout.files.keys()],
-    "run `bun scripts/kubernetes-guide-entries.ts` to move an inline section"
+    inline,
+    "move each section's text to the page docs/rollbacks/README.md says, and leave its pointer"
   ).toEqual([]);
-  expect(layout.guide).toBe(guide);
+  const ownLinks = lines
+    .filter((_, i) => !inFence[i])
+    .flatMap((line) =>
+      Array.from(line.replaceAll(/`+[^`]*`+/g, "").matchAll(/\]\((?:kubernetes\.md)?#([^)\s]+)\)/g))
+    )
+    .filter(([, anchor = ""]) => anchors.has(anchor))
+    .map(([link]) => link);
+  expect(ownLinks, "link to the page that holds the section").toEqual([]);
+  const ledger = lines.indexOf(LEDGER_AFTER);
+  expect(ledger).toBeGreaterThan(-1);
+  expect(lines.slice(ledger + 1, ledger + 3)).toEqual([LEDGER_POINTER, ""]);
+  const list = lines.indexOf(LIST_POINTER);
+  expect(list).toBeGreaterThan(-1);
+  expect(lines[list + 1]).toStartWith(LIST_END);
 });
 
+/**
+ * Each line of `guide`, outside its fenced blocks, that opens as a ways-back line of the ledger or
+ * as an entry of the list of migrations, both of which have a file of their own under ROLLBACKS.
+ */
+function migrationEntryLines(guide: string): string[] {
+  const lines = guide.split("\n");
+  const inFence = fenced(lines);
+  const waysBack =
+    /^(A rollback of a store that |`\d{14}_[A-Za-z0-9_]+\.up\.sql`, of |#\d+'s release still adds |On a store that #\d+'s release( or a later one)? migrated)/;
+  return lines.filter(
+    (line, i) => !inFence[i] && (waysBack.test(line) || /^\d{14}_[A-Za-z0-9_]+/.test(line))
+  );
+}
+
 test("the Kubernetes doc refuses migration entries outside the rollback files", () => {
+  // Refused: a line of the guide that opens as a ways-back line or as an entry of the list of
+  // migrations, named in the failure; it belongs in its migration's file under docs/rollbacks.
   const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
+  expect(
+    migrationEntryLines(guide),
+    "write each line in its migration's file under docs/rollbacks/"
+  ).toEqual([]);
   const waysBack = "A rollback of a store that #9999's release migrated runs its way back first.";
   const entry = "20990101000009_ninth is named here in passing.";
   const planted = guide
     .replace(/^A later release whose rollback runs a way back .*$/m, `$&\n\n${waysBack}`)
     .replace(/^The `20261111225552` is the identifier of .*$/m, `$&\n${entry}`);
-  expect(planted).not.toBe(guide);
-  expect(() => splitGuide(planted)).toThrow(waysBack);
-  expect(() => splitGuide(planted)).toThrow(entry);
+  expect(migrationEntryLines(planted)).toEqual([waysBack, entry]);
 });
 
+/**
+ * The sections that moved out of the guide and keep their heading in it, so a link to the heading's
+ * anchor still lands there; under each, a pointer names the page that holds the section.
+ */
+const HISTORICAL_HEADINGS = [
+  "Rolling back the upgrade",
+  "Rolling back below the release that guards an issue pod's memory",
+  "Rolling back below the release that guards the controller's pod's memory",
+  "Rolling back below the release that ends an issue pod's grown agent",
+  "Rolling back below the release that sets each session's GitHub REST budget",
+  "Rolling back this release",
+  "Rolling back the release whose check report names its check",
+  "Rolling back the release whose look report gives its look id",
+  "Rolling back the release whose cap counts issues",
+  "Rolling back the release that keeps a slot to the merge",
+  "Rolling back the release that keeps the commit a reviewer last read",
+  "Rolling back the release that tells the merger of a merge-queue removal",
+  "Rolling back the release that asks the merger to merge the base forward",
+  "Rolling back the release that removes the project merge holds",
+  "Rolling back the release whose controller acts on agents and whose daemon tells a held role of a merge hold",
+  "Rolling back the release that reads a claim again after the store refuses its write",
+  "Rolling back the release that merges a conflicting head forward in its phase",
+  "Rolling back the release that gives up on intake messages",
+  "Rolling back the release that tells the controller of a start that waits for its pod",
+  "Rolling back the release that reads the slots",
+  "Rolling back the release that continues the roles of a pod the cluster ended",
+  "Rolling back the release that writes an acceptance before it records it",
+  "Rolling back the release that publishes each issue's role sessions to Dispatch",
+  "Rolling back the release that takes the role of a result from its session",
+  "Rolling out and rolling back the release that publishes the daemon's state events",
+  "Rolling back the release that releases a left session's claim",
+  "Rolling back the broker release that holds a pod's grants to the daemon that enrolled it",
+  "Rolling back the release that records each step",
+  "Rolling back the release that rates each plan",
+  "Rolling back the release that binds an admission slot to a review approval",
+  "Rolling back the release that runs a task's steps in any order",
+  "Rolling back the release that counts each step's models",
+  "Rolling back the release that holds every worker while a merge forward is owed",
+  "Rolling back the release that names the checks a merge forward waits on",
+  "Rolling back the release whose owner's plan picks the steps",
+  "Rolling back the release that records each task's needs",
+  "Rolling back the release whose experiment sets how each issue is done",
+  "Rolling back the release that names the variant on each step record",
+  "Rolling back the release that lets the owning architect's status stand",
+  "Rolling back the release that tells a holder of an approved new version",
+  "Rolling back the release whose update round ends at its bound",
+  "Rolling back the release that names what nothing starts",
+  "Rolling back the release that names undelivered hook prompts on the issue",
+  "Rolling back the release that frees the slot past review",
+  "Rolling back the release that fences each value of the copy of Dispatch's issues",
+  "Rolling back the release that runs a closed issue's retro after its close",
+  "Rolling back the release that holds a parent's start while a child of it is open",
+  "Rolling back the release whose design gate follows Dispatch's approval verdict",
+  "Rolling back below the release that trims an issue pod's volume",
+  "Rolling back idle release",
+  "Rolling back the release that keeps no saved workspace",
+  "Rolling back the project pause",
+  "Rolling back below the release whose owner does a step",
+  "Rolling back the release that tells an architect its base merged",
+  "Rolling back the release that wakes a role on a followed topic",
+  "Rolling back the release that adds the request kind, the merge read kind and the never-merged column",
+  "Rolling back the release that closes an issue when its checks pass",
+  "Rolling back the release whose deployment defines roles",
+  "Rolling out and rolling back the release whose status writes name their reading",
+  "Rolling back the release that reads every head of a held pod",
+];
+
 test("historical guide anchors retain their checked-in procedure destinations", () => {
+  // Refused: a historical heading the guide lost, or one it gained, and a pointer under one whose
+  // page holds no such heading or whose anchor is not the heading's.
   const guide = readFileSync(resolve(REPO_ROOT, "docs/kubernetes.md"), "utf8");
   const pointers = Array.from(
     guide.matchAll(
       /^#### (.+)\n\nThis section is a file of its own: \[`[^`]+`\]\((rollbacks\/[^#]+)#([^)]+)\)\.$/gm
-    )
+    ),
+    ([, heading = "", file = "", fragment = ""]) => ({ heading, file, fragment })
   );
-  expect(pointers).toHaveLength(STUBBED.size);
-  const links = new Map<string, { file: string; fragment: string }>();
-  for (const pointer of pointers) {
-    const heading = pointer[1];
-    const file = pointer[2];
-    const fragment = pointer[3];
-    if (heading === undefined || file === undefined || fragment === undefined) {
-      throw new Error("A historical guide anchor must include a heading, file, and fragment");
-    }
-    links.set(heading, { file, fragment });
-  }
-  for (const heading of STUBBED) {
-    const link = links.get(heading);
-    if (link === undefined) throw new Error(`The guide no longer links to ${heading}`);
-    expect(readFileSync(resolve(REPO_ROOT, "docs", link.file), "utf8").split("\n")).toContain(
-      `# ${heading}`
-    );
-    expect(link.fragment).toBe(
-      heading
-        .toLowerCase()
-        .replaceAll(" ", "-")
-        .replaceAll(/[^\p{L}\p{N}_-]/gu, "")
-    );
+  expect(pointers.map(({ heading }) => heading).sort()).toEqual([...HISTORICAL_HEADINGS].sort());
+  for (const { heading, file, fragment } of pointers) {
+    expect(
+      readFileSync(resolve(REPO_ROOT, "docs", file), "utf8").split("\n"),
+      `docs/${file} holds the section the guide's "${heading}" points to`
+    ).toContain(`# ${heading}`);
+    expect(fragment).toBe(anchorOf(heading));
   }
 });
 

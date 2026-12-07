@@ -13,9 +13,7 @@ Each migration above the phase entry has an entry in its own file, named `<14 di
 Migration pages can link to a shared procedure and carry supplemental rollback instructions; a moved `Rolling back …` or `Rolling out and rolling back …` section that is not part of a migration page belongs under [`docs/rollbacks/sections/`](rollbacks/sections/).
 Historical guide headings preserve existing anchors and link to moved procedures.
 Other inline rollback prose and general guide references remain in the guide.
-To move an inline `Rolling back …` section, run `bun scripts/kubernetes-guide-entries.ts`.
-After merging main into a branch with old-split rollback edits, run `bun scripts/kubernetes-guide-entries.ts --carry`.
-It stages clean carry changes and leaves conflicts for manual resolution.
+[`docs/rollbacks/README.md`](rollbacks/README.md) says where a new migration entry or `Rolling back …` section goes.
 
 The Go coordinator (`packages/daemon`, LEGION-208) runs each process as an Agent Sandbox.
 The TypeScript daemon no longer runs on Kubernetes:
