@@ -11,8 +11,12 @@ import (
 	"golang.org/x/sync/singleflight"
 )
 
-// versionTextsHeld bounds the parsed versions retained during a long-lived editing session to
-// 32. Each entry holds the block texts of one immutable stored version, not its raw markdown.
+// versionTextsHeld is the most stored versions a VersionTexts holds the block texts of. A server
+// process holds one VersionTexts, which every request shares (server_questions_state.go). An
+// entry keeps its version's whole rendering alive, about the size of its markdown, since each of
+// its texts is a slice of that one rendering (versionTextsOf). A version is read here only while
+// its document's block index is owed, so few versions are asked for at once. 32 entries of the
+// 848 kB document whose pmdoc.ParseRendering took 224 ms (pmdoc.QuestionBlocks) hold about 27 MB.
 // When another version would exceed the bound, the least recently read entry leaves.
 const versionTextsHeld = 32
 
@@ -106,7 +110,10 @@ func (c *VersionTexts) get(key versionKey) (map[string]string, bool) {
 }
 
 // put holds texts as key's, the most recently read, and drops the least recently read version
-// once c holds more than versionTextsHeld.
+// once c holds more than versionTextsHeld. key must not be held: parse, the one caller, reads get
+// inside that version's singleflight call first. A second put of a held key would overwrite
+// entries[key] and leave the old element in order, and evicting that element later would delete
+// the live entry's slot.
 func (c *VersionTexts) put(key versionKey, texts map[string]string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

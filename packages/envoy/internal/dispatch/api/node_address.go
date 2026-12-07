@@ -130,12 +130,12 @@ func documentBlockNode(ctx context.Context, q refs.Queryer, who model.Actor, key
 const blockIndexOwedRetryAfter = int(docs.BlockIndexReconcileInterval / time.Second)
 
 // blockIndexOwed is the 409 BLOCK_INDEX_OWED of block, of the document named document, whose
-// block index is owed at version: the block answers once the block-index reconciliation has
-// indexed that version, so the refusal carries that reconciliation's period as its Retry-After.
-// Nothing is written.
+// block index is owed at version: the block answers once the index records the document's newest
+// version, and the refusal carries the reconciliation's period as its Retry-After. Nothing is
+// written.
 func blockIndexOwed(document, block string, version int) error {
 	refusal := errorf(apicode.BlockIndexOwed,
-		"the block index of %s is owed: version %d of it is not indexed yet, so %s cannot answer yet. Nothing was written. Retry after %d seconds. If the index is still owed, the server can refuse the request again",
+		"the block index of %s is owed: version %d of it is not indexed, so %s cannot answer now. Nothing was written. Retry after %d seconds as a new request: a write sent again under the same Idempotency-Key gets this answer again. While the index stays owed, the server can refuse the new request too",
 		document, version, block, blockIndexOwedRetryAfter)
 	refusal.retryAfter = blockIndexOwedRetryAfter
 	return refusal

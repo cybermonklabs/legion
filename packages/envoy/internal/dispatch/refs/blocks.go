@@ -648,7 +648,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 // moved, keeps the owed version OwedBlockNode gave it. The reconciliation also keeps the changed
 // version of a block whose text only another renderer version's spelling moved (KeepRespelled), by
 // reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown; this
-// read makes neither, so such a block answers the owed version until the reconciliation runs.
+// read makes neither, so such a block answers the owed version while the index is owed.
 // Authors that do not decode (storedActors) fail.
 func KeepUnchangedVersion(ctx context.Context, q Queryer, node *model.GraphNode) error {
 	var sum string
@@ -2049,11 +2049,11 @@ type OwedBlock struct {
 	// Version is the owed version: the document's newest version holding markdown, the one the
 	// block-index reconciliation indexes (owedVersionJoin).
 	Version int
-	// Stated is whether the store holds the node the block resolves through before that
-	// reconciliation runs (writeStatedBlock) and the reader may see it, by the block's predicate
-	// (VisibleKind). A node the reader may not see is not Stated, and nothing of it is answered,
-	// so its block answers as a block the store holds no node of: as Node answers a node reserved
-	// for an author who is not the reader what an address nobody holds answers.
+	// Stated is whether the store holds the node the block resolves through while the index is
+	// owed (writeStatedBlock) and the reader may see it, by the block's predicate (VisibleKind). A
+	// node the reader may not see is not Stated, and nothing of it is answered, so its block
+	// answers as a block the store holds no node of: as Node answers a node reserved for an author
+	// who is not the reader what an address nobody holds answers.
 	Stated bool
 	// Node is the block's node. Where Seen it carries the block's address and its document, with
 	// the document's issue and project, and where Stated too everything else loadBlockNodes builds
@@ -2180,8 +2180,8 @@ func owedVersionJoin(alias, document string) string {
 // block index as owed, which OwedBlockNode and OwedDocuments both read: the predicate that the
 // document of the artifacts row document owes its block index at version, the SQL of its newest
 // version holding markdown (owedVersionJoin). No document_block_versions row of it holds a
-// version, as a write of more than 2,000 blocks leaves it (docs' deferBlockIndexBlocks) until the
-// block-index reconciliation indexes that version, and the index holds no record of that version
+// version, as a write of more than 2,000 blocks leaves the index (docs' deferBlockIndexBlocks) to
+// the block-index reconciliation, and the index holds no record of that version
 // (document_indexed_versions). A document whose newest version the index recorded owes nothing
 // here although its row holds no version, as rebuild-refs leaves every document (RebuildAll) and
 // docs' oweDocumentIndex one it owes a re-index: document_blocks holds that version's rows, which
@@ -2194,17 +2194,16 @@ func blockIndexOwedSQL(document, version string) string {
 }
 
 // writeStatedBlock is the rule of which block of a document whose block index is owed resolves
-// before the block-index reconciliation indexes the owed version, over the graph_nodes row alias
-// names: a block whose node the store holds under a decision's or a reading's supertag and not
-// gone, whichever write stated it. A write of more than 2,000 blocks runs the typed-node pass on its
-// own (docs' indexDeferredVersion, PlanDecisionNodes), which states the node of each decision and
-// each reading its version holds and takes gone the node of each one that version no longer holds,
-// so after such a write the rule admits exactly the owed version's decisions and readings. A write
-// that owes the index with no tree to read runs no such pass, states no node and takes none gone -
-// one whose tree does not render as its markdown, or that wrote no tree, which docs' indexDocument
-// indexes unrendered, and an older build's write: the rule then admits each decision and reading an
-// earlier version's pass left standing, whether or not the owed version still holds it, and none
-// the owed version added.
+// while the index is owed, over the graph_nodes row alias names: a block whose node the store holds
+// under a decision's or a reading's supertag and not gone, whichever write stated it. A write of
+// more than 2,000 blocks runs the typed-node pass on its own (docs' indexDeferredVersion,
+// PlanDecisionNodes), which states the node of each decision and each reading its version holds
+// and takes gone the node of each one that version no longer holds, so after such a write the rule
+// admits exactly the owed version's decisions and readings. A write that owes the index with no
+// tree to read runs no such pass, states no node and takes none gone - one whose tree does not
+// render as its markdown, or that wrote no tree, which docs' indexDocument indexes unrendered, and
+// an older build's write: the rule then admits each decision and reading an earlier version's pass
+// left standing, whether or not the owed version still holds it, and none the owed version added.
 func writeStatedBlock(alias string) string {
 	return alias + `.supertag in ('` + DecisionSupertag + `', '` + ReadingSupertag + `') and ` +
 		alias + `.state <> '` + graphstore.StateGone + `'`

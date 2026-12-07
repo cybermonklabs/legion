@@ -474,9 +474,10 @@ type premortemPrevention struct {
 // with check addresses each named once, each a check block that is not gone and that who may see
 // (premortemChecks). The first entry that breaks one of those, in the map's order, is refused, and
 // then the first risk no entry names; each is a PremortemMapError. A check of a document whose block
-// index is owed is no check the map can name yet: its entry's PremortemMapError wraps the check's
-// 409 BLOCK_INDEX_OWED. It answers each entry by its risk's number. That each check stands in the
-// issue's project is the store's rule, which the write holds (refusedPrevention).
+// index is owed is no check the map can name while the index is owed: its entry's
+// PremortemMapError wraps the check's 409 BLOCK_INDEX_OWED. It answers each entry by its risk's
+// number. That each check stands in the issue's project is the store's rule, which the write holds
+// (refusedPrevention).
 func checkPremortemMap(ctx context.Context, q refs.Queryer, who model.Actor, document premortem, entries []PremortemEntry) (map[int]premortemPrevention, error) {
 	checks, owed, err := premortemChecks(ctx, q, who, entries)
 	if err != nil {
@@ -538,9 +539,9 @@ func checkPremortemMap(ctx context.Context, q refs.Queryer, who model.Actor, doc
 // are all absent, alike, so the answer tells nothing of a node who may not see.
 //
 // Only a block of a document that read names is read on its own (owedBlock), and joins the read at
-// once where owedBlock finds the index no longer owed: no check of such a document resolves before
-// the block-index reconciliation indexes it, since only a decision or a reading resolves through
-// its node (refs.OwedBlockNode), so each address naming a block of such a document who may see is
+// once where owedBlock finds the index no longer owed: no check of such a document resolves while
+// its index is owed, since only a decision or a reading resolves through its node
+// (refs.OwedBlockNode), so each address naming a block of such a document who may see is
 // answered in owed, by address, with its 409 BLOCK_INDEX_OWED: a block who may not see in it too,
 // as a block id the document does not hold is. A decision or a reading who may see is no check,
 // and a block of a document who may not see is none either, so both are absent.

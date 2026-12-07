@@ -2,17 +2,18 @@ kind: Fixed
 body: |-
   A route that names a block of a document whose block index is owed no longer answers
   `404 NOT_FOUND` for a block the newest version holds. A write of more than 2,000 blocks leaves
-  the block index to the block-index reconciliation, which runs every 30 s, and until it runs
-  `document_blocks` holds the earlier version's rows, or none. A decision or a reading now resolves
-  through its node, which that write states for each decision and reading its version holds. The
-  references read answers such a block's text from the owed version's stored markdown, and its
-  last change as the reconciliation will record it, but for a block whose text only another
-  renderer version's respelling moved, which answers the owed version until the reconciliation
-  runs; a process parses each owed version once, on its first such read, and keeps the 32 it read
-  last. Every other block of the document, an earlier version's row standing for it or not, answers
-  `409 BLOCK_INDEX_OWED` with `Retry-After: 30`, naming the document and the owed version. The
-  routes are `POST /api/v1/issues/{key}/nodes/{id}/state`, `/settle`, `/findings` and `/pointers`
-  (the node and its `to` and `from`), `POST /api/v1/issues/{key}/lenses` (`on`, `triggered_by`),
+  the block index to the block-index reconciliation, and until the index records the document's
+  newest version `document_blocks` holds an earlier version's rows, or none. A decision or a
+  reading now resolves through its node, which that write states for each decision and reading its
+  version holds. The references read answers such a block's text from the owed version's stored
+  markdown, and its last change as the reconciliation records it when it indexes that version, but
+  for a block whose text only another renderer version's respelling moved, which answers the owed
+  version while the index is owed; a process parses each owed version once, on its first such
+  read, and keeps the 32 it read last. Every other block of the document, an earlier version's row
+  standing for it or not, answers `409 BLOCK_INDEX_OWED` with `Retry-After: 30`, naming the
+  document and the owed version. The routes are `POST /api/v1/issues/{key}/nodes/{id}/state`,
+  `/settle`, `/findings` and `/pointers` (the node and its `to` and `from`),
+  `POST /api/v1/issues/{key}/lenses` (`on`, `triggered_by`),
   `POST /api/v1/issues/{key}/risks` (`lens`, `prevented_by`), the pre-mortem conversion's checks
   (`POST /api/v1/issues/{key}/artifacts/{slug}/premortem-convert` and
   `envoy-dispatch premortem-convert`), `GET /api/v1/lenses?on=` and an unpinned

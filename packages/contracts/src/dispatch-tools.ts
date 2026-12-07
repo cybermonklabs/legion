@@ -1249,28 +1249,29 @@ const RELATED_CHECK_RESULT =
 
 /** The document-block refusal shared by reasoning tools and unpinned document-block reads. */
 const BLOCK_INDEX_OWED_RULE =
-  "Document visibility and issue-scope checks still run first. " +
+  "Document visibility and issue-scope checks run first. " +
   "A block address in a visible document whose newest markdown version is not indexed returns " +
   "409 BLOCK_INDEX_OWED, naming the document and version. Visible stored decision or reading " +
   "nodes that are not gone still resolve, but all other block ids answer alike, whether unknown " +
-  "or hidden. Re-indexing an already-indexed newest version does not cause this refusal. " +
-  "Retry-After: 30 sets a retry interval, not an indexing deadline: unsaved edits can keep the " +
-  "index owed and another request can refuse again. Refused writes store nothing. Clients do " +
-  "not automatically retry this write verdict under the same idempotency key";
+  "or hidden. The refusal's Retry-After is a retry interval, not an indexing deadline: unsaved " +
+  "edits can keep the index owed, so a new call can be refused again. Send the call again after " +
+  "its Retry-After, as a new call: a write sent again under the same Idempotency-Key gets this " +
+  "refusal back";
 
 /** The node a reasoning tool names under an issue, written once for the tools that name one: the
  *  node a lens looks at and the node a pointer goes out of. Dispatch finds it under the issue
  *  (`FindNodeUnderIssue` in packages/envoy/internal/dispatch/api/node_address.go) and answers one
- *  it does not hold there, or one the caller may not see, as a node that does not exist, except
- *  for blocks of visible documents whose newest markdown version is not indexed. */
+ *  it does not hold there, or one the caller may not see, as a node that does not exist, but a
+ *  block of a document whose block index is owed as 409 BLOCK_INDEX_OWED. The text names that
+ *  refusal alone: each tool's description states its rule once (`BLOCK_INDEX_OWED_RULE`). */
 const NODE_UNDER_ISSUE =
   "the dispatch:// address of a node of the issue you may see: the issue itself " +
   "(dispatch://KEY-1), a document (dispatch://KEY-1/spec) or one of its blocks " +
   "(dispatch://KEY-1/spec#b-<id>), an ask, a comment or a message or one of their blocks, or a " +
   "lens (dispatch://lens/<uuid>), a finding (dispatch://lens/<uuid>#b-<id>), a risk " +
   "(dispatch://risk/<uuid>) or a constraint (dispatch://constraint/<uuid>) of the issue; any " +
-  "other node is 404 NOT_FOUND, except under this document-block rule. " +
-  BLOCK_INDEX_OWED_RULE;
+  "other node is 404 NOT_FOUND, but a block of a document whose block index is owed is 409 " +
+  "BLOCK_INDEX_OWED";
 
 /** How a lens names its kind, written once for dispatch_lens's description and its argument. */
 const LENS_KIND_RULE =
@@ -3752,7 +3753,8 @@ export const dispatchToolSpecs = [
       "Each findings item is one finding of the lens, in order; add one later with dispatch " +
       "finding. A pre-mortem's findings are its risks: write each with dispatch risk. " +
       "triggered_by is the dispatch://lens/<uuid> address of the lens of the issue whose " +
-      "finding asked for this one. The document-block rule for on also applies to triggered_by. " +
+      "finding asked for this one. For document blocks supplied as on or triggered_by, this " +
+      `rule takes precedence: ${BLOCK_INDEX_OWED_RULE}. ` +
       "Change a lens's kind, or add or remove a triggered_by, with dispatch pointer; " +
       "a lens of kind pre-mortem keeps that kind. The result names the lens's " +
       "dispatch://lens/<uuid> address and each finding's dispatch://lens/<uuid>#b-<id> address. " +

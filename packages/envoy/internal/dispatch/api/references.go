@@ -792,13 +792,13 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 //
 // An unpinned block of a document whose block index is owed is documentBlockNode's (blockWithText):
 // the node of a decision or a reading the store holds and the owed version holds, with its whole
-// text as that version holds it and the last change the reconciliation will record for it, or 409
-// BLOCK_INDEX_OWED; a block who may not see, of a document who may see, answers that 409 as a
-// block id the document does not hold answers it, and once the document is indexed both answer as
-// a block no current version holds. A pinned one is read as pinnedBlockNode reads any, from the
-// record the index holds of the version it pins: a pin at the owed version itself, which the
-// index has not recorded yet, is its 404 of a version with no record of its blocks until the
-// reconciliation indexes it.
+// text as that version holds it and the last change the index records for it when it indexes that
+// version, or 409 BLOCK_INDEX_OWED; a block who may not see, of a document who may see, answers
+// that 409 as a block id the document does not hold answers it, and once the document is indexed
+// both answer as a block no current version holds. A pinned one is read as pinnedBlockNode reads
+// any, from the record the index holds of the version it pins: a pin at the owed version itself,
+// which the index has not recorded, is its 404 of a version with no record of its blocks until an
+// index pass records that version.
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
@@ -827,12 +827,12 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 // reads one (documentBlockNode), with its whole text, and found false where who may see no such
 // block. Where the document's block index stands that text is the index's (refs.CurrentBlockText);
 // where it is owed it is the owed version's (owedBlockText), and the block takes the last change
-// the block-index reconciliation will record for it (refs.KeepUnchangedVersion), so a read answers
-// the same before that reconciliation and after it. A block whose node the store holds but which
-// the owed version does not hold - a decision or a reading an earlier version's typed-node pass
-// left standing, where the owed version's write ran none (refs' writeStatedBlock) - is 409
-// BLOCK_INDEX_OWED (blockIndexOwed), as any other block of that version the store holds no node
-// of is, where its node alone would answer it with no text.
+// the index records for it when it indexes that version (refs.KeepUnchangedVersion), so a read
+// answers the same before and after an index pass that records that version. A block whose node
+// the store holds but which the owed version does not hold - a decision or a reading an earlier
+// version's typed-node pass left standing, where the owed version's write ran none (refs'
+// writeStatedBlock) - is 409 BLOCK_INDEX_OWED (blockIndexOwed), as any other block of that version
+// the store holds no node of is, where its node alone would answer it with no text.
 func (s *server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
 	pool := s.deps.Store.Pool
 	node, found, owed, err := documentBlockNode(ctx, pool, who, "", address)

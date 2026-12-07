@@ -538,7 +538,7 @@ func replyQuoteDescription(field, code string) string {
 // blockIndexOwedRetryAfter, the header the refusal sends. It is one definition, as
 // replyQuoteDescription is, so that the ten rows state one rule and one number.
 func blockIndexOwedDescription(what, naming string) string {
-	return fmt.Sprintf("%s of a document whose block index is owed - a version the block-index reconciliation has not indexed yet - is 409 BLOCK_INDEX_OWED with Retry-After: %d, naming %s",
+	return fmt.Sprintf("%s of a document whose block index is owed - its newest version is not indexed - is 409 BLOCK_INDEX_OWED with Retry-After: %d, naming %s",
 		what, blockIndexOwedRetryAfter, naming)
 }
 
@@ -555,7 +555,7 @@ const blockIndexOwedResolved = "the document and that version, but for a decisio
 // a block that answers.
 func referenceBlockIndexOwedDescription() string {
 	return blockIndexOwedDescription("An unpinned reference to a block", blockIndexOwedResolved) +
-		". A decision or a reading the owed version does not hold is that 409 as well, though its node stands: a write that runs no typed-node pass, an older build's among them, leaves the nodes an earlier version stated. A decision or a reading that answers carries its text as the owed version holds it and the last change the reconciliation will record for it, but for one whose text only another renderer version's respelling moved, whose last change answers the owed version until the reconciliation runs."
+		". A decision or a reading the owed version does not hold is that 409 as well, though its node stands: a write that runs no typed-node pass, an older build's among them, leaves the nodes an earlier version stated. A decision or a reading that answers carries its text as the owed version holds it and the last change the index records for it when it indexes that version, but for one whose text only another renderer version's respelling moved, whose last change answers the owed version while the index is owed."
 }
 
 // threadPageDescription is what each of the three issue thread lists says of its page

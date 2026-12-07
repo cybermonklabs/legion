@@ -73,8 +73,8 @@ type pointerWritten struct {
 // stands under the issue or, one of the catalogue, under none: it is read once through refs.Node
 // and placed by its IssueKey, and a constraint of another issue is no far end of this one,
 // answering FindNodeUnderIssue's 404 as one that does not exist. A check of a document whose block
-// index is owed is read as documentBlockNode reads it, so it is 409 BLOCK_INDEX_OWED until the
-// block-index reconciliation indexes the document.
+// index is owed is read as documentBlockNode reads it, so it is 409 BLOCK_INDEX_OWED while the
+// index is owed.
 func pointerEnd(ctx context.Context, q refs.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, storedEnd, error) {
 	if kind == graphstore.TupleHasKind {
 		node, err := lensKindNamed(ctx, q, who, address)

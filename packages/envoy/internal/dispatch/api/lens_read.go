@@ -723,8 +723,9 @@ var pinnedKinds = refs.PinnedKinds()
 // unpinned block of a document whose block index is owed is read as documentBlockNode reads it:
 // the node of a decision or a reading the store holds, or 409 BLOCK_INDEX_OWED. A pinned one is
 // read as any pinned address is, the block refs.Node finds or else the version it pins
-// (pinnedBlockNode): a pin at the owed version itself, which the index has not recorded yet, is
-// no node there, as a version with no record of its blocks is, until the reconciliation indexes it.
+// (pinnedBlockNode): a pin at the owed version itself, which the index has not recorded, is no
+// node there, as a version with no record of its blocks is, until an index pass records that
+// version.
 func lensReadNode(ctx context.Context, q refs.Queryer, who model.Actor, kind, id, address string) (model.GraphNode, bool, error) {
 	if kind == graphstore.KindArtifact {
 		return documentAtAddress(ctx, q, who, id)
