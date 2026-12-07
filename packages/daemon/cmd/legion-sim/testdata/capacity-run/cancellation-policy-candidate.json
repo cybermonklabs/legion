@@ -49,9 +49,9 @@
     }
   ],
   "attempts": [],
-  "background_digest": null,
+  "background_digest": "b01123f4d7b9b2f7e7d52d21d982666da8262b3cc439982634bee54f6d7bb551",
   "canceller_caller": null,
-  "capacity_input_digest": "1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+  "capacity_input_digest": "89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
   "incomplete": [
     {
       "reason": "the record gives it no observation, so its timing is unknown and a run it would cancel makes a result incomplete",
@@ -500,10 +500,6 @@
         {
           "act": "removal_act",
           "reason": "the input holds no .github/workflows/merge-group-removed.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-removed-group"
-        },
-        {
-          "act": "started_act",
-          "reason": "the input holds no .github/workflows/ci.yaml at this revision, nor a workflow listing of it, and no run of it here ran job cancel-started"
         }
       ]
     }
@@ -974,8 +970,8 @@
       "workflow": ".github/workflows/private-names.yaml"
     }
   ],
-  "trace_bindings_digest": null,
-  "trace_manifest_digest": null,
+  "trace_bindings_digest": "15e1979e0c3022be03cd824c00240041b758451b50444cc8358362b70c6f8581",
+  "trace_manifest_digest": "a4639b8378cc6cab7504dec447f172435fbc4af28735892b76ad14d79c18871a",
   "workload": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
   "workload_revisions": [
     "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65"

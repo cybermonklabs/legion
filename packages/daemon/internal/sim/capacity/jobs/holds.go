@@ -123,6 +123,9 @@ func (m *Model) holdBegin(in *instance, cause int) {
 	}
 	h := in.hold
 	h.begun, h.waiting = true, true
+	if in.trace != nil {
+		in.trace.holdStart = m.clock.Now()
+	}
 	switch h.rule {
 	case ruleFront:
 		switch g := in.run.group; {
@@ -132,6 +135,7 @@ func (m *Model) holdBegin(in *instance, cause int) {
 			m.holdEnd(in, holdAtFront, 0, cause)
 		default:
 			waited := m.emitWait(in, holdBehindFront, true, 0, cause)
+			m.scheduleFrontHoldRequests(in, waited)
 			m.push(&action{at: maxTime(g.job.Created.Add(holdAge), m.clock.Now()), kind: actHoldLimit, instance: in, cause: waited})
 		}
 	case ruleApproval:
@@ -161,6 +165,9 @@ func (m *Model) poll(in *instance, cause int) {
 		return
 	}
 	h.reads++
+	if in.trace != nil {
+		in.trace.holdReads = append(in.trace.holdReads, capacity.WaitRead{At: m.clock.Now(), Listed: in.run.readyCount})
+	}
 	switch {
 	case h.awaited != nil && h.awaited.state == stateEnded:
 		in.outcome = Outcome{Conclusion: h.awaited.outcome.Conclusion,
@@ -178,6 +185,9 @@ func (m *Model) poll(in *instance, cause int) {
 		h.endedReads = 0
 	}
 	read := m.emitWait(in, holdVerdictPending, true, h.reads, cause)
+	if in.trace != nil {
+		m.scheduleApprovalReadRequests(in, len(in.trace.holdReads)-1, read)
+	}
 	m.push(&action{at: m.clock.Now().Add(approvalPoll), kind: actPoll, instance: in, cause: read})
 }
 
@@ -215,6 +225,7 @@ func (m *Model) holdLimit(in *instance, cause int) {
 		if h.waiting {
 			h.waiting = false
 			in.endCause = m.emitWait(in, holdJobTimeout, false, 0, cause)
+			m.closeTraceWait(in, in.endCause)
 		}
 		in.outcome = Outcome{Conclusion: "cancelled", Fit: fmt.Sprintf("the job's timeout-minutes, %d, cut it off", int(approvalTimeout/time.Minute))}
 		// The timeout stops the job before any cancel requested of its run takes effect.
@@ -228,8 +239,25 @@ func (m *Model) holdLimit(in *instance, cause int) {
 // on, and ends, by the hold's end.
 func (m *Model) holdEnd(in *instance, state string, read, cause int) {
 	in.hold.waiting = false
+	now := m.clock.Now()
+	if in.trace != nil {
+		in.trace.holdEnd = new(now)
+	}
 	ended := m.emitWait(in, state, false, read, cause)
-	m.scheduleEnd(in, m.clock.Now().Add(in.work.Intrinsic-in.stepFrom(in.job.WaitStep)), ended)
+	if in.trace != nil {
+		switch in.hold.rule {
+		case ruleFront:
+			if state == holdGroupLeft || state == holdAtFront {
+				m.scheduleFrontHoldRequests(in, ended)
+			}
+		case ruleApproval:
+			if read > 0 && len(in.trace.holdReads) > 0 {
+				m.scheduleApprovalReadRequests(in, len(in.trace.holdReads)-1, ended)
+			}
+		}
+		m.scheduleHoldEndRequests(in, ended)
+	}
+	m.scheduleEnd(in, now.Add(in.work.Intrinsic-in.stepFrom(in.job.WaitStep)), ended)
 }
 
 // emitWait records a change of the instance's hold, caused by the record at cause: the state that

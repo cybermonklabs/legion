@@ -128,6 +128,9 @@ func (m *Model) emitOccupant(kind sim.CapacityEventKind, o *occupant, ended time
 		record.Slot, record.StartedAt = o.pool.slotID(o.slot), o.started
 	case sim.EventJobEnded:
 		record.Slot, record.StartedAt, recorded = o.pool.slotID(o.slot), o.started, o.o.End
+		if o.o.Outcome != "" {
+			record.Outcome, record.OutcomeFit = o.o.Outcome, "the recorded job's own conclusion"
+		}
 	}
 	return m.clock.Emit(sim.CapacityEvent{Kind: kind, RecordedAt: recorded, Provenance: sim.ProvenanceRecorded, Repo: o.o.Repository, Cause: cause,
 		Source: o.o.Repository + "/jobs/" + strconv.FormatInt(o.o.JobID, 10), Job: record})

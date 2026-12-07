@@ -149,6 +149,12 @@ func writeDocument(path string, result fit.Result) error {
 	})
 }
 
+// linkedSimulatorCommit is set only by test builds (`-ldflags "-X main.linkedSimulatorCommit=..."`)
+// so tests running in a dirty working copy can exercise capacity run with a clean commit. No
+// command-line flag or environment variable sets it; standard builds leave it empty and read
+// debug.ReadBuildInfo().
+var linkedSimulatorCommit string
+
 // commitOf is the commit of the simulator a fit or a forecast records: the one the caller
 // named, and otherwise the revision the build's own version control information gives, with
 // "-dirty" where the tree it was built from held changes. A build that carries none gives
@@ -156,6 +162,9 @@ func writeDocument(path string, result fit.Result) error {
 func commitOf(given string) string {
 	if given != "" {
 		return given
+	}
+	if linkedSimulatorCommit != "" {
+		return linkedSimulatorCommit
 	}
 	info, read := debug.ReadBuildInfo()
 	if !read {

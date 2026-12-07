@@ -2289,6 +2289,9 @@ func (r *run) admit(queue *queueRun, enters []int) (moved, pulls bool) {
 		if entry.copy == nil {
 			entry.wait = r.signals.queued(entered)
 			pulls = true
+			if r.capacity != nil {
+				r.capacity.entered = append(r.capacity.entered, entry)
+			}
 		} else {
 			r.capacity.entered = append(r.capacity.entered, entry)
 		}
@@ -2354,6 +2357,9 @@ func (r *run) release(queue *queueRun, leaves []MergeOutcome) (moved, pulls bool
 		}
 		if entry.copy == nil {
 			pulls = true
+			if r.capacity != nil {
+				r.capacity.retainedLeft = append(r.capacity.retainedLeft, leftEntry{entry: entry, outcome: outcome})
+			}
 		} else {
 			r.capacity.left = append(r.capacity.left, leftEntry{entry: entry, outcome: outcome})
 		}

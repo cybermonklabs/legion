@@ -3,28 +3,31 @@
     "ready_time",
     "job_identity"
   ],
-  "background_digest": null,
-  "capacity_input_digest": "1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
-  "incomplete": [
-    {
-      "reason": "the capacity input holds no occupancy read of its runs and jobs",
-      "repository": "cybermonklabs/oh-my-pi",
-      "subject": "pool cybermonklabs-standard-hosted competing occupancy"
-    }
-  ],
+  "background_digest": "b01123f4d7b9b2f7e7d52d21d982666da8262b3cc439982634bee54f6d7bb551",
+  "capacity_input_digest": "89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
+  "incomplete": [],
   "pools": [
     {
       "capacity": 360,
       "competing_occupancy": [
         {
-          "end": null,
-          "from": null,
-          "reason": "the capacity input holds no occupancy read of its runs and jobs",
+          "end": "2026-12-06T10:37:00Z",
+          "from": "2026-12-06T09:58:00Z",
+          "reason": "",
           "repository": "cybermonklabs/oh-my-pi",
-          "status": "not_collected"
+          "status": "covered"
         }
       ],
-      "decisions": [],
+      "decisions": [
+        {
+          "label": "ubuntu-24.04",
+          "repository": "cybermonklabs/legion"
+        },
+        {
+          "label": "ubuntu-24.04",
+          "repository": "cybermonklabs/oh-my-pi"
+        }
+      ],
       "evidence": "the spec's shared 360-slot pool of GitHub's standard hosted runners that cybermonklabs/legion and cybermonklabs/oh-my-pi run in (event contract v19), with the standard labels GitHub's hosted-runner reference listed on 2026-12-07",
       "labels": [
         "macos-15",
@@ -53,7 +56,7 @@
         "cybermonklabs/legion",
         "cybermonklabs/oh-my-pi"
       ],
-      "status": "incomplete"
+      "status": "complete"
     }
   ],
   "producer_revision": "fixture",
@@ -61,7 +64,7 @@
   "record_from": "2026-12-06T09:58:00Z",
   "release": "effective_end",
   "schema_version": 1,
-  "status": "incomplete",
+  "status": "complete",
   "workload": "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65",
   "workload_revisions": [
     "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65"

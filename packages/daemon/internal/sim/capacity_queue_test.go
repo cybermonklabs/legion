@@ -1335,6 +1335,9 @@ func TestEachForecastBranchHasACapacityDisposition(t *testing.T) {
 			t.Fatalf("the copies ended %d stays; want the removal and both merges\n%s", len(ended), capShow(f.run))
 		}
 		for _, ev := range ended {
+			if ev.Copy == "" {
+				continue
+			}
 			if !capTransition(f.run, ev) {
 				t.Errorf("the stay %s ended %s/%s at %s by no transition of the queue\n%s", ev.Stay.Stay, ev.Stay.Reason, ev.Stay.RunCause, ev.At, capShow(f.run))
 			}

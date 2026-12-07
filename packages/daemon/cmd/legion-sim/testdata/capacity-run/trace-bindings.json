@@ -1,0 +1,92 @@
+{
+  "jobs": [
+    {
+      "clock_anchor": {
+        "mono_ns": "10000000000",
+        "offset_origin_mono_ns": "10000000000",
+        "sample_gap_ns": "1000",
+        "utc_ns": "1796552705000000000",
+        "utc_resolution_ns": "1000000",
+        "utc_source": "fixture"
+      },
+      "coverage": "complete",
+      "inventory_job_id": "99000101",
+      "inventory_job_started_at": "2026-12-06T10:25:05Z",
+      "job_name": "listener candidate (envoy)",
+      "job_started_at_source": "inventory",
+      "join": "unambiguous",
+      "request_steps": [
+        {
+          "request_seq": 1,
+          "step_key": "__run"
+        }
+      ],
+      "run_attempt_started_at": "2026-12-06T10:25:00Z",
+      "run_attempt_started_at_source": "inventory",
+      "timing": {
+        "bases": [
+          "anchor"
+        ],
+        "join": "unambiguous",
+        "reasons": [],
+        "status": "complete"
+      },
+      "trace_id": "trace-image-candidate-no-wait"
+    },
+    {
+      "clock_anchor": {
+        "mono_ns": "20000000000",
+        "offset_origin_mono_ns": "20000000000",
+        "sample_gap_ns": "1000",
+        "utc_ns": "1796551110000000000",
+        "utc_resolution_ns": "1000000",
+        "utc_source": "fixture"
+      },
+      "coverage": "complete",
+      "inventory_job_id": "99000102",
+      "inventory_job_started_at": "2026-12-06T09:58:30Z",
+      "job_name": "ci-ok",
+      "job_started_at_source": "inventory",
+      "join": "unambiguous",
+      "request_steps": [
+        {
+          "request_seq": 1,
+          "step_key": "__run"
+        },
+        {
+          "request_seq": 2,
+          "step_key": "hold"
+        },
+        {
+          "request_seq": 3,
+          "step_key": "__run"
+        }
+      ],
+      "run_attempt_started_at": "2026-12-06T09:58:20Z",
+      "run_attempt_started_at_source": "inventory",
+      "timing": {
+        "bases": [
+          "anchor"
+        ],
+        "join": "unambiguous",
+        "reasons": [],
+        "status": "complete"
+      },
+      "trace_id": "trace-ci-ok-with-wait"
+    }
+  ],
+  "producer_revision": "fixture",
+  "reader_identity": {
+    "app": "fixture-diagnostic-reader",
+    "dedicated_shared_reader": false,
+    "installation_id": "900001"
+  },
+  "reader_reads": {
+    "archive_calls": 2,
+    "inventory_calls": 2,
+    "log_calls": 0,
+    "pages": 2
+  },
+  "schema_version": 1,
+  "trace_manifest_digest": "a4639b8378cc6cab7504dec447f172435fbc4af28735892b76ad14d79c18871a"
+}

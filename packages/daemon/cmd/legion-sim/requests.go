@@ -231,22 +231,39 @@ type placedRun struct {
 	accounting    capacity.Accounting
 }
 
-// place places each project job instance the run's reader read (played) on the run's clock from its
-// trace and accounts the run's API use, which every gap of the run's own play (runGaps), the
-// inputs' gaps given among them, leaves incomplete; a run given no request inputs places nothing.
-func (c *capacityRequests) place(played *jobs.Played, runGaps, gaps []string) (placedRun, error) {
+// place accounts the run's API use from contributions (built from the requests emitted on the run's
+// clock and read from the emission seam through played), which every gap of the run's own play
+// (runGaps), the inputs' gaps given among them, leaves incomplete; a run given no request inputs
+// places nothing.
+func (c *capacityRequests) place(contributions []capacity.TraceContribution, played *jobs.Played, runGaps, gaps []string) (placedRun, error) {
 	if c == nil {
 		return placedRun{}, nil
-	}
-	contributions, err := c.templates.Place(c.run.mode, played.Traced())
-	if err != nil {
-		return placedRun{}, err
 	}
 	accounting, err := c.accounting(contributions, played.Cancels(), append(slices.Clone(gaps), runGaps...), played.Population(c.run.arrivals))
 	if err != nil {
 		return placedRun{}, err
 	}
 	return placedRun{contributions: contributions, accounting: accounting}, nil
+}
+
+// backgroundSchedule is the background API schedule the job model puts on sim.Run's clock at the
+// run's start; nil where the run was given no request inputs.
+func (c *capacityRequests) backgroundSchedule() *jobs.BackgroundSchedule {
+	if c == nil {
+		return nil
+	}
+	canceller := ""
+	if c.cancellation.CancellerCaller != nil {
+		canceller = *c.cancellation.CancellerCaller
+	}
+	return &jobs.BackgroundSchedule{
+		Manifest:        c.background,
+		ManifestDigest:  c.backgroundDigest,
+		Target:          c.run.target,
+		CancellerCaller: canceller,
+		From:            c.run.from,
+		End:             c.run.end,
+	}
 }
 
 // played is a reader of a run's records for its placement and accounting (jobs.Played), of the

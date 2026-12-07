@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/capacity/jobs"
 	"github.com/sjawhar/legion/daemon/internal/sim/capacity/selection"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
+	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
 // The controlled repository and revision of the placement fixtures: acme/widgets' ci.yaml, proven
@@ -44,6 +45,7 @@ type tracedJob struct {
 	job      string
 	key      string
 	requests []tracedRequest
+	attempt  int
 }
 
 // placeRun is the traced run 8001 of the placement fixtures: its workflow's path, its event, the
@@ -60,6 +62,10 @@ func traceSet(t *testing.T, in capacity.Inputs, workload string, run placeRun, t
 	t.Helper()
 	var jobsJSON, bindingsJSON []string
 	for i, tr := range traces {
+		attempt := tr.attempt
+		if attempt == 0 {
+			attempt = 1
+		}
 		var requests, steps []string
 		for _, r := range tr.requests {
 			route := r.route
@@ -77,8 +83,8 @@ func traceSet(t *testing.T, in capacity.Inputs, workload string, run placeRun, t
 			steps = append(steps, fmt.Sprintf(`{"request_seq":%d,"step_key":%s}`, r.seq, stepKey))
 		}
 		jobsJSON = append(jobsJSON, fmt.Sprintf(`{"event_name":%q,"job_duration_ns":null,"job_key":%q,"matrix":{},"repository":"acme/widgets",`+
-			`"requests":[%s],"selection_rule":"source_job","source_job_instance_id":"6e5d4c3b-2a19-4f08-9e7d-6c5b4a3928%02d","source_run_attempt":1,`+
-			`"source_run_id":"8001","trace_id":%q,"workflow_path":%q}`, run.event, tr.key, strings.Join(requests, ","), i, tr.trace, run.path))
+			`"requests":[%s],"selection_rule":"source_job","source_job_instance_id":"6e5d4c3b-2a19-4f08-9e7d-6c5b4a3928%02d","source_run_attempt":%d,`+
+			`"source_run_id":"8001","trace_id":%q,"workflow_path":%q}`, run.event, tr.key, strings.Join(requests, ","), i, attempt, tr.trace, run.path))
 		bindingsJSON = append(bindingsJSON, fmt.Sprintf(`{"clock_anchor":null,"coverage":"complete","inventory_job_id":%q,"inventory_job_started_at":"2026-11-23T10:00:00Z",`+
 			`"job_name":null,"job_started_at_source":"inventory","join":"unambiguous","request_steps":[%s],"run_attempt_started_at":null,`+
 			`"run_attempt_started_at_source":null,"timing":{"bases":["utc_fallback"],"join":"unambiguous","reasons":[],"status":"complete"},"trace_id":%q}`,
@@ -500,6 +506,431 @@ func TestARequestTakesTheSegmentOfItsStep(t *testing.T) {
 		if got := len(c.Requests) + c.Unplaced + c.Ungenerated; got != 9 || c.Unplaced != 2 || c.Ungenerated != 1 || seen[1] != capacity.PartStateDriven ||
 			seen[5] != capacity.PartStateDriven || seen[2] != capacity.PartIntrinsic || seen[4] != capacity.PartIntrinsic {
 			t.Fatalf("the trace's 9 requests play as %d placed, %d unplaced and %d not generated: %+v", len(c.Requests), c.Unplaced, c.Ungenerated, c)
+		}
+	})
+}
+
+// incrementalPlay drives the actual run and its boundary, retaining only these small test runs'
+// events. All expected request instants and counters below are worked out independently.
+func incrementalPlay(t *testing.T, mode sim.CapacityMode, from, end time.Time, model sim.JobModel, arrivals ...sim.CapacityArrival) (*sim.EventLog, *jobs.Played, *sim.CapacityReport) {
+	t.Helper()
+	if len(arrivals) == 0 {
+		// Capacity requires a population. This entry is outside the half-open run so the
+		// independent-trigger and recorded-play rows start no unrelated queue work.
+		arrivals = []sim.CapacityArrival{{ID: "outside-window", Repo: placeRepo, PullRequest: 5, Head: "h5", ReadyAt: end}}
+	}
+	params := window.QueueParams{MaxEntriesToBuild: 5, MaxEntriesToMerge: 1, MinEntriesToMerge: 1, CheckResponseTimeoutMinutes: 240}
+	w := window.Window{Format: window.Format, Project: "ACME", From: from, To: end, TickInterval: window.Duration(time.Minute),
+		Issues: map[string]*window.Issue{}, Repositories: map[string]*window.Repository{placeRepo: {
+			BaseBranch: "main", BaseCommits: []window.BaseCommit{{SHA: strings.Repeat("b", 40), At: from.Add(-time.Hour), PathSet: -1}},
+			QueueSettings: []window.QueueSettings{{From: from.Add(-time.Hour), Params: &params, Source: "history"}},
+			PullRequests: []window.PullRequest{
+				{Number: 5, Base: "main", State: "open", Heads: []window.PRHead{{SHA: "h5", At: from.Add(-time.Hour), PathSet: -1}}},
+				{Number: 6, Base: "main", State: "open", Heads: []window.PRHead{{SHA: "h6", At: from.Add(-time.Hour), PathSet: -1}}},
+			},
+		}}}
+	log, played := &sim.EventLog{}, jobs.NewPlayed(map[string]bool{placeRepo: true})
+	got, err := sim.Run(w, sim.Options{Admission: "main", Merge: "github-queue", Priority: "rank", Seed: 1,
+		Capacity: &sim.CapacityOptions{Mode: mode, Arrivals: arrivals, Scenario: sim.CopyScenarioFitted, Conflicts: &sim.ConflictModel{Stretches: 10},
+			Jobs: model, Events: []sim.EventSink{log, played}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return log, played, got.Capacity
+}
+
+func incrementalJob(workflow, key string) jobs.Job {
+	return jobs.Job{JobSelection: selection.JobSelection{Key: key, Name: key, Workflow: workflow, Revision: placeRevision, Status: selection.JobSelected}}
+}
+
+func incrementalTemplate(cfg *jobs.Config, plan jobs.Run, name string, id int64, work time.Duration, steps []capacity.TemplateStep, outcome string) {
+	cfg.Durations.(jobs.RecordedDurations)[capacity.TemplateKey{Repository: placeRepo, Workflow: plan.Workflow, Event: plan.Event, Revision: placeRevision, Name: name}] =
+		[]capacity.JobTemplate{{RunID: 8001, RunAttempt: 1, JobID: id, Name: name, Intrinsic: work, Steps: steps, Labels: []string{"ubuntu-24.04"}}}
+	counts := capacity.JobOutcomes{}
+	switch outcome {
+	case "failure":
+		counts.Failure = 1
+	case "cancelled":
+		counts.IndependentCancels = 1
+	default:
+		counts.Success = 1
+	}
+	cfg.Outcomes.(jobs.FittedOutcomes)[[3]string{placeRepo, plan.Workflow, name}] = counts
+}
+
+func incrementalConfig(set *capacity.TraceSet, plan jobs.Run) jobs.Config {
+	return jobs.Config{Mode: sim.ModeSimulatedHistorical, Traces: set,
+		Pools:     []jobs.Pool{{PoolDeclaration: capacity.PoolDeclaration{PoolID: "controlled", Capacity: 8, Labels: []string{"ubuntu-24.04"}, Repositories: []string{placeRepo}}}},
+		Runs:      func(sim.JobGroup) ([]jobs.Run, error) { return []jobs.Run{plan}, nil },
+		Durations: jobs.RecordedDurations{}, Outcomes: jobs.FittedOutcomes{}}
+}
+
+func incrementalContribution(t *testing.T, contributions []capacity.TraceContribution, trace string) capacity.TraceContribution {
+	t.Helper()
+	for _, c := range contributions {
+		if c.TraceID == trace {
+			return c
+		}
+	}
+	t.Fatalf("no contribution for %s: %+v", trace, contributions)
+	return capacity.TraceContribution{}
+}
+
+func incrementalStarts(t *testing.T, log *sim.EventLog, trace, copyID string, want map[int64]time.Time) {
+	t.Helper()
+	count := 0
+	for _, ev := range log.Events {
+		if ev.Kind != sim.EventRequestStarted || ev.Request.TraceID != trace || copyID != "" && ev.Copy != copyID {
+			continue
+		}
+		count++
+		at, held := want[ev.Request.RequestSeq]
+		if !held || !ev.At.Equal(at) {
+			t.Errorf("request %d at %s, want %s (expected=%t)", ev.Request.RequestSeq, ev.At, at, held)
+		}
+	}
+	if count != len(want) {
+		t.Errorf("%s emitted %d requests, want %d", trace, count, len(want))
+	}
+}
+
+func incrementalBoundary(t *testing.T, log *sim.EventLog) *sim.BoundaryRecord {
+	t.Helper()
+	var boundary *sim.BoundaryRecord
+	for _, ev := range log.Events {
+		if ev.Kind == sim.EventBoundarySnapshot {
+			if boundary != nil {
+				t.Fatal("more than one boundary snapshot")
+			}
+			boundary = ev.Boundary
+		}
+	}
+	if boundary == nil {
+		t.Fatal("no boundary snapshot")
+	}
+	return boundary
+}
+
+func TestIncrementalRequestPlacementMatchesRecordedSemantics(t *testing.T) {
+	t.Parallel()
+	start := at(t, "11:00:00")
+	sec := func(n float64) time.Time { return start.Add(time.Duration(n * float64(time.Second))) }
+	arrivals := []sim.CapacityArrival{
+		{ID: "first", Repo: placeRepo, PullRequest: 5, Head: "h5", ReadyAt: start},
+		{ID: "second", Repo: placeRepo, PullRequest: 6, Head: "h6", ReadyAt: start},
+	}
+	frontModel := func(t *testing.T, skipped, cancel bool) (*jobs.Model, string) {
+		t.Helper()
+		run := placeRun{path: placeWorkflow, event: "merge_group", workflow: segmentWorkflow, files: segmentActions}
+		holdTo, uploadFrom := float64(100), float64(100)
+		if skipped {
+			holdTo, uploadFrom = -1, 10
+		}
+		in := placeInput(run, map[int64][]recordedStep{81001: {{"build", 0, 10}, {"hold", 10, holdTo}, {"upload", uploadFrom, uploadFrom + 10}}})
+		reqs := []tracedRequest{{seq: 1, offset: "5000000000", response: "5500000000", key: new("build")}}
+		if skipped {
+			reqs = append(reqs, tracedRequest{seq: 2, offset: "15000000000", response: "null", key: new("__run")})
+		} else {
+			reqs = append(reqs,
+				tracedRequest{seq: 2, offset: "10400000000", response: "10500000000", key: new("hold")},
+				tracedRequest{seq: 3, offset: "30000000000", response: "null", key: new("hold")},
+				tracedRequest{seq: 4, offset: "105000000000", response: "105500000000", key: new("__run")},
+				tracedRequest{seq: 5, offset: "106000000000", response: "null", key: new("__run")})
+		}
+		set := traceSet(t, in, selection.WorkloadHistorical, run, tracedJob{trace: "front", job: "81001", key: "ci-ok", requests: reqs})
+		verdict := incrementalJob(placeWorkflow, "ci-ok")
+		verdict.WaitStep, verdict.Needs = "hold", []string{"build"}
+		plan := jobs.Run{Workflow: placeWorkflow, Revision: placeRevision, RevisionStatus: selection.Exact, Event: "merge_group",
+			Jobs: []jobs.Job{incrementalJob(placeWorkflow, "build"), verdict}}
+		blocker := jobs.Run{Workflow: ".github/workflows/blocker.yaml", Revision: placeRevision, RevisionStatus: selection.Exact, Event: "merge_group",
+			Jobs: []jobs.Job{incrementalJob(".github/workflows/blocker.yaml", "blocker")}}
+		cfg := incrementalConfig(&set, plan)
+		incrementalTemplate(&cfg, plan, "build", 81002, 0, nil, "failure")
+		incrementalTemplate(&cfg, plan, "ci-ok", 81001, 20*time.Second, []capacity.TemplateStep{{Name: "hold", From: 10 * time.Second, To: 10 * time.Second}}, "success")
+		incrementalTemplate(&cfg, blocker, "blocker", 81999, time.Hour, nil, "success")
+		if cancel {
+			plan.Concurrency = &selection.Group{Group: "front-hold", CancelInProgress: true}
+			newer := plan
+			newer.Jobs = nil
+			cfg.Triggered = []jobs.Trigger{{At: sec(30), Repo: placeRepo, ID: "newer", Runs: []jobs.Run{newer}}}
+			cfg.Cancellation = &capacity.CancellationPolicy{
+				Revisions: []capacity.RevisionActs{{Repository: placeRepo, Revision: placeRevision, Acts: []capacity.ActPresence{{Act: capacity.ActConcurrency}}}},
+				Acts:      []capacity.CancelActPolicy{{Act: capacity.ActConcurrency, Timing: capacity.TimingMeasured, Observations: []capacity.StopObservation{{DelaySeconds: 5}}}},
+			}
+		}
+		cfg.Runs = func(g sim.JobGroup) ([]jobs.Run, error) {
+			if g.Copy == "first" {
+				return []jobs.Run{blocker}, nil
+			}
+			return []jobs.Run{plan}, nil
+		}
+		model, err := jobs.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return model, "front"
+	}
+
+	t.Run("skipped source hold preserves the intrinsic request before planned begin", func(t *testing.T) {
+		model, trace := frontModel(t, true, false)
+		log, played, _ := incrementalPlay(t, sim.ModeSimulatedHistorical, start, sec(60), model, arrivals...)
+		if model.Err() != nil {
+			t.Fatal(model.Err())
+		}
+		incrementalStarts(t, log, trace, "second", map[int64]time.Time{1: sec(15)})
+		c := incrementalContribution(t, model.Contributions(played.EmittedRequests()), trace)
+		if len(c.Requests) != 1 || c.Unplaced != 1 || c.Status != capacity.ContributionIncomplete {
+			t.Fatalf("skipped source hold contribution: %+v", c)
+		}
+	})
+
+	t.Run("concurrency cancellation closes the wait without extending its stop", func(t *testing.T) {
+		model, trace := frontModel(t, false, true)
+		log, played, _ := incrementalPlay(t, sim.ModeSimulatedHistorical, start, sec(60), model, arrivals...)
+		incrementalStarts(t, log, trace, "second", map[int64]time.Time{1: sec(15), 2: sec(20.4), 4: sec(35)})
+		c := incrementalContribution(t, model.Contributions(played.EmittedRequests()), trace)
+		if len(c.Requests) != 3 || c.AfterStop != 1 || c.Ungenerated != 1 || c.Unreached != 0 {
+			t.Fatalf("cancelled front hold contribution: %+v", c)
+		}
+		closed, ended, response := false, false, false
+		for _, ev := range log.Events {
+			if ev.Copy != "second" {
+				continue
+			}
+			if ev.Kind == sim.EventJobWaitChanged && !ev.Wait.Waiting && ev.At.Equal(sec(30)) {
+				closed = true
+			}
+			if ev.Kind == sim.EventJobEnded && ev.Job.Source.JobID == 81001 && ev.At.Equal(sec(35)) && ev.Job.SlotReleased {
+				ended = true
+			}
+			if ev.Kind == sim.EventResponseReceived && ev.Request.RequestSeq == 4 && ev.At.Equal(sec(35.5)) {
+				response = true
+			}
+		}
+		if !closed || !ended || !response {
+			t.Fatalf("wait closed at cancellation=%t, slot released at effective stop=%t, response after stop=%t", closed, ended, response)
+		}
+	})
+
+	t.Run("approval timeout releases post-wait intrinsic requests at but not after stop", func(t *testing.T) {
+		const path = ".github/workflows/large-pr-lanes.yaml"
+		run := placeRun{path: path, event: "pull_request_review", workflow: "on: pull_request_review\njobs:\n  ci-ok:\n    runs-on: ubuntu-24.04\n    steps:\n      - id: build\n        name: build\n        run: echo build\n      - id: hold\n        name: hold\n        run: .github/scripts/large-pr-lanes.sh hold\n      - id: upload\n        name: upload\n        run: echo upload\n"}
+		in := placeInput(run, map[int64][]recordedStep{81001: {{"build", 0, 10}, {"hold", 10, 100}, {"upload", 100, 110}}})
+		set := traceSet(t, in, selection.WorkloadHistorical, run, tracedJob{trace: "timeout", job: "81001", key: "ci-ok", requests: []tracedRequest{
+			{seq: 1, offset: "100000000000", response: "102000000000", key: new("upload")},
+			{seq: 2, offset: "101000000000", response: "null", key: new("upload")},
+		}})
+		hold := incrementalJob(path, "ci-ok")
+		hold.WaitStep = "hold"
+		build := incrementalJob(placeWorkflow, "approval/build")
+		build.Name = "approval / build"
+		verdict := incrementalJob(placeWorkflow, "approval/ci-ok")
+		verdict.Name, verdict.Needs = "approval / ci-ok", []string{"approval/build"}
+		plan := jobs.Run{Workflow: path, Event: run.event, Revision: placeRevision, RevisionStatus: selection.Exact, Jobs: []jobs.Job{build, verdict, hold}}
+		cfg := incrementalConfig(&set, plan)
+		cfg.Runs = func(sim.JobGroup) ([]jobs.Run, error) { return nil, nil }
+		cfg.Triggered = []jobs.Trigger{{At: start, Repo: placeRepo, ID: "approval", Runs: []jobs.Run{plan}}}
+		incrementalTemplate(&cfg, plan, hold.Name, 81001, 20*time.Second, []capacity.TemplateStep{{Name: "hold", From: 10 * time.Second, To: 10 * time.Second}}, "success")
+		incrementalTemplate(&cfg, plan, build.Name, 81002, 4*time.Hour, nil, "success")
+		incrementalTemplate(&cfg, plan, verdict.Name, 81003, time.Second, nil, "success")
+		model, err := jobs.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log, played, _ := incrementalPlay(t, sim.ModeSimulatedHistorical, start, sec(10804), model)
+		incrementalStarts(t, log, "timeout", "", map[int64]time.Time{1: sec(10800)})
+		c := incrementalContribution(t, model.Contributions(played.EmittedRequests()), "timeout")
+		if c.AfterStop != 1 || len(c.Requests) != 1 || c.Requests[0].ResponseAt == nil || !c.Requests[0].ResponseAt.Equal(sec(10802)) {
+			t.Fatalf("timeout contribution: %+v", c)
+		}
+		released := false
+		for _, ev := range log.Events {
+			if ev.Kind == sim.EventJobEnded && ev.Job.Source != nil && ev.Job.Source.JobID == 81001 {
+				released = ev.At.Equal(sec(10800)) && ev.Job.SlotReleased && ev.Job.Outcome == "cancelled" && ev.Job.CancelClass == "independent"
+			}
+		}
+		if !released {
+			t.Fatal("approval timeout did not release its slot at 180 minutes with its own cancelled outcome")
+		}
+	})
+
+	plain := placeRun{path: ".github/workflows/plain.yaml", event: "push", workflow: "on: push\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - id: build\n        name: build\n        run: echo build\n"}
+	t.Run("independent cancellation and scheduled request run-out", func(t *testing.T) {
+		in := placeInput(plain, map[int64][]recordedStep{81001: {{"build", 0, 100}}})
+		in.Repositories[placeRepo].TracedJobs[8001][0].Name = "build"
+		set := traceSet(t, in, selection.WorkloadHistorical, plain, tracedJob{trace: "plain", job: "81001", key: "build", requests: []tracedRequest{
+			{seq: 1, offset: "5000000000", response: "25000000000", key: new("build")},
+			{seq: 2, offset: "10000000000", response: "11000000000", key: new("build")},
+			{seq: 3, offset: "11000000000", response: "null", key: new("build")},
+		}})
+		for _, row := range []struct {
+			name, outcome        string
+			duration, end        time.Duration
+			afterStop, unreached int
+		}{
+			{"independent cancel includes the stop and retains later responses", "cancelled", 10 * time.Second, 30 * time.Second, 1, 0},
+			{"exact End and later starts are unreached, with an emitted request open", "success", 100 * time.Second, 10 * time.Second, 0, 2},
+		} {
+			t.Run(row.name, func(t *testing.T) {
+				plan := jobs.Run{Workflow: plain.path, Event: plain.event, Revision: placeRevision, RevisionStatus: selection.Exact,
+					Jobs: []jobs.Job{incrementalJob(plain.path, "build")}}
+				cfg := incrementalConfig(&set, plan)
+				cfg.Triggered = []jobs.Trigger{{At: start, Repo: placeRepo, ID: "plain", Runs: []jobs.Run{plan}}}
+				incrementalTemplate(&cfg, plan, "build", 81001, row.duration, nil, row.outcome)
+				model, err := jobs.New(cfg)
+				if err != nil {
+					t.Fatal(err)
+				}
+				log, played, _ := incrementalPlay(t, sim.ModeSimulatedHistorical, start, start.Add(row.end), model)
+				want := map[int64]time.Time{1: sec(5)}
+				if row.afterStop > 0 {
+					want[2] = sec(10)
+				}
+				incrementalStarts(t, log, "plain", "", want)
+				all := model.Contributions(played.EmittedRequests())
+				c := incrementalContribution(t, all, "plain")
+				if c.AfterStop != row.afterStop || c.Unreached != row.unreached || c.Unplaced != 0 || c.Ungenerated != 0 {
+					t.Fatalf("request accounting: %+v", c)
+				}
+				a, err := capacity.Account(capacity.AccountingInputs{Mode: string(sim.ModeSimulatedHistorical), From: start, End: start.Add(row.end), Contributions: all})
+				if err != nil || len(a.Budgets) != 1 || a.Budgets[0].RawRequests != int64(len(want)) || a.Budgets[0].RollingPeak.Units != int64(len(want)) {
+					t.Fatalf("in-window API count/peak: %+v, error %v", a, err)
+				}
+				boundary := incrementalBoundary(t, log)
+				if row.unreached > 0 {
+					if boundary == nil || len(boundary.Requests) != 1 || boundary.Requests[0].RequestSeq != 1 ||
+						!boundary.Requests[0].StartedAt.Equal(sec(5)) || !boundary.Requests[0].ResponseAt.Equal(sec(25)) {
+						t.Fatalf("run-out boundary: %+v", boundary)
+					}
+				} else {
+					if boundary == nil || len(boundary.Requests) != 0 || c.Requests[0].ResponseAt == nil || !c.Requests[0].ResponseAt.Equal(sec(25)) {
+						t.Fatalf("completed post-stop response: contribution %+v, boundary %+v", c, boundary)
+					}
+				}
+			})
+		}
+	})
+
+	t.Run("recorded overlap filters irrelevant reruns and never invents carry-in starts", func(t *testing.T) {
+		in := placeInput(plain, map[int64][]recordedStep{81001: {{"build", 0, 120}}})
+		r := in.Repositories[placeRepo]
+		job := &r.TracedJobs[8001][0]
+		job.Name, job.Attempt, job.Created = "build", 2, new(*job.Started)
+		job.Completed = new(job.Started.Add(120 * time.Second))
+		recordedStart := *job.Started
+		from, end := recordedStart.Add(10*time.Second), recordedStart.Add(70*time.Second)
+		old := *job
+		old.ID, old.Attempt, old.Started, old.Created, old.Completed = 81000, 1, new(recordedStart.Add(-time.Minute)), new(recordedStart.Add(-time.Minute)), new(recordedStart.Add(-time.Second))
+		future, later := *job, *job
+		future.ID, future.Attempt, future.Started, future.Created, future.Completed = 81002, 3, &end, &end, new(end.Add(time.Minute))
+		later.ID, later.Attempt, later.Started, later.Created, later.Completed = 81003, 3, new(end.Add(time.Second)), new(end.Add(time.Second)), new(end.Add(time.Minute))
+		r.TracedJobs[8001] = []raw.Job{old, *job, future, later}
+		r.TracedRuns[0].Attempt, r.TracedRuns[0].Started = 3, end
+		set := traceSet(t, in, selection.WorkloadHistorical, plain, tracedJob{trace: "recorded", job: "81001", key: "build", attempt: 2, requests: []tracedRequest{
+			{seq: 1, offset: "5000000000", response: "12000000000", key: new("build")},
+			{seq: 2, offset: "15000000000", response: "16000000000", key: new("build")},
+			{seq: 3, offset: "20000000000", response: "null", key: new("build")},
+			{seq: 4, offset: "70000000000", response: "71000000000", key: new("build")},
+			{seq: 5, offset: "80000000000", response: "null", key: new("build")},
+			{seq: 6, offset: "1000000000", response: "null", key: new("build")},
+		}})
+		play := capacity.RecordedPlay{Runs: []capacity.RecordedRun{{Repository: placeRepo, Run: r.TracedRuns[0], Jobs: r.TracedJobs[8001],
+			Provenance: &in.Selection[placeRepo].Provenance[0]}}}
+		model := jobs.NewRecorded(play).WithWindow(from, end).WithRequests(&set, nil, nil, "")
+		log, played, _ := incrementalPlay(t, sim.ModeRecordedSchedule, from, end, model)
+		incrementalStarts(t, log, "recorded", "", map[int64]time.Time{2: recordedStart.Add(15 * time.Second), 3: recordedStart.Add(20 * time.Second)})
+		cs := model.Contributions(played.EmittedRequests())
+		if len(cs) != 1 || cs[0].Status != capacity.ContributionComplete || len(cs[0].Requests) != 2 || cs[0].Unreached != 2 {
+			t.Fatalf("irrelevant jobs leaked gaps or run-out requests disappeared: %+v", cs)
+		}
+		response := false
+		for _, ev := range log.Events {
+			if ev.Kind == sim.EventResponseReceived && ev.Request.RequestSeq == 1 {
+				response = ev.At.Equal(recordedStart.Add(12*time.Second)) && ev.Provenance == sim.ProvenanceRecorded && ev.Cause == nil && ev.Source != ""
+			}
+		}
+		boundary := incrementalBoundary(t, log)
+		if !response || boundary == nil || len(boundary.Requests) != 1 || boundary.Requests[0].RequestSeq != 3 {
+			t.Fatalf("carry-in response=%t, boundary must contain only emitted request 3: %+v", response, boundary)
+		}
+		a, err := capacity.Account(capacity.AccountingInputs{Mode: string(sim.ModeRecordedSchedule), From: from, End: end, Contributions: cs})
+		if err != nil || len(a.Budgets) != 1 || a.Budgets[0].RawRequests != 2 {
+			t.Fatalf("recorded in-window accounting: %+v, %v", a, err)
+		}
+	})
+
+	t.Run("positive check-post offset reports its actual negative placement delta", func(t *testing.T) {
+		run := placeRun{path: placeWorkflow, event: "merge_group", files: segmentActions,
+			workflow: "on: merge_group\njobs:\n  build:\n    runs-on: ubuntu-24.04\n    steps:\n      - id: build\n        name: build\n        run: echo build\n      - name: report\n        uses: ./.github/actions/ci-ok-report\n"}
+		in := placeInput(run, map[int64][]recordedStep{81001: {{"build", 0, 10}, {"report", 10, 15}}})
+		in.Repositories[placeRepo].TracedJobs[8001][0].Name = "build"
+		set := traceSet(t, in, selection.WorkloadHistorical, run, tracedJob{trace: "post", job: "81001", key: "build", requests: []tracedRequest{
+			{seq: 1, offset: "11000000000", response: "11500000000", key: new("post")},
+		}})
+		job := incrementalJob(placeWorkflow, "build")
+		job.EarlyPost = &jobs.EarlyPost{Context: "ci-ok", Step: "report"}
+		plan := jobs.Run{Workflow: placeWorkflow, Event: run.event, Revision: placeRevision, RevisionStatus: selection.Exact, Jobs: []jobs.Job{job}}
+		cfg := incrementalConfig(&set, plan)
+		incrementalTemplate(&cfg, plan, "build", 81001, 20*time.Second, []capacity.TemplateStep{{Name: "report", From: 10 * time.Second, To: 10 * time.Second}}, "failure")
+		model, err := jobs.New(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		log, played, report := incrementalPlay(t, sim.ModeSimulatedHistorical, start, sec(60), model, arrivals[0])
+		incrementalStarts(t, log, "post", "", map[int64]time.Time{})
+		c := incrementalContribution(t, model.Contributions(played.EmittedRequests()), "post")
+		reasons := strings.Join(report.Incomplete, "; ")
+		if c.Unplaced != 1 || !strings.Contains(reasons, "placed-minus-cause delta -4000000000 ns") ||
+			!strings.Contains(reasons, "raw offset 11000000000 ns") || *set.Traces[0].Job.Requests[0].OffsetNS != 11000000000 {
+			t.Fatalf("causal-time accounting: %+v, diagnostics %s", c, reasons)
+		}
+	})
+
+	t.Run("a response before its request stays explicitly unrepresentable", func(t *testing.T) {
+		in := placeInput(plain, map[int64][]recordedStep{81001: {{"build", 0, 100}}})
+		in.Repositories[placeRepo].TracedJobs[8001][0].Name = "build"
+		set := traceSet(t, in, selection.WorkloadHistorical, plain, tracedJob{trace: "early-response", job: "81001", key: "build", requests: []tracedRequest{
+			{seq: 1, offset: "5000000000", response: "4000000000", key: new("build")},
+		}})
+		for _, mode := range []sim.CapacityMode{sim.ModeSimulatedHistorical, sim.ModeRecordedSchedule} {
+			t.Run(string(mode), func(t *testing.T) {
+				from, end := start, sec(10)
+				var model sim.JobModel
+				var contributions func(map[string][]capacity.PlacedRequest) []capacity.TraceContribution
+				if mode == sim.ModeRecordedSchedule {
+					job := in.Repositories[placeRepo].TracedJobs[8001][0]
+					job.Created, job.Completed = job.Started, new(job.Started.Add(time.Minute))
+					from, end = *job.Started, job.Started.Add(10*time.Second)
+					recorded := jobs.NewRecorded(capacity.RecordedPlay{Runs: []capacity.RecordedRun{{Repository: placeRepo,
+						Run: in.Repositories[placeRepo].TracedRuns[0], Jobs: []raw.Job{job}}}}).WithWindow(from, end).WithRequests(&set, nil, nil, "")
+					model, contributions = recorded, recorded.Contributions
+				} else {
+					plan := jobs.Run{Workflow: plain.path, Event: plain.event, Revision: placeRevision, RevisionStatus: selection.Exact, Jobs: []jobs.Job{incrementalJob(plain.path, "build")}}
+					cfg := incrementalConfig(&set, plan)
+					cfg.Triggered = []jobs.Trigger{{At: start, Repo: placeRepo, ID: "plain", Runs: []jobs.Run{plan}}}
+					incrementalTemplate(&cfg, plan, "build", 81001, time.Minute, nil, "success")
+					simulated, err := jobs.New(cfg)
+					if err != nil {
+						t.Fatal(err)
+					}
+					model, contributions = simulated, simulated.Contributions
+				}
+				log, played, report := incrementalPlay(t, mode, from, end, model)
+				incrementalStarts(t, log, "early-response", "", map[int64]time.Time{1: from.Add(5 * time.Second)})
+				for _, ev := range log.Events {
+					if ev.Kind == sim.EventResponseReceived {
+						t.Errorf("invented/reordered response: %+v", ev)
+					}
+				}
+				c := incrementalContribution(t, contributions(played.EmittedRequests()), "early-response")
+				boundary := incrementalBoundary(t, log)
+				if c.UnplacedResponses != 1 || c.Unplaced != 0 || c.Status != capacity.ContributionIncomplete ||
+					len(c.Requests) != 1 || c.Requests[0].Request.ResponseOffsetNS == nil || *c.Requests[0].Request.ResponseOffsetNS != 4000000000 ||
+					!strings.Contains(strings.Join(report.Incomplete, "; "), "response-minus-request delta -1000000000 ns") ||
+					boundary == nil || len(boundary.Requests) != 1 || !boundary.Requests[0].ResponseAt.IsZero() {
+					t.Fatalf("unrepresentable response: %+v, boundary %+v, diagnostics %v", c, boundary, report.Incomplete)
+				}
+			})
 		}
 	})
 }

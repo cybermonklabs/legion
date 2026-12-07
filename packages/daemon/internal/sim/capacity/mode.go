@@ -47,6 +47,7 @@ type RecordedRun struct {
 	Repository string
 	Run        raw.Run
 	Jobs       []raw.Job
+	Provenance *selection.Provenance
 }
 
 // RecordedSchedule is the recorded play of [from, end) of in, each run of a project repository
@@ -78,6 +79,13 @@ func RecordedSchedule(in Inputs, doc selection.Document, from, end time.Time) (R
 		if r == nil {
 			continue
 		}
+		provenanceByRun := map[int64]*selection.Provenance{}
+		if facts := in.Selection[repository]; facts != nil {
+			for i := range facts.Provenance {
+				p := &facts.Provenance[i]
+				provenanceByRun[p.Run] = p
+			}
+		}
 		project := r.Coverage != nil && !r.Coverage.OccupancyOnly
 		runs := slices.Clone(r.Runs)
 		slices.SortFunc(runs, func(a, b raw.Run) int { return cmp.Or(a.Created.Compare(b.Created), cmp.Compare(a.ID, b.ID)) })
@@ -86,6 +94,10 @@ func RecordedSchedule(in Inputs, doc selection.Document, from, end time.Time) (R
 			slices.SortFunc(jobs, func(a, b raw.Job) int { return cmp.Or(cmp.Compare(a.Attempt, b.Attempt), cmp.Compare(a.ID, b.ID)) })
 			if !inSpan(run, jobs, from, end) {
 				continue
+			}
+			provenance := checked[repository][run.ID].Provenance
+			if provenance == nil {
+				provenance = provenanceByRun[run.ID]
 			}
 			if project {
 				subject := "run " + strconv.FormatInt(run.ID, 10)
@@ -102,7 +114,7 @@ func RecordedSchedule(in Inputs, doc selection.Document, from, end time.Time) (R
 						Reason: "its workflow revision is not proven: " + check.Reason})
 				}
 			}
-			play.Runs = append(play.Runs, RecordedRun{Repository: repository, Run: run, Jobs: jobs})
+			play.Runs = append(play.Runs, RecordedRun{Repository: repository, Run: run, Jobs: jobs, Provenance: provenance})
 		}
 	}
 	if len(faults) > 0 {

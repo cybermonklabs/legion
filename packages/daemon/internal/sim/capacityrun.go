@@ -97,12 +97,13 @@ type capacityRun struct {
 	decided         map[string]bool
 	reused          map[string]int
 	groups          map[string]*groupRun
-	replaced        map[string]int
+	replaced        map[string]*GroupRecord
 	fronts          map[string]string
 	jobWakes        map[int64]bool
 	settingsChanged map[string]bool
 	entered         []*queueEntry
 	left            []leftEntry
+	retainedLeft    []leftEntry
 	asked           []askedConflict
 	jobDraws        int
 	kindDraws       map[DrawKind]int
@@ -199,7 +200,7 @@ func newCapacityRun(w window.Window, opts Options, rule CapacityRule) *capacityR
 	c := &capacityRun{
 		opts: *opts.Capacity, seed: opts.Seed,
 		byHandle: map[int]*copyRun{}, selected: map[string]map[int]bool{}, decided: map[string]bool{},
-		reused: map[string]int{}, groups: map[string]*groupRun{}, replaced: map[string]int{}, fronts: map[string]string{},
+		reused: map[string]int{}, groups: map[string]*groupRun{}, replaced: map[string]*GroupRecord{}, fronts: map[string]string{},
 		jobWakes: map[int64]bool{}, settingsChanged: map[string]bool{}, kindDraws: map[DrawKind]int{},
 		pending: map[int]bool{}, last: map[string]int{}, tips: map[string]string{}, stepChange: -1,
 	}
@@ -588,6 +589,10 @@ func (r *run) capacityStep(queue *queueRun, step MergeStep) {
 	delete(c.settingsChanged, queue.repo)
 	c.stepChange = -1
 	for _, entry := range c.entered {
+		if entry.copy == nil {
+			r.retainedEntered(entry)
+			continue
+		}
 		r.copyEntered(entry)
 		for _, jump := range step.Jumps {
 			if jump.PullRequest == entry.pullRequest {
@@ -596,6 +601,10 @@ func (r *run) capacityStep(queue *queueRun, step MergeStep) {
 		}
 	}
 	c.entered = c.entered[:0]
+	for _, each := range c.retainedLeft {
+		r.retainedLeft(each.entry, each.outcome)
+	}
+	c.retainedLeft = c.retainedLeft[:0]
 	asked := c.asked
 	for place, change := range step.Groups {
 		for ; len(asked) > 0 && asked[0].after <= place; asked = asked[1:] {
@@ -617,6 +626,56 @@ func (r *run) capacityStep(queue *queueRun, step MergeStep) {
 		r.copyLeft(each.entry, each.outcome)
 	}
 	c.left = c.left[:0]
+}
+
+// retainedEntered records a retained recorded stay entering its queue as a recorded root, so any
+// replacement or conflict question it causes names an emitted record of the stream.
+func (r *run) retainedEntered(entry *queueEntry) {
+	c := r.capacity
+	pr := entry.repo + "#" + strconv.Itoa(entry.pullRequest)
+	stayID := pr + "/stay@" + entry.recEntered.UTC().Format(time.RFC3339Nano)
+	var head string
+	class := SourceRest
+	if pull := r.pullOf(entry.repo, entry.pullRequest); pull != nil {
+		head, class = r.workHead(*pull, r.now), sourceClassOf(pull)
+	}
+	record := &StayRecord{
+		Stay: stayID, SourcePR: pr, SourceHead: head, SourceClass: class, Priority: EntryPriority,
+		SettingsFrom: r.settingsFrom(entry.repo),
+	}
+	_, record.SettingsVersion = r.settingsVersion(entry.repo, r.now)
+	c.last[pr] = c.emit(CapacityEvent{
+		Kind: EventQueueEntered, At: r.now, RecordedAt: entry.recEntered, Provenance: ProvenanceRecorded,
+		Repo: entry.repo, Source: stayID, Stay: record,
+	})
+}
+
+// retainedLeft records a retained recorded stay leaving its queue as a recorded root, emitted
+// before the step's group changes so any group replacement or base-move check it triggers names it.
+func (r *run) retainedLeft(entry *queueEntry, outcome MergeOutcome) {
+	c := r.capacity
+	pr := entry.repo + "#" + strconv.Itoa(entry.pullRequest)
+	stayID := pr + "/stay@" + entry.recEntered.UTC().Format(time.RFC3339Nano)
+	var head string
+	class := SourceRest
+	if pull := r.pullOf(entry.repo, entry.pullRequest); pull != nil {
+		head, class = r.workHead(*pull, r.now), sourceClassOf(pull)
+	}
+	record := &StayRecord{
+		Stay: stayID, SourcePR: pr, SourceHead: head, SourceClass: class,
+		SettingsFrom: r.settingsFrom(entry.repo),
+	}
+	if outcome.Merged {
+		record.Reason = OutcomeMerged
+	} else {
+		record.Reason = "removed"
+		record.RunCause = removalClass(outcome.Cause)
+		record.SourceRecordedCause, record.SourceCauseClass, record.Matched = entry.cause, removalClass(entry.cause), true
+	}
+	c.last[pr] = c.emit(CapacityEvent{
+		Kind: EventQueueStayEnded, At: r.now, RecordedAt: entry.recExited, Provenance: ProvenanceRecorded,
+		Repo: entry.repo, Source: stayID, Stay: record,
+	})
 }
 
 // emitAsked records a conflict question at its place among the step's changes, caused by the
@@ -756,7 +815,7 @@ func (r *run) groupChanged(queue *queueRun, change GroupChange) {
 	}
 	record := &GroupRecord{Group: change.Group, Stay: stay, Reason: change.Reason}
 	ev := CapacityEvent{Kind: change.Kind, At: r.now, Provenance: ProvenanceSimulated, Repo: queue.repo, Copy: cp.arrival.ID,
-		Cause: c.changeCause(cp, change), Group: record}
+		Cause: c.changeCause(queue.repo, cp, change), Group: record}
 	clock := jobClock{run: r}
 	var place int
 	switch change.Kind {
@@ -765,10 +824,9 @@ func (r *run) groupChanged(queue *queueRun, change GroupChange) {
 		record.Head, record.Base = GroupHead(change.Group), c.tips[queue.repo]
 		record.Replaces, record.Settings = change.Replaces, r.queueSettings(queue.repo)
 		_, record.SettingsVersion = r.settingsVersion(queue.repo, r.now)
-		if at, held := c.replaced[change.Replaces]; held {
-			c.heldAt(at).Group.Replacement = change.Group
+		if prev, held := c.replaced[change.Replaces]; held {
+			prev.Replacement = change.Group
 			delete(c.replaced, change.Replaces)
-			c.release(at)
 		}
 		place = c.hold(ev)
 		c.mark(cp, place)
@@ -794,8 +852,8 @@ func (r *run) groupChanged(queue *queueRun, change GroupChange) {
 		if g != nil {
 			record.Members = g.members
 		}
-		place = c.hold(ev)
-		c.replaced[change.Group] = place
+		place = c.emit(ev)
+		c.replaced[change.Group] = record
 	case EventGroupMerged:
 		record.Merged, record.Merge, record.TargetBranch = []string{cp.arrival.ID}, GroupHead(change.Group), r.w.Repositories[queue.repo].BaseBranch
 		place = c.emit(ev)
@@ -819,11 +877,13 @@ func (r *run) groupChanged(queue *queueRun, change GroupChange) {
 // record of the queue: its entry, its group's replacement, the conflict question its build asked,
 // or the conflict question, source push or dequeue that removed it. It is nil where the rule names
 // no entry, or names a pull request's, whose transitions the run does not record.
-func (c *capacityRun) changeCause(cp *copyRun, change GroupChange) *int {
+func (c *capacityRun) changeCause(repo string, cp *copyRun, change GroupChange) *int {
 	switch {
 	case change.By == UnattributedChange:
 		return nil
-	case change.By != 0:
+	case change.By > 0:
+		return c.causeOf(repo + "#" + strconv.Itoa(change.By))
+	case change.By < 0:
 		by := c.byHandle[change.By]
 		switch {
 		case by == nil:
@@ -891,7 +951,11 @@ func (r *run) copyLeft(entry *queueEntry, outcome MergeOutcome) {
 	if cp.current == entry {
 		cp.current = nil
 	}
-	c.completeReplaced(func(g *groupRun) bool { return g.stay == entry.stayID })
+	for group, rec := range c.replaced {
+		if rec.Stay == entry.stayID {
+			delete(c.replaced, group)
+		}
+	}
 	record := &StayRecord{
 		Stay: entry.stayID, SourcePR: cp.sourcePR(), SourceHead: cp.head, SourceClass: cp.class,
 		SettingsFrom: r.settingsFrom(cp.arrival.Repo),
@@ -1087,13 +1151,8 @@ func (c *capacityRun) hold(ev CapacityEvent) int {
 	return ev.Seq
 }
 
-// heldAt is the record at place, which waits (hold).
-func (c *capacityRun) heldAt(place int) *CapacityEvent {
-	return &c.held[place-c.held[0].Seq]
-}
-
-// release completes the record at place and gives the run's readers each waiting record up to the
-// next that waits for its payload.
+// release completes the synchronously held record at place and gives the run's readers each
+// waiting record up to the next that waits for its payload.
 func (c *capacityRun) release(place int) {
 	delete(c.pending, place)
 	n := 0
@@ -1102,18 +1161,6 @@ func (c *capacityRun) release(place int) {
 		n++
 	}
 	c.held = append(c.held[:0], c.held[n:]...)
-}
-
-// completeReplaced completes the record of each replaced group of which holds that the rule has not
-// built again, with no replacement.
-func (c *capacityRun) completeReplaced(of func(*groupRun) bool) {
-	for _, group := range slices.Sorted(maps.Keys(c.replaced)) {
-		if g := c.groups[group]; g == nil || of(g) {
-			place := c.replaced[group]
-			delete(c.replaced, group)
-			c.release(place)
-		}
-	}
 }
 
 // deliver gives one record to each of the run's readers.
@@ -1132,7 +1179,7 @@ func (r *run) capacityReport() *CapacityReport {
 	if c == nil {
 		return nil
 	}
-	c.completeReplaced(func(*groupRun) bool { return true })
+	clear(c.replaced)
 	r.boundarySnapshot()
 	for _, cp := range c.copies {
 		if cp.over {
@@ -1206,7 +1253,7 @@ func (r *run) boundarySnapshot() {
 	}
 	if open, held := c.opts.Jobs.(JobBoundary); held {
 		work := open.Open(r.end)
-		snapshot.Attempts, snapshot.Jobs = work.Attempts, work.Jobs
+		snapshot.Attempts, snapshot.Jobs, snapshot.Requests = work.Attempts, work.Jobs, work.Requests
 	}
 	snapshot.Contributions = uncovered(c.opts.Coverage, r.w.From, r.end)
 	for _, each := range snapshot.Contributions {

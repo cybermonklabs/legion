@@ -317,9 +317,10 @@ type state struct {
 	// changes is each change the step being answered made to the groups under capacity mode,
 	// jumps each jump it read from the record, and mergedLog each entry the queue merged under
 	// capacity mode, in order, which a copy's conflict question at a group's build reads.
-	changes   []sim.GroupChange
-	jumps     []sim.InferredJump
-	mergedLog []mergedEntry
+	changes     []sim.GroupChange
+	jumps       []sim.InferredJump
+	mergedLog   []mergedEntry
+	lastOrderBy int
 }
 
 // mergedEntry is one entry the queue merged, as it entered, and when.
@@ -457,6 +458,7 @@ func (s *state) enter(in *inputs, waiting sim.QueueEntry, at time.Time) {
 	}
 	s.entries = slices.Insert(s.entries, place, e)
 	if e.jumped {
+		s.lastOrderBy = e.pull
 		s.invalidate(place+1, 0, e.pull, at)
 	}
 	s.arm(at)
@@ -574,14 +576,15 @@ func (s *state) startGroups(in *inputs, at time.Time) {
 			continue
 		}
 		if e.group != nil {
-			if slices.Equal(s.standing(e.group.ahead), chain) {
+			standing := s.standing(e.group.ahead)
+			if slices.Equal(standing, chain) {
 				chain = append(chain, e.pull)
 				continue
 			}
 			if e.status == statusRunning {
 				running--
 			}
-			s.supersede(e, at, "chain_changed", sim.UnattributedChange)
+			s.supersede(e, at, "chain_changed", s.chainCause(standing, chain))
 		}
 		if running >= in.limits.build {
 			return
@@ -965,7 +968,29 @@ func (s *state) leave(in *inputs, e *entry, merged bool, cause string, at time.T
 		}
 		return
 	}
+	s.lastOrderBy = e.pull
 	s.invalidate(place, e.pull, e.pull, at)
+}
+
+// chainCause names the entry whose transition changed a group's standing chain from standing to
+// chain: an entry in standing that is no longer in chain (left without merging), an entry in chain
+// that was not in standing (jumped or entered ahead), or the last entry whose move changed queue
+// order.
+func (s *state) chainCause(standing, chain []int) int {
+	for _, pull := range standing {
+		if !slices.Contains(chain, pull) {
+			return pull
+		}
+	}
+	for _, pull := range chain {
+		if !slices.Contains(standing, pull) {
+			return pull
+		}
+	}
+	if s.lastOrderBy != 0 {
+		return s.lastOrderBy
+	}
+	return sim.UnattributedChange
 }
 
 // recordedRun is one run the record holds: how long it took and whether it failed.

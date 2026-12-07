@@ -1012,17 +1012,21 @@ The fixtures under `packages/daemon/internal/sim/capacity/testdata/sources` are 
 
 ## Run the capacity replay
 
-`capacity run` runs the capacity replay of a window in memory, once for each seed and scenario, each run with a job model of its own:
+`capacity run` runs the capacity replay of a window, once for each seed and scenario, each run with a job model of its own:
 
 ```sh
 "$TMPDIR/legion-sim" capacity run --window w1.json.gz --capacity-input w1.capacity.json.gz \
   --manifest w1.manifest.json --sources w1.event-sources.json --selection-input w1.selection.json \
   --runner-policy w1.runner-policy.json --cancellation-policy w1.cancellation-policy.json \
-  --mode simulated_historical --multiplicity manifest --workload historical --seeds 1-10 --scenarios fitted,all_conflict,no_conflict
+  --traces traces.json --trace-bindings trace-bindings.json --trace-reference trace-reference.jsonl \
+  --background background.json --limits limits.json --request-input-out "$TMPDIR/request-input.json" \
+  --manifest-ref <arrival-manifest-ref> --contract-ref <event-contract-ref> \
+  --mode simulated_historical --multiplicity manifest --workload historical \
+  --seeds 1-10 --scenarios fitted,all_conflict,no_conflict --events-dir w1.events
 ```
 
-It sends no request, and writes no stream file.
-Each flag is required:
+It sends no request.
+Each flag above is required for a capacity run (with `--events-dir` optional when no stream or report is written):
 
 - `--window`, `--capacity-input`, `--manifest`, `--sources`, `--selection-input`, `--runner-policy` and `--cancellation-policy` are the files the commands above write, each read as strictly as its own command writes it;
 
@@ -1030,22 +1034,30 @@ Each flag is required:
 
 - `--multiplicity` is `one`, each source's first copy, the recorded load, or `manifest`, every copy the manifest holds;
 
-- `--seeds` is a whole number, a range `<from>-<to>` or a list of either, and `--scenarios` a list of `fitted`, `all_conflict` and `no_conflict`.
+- `--seeds` is a whole number, a range `<from>-<to>` or a list of either, and `--scenarios` a list of `fitted`, `all_conflict` and `no_conflict`;
+
+- `--events-dir <dir>` streams one JSON Lines event file `<run_identity>.jsonl` per seed and scenario as the run emits records (never holding a whole stream in memory), with its own header and sequence starting at `1`; `--manifest-ref` and `--contract-ref` name the arrival manifest and event contract artifacts written into each stream header.
 
 It refuses files that do not belong together: an input or a manifest of another window, sources of another input or window, and policies of another input or workload.
+It refuses an unknown or dirty simulator commit before running, with no flag override.
 It selects each recorded event's runs as `capacity select` does, and a repository whose prepared selection facts the input lacks has its runs' selection incomplete, named, never guessed.
 A capacity run touches no issue of the window, so the window's own issues run under the simulator's defaults for such a run: the daemon's admission rule `main`, the priority rule `rank` and GitHub's merge queue; a combination the simulator refuses, such as a simulated mode over a window with no recorded stretch to fit the copy conflict model on, is refused with its reason.
 For each run it prints its seed and scenario, the workflow runs created, the job instances started and the competing recorded jobs apart, the peak occupancy of each pool, and its verdict: `complete`, or `incomplete` with the count of its reasons and the first twenty of them, the inputs' own gaps first, and the count of the rest.
-No required-check course is read yet, so each simulated run is incomplete with `required_checks_not_collected`.
+When a required input for writing streams is absent — no collected required-check course (`required_check_manifest`), no request inputs, missing `--manifest-ref` or `--contract-ref`, or missing `workflow_input_digest` or pools — `capacity run` writes no `.jsonl` stream, names each missing input with `result: incomplete`, and exits non-zero.
+Recorded workflow events retain the input's proven revision: one commit for `exact`, or the complete existing proof object for `content_proven` and `selection_determined`, including its bound, candidates and input sets.
+Non-exact recorded proofs name no run commit; a simulated workflow keeps its selected exact workload commit and records the source's proof separately in `source_run_template`.
+Source run, attempt and job identities remain separate from simulated instance identities.
 
-The request inputs are optional and given together: `--traces`, `--trace-bindings` and `--trace-reference` (the replay templates, their bindings file and their raw reference file), `--background`, `--limits` and `--request-input-out`, with `--recorded-observations`, `--recorded-observation-bindings` and `--recorded-reference` as an independent comparison source, and `--reader-report <file>`, which is optional.
+The request inputs are required for capacity runs and given together: `--traces`, `--trace-bindings` and `--trace-reference` (the replay templates, their bindings file and their raw reference file), `--background`, `--limits` and `--request-input-out`, with `--recorded-observations`, `--recorded-observation-bindings` and `--recorded-reference` as an independent comparison source, and `--reader-report <file>`, which is optional.
 Each manifest is read strictly, and each trace is bound to the collected job its bindings file names by GitHub's numeric job id: a binding to another run, attempt or job, a start that is not the collected `started_at`, one recorder UUID on two jobs or one job under two traces is refused, and an ambiguous or missing join leaves that trace incomplete.
 A binding's `request_steps` names the step each request was sent from, by its `step_key`, the sending step's `GITHUB_ACTION`, or `null`: an entry for each request of the trace, in `request_seq` order, and no other.
 The background manifest's `arrival_mapping` is read by API-contract v18's type table: a mapping on a caller that is not `arrival_driven`, a caller of another relation with no `arrival_mapping` key, and a member of a mapping the table does not name are refused; an `arrival_driven` caller's missing mapping, or one that lacks a member or breaks a type or range rule, is read, and leaves its budget's target-load verdict incomplete, naming the caller.
 In candidate mode the files each bound trace's job reads (step 8 of the collection reads them) must have the final workload's blobs at the trace's own head: a different blob refuses that trace, and an unknown one, or an invocation no literal path names, leaves it incomplete, named.
 The run writes the request-input sidecar before its runs and prints its sha256 as `request_input_digest`, with `traces_workload_head` (null in the two historical modes, the final commit in candidate mode).
-
-After each run it places each project job instance's traced requests on the run's clock and prints how many were placed and each instance whose contribution is incomplete:
+Traced requests and background API activity are placed on the run's own clock as the run plays (each `request_started`, `response_received` and `background_api_activity` event emitted through the same event sink and accounted from the same placed contributions).
+Background events count requests separately from charge units: `charged_count` counts charged requests, `graphql_points` carries their observed GraphQL cost, and unknown-charge requests are neither free nor charged.
+A known REST charge that differs from its request count makes the stream incomplete until the contract defines a separate field for those units; the internal event retains them.
+During each run it places each project job instance's traced requests on the run's clock, and after the run prints how many were placed and each instance whose contribution is incomplete:
 
 - in `recorded_schedule` mode each request starts at the collected start plus its offset;
 
@@ -1072,14 +1084,12 @@ A traced request charged to the reader installation then counts only through a r
 `--reader-report` writes the windows' report: the placed reads of each prefix, the last completion, and each reader resource's busiest hour against its limit with its verdict.
 A recorded-load run plays no reader window and writes no reader report.
 
-`capacity run` is the capacity purpose's run, so its API evidence is never relabelled as not requested.
-Without the request inputs it prints `api projection: full, incomplete without` and the flags it lacks, and makes no API count, peak or verdict; its reports' API group is `incomplete`, naming them.
+`capacity run` is the capacity purpose's run, so its API evidence is never relabelled as not requested: without request inputs it writes no stream and no report, prints `result: incomplete` naming each missing request flag, and exits non-zero.
 Only a performance purpose's run given none is `not_requested`, and its report holds no API group, budget or modeled caller.
 
 ### The comparison reports
 
-`--report <file>` and `--events-dir <dir>` are given together, and compare each run with the raw record (`internal/sim/capacity/compare`):
-
+`--report <file>` requires `--events-dir <dir>` (while `--events-dir` may also be given alone to write only event streams), and compares each run with the raw record (`internal/sim/capacity/compare`):
 ```sh
 "$TMPDIR/legion-sim" capacity run ... --report w1.summary.json --events-dir w1.events
 ```

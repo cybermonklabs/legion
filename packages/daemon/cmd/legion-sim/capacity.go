@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim"
 	"github.com/sjawhar/legion/daemon/internal/sim/capacity"
 	"github.com/sjawhar/legion/daemon/internal/sim/capacity/compare"
+	"github.com/sjawhar/legion/daemon/internal/sim/capacity/events"
 	"github.com/sjawhar/legion/daemon/internal/sim/capacity/jobs"
 	"github.com/sjawhar/legion/daemon/internal/sim/capacity/selection"
 	"github.com/sjawhar/legion/daemon/internal/sim/collect"
@@ -495,10 +496,11 @@ const shownReasons = 20
 // --manifest <file> --sources <file> --selection-input <file> --runner-policy <file>
 // --cancellation-policy <file> --mode <recorded_schedule|simulated_historical|candidate>
 // --multiplicity <one|manifest> --workload <historical|sha> --seeds <list> --scenarios <list>
-// [--traces <file> --trace-bindings <file> --trace-reference <file> --background <file> --limits
+// --traces <file> --trace-bindings <file> --trace-reference <file> --background <file> --limits
 // <file> --request-input-out <file> [--recorded-observations <file> --recorded-observation-bindings
-// <file> --recorded-reference <file>] [--reader-report <file>]] [--report <file> --events-dir
-// <dir>]`: it reads each input strictly and holds them to one another (they name one window, one
+// <file> --recorded-reference <file>] [--reader-report <file>] [--events-dir <dir>
+// --manifest-ref <ref> --contract-ref <ref> [--report <file>]]`: it reads each input strictly and
+// holds them to one another (they name one window, one
 // capacity input and one workload), selects each recorded event's runs (selection.SelectRecorded; a
 // repository whose prepared selection facts the input lacks has its runs incomplete, named), runs
 // the capacity run in memory once for each seed and scenario, each with a job model of its own, and
@@ -508,8 +510,11 @@ const shownReasons = 20
 // reader App's windows and writes the reader report where one is asked for, places each project
 // job instance's traced requests on the run's clock, and prints each budget's API accounting
 // (capacity.Account). With --report it compares each run's stream with the raw record
-// (capacityReporter), writes its report in the events directory and the summary at --report. It
-// writes no stream file, and reads no network.
+// (capacityReporter), writes its report in the events directory and the summary at --report.
+// With --events-dir it streams each seed/scenario's records to <run_identity>.jsonl as the run
+// emits them. Missing request inputs, a missing collected required-check course or missing required
+// artifact references refuse stream emission, name each missing input with result incomplete and
+// exit non-zero. Unknown or dirty simulator commits are refused before running. It reads no network.
 func newCapacityRunCommand(stdout io.Writer) *cobra.Command {
 	var f capacityRunFlags
 	cmd := &cobra.Command{
@@ -523,7 +528,8 @@ func newCapacityRunCommand(stdout io.Writer) *cobra.Command {
 			"a job model of its own. The run reads the window's own issues under the simulator's defaults for a run\n" +
 			"that touches no issue: the daemon's admission rule `main` and the priority rule `rank`, with GitHub's merge\n" +
 			"queue, `github-queue`. It prints each run's runs, jobs, peak occupancy of each pool and verdict, with\n" +
-			"each reason a result is incomplete; it writes no stream file. With --traces and the request inputs given\n" +
+			"each reason a result is incomplete. With --events-dir it streams one <run_identity>.jsonl file per seed\n" +
+			"and scenario as the run emits records. With --traces and the required request inputs given\n" +
 			"with it, each trace is bound to the collected job its bindings file names, the request-input sidecar is\n" +
 			"written before the runs, and each project job instance's traced requests are placed on the run's clock: at\n" +
 			"the collected start plus each offset in recorded_schedule mode; otherwise an intrinsic request on the\n" +
@@ -537,8 +543,11 @@ func newCapacityRunCommand(stdout io.Writer) *cobra.Command {
 			"events directory as <run_identity>.report.json, and the summary of every stream at --report: fail where a\n" +
 			"stream fails or, at target load, the reader report does; else incomplete where a stream is or has no\n" +
 			"report, a target-load run wrote no reader report, or the evidence is diagnostic (no bindings file read, or\n" +
-			"one naming another reader than the dedicated shared reader App); else pass. Without the request inputs a\n" +
-			"stream's API group is incomplete, naming each missing flag. In candidate mode each stream's baseline, the\n" +
+			"one naming another reader than the dedicated shared reader App); else pass. Without the request inputs\n" +
+			"the command writes no stream or report, names each missing flag with result incomplete and exits non-zero.\n" +
+			"A missing collected required-check course or required --manifest-ref/--contract-ref also refuses stream\n" +
+			"emission, naming each missing input. An unknown or dirty simulator commit is refused before running.\n" +
+			"In candidate mode each stream's baseline, the\n" +
 			"simulated historical stream of the same seed and scenario under the historical workload's policies of the\n" +
 			"same capacity input, with the recorded observations as its templates, is played beside it, and each\n" +
 			"difference from it is explained by a change of the final implementation, the selected load or a\n" +
@@ -560,8 +569,10 @@ func newCapacityRunCommand(stdout io.Writer) *cobra.Command {
 	flags.StringVar(&f.seeds, "seeds", "", "the seeds, a whole number, a range <from>-<to>, or a list of either separated by commas")
 	flags.StringVar(&f.scenarios, "scenarios", "", "the copy conflict scenarios, a list of fitted, all_conflict and no_conflict separated by commas")
 	f.requests.bind(flags)
+	flags.StringVar(&f.manifestRef, "manifest-ref", "", "the arrival manifest artifact reference written in each stream header (arrival_manifest_ref)")
+	flags.StringVar(&f.contractRef, "contract-ref", "", "the event contract artifact reference written in each stream header (contract_artifact_ref)")
 	flags.StringVar(&f.report, "report", "", "the summary report of every stream's comparison with the raw record, written atomically (optional, with --events-dir)")
-	flags.StringVar(&f.eventsDir, "events-dir", "", "the events directory, where each stream's report is written as <run_identity>.report.json (with --report)")
+	flags.StringVar(&f.eventsDir, "events-dir", "", "the events directory, where each stream is written as <run_identity>.jsonl and, with --report, its report as <run_identity>.report.json")
 	return cmd
 }
 
@@ -569,6 +580,7 @@ func newCapacityRunCommand(stdout io.Writer) *cobra.Command {
 type capacityRunFlags struct {
 	window, capacityInput, manifest, sources, selectionInput, runnerPolicy, cancellationPolicy string
 	mode, multiplicity, workload, seeds, scenarios                                             string
+	manifestRef, contractRef                                                                   string
 	report, eventsDir                                                                          string
 	requests                                                                                   capacityRequestFlags
 }
@@ -595,14 +607,151 @@ type capacityRunInputs struct {
 	requests     *capacityRequests
 	digests      capacityRunDigests
 	purpose      capacity.RunPurpose
+	course       *capacity.RequiredCheckCourse
+	manifestRef  string
+	contractRef  string
 }
-
-// capacityRunDigests is the SHA-256 of each file `capacity run` read beside the request inputs.
 type capacityRunDigests struct {
 	window, input, manifest, sources, selectionInput, runner, cancellation string
 }
 
 func (f capacityRunFlags) run(stdout io.Writer) error {
+	return f.play(stdout, nil)
+}
+
+// capacityCommit returns the simulator's commit, refusing an unknown or dirty build for a capacity
+// run. No command-line flag may bypass this refusal.
+func capacityCommit() (string, error) {
+	commit := commitOf("")
+	if commit == "" || commit == "unknown" || strings.HasSuffix(commit, "-dirty") {
+		return "", fmt.Errorf("capacity run refuses an unknown or dirty simulator commit (%q): build from a clean commit", commit)
+	}
+	return commit, nil
+}
+
+// executableDigest returns the SHA-256 of the running executable (simulator_binary_digest).
+func executableDigest() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", fmt.Errorf("simulator_binary_digest: %w", err)
+	}
+	digest, err := fileDigest(exe)
+	if err != nil {
+		return "", fmt.Errorf("simulator_binary_digest: %w", err)
+	}
+	return digest, nil
+}
+
+// reentryModelDigest computes the canonical JSON SHA-256 of the fitted re-entry waits.
+func reentryModelDigest(fits sim.ReEntryFits) (string, error) {
+	type removalEntry struct {
+		RemovalClass string  `json:"removal_class"`
+		WaitsNS      []int64 `json:"waits_ns"`
+	}
+	type classEntry struct {
+		Removals    []removalEntry `json:"removals"`
+		SourceClass string         `json:"source_class"`
+	}
+	type repoEntry struct {
+		Classes    []classEntry `json:"classes"`
+		Repository string       `json:"repository"`
+	}
+	var doc []repoEntry
+	for _, repo := range slices.Sorted(maps.Keys(fits)) {
+		var classes []classEntry
+		for _, cls := range slices.Sorted(maps.Keys(fits[repo])) {
+			var removals []removalEntry
+			for _, rem := range slices.Sorted(maps.Keys(fits[repo][cls])) {
+				rawWaits := fits[repo][cls][rem]
+				ns := make([]int64, len(rawWaits))
+				for i, d := range rawWaits {
+					ns[i] = int64(d)
+				}
+				removals = append(removals, removalEntry{RemovalClass: string(rem), WaitsNS: ns})
+			}
+			classes = append(classes, classEntry{Removals: removals, SourceClass: string(cls)})
+		}
+		doc = append(doc, repoEntry{Classes: classes, Repository: repo})
+	}
+	return capacity.DocumentDigest(doc)
+}
+
+// buildRunInputs constructs event-contract v19's canonical immutable input manifest shared by both
+// the event stream writer and the stream report writer.
+func buildRunInputs(f capacityRunFlags, c capacityRunInputs, commit, binDigest, reentryDigest string, conflictDigest *string) (capacity.RunInputs, error) {
+	repo := c.manifest.Sources[0].Repository
+	apiProjection := compare.APIProjectionFull
+	if _, notReq := c.missingInputs(); notReq {
+		apiProjection = compare.APIProjectionNotRequested
+	}
+	pools := make([]capacity.StreamPool, 0, len(c.runner.Pools))
+	for _, p := range c.runner.Pools {
+		if p.Status != capacity.PolicyComplete {
+			continue
+		}
+		occDigest, err := capacity.DocumentDigest(p.CompetingOccupancy)
+		if err != nil {
+			return capacity.RunInputs{}, fmt.Errorf("pool %s competing occupancy digest: %w", p.PoolID, err)
+		}
+		pools = append(pools, capacity.StreamPool{
+			Capacity:                 p.Capacity,
+			CompetingOccupancyDigest: occDigest,
+			PoolID:                   p.PoolID,
+			Repositories:             slices.Clone(p.Repositories),
+		})
+	}
+	workflowInputDigest := ""
+	if facts := c.in.Selection[repo]; facts != nil {
+		workflowInputDigest = facts.WorkflowInputDigest
+	}
+	in := capacity.RunInputs{
+		APIProjection:             apiProjection,
+		ArrivalManifestDigest:     c.digests.manifest,
+		ArrivalManifestRef:        f.manifestRef,
+		ArrivalMultiplicity:       f.multiplicity,
+		CancellationPolicyDigest:  c.digests.cancellation,
+		CohortEnd:                 c.manifest.CohortEnd.UTC(),
+		CohortFrom:                c.manifest.CohortFrom.UTC(),
+		ConflictModelDigest:       conflictDigest,
+		ContractArtifactRef:       f.contractRef,
+		ContractContentDigest:     capacity.ContractContentDigest,
+		EventSourceManifestDigest: c.digests.sources,
+		FlakeScenario:             "off",
+		Mode:                      string(c.mode),
+		Pools:                     pools,
+		RecordedWindowDigest:      c.digests.window,
+		ReentryModelDigest:        reentryDigest,
+		Repository:                repo,
+		RuleIDs:                   capacity.RuleIDs{Admission: capacityAdmission, Merge: capacityMerge, Priority: capacityPriority},
+		RunPurpose:                string(c.purpose),
+		RunnerInputDigest:         c.digests.input,
+		RunnerPolicyDigest:        c.digests.runner,
+		SchemaVersion:             capacity.StreamSchemaVersion,
+		SelectionInputDigest:      c.digests.selectionInput,
+		SimulationEnd:             c.w.End().UTC(),
+		SimulationFrom:            c.w.From.UTC(),
+		SimulatorBinaryDigest:     binDigest,
+		SimulatorCommit:           commit,
+		TimeUnit:                  "ns",
+		WorkflowInputDigest:       workflowInputDigest,
+		WorkloadRevision:          f.workload,
+	}
+	if c.course != nil {
+		digest := c.course.Digest
+		in.RequiredCheckManifestDigest = &digest
+	}
+	if q := c.requests; q != nil {
+		in.BackgroundManifestDigest = new(q.backgroundDigest)
+		in.ResourceLimitManifestDigest = new(q.limitsDigest)
+		in.RequestInputDigest = new(q.requestInputDigest)
+		in.TracesWorkloadHead = capacity.TracesWorkloadHead(string(c.mode), f.workload)
+	}
+	return in, nil
+}
+
+// play runs `capacity run` with an optional required-check course (always nil from the CLI until
+// the window carries the collected course; tests may pass a fixture course in process).
+func (f capacityRunFlags) play(stdout io.Writer, course *capacity.RequiredCheckCourse) error {
 	for _, field := range []struct{ flag, value string }{{"--window", f.window}, {"--capacity-input", f.capacityInput}, {"--manifest", f.manifest},
 		{"--sources", f.sources}, {"--selection-input", f.selectionInput}, {"--runner-policy", f.runnerPolicy},
 		{"--cancellation-policy", f.cancellationPolicy}, {"--mode", f.mode}, {"--multiplicity", f.multiplicity}, {"--workload", f.workload},
@@ -614,7 +763,7 @@ func (f capacityRunFlags) run(stdout io.Writer) error {
 	if err := f.requests.check(); err != nil {
 		return err
 	}
-	if (f.report == "") != (f.eventsDir == "") {
+	if f.report != "" && f.eventsDir == "" {
 		return usageError{errors.New("--report and --events-dir are given together: each stream's report is written in the events directory, and the summary at --report")}
 	}
 	word, err := capacity.ParseMode(f.mode)
@@ -639,24 +788,79 @@ func (f capacityRunFlags) run(stdout io.Writer) error {
 	if err != nil {
 		return usageError{err}
 	}
+	commit, err := capacityCommit()
+	if err != nil {
+		return err
+	}
+	binDigest, err := executableDigest()
+	if err != nil {
+		return err
+	}
 	inputs, err := f.read(mode, capacity.PurposeCapacity)
 	if err != nil {
 		return err
 	}
+	inputs.course, inputs.manifestRef, inputs.contractRef = course, f.manifestRef, f.contractRef
 	fmt.Fprintf(stdout, "mode: %s\nworkload: %s\nmultiplicity: %s, %d arrivals\nspan: %s to %s\nrules: %s, %s, %s\n", mode, f.workload, f.multiplicity,
 		len(inputs.arrivals), inputs.w.From.UTC().Format(time.RFC3339), inputs.w.End().UTC().Format(time.RFC3339), capacityAdmission, capacityMerge, capacityPriority)
 	missing, _ := inputs.missingInputs()
 	if err := inputs.requests.printHeader(stdout, f.workload, missing); err != nil {
 		return err
 	}
+	if len(missing) > 0 {
+		fmt.Fprintf(stdout, "result: incomplete\nstream: not written\nmissing inputs: %s\n", strings.Join(missing, ", "))
+		return fmt.Errorf("capacity run incomplete: missing required request inputs (%s); no stream or stream report written", strings.Join(missing, ", "))
+	}
+	reentryDigest, err := reentryModelDigest(sim.FitReEntry(inputs.w))
+	if err != nil {
+		return err
+	}
+	var conflictDigest *string
+	if mode != sim.ModeRecordedSchedule {
+		d, err := capacity.DocumentDigest(sim.FitConflicts(sim.WindowStretches(inputs.w)))
+		if err != nil {
+			return err
+		}
+		conflictDigest = &d
+	}
+	baseIdentity, err := buildRunInputs(f, inputs, commit, binDigest, reentryDigest, conflictDigest)
+	if err != nil {
+		return err
+	}
+	var blockers []string
+	if course == nil {
+		blockers = append(blockers, "required_check_manifest: not collected")
+	}
+	if f.eventsDir != "" {
+		if f.manifestRef == "" {
+			blockers = append(blockers, "arrival_manifest_ref (--manifest-ref): not given")
+		}
+		if f.contractRef == "" {
+			blockers = append(blockers, "contract_artifact_ref (--contract-ref): not given")
+		}
+		if len(baseIdentity.Pools) == 0 {
+			blockers = append(blockers, "pools: not collected")
+		}
+		if baseIdentity.WorkflowInputDigest == "" {
+			blockers = append(blockers, "workflow_input_digest: not collected")
+		}
+	}
+	if f.eventsDir != "" && len(blockers) == 0 {
+		if err := os.MkdirAll(f.eventsDir, 0o755); err != nil {
+			return fmt.Errorf("--events-dir: %w", err)
+		}
+	}
 	var reports *capacityReporter
 	if f.report != "" {
-		if reports, err = newCapacityReporter(f, inputs); err != nil {
+		if reports, err = newCapacityReporter(f, inputs, baseIdentity); err != nil {
 			return err
 		}
 	}
+	var streamIncomplete []string
 	for _, seed := range seeds {
 		for _, scenario := range scenarios {
+			idInputs := baseIdentity
+			idInputs.Seed, idInputs.CopyConflictScenario = strconv.FormatUint(seed, 10), string(scenario)
 			tally := newRunTally()
 			played := inputs.requests.played()
 			sinks := []sim.EventSink{tally}
@@ -668,12 +872,39 @@ func (f capacityRunFlags) run(stdout io.Writer) error {
 				reader = compare.NewStreamReader(string(inputs.mode), inputs.w.From, inputs.w.End())
 				sinks = append(sinks, reader)
 			}
-			report, err := inputs.runOnce(seed, scenario, sinks...)
+			var writer *events.Writer
+			if f.eventsDir != "" && len(blockers) == 0 {
+				if writer, err = events.NewWriter(f.eventsDir, idInputs); err != nil {
+					return err
+				}
+				sinks = append(sinks, writer)
+			}
+			report, contributions, err := inputs.runOnce(seed, scenario, played, sinks...)
 			if err != nil {
+				if writer != nil {
+					return errors.Join(err, writer.Abort())
+				}
 				return err
 			}
+			if writer != nil {
+				res, err := writer.Close()
+				if err != nil {
+					return err
+				}
+				if len(res.Missing) > 0 {
+					var parts []string
+					for _, m := range res.Missing {
+						parts = append(parts, m.String())
+					}
+					msg := fmt.Sprintf("seed %d scenario %s (%s): %s", seed, scenario, res.Identity, strings.Join(parts, "; "))
+					streamIncomplete = append(streamIncomplete, msg)
+					fmt.Fprintf(stdout, "  stream: not written (incomplete: %s)\n", strings.Join(parts, "; "))
+				} else {
+					fmt.Fprintf(stdout, "  stream: %s, %d events\n", events.StreamFile(res.Identity), res.Records)
+				}
+			}
 			printCapacityRun(stdout, seed, scenario, tally, report, inputs.gaps)
-			placed, err := inputs.requests.place(played, report.Incomplete, inputs.gaps)
+			placed, err := inputs.requests.place(contributions, played, report.Incomplete, inputs.gaps)
 			if err != nil {
 				return err
 			}
@@ -686,7 +917,20 @@ func (f capacityRunFlags) run(stdout io.Writer) error {
 		}
 	}
 	if reports != nil {
-		return reports.finish(stdout)
+		if err := reports.finish(stdout); err != nil {
+			return err
+		}
+	}
+	if len(blockers) > 0 {
+		fmt.Fprintf(stdout, "result: incomplete\nstream: not written\n")
+		for _, b := range blockers {
+			fmt.Fprintf(stdout, "missing input: %s\n", b)
+		}
+		return fmt.Errorf("capacity run incomplete: no capacity stream written (%s)", strings.Join(blockers, "; "))
+	}
+	if len(streamIncomplete) > 0 {
+		fmt.Fprintf(stdout, "result: incomplete\nstream: not written\n")
+		return fmt.Errorf("capacity run incomplete: %s", strings.Join(streamIncomplete, "; "))
 	}
 	return nil
 }
@@ -863,33 +1107,45 @@ func selectionDocument(in capacity.Inputs, filters selection.SelectionInput, wor
 // runOnce is one capacity run of the inputs at seed under scenario, with a job model of its own:
 // recorded-schedule mode's playback of the recorded play, or a simulated mode's job model over the
 // templates, outcome fits, pools and bound event sources of the inputs. Each of sinks takes the
-// run's records as the run makes them; the report keeps none.
-func (c capacityRunInputs) runOnce(seed uint64, scenario sim.CopyScenario, sinks ...sim.EventSink) (*sim.CapacityReport, error) {
+// run's records as the run makes them; the report keeps none. When request inputs are present,
+// traced requests and background API activity are scheduled on sim.Run's clock and the returned
+// trace contributions carry the exact requests read back from the emission seam through played.
+func (c capacityRunInputs) runOnce(seed uint64, scenario sim.CopyScenario, played *jobs.Played, sinks ...sim.EventSink) (*sim.CapacityReport, []capacity.TraceContribution, error) {
 	opts := sim.Options{Admission: capacityAdmission, Merge: capacityMerge, Priority: capacityPriority, Seed: seed,
 		Capacity: &sim.CapacityOptions{Mode: c.mode, Arrivals: c.arrivals, Scenario: scenario, ReEntry: sim.FitReEntry(c.w), Coverage: c.coverage, Events: sinks}}
 	var extra []string
+	var recModel *jobs.Recorded
+	var simModel *jobs.Model
 	if c.mode == sim.ModeRecordedSchedule {
-		opts.Capacity.Jobs = jobs.NewRecorded(c.play)
+		recModel = jobs.NewRecorded(c.play).WithPools(c.runner.Pools).WithWindow(c.w.From, c.w.End())
+		if c.requests != nil {
+			recModel.WithRequests(&c.requests.templates, c.requests.keep, c.requests.backgroundSchedule(), c.requests.limitsDigest)
+		}
+		opts.Capacity.Jobs = recModel
 	} else {
 		templates, gaps, err := capacity.JobTemplates(c.in)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		pools, poolGaps := jobs.PoolsOf(c.runner, c.in)
 		bound, err := jobs.Binding{Mode: c.mode, Inputs: c.in, Sources: c.sources, Document: c.doc, Arrivals: c.arrivals, Pools: pools,
 			From: c.w.From, End: c.w.End(), Multiplicity: c.multiplicity}.Bind()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		cancellation := c.cancellation
-		model, err := jobs.New(jobs.Config{Mode: c.mode, Pools: bound.Pools, Runs: bound.Runs, Merged: bound.Merged,
+		cfg := jobs.Config{Mode: c.mode, Course: c.course, Pools: bound.Pools, Runs: bound.Runs, Merged: bound.Merged,
 			Durations: jobs.RecordedDurations(templates), Outcomes: jobs.NewFittedOutcomes(capacity.OutcomeCounts(c.in, c.cancellation)),
-			Triggered: bound.Triggered, Cancellation: &cancellation})
+			Triggered: bound.Triggered, Cancellation: &cancellation}
+		if c.requests != nil {
+			cfg.Traces, cfg.TraceKeep, cfg.Background, cfg.LimitsDigest = &c.requests.templates, c.requests.keep, c.requests.backgroundSchedule(), c.requests.limitsDigest
+		}
+		simModel, err = jobs.New(cfg)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		conflicts := sim.FitConflicts(sim.WindowStretches(c.w))
-		opts.Capacity.Jobs, opts.Capacity.Conflicts = model, &conflicts
+		opts.Capacity.Jobs, opts.Capacity.Conflicts = simModel, &conflicts
 		for _, gap := range gaps {
 			extra = append(extra, "job templates: "+gap.Repository+" "+gap.Subject+": "+gap.Reason)
 		}
@@ -900,10 +1156,22 @@ func (c capacityRunInputs) runOnce(seed uint64, scenario sim.CopyScenario, sinks
 	}
 	got, err := sim.Run(c.w, opts)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if simModel != nil && simModel.Err() != nil {
+		return nil, nil, simModel.Err()
 	}
 	got.Capacity.Incomplete = append(got.Capacity.Incomplete, extra...)
-	return got.Capacity, nil
+	var contributions []capacity.TraceContribution
+	if played != nil {
+		switch {
+		case recModel != nil:
+			contributions = recModel.Contributions(played.EmittedRequests())
+		case simModel != nil:
+			contributions = simModel.Contributions(played.EmittedRequests())
+		}
+	}
+	return got.Capacity, contributions, nil
 }
 
 // historicalBaseline is what the baseline of a candidate run's reports plays (task cr-compare,
@@ -957,11 +1225,11 @@ func (c capacityRunInputs) stream(seed uint64, scenario sim.CopyScenario) (compa
 	if played != nil {
 		sinks = append(sinks, played)
 	}
-	report, err := c.runOnce(seed, scenario, sinks...)
+	report, contributions, err := c.runOnce(seed, scenario, played, sinks...)
 	if err != nil {
 		return compare.Stream{}, err
 	}
-	placed, err := c.requests.place(played, report.Incomplete, c.gaps)
+	placed, err := c.requests.place(contributions, played, report.Incomplete, c.gaps)
 	if err != nil {
 		return compare.Stream{}, err
 	}
@@ -994,11 +1262,11 @@ type capacityReporter struct {
 // inputs (the historical selection document; the replay templates and the recorded observations,
 // each with its raw reference file read by the comparison's own strict decoder), the captures of
 // the bindings files, the identity of the run's streams, and in candidate mode the baseline's inputs.
-func newCapacityReporter(f capacityRunFlags, c capacityRunInputs) (*capacityReporter, error) {
+func newCapacityReporter(f capacityRunFlags, c capacityRunInputs, baseIdentity capacity.RunInputs) (*capacityReporter, error) {
 	if err := os.MkdirAll(f.eventsDir, 0o755); err != nil {
 		return nil, fmt.Errorf("--events-dir: %w", err)
 	}
-	r := &capacityReporter{inputs: c, workload: f.workload, dir: f.eventsDir, summary: f.report, pools: map[string]int{}}
+	r := &capacityReporter{inputs: c, workload: f.workload, dir: f.eventsDir, summary: f.report, pools: map[string]int{}, identity: baseIdentity}
 	historical, gaps := c.doc, c.gaps
 	if c.mode == sim.ModeCandidate {
 		var err error
@@ -1008,11 +1276,6 @@ func newCapacityReporter(f capacityRunFlags, c capacityRunInputs) (*capacityRepo
 	}
 	r.compare = compare.Inputs{Capacity: c.in, Selection: historical}
 	r.compare.MissingInputs, r.compare.APINotRequested = c.missingInputs()
-	r.identity = capacity.RunInputs{RuleIDs: capacity.RuleIDs{Admission: capacityAdmission, Merge: capacityMerge, Priority: capacityPriority},
-		ArrivalManifestDigest: c.digests.manifest, ArrivalMultiplicity: f.multiplicity, CancellationPolicyDigest: c.digests.cancellation,
-		RunnerInputDigest: c.digests.input, CohortEnd: c.manifest.CohortEnd, CohortFrom: c.manifest.CohortFrom, EventSourceManifestDigest: c.digests.sources,
-		Mode: string(c.mode), RecordedWindowDigest: c.digests.window, RunPurpose: string(c.purpose), RunnerPolicyDigest: c.digests.runner,
-		SelectionInputDigest: c.digests.selectionInput, SimulationEnd: c.w.End(), SimulationFrom: c.w.From, WorkloadRevision: f.workload}
 	var recorded *compare.Observations
 	if q := c.requests; q != nil {
 		templates, err := observationsOf(q.templates, f.requests.traceReference)
@@ -1020,7 +1283,6 @@ func newCapacityReporter(f capacityRunFlags, c capacityRunInputs) (*capacityRepo
 			return nil, err
 		}
 		r.compare.Templates, r.compare.Background, r.compare.Limits = templates, q.background, q.limits
-		r.identity.BackgroundManifestDigest, r.identity.ResourceLimitManifestDigest, r.identity.RequestInputDigest = &q.backgroundDigest, &q.limitsDigest, &q.requestInputDigest
 		r.captures = append(r.captures, compare.CaptureOf(compare.CaptureTraces, q.templates.Bindings))
 		if q.recorded != nil {
 			o, err := observationsOf(*q.recorded, f.requests.recordedReference)

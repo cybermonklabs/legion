@@ -90,17 +90,20 @@ func TestCapacitySourcesReadsTheManifestStrictly(t *testing.T) {
 const runFixture = "testdata/capacity-run"
 
 // `legion-sim capacity run --report <file> --events-dir <dir>` in each mode at the recorded load:
-// each emitted stream's report is `<run_identity>.report.json` in the events directory, the summary
-// at <file> names that report with its verdict, and, with no bindings file read, the evidence is
-// diagnostic, so no summary passes. The candidate's reports name the baseline's policies by the
-// digests `capacity policies --workload historical` of the same binary prints. `--report` without
-// `--events-dir` is a usage error that writes nothing.
+// given the request-input fixtures and manifest/contract refs, each mode runs, writes its stream
+// report `<run_identity>.report.json` and summary at <file> (with diagnostic evidence since the
+// fixture bindings do not name the dedicated shared reader App), writes no `.jsonl` stream because
+// no required-check course is collected yet, and exits non-zero naming `required_check_manifest`
+// with result `incomplete`. Without request inputs, capacity run writes neither stream nor stream
+// report, exits non-zero, and names each missing request flag with result `incomplete`. `--report`
+// without `--events-dir` is a usage error that writes nothing.
 func TestCapacityRunWritesEachStreamReportAndTheSummary(t *testing.T) {
 	t.Parallel()
-	binary := buildLegionSim(t)
+	binary := buildStampedLegionSim(t, "fixture0000000000000000000000000000000000")
 	fixture := func(name string) string { return filepath.Join(runFixture, name) }
 	scratch := t.TempDir()
 	printed := runLegionSim(t, binary, "capacity", "policies", "--capacity-input", fixture("capacity-input.json.gz"), "--workload", "historical",
+		"--background", fixture("background.json"), "--traces", fixture("traces.json"), "--trace-bindings", fixture("trace-bindings.json"),
 		"--runner-out", filepath.Join(scratch, "runner.json"), "--cancellation-out", filepath.Join(scratch, "cancellation.json"))
 	baseline := map[string]string{}
 	for line := range strings.Lines(printed) {
@@ -125,16 +128,28 @@ func TestCapacityRunWritesEachStreamReportAndTheSummary(t *testing.T) {
 			t.Fatalf("%s: %v", path, err)
 		}
 	}
-	const head = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65"
-	args := func(mode, workload, policy, summary, events string) []string {
+	const (
+		head        = "4803fa099a4d9cf439f8814daa4d8f76bdf4ff65"
+		manifestRef = "dispatch://ACME-1/artifact/capacity-arrival-manifest-json@v1"
+		contractRef = "dispatch://ACME-1/artifact/event-contract-md@v19"
+	)
+	baseArgs := func(mode, workload, policy, summary, events string) []string {
 		out := []string{"capacity", "run", "--window", fixture("window.json"), "--capacity-input", fixture("capacity-input.json.gz"), "--manifest",
 			fixture("manifest.json"), "--sources", fixture("event-sources.json"), "--selection-input", fixture("selection-input.json"), "--runner-policy",
 			fixture("runner-policy-" + policy + ".json"), "--cancellation-policy", fixture("cancellation-policy-" + policy + ".json"), "--mode", mode,
-			"--multiplicity", "one", "--workload", workload, "--seeds", "1", "--scenarios", "fitted", "--report", summary}
+			"--multiplicity", "one", "--workload", workload, "--seeds", "1", "--scenarios", "fitted",
+			"--manifest-ref", manifestRef, "--contract-ref", contractRef, "--report", summary}
 		if events != "" {
 			out = append(out, "--events-dir", events)
 		}
 		return out
+	}
+	withRequests := func(out []string, reqOut string) []string {
+		return append(out,
+			"--traces", fixture("traces.json"), "--trace-bindings", fixture("trace-bindings.json"), "--trace-reference", fixture("trace-reference.jsonl"),
+			"--recorded-observations", fixture("traces.json"), "--recorded-observation-bindings", fixture("trace-bindings.json"),
+			"--recorded-reference", fixture("trace-reference.jsonl"),
+			"--background", fixture("background.json"), "--limits", fixture("limits.json"), "--request-input-out", reqOut)
 	}
 	for _, row := range []struct{ mode, workload, policy string }{
 		{"recorded_schedule", "historical", "historical"},
@@ -143,8 +158,14 @@ func TestCapacityRunWritesEachStreamReportAndTheSummary(t *testing.T) {
 	} {
 		t.Run(row.mode, func(t *testing.T) {
 			dir := t.TempDir()
-			summaryPath, events := filepath.Join(dir, "summary.json"), filepath.Join(dir, "events")
-			out := runLegionSim(t, binary, args(row.mode, row.workload, row.policy, summaryPath, events)...)
+			summaryPath, events, reqOut := filepath.Join(dir, "summary.json"), filepath.Join(dir, "events"), filepath.Join(dir, "request-input.json")
+			out, code := runLegionSimFailing(t, binary, withRequests(baseArgs(row.mode, row.workload, row.policy, summaryPath, events), reqOut)...)
+			if code == 0 || !strings.Contains(out, "required_check_manifest") || !strings.Contains(out, "incomplete") {
+				t.Fatalf("the %s run without a collected required-check course exited %d saying\n%s", row.mode, code, out)
+			}
+			if streams, _ := filepath.Glob(filepath.Join(events, "*.jsonl")); len(streams) != 0 {
+				t.Errorf("the %s run without a collected required-check course wrote streams %v", row.mode, streams)
+			}
 			var summary struct {
 				Baseline *policies `json:"baseline"`
 				Evidence string    `json:"evidence"`
@@ -184,9 +205,31 @@ func TestCapacityRunWritesEachStreamReportAndTheSummary(t *testing.T) {
 			}
 		})
 	}
+	t.Run("no request inputs", func(t *testing.T) {
+		dir := t.TempDir()
+		summaryPath, events := filepath.Join(dir, "summary.json"), filepath.Join(dir, "events")
+		said, code := runLegionSimFailing(t, binary, baseArgs("simulated_historical", "historical", "historical", summaryPath, events)...)
+		if code == 0 || !strings.Contains(said, "incomplete") {
+			t.Fatalf("`capacity run` without request inputs exited %d saying\n%s", code, said)
+		}
+		for _, flag := range []string{"--traces", "--trace-bindings", "--trace-reference", "--background", "--limits", "--request-input-out"} {
+			if !strings.Contains(said, flag) {
+				t.Errorf("refusal did not name missing input %s:\n%s", flag, said)
+			}
+		}
+		if streams, _ := filepath.Glob(filepath.Join(events, "*.jsonl")); len(streams) != 0 {
+			t.Errorf("wrote streams %v without request inputs", streams)
+		}
+		if reports, _ := filepath.Glob(filepath.Join(events, "*.report.json")); len(reports) != 0 {
+			t.Errorf("wrote stream reports %v without request inputs", reports)
+		}
+		if _, err := os.Stat(summaryPath); !os.IsNotExist(err) {
+			t.Errorf("wrote summary %s without request inputs", summaryPath)
+		}
+	})
 	t.Run("report without events-dir", func(t *testing.T) {
 		summaryPath := filepath.Join(t.TempDir(), "summary.json")
-		said, code := runLegionSimFailing(t, binary, args("recorded_schedule", "historical", "historical", summaryPath, "")...)
+		said, code := runLegionSimFailing(t, binary, baseArgs("recorded_schedule", "historical", "historical", summaryPath, "")...)
 		if code != 2 || !strings.Contains(said, "--report and --events-dir are given together") {
 			t.Errorf("`capacity run --report` without --events-dir exited %d saying\n%s", code, said)
 		}

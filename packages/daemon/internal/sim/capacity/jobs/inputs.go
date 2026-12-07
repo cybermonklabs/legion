@@ -31,6 +31,7 @@ type Run struct {
 	SourceAttempt    int
 	TemplateRevision string
 	TemplateStatus   string
+	TemplateProof    *selection.Proof
 	Jobs             []Job
 	Concurrency      *selection.Group
 	Chained          []Run
@@ -130,6 +131,7 @@ type Occupied struct {
 	RunAttempt int
 	JobID      int64
 	Name       string
+	Outcome    string
 	Start, End time.Time
 }
 
@@ -169,7 +171,7 @@ func PoolsOf(policy capacity.RunnerPolicy, in capacity.Inputs) ([]Pool, []capaci
 							continue
 						}
 						pool.Occupied = append(pool.Occupied, Occupied{Repository: o.Repository, RunID: job.RunID, RunAttempt: job.Attempt,
-							JobID: job.ID, Name: job.Name, Start: *job.Started, End: *job.Completed})
+							JobID: job.ID, Name: job.Name, Outcome: conclusionOf(job), Start: *job.Started, End: *job.Completed})
 					}
 				}
 			}
@@ -303,6 +305,10 @@ type Config struct {
 	Outcomes     OutcomeSource
 	Triggered    []Trigger
 	Cancellation *capacity.CancellationPolicy
+	Traces       *capacity.TraceSet
+	TraceKeep    map[string]bool
+	Background   *BackgroundSchedule
+	LimitsDigest string
 }
 
 // validate refuses a config the model cannot run: a mode that plays no simulated job, a missing

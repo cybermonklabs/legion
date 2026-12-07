@@ -40,6 +40,9 @@ func (m *Model) mapChecks(g *group, version capacity.RequiredCheckVersion) {
 				for _, in := range r.instances {
 					if in.job.Name == ctx.Context {
 						matched = append(matched, in)
+						if !slices.Contains(c.state.Attempts, r.attempt) {
+							c.state.Attempts = append(c.state.Attempts, r.attempt)
+						}
 						c.state.Jobs = append(c.state.Jobs, in.id)
 					}
 				}
@@ -63,6 +66,7 @@ func (g *group) states() []sim.RequiredCheckState {
 	states := make([]sim.RequiredCheckState, 0, len(g.checks))
 	for _, c := range g.checks {
 		state := c.state
+		state.Attempts = slices.Clone(c.state.Attempts)
 		state.Jobs = slices.Clone(c.state.Jobs)
 		states = append(states, state)
 	}
@@ -108,6 +112,7 @@ func (m *Model) earlyPost(in *instance, cause int) {
 	}
 	post := in.job.EarlyPost
 	report := m.report(in, post.Context, "failure", policyEarlyPost, cause)
+	m.scheduleCheckPostRequests(in, report)
 	for _, c := range g.checks {
 		if c.state.Context == post.Context && (c.state.AppID == 0 || c.state.AppID == actionsApp) {
 			m.settle(g, c, report, "failure")

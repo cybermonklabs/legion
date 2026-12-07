@@ -23,13 +23,21 @@ type Played struct {
 	cancels    []capacity.SimulatedCancel
 	copies     map[string]int
 	population capacity.Population
+	emitted    map[string][]capacity.PlacedRequest
+	reqIndex   map[reqKey]int
+}
+
+type reqKey struct {
+	instance string
+	traceID  string
+	seq      int64
 }
 
 // NewPlayed is a reader of the records of a run that reads the instances of keep's repositories
 // (every repository's where keep is nil).
 func NewPlayed(keep map[string]bool) *Played {
 	return &Played{keep: keep, revisions: map[string]string{}, started: map[string]int{}, attempts: map[string]string{}, ready: map[string]int{},
-		copies: map[string]int{}}
+		copies: map[string]int{}, emitted: map[string][]capacity.PlacedRequest{}, reqIndex: map[reqKey]int{}}
 }
 
 // Begin reads nothing of the run's start.
@@ -38,6 +46,18 @@ func (p *Played) Begin(sim.CapacityStart) {}
 // Event takes in one record of the run.
 func (p *Played) Event(ev sim.CapacityEvent) {
 	switch {
+	case ev.Kind == sim.EventRequestStarted && ev.Request != nil:
+		q := ev.Request
+		key := reqKey{q.Instance, q.TraceID, q.RequestSeq}
+		p.reqIndex[key] = len(p.emitted[q.Instance])
+		p.emitted[q.Instance] = append(p.emitted[q.Instance], capacity.PlacedRequest{
+			TraceID: q.TraceID, RequestSeq: q.RequestSeq, At: ev.At, Request: traceRequestFrom(q), Part: q.Part,
+		})
+	case ev.Kind == sim.EventResponseReceived && ev.Request != nil:
+		q := ev.Request
+		if idx, held := p.reqIndex[reqKey{q.Instance, q.TraceID, q.RequestSeq}]; held {
+			p.emitted[q.Instance][idx].ResponseAt = new(ev.At)
+		}
 	case ev.Kind == sim.EventReadyArrival && ev.Arrival != nil:
 		p.copies[ev.Copy] = len(p.population.Copies)
 		p.population.Copies = append(p.population.Copies, capacity.PopulationCopy{Source: ev.Arrival.SourcePR, ReadyAt: ev.Arrival.ReadyAt})
@@ -91,6 +111,10 @@ func (p *Played) Event(ev sim.CapacityEvent) {
 // each early post its check-post step made. A competing repository's recorded job, which plays no
 // attempt of the run's own, and a job of a repository the reader does not keep are left out.
 func (p *Played) Traced() []capacity.TracedInstance { return p.traced }
+
+// EmittedRequests is the placed requests read directly from request_started and response_received
+// events on the emission seam, keyed by job instance ID.
+func (p *Played) EmittedRequests() map[string][]capacity.PlacedRequest { return p.emitted }
 
 // Cancels is each run cancel the run requested (run_cancel_requested), in the order the run made
 // them: the repository, the attempt, the act of the cancellation policy that made it, why, when,

@@ -1,5 +1,5 @@
 {
-  "capacity_input_digest": "1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+  "capacity_input_digest": "89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
   "census_repository": "cybermonklabs/legion",
   "cohort_end": "2026-12-06T10:36:00Z",
   "cohort_from": "2026-12-06T09:58:20Z",
@@ -65,5 +65,5 @@
     }
   ],
   "schema_version": 1,
-  "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+  "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
 }

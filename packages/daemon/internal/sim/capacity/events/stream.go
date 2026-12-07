@@ -9,6 +9,7 @@ package events
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -20,6 +21,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/sim"
 	"github.com/sjawhar/legion/daemon/internal/sim/capacity"
+	"github.com/sjawhar/legion/daemon/internal/sim/capacity/selection"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
 
@@ -88,7 +90,9 @@ func (w *Writer) Begin(start sim.CapacityStart) {
 		return
 	}
 	header := map[string]any{}
-	if err := json.Unmarshal(data, &header); err != nil {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&header); err != nil {
 		w.fail(err)
 		return
 	}
@@ -118,12 +122,18 @@ func (w *Writer) headerMissing() {
 	}
 	need("simulator_commit", in.SimulatorCommit != "", "the simulator names no commit")
 	need("simulator_binary_digest", in.SimulatorBinaryDigest != "", "the simulator's executable was not read")
+	need("arrival_manifest_ref", in.ArrivalManifestRef != "", "the arrival manifest reference was not given (--manifest-ref)")
+	need("contract_artifact_ref", in.ContractArtifactRef != "", "the contract artifact reference was not given (--contract-ref)")
+	need("workflow_input_digest", in.WorkflowInputDigest != "", "the capacity input holds no workflow_input_digest for the repository")
 	need("required_check_manifest_digest", in.RequiredCheckManifestDigest != nil, "the required-check course was not collected")
 	need("pools", len(in.Pools) > 0, "the runner policy declares no pool whose capacity and competing occupancy are known")
 	if in.APIProjection == "full" {
 		need("request_input_digest", in.RequestInputDigest != nil, "the request inputs were not given")
 		need("background_manifest_digest", in.BackgroundManifestDigest != nil, "the background manifest was not given")
 		need("resource_limit_manifest_digest", in.ResourceLimitManifestDigest != nil, "the limit manifest was not given")
+		if in.Mode == string(sim.ModeCandidate) {
+			need("traces_workload_head", in.TracesWorkloadHead != nil && *in.TracesWorkloadHead != "", "candidate mode with full api_projection requires traces_workload_head")
+		}
 	}
 	if in.Mode != string(sim.ModeRecordedSchedule) {
 		need("conflict_model_digest", in.ConflictModelDigest != nil, "the copy conflict model was not fitted")
@@ -170,6 +180,11 @@ func (w *Writer) Close() (Result, error) {
 	}
 	result.Path, result.Records = path, w.written
 	return result, nil
+}
+
+// Abort discards a failed run's partial stream without flushing or publishing it.
+func (w *Writer) Abort() error {
+	return errors.Join(w.err, w.file.Close(), os.Remove(w.file.Name()))
 }
 
 // line writes one line of the stream, unless an earlier record made it incomplete or a write failed.
@@ -257,6 +272,17 @@ func (r *record) envelope() map[string]any {
 	}
 	r.need("provenance", ev.Provenance != "", "the record names no provenance")
 	line["payload"] = r.payload()
+	switch {
+	case ev.Run != nil && ev.Run.SourceRun != 0:
+		payload := line["payload"].(map[string]any)
+		payload["source_run_id"] = strconv.FormatInt(ev.Run.SourceRun, 10)
+		payload["source_run_attempt"] = ev.Run.SourceAttempt
+	case ev.Job != nil && ev.Job.Source != nil:
+		payload, source := line["payload"].(map[string]any), ev.Job.Source
+		payload["source_run_id"] = strconv.FormatInt(source.RunID, 10)
+		payload["source_run_attempt"] = source.RunAttempt
+		payload["source_job_id"] = strconv.FormatInt(source.JobID, 10)
+	}
 	return line
 }
 
@@ -289,7 +315,7 @@ func (r *record) payload() map[string]any {
 		s := ev.Stay
 		r.need("queue_settings_version", s.SettingsVersion != "", "no version of the queue's settings was in force at the entry")
 		r.need("priority", s.Priority != "", "the entry names no priority")
-		return map[string]any{"arrival_copy_id": ev.Copy, "queue_stay_id": s.Stay, "source_head": s.SourceHead, "priority": s.Priority,
+		return map[string]any{"arrival_copy_id": orNull(ev.Copy), "queue_stay_id": s.Stay, "source_head": s.SourceHead, "priority": s.Priority,
 			"queue_settings_version": s.SettingsVersion}
 	case sim.EventQueueStayEnded:
 		return r.stayEnded()
@@ -299,8 +325,9 @@ func (r *record) payload() map[string]any {
 		return r.groupCreated()
 	case sim.EventGroupReplaced:
 		g := ev.Group
+		r.need("replacement_group_id", g.Replacement != "", "a replaced group must name its replacement_group_id")
 		r.need("member_ids", len(g.Members) > 0, "the run names no member of the replaced group")
-		return map[string]any{"group_id": g.Group, "replacement_group_id": orNull(g.Replacement), "member_ids": listOf(g.Members), "reason": g.Reason}
+		return map[string]any{"group_id": g.Group, "replacement_group_id": g.Replacement, "member_ids": listOf(g.Members), "reason": g.Reason}
 	case sim.EventGroupRemoved:
 		return map[string]any{"group_id": ev.Group.Group, "reason": ev.Group.Reason, "actor": nil}
 	case sim.EventGroupMerged:
@@ -385,6 +412,31 @@ func (r *record) payload() map[string]any {
 			"subject_simulated_head": c.SubjectHead, "opposing_simulated_head": orNull(c.OpposingHead), "subject_source_head": c.SubjectSourceHead,
 			"opposing_source_head": orNull(c.OpposingSourceHead), "initial_base_commit": orNull(c.InitialBase), "evaluation_point": string(c.Point),
 			"conflict": c.Conflict, "decision_source": string(c.Source), "reason": orNull(c.Reason), "reused": c.Reused, "original_question_id": orNull(c.Original)}
+	case sim.EventRequestStarted:
+		q := ev.Request
+		return map[string]any{"job_instance_id": q.Instance, "request_seq": q.RequestSeq, "trace_id": q.TraceID,
+			"offset_ns": strconv.FormatInt(q.OffsetNS, 10), "method": q.Method, "normalized_route": q.Route,
+			"budget_owner_kind": q.BudgetOwnerKind, "budget_owner_id": q.BudgetOwnerID, "rate_resource": ptrString(q.RateResource)}
+	case sim.EventResponseReceived:
+		q := ev.Request
+		return map[string]any{"job_instance_id": q.Instance, "request_seq": q.RequestSeq,
+			"response_offset_ns": ptrInt64String(q.ResponseOffsetNS), "request_count": q.RequestCount, "charge_class": q.ChargeClass,
+			"charged_units": ptrInt64(q.ChargedUnits), "charge_upper_bound": ptrInt64(q.ChargeUpperBound),
+			"graphql_cost": ptrInt64(q.GraphQLCost), "content_creation": ptrBool(q.ContentCreation),
+			"limit_evidence_ref": orNull(q.LimitEvidenceRef)}
+	case sim.EventBackgroundAPIActivity:
+		b := ev.Background
+		r.need("caller_id", b.CallerID != "", "the background activity names no caller")
+		r.need("source_manifest_digest", b.SourceManifestDigest != "", "the background activity names no source manifest digest")
+		r.need("charged_units", b.ChargeClass != capacity.ChargeChargedREST || b.ChargedUnits == nil || *b.ChargedUnits == b.ChargedCount,
+			"known REST units differ from the charged request count; their charged_units field awaits contract agreement")
+		return map[string]any{"caller_id": b.CallerID, "source_manifest_digest": b.SourceManifestDigest,
+			"point_at_ns": w.nsOrNull(b.PointAt), "interval_start_ns": w.nsOrNull(b.IntervalStart), "interval_end_ns": w.nsOrNull(b.IntervalEnd),
+			"budget_owner_kind": b.BudgetOwnerKind, "budget_owner_id": b.BudgetOwnerID, "rate_resource": ptrString(b.RateResource),
+			"raw_count": b.RawCount, "free_count": b.FreeCount, "charged_count": b.ChargedCount,
+			"graphql_points": ptrInt64(b.GraphQLPoints), "charge_bound": ptrInt64(b.ChargeBound),
+			"content_creation": ptrBool(b.ContentCreation), "content_creating_units": ptrInt64(b.ContentCreatingUnits),
+			"evidence": orNull(b.Evidence)}
 	case sim.EventBoundarySnapshot:
 		return r.boundary()
 	}
@@ -396,7 +448,7 @@ func (r *record) payload() map[string]any {
 // fields are null, since it has none.
 func (r *record) stayEnded() map[string]any {
 	s := r.ev.Stay
-	out := map[string]any{"queue_stay_id": s.Stay, "arrival_copy_id": r.ev.Copy, "source_class": string(s.SourceClass), "reason": s.Reason,
+	out := map[string]any{"queue_stay_id": s.Stay, "arrival_copy_id": orNull(r.ev.Copy), "source_class": string(s.SourceClass), "reason": s.Reason,
 		"removal_index": nil, "run_cause": nil, "run_cause_class": nil, "source_recorded_cause": nil, "source_cause_class": nil, "source_removal_id": nil,
 		"matched": nil, "source_terminal_state": nil, "source_terminal_at": nil, "source_censored": nil, "reentry_origin": nil, "reentry_delay_ns": nil,
 		"fit_scope": nil, "class_wait_sample_count": nil, "fallback_reason": nil, "reentry_allowed": false, "replacement_queue_stay_id": nil}
@@ -430,7 +482,8 @@ func (r *record) groupCreated() map[string]any {
 	r.need("check_deadline_ns", !g.CheckDeadline.IsZero(), "the group has no check deadline")
 	checks := []any{}
 	for _, c := range g.Checks {
-		checks = append(checks, map[string]any{"context": c.Context, "app_id": appOf(c.AppID), "job_instance_ids": listOf(c.Jobs), "ambiguous": c.Ambiguous})
+		checks = append(checks, map[string]any{"context": c.Context, "app_id": appOf(c.AppID), "workflow_attempt_ids": listOf(c.Attempts),
+			"job_instance_ids": listOf(c.Jobs), "ambiguous": c.Ambiguous})
 	}
 	return map[string]any{"group_id": g.Group, "member_ids": listOf(g.Members), "group_head": g.Head, "base": g.Base,
 		"required_check_manifest_version": g.ChecksVersion, "required_check_manifest_digest": g.ChecksDigest, "required_checks": checks,
@@ -455,8 +508,8 @@ func (r *record) checksCompleted() map[string]any {
 		} else {
 			open = append(open, c.Context)
 		}
-		checks = append(checks, map[string]any{"context": c.Context, "app_id": appOf(c.AppID), "job_instance_ids": listOf(c.Jobs), "observed_state": c.State,
-			"conclusion": orNull(c.Conclusion), "completion_event_id": completion})
+		checks = append(checks, map[string]any{"context": c.Context, "app_id": appOf(c.AppID), "workflow_attempt_ids": listOf(c.Attempts),
+			"job_instance_ids": listOf(c.Jobs), "observed_state": c.State, "conclusion": orNull(c.Conclusion), "completion_event_id": completion})
 	}
 	var timeout any
 	if g.TimedOut {
@@ -476,25 +529,54 @@ func (r *record) checksCompleted() map[string]any {
 		"resolving_event_id": resolving, "timed_out": g.TimedOut, "group_outcome": g.Outcome}
 }
 
-// workflowCreated is a workflow_created payload. A simulated run's revision is the exact workload
-// commit its mode selected; its recorded template's run, revision and revision status stay in the
-// source-run template, null for a run that follows none.
+// workflowCreated keeps a recorded run's revision proof, or a simulated run's selected exact
+// workload commit and the recorded template's proof separately.
 func (r *record) workflowCreated() map[string]any {
 	run, ev, w := r.ev.Run, r.ev, r.w
-	r.need("workflow_revision", run.Revision != "", "the run names no workflow revision")
-	r.need("revision_status", run.RevisionStatus == "exact", fmt.Sprintf("the run's revision status is %q, and a run of the replay's own is exact", run.RevisionStatus))
+	recorded := ev.Provenance == sim.ProvenanceRecorded
+	revision := r.workflowRevision("workflow_revision", run.Revision, run.RevisionStatus, run.RevisionProof, recorded)
 	var trigger, template any
 	if ev.Cause != nil && *ev.Cause >= 0 && *ev.Cause < ev.Seq {
 		trigger = w.eventID(*ev.Cause)
 	}
 	if run.SourceRun != 0 {
-		r.need("source_run_template", run.SourceAttempt > 0 && run.TemplateRevision != "" && run.TemplateStatus != "",
-			"the run's template names no attempt, revision or revision status of its recorded run")
-		template = map[string]any{"run_id": strconv.FormatInt(run.SourceRun, 10), "run_attempt": run.SourceAttempt, "revision": run.TemplateRevision,
-			"revision_status": run.TemplateStatus}
+		r.need("source_run_template", run.SourceAttempt > 0, "the run's source names no recorded attempt")
+		templateRevision, templateStatus := revision, run.RevisionStatus
+		if !recorded {
+			templateRevision = r.workflowRevision("source_run_template.revision", run.TemplateRevision, run.TemplateStatus, run.TemplateProof, true)
+			templateStatus = run.TemplateStatus
+		}
+		template = map[string]any{"run_id": strconv.FormatInt(run.SourceRun, 10), "run_attempt": run.SourceAttempt,
+			"revision": templateRevision, "revision_status": templateStatus}
 	}
-	return map[string]any{"workflow_run_id": run.Run, "triggering_event_id": trigger, "workflow_path": run.Workflow, "workflow_revision": run.Revision,
+	return map[string]any{"workflow_run_id": run.Run, "triggering_event_id": trigger, "workflow_path": run.Workflow, "workflow_revision": revision,
 		"revision_status": run.RevisionStatus, "event_name": run.Event, "source_run_template": template}
+}
+
+// workflowRevision writes one exact commit, or a recorded pull-request run's existing complete
+// proof over its bound. It never substitutes the recorded head for a missing workflow revision.
+func (r *record) workflowRevision(field, revision, status string, proof *selection.Proof, recorded bool) any {
+	switch status {
+	case selection.Exact:
+		r.need(field, revision != "", "the exact revision names no commit")
+		r.need(field, proof == nil, "an exact revision must not carry a non-exact proof")
+		return revision
+	case selection.ContentProven, selection.SelectionDetermined:
+		r.need(field, recorded && slices.Contains([]string{"pull_request", "pull_request_review", "pull_request_target"}, r.ev.Run.Event),
+			"only a recorded pull-request event can carry a non-exact revision proof")
+		r.need(field, revision == "", "a non-exact revision proof must not name a commit")
+		complete := proof != nil && proof.Status == status && proof.SameSelection && !proof.Bound.Opens.IsZero() &&
+			!proof.Bound.Closes.IsZero() && len(proof.Bound.Tips) > 0 && len(proof.Candidates) > 0
+		if complete {
+			complete = status == selection.ContentProven && len(proof.InputSets) == 1 ||
+				status == selection.SelectionDetermined && len(proof.InputSets) >= 2
+		}
+		r.need(field, complete, "the non-exact revision lacks its complete bound and input-set proof")
+		return proof
+	default:
+		r.need(field, false, fmt.Sprintf("the run's workflow revision is not proven (%s)", status))
+		return nil
+	}
 }
 
 // boundary is a boundary_snapshot payload: what stands open at the run's end, and each competitor's
@@ -519,8 +601,13 @@ func (r *record) boundary() map[string]any {
 		contributions = append(contributions, map[string]any{"competitor": c.Competitor, "kind": c.Kind, "status": c.Status, "from": timeOrNull(c.From),
 			"to": timeOrNull(c.To), "bound": bound})
 	}
+	requests := []any{}
+	for _, q := range b.Requests {
+		requests = append(requests, map[string]any{"job_instance_id": q.Instance, "request_seq": q.RequestSeq, "trace_id": q.TraceID,
+			"started_at_ns": w.ns(q.StartedAt), "response_at_ns": w.nsOrNull(q.ResponseAt)})
+	}
 	return map[string]any{"boundary_at_ns": w.ns(r.ev.At), "open_copies": listOf(b.Copies), "open_queue_stays": listOf(b.Stays), "open_groups": listOf(b.Groups),
-		"open_attempts": listOf(b.Attempts), "open_jobs": jobs, "open_requests": []any{}, "remaining_contributions": contributions}
+		"open_attempts": listOf(b.Attempts), "open_jobs": jobs, "open_requests": requests, "remaining_contributions": contributions}
 }
 
 // orNull is s, or null where it is empty.
@@ -578,4 +665,41 @@ func matrixOf(values []sim.MatrixValue) []any {
 		out = append(out, map[string]any{"key": v.Key, "value": v.Value})
 	}
 	return out
+}
+
+// nsOrNull is a moment's nanosecond offset from simulation_from as a decimal string, or null for
+// the zero time.
+func (w *Writer) nsOrNull(at time.Time) any {
+	if at.IsZero() {
+		return nil
+	}
+	return w.ns(at)
+}
+
+func ptrString(p *string) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func ptrInt64(p *int64) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func ptrInt64String(p *int64) any {
+	if p == nil {
+		return nil
+	}
+	return strconv.FormatInt(*p, 10)
+}
+
+func ptrBool(p *bool) any {
+	if p == nil {
+		return nil
+	}
+	return *p
 }

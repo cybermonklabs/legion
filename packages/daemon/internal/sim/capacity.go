@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/sim/capacity/selection"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
 	"github.com/sjawhar/legion/daemon/internal/sim/window"
 )
@@ -273,6 +274,17 @@ type JobBoundary interface {
 type OpenWork struct {
 	Attempts []string
 	Jobs     []OpenJob
+	Requests []OpenRequest
+}
+
+// OpenRequest is one API request started before the run's end whose response falls at or after the
+// end, or is unknown.
+type OpenRequest struct {
+	Instance   string
+	RequestSeq int64
+	TraceID    string
+	StartedAt  time.Time
+	ResponseAt time.Time
 }
 
 // OpenJob is one job instance open at the run's end: its identity, its state (waiting for its
@@ -361,12 +373,13 @@ const (
 )
 
 // RequiredCheckState is one required check of a group at a moment: its context and the App it
-// must come from (0 for any), the job instances it maps to (one, or each of the several an
-// ambiguous context matches, none chosen), its observed state, and, once concluded, its
-// conclusion, its moment and the place of the check_reported record that concluded it.
+// must come from (0 for any), the workflow attempts and job instances it maps to (one, or each of
+// the several an ambiguous context matches, none chosen), its observed state, and, once concluded,
+// its conclusion, its moment and the place of the check_reported record that concluded it.
 type RequiredCheckState struct {
 	Context     string
 	AppID       int64
+	Attempts    []string
 	Jobs        []string
 	Ambiguous   bool
 	State       string
@@ -498,31 +511,34 @@ type CapacityRule interface {
 type CapacityEventKind string
 
 const (
-	EventOpeningSnapshot      CapacityEventKind = "opening_snapshot"
-	EventReadyArrival         CapacityEventKind = "ready_arrival"
-	EventQueueEntered         CapacityEventKind = "queue_entered"
-	EventQueueStayEnded       CapacityEventKind = "queue_stay_ended"
-	EventCopyOutcome          CapacityEventKind = "copy_outcome"
-	EventGroupCreated         CapacityEventKind = "group_created"
-	EventGroupReplaced        CapacityEventKind = "group_replaced"
-	EventGroupRemoved         CapacityEventKind = "group_removed"
-	EventGroupMerged          CapacityEventKind = "group_merged"
-	EventGroupChecksCompleted CapacityEventKind = "group_checks_completed"
-	EventJump                 CapacityEventKind = "jump"
-	EventConflictEvaluated    CapacityEventKind = "conflict_evaluated"
-	EventWorkflowCreated      CapacityEventKind = "workflow_created"
-	EventAttemptStarted       CapacityEventKind = "attempt_started"
-	EventRunCompleted         CapacityEventKind = "run_completed"
-	EventJobReady             CapacityEventKind = "job_ready"
-	EventJobStarted           CapacityEventKind = "job_started"
-	EventJobEnded             CapacityEventKind = "job_ended"
-	EventJobWaitChanged       CapacityEventKind = "job_wait_changed"
-	EventCheckReported        CapacityEventKind = "check_reported"
-	EventPREvent              CapacityEventKind = "pr_event"
-	EventSettingsChanged      CapacityEventKind = "settings_changed"
-	EventRunCancelRequested   CapacityEventKind = "run_cancel_requested"
-	EventJobCancelRequested   CapacityEventKind = "job_cancel_requested"
-	EventBoundarySnapshot     CapacityEventKind = "boundary_snapshot"
+	EventOpeningSnapshot       CapacityEventKind = "opening_snapshot"
+	EventReadyArrival          CapacityEventKind = "ready_arrival"
+	EventQueueEntered          CapacityEventKind = "queue_entered"
+	EventQueueStayEnded        CapacityEventKind = "queue_stay_ended"
+	EventCopyOutcome           CapacityEventKind = "copy_outcome"
+	EventGroupCreated          CapacityEventKind = "group_created"
+	EventGroupReplaced         CapacityEventKind = "group_replaced"
+	EventGroupRemoved          CapacityEventKind = "group_removed"
+	EventGroupMerged           CapacityEventKind = "group_merged"
+	EventGroupChecksCompleted  CapacityEventKind = "group_checks_completed"
+	EventJump                  CapacityEventKind = "jump"
+	EventConflictEvaluated     CapacityEventKind = "conflict_evaluated"
+	EventWorkflowCreated       CapacityEventKind = "workflow_created"
+	EventAttemptStarted        CapacityEventKind = "attempt_started"
+	EventRunCompleted          CapacityEventKind = "run_completed"
+	EventJobReady              CapacityEventKind = "job_ready"
+	EventJobStarted            CapacityEventKind = "job_started"
+	EventJobEnded              CapacityEventKind = "job_ended"
+	EventJobWaitChanged        CapacityEventKind = "job_wait_changed"
+	EventCheckReported         CapacityEventKind = "check_reported"
+	EventPREvent               CapacityEventKind = "pr_event"
+	EventSettingsChanged       CapacityEventKind = "settings_changed"
+	EventRunCancelRequested    CapacityEventKind = "run_cancel_requested"
+	EventJobCancelRequested    CapacityEventKind = "job_cancel_requested"
+	EventRequestStarted        CapacityEventKind = "request_started"
+	EventResponseReceived      CapacityEventKind = "response_received"
+	EventBackgroundAPIActivity CapacityEventKind = "background_api_activity"
+	EventBoundarySnapshot      CapacityEventKind = "boundary_snapshot"
 )
 
 // The reasons a run's cancel is requested (CancelRecord.Reason): the queue replaced the group whose
@@ -590,7 +606,64 @@ type CapacityEvent struct {
 	PR         *PRRecord
 	Settings   *SettingsRecord
 	Cancel     *CancelRecord
+	Request    *RequestRecord
+	Background *BackgroundAPIRecord
 	Boundary   *BoundaryRecord
+}
+
+// RequestRecord is one traced API request played on the run's clock (request_started and
+// response_received): the job instance and trace, its sequence and exact signed offsets, method,
+// normalized route, shared budget owner and resource, request count, charge class, units or bound,
+// GraphQL cost, content classification, limit-evidence reference and segment part.
+type RequestRecord struct {
+	Instance         string
+	RequestSeq       int64
+	TraceID          string
+	OffsetNS         int64
+	ResponseOffsetNS *int64
+	APIHost          string
+	Method           string
+	Route            string
+	BudgetOwnerKind  string
+	BudgetOwnerID    string
+	RateResource     *string
+	RequestCount     int
+	ChargeClass      string
+	ChargedUnits     *int64
+	ChargeUpperBound *int64
+	ChargeBasis      *string
+	GraphQLCost      *int64
+	RateLimit        *int64
+	RateReset        *int64
+	ContentCreation  *bool
+	LimitEvidenceRef string
+	Part             string
+}
+
+// BackgroundAPIRecord is one background caller's API activity (background_api_activity): either a
+// point observation at PointAt or an interval-bounded target-load contribution over
+// [IntervalStart, IntervalEnd), with its source manifest digest, shared budget owner and resource,
+// counts, charge bound, content classification (and explicit content_creating_units for
+// interval-bounded target-load activity), and evidence.
+type BackgroundAPIRecord struct {
+	CallerID             string
+	SourceManifestDigest string
+	PointAt              time.Time
+	IntervalStart        time.Time
+	IntervalEnd          time.Time
+	BudgetOwnerKind      string
+	BudgetOwnerID        string
+	RateResource         *string
+	RawCount             int64
+	FreeCount            int64
+	ChargedCount         int64
+	ChargedUnits         *int64
+	GraphQLPoints        *int64
+	ChargeBound          *int64
+	ChargeClass          string
+	ContentCreation      *bool
+	ContentCreatingUnits *int64
+	Evidence             string
 }
 
 // PRRecord is one event of a copy's source pull request played on the copy's clock (pr_event): the
@@ -658,6 +731,7 @@ type BoundaryRecord struct {
 	Groups        []string
 	Attempts      []string
 	Jobs          []OpenJob
+	Requests      []OpenRequest
 	Contributions []Contribution
 }
 
@@ -687,10 +761,12 @@ type RunRecord struct {
 	Workflow         string
 	Revision         string
 	RevisionStatus   string
+	RevisionProof    *selection.Proof
 	SourceRun        int64
 	SourceAttempt    int
 	TemplateRevision string
 	TemplateStatus   string
+	TemplateProof    *selection.Proof
 	Outcome          string
 }
 

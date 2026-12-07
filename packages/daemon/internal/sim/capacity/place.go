@@ -93,19 +93,22 @@ const (
 // after the instance's effective stop, the intrinsic requests after a modeled wait that had not
 // ended by the run's end, and the state-driven requests no modeled wait or check post of the
 // instance generated.
+// UnplacedResponses counts responses whose original instants precede their emitted requests,
+// separately from unplaced request starts.
 type TraceContribution struct {
-	Instance    string
-	Repository  string
-	TraceID     string
-	Status      string
-	Reasons     []string
-	Gaps        []ContributionGap
-	Requests    []PlacedRequest
-	Bounds      []PlacedBound
-	Unplaced    int
-	AfterStop   int
-	Unreached   int
-	Ungenerated int
+	Instance          string
+	Repository        string
+	TraceID           string
+	Status            string
+	Reasons           []string
+	Gaps              []ContributionGap
+	Requests          []PlacedRequest
+	Bounds            []PlacedBound
+	Unplaced          int
+	UnplacedResponses int
+	AfterStop         int
+	Unreached         int
+	Ungenerated       int
 }
 
 // ContributionGap is one reason a contribution is incomplete, with the budgets it leaves
@@ -380,4 +383,255 @@ func chargeOf(r TraceRequest) (int64, bool) {
 		return *r.ChargeUpperBound, true
 	}
 	return 0, false
+}
+
+// InstancePlacement holds one running job instance's trace binding and segment state so the job
+// model can schedule each segment's requests onto sim.Run's clock as that segment begins, using
+// the exact same placement arithmetic as TraceSet.Place (intrinsicAt, traceReads, holdReadBounds).
+type InstancePlacement struct {
+	mode            string
+	t               BoundTrace
+	bound           bool
+	contrib         TraceContribution
+	intrinsic       []TraceRequest
+	stateByStep     map[string][]TraceRequest
+	placedIntrinsic map[int64]bool
+	placedState     map[string]bool
+}
+
+// StartInstance binds inst to its trace in s under mode and classifies each request by segment
+// without placing any segment yet.
+func (s TraceSet) StartInstance(mode string, inst TracedInstance) (*InstancePlacement, error) {
+	p := &InstancePlacement{
+		mode:            mode,
+		contrib:         TraceContribution{Instance: inst.Instance, Repository: inst.Repository, Status: ContributionComplete, Requests: []PlacedRequest{}},
+		stateByStep:     map[string][]TraceRequest{},
+		placedIntrinsic: map[int64]bool{},
+		placedState:     map[string]bool{},
+	}
+	source := fmt.Sprintf("job %d of run %d attempt %d", inst.JobID, inst.RunID, inst.RunAttempt)
+	t, found := s.traceOf(inst.Repository, inst.RunID, inst.RunAttempt, inst.JobID)
+	if !found {
+		p.contrib.gap(fmt.Sprintf("instance %s: no trace of its source %s", inst.Instance, source))
+		return p, nil
+	}
+	p.t, p.contrib.TraceID = t, t.Job.TraceID
+	if t.Status != TraceBound {
+		p.contrib.Unplaced = len(t.Job.Requests)
+		p.contrib.gap(fmt.Sprintf("instance %s: trace %s of its source %s is %s: %s", inst.Instance, t.Job.TraceID, source, t.Status, t.Reason))
+		return p, nil
+	}
+	if mode != modeRecordedSchedule && t.Revision != "" && inst.Revision != "" && t.Revision != inst.Revision {
+		return nil, fmt.Errorf("instance %s runs at revision %s, and trace %s of its source %s was recorded at proven revision %s", inst.Instance, inst.Revision,
+			t.Job.TraceID, source, t.Revision)
+	}
+	p.bound = true
+	requests := slices.Clone(t.Job.Requests)
+	slices.SortFunc(requests, func(a, b TraceRequest) int { return cmp.Compare(a.RequestSeq, b.RequestSeq) })
+	for _, r := range requests {
+		if r.OffsetNS == nil {
+			p.contrib.Unplaced++
+			p.contrib.gap(fmt.Sprintf("instance %s: request %d of trace %s has no offset, so its time is unknown", inst.Instance, r.RequestSeq, t.Job.TraceID), r.Budget())
+			continue
+		}
+		if mode == modeRecordedSchedule {
+			p.intrinsic = append(p.intrinsic, r)
+			continue
+		}
+		seg := t.segmentOf(r.RequestSeq)
+		switch seg.Part {
+		case PartStateDriven:
+			p.stateByStep[seg.Step] = append(p.stateByStep[seg.Step], r)
+		case PartIntrinsic:
+			p.intrinsic = append(p.intrinsic, r)
+		default:
+			p.contrib.Unplaced++
+			p.contrib.gap(fmt.Sprintf("instance %s: request %d of trace %s is timing-incomplete: %s", inst.Instance, r.RequestSeq, t.Job.TraceID, seg.Reason), r.Budget())
+		}
+	}
+	return p, nil
+}
+
+// TraceID is the bound trace's identity, or "" where the instance has none.
+func (p *InstancePlacement) TraceID() string { return p.contrib.TraceID }
+
+// placedOf builds one PlacedRequest from r at instant at without filtering by stop.
+func (p *InstancePlacement) placedOf(r TraceRequest, at time.Time, part string) PlacedRequest {
+	out := PlacedRequest{TraceID: p.t.Job.TraceID, RequestSeq: r.RequestSeq, At: at, Request: r, Part: part}
+	if r.ResponseOffsetNS != nil {
+		out.ResponseAt = new(at.Add(time.Duration(*r.ResponseOffsetNS - *r.OffsetNS)))
+	}
+	return out
+}
+
+// RecordedRequests places every recorded-schedule request of the bound trace at its collected
+// inventory start plus its signed offset.
+func (p *InstancePlacement) RecordedRequests(stop *time.Time) []PlacedRequest {
+	if !p.bound {
+		return nil
+	}
+	var out []PlacedRequest
+	for _, r := range p.intrinsic {
+		at := p.t.Inventory.Started.Add(time.Duration(*r.OffsetNS))
+		if stop != nil && at.After(*stop) {
+			p.contrib.AfterStop++
+			continue
+		}
+		out = append(out, p.placedOf(r, at, ""))
+	}
+	return out
+}
+
+// PlaceIntrinsicSegment places every not-yet-placed intrinsic request whose wait dependencies in
+// inst have ended, using intrinsicAt. Requests behind an still-open wait remain unplaced until a
+// later call after that wait ends.
+func (p *InstancePlacement) PlaceIntrinsicSegment(inst TracedInstance) []PlacedRequest {
+	if !p.bound {
+		return nil
+	}
+	var out []PlacedRequest
+	for _, r := range p.intrinsic {
+		if p.placedIntrinsic[r.RequestSeq] {
+			continue
+		}
+		at, why, reached := intrinsicAt(p.t, inst, time.Duration(*r.OffsetNS))
+		switch {
+		case why != "":
+			p.placedIntrinsic[r.RequestSeq] = true
+			p.contrib.Unplaced++
+			p.contrib.gap(fmt.Sprintf("instance %s: request %d of trace %s is timing-incomplete: %s", inst.Instance, r.RequestSeq, p.t.Job.TraceID, why), r.Budget())
+		case !reached:
+		default:
+			p.placedIntrinsic[r.RequestSeq] = true
+			out = append(out, p.placedOf(r, at, PartIntrinsic))
+		}
+	}
+	return out
+}
+
+// PlaceFrontHold places the state-driven requests of a front-hold wait step (WaitRuleFront) when
+// that wait begins on inst.
+func (p *InstancePlacement) PlaceFrontHold(inst TracedInstance, waitKey string) []PlacedRequest {
+	if !p.bound {
+		return nil
+	}
+	w := inst.waitOf(waitKey)
+	if w == nil {
+		return nil
+	}
+	var out []PlacedRequest
+	for _, st := range p.t.Steps {
+		if st.WaitKey != waitKey || st.Kind == WaitRuleApproval || st.Kind == StateCheckPost {
+			continue
+		}
+		reqs := p.stateByStep[st.Name]
+		if len(reqs) == 0 {
+			continue
+		}
+		p.placedState[st.Name] = true
+		for i, r := range reqs {
+			at := w.Start.Add(time.Duration(*r.OffsetNS) - st.From)
+			if i > 0 && w.End != nil && at.After(*w.End) {
+				p.contrib.Ungenerated++
+				continue
+			}
+			out = append(out, p.placedOf(r, at, PartStateDriven))
+		}
+	}
+	return out
+}
+
+// PlaceApprovalRead places the state-driven requests of one poll read of an approval-hold step
+// (WaitRuleApproval) and records its extra-page bound.
+func (p *InstancePlacement) PlaceApprovalRead(inst TracedInstance, waitKey string, readIndex int, read WaitRead) []PlacedRequest {
+	if !p.bound {
+		return nil
+	}
+	var out []PlacedRequest
+	for _, st := range p.t.Steps {
+		if st.WaitKey != waitKey || st.Kind != WaitRuleApproval {
+			continue
+		}
+		reqs := p.stateByStep[st.Name]
+		if len(reqs) == 0 {
+			continue
+		}
+		p.placedState[st.Name] = true
+		reads := traceReads(reqs)
+		group := reads[readIndex%len(reads)]
+		for _, r := range group {
+			at := read.At.Add(time.Duration(*r.OffsetNS - *group[0].OffsetNS))
+			out = append(out, p.placedOf(r, at, PartStateDriven))
+		}
+		p.contrib.holdReadBounds(p.t, inst, reads, read)
+	}
+	return out
+}
+
+// PlaceCheckPost places the state-driven requests of an early check post at post.
+func (p *InstancePlacement) PlaceCheckPost(post time.Time) []PlacedRequest {
+	if !p.bound {
+		return nil
+	}
+	var out []PlacedRequest
+	for _, st := range p.t.Steps {
+		if st.Kind != StateCheckPost {
+			continue
+		}
+		reqs := p.stateByStep[st.Name]
+		if len(reqs) == 0 {
+			continue
+		}
+		p.placedState[st.Name] = true
+		for _, r := range reqs {
+			at := post.Add(time.Duration(*r.OffsetNS) - st.To)
+			out = append(out, p.placedOf(r, at, PartStateDriven))
+		}
+	}
+	return out
+}
+
+// PendingBeforeCause records a request whose exact placed instant precedes its causal transition.
+// The placed-minus-cause delta is distinct from the original signed source offset.
+func (p *InstancePlacement) PendingBeforeCause(q PlacedRequest, cause time.Time) string {
+	reason := fmt.Sprintf("instance %s: request %d of trace %s falls before its causal transition (placed-minus-cause delta %d ns, raw offset %d ns, pending event-contract v20)",
+		p.contrib.Instance, q.RequestSeq, q.TraceID, q.At.Sub(cause), *q.Request.OffsetNS)
+	p.contrib.Unplaced++
+	p.contrib.gap(reason, q.Request.Budget())
+	return reason
+}
+
+// PendingResponse retains the original response offset but reports a response that v19 cannot
+// emit after its request at its actual instant. It is not a missing request or an invented response.
+func (p *InstancePlacement) PendingResponse(q PlacedRequest) string {
+	reason := fmt.Sprintf("instance %s: response to request %d of trace %s precedes its request (response-minus-request delta %d ns, request offset %d ns, response offset %d ns)",
+		p.contrib.Instance, q.RequestSeq, q.TraceID, q.ResponseAt.Sub(q.At), *q.Request.OffsetNS, *q.Request.ResponseOffsetNS)
+	p.contrib.UnplacedResponses++
+	p.contrib.gap(reason, q.Request.Budget())
+	return reason
+}
+
+// Finish finalizes the contribution's counts from the requests actually emitted on the run's clock
+// (emitted), plus any requests skipped after an effective stop or after a front hold ended.
+func (p *InstancePlacement) Finish(emitted []PlacedRequest, afterStop, ungenerated int) TraceContribution {
+	c := p.contrib
+	c.AfterStop += afterStop
+	c.Ungenerated += ungenerated
+	if p.bound && p.mode != modeRecordedSchedule {
+		for _, r := range p.intrinsic {
+			if !p.placedIntrinsic[r.RequestSeq] {
+				c.Unreached++
+			}
+		}
+		for _, st := range p.t.Steps {
+			if reqs := p.stateByStep[st.Name]; len(reqs) > 0 && !p.placedState[st.Name] {
+				c.Ungenerated += len(reqs)
+			}
+		}
+	}
+	c.Requests = emitted
+	if c.Requests == nil {
+		c.Requests = []PlacedRequest{}
+	}
+	return c
 }

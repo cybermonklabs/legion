@@ -38,6 +38,9 @@ type Model struct {
 	concurrency map[string]*concurrency
 	queue       timeline
 	seq         uint64
+	traced      []*instance
+	openReqs    []*openReq
+	err         error
 }
 
 // New is the job model of cfg, which it refuses where the model cannot run it.
@@ -55,6 +58,10 @@ func New(cfg Config) (*Model, error) {
 	}
 	return m, nil
 }
+
+// Err is the first runtime refusal, including a trace from another workload revision. The caller
+// must discard any partial stream instead of publishing the failed run.
+func (m *Model) Err() error { return m.err }
 
 // RequiredCheckDigest is the digest of the required-check course the model reads, the run header's
 // required_check_manifest_digest: nil where the course was not collected, which is no known empty
@@ -102,6 +109,7 @@ type run struct {
 	attempted   int
 	cancelAt    int
 	last        int
+	readyCount  int
 }
 
 // The states of a job instance: waiting for its needs, ready and waiting for a slot, running on a
@@ -157,6 +165,7 @@ type instance struct {
 	endPlace    int
 	endCause    int
 	cancelPlace int
+	trace       *instTrace
 }
 
 // failing says whether a conclusion fails a required check: anything but success, a skip or
@@ -189,6 +198,7 @@ func (m *Model) Begin(clock sim.JobClock) {
 		trigger := &m.cfg.Triggered[i]
 		m.push(&action{at: maxTime(trigger.At, now), kind: actTrigger, trigger: trigger})
 	}
+	m.scheduleBackground()
 }
 
 // GroupCreated starts the runs of the group's event, each caused by the group's creation record,
@@ -381,7 +391,7 @@ func (r *run) record(outcome string) sim.RunRecord {
 	}
 	return sim.RunRecord{Run: r.id, Attempt: r.attempt, Number: 1, Group: groupID, Event: r.plan.Event, Workflow: r.plan.Workflow,
 		Revision: r.plan.Revision, RevisionStatus: r.plan.RevisionStatus, SourceRun: r.plan.SourceRun, SourceAttempt: r.plan.SourceAttempt,
-		TemplateRevision: r.plan.TemplateRevision, TemplateStatus: r.plan.TemplateStatus, Outcome: outcome}
+		TemplateRevision: r.plan.TemplateRevision, TemplateStatus: r.plan.TemplateStatus, TemplateProof: r.plan.TemplateProof, Outcome: outcome}
 }
 
 // attemptStarted records the start of the run's attempt now, caused by the record at cause: the
@@ -474,6 +484,7 @@ func (m *Model) readyIfDue(in *instance) {
 		return
 	}
 	in.state = stateReady
+	in.run.readyCount++
 	in.readyPlace = m.emitJob(sim.EventJobReady, in, cause)
 	in.pool.wait(&waiter{ready: now, id: in.id, instance: in})
 }
@@ -491,14 +502,17 @@ func (m *Model) start(in *instance, slot int) {
 	case roleVerdict:
 		in.outcome = verdictOf(in)
 		if failing(in.outcome.Conclusion) && in.hold != nil && in.run.group != nil && in.run.plan.Event == "merge_group" {
+			m.startRequests(in, true)
 			m.push(&action{at: now.Add(in.stepFrom(in.job.WaitStep)), kind: actHoldBegin, instance: in, cause: in.startPlace})
 			return
 		}
 	case roleApprovalHold:
+		m.startRequests(in, true)
 		m.push(&action{at: now.Add(in.stepFrom(in.job.WaitStep)), kind: actHoldBegin, instance: in, cause: in.startPlace})
 		m.push(&action{at: now.Add(approvalTimeout), kind: actHoldLimit, instance: in, cause: in.startPlace})
 		return
 	}
+	m.startRequests(in, false)
 	m.scheduleEnd(in, now.Add(in.work.Intrinsic), in.startPlace)
 	if in.job.EarlyPost != nil && failing(in.outcome.Conclusion) && in.run.group != nil {
 		m.push(&action{at: now.Add(in.stepTo(in.job.EarlyPost.Step)), kind: actEarlyPost, instance: in, cause: in.startPlace})
@@ -645,6 +659,9 @@ const (
 	actOccupantReady
 	actOccupantEnd
 	actDispatch
+	actRequest
+	actResponse
+	actBackground
 )
 
 // action is one moment the model put on the clock: when, the order it was put there in (the last
@@ -658,6 +675,8 @@ type action struct {
 	trigger  *Trigger
 	instance *instance
 	occupant *occupant
+	req      *scheduledReq
+	bg       *scheduledBg
 	gen      uint64
 	cause    int
 }
@@ -728,6 +747,12 @@ func (m *Model) do(a *action) {
 		o.readyPlace = m.emitOccupant(sim.EventJobReady, o, time.Time{}, nil)
 	case actOccupantEnd:
 		m.occupantEnd(a.occupant)
+	case actRequest:
+		m.doRequest(a)
+	case actResponse:
+		m.doResponse(a)
+	case actBackground:
+		m.doBackground(a)
 	}
 }
 

@@ -46,6 +46,30 @@ func buildLegionSim(t *testing.T) string {
 	return binary
 }
 
+var (
+	stampedMu       sync.Mutex
+	stampedBinaries = map[string]string{}
+)
+
+// buildStampedLegionSim builds `legion-sim` once per commit string with `-ldflags
+// "-X main.linkedSimulatorCommit=<commit>"` so tests running from a dirty working copy can
+// exercise capacity run with a clean commit without adding any CLI flag bypass.
+func buildStampedLegionSim(t *testing.T, commit string) string {
+	t.Helper()
+	stampedMu.Lock()
+	defer stampedMu.Unlock()
+	if binary, ok := stampedBinaries[commit]; ok {
+		return binary
+	}
+	binary := filepath.Join(legionSimBuildDir, "legion-sim-"+commit)
+	ldflags := "-X main.linkedSimulatorCommit=" + commit
+	if out, err := exec.Command("go", "build", "-ldflags", ldflags, "-o", binary, ".").CombinedOutput(); err != nil {
+		t.Fatalf("go build -ldflags %q: %v\n%s", ldflags, err, out)
+	}
+	stampedBinaries[commit] = binary
+	return binary
+}
+
 func TestMain(m *testing.M) {
 	os.Exit(runInABuildDirectory(m))
 }

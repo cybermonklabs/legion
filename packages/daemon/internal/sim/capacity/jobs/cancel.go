@@ -178,16 +178,15 @@ func (m *Model) cancelRun(r *run, reason, group string, rule stopRule, class str
 			in.cancelPlace = m.clock.Emit(sim.CapacityEvent{Kind: sim.EventJobCancelRequested, Repo: r.repo, Copy: r.copy, Cause: new(r.cancelAt),
 				Cancel: &sim.CancelRecord{Attempt: r.attempt, Instance: in.id, Reason: reason, Group: group, Rule: rule.act, RequestAt: now, StopAt: stop}})
 			r.last = max(r.last, in.cancelPlace)
+			if in.gen == 0 || in.endAt.After(stop) {
+				in.outcome, in.cancelClass = Outcome{Conclusion: "cancelled", Fit: fit}, class
+				m.scheduleEnd(in, stop, in.cancelPlace)
+			}
 			if h := in.hold; h != nil && h.waiting {
 				h.waiting = false
-				m.emitWait(in, cancelledWaitState, false, 0, in.cancelPlace)
+				ended := m.emitWait(in, cancelledWaitState, false, 0, in.cancelPlace)
+				m.closeTraceWait(in, ended)
 			}
-			if in.gen > 0 && !in.endAt.After(stop) {
-				// The job's own end comes first, and the cancel changes nothing of it.
-				continue
-			}
-			in.outcome, in.cancelClass = Outcome{Conclusion: "cancelled", Fit: fit}, class
-			m.scheduleEnd(in, stop, in.cancelPlace)
 		case stateReady:
 			in.cancelPlace = m.clock.Emit(sim.CapacityEvent{Kind: sim.EventJobCancelRequested, Repo: r.repo, Copy: r.copy, Cause: new(r.cancelAt),
 				Cancel: &sim.CancelRecord{Attempt: r.attempt, Instance: in.id, Reason: reason, Group: group, Rule: rule.act, RequestAt: now}})
@@ -336,6 +335,14 @@ func (m *Model) Open(end time.Time) sim.OpenWork {
 			open.State, open.Slot, open.Until, open.Remaining = stateNames[stateRunning], o.pool.slotID(o.slot), o.until, max(o.until.Sub(end), 0)
 		}
 		work.Jobs = append(work.Jobs, open)
+	}
+	for _, req := range m.openReqs {
+		if req.done {
+			continue
+		}
+		work.Requests = append(work.Requests, sim.OpenRequest{
+			Instance: req.instance, RequestSeq: req.seq, TraceID: req.trace, StartedAt: req.startedAt, ResponseAt: req.respAt,
+		})
 	}
 	return work
 }

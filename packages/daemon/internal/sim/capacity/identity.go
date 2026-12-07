@@ -6,12 +6,9 @@ import (
 	"time"
 )
 
-// The event contract a capacity run's stream is written to, as its header names it: the contract
-// artifact by its name and version, and the SHA-256 of its content.
-const (
-	ContractArtifactRef   = "event-contract-md@v19"
-	ContractContentDigest = "f42a77e3c3616e34947c1e08fea414fe08a1f4494a9de7f8f542f28b702f1990"
-)
+// ContractContentDigest pins the content of event contract v19. The artifact reference is a run
+// input supplied by the caller; the writer does not substitute a local label for that reference.
+const ContractContentDigest = "f42a77e3c3616e34947c1e08fea414fe08a1f4494a9de7f8f542f28b702f1990"
 
 // StreamSchemaVersion is the schema_version of a capacity run's stream, its header's and each of
 // its events'.

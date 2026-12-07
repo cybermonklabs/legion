@@ -1,34 +1,34 @@
 {
   "producer_revision": "fixture",
   "schema_version": 1,
-  "source_digest": "1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+  "source_digest": "89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
   "sources": [
     {
       "coverage_complete": true,
       "event_name": "workflow_dispatch",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 1,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the record keeps no actor or cause of a dispatch, so whether the target arrivals change it is not known",
         "bound": {
           "interval": {
@@ -51,7 +51,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -67,28 +67,28 @@
       "coverage_complete": true,
       "event_name": "push",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 48,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the record does not show whether the target arrivals change the push",
         "bound": {
           "interval": {
@@ -111,7 +111,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -174,28 +174,28 @@
       "coverage_complete": true,
       "event_name": "push",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 9,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the push is to a branch that is no open pull request's head, no merge group's and not the default branch: neither a copy nor the simulated queue pushes to it",
         "bound": null,
         "candidate": null,
@@ -211,7 +211,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "once_at_recorded_time",
       "source_event_ids": [
@@ -235,28 +235,28 @@
       "coverage_complete": true,
       "event_name": "merge_group",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 5,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "a merge group's run is the simulated queue's, which builds each group",
         "bound": null,
         "candidate": null,
@@ -272,7 +272,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "simulated_queue",
       "source_event_ids": [
@@ -292,28 +292,28 @@
       "coverage_complete": true,
       "event_name": "pull_request",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 49,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
         "bound": {
           "interval": {
@@ -336,7 +336,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -400,28 +400,28 @@
       "coverage_complete": true,
       "event_name": "workflow_dispatch",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 4,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the record keeps no actor or cause of a dispatch, so whether the target arrivals change it is not known",
         "bound": {
           "interval": {
@@ -444,7 +444,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -463,28 +463,28 @@
       "coverage_complete": true,
       "event_name": "pull_request",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 39,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
         "bound": {
           "interval": {
@@ -507,7 +507,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -561,28 +561,28 @@
       "coverage_complete": true,
       "event_name": "schedule",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 1,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "GitHub starts a scheduled run from its cron at calendar times, whatever the arrivals: a historical run stands at its recorded time, and the cron strings at each workload revision give a candidate's",
         "bound": null,
         "candidate": null,
@@ -611,7 +611,7 @@
             "workflows": []
           }
         ],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "once_at_recorded_time",
       "source_event_ids": [
@@ -627,28 +627,28 @@
       "coverage_complete": true,
       "event_name": "workflow_dispatch",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 1,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the record keeps no actor or cause of a dispatch, so whether the target arrivals change it is not known",
         "bound": {
           "interval": {
@@ -671,7 +671,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -687,28 +687,28 @@
       "coverage_complete": true,
       "event_name": "pull_request",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 4,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
         "bound": {
           "interval": {
@@ -731,7 +731,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -750,28 +750,28 @@
       "coverage_complete": true,
       "event_name": "pull_request",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 15,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
         "bound": {
           "interval": {
@@ -794,7 +794,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -824,28 +824,28 @@
       "coverage_complete": true,
       "event_name": "workflow_run",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 1,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "a workflow_run run starts once, at the replayed completion of the parent run its trigger names",
         "bound": null,
         "candidate": null,
@@ -875,7 +875,7 @@
             ]
           }
         ],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "parent_completion",
       "source_event_ids": [
@@ -891,28 +891,28 @@
       "coverage_complete": true,
       "event_name": "pull_request",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 154,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
         "bound": {
           "interval": {
@@ -935,7 +935,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -1104,28 +1104,28 @@
       "coverage_complete": true,
       "event_name": "pull_request_review",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 1,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the run was created before simulation_from: it is the record's state at the start, which no arrival of the span changes",
         "bound": null,
         "candidate": null,
@@ -1141,7 +1141,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "once_at_recorded_time",
       "source_event_ids": [
@@ -1157,28 +1157,28 @@
       "coverage_complete": true,
       "event_name": "pull_request_review",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 140,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
         "bound": {
           "interval": {
@@ -1201,7 +1201,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -1356,28 +1356,28 @@
       "coverage_complete": true,
       "event_name": "delete",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 1,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the record does not show whether the target arrivals change the deletion",
         "bound": {
           "interval": {
@@ -1400,7 +1400,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -1416,28 +1416,28 @@
       "coverage_complete": true,
       "event_name": "delete",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 5,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the run was created before simulation_from: it is the record's state at the start, which no arrival of the span changes",
         "bound": null,
         "candidate": null,
@@ -1453,7 +1453,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "once_at_recorded_time",
       "source_event_ids": [
@@ -1473,28 +1473,28 @@
       "coverage_complete": true,
       "event_name": "pull_request",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 104,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
         "bound": {
           "interval": {
@@ -1517,7 +1517,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -1636,28 +1636,28 @@
       "coverage_complete": true,
       "event_name": "pull_request_target",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 133,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
         "bound": {
           "interval": {
@@ -1680,7 +1680,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -1828,28 +1828,28 @@
       "coverage_complete": true,
       "event_name": "pull_request",
       "evidence_ref": {
-        "digest": "sha256:80926e6f5043e1796919b493bbd445ddf219745013fb0683683f2913fc39cd25",
+        "digest": "sha256:d7b94a974431111d9d36c61e07b11ecf9d1e7e683a1c78fb5e4572916dde3c15",
         "files": [
           {
             "artifact": "arrival-manifest",
-            "digest": "sha256:b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+            "digest": "sha256:a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
             "version": "1"
           },
           {
             "artifact": "capacity-input",
-            "digest": "sha256:1915796149197e55b59e4a6595832088ebb880ee1f68a2d7f2673b776b13aeda",
+            "digest": "sha256:89e4b12c0c99e0290bef15114b5e80f0cf40b7fb187d802cf5f7614e72c0c772",
             "version": "1"
           },
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 21,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "the run is of no selected pull request, so no copy repeats it, and the record does not show whether the target arrivals change its pull request's events",
         "bound": {
           "interval": {
@@ -1872,7 +1872,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "explicit_bound",
       "source_event_ids": [
@@ -1908,18 +1908,18 @@
       "coverage_complete": true,
       "event_name": "jump",
       "evidence_ref": {
-        "digest": "sha256:f1758d8542c982de64789561ac6aede482aa407518df810b83b2cb0a1a5b2f7b",
+        "digest": "sha256:f8ca036e28cbe4299c660a19b00b6bc019d08d9a966bbf4e80edc2dfe3056482",
         "files": [
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 1,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "a jump is read from the record's exit order, a stay that left ahead of an entry standing before it, and plays at its recorded time in recorded_schedule mode alone, under the fifo order with no fitted models: the simulated modes record jump inference as disabled",
         "bound": null,
         "candidate": null,
@@ -1938,7 +1938,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "once_at_recorded_time",
       "source_event_ids": [
@@ -1952,18 +1952,18 @@
       "coverage_complete": true,
       "event_name": "settings_changed",
       "evidence_ref": {
-        "digest": "sha256:f1758d8542c982de64789561ac6aede482aa407518df810b83b2cb0a1a5b2f7b",
+        "digest": "sha256:f8ca036e28cbe4299c660a19b00b6bc019d08d9a966bbf4e80edc2dfe3056482",
         "files": [
           {
             "artifact": "window",
-            "digest": "sha256:5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4",
+            "digest": "sha256:0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937",
             "version": "3"
           }
         ]
       },
       "recorded_count": 1,
       "rule_parameters": {
-        "arrival_manifest_digest": "b1b440db532550465d33ce60d7f27cb7313e8b237884e1c89a3ce2aab45fa840",
+        "arrival_manifest_digest": "a48f7c62dbac0242f3160a8881c0030f525650f91fbe279bb942f68e90dc0643",
         "basis": "a queue settings change is the repository's own act, at the time its settings history records, whatever the arrivals",
         "bound": null,
         "candidate": null,
@@ -1984,7 +1984,7 @@
         "simulation_end": "2026-12-06T10:37:00Z",
         "simulation_from": "2026-12-06T09:58:20Z",
         "triggers": [],
-        "window_digest": "5f1f078cbb60acb5326dafe7f18fe73c7763f5d4d3c3bca38d7e18278912a1c4"
+        "window_digest": "0ba745180d42bffa9218e8b0b846581b1955c20e56408ba1b9f69f44794cf937"
       },
       "scaling_rule": "once_at_recorded_time",
       "source_event_ids": [

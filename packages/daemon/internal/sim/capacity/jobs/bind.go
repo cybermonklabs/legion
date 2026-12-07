@@ -260,7 +260,7 @@ func (k *binder) carryIn(bound *Bound, src capacity.EventSource) {
 				continue
 			}
 			bound.Pools[at].Occupied = append(bound.Pools[at].Occupied, Occupied{Repository: repo, RunID: run.ID, RunAttempt: job.Attempt,
-				JobID: job.ID, Name: job.Name, Start: *job.Started, End: *job.Completed})
+				JobID: job.ID, Name: job.Name, Outcome: conclusionOf(job), Start: *job.Started, End: *job.Completed})
 		}
 	}
 }
@@ -411,8 +411,17 @@ func (k *binder) plans(repo string, recorded raw.Run, seen map[int64]bool) []Run
 func (k *binder) plan(repo string, rs selection.RunSelection, recorded raw.Run, revision string) (Run, bool) {
 	workflow := cmp.Or(rs.Workflow, recorded.Path)
 	status := selection.Exact
-	if rs.Provenance != nil {
-		status = rs.Provenance.Status
+	if k.b.Mode == sim.ModeSimulatedHistorical {
+		status, revision = selection.Incomplete, ""
+		if p := rs.Provenance; p != nil {
+			if p.Status == selection.Exact && p.WorkflowRevision != nil {
+				status, revision = selection.Exact, p.WorkflowRevision.Commit
+			} else if facts := k.b.Inputs.Selection[repo]; facts != nil {
+				if workload, err := selection.WorkloadFor(string(k.b.Mode), *p, facts.SimulatedWorkloads); err == nil {
+					status, revision = workload.RevisionStatus, workload.Commit
+				}
+			}
+		}
 	}
 	subject := fmt.Sprintf("%s %s of run %d's delivery", repo, workflow, recorded.ID)
 	switch {
@@ -422,30 +431,32 @@ func (k *binder) plan(repo string, rs selection.RunSelection, recorded raw.Run, 
 	case rs.Status != selection.StatusRun || rs.Selection == nil || status != selection.Exact:
 		reason := cmp.Or(rs.Reason, "the document holds no complete selection of its jobs at an exact revision")
 		k.gap("%s: its jobs have no attempt: %s", subject, reason)
-		return withTemplate(unselected(workflow, revision, status, recorded, reason), recorded, rs, status), true
+		return withTemplate(unselected(workflow, revision, status, recorded, reason), recorded, rs), true
 	}
 	workflows, err := k.workflowsOf(repo, *rs.Selection)
 	if err == nil {
 		var plan Run
 		plan, err = PlanRun(*rs.Selection, status, recorded.Event, sourceRun(k.b.Mode, recorded), workflows)
 		if err == nil {
-			return withTemplate(plan, recorded, rs, status), true
+			return withTemplate(plan, recorded, rs), true
 		}
 	}
 	k.gap("%s: its jobs have no attempt: %v", subject, err)
-	return withTemplate(unselected(workflow, revision, status, recorded, err.Error()), recorded, rs, status), true
+	return withTemplate(unselected(workflow, revision, status, recorded, err.Error()), recorded, rs), true
 }
 
-// withTemplate gives a run that follows the recorded run as its template (Run.SourceRun) the
-// record's attempt, the workflow revision its proof names (the commit GitHub recorded where it
-// names none) and its proof's status; a run that follows no template keeps none.
-func withTemplate(plan Run, recorded raw.Run, rs selection.RunSelection, status string) Run {
+// withTemplate keeps a recorded run's own revision evidence separate from the simulated run's
+// selected workload commit. A non-exact proof names no commit.
+func withTemplate(plan Run, recorded raw.Run, rs selection.RunSelection) Run {
 	if plan.SourceRun == 0 {
 		return plan
 	}
-	plan.SourceAttempt, plan.TemplateRevision, plan.TemplateStatus = recorded.Attempt, recorded.HeadSHA, status
-	if p := rs.Provenance; p != nil && p.WorkflowRevision != nil {
-		plan.TemplateRevision = p.WorkflowRevision.Commit
+	plan.SourceAttempt = recorded.Attempt
+	if rs.Provenance != nil {
+		template := selection.TemplateOf(*rs.Provenance)
+		plan.TemplateRevision, plan.TemplateStatus, plan.TemplateProof = template.Revision, template.Status, template.Proof
+	} else {
+		plan.TemplateStatus = selection.Incomplete
 	}
 	return plan
 }
