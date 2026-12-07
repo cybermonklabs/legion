@@ -117,8 +117,10 @@ func routeEnd(route string) (kind, id string) {
 	return kind, `case when ` + graphstore.AddressFitsSQL(named) + ` then ` + named + ` end`
 }
 
-// liveHeld is the store side of a kind held triple by triple whose holders are the live nodes of
-// one kind that holders selects (over n): every relation such a node states now under the tuple
+// liveHeld is the store side of a kind held triple by triple whose holders are the held nodes of
+// one kind that holders selects (over n), every node of it the store has not stated gone, a
+// proposed, settled or overtaken one among them, since a state write moves no projection row:
+// every relation such a node states now under the tuple
 // kinds kinds selects (over t), read as a current relation is (graphstore.CurrentTupleRead), as
 // (from_kind, from_id, kind, to_kind, to_id), to_id rendered by render (over held). extra narrows
 // the relations (over n and held).
@@ -133,7 +135,7 @@ func liveHeld(holders, kinds, render, extra string) string {
 			` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_kind, t.to_id, t.at, t.source_event, t.asserted`,
 		`t.from_kind = n.kind and t.from_id = n.id and t.to_kind <> '`+graphstore.KindValue+`' and `+kinds) + `
 		) held
-		where ` + holders + ` and n.state = '` + graphstore.StateLive + `' and held.asserted and ` + extra
+		where ` + holders + ` and n.state <> '` + graphstore.StateGone + `' and held.asserted and ` + extra
 }
 
 // --- the messages node ------------------------------------------------------------------------
@@ -188,7 +190,7 @@ var messageProjection = func() projection {
 			  and t.kind = '` + graphstore.TupleBroadcastID + `'
 			order by t.seq desc limit 1
 		) newest
-		where n.kind = '` + graphstore.KindMessage + `' and n.state = '` + graphstore.StateLive + `' and newest.asserted`,
+		where n.kind = '` + graphstore.KindMessage + `' and n.state <> '` + graphstore.StateGone + `' and newest.asserted`,
 		pastBound: `
 		select count(*) from messages m where not ` + graphstore.AddressFitsSQL(`coalesce(m.replies_to_block, '')`),
 		unmarked: `
@@ -205,7 +207,7 @@ var commentPointerProjection = projection{
 	note: "the three comment pointers and the block one: the row side is every comments row whose row of comment_tuples_stored holds tuples_stored," +
 		" as the triples of its node and replies_to the comment reply_to names, replies_to the ask ask_id names," +
 		" answers the comment answers names, replies_to the block replies_to_block names, and part_of what it" +
-		" answers (graphstore.CommentPointerFacts), against those relations every live comment node states now",
+		" answers (graphstore.CommentPointerFacts), against those relations every comment node not gone states now",
 	rows: `
 		select 'comment ' || c.id::text, c.node_kind, c.node_address, stated.kind, stated.to_kind, stated.to_id
 		from comments c
@@ -240,7 +242,7 @@ var commentPointerProjection = projection{
 // commentMentionProjection is comment_mentions as the projection of what a comment's write states
 // of each target it names as a delivery route (api's commentMentionFacts): a mentions tuple out of
 // the comment's node to the target, a second to the session it resolved to, and the comment's
-// urgency, its delivery value. The store side is those relations of every live comment node stated
+// urgency, its delivery value. The store side is those relations of every comment node not gone, stated
 // under the event that caused the node, the comment's own write: a session or a role an edit of the
 // comment newly names is a mention of the store too (R5), stated under the edit's event, which no
 // row of this table projects, since an edit names no delivery route. A person's mention is none of
@@ -251,8 +253,8 @@ var commentMentionProjection = func() projection {
 		name: "comment_mentions", nodeKind: graphstore.KindComment, table: "comment_mentions",
 		note: "a comment's delivery routes: the row side is every comment_mentions row whose tuples_stored is set, as" +
 			" the triples of its comment's node and mentions the session or role its target routes to, mentions the" +
-			" session resolved_session_id names and delivery its mode, against those relations every live comment" +
-			" node states under the event that caused it",
+			" session resolved_session_id names and delivery its mode, against those relations every comment node" +
+			" not gone states under the event that caused it",
 		rows: `
 		select 'comment_mention ' || m.comment_id::text || ' ' || m.target, c.node_kind, c.node_address,
 		       stated.kind, stated.to_kind, stated.to_id
@@ -277,7 +279,7 @@ var commentMentionProjection = func() projection {
 			  and t.kind = '` + graphstore.TupleDelivery + `'
 			order by t.seq desc limit 1
 		) newest
-		where n.kind = '` + graphstore.KindComment + `' and n.state = '` + graphstore.StateLive + `' and newest.asserted`,
+		where n.kind = '` + graphstore.KindComment + `' and n.state <> '` + graphstore.StateGone + `' and newest.asserted`,
 		// A mention of a comment the store leaves out, and a target or a session past the bound,
 		// states no tuple by design (api's mentionStored).
 		pastBound: `
@@ -518,13 +520,13 @@ var publishedPairs = `
 	where cardinality(e.published_destinations) > 0`
 
 // publishedOfAStoredItem is true of a pair (over p) whose topic names a node, whose event the
-// store existed for and delivered an item of, the item a live node of the store and both ends
+// store existed for and delivered an item of, the item a node of the store not gone and both ends
 // within its bound: the pairs the outbox's record states one delivered_to of.
 var publishedOfAStoredItem = `p.reached_kind is not null and coalesce(p.reached_id, '') <> ''
 	  and (` + storeRelease + ` is null or p.created_at >= ` + storeRelease + `)
 	  and p.item_id is not null and ` + graphstore.AddressFitsSQL(`p.reached_id`) + ` and ` + graphstore.AddressFitsSQL(`p.item_id`) + `
 	  and exists (select 1 from graph_nodes subject
-	              where subject.kind = p.item_kind and subject.id = p.item_id and subject.state = '` + graphstore.StateLive + `')`
+	              where subject.kind = p.item_kind and subject.id = p.item_id and subject.state <> '` + graphstore.StateGone + `')`
 
 // The deliveries the outbox's record states that no topic of an array names, each projected by a
 // row of its own (outbox.deliveredGraph): the delivery of a mention attempt the listener took,
@@ -548,7 +550,7 @@ var (
 	                and btrim(a.session_id) = d.to_id and a.state in ` + model.DeliveryTakenStatesSQL + `))`
 )
 
-// publishedDeliveries is every delivered_to tuple from a live comment or message node to a session
+// publishedDeliveries is every delivered_to tuple from a comment or message node not gone to a session
 // or a role, with the event that caused it, as (d, e): the outbox's record of what it reached.
 var publishedDeliveries = `
 	from graph_tuples d
@@ -556,14 +558,14 @@ var publishedDeliveries = `
 	where d.kind = '` + graphstore.TupleDeliveredTo + `' and d.to_kind in ('` + graphstore.KindSession + `', '` + graphstore.KindRole + `')
 	  and d.from_kind in ('` + graphstore.KindComment + `', '` + graphstore.KindMessage + `') and d.asserted
 	  and exists (select 1 from graph_nodes subject
-	              where subject.kind = d.from_kind and subject.id = d.from_id and subject.state = '` + graphstore.StateLive + `')`
+	              where subject.kind = d.from_kind and subject.id = d.from_id and subject.state <> '` + graphstore.StateGone + `')`
 
 var publishedDestinationsProjection = projection{
 	name: "published_destinations", nodeKind: graphstore.KindComment + ", " + graphstore.KindMessage, table: "events.published_destinations",
 	note: "the session half of the outbox's record: the row side is every session and role topic of an event's" +
 		" published_destinations whose event delivered a comment or a message the store holds, as the triple of that" +
-		" item, delivered_to and the session or role, under that event, against every delivered_to a live comment or" +
-		" message node holds into a session or a role, under its event",
+		" item, delivered_to and the session or role, under that event, against every delivered_to a comment or" +
+		" message node not gone holds into a session or a role, under its event",
 	rows: `
 		select 'event ' || p.event::text || ' ' || p.topic, p.item_kind, p.item_id,
 		       '` + graphstore.TupleDeliveredTo + `', p.reached_kind, p.reached_id || ' under event ' || p.event::text
@@ -599,7 +601,7 @@ var publishedDestinationsProjection = projection{
 		  and (` + storeRelease + ` is null or p.created_at >= ` + storeRelease + `)
 		  and ` + graphstore.AddressFitsSQL(`p.reached_id`) + ` and ` + graphstore.AddressFitsSQL(`coalesce(p.item_id, '')`) + `
 		  and not exists (select 1 from graph_nodes subject
-		                  where subject.kind = p.item_kind and subject.id = p.item_id and subject.state = '` + graphstore.StateLive + `')`,
+		                  where subject.kind = p.item_kind and subject.id = p.item_id and subject.state <> '` + graphstore.StateGone + `')`,
 	}, {
 		name: "before_the_store",
 		note: "session and role topics of events appended before the store's first migration, when no writer stated a" +
