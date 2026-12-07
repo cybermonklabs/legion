@@ -80,7 +80,7 @@ func TestTheOwnerLockReadsNoFleetAndTakesNoGate(t *testing.T) {
 
 func TestTheLastReleasesOwnerLockStatementsRunOnTheNewSchema(t *testing.T) {
 	t.Parallel()
-	database := migratedEmptyStore(t)
+	database := openMigratedTestStore(t, latestVersion)
 
 	// The three statements as shipped by legion-envoy-v35.89.0 in store/ownerlock.go.
 	const (

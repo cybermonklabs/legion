@@ -19,7 +19,7 @@ func (o testOwners) all() []Owner { return []Owner{o.project, o.issueA, o.issueB
 
 func openOwnerLockStore(t *testing.T) (*Store, testOwners) {
 	t.Helper()
-	s := migratedEmptyStore(t)
+	s := openMigratedTestStore(t, latestVersion)
 	ctx := t.Context()
 	if _, err := s.Pool.Exec(ctx, `
 		insert into projects (key, name, default_assignee) values ('FLT', 'Fleet', 'alice@example.com');
