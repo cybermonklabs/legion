@@ -85,11 +85,9 @@ jobs.write_text(json.dumps([first, {**first, "id": 102, "name": "ok / ok"}]))
 EOF
 }
 
-read_store() { # read_store <store> [reader argument]...: the reader on the store, offline
-  local dir=$1
-  shift
+read_store() {
   set +e
-  out=$("$python" "$reader" --store "$dir" --offline "$@" 2>&1)
+  out=$("$python" "$reader" --store "$1" --offline 2>&1)
   status=$?
   set -e
 }
@@ -1170,7 +1168,10 @@ EOF
 read_bazel() { # read_bazel <store> [reader argument]...: the reader on the store, --root the scratch workspace
   local dir=$1
   shift
-  read_store "$dir" --root "$ws" "$@"
+  set +e
+  out=$("$python" "$reader" --store "$dir" --offline --root "$ws" "$@" 2>&1)
+  status=$?
+  set -e
 }
 bz_xml="bazel-bep-bz-bz-1/testlogs/packages/bz/bun_test/test.xml"
 
@@ -1386,6 +1387,12 @@ answer "actions/runs/7/attempts/1/jobs?per_page=30" "{\"jobs\": [$(job 101 'pkg 
 # a new id with its first run's start and end, whose artifact is 101's.
 answer "actions/runs/7/attempts/2/jobs?per_page=30" "{\"jobs\": [$(job 201 'pkg / pkg' 2026-11-27T10:00:00Z yes), $(job 202 'go / go' 2026-11-27T11:00:00Z no)]}"
 answer "actions/runs/7/artifacts?per_page=100" '{"artifacts": [{"id": 9, "name": "bun-test-reports-101", "expired": false, "size_in_bytes": 4096}]}'
+read_run() {
+  set +e
+  out=$(PATH="$work/bin:$PATH" GH_ANSWERS="$work/answers" "$python" "$reader" 7 --repo acme/repo ${1:+--store "$1"} 2>&1)
+  status=$?
+  set -e
+}
 read_run_of() { # read_run_of <run> [reader argument]...: the reader on the run, gh the stand-in
   local run=$1
   shift
@@ -1394,7 +1401,6 @@ read_run_of() { # read_run_of <run> [reader argument]...: the reader on the run,
   status=$?
   set -e
 }
-read_run() { read_run_of 7 ${1:+--store "$1"}; }
 
 echo "case: a later attempt's copy of a job it did not re-run is read as that job, not as a job whose record is missing"
 store "$work/s8" "$work/t-ok"
