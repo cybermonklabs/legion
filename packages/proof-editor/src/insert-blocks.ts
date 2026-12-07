@@ -163,5 +163,7 @@ export function insertBlockTransaction(
     default:
       made = applyAt(tr, at, presetCommand(ctx, block));
   }
+  // ProseMirror's own transaction flag: it shows the line where the reader's pick put the
+  // caret - the editor following the reader's own caret, not the page holding their place.
   return made ? tr.scrollIntoView() : undefined;
 }
