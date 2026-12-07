@@ -444,6 +444,20 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			}
 			r.endLine(true)
 			r.writeSyntax("\n" + prefix)
+			// Inline HTML right after the break stands at the start of the next line, where HTML
+			// that opens a block of HTML of kinds 1 to 6 (htmlBlockStart: `<!-- c -->`, `<div>`)
+			// interrupts the paragraph in both readers, and Go's reader refuses that block. So
+			// such HTML is written four columns past the paragraph's content, where no block
+			// opens and the indented code the line would be cannot interrupt a paragraph: the
+			// line stays the paragraph's and both readers take the spaces off it. A complete tag
+			// of any other name (kind 7) interrupts no paragraph and stands at the line's start.
+			// The browser editor's writer spells the break so too
+			// (packages/proof-editor/src/hard-break-before-html.ts).
+			if index+1 < len(nodes) && nodes[index+1].Type == "html" {
+				if value, _ := nodes[index+1].Attrs["value"].(string); htmlBlockStart(value, true) {
+					r.writeSyntax("    ")
+				}
+			}
 			position = inlinePosition{atLineStart: true, atTextStart: true, afterLine: true}
 		case "image":
 			r.closeMarks(active, escapePipes)

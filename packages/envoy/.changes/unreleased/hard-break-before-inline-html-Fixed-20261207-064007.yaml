@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  Dispatch's two Markdown writers keep a hard break that comes right before inline HTML. Before
+  HTML that would otherwise open a block of HTML at the start of the line, such as `<!-- c -->` or
+  `<div>`, Go's writer now indents the HTML's line by four spaces, so the line stays part of the
+  paragraph: Go's reader used to refuse what Go wrote there as block HTML. Before a tag such as
+  `<i>`, Go writes the line as before. The browser editor no longer turns such a break into a
+  space, and writes the HTML's line as Go does.
+time: 2026-12-07T06:40:07Z
+custom:
+  Issue: hard-break-before-inline-html
