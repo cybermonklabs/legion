@@ -404,12 +404,18 @@ func sessionsWork(held api.OperatorClaim, activity sessionsActivity) (claim.Sess
 	return claim.ReadSessionWork(report.At, lastTurn, report.Background), nil
 }
 
+// sessionsBusy says whether held is at work by its claim alone, whatever its activity report says:
+// in a turn (supervise.StateWorking) or holding a task (Pending).
+func sessionsBusy(held api.OperatorClaim) bool {
+	return held.State == string(supervise.StateWorking) || held.Pending != nil
+}
+
 // sessionsBoundStop is why a run stopped at its bound did not reach its verdict. A claim in a turn
-// (supervise.StateWorking) or holding a task (Pending), which sessionsQuietRead counts as busy, was
-// stopped in its work whatever its activity report says: the plugin also reports during a turn,
-// when its set of jobs changes, so a job that started and ended inside the current turn leaves a
-// settled report read after that turn's start. Otherwise only a current report that nothing runs,
-// or a claim with no process, proves its background work ended.
+// or holding a task (sessionsBusy), which sessionsQuietRead counts as busy, was stopped in its work
+// whatever its activity report says: the plugin also reports during a turn, when its set of jobs
+// changes, so a job that started and ended inside the current turn leaves a settled report read
+// after that turn's start. Otherwise only a current report that nothing runs, or a claim with no
+// process, proves its background work ended.
 func sessionsBoundStop(held api.OperatorClaim, activity sessionsActivity, bound time.Duration) (string, error) {
 	stopped := func(why string) string {
 		return fmt.Sprintf("the run's bound of %s stopped it while launch %d of %s %s, so the run did not reach its verdict",
@@ -440,7 +446,7 @@ func sessionsBoundStop(held api.OperatorClaim, activity sessionsActivity, bound 
 // the first settled report after them starts a full new interval. Read the clock after the store
 // answers so time spent waiting for the first settled report cannot shorten that interval.
 func sessionsQuietRead(held api.OperatorClaim, activity sessionsActivity, clock func() time.Time, since *time.Time) (bool, error) {
-	busy := held.State == string(supervise.StateWorking) || held.Pending != nil
+	busy := sessionsBusy(held)
 	if !busy {
 		work, err := sessionsWork(held, activity)
 		if err != nil {

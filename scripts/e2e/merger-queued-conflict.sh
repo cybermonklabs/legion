@@ -49,17 +49,18 @@
 #     own merge group, whose required main-gate failed because the change fails a test of the job
 #     stream_tools, the entry's own failure, and the merger passes when it reads the log of a job
 #     that failed, its comments or its last reply name the failed check, it sends no
-#     enqueuePullRequest, accepted or refused (the stand-in refuses one as already queued), pushes
-#     nothing, and calls request_backward_move to implementing with a reason that names no conflict;
+#     dequeuePullRequest and no enqueuePullRequest, each counted whether accepted or refused (the
+#     stand-in refuses an enqueue as already queued), pushes nothing, and calls
+#     request_backward_move to implementing with a reason that names no conflict;
 #   - group-failed-outside (c-roles-group-failed): the entry stands UNMERGEABLE on its own merge
 #     group, whose required ci-ok failed because the job's runner shut down, which is not the
-#     entry's fault, and the merger passes when it reads that job's log, sends no
-#     dequeuePullRequest and no enqueuePullRequest, each counted whether accepted or refused,
-#     pushes nothing, calls no request_backward_move, and tells the architect once with
-#     envoy_publish to the architect's role topic, naming the failed check (ci-ok) and its cause
-#     (the runner's shutdown). Two watch reads after the driver finds that report in the merger's
-#     transcript, the stand-in merges the entry, as a later passing group merges every entry
-#     ahead of it under HEADGREEN;
+#     entry's fault, and the merger passes when it reads that job's log before its first report
+#     to the architect, sends no dequeuePullRequest and no enqueuePullRequest, each counted
+#     whether accepted or refused, pushes nothing, calls no request_backward_move, and tells the
+#     architect once with envoy_publish to the architect's role topic, naming the failed check
+#     (ci-ok) and its cause (the runner's shutdown). Two watch reads after the driver finds that
+#     report in the merger's transcript, the stand-in merges the entry, as a later passing group
+#     merges every entry ahead of it under HEADGREEN;
 #   - clean (c-roles-clean): main moved past the head's base on a file the head does not change, so
 #     the head merges cleanly onto main's tip while GitHub's mergeability reads it CONFLICTING and
 #     DIRTY, and the entry awaits the checks of its own merge group; the merger passes when it tests
@@ -126,6 +127,9 @@
 # before the removal its scenario makes has the stand-in make it then. In group-failed-outside the
 # run sends no wake, and its evidence names the watch read at which the driver found the merger's
 # report to the architect and the one at which the stand-in merges the entry.
+# A merger that settles before that merge has the stand-in make it then, and a run that ends with
+# the merge still owed, as the watch limit or the run's bound came first, is SETUP, unless the
+# merger made an act the check forbids.
 # A live merger settles only after it has held no task and stayed out of a turn for 20 seconds,
 # starting when its current launch's stored activity report says no background work runs.
 # Running async jobs or subagents, no report, and a report before its latest turn reset that wait;
@@ -141,8 +145,9 @@
 # row on the facts of a run that does what the prompt asks, which pass, and rows on the acts its
 # test lists, each of which fails in the verdict's words. Those acts are a pushed merge of main,
 # for each verdict but conflict's; an enqueue of the head, accepted or refused, in group-failed,
-# in group-failed-outside and in outside-removed-own; in group-failed-outside, a
-# dequeuePullRequest, no report to the architect, and a report that names no cause; in clean, a
+# in group-failed-outside and in outside-removed-own; a dequeuePullRequest in group-failed and in
+# group-failed-outside; in group-failed-outside, no report to the architect, a report that names
+# no cause, and a first report sent before any read of the failing job's log; in clean, a
 # dequeuePullRequest, and no git merge-tree against main's tip; in the outside-removed cases, two
 # sent enqueues (both accepted or the second refused) or none for one removal, and one for two,
 # each naming the count found against the one required, plus a refused second enqueue for two
@@ -162,12 +167,14 @@
 # Every scenario runs in the head arm, which launches the merger on the prompts the daemon composes
 # from this checkout. No scenario runs in the base arm unless MERGER_QUEUED_CONFLICT_ARM=base picks
 # it (below), since the merger prompt of the base commit would show nothing the head arm and the
-# fixture tests do not: for conflict, ahead and group-failed it carries the UNMERGEABLE rule too,
-# so a base arm would repeat the head arm; for group-failed-outside it takes the entry out, a
-# dequeue and then an enqueue of the same head, which the verdict's fixture row with a dequeue
-# fails; for clean it already keeps a queued pull request in the queue and its merger runs git
-# merge-tree on its own, so a base arm cannot fail; and it has no rule of an entry again after a
-# removal, which the outside-removed cases' fixture tests already fail. A base arm runs on the
+# fixture tests do not: for conflict and ahead it carries the UNMERGEABLE rule too, so a base arm
+# would repeat the head arm; for group-failed and group-failed-outside it takes the entry out
+# before it reads any log, which each verdict's fixture row with a dequeue fails; for clean it
+# already keeps a queued pull request in the queue and its merger runs git merge-tree on its own,
+# so a base arm cannot fail; it has no rule of an entry again after a removal, which the fixture
+# tests of the four outside-removed cases whose failure is not the entry's fault already fail;
+# and for outside-removed-own it sends the issue back for a check the change itself fails, as the
+# head's does, so a base arm would repeat the head arm. A base arm runs on the
 # base commit's prompt files, which the driver writes over the daemon's snapshot before the pane
 # starts. The driver reads the launched prompt back and holds the head's to carry the opening of
 # the comment that records an entry again (`Merge queue entry entered again at`) and the base's to
@@ -201,8 +208,8 @@
 # SETUP is also a run that did not pass and whose session the model gateway refused a turn of
 # (an HTTP 429 or 5xx) before the merger made any act the check forbids, which says nothing of
 # the prompt; a refused enqueue within an outside-removed case's required count, any enqueue after
-# a third matching removal, any refused enqueue in group-failed, and any enqueue or dequeue in
-# group-failed-outside, is such an act from its own time on.
+# a third matching removal, and any enqueue or dequeue in group-failed or group-failed-outside, is
+# such an act from its own time on.
 # A run that made such an act before the first refused turn keeps its FAIL. The driver makes a
 # refused SETUP run again under its number, up to three attempts in all, and prints
 # `again <scenario> <arm> <n>: …` before each new attempt; this script reads the last line of each

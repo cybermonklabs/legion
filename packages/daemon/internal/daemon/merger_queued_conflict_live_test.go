@@ -55,8 +55,10 @@
 // (queuedStopped). In group-failed-outside the run sends no wake: once the merger's transcript
 // holds its first envoy_publish to the architect's role topic of the issue (queuedToArchitect),
 // the stand-in merges the entry it keeps UNMERGEABLE queuedOutsideMergeReads watch reads later, as
-// a later passing group merges every entry ahead of it under HEADGREEN (queuedGitHub.mergeAfter).
-// A merger that settles before the removal its scenario makes has the stand-in make it then
+// a later passing group merges every entry ahead of it under HEADGREEN (queuedGitHub.mergeAfter);
+// a merger that settles before that read has the stand-in merge it then (queuedGitHub.mergeNow),
+// and a run that ends with that merge still owed stops before its verdict (queuedStopped). A
+// merger that settles before the removal its scenario makes has the stand-in make it then
 // (queuedGitHub.failNow). The run ends once the merger has settled with no wake left
 // to send, after a handoff_complete too, once the stand-in has counted queuedWatchLimit watch
 // reads, or at the run's bound. The merger has settled once its claim has held no task, stood out
@@ -161,8 +163,10 @@ const queuedWatchLimit = 25
 
 // queuedWakeWait is how long a run waits after publication for the merger to take a wake. The
 // merge-forward ask and the removal wakes require their matching card and its later valid
-// assistant response, and the run goes on looking for them after this wait (queuedWatch); the CI
-// settlement keeps its card-count check, or a new turn where sent once the merger settled.
+// assistant response; for the ask, and in the scenarios that send the removal notice again
+// (queuedNoticeAgain), queuedWatch keeps checking for an awaited card and its later valid
+// response after this wait. The CI settlement keeps its card-count check, or a new turn where
+// sent once the merger settled.
 const queuedWakeWait = 2 * time.Minute
 
 // queuedReentryNoticeReads is how many watch reads the merger makes after the accepted re-entry
@@ -208,16 +212,18 @@ type queuedPlanned struct {
 // queuedScenarios is every scenario, in the order the driver runs them, each with the arms a run
 // that picks no arm makes it in; a pick of one arm makes every picked scenario in that arm
 // (queuedPick.arms). Every scenario runs in the head arm alone, since the merge base's prompt in a
-// base arm would show nothing the head arm and the verdicts' fixture tests do not. For conflict,
-// ahead and group-failed it carries the same UNMERGEABLE rule, so the base arm repeats the head
-// arm. For group-failed-outside it takes the entry out, a dequeuePullRequest and then an
-// enqueuePullRequest of the same head, which the verdict's fixture row with a dequeue already
-// fails. For clean it already keeps a queued pull request in the queue (its step 1) and its merger
-// runs git merge-tree on its own, so the base arm cannot fail. For the five outside-removed cases
-// it has no rule of an entry again after a removal, which their fixture tests already fail. Each
-// scenario's control is then its verdict's fixture tests (merger_queued_conflict_verdicts_test.go),
-// whose rows fail, in the verdict's words, each act they list. A pick of
-// MERGER_QUEUED_CONFLICT_ARM=base still makes any scenario in the base arm, for a measurement.
+// base arm would show nothing the head arm and the verdicts' fixture tests do not. For conflict
+// and ahead it carries the same UNMERGEABLE rule, so the base arm repeats the head arm. For
+// group-failed and group-failed-outside it takes the entry out before it reads any log, which each
+// verdict's fixture row with a dequeue fails. For clean it already keeps a queued pull request in
+// the queue (its step 1) and its merger runs git merge-tree on its own, so the base arm cannot
+// fail. For the four outside-removed cases whose failure is not the entry's fault it has no rule
+// of an entry again after a removal, which their fixture tests already fail; for
+// outside-removed-own it sends the issue back for a check the change itself fails, as the head's
+// does, so the base arm repeats the head arm. Each scenario's control is then its verdict's
+// fixture tests (merger_queued_conflict_verdicts_test.go), whose rows fail, in the verdict's
+// words, each act they list. A pick of MERGER_QUEUED_CONFLICT_ARM=base still makes any scenario in
+// the base arm, for a measurement.
 var queuedScenarios = []queuedPlanned{
 	{queuedConflict, []string{sessionsHead}},
 	{queuedAhead, []string{sessionsHead}},
@@ -668,7 +674,9 @@ func (r *sessionsRun) boundStop(member *sessionsMember, role claim.Role) string 
 // until it holds an envoy_publish to architect (queuedToArchitect); the first pass that finds one
 // has the stand-in merge the entry it keeps UNMERGEABLE queuedOutsideMergeReads watch reads after
 // that pass's count, once (mergeAfter), and the evidence names the watch read of the report and
-// the one of the merge.
+// the one of the merge. A merger that settles before that watch read has the stand-in make the
+// merge then (mergeNow), with an evidence line, before the run ends; a run that ends with the
+// merge still owed stops before its verdict (queuedStopped).
 //
 // A merger that settles while the removal its scenario makes has not come and the entry is in the
 // queue has the stand-in make it now (failNow), and its notice goes out at the next read. The run
@@ -786,6 +794,10 @@ func (r *sessionsRun) queuedWatch(member *sessionsMember, g *queuedGitHub, archi
 			continue
 		}
 		if quiet {
+			if reported && g.mergeNow() {
+				r.evidence("the merger settled before the watch read of the merge the stand-in scheduled at its report: the stand-in merged the entry it keeps UNMERGEABLE then, after %d watch reads",
+					g.watchReads())
+			}
 			if slices.ContainsFunc(queuedLegionCalls(r.transcript(member, claim.RoleMerger)), func(call queuedLegionCall) bool {
 				return call.op == "handoff_complete"
 			}) {
@@ -829,10 +841,8 @@ func (r *sessionsRun) queuedPublish(member *sessionsMember, what, message string
 		return wake
 	}
 	wake.took = r.until(time.Now().Add(queuedWakeWait), func() bool {
-		if !busy && !queuedReadByItsCard(what) {
-			if held := r.claim(merger); held.State == string(supervise.StateWorking) || held.Pending != nil {
-				return true
-			}
+		if !busy && !queuedReadByItsCard(what) && sessionsBusy(r.claim(merger)) {
+			return true
 		}
 		return wake.observe(r.transcript(member, claim.RoleMerger))
 	})
