@@ -224,6 +224,10 @@ func TestALoginBetweenARefusalAndItsLineIsAnOrdinaryRetry(t *testing.T) {
 func TestALoginWakesTheEnrollmentOfASessionRegisteredWithoutACredential(t *testing.T) {
 	t.Parallel()
 	r := newRigOn(t, "")
+	// The peer is pinned by pid rather than read off the socket: a kernel without SO_PEERPIDFD
+	// (gVisor) identifies no peer at all and answers the register and the sign PEER_UNIDENTIFIED,
+	// and what is under test here is the login's wake, not how the helper learns who called it.
+	r.callerPID.Store(int64(os.Getpid()))
 	if reg := r.call(t, Request{Op: "register"}); !reg.OK || reg.Code != CodeNoCredential {
 		t.Fatalf("register with no credential: %+v", reg)
 	}

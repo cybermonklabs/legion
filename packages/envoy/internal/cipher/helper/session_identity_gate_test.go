@@ -742,6 +742,11 @@ func TestATransientRenewFailureDoesNotCostTheInheritedEnrollment(t *testing.T) {
 	state := filepath.Join(t.TempDir(), "sessions.json")
 	key := parkedRecord(t, state)
 	r := newRigOn(t, state)
+	// The peer is pinned by pid rather than read off the socket, as reclaimedIdentityRig pins it:
+	// a kernel without SO_PEERPIDFD (gVisor) identifies no peer at all and answers the register
+	// PEER_UNIDENTIFIED, and what is under test here is the confirming renew, not how the helper
+	// learns who called it.
+	r.callerPID.Store(int64(os.Getpid()))
 	start := r.clock.Now()
 	r.login(t)
 	// The broker holds enr-before for this runtime id but will NOT answer an enroll with it:
