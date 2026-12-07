@@ -74,8 +74,7 @@ interface SharedRead {
  * not yet handed to transport sends nothing, and `request` asks again for the reads still held,
  * by what they are now. One query leaving the cache while one as urgent stays never ends the
  * request the others wait on, and a read promoted after its query left promotes nothing. Its
- * listeners on those owners stay until the request settles (`end`), and its `queryHash` names the
- * queries it serves, as a JSON list of their hashes.
+ * listeners on those owners stay until the request settles (`end`).
  */
 function sharedRead(live: readonly Waiting[], read: ReadRequestContext): SharedRead {
   if (read.purpose !== "background") {
@@ -84,11 +83,7 @@ function sharedRead(live: readonly Waiting[], read: ReadRequestContext): SharedR
   const promotion = new AbortController();
   const release = new AbortController();
   const listening = new AbortController();
-  const query: ReadOwner = Object.freeze({
-    promoted: promotion.signal,
-    queryHash: JSON.stringify(live.flatMap((each) => each.read.query?.queryHash ?? [])),
-    released: release.signal,
-  });
+  const query: ReadOwner = Object.freeze({ promoted: promotion.signal, released: release.signal });
   const context: ReadRequestContext = { origin: read.origin, purpose: "background", query };
   if (attemptReadKind(read) === "interactive") promotion.abort();
   // The urgency of the most urgent read still held, -1 once none is.

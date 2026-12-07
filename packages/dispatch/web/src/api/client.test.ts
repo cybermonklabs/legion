@@ -898,11 +898,7 @@ test("a read released after admission but before transport sends nothing and rel
   ).reading({
     origin: "targeted",
     purpose: "background",
-    query: {
-      promoted: new AbortController().signal,
-      queryHash: '["issue","CORE-1"]',
-      released: released.signal,
-    },
+    query: { promoted: new AbortController().signal, released: released.signal },
   });
   const outcome = client.getIssue("CORE-1").catch((error: unknown) => error);
   held.grant();

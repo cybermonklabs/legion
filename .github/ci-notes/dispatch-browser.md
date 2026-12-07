@@ -1012,9 +1012,9 @@ job and rides in it, which is what keeps one job list and not two
 digest is a literal.
 
 The browser step's budget was `timeout-minutes: 3`, measured on the full-lane run of the head that sharded
-this suite, 42316487530, until e2e/background-read-budget.e2e.ts joined the step; the first-run
-bound and then the four-leg reading at the end of this section replaced it. The pull-request
-lane runs no leg of this job, so there is one run and three legs behind each figure, in seconds:
+this suite, 42316487530, until e2e/background-read-budget.e2e.ts joined the step; the readings
+at the end of this section replaced it.
+The pull-request lane runs no leg of this job, so there is one run and three legs behind each figure, in seconds:
 
   step                                    chromium-alone  firefox-alone  webkit-alone
   Browser-test dispatch dashboard                    116            111           141
@@ -1081,17 +1081,8 @@ same budget and second attempt as there, and the pull is counted at that 355 s. 
 artifact attempts (120 s each), and 137 - 5 - 45 + 355 - 35 + 1 = 408 s for the steps without
 a budget: 1,068 s, or 17 min 48 s, rounded up to 18 minutes.
 
-The first-run bound. e2e/background-read-budget.e2e.ts joined chromium-alone's clock specs,
-and so this step: seven rows, two of which each hold a whole minute, and the longest of its
-recorded pod runs printed `7 passed (4.7m)` of Playwright time. No run had measured the whole
-step with it, so the step held a bound derived from components until one did: that file's
-4.7 minutes rounded up to 300 s, plus the step's 141 s maximum above, 441 s, which counted the
-step's shared start-up twice; 441 x 1.15 = 507.15 s, rounded up to 9 minutes, and over it the
-job's 540 + 4 x 120 + 408 = 1,428 s, rounded up to 24 minutes. It bounded one full-lane run,
-the reading below, and no leg of that run reached it.
-
 The four-leg reading. Full-lane run 47604994284, at aa99c927d22d63c50a91c9e99ee603e15cab9cbf
-and on the digest this file pins, ran this job's four legs under that bound, and each of them
+and on the digest this file pins, ran this job's four legs, and each of them
 passed; its shard legs 5 and 6 failed rows of their own, so the run as a whole did not pass,
 but neither is a leg of this job. The jobs API's `started_at` and `completed_at` give each
 leg's whole browser step and whole job, in seconds:
@@ -1102,13 +1093,12 @@ leg's whole browser step and whole job, in seconds:
   webkit-alone     145946546144              60   124
   chromium-bus     145946546109              20   117
 
-That reading set the step's budget to 5 minutes: 241 x 1.15 = 277.15 s, rounded up, above the
-floor of two. A later whole-step maximum was 251 s in run 47635989948.
+A later whole-step maximum was 251 s in run 47635989948.
 The current maximum is chromium-alone's successful 261 s whole browser step in run
 47650410195 (job 146094873897). All four alone legs succeeded, but other jobs failed, so the
 run as a whole did not pass. The rule gives 261 x 1.15 = 300.15 s, which must round up to
 6 minutes. The measurement includes every clock spec of the leg, background-read-budget
-among them, so neither the 141 s nor the 300 s of the first-run bound is added to it.
+among them, so it replaces the 141 s maximum above rather than adding to it.
 
 The job's budget is the rule's sum, each step without a budget counted at the larger of its
 maximum over run 47604994284's four legs and the maximum the 408 s above counts it at. Four steps

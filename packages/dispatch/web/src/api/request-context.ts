@@ -14,7 +14,9 @@ import {
   WEB_SOCKET_BROWSER_PARAM,
   WEB_SOCKET_TAB_PARAM,
 } from "@legion/contracts/dispatch-api-limits";
+import { uuidV4 } from "@legion/contracts/ids";
 
+import type { AdmissionOrigin } from "./background-admission";
 import { runningBuild } from "./build";
 
 /** What a request is for, as it names it in `Dispatch-Web-Read`: `write` for every write, and the
@@ -25,24 +27,23 @@ export type WebReadKind = (typeof DISPATCH_WEB_READ_KINDS)[number];
  *  person's own gesture started; `background`, a refresh no one asked for at that moment. */
 export type ReadPurpose = Exclude<WebReadKind, "write">;
 
-/** Where a background read comes from: `targeted`, a read some event, owner or timer of the page
- *  asked for on its own; `recovery`, a read of the whole-cache refresh after an incomplete replay
- *  (`refreshQueries` with no targets), which a targeted read is let start before. */
-export type ReadOrigin = "targeted" | "recovery";
+/** Where a background read comes from, as the budget of background starts orders it: `targeted`,
+ *  a read some event, owner or timer of the page asked for on its own; `recovery`, a read of the
+ *  whole-cache refresh after an incomplete replay (`refreshQueries` with no targets), which a
+ *  targeted read is let start before. */
+export type ReadOrigin = AdmissionOrigin;
 
 /**
  * The fetch of a query a read is made for, as `DispatchQueryClient` binds it to its query
- * function (`api/read-purpose.ts`): the query, by its hash, and two signals of what becomes of
- * that fetch while it waits to send. `promoted` aborts once a person's own read meets this fetch
- * while it is a background read: from then on its attempts name `interactive`
- * (`attemptReadKind`), and a wait for the background budget ends at once. `released` aborts once
- * the query leaves the cache - removed, or every query removed at a sign-out - so a wait to send
- * ends without sending. One request that answers the fetches of several queries, the batched read
- * of known sessions (`features/refs/known-sessions.ts`), carries an owner of its own over theirs,
- * whose `queryHash` lists their hashes.
+ * function (`api/read-purpose.ts`): two signals of what becomes of that fetch while it waits to
+ * send. `promoted` aborts once a person's own read meets this fetch while it is a background
+ * read: from then on its attempts name `interactive` (`attemptReadKind`), and a wait for the
+ * background budget ends at once. `released` aborts once the query leaves the cache - removed, or
+ * every query removed at a sign-out - so a wait to send ends without sending. One request that
+ * answers the fetches of several queries, the batched read of known sessions
+ * (`features/refs/known-sessions.ts`), carries an owner of its own over theirs.
  */
 export interface ReadOwner {
-  readonly queryHash: string;
   readonly promoted: AbortSignal;
   readonly released: AbortSignal;
 }
@@ -68,22 +69,17 @@ export function attemptReadKind(context: ReadRequestContext): ReadPurpose {
  *  the browser shares and a reload keeps. */
 const BROWSER_STORAGE_KEY = "dispatch.web-browser";
 
-/** An identifier as `mintIdentifier` writes one. A kept value of any other shape - written by hand,
- *  or cut short - is no identifier of this page's, and the page mints one in its place. */
-const IDENTIFIER = /^[0-9a-f]{32}$/;
-
 /**
- * 128 random bits, written as 32 lowercase hex digits: letters and digits alone, so the request
- * line writes the identifier as it is, well inside the 256 bytes it keeps of one. Drawn from
- * `crypto.getRandomValues`, which every origin has. `crypto.randomUUID` exists only in a secure
- * context, and Dispatch opened over plain HTTP by a name other than loopback is not one, so an
- * identifier minted from it would throw there on the page's first request (`lib/send-key.ts`
- * mints its keys from the same source for the same reason).
+ * An identifier as `uuidV4` writes one: a v4 UUID, lowercase hex digits and hyphens alone, so the
+ * request line writes it as it is, well inside the 256 bytes it keeps of one. `uuidV4` draws it
+ * from `crypto.getRandomValues`, which every origin has. `crypto.randomUUID` exists only in a
+ * secure context, and Dispatch opened over plain HTTP by a name other than loopback is not one, so
+ * an identifier minted from it would throw there on the page's first request (`lib/send-key.ts`
+ * mints its keys through the same module, `@legion/contracts/ids`, for the same reason). A kept
+ * value of any other shape - written by hand, or cut short - is no identifier of this page's, and
+ * the page mints one in its place.
  */
-function mintIdentifier(): string {
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
+const IDENTIFIER = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
 /** This document's browser identifier once it has named one, and its tab identifier: module
  *  state, which every loaded document starts without and holds for its life. */
@@ -109,7 +105,7 @@ export function webBrowserIdentifier(): string {
     browser = kept;
     return kept;
   }
-  const minted = mintIdentifier();
+  const minted = uuidV4();
   browser = minted;
   try {
     window.localStorage.setItem(BROWSER_STORAGE_KEY, minted);
@@ -123,7 +119,7 @@ export function webBrowserIdentifier(): string {
  *  storage, so a reload and a duplicated tab, which copies the tab's `sessionStorage`, each name a
  *  tab of their own. */
 export function webTabIdentifier(): string {
-  tab ??= mintIdentifier();
+  tab ??= uuidV4();
   return tab;
 }
 

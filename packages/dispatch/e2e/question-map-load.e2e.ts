@@ -969,7 +969,8 @@ const READ_HEADER = DISPATCH_WEB_READ_HEADER.toLowerCase();
 
 const READ_KINDS: readonly string[] = DISPATCH_WEB_READ_KINDS;
 
-/** The purpose of every read an event's refresh starts: the scheduler's own (R2's background). */
+/** The purpose of every read an event's refresh starts: the scheduler's own, a refresh no one
+ *  asked for at that moment. */
 const EVENT_READ = "background";
 
 /** The issue keys the class page cites, each read by one summary query. */

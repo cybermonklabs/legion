@@ -71,8 +71,8 @@ declare global {
 // background starts to hand it its start (`background-admission.ts`) before it is sent, and says
 // so once it has handed the request to `fetch`, which lets the next tab's claim go on. Its
 // request is held to the read deadline, its body included, from then on: a check Dispatch never
-// answers gives up rather than holding one of the browser's few connections to it for good
-// (INFRA-258), and the wait for its start, which is the page's own, counts for nothing there.
+// answers gives up rather than holding one of the browser's few connections to it for good, and
+// the wait for its start, which is the page's own, counts for nothing there.
 // `signal` calls the check off while it waits for its start, and it then sends nothing.
 export async function deploymentChanged(signal?: AbortSignal): Promise<boolean> {
   const running = runningBuild();

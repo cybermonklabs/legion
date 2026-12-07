@@ -60,9 +60,7 @@ const packageRoot = fileURLToPath(new URL("..", import.meta.url));
  *
  * One worker is what this can ask for, and it is less than quiet: a one-worker run started
  * beside another run, a build or a browser on the same machine reads that work in its wall-clock
- * measurement just the same. The `dependencies` that ordered these projects before
- * dispatch://INFRA-1280 left exactly the same hole, since they ordered this suite's own projects
- * and nothing else on the machine.
+ * measurement just the same.
  */
 export function refuseASharedRun(): void {
   const info = test.info();

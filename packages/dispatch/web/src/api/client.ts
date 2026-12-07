@@ -448,7 +448,7 @@ export function isSourceNotFound(error: unknown): boolean {
 
 // A reference list's or a block's read (`GET /api/v1/references`) answers this 404 for a node
 // that does not exist - a block its comment's delete or a document's version took away, a
-// removed document - which is the answer a drawn reference shows (R8), so asking again changes
+// removed document - which is the answer a drawn reference shows, so asking again changes
 // nothing. The same code from any other route keeps its retries.
 export function isReferenceNotFound(error: unknown): boolean {
   return error instanceof ApiError && error.status === 404 && error.path === "/api/v1/references";
@@ -1095,21 +1095,22 @@ async function admitted(
 }
 
 export class DispatchApiClient {
+  /** The read context every read made through this client names, set only by `reading`. */
+  private readonly readContext?: ReadRequestContext;
+
   /** `upload` is the transport of a multipart form; left out, it goes by `fetchImpl`, which
    *  reports no upload progress, so an upload's deadline then runs from its send. `wait` is how
    *  a no-route retry waits (`answered`). `contextless` is what a read made through this client
    *  while it is bound to no read context does (`ContextlessReads`). `admission` is what each
    *  attempt of a background read waits for before it is sent (`admitted`): the page's client
    *  waits for the browser's budget (`createApiClient`), and a client given none sends such an
-   *  attempt at once. `readContext` is the purpose every read made through this client names
-   *  (`reading`). */
+   *  attempt at once. */
   constructor(
     private readonly fetchImpl: FetchImplementation,
     private readonly upload?: UploadImplementation,
     private readonly wait: Sleep = sleep,
     private readonly contextless: ContextlessReads = "initial",
-    private readonly admission?: ReadAdmission,
-    private readonly readContext?: ReadRequestContext
+    private readonly admission?: ReadAdmission
   ) {}
 
   /** A client over this one whose reads name `context`'s purpose. This client is left as it was,

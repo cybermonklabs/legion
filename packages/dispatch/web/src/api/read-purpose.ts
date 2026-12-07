@@ -407,11 +407,7 @@ export class ReadPurposes {
     const owner: ReadOwner | undefined =
       query === undefined
         ? undefined
-        : Object.freeze({
-            promoted: promotion.signal,
-            queryHash: query.queryHash,
-            released: release.signal,
-          });
+        : Object.freeze({ promoted: promotion.signal, released: release.signal });
     const context: ReadRequestContext = Object.freeze(
       purpose === "background" ? { origin, purpose, query: owner } : { purpose, query: owner }
     );

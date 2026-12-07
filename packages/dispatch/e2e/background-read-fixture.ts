@@ -8,8 +8,8 @@ import { isLiveSocketUrl } from "./live-socket-watch";
 import { issueReferenceName } from "./reference-surfaces";
 import { type BrowserContext, expect, type Page, type Request } from "./test";
 
-/** These are persisted protocol names, not an import from the new app module: the same driver
- *  must run against the pull request's base, where that module and the budget do not exist. */
+/** These are persisted protocol names - the budget's Web Lock and database - not an import from
+ *  the app module. */
 export const admissionLock = "dispatch-background-admission";
 export const admissionDatabase = "dispatch-background-admission";
 export const bob = { login: "bob" } as const;
@@ -204,10 +204,9 @@ export function transitPhase(): TransitPhase {
  *
  *  The driver chooses what it holds by its own phase and by the request's method alone: every GET
  *  under /api/ the page sends while the row is measuring, and nothing before. It reads no header
- *  the page sends, so a page that names no read purpose - the pull request's merge base, which
- *  this row also runs against as its negative control - gets the same holds as one that does, and
- *  all three runs drive one workload. In the measured window of these rows no person acts, so
- *  every such GET is the page's own automatic read. */
+ *  the page sends, so a page that names no read purpose gets the same holds as one that does, and
+ *  every run drives one workload. In the measured window of these rows no person acts, so every
+ *  such GET is the page's own automatic read. */
 export function varyTransit(phase: TransitPhase): (page: Page) => Promise<void> {
   return async (page) => {
     let turn = 0;

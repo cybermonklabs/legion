@@ -165,7 +165,7 @@ async function sustained(browser: Browser, tabs: number): Promise<void> {
       serverSpanMs,
       measurementServerStarts: serverStarts.length,
     });
-    // Keep this first: the base writes neither purpose nor started_at, and must fail UNKNOWN,
+    // Keep this first: a log whose lines write neither purpose nor started_at must fail UNKNOWN,
     // not accidentally pass by measuring no attributed starts or fail on a later identity check.
     expect(bound.verdict, `${bound.verdict}: ${JSON.stringify(bound)}`).toBe("PASS");
     expect(bound.maximum).toBeLessThanOrEqual(120);
