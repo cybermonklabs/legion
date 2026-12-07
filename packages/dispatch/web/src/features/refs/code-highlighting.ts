@@ -118,14 +118,12 @@ export function drawCodeHighlights(root: HTMLElement): () => void {
           return;
         const colored = source.cloneNode(true) as HTMLElement;
         // Proof's block serializer draws pre with one code child; previews draw code alone.
-        const coloredCode = source === code ? colored : (colored.firstElementChild as HTMLElement);
-        colorCode(coloredCode, tokens);
+        colorCode(source === code ? colored : (colored.firstElementChild as HTMLElement), tokens);
         drawnSources.set(colored, source);
         // A wide block is a Tab stop: a reader on it stays there once its colours arrive.
-        const focused = source.ownerDocument.activeElement;
-        const heldFocus = source.contains(focused);
+        const heldFocus = source.contains(source.ownerDocument.activeElement);
         source.replaceWith(colored);
-        if (heldFocus) (focused === code ? coloredCode : colored).focus({ preventScroll: true });
+        if (heldFocus) colored.focus({ preventScroll: true });
       })
     );
   }

@@ -65,6 +65,16 @@ function body(...texts: string[]): HTMLElement {
   return root;
 }
 
+function preview(...texts: string[]): HTMLElement {
+  const root = document.createElement("div");
+  for (const text of texts) {
+    const code = root.appendChild(document.createElement("code"));
+    code.dataset.language = "js";
+    code.textContent = text;
+  }
+  return root;
+}
+
 const tokensFor = (text: string): CodeToken[] => [
   { from: 0, to: text.length, style: "--code-light:#123456;--code-dark:#abcdef" },
 ];
@@ -214,54 +224,34 @@ test("unknown languages never create a worker and valid plain output is cached",
   cancelCached();
 });
 
-test("a focused code block keeps the focus once its colours arrive", () => {
-  const root = body("wide");
-  const source = root.firstElementChild as HTMLElement;
-  source.tabIndex = 0;
-  document.body.append(root);
-  const cancel = drawCodeHighlights(root);
-  try {
-    source.focus();
-    expect(document.activeElement).toBe(source);
-    const worker = FakeWorker.created[0];
-    worker.reply({ ready: true });
-    succeed(worker, 0);
-    const focused = document.activeElement as HTMLElement;
-    expect(focused).not.toBe(document.body);
-    expect(focused).not.toBe(source);
-    expect(focused.tagName).toBe("PRE");
-    expect(root.contains(focused)).toBe(true);
-    expect(colours(focused)).toEqual(["wide"]);
-  } finally {
-    cancel();
-    root.remove();
-  }
-});
-
-test("a focused compact-preview code keeps the focus once its colours arrive", () => {
-  const root = document.createElement("div");
-  const source = root.appendChild(document.createElement("code"));
-  source.dataset.language = "js";
-  source.textContent = "inline";
-  source.tabIndex = 0;
-  document.body.append(root);
-  const cancel = drawCodeHighlights(root);
-  try {
-    source.focus();
-    expect(document.activeElement).toBe(source);
-    const worker = FakeWorker.created[0];
-    worker.reply({ ready: true });
-    succeed(worker, 0);
-    const focused = document.activeElement as HTMLElement;
-    expect(focused).not.toBe(source);
-    expect(focused.tagName).toBe("CODE");
-    expect(root.contains(focused)).toBe(true);
-    expect(colours(focused)).toEqual(["inline"]);
-  } finally {
-    cancel();
-    root.remove();
-  }
-});
+for (const [kind, build, tag] of [
+  ["code block", body, "PRE"],
+  ["compact-preview code", preview, "CODE"],
+] as const) {
+  test(`a focused ${kind} keeps the focus once its colours arrive`, () => {
+    const root = build("focused");
+    const source = root.firstElementChild as HTMLElement;
+    source.tabIndex = 0;
+    document.body.append(root);
+    const cancel = drawCodeHighlights(root);
+    try {
+      source.focus();
+      expect(document.activeElement).toBe(source);
+      const worker = FakeWorker.created[0];
+      worker.reply({ ready: true });
+      succeed(worker, 0);
+      const focused = document.activeElement as HTMLElement;
+      expect(focused).not.toBe(document.body);
+      expect(focused).not.toBe(source);
+      expect(focused.tagName).toBe(tag);
+      expect(root.contains(focused)).toBe(true);
+      expect(colours(focused)).toEqual(["focused"]);
+    } finally {
+      cancel();
+      root.remove();
+    }
+  });
+}
 
 test("colouring a code block leaves the focus on a control outside it", () => {
   const root = body("beside");
