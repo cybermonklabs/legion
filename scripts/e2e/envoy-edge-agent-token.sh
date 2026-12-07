@@ -761,8 +761,12 @@ else
   mkfifo "$claude_home/stdin"
   exec {claude_fd}<>"$claude_home/stdin"
   scenario_fds+=("$claude_fd")
+  # legion claude-bridge titles a fresh session from LEGION_ROLE and LEGION_ISSUE and refuses to
+  # start without them (packages/daemon/internal/claudebridge/config.go); they name no Envoy or
+  # Dispatch setting, so the host's Envoy is still the docs block's alone.
   (close_held_fifos && cd "$claude_home/cwd" && isolated PATH="$PATH" HOME="$claude_home/home" TMPDIR="$claude_tmp" \
     CLAUDE_CONFIG_DIR="$claude_home/config" CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1 CLAUDE_CODE_DISABLE_CRON=1 \
+    LEGION_ROLE=implementer LEGION_ISSUE=EAT-1 \
     ANTHROPIC_BASE_URL="$model_base_url" ANTHROPIC_API_KEY="$(<"$work/model-key")" -- \
     setsid "$work/bin/legion" claude-bridge -- "$claude_bin" -p --input-format stream-json \
     --output-format stream-json --verbose --replay-user-messages --permission-mode bypassPermissions \
