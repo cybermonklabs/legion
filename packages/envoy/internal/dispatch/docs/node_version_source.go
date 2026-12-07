@@ -15,17 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
-// historyRule is the rule a source view's identities follow: the parse of a stored version's
-// own bytes that pmdoc.VersionSource makes, and the paths it gives the version's blocks. It opens
-// every projection-only identity (LegacySourceBlock.ID). packages/contracts spells it once
-// (HISTORY_IDENTITY_RULE), for this factory and for the schema a client reads the identities with.
-const historyRule = contracts.HistoryIdentityRule
-
-// historyBlockIDPrefix opens every block id historyRule chooses, for a block that has no saved id:
-// the block's path follows it (LegacySourceBlock.BlockID). packages/contracts spells it once
-// (HISTORY_BLOCK_ID_PREFIX).
-const historyBlockIDPrefix = contracts.HistoryBlockIDPrefix
-
 // LegacyVersion is a stored document version a source view is built from (BuildLegacySourceView).
 type LegacyVersion struct {
 	// ArtifactID is the document's id.
@@ -68,15 +57,15 @@ type LegacySourceView struct {
 //
 // A block whose saved id - the id its markdown names, or one recovered for it - names it alone
 // has that id as its BlockID and the store's address of that id as its ID (refs.BlockAddress).
-// Every other block has a projection-only ID: historyRule, ":", the document's UUID in lower case,
-// ":", the version's number, ":p" and the block's path, which holds no `#`, while every store
-// address holds one, so it names no block of the store and fails every lookup of one. Such a block
-// that has no saved id has as its BlockID the first of historyBlockIDPrefix and its path, then
-// that text followed by "-c1", "-c2" and so on, that no saved id of the version and no block
-// before it in document order holds. A saved id that names two or more blocks of the version
-// (Repeated) stays each one's BlockID, as the version wrote it, and none of them takes the store's
-// address: which of them a reference to that id meant is not recorded, so none is the block the
-// id addresses.
+// Every other block has a projection-only ID: contracts.HistoryIdentityRule, ":", the document's
+// UUID in lower case, ":", the version's number, ":p" and the block's path, which holds no `#`,
+// while every store address holds one, so it names no block of the store and fails every lookup of
+// one. Such a block that has no saved id has as its BlockID the first of
+// contracts.HistoryBlockIDPrefix and its path, then that text followed by "-c1", "-c2" and so on,
+// that no saved id of the version and no block before it in document order holds. A saved id that
+// names two or more blocks of the version (Repeated) stays each one's BlockID, as the version wrote
+// it, and none of them takes the store's address: which of them a reference to that id meant is
+// not recorded, so none is the block the id addresses.
 type LegacySourceBlock struct {
 	pmdoc.SourceBlock
 	ID       string
@@ -113,13 +102,13 @@ func BuildLegacySourceView(version LegacyVersion) (LegacySourceView, error) {
 			held[id]++
 		}
 	}
-	projection := historyRule + ":" + artifact + ":" + strconv.Itoa(version.Number) + ":p"
+	projection := contracts.HistoryIdentityRule + ":" + artifact + ":" + strconv.Itoa(version.Number) + ":p"
 	view := LegacySourceView{ArtifactID: artifact, Number: version.Number, Markdown: version.Markdown, Blocks: make([]LegacySourceBlock, len(listed))}
 	for index, block := range listed {
 		identity := LegacySourceBlock{SourceBlock: block, ID: projection + block.Path, BlockID: saved[index]}
 		switch {
 		case identity.BlockID == "":
-			identity.BlockID = freeBlockID(historyBlockIDPrefix+block.Path, held)
+			identity.BlockID = freeBlockID(contracts.HistoryBlockIDPrefix+block.Path, held)
 		case held[identity.BlockID] > 1:
 			identity.Repeated = true
 		default:

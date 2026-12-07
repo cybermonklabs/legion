@@ -4,40 +4,39 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
+	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // Fixture documents A1 to A10 and their stored bytes. Their UUIDs and literals are fixed, so the
-// identities the tests below expect are literal values, never ones this package computes.
-// pmdoctest holds the ones the tests of another package read too: A1, its ref key and its bytes,
-// which pmdoc's identity tests and api's inventory of the historical tree read; A2 and A10, which
-// api's inventory reads; and the collision and repeated-id documents, their ref keys and their
-// bytes, which pmdoc's identity tests read.
+// identities the tests below expect are literal values, never ones this package computes. The ones
+// the tests of another package read too are docstest's.
 const (
-	historyA1       = pmdoctest.HistoryA1
-	historyA1RefKey = pmdoctest.HistoryA1RefKey
-	historyA2       = pmdoctest.HistoryA2
+	historyA1       = docstest.HistoryA1
+	historyA1RefKey = docstest.HistoryA1RefKey
+	historyA2       = docstest.HistoryA2
 	historyA9       = "80720000-0000-4000-8000-000000000009"
 	// historyA10 is the document whose first version stores no bytes at all.
-	historyA10 = pmdoctest.HistoryA10
+	historyA10 = docstest.HistoryA10
 
-	historyA1Markdown  = pmdoctest.HistoryA1Markdown
+	historyA1Markdown  = docstest.HistoryA1Markdown
 	historyA2Markdown  = ":::plan_task{#t1 steps=\"implementer reviewer\" owner=\"ops\" merges=\"true\"}\nCafé 🧪 ship.\n:::\n\n:::plan_task{#t2 parent=\"dispatch://HIST-2/artifact/plan-md#b-t1\" needs=\"dispatch://HIST-2/artifact/plan-md#b-t1\"}\nCheck.\n:::\n"
 	historyA9Markdown  = ":::plan_task{#t9}\nConverted task.\n:::\n"
-	historyCollisions  = pmdoctest.HistoryCollisions
-	historyRepeatedIDs = pmdoctest.HistoryRepeatedIDs
+	historyCollisions  = docstest.HistoryCollisions
+	historyRepeatedIDs = docstest.HistoryRepeatedIDs
 
-	historyCollisionsDocument  = pmdoctest.HistoryCollisionsDocument
-	historyCollisionsRefKey    = pmdoctest.HistoryCollisionsRefKey
-	historyRepeatedIDsDocument = pmdoctest.HistoryRepeatedIDsDocument
-	historyRepeatedIDsRefKey   = pmdoctest.HistoryRepeatedIDsRefKey
+	historyCollisionsDocument  = docstest.HistoryCollisionsDocument
+	historyCollisionsRefKey    = docstest.HistoryCollisionsRefKey
+	historyRepeatedIDsDocument = docstest.HistoryRepeatedIDsDocument
+	historyRepeatedIDsRefKey   = docstest.HistoryRepeatedIDsRefKey
 )
 
 // historyA1ID and historyA2ID are documents A1 and A2 as a LegacyVersion names them.
@@ -50,14 +49,18 @@ type legacyIdentity struct {
 	repeated               bool
 }
 
+// historyProjectionID is a whole projection-only identity, as the contract of the issue tree at a
+// stored version reads one (contracts.HistoryProjectionIDPattern).
+var historyProjectionID = regexp.MustCompile(contracts.HistoryProjectionIDPattern)
+
 // legacyIdentities is each block of view as a legacyIdentity, in the view's order. It also fails
 // t for a block whose id is neither a store address, which holds `#`, nor a projection-only
-// identity, which opens with the rule's name and holds none.
+// identity the contract reads, which holds none.
 func legacyIdentities(t *testing.T, view LegacySourceView) []legacyIdentity {
 	t.Helper()
 	identities := make([]legacyIdentity, len(view.Blocks))
 	for index, block := range view.Blocks {
-		projected := strings.HasPrefix(block.ID, "history:v1:")
+		projected := historyProjectionID.MatchString(block.ID)
 		if projected == strings.Contains(block.ID, "#") {
 			t.Errorf("block %s has the id %q, which is neither a store address nor a projection-only identity", block.Path, block.ID)
 		}

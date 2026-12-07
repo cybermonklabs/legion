@@ -6,29 +6,25 @@ import { ASK_URGENCIES, NODE_VISIBILITIES } from "./dispatch-tools";
 /**
  * The issue tree of one view at a stored version of the view's document, as
  * `GET /api/v1/issues/{key}/tree?view=<view>&v=<n>` is to answer it: the historical tree
- * contract. No server answers it yet; this module and `dispatch-api-history-absent.ts` are its one
- * definition, and Go's `model.HistoricalIssueTreeRead` and the api package's inventory of its
- * members (`historicalTreeShapes`) are held to it through the fixtures
- * `TestHistoricalTreeFieldInventory` writes into `fixtures/historical-tree/`.
+ * contract. This module and `dispatch-api-history-absent.ts` are its one definition. `bun run
+ * gen:go` writes its constants and its inventory of the answer's members into Go, and
+ * `TestHistoricalTreeFieldInventory` holds Go's `model.HistoricalIssueTreeRead` to that inventory
+ * and writes the Go encoding of five example answers into `fixtures/historical-tree/`.
  *
- * Such an answer leaves out each member the version's records cannot give and names it, by its
- * concrete RFC 6901 pointer, in `Dispatch-As-Of-Absent` (`DISPATCH_AS_OF_ABSENT_HEADER`): a
- * pointer such as `/nodes/2/rank`, never one with `*`. A member that does not apply to its object
- * is left out and named nowhere. `null`, `false`, `0`, `""` and `[]` keep their meaning of a known
- * value. So the body alone says what the answer holds, and the body with its pointers says what
- * the version does not record: `HistoricalIssueTreeAnswerSchema` reads the two together. The
- * deployed default schemas (`AnchorSchema`, `CommentSchema`, `ActorSchema` and the event payloads)
- * are not widened for it; every object here is its own strict object.
+ * The answer leaves out a member only as its class lets it (`HISTORICAL_TREE_MEMBER_CLASSES`),
+ * and names in `Dispatch-As-Of-Absent` (`DISPATCH_AS_OF_ABSENT_HEADER`) each member the version
+ * does not record, so a reader reads the body with its pointers
+ * (`HistoricalIssueTreeAnswerSchema`). The deployed default schemas (`AnchorSchema`,
+ * `CommentSchema`, `ActorSchema` and the event payloads) are not widened for it; every object
+ * here is its own strict object.
  */
 
 /** The rule every projection-only identity of a stored version's block follows, and the text that
- *  opens one: the identity of a block whose saved id does not name it alone. The Go factory
- *  (`docs.BuildLegacySourceView`) reads it as `contracts.HistoryIdentityRule`. */
+ *  opens one: the identity of a block whose saved id does not name it alone. */
 export const HISTORY_IDENTITY_RULE = "history:v1";
 
 /** What the block id opens with that the rule chooses for a block whose version saved none: the
- *  block's path follows it, then `-c1`, `-c2` and so on where the version holds that id already.
- *  Go reads it as `contracts.HistoryBlockIDPrefix`. */
+ *  block's path follows it, then `-c1`, `-c2` and so on where the version holds that id already. */
 export const HISTORY_BLOCK_ID_PREFIX = "history-v1-p";
 
 const UUID_TEXT = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
@@ -37,7 +33,7 @@ const PATH_TEXT = "(?:0|[1-9][0-9]*)(?:\\.(?:0|[1-9][0-9]*))*";
 /** A whole projection-only identity: the rule, the document's UUID in lower case, the version's
  *  number, and `p` with the block's path in the version's whole parse, decimal indexes joined by
  *  dots. It holds no `#`, which every store address of a block holds, so it names no node a write
- *  can reach. Go compiles it as `contracts.HistoryProjectionIDPattern`. */
+ *  can reach. */
 export const HISTORY_PROJECTION_ID_PATTERN = new RegExp(
   `^${HISTORY_IDENTITY_RULE}:${UUID_TEXT}:[1-9][0-9]*:p${PATH_TEXT}$`
 );
@@ -66,9 +62,14 @@ export const HISTORICAL_TREE_REASONS = [
   "relation_history",
 ] as const;
 
-/** What an answer may do with a member: always write it; leave it out and name it where the
- *  version does not record it; leave it out, named nowhere, where it does not apply; either of the
- *  two; or never carry it, a member of a reused Go type that the contract does not hold. */
+/** What an answer does with a member of an object, by the member's class. A `required` member is
+ *  always written. An `unknown` one is written where the version records it, and otherwise left
+ *  out and named in `Dispatch-As-Of-Absent` by its concrete RFC 6901 pointer, such as
+ *  `/nodes/2/rank`, never one with `*`. An `inapplicable` one is never unknown: it is left out,
+ *  and named nowhere, where it does not apply. An `unknown_or_inapplicable` one may be either;
+ *  where its object shows which, it takes that class there. An `excluded` one is a member of a
+ *  reused Go type that the contract never carries. `null`, `false`, `0`, `""` and `[]` are values
+ *  the version records, never a member left out. */
 export const HISTORICAL_TREE_MEMBER_CLASSES = [
   "required",
   "unknown",
@@ -164,10 +165,6 @@ export const HistoricalTreeDocumentsSchema = z
     verification: z.string().nullable().optional(),
     plan: z.string().nullable().optional(),
   })
-  .readonly();
-
-export const HistoricalTreeDocumentNodeSchema = z
-  .strictObject({ artifact_id: z.string(), slug: z.string(), block_count: count.optional() })
   .readonly();
 
 export const HistoricalTreeEndSchema = z
@@ -560,7 +557,6 @@ export const HistoricalIssueTreeReadSchema = z
     view_of: z.string().nullable().optional(),
     documents: HistoricalTreeDocumentsSchema.nullable().optional(),
     nodes: z.array(HistoricalTreeNodeSchema).readonly(),
-    document_nodes: z.array(HistoricalTreeDocumentNodeSchema).readonly().optional(),
     tuples: z.array(HistoricalTreeTupleSchema).readonly().optional(),
     cursor: z.string().nullable(),
     remaining: sequence.optional(),

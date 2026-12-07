@@ -8,17 +8,13 @@ import (
 
 // HistoricalIssueTreeRead is the issue tree of one view at a stored version of the view's
 // document, as `GET /api/v1/issues/{key}/tree?view=<view>&v=<n>` is to answer it: the historical
-// tree contract, which packages/contracts/src/dispatch-api-history.ts defines. No route answers it
-// yet: the tree route serves it in a later change, and this build defines its shape alone.
+// tree contract, which packages/contracts/src/dispatch-api-history.ts defines.
 //
 // It is written in full and then each member the version's records cannot give is taken out of
 // the encoded answer (asof.OmitAbsent) and named, by its concrete RFC 6901 pointer, in
 // Dispatch-As-Of-Absent (contracts.DispatchAsOfAbsentHeader): `/nodes/2/rank`, never a pointer
-// with `*`. A member that does not apply to its object is left out and named nowhere. null, false,
-// 0, "" and [] keep their meaning of a known value, never an unknown one. The api package's
-// historicalTreeShapes says, for every member of every object below, whether it is always there,
-// may be unknown, may not apply, may be either, or is excluded, a member of a reused Go type that
-// the contract never carries, and why.
+// with `*`. Each member of every object below has one of the classes HISTORICAL_TREE_MEMBER_CLASSES
+// in packages/contracts defines (contracts.HistoricalTreeMember*).
 //
 // Issue is the issue read, View its view and Version the version of the view's document the
 // answer reads, never today's. Converted and Tree are false and null for a version read before its
@@ -26,27 +22,26 @@ import (
 // every such answer carries it, and no answer of the head does. ViewOf is the ancestor the issue
 // is a view of, null where it is none. Documents is the issue's role documents at the version.
 // Nodes is the version's parsed blocks and the records its membership rules admit, never a block
-// left out and never a candidate they cannot decide. DocumentNodes does not apply to an answer of
-// a view. Tuples is every relation between two returned nodes. Cursor is where the next page
-// starts, null on the last. Remaining is the exact count of nodes after the page, beside a cursor
-// only, and unknown where the membership is incomplete. CommentsBefore is the position of the
-// oldest comment of the page where older admitted comments remain, `<made_at>,<id>`, and null
-// only where the comments are complete and none remains.
+// left out and never a candidate they cannot decide. Tuples is every relation between two
+// returned nodes. Cursor is where the next page starts, null on the last. Remaining is the exact
+// count of nodes after the page, beside a cursor only, and unknown where the membership is
+// incomplete. CommentsBefore is the position of the oldest comment of the page where older
+// admitted comments remain, `<made_at>,<id>`, and null only where the comments are complete and
+// none remains.
 type HistoricalIssueTreeRead struct {
-	Issue          string                       `json:"issue"`
-	View           string                       `json:"view"`
-	Version        int                          `json:"version"`
-	Converted      bool                         `json:"converted"`
-	Tree           *string                      `json:"tree"`
-	History        HistoricalTreeHistory        `json:"history"`
-	ViewOf         *string                      `json:"view_of"`
-	Documents      *HistoricalTreeDocuments     `json:"documents"`
-	Nodes          []HistoricalTreeNode         `json:"nodes"`
-	DocumentNodes  []HistoricalTreeDocumentNode `json:"document_nodes,omitzero"`
-	Tuples         []HistoricalTreeTuple        `json:"tuples"`
-	Cursor         *string                      `json:"cursor"`
-	Remaining      *int                         `json:"remaining,omitempty"`
-	CommentsBefore *string                      `json:"comments_before"`
+	Issue          string                   `json:"issue"`
+	View           string                   `json:"view"`
+	Version        int                      `json:"version"`
+	Converted      bool                     `json:"converted"`
+	Tree           *string                  `json:"tree"`
+	History        HistoricalTreeHistory    `json:"history"`
+	ViewOf         *string                  `json:"view_of"`
+	Documents      *HistoricalTreeDocuments `json:"documents"`
+	Nodes          []HistoricalTreeNode     `json:"nodes"`
+	Tuples         []HistoricalTreeTuple    `json:"tuples"`
+	Cursor         *string                  `json:"cursor"`
+	Remaining      *int                     `json:"remaining,omitempty"`
+	CommentsBefore *string                  `json:"comments_before"`
 }
 
 // HistoricalTreeHistory is what an answer at a version says the version records, each member one
@@ -82,14 +77,6 @@ type HistoricalTreeDocuments struct {
 	Spec         *string `json:"spec"`
 	Verification *string `json:"verification"`
 	Plan         *string `json:"plan"`
-}
-
-// HistoricalTreeDocumentNode is one document of the read with no view: its id, its slug and the
-// number of blocks its pinned version holds.
-type HistoricalTreeDocumentNode struct {
-	ArtifactID string `json:"artifact_id"`
-	Slug       string `json:"slug"`
-	BlockCount int    `json:"block_count"`
 }
 
 // HistoricalTreeTuple is one relation between two returned nodes, each end named by its store
@@ -280,19 +267,14 @@ func (a HistoricalTreeAnchor) MarshalJSON() ([]byte, error) {
 }
 
 // HistoricalTreeDocumentAnchor is an anchor on a document's text as the comment stored it,
-// pinned to a version: the six members of the default anchor (Anchor), and beside them the
-// zero-based occurrence of its quote in the plain words of the node the comment stands under,
-// where the version's saved mark gives it, and, for an orphaned anchor, the node of the nearest
-// typed block that held its block. The default anchor of every other read never carries the two.
+// pinned to a version: the default anchor (Anchor), and beside it the zero-based occurrence of
+// its quote in the plain words of the node the comment stands under, where the version's saved
+// mark gives it, and, for an orphaned anchor, the node of the nearest typed block that held its
+// block. The default anchor of every other read never carries the two.
 type HistoricalTreeDocumentAnchor struct {
-	ArtifactID      string  `json:"artifact_id"`
-	BlockID         *string `json:"block_id"`
-	MarkID          string  `json:"mark_id"`
-	Version         int     `json:"version"`
-	Quote           string  `json:"quote"`
-	Orphaned        bool    `json:"orphaned"`
-	Occurrence      *int    `json:"occurrence,omitempty"`
-	ContainerNodeID string  `json:"container_node_id,omitempty"`
+	Anchor
+	Occurrence      *int   `json:"occurrence,omitempty"`
+	ContainerNodeID string `json:"container_node_id,omitempty"`
 }
 
 // HistoricalTreeNodeAnchor is an anchor on a node's text: the node, its quote, the occurrence of

@@ -24,7 +24,6 @@ import {
   HistoricalTreeDecisionLinkSchema,
   HistoricalTreeDecisionSchema,
   HistoricalTreeDocumentAnchorSchema,
-  HistoricalTreeDocumentNodeSchema,
   HistoricalTreeDocumentSchema,
   HistoricalTreeDocumentsSchema,
   HistoricalTreeEndSchema,
@@ -50,8 +49,8 @@ import {
  * The issue tree's answer at a stored version, read the way a client must read it: its body and
  * its `Dispatch-As-Of-Absent` pointers together (`HistoricalIssueTreeAnswerSchema`). The answers
  * are the Go types' own encoding, which `TestHistoricalTreeFieldInventory` in
- * `packages/envoy/internal/dispatch/api` writes into `fixtures/historical-tree/` with `-update`,
- * beside the Go inventory of the answer's members; each row changes one member of one of them.
+ * `packages/envoy/internal/dispatch/api` writes into `fixtures/historical-tree/` with `-update`;
+ * each row changes one member of one of them.
  */
 
 const FIXTURES = path.join(import.meta.dir, "../fixtures/historical-tree");
@@ -59,8 +58,6 @@ const FIXTURES = path.join(import.meta.dir, "../fixtures/historical-tree");
 type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
 type JsonObject = { [key: string]: Json };
 type Answer = { body: JsonObject; absent: string[] };
-type WrittenMember = { class: string; shape?: string; list?: boolean };
-type WrittenShape = { members?: Record<string, WrittenMember>; arms?: string[] };
 
 /** Each fixture's text by its name, read from its file the first time a row asks for it. */
 const fixtureTexts = new Map<string, string>();
@@ -108,12 +105,26 @@ function outside(absent: readonly string[], pointer: string): string[] {
   return absent.filter((held) => held !== pointer && !held.startsWith(`${pointer}/`));
 }
 
-/** Leaves out of body the member pointer names, where body holds it. */
-function leaveOut(body: JsonObject, pointer: string): void {
+/** The object that holds the member pointer names, below body, and the member's name. */
+function holder(body: JsonObject, pointer: string): [JsonObject, string] {
   const tokens = pointer.slice(1).split("/");
   const steps = tokens.map((token) => (/^[0-9]+$/.test(token) ? Number(token) : token));
   const member = String(steps.pop());
-  delete at(body, ...steps)[member];
+  return [at(body, ...steps), member];
+}
+
+/** The value of the member pointer names, below body. */
+function valueAt(body: JsonObject, pointer: string): Json {
+  const [object, member] = holder(body, pointer);
+  const value = object[member];
+  if (value === undefined) throw new Error(`${pointer} names no member the body holds`);
+  return value;
+}
+
+/** Leaves out of body the member pointer names, where body holds it. */
+function leaveOut(body: JsonObject, pointer: string): void {
+  const [object, member] = holder(body, pointer);
+  delete object[member];
 }
 
 /** One member of a fixture answer, by its pointer, and the change a row makes to the answer
@@ -122,6 +133,12 @@ type MemberRow = {
   readonly name: string;
   readonly pointer: string;
   readonly change?: (candidate: Answer) => void;
+};
+
+/** A member of a fixture answer where it does not apply, and a value the answer may not hold
+ *  there: the one another member holds (`from`, its pointer), or a value of its own. */
+type InapplicableRow = MemberRow & {
+  readonly held: { readonly from: string } | { readonly value: Json };
 };
 
 /** The members a schema declares: an object's, every form's of a union. It reads the definition
@@ -149,7 +166,6 @@ const SHAPE_SCHEMAS: Readonly<Record<string, unknown>> = {
   HistoricalTreeHistory: HistoricalTreeHistorySchema,
   HistoricalTreeIncomplete: HistoricalTreeIncompleteSchema,
   HistoricalTreeDocuments: HistoricalTreeDocumentsSchema,
-  HistoricalTreeDocumentNode: HistoricalTreeDocumentNodeSchema,
   HistoricalTreeTuple: HistoricalTreeTupleSchema,
   HistoricalTreeEnd: HistoricalTreeEndSchema,
   HistoricalTreeNode: HistoricalTreeNodeSchema,
@@ -182,32 +198,17 @@ const SHAPE_SCHEMAS: Readonly<Record<string, unknown>> = {
 const ANSWERS = ["a1-spec-v1", "a8-spec-v2-page-1", "a9-plan-v1-file", "a10-spec-v1-missing"];
 
 describe("HistoricalTreeAbsentMembers", () => {
-  test("the inventory is the Go types', and each schema declares its members", () => {
-    const written: Readonly<Record<string, WrittenShape>> = JSON.parse(
-      readFileSync(path.join(FIXTURES, "fields.json"), "utf8")
-    );
+  test("each schema declares the members the inventory gives its object", () => {
     const shapes: Readonly<Record<string, HistoricalTreeShapeRule>> = HISTORICAL_TREE_SHAPES;
-    expect(Object.keys(shapes).sort()).toEqual(Object.keys(written).sort());
-    const read = (member: WrittenMember) => ({
-      class: member.class,
-      shape: member.shape,
-      list: member.list === true,
-    });
+    const objects = Object.keys(shapes).filter((name) => "members" in (shapes[name] ?? {}));
+    expect(objects.sort()).toEqual(Object.keys(SHAPE_SCHEMAS).sort());
     for (const [name, rule] of Object.entries(shapes)) {
-      if ("arms" in rule) {
-        expect(written[name]).toEqual({ arms: [...rule.arms] });
-        continue;
-      }
-      const members = Object.entries(rule.members).map(([member, held]) => [member, read(held)]);
-      const go = Object.entries(written[name]?.members ?? {}).map(([member, held]) => [
-        member,
-        read(held),
-      ]);
-      expect(Object.fromEntries(members)).toEqual(Object.fromEntries(go));
+      if (!("members" in rule)) continue;
       const carried = Object.entries(rule.members)
         .filter(([, held]) => held.class !== "excluded")
         .map(([member]) => member);
-      expect([...keysOf(SHAPE_SCHEMAS[name])].sort()).toEqual(carried.sort());
+      const declared = [...keysOf(SHAPE_SCHEMAS[name])];
+      expect({ name, declared: declared.sort() }).toEqual({ name, declared: carried.sort() });
     }
   });
 
@@ -369,36 +370,47 @@ describe("HistoricalTreeAbsentMembers", () => {
     }
   });
 
-  test("a member that does not apply where it stands is left out and named nowhere", () => {
+  test("a member where it does not apply is left out, named nowhere, and never held", () => {
     const pin = "/nodes/0/decision/links/0/to/pin";
     const changed = (candidate: Answer) => {
       at(candidate.body, "nodes", 0, "decision", "links", 0, "to", "pin").state = "changed";
       candidate.absent = without(candidate.absent, `${pin}/state`);
     };
-    const rows: readonly MemberRow[] = [
-      { name: "every-shape", pointer: "/document_nodes" },
-      { name: "every-shape", pointer: "/nodes/4/checks" },
-      { name: "every-shape", pointer: "/nodes/0/ask" },
-      { name: "every-shape", pointer: "/nodes/2/decision" },
-      { name: "every-shape", pointer: "/nodes/2/ask/answer_tree" },
-      { name: "every-shape", pointer: "/nodes/0/plan" },
-      { name: "every-shape", pointer: "/nodes/5/plan/start" },
-      { name: "every-shape", pointer: "/nodes/6/plan/start/done" },
-      { name: "every-shape", pointer: "/nodes/5/plan/needs/0/half" },
-      { name: "a1-spec-v1", pointer: "/nodes/3/anchor/container_node_id" },
-      { name: "every-shape", pointer: "/nodes/7/anchor/occurrence" },
-      { name: "every-shape", pointer: "/nodes/0/edited_at" },
-      { name: "every-shape", pointer: "/nodes/1/deleted_by" },
-      { name: "every-shape", pointer: "/nodes/1/document" },
-      { name: "every-shape", pointer: "/nodes/0/title" },
-      { name: "every-shape", pointer: "/nodes/1/anchor" },
-      { name: "every-shape", pointer: "/nodes/0/block_anchor" },
-      { name: "every-shape", pointer: "/nodes/1/result" },
-      { name: "every-shape", pointer: "/nodes/0/check" },
-      { name: "every-shape", pointer: "/nodes/0/decision/links/0/to/deleted_at" },
-      { name: "every-shape", pointer: `${pin}/removed_version`, change: changed },
+    const shapes = "every-shape";
+    const rows: readonly InapplicableRow[] = [
+      { name: "a9-plan-v1-file", pointer: "/remaining", held: { value: 1 } },
+      { name: shapes, pointer: "/nodes/0/view_of", held: { value: "HIST-1" } },
+      { name: shapes, pointer: "/nodes/4/checks", held: { value: 2 } },
+      { name: shapes, pointer: "/nodes/0/ask", held: { from: "/nodes/2/ask" } },
+      { name: shapes, pointer: "/nodes/2/decision", held: { from: "/nodes/1/decision" } },
+      { name: shapes, pointer: "/nodes/4/decision", held: { from: "/nodes/0/decision" } },
+      { name: shapes, pointer: "/nodes/2/ask/answer_tree", held: { value: { type: "doc" } } },
+      { name: shapes, pointer: "/nodes/0/plan", held: { from: "/nodes/5/plan" } },
+      { name: shapes, pointer: "/nodes/5/plan/start", held: { from: "/nodes/6/plan/start" } },
+      { name: shapes, pointer: "/nodes/6/plan/start/done", held: { from: "/nodes/6/plan/done" } },
+      { name: shapes, pointer: "/nodes/5/plan/needs/0/half", held: { value: "done" } },
+      {
+        name: "a1-spec-v1",
+        pointer: "/nodes/3/anchor/container_node_id",
+        held: { value: "HIST-1/spec#r-one" },
+      },
+      { name: shapes, pointer: "/nodes/7/anchor/occurrence", held: { value: 0 } },
+      { name: shapes, pointer: "/nodes/0/edited_at", held: { from: "/nodes/7/edited_at" } },
+      { name: shapes, pointer: "/nodes/1/deleted_by", held: { from: "/nodes/8/deleted_by" } },
+      { name: shapes, pointer: "/nodes/1/document", held: { from: "/nodes/0/document" } },
+      { name: shapes, pointer: "/nodes/0/title", held: { from: "/nodes/9/title" } },
+      { name: shapes, pointer: "/nodes/1/anchor", held: { from: "/nodes/8/anchor" } },
+      { name: shapes, pointer: "/nodes/0/block_anchor", held: { from: "/nodes/1/block_anchor" } },
+      { name: shapes, pointer: "/nodes/1/result", held: { from: "/nodes/3/result" } },
+      { name: shapes, pointer: "/nodes/0/check", held: { from: "/nodes/4/check" } },
+      {
+        name: shapes,
+        pointer: "/nodes/0/decision/links/0/to/deleted_at",
+        held: { from: "/nodes/8/deleted_at" },
+      },
+      { name: shapes, pointer: `${pin}/removed_version`, change: changed, held: { value: 2 } },
     ];
-    for (const { name, pointer, change } of rows) {
+    for (const { name, pointer, change, held } of rows) {
       const candidate = answer(name);
       change?.(candidate);
       expect({ pointer, unnamed: problems(candidate) }).toEqual({ pointer, unnamed: [] });
@@ -406,6 +418,12 @@ describe("HistoricalTreeAbsentMembers", () => {
       expect({ pointer, named }).toEqual({
         pointer,
         named: [`${pointer} names a member that is never unknown here`],
+      });
+      const [object, member] = holder(candidate.body, pointer);
+      object[member] = "value" in held ? held.value : valueAt(candidate.body, held.from);
+      expect({ pointer, held: problems(candidate) }).toEqual({
+        pointer,
+        held: expect.arrayContaining([`${pointer} is held where it does not apply`]),
       });
     }
   });
@@ -525,15 +543,6 @@ describe("HistoricalTreeAbsentMembers", () => {
     const declined = answer("every-shape");
     at(declined.body, "nodes", 2, "ask").answer_tree = { type: "doc" };
     expect(problems(declined)).toContain("answer_tree stands beside an answer's words alone");
-    const documents = answer("a1-spec-v1");
-    documents.body.document_nodes = [
-      { artifact_id: "80720000-0000-4000-8000-000000000001", slug: "spec" },
-    ];
-    expect(problems(documents)).toContain(
-      "/document_nodes/0/block_count is left out and not named"
-    );
-    const counted = [...documents.absent, "/document_nodes/0/block_count"];
-    expect(problems({ ...documents, absent: counted })).toEqual([]);
     const issue = answer("every-shape");
     expect(problems({ ...issue, absent: without(issue.absent, "/nodes/6/view_of") })).toContain(
       "/nodes/6/view_of is left out and not named"

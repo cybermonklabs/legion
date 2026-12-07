@@ -11,12 +11,14 @@ import {
  * reader holds an answer's `Dispatch-As-Of-Absent` pointers to its body.
  */
 
-/** One member of an object of the answer: its class, and the shape of the object it holds, or of
- *  each element of the list it holds. */
+/** One member of an object of the answer: its class, the shape of the object it holds, or of
+ *  each element of the list it holds, and the reason the version's records may not give it, or
+ *  the contract never carries it. */
 export type HistoricalTreeMemberRule = {
   readonly class: HistoricalTreeMemberClass;
   readonly shape?: string;
   readonly list?: true;
+  readonly reason?: string;
 };
 
 /** One object of the answer, by the name of the Go type that writes it: its members, or, for an
@@ -25,11 +27,93 @@ export type HistoricalTreeShapeRule =
   | { readonly members: Readonly<Record<string, HistoricalTreeMemberRule>> }
   | { readonly arms: readonly string[] };
 
+/** Why a member may be unknown, each naming the record the version does not hold, and why an
+ *  excluded member is never carried. */
+const WHY = {
+  viewOf:
+    "No record pinned to the version, and no ancestry proved at its recording event, gives the issue's view.",
+  roleDocuments:
+    "No record of the issue's documents at the version's boundary gives this role's document, and today's kind and role are no record of it.",
+  issueMembers: "No record of the issue's own members at the version is proved.",
+  tuples:
+    "Some applicable relation class has no complete history at the version's boundary, so no complete set of tuples is known.",
+  remaining:
+    "The answer's membership is incomplete, so no count of the nodes after the page is exact.",
+  olderComments:
+    "The answer's comments are incomplete and no older admitted comment remains, so no position names the end of the comments.",
+  supertag: "No pinned or event record gives the type of a node that is no block of the version.",
+  ownership: "No pinned record gives the issue the node belonged to at the version.",
+  placement:
+    "No record pins the node's placement at the version: stored nesting proves a block's place in its document alone.",
+  author:
+    "No record attributes the node to its authors at the version; the version's authors are the document version's, not each block's.",
+  nodeValue:
+    "No value of the node proved within the version's cut gives this member, and a block of the version is no proof of it.",
+  madeAt:
+    "No creation record linked to the node's identity is proved; the version's time is no block's creation.",
+  postMarks: "No historical edit or deletion record of the post is proved at the version.",
+  attributes:
+    "The node's whole value map at the version is not recorded; its saved attributes stay in its text.",
+  words: "No record of the node's whole words at the version is proved.",
+  chain: "The node's parent chain at the version is not proved.",
+  documentOrder: "The role document's identity or its block order at the version is not proved.",
+  askWording:
+    "No trustworthy record gives the ask's wording at the version: a restore with no event can change it.",
+  askParts: "No writer recorded the ids of an ask's parts.",
+  askAnswer: "No event proves the ask's answered state at the version.",
+  ownWords: "The decision's own words at the version are not recorded.",
+  decisionValue: "No saved attribute or qualified value gives this decision value at the version.",
+  wordsChanged:
+    "No run of saved versions of the same block proves the version its words last changed in.",
+  settledAsks: "No recorded from_ask linkage proves the asks the decision settled.",
+  links: "No original shaped event and version proves the decision's links or this member of one.",
+  keep: "No Keep event proved within the version's cut gives the Keep, and today's Keep is no record of it.",
+  keptAt: "A Keep event gives no kept_at: only the original kept_by record does.",
+  review: "A Keep event holds no sum, and no recorded sum of the kept words is proved.",
+  waitingChange:
+    "The decision's comments, their parentage, their times or its last Keep at the version are not all proved.",
+  checkWords:
+    "No saved version history proves the check's words or the version they last changed in.",
+  result:
+    "No immutable result record, or no recording or retraction event within the version's cut, gives this member.",
+  planOrder: "The global dependency closure, order or closed state at the version is not proved.",
+  planValues: "The task's saved values at the version are not recorded.",
+  coverage:
+    "No common recorded cut proves the serving relations, the checks and their states across documents.",
+  title:
+    "No provenance-qualified event gives the session's stamped title; today's title is no record of it.",
+  anchor:
+    "No anchor record of the comment pinned to the version, or proved within its cut, gives the anchor.",
+  anchorBlock:
+    "An undated backfill wrote the anchor's block, so no record gives whether it named a block at the version.",
+  orphaned: "An undated mutation of the anchor leaves its orphaned state at the version unknown.",
+  occurrence:
+    "No saved mark, and no unique match of the quote in a pinned block, gives which occurrence the anchor named.",
+  container:
+    "The ancestry or the id of the anchor's containing block at the version is not proved.",
+  anchorNode:
+    "No record gives the anchored node's state, or the anchor's segments, at the version; the live anchor pool is no record of it.",
+  blockAnchor: "Only a later undated backfill gives the block the ask's anchor names.",
+  linkedNode:
+    "No original record, event or version gives this member of the linked node at the version.",
+  pin: "No comparison of the pinned version with the version's cut is proved.",
+  frames: "Only a run of the command bar carries frames, and no run is a decision's link target.",
+} as const;
+
 const R = { class: "required" } as const;
-const U = { class: "unknown" } as const;
 const N = { class: "inapplicable" } as const;
-const UN = { class: "unknown_or_inapplicable" } as const;
-const X = { class: "excluded" } as const;
+
+function U(reason: string) {
+  return { class: "unknown", reason } as const;
+}
+
+function UN(reason: string) {
+  return { class: "unknown_or_inapplicable", reason } as const;
+}
+
+function X(reason: string) {
+  return { class: "excluded", reason } as const;
+}
 
 function of<const Rule extends HistoricalTreeMemberRule>(rule: Rule, shape: string) {
   return { ...rule, shape };
@@ -40,12 +124,11 @@ function listOf<const Rule extends HistoricalTreeMemberRule>(rule: Rule, shape: 
 }
 
 /**
- * Every member of every object of the answer and its class (`HISTORICAL_TREE_MEMBER_CLASSES`),
- * keyed by the Go type that writes the object. It is the api package's `historicalTreeShapes`,
- * whose reasons it leaves out; `fixtures/historical-tree/fields.json`, which that package's
- * `TestHistoricalTreeFieldInventory` writes from the Go types, holds the two equal. A class is the
- * member's across every object of its shape; where the object, or the answer around it, shows
- * whether the member applies, `historicalTreeAbsentProblems` holds the answer to that (`classIn`).
+ * Every member of every object of the answer, keyed by the Go type that writes the object, with
+ * its class (`HISTORICAL_TREE_MEMBER_CLASSES`) and, for one that may be unknown or is excluded,
+ * why: the one inventory of the answer. `bun run gen:go` writes it into the api package's tests
+ * (`historicalTreeShapes`), which hold the Go types to it. Where an object shows whether a member
+ * applies, `classIn` decides the member's class there.
  */
 export const HISTORICAL_TREE_SHAPES = {
   HistoricalIssueTreeRead: {
@@ -56,14 +139,13 @@ export const HISTORICAL_TREE_SHAPES = {
       converted: R,
       tree: R,
       history: of(R, "HistoricalTreeHistory"),
-      view_of: U,
-      documents: of(U, "HistoricalTreeDocuments"),
+      view_of: U(WHY.viewOf),
+      documents: of(U(WHY.roleDocuments), "HistoricalTreeDocuments"),
       nodes: listOf(R, "HistoricalTreeNode"),
-      document_nodes: listOf(UN, "HistoricalTreeDocumentNode"),
-      tuples: listOf(U, "HistoricalTreeTuple"),
+      tuples: listOf(U(WHY.tuples), "HistoricalTreeTuple"),
       cursor: R,
-      remaining: UN,
-      comments_before: U,
+      remaining: UN(WHY.remaining),
+      comments_before: U(WHY.olderComments),
     },
   },
   HistoricalTreeHistory: {
@@ -75,8 +157,13 @@ export const HISTORICAL_TREE_SHAPES = {
     },
   },
   HistoricalTreeIncomplete: { members: { part: R, reason: R } },
-  HistoricalTreeDocuments: { members: { spec: U, verification: U, plan: U } },
-  HistoricalTreeDocumentNode: { members: { artifact_id: R, slug: R, block_count: U } },
+  HistoricalTreeDocuments: {
+    members: {
+      spec: U(WHY.roleDocuments),
+      verification: U(WHY.roleDocuments),
+      plan: U(WHY.roleDocuments),
+    },
+  },
   HistoricalTreeTuple: {
     members: { kind: R, from: of(R, "HistoricalTreeEnd"), to: of(R, "HistoricalTreeEnd") },
   },
@@ -86,172 +173,217 @@ export const HISTORICAL_TREE_SHAPES = {
       kind: R,
       id: R,
       block_id: N,
-      supertag: U,
-      issue: UN,
+      supertag: U(WHY.supertag),
+      issue: UN(WHY.ownership),
       read_only: N,
       role: R,
-      parent: of(U, "HistoricalTreeParent"),
-      rank: U,
-      placement_seq: U,
-      author: listOf(U, "Actor"),
-      state: U,
-      visibility: U,
-      made_at: U,
-      edited_at: UN,
-      deleted_at: UN,
-      deleted_by: of(UN, "Actor"),
-      attributes: U,
-      text: U,
-      text_tree: UN,
-      no_conversation: UN,
-      document: of(UN, "HistoricalTreeDocument"),
-      ask: of(UN, "HistoricalTreeAsk"),
-      decision: of(UN, "HistoricalTreeDecision"),
-      result: of(UN, "HistoricalTreeResult"),
-      check: of(UN, "HistoricalTreeCheck"),
-      plan: of(UN, "HistoricalTreePlan"),
-      checks: UN,
-      title: UN,
-      anchor: of(UN, "HistoricalTreeAnchor"),
-      block_anchor: of(UN, "HistoricalTreeBlockAnchor"),
-      converted: UN,
-      tree: UN,
-      view_of: UN,
-      documents: of(UN, "HistoricalTreeDocuments"),
+      parent: of(U(WHY.placement), "HistoricalTreeParent"),
+      rank: U(WHY.placement),
+      placement_seq: U(WHY.placement),
+      author: listOf(U(WHY.author), "Actor"),
+      state: U(WHY.nodeValue),
+      visibility: U(WHY.nodeValue),
+      made_at: U(WHY.madeAt),
+      edited_at: UN(WHY.postMarks),
+      deleted_at: UN(WHY.postMarks),
+      deleted_by: of(UN(WHY.postMarks), "Actor"),
+      attributes: U(WHY.attributes),
+      text: U(WHY.words),
+      text_tree: UN(WHY.words),
+      no_conversation: UN(WHY.chain),
+      document: of(UN(WHY.documentOrder), "HistoricalTreeDocument"),
+      ask: of(UN(WHY.askWording), "HistoricalTreeAsk"),
+      decision: of(UN(WHY.ownWords), "HistoricalTreeDecision"),
+      result: of(UN(WHY.result), "HistoricalTreeResult"),
+      check: of(UN(WHY.checkWords), "HistoricalTreeCheck"),
+      plan: of(UN(WHY.planOrder), "HistoricalTreePlan"),
+      checks: UN(WHY.coverage),
+      title: UN(WHY.title),
+      anchor: of(UN(WHY.anchor), "HistoricalTreeAnchor"),
+      block_anchor: of(UN(WHY.blockAnchor), "HistoricalTreeBlockAnchor"),
+      converted: UN(WHY.issueMembers),
+      tree: UN(WHY.issueMembers),
+      view_of: UN(WHY.viewOf),
+      documents: of(UN(WHY.roleDocuments), "HistoricalTreeDocuments"),
     },
   },
   HistoricalTreeParent: {
-    members: { kind: R, id: R, supertag: U, first_line: U, issue: UN },
-  },
-  HistoricalTreeDocument: { members: { artifact_id: R, slug: R, position: U } },
-  HistoricalTreeAsk: {
     members: {
-      options: listOf(U, "AskOption"),
-      urgency: U,
-      multiple: U,
-      answer: U,
-      answer_tree: UN,
-      selected: U,
-      answered_by: U,
-      answered_at: U,
+      kind: R,
+      id: R,
+      supertag: U(WHY.supertag),
+      first_line: U(WHY.words),
+      issue: UN(WHY.ownership),
     },
   },
-  AskOption: { members: { id: U, label: U, description: UN } },
+  HistoricalTreeDocument: {
+    members: {
+      artifact_id: R,
+      slug: R,
+      position: U(WHY.documentOrder),
+    },
+  },
+  HistoricalTreeAsk: {
+    members: {
+      options: listOf(U(WHY.askWording), "AskOption"),
+      urgency: U(WHY.askWording),
+      multiple: U(WHY.askWording),
+      answer: U(WHY.askAnswer),
+      answer_tree: UN(WHY.askAnswer),
+      selected: U(WHY.askAnswer),
+      answered_by: U(WHY.askAnswer),
+      answered_at: U(WHY.askAnswer),
+    },
+  },
+  AskOption: {
+    members: {
+      id: U(WHY.askParts),
+      label: U(WHY.askWording),
+      description: UN(WHY.askWording),
+    },
+  },
   HistoricalTreeDecision: {
     members: {
       block_id: R,
       heading: R,
       ref: R,
-      text: U,
-      text_tree: UN,
-      text_sha256: U,
+      text: U(WHY.ownWords),
+      text_tree: UN(WHY.ownWords),
+      text_sha256: U(WHY.ownWords),
       kind: R,
-      unsure: U,
-      replaced: U,
-      asks: U,
-      links: listOf(U, "DecisionLink"),
-      changed_version: U,
-      changed_at: U,
-      kept: of(U, "DecisionKeep"),
-      waiting_review: U,
-      uncertainty: U,
-      uncertainty_reason: U,
-      waiting_change: of(U, "HistoricalTreeWaitingChange"),
+      unsure: U(WHY.decisionValue),
+      replaced: U(WHY.decisionValue),
+      asks: U(WHY.settledAsks),
+      links: listOf(U(WHY.links), "DecisionLink"),
+      changed_version: U(WHY.wordsChanged),
+      changed_at: U(WHY.wordsChanged),
+      kept: of(U(WHY.keep), "DecisionKeep"),
+      waiting_review: U(WHY.review),
+      uncertainty: U(WHY.decisionValue),
+      uncertainty_reason: U(WHY.decisionValue),
+      waiting_change: of(U(WHY.waitingChange), "HistoricalTreeWaitingChange"),
     },
   },
   DecisionLink: {
     members: {
-      from_block: U,
+      from_block: U(WHY.links),
       to: of(R, "GraphNode"),
-      created_version: U,
-      created_at: U,
-      stale: U,
-      changed_since_tie: U,
-      event: UN,
-      text_changed_event: UN,
-      text_changed_at: UN,
+      created_version: U(WHY.links),
+      created_at: U(WHY.links),
+      stale: U(WHY.links),
+      changed_since_tie: U(WHY.links),
+      event: UN(WHY.links),
+      text_changed_event: UN(WHY.links),
+      text_changed_at: UN(WHY.links),
     },
   },
   GraphNode: {
     members: {
       kind: R,
       id: R,
-      block_id: UN,
-      issue_key: UN,
-      project: UN,
-      ref: UN,
-      document: UN,
-      changed_version: UN,
-      made_by: listOf(U, "Actor"),
-      made_at: U,
-      changed_by: listOf(U, "Actor"),
-      changed_at: U,
-      edited_at: UN,
-      deleted_at: UN,
-      deleted_by: of(UN, "Actor"),
-      parent: of(U, "NodeParent"),
-      parent_version: U,
-      state: U,
-      visibility: U,
-      text: UN,
-      pin: of(UN, "BlockPin"),
-      frames: X,
+      block_id: UN(WHY.linkedNode),
+      issue_key: UN(WHY.linkedNode),
+      project: UN(WHY.linkedNode),
+      ref: UN(WHY.linkedNode),
+      document: UN(WHY.linkedNode),
+      changed_version: UN(WHY.linkedNode),
+      made_by: listOf(U(WHY.linkedNode), "Actor"),
+      made_at: U(WHY.linkedNode),
+      changed_by: listOf(U(WHY.linkedNode), "Actor"),
+      changed_at: U(WHY.linkedNode),
+      edited_at: UN(WHY.linkedNode),
+      deleted_at: UN(WHY.linkedNode),
+      deleted_by: of(UN(WHY.linkedNode), "Actor"),
+      parent: of(U(WHY.linkedNode), "NodeParent"),
+      parent_version: U(WHY.linkedNode),
+      state: U(WHY.linkedNode),
+      visibility: U(WHY.linkedNode),
+      text: UN(WHY.linkedNode),
+      pin: of(UN(WHY.pin), "BlockPin"),
+      frames: X(WHY.frames),
     },
   },
   NodeParent: { members: { kind: R, id: R, ref: N } },
-  BlockPin: { members: { version: R, ref: R, text: U, state: U, removed_version: UN } },
+  BlockPin: {
+    members: {
+      version: R,
+      ref: R,
+      text: U(WHY.linkedNode),
+      state: U(WHY.pin),
+      removed_version: UN(WHY.pin),
+    },
+  },
   DecisionKeep: {
-    members: { artifact_id: R, block_id: R, changed_version: R, kept_by: R, kept_at: U },
+    members: {
+      artifact_id: R,
+      block_id: R,
+      changed_version: R,
+      kept_by: R,
+      kept_at: U(WHY.keptAt),
+    },
   },
   HistoricalTreeWaitingChange: { members: { comment_id: R, created_at: R } },
   HistoricalTreeResult: {
     members: {
-      verdict: U,
-      retracted: of(UN, "CheckResultRetracted"),
-      check_version: U,
-      check_sha256: U,
+      verdict: U(WHY.result),
+      retracted: of(UN(WHY.result), "CheckResultRetracted"),
+      check_version: U(WHY.result),
+      check_sha256: U(WHY.result),
     },
   },
   CheckResultRetracted: { members: { reason: R, actor: of(R, "Actor"), created_at: R } },
-  HistoricalTreeCheck: { members: { text_sha256: U, changed_version: U } },
-  HistoricalTreePlan: {
+  HistoricalTreeCheck: {
     members: {
-      position: U,
-      needs: listOf(U, "HistoricalTreeNeed"),
-      size: UN,
-      skills: U,
-      docs: U,
-      cycle: U,
-      start: of(UN, "HistoricalTreePlan"),
-      done: of(UN, "HistoricalTreePlan"),
+      text_sha256: U(WHY.checkWords),
+      changed_version: U(WHY.checkWords),
     },
   },
-  HistoricalTreeNeed: { members: { kind: R, id: R, half: UN } },
+  HistoricalTreePlan: {
+    members: {
+      position: U(WHY.planOrder),
+      needs: listOf(U(WHY.planOrder), "HistoricalTreeNeed"),
+      size: UN(WHY.planValues),
+      skills: U(WHY.planValues),
+      docs: U(WHY.planValues),
+      cycle: U(WHY.planOrder),
+      start: of(UN(WHY.planOrder), "HistoricalTreePlan"),
+      done: of(UN(WHY.planOrder), "HistoricalTreePlan"),
+    },
+  },
+  HistoricalTreeNeed: { members: { kind: R, id: R, half: UN(WHY.planOrder) } },
   HistoricalTreeAnchor: { arms: ["HistoricalTreeDocumentAnchor", "HistoricalTreeNodeAnchor"] },
   HistoricalTreeDocumentAnchor: {
     members: {
       artifact_id: R,
-      block_id: U,
+      block_id: U(WHY.anchorBlock),
       mark_id: R,
       version: R,
       quote: R,
-      orphaned: U,
-      occurrence: UN,
-      container_node_id: UN,
+      orphaned: U(WHY.orphaned),
+      occurrence: UN(WHY.occurrence),
+      container_node_id: UN(WHY.container),
     },
   },
   HistoricalTreeNodeAnchor: {
     members: {
       node: of(R, "HistoricalTreeAnchorNode"),
       quote: R,
-      occurrence: U,
-      orphaned: U,
-      segments: listOf(UN, "HistoricalTreeSegment"),
+      occurrence: U(WHY.anchorNode),
+      orphaned: U(WHY.anchorNode),
+      segments: listOf(UN(WHY.anchorNode), "HistoricalTreeSegment"),
     },
   },
-  HistoricalTreeAnchorNode: { members: { kind: R, id: R, state: U } },
+  HistoricalTreeAnchorNode: {
+    members: {
+      kind: R,
+      id: R,
+      state: U(WHY.anchorNode),
+    },
+  },
   HistoricalTreeSegment: { members: { block: R, from: R, to: R } },
   HistoricalTreeBlockAnchor: { members: { artifact_id: R, block_id: R } },
+  // An actor is copied as it was recorded: each optional member it lacks stays left out, and none
+  // is ever unknown on its own; an actor no record gives is the unknown member holding it.
   Actor: {
     members: {
       kind: R,
@@ -293,26 +425,8 @@ const POST_MARKS: readonly string[] = ["edited_at", "deleted_at", "deleted_by"];
  *  version of the document its text last changed in. */
 const BLOCK_MEMBERS: readonly string[] = ["block_id", "document", "changed_version"];
 
-/**
- * The class a member takes in its object where the object, or the answer around it, decides
- * whether the member applies; elsewhere, and where a record the answer does not hold decides it,
- * its own class. A member that applies is `unknown`: the answer writes it, or leaves it out and
- * names it. One that does not apply is `inapplicable`: the answer leaves it out and names it
- * nowhere.
- *
- * - `remaining` applies beside a cursor alone, and `document_nodes` to no answer of a view, which
- *   every answer here is.
- * - A node's members follow what the node is (`nodeClass`).
- * - A plan's `start` and `done` are an issue's two halves, so they apply to an issue's plan alone,
- *   and a half has none of its own; a need's `half` applies to an issue alone.
- * - A decision link's target that is a block carries its block id, its document and the version
- *   its text last changed in, and only a post, or a block of one, carries a post's marks. A pin's
- *   `removed_version` applies to a pin of a removed block alone.
- * - An ask the version proves open or declined has no `answer_tree`.
- * - A document anchor that is not orphaned answers its quote's occurrence and no containing node,
- *   and an orphaned one its containing node and no occurrence; where the version does not record
- *   whether it is orphaned, either may be unknown or not apply.
- */
+/** The class a member takes in its object where the object, or the answer around it, decides
+ *  whether the member applies, and the member's own class elsewhere. */
 function classIn(
   shape: HistoricalTreeShapeName,
   member: string,
@@ -323,11 +437,11 @@ function classIn(
   switch (shape) {
     case "HistoricalIssueTreeRead":
       if (member === "remaining") return object.cursor === null ? "inapplicable" : "unknown";
-      if (member === "document_nodes") return "inapplicable";
       break;
     case "HistoricalTreeNode":
       return nodeClass(member, rule, object, place.view);
     case "HistoricalTreePlan":
+      // An issue's plan has two halves, and a half has none of its own.
       if (member !== "start" && member !== "done") break;
       return place.half !== true && place.node?.kind === "issue" ? "unknown" : "inapplicable";
     case "HistoricalTreeNeed":
@@ -352,21 +466,8 @@ function classIn(
   return rule.class;
 }
 
-/**
- * The class of a node's member where what the node is decides it: a block by its type of typed
- * block (its supertag), so an ask block is an ask, and any other node by its kind. The issue's own
- * members and `checks`, `check`, `result`, `ask`, `decision`, `plan`, `title`, `anchor` and
- * `block_anchor` are each carried by one kind of node and do not apply to any other; a post's
- * marks apply to a post alone, and `document` to a block alone. A member applies on its own kind,
- * so the answer writes it or names it, where the node alone shows that: a requirement's `checks`,
- * a check's `check`, a result's `result`, an ask's `ask`, the `decision` of a decision block and
- * of an ask whose answer the version records, a plan task's `plan` in an answer of the plan view,
- * and an issue's own members. An ask the version proves open or declined is no decision.
- * Elsewhere on its own kind a member keeps its class, since a record the answer does not hold
- * decides whether it applies: a session's `title`, a comment's `anchor`, an ask's `block_anchor`,
- * a post's marks, a block's `document`, and the `plan` of a plan role, of an issue or of a task
- * outside the plan view.
- */
+/** The class of a node's member where what the node is decides it: a block by its type of typed
+ *  block (its supertag), so an ask block is an ask, and any other node by its kind. */
 function nodeClass(
   member: string,
   rule: HistoricalTreeMemberRule,
@@ -470,14 +571,12 @@ function unreached(pointer: string): string {
 }
 
 /**
- * The problems of an answer's `Dispatch-As-Of-Absent` pointers, none where they are exactly the
- * members the answer leaves out because the version does not record them: each pointer names,
- * once, a member of an object the answer holds that it leaves out and that may be unknown there,
- * and every member the answer leaves out that is unknown there is named: one that may only be
- * unknown, and one the object around it shows applies (`classIn`), such as a requirement's
- * `checks`. A pointer that names a member the answer holds, an element of a list, a member that is
- * never unknown (a node's `id`, `history`, `cursor`, a member that does not apply where it stands),
- * a member below one the answer leaves out, or many members at once (`*`) is a problem.
+ * The problems of an answer's `Dispatch-As-Of-Absent` pointers and of the members its body holds,
+ * none where each member keeps its class where it stands (`classIn`): each pointer names, once, a
+ * member the body leaves out that may be unknown there, every member the body leaves out that is
+ * unknown there is named, and no member the body holds is one that does not apply there. A pointer
+ * to a member the body holds, to an element of a list, to a member below one the body leaves out,
+ * or to many members at once (`*`) is a problem too.
  */
 export function historicalTreeAbsentProblems(
   body: HistoricalIssueTreeRead,
@@ -507,10 +606,15 @@ export function historicalTreeAbsentProblems(
     for (const [member, memberRule] of Object.entries(rule.members)) {
       const pointer = `${path}/${member.replaceAll("~", "~0").replaceAll("/", "~1")}`;
       const held = object[member];
+      const kind = classIn(shape, member, memberRule, object, place);
       if (held !== undefined) {
         if (named.has(pointer)) {
           reached.add(pointer);
           problems.push(`${pointer} names a member the answer holds`);
+        }
+        if (kind === "inapplicable" && memberRule.class !== "inapplicable") {
+          problems.push(`${pointer} is held where it does not apply`);
+          continue;
         }
         const inner = memberRule.shape as HistoricalTreeShapeName | undefined;
         if (inner === undefined) continue;
@@ -524,7 +628,6 @@ export function historicalTreeAbsentProblems(
         }
         continue;
       }
-      const kind = classIn(shape, member, memberRule, object, place);
       if (named.has(pointer)) {
         reached.add(pointer);
         if (kind !== "unknown" && kind !== "unknown_or_inapplicable") {

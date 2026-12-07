@@ -103,10 +103,11 @@ const NON_EVENT_PAYLOAD_TYPES = [
 ];
 
 /**
- * The payload field types that stay a closed list's own alias rather than `z.output` of a
- * schema: a schema spells such a field `z.enum(THE_LIST)`, and the type beside `THE_LIST` is
- * what the field produces. Nine are expected, and a tenth means a list grew a schema-derived
- * type beside the alias, or a payload took a field whose values nobody closed.
+ * The field types that stay a closed list's own alias rather than `z.output` of a schema: a
+ * schema spells such a field `z.enum(THE_LIST)`, and the type beside `THE_LIST` is what the field
+ * produces. Nine are of payloads and five of the issue tree's answer at a stored version, and a
+ * fifteenth means a list grew a schema-derived type beside the alias, or a field took values
+ * nobody closed.
  */
 const CONSTANT_LIST_TYPES = [
   "AskTurn",
@@ -115,6 +116,11 @@ const CONSTANT_LIST_TYPES = [
   "DeliveryCapability",
   "DispatchScope",
   "GatedStep",
+  "HistoricalTreeBoundary",
+  "HistoricalTreeContent",
+  "HistoricalTreeMembership",
+  "HistoricalTreePart",
+  "HistoricalTreeReason",
   "IssueComponentsMode",
   "MessageDeliveryMode",
   "SettledDeliveryState",
@@ -122,8 +128,9 @@ const CONSTANT_LIST_TYPES = [
 
 /**
  * How many types of the contract are `z.output` of a schema: the payloads above and every shape
- * they are built from, down to the actor. Stated so a type written by hand beside a schema that
- * already describes it is a failure rather than a slow return to two spellings of one shape.
+ * they are built from, down to the actor, and six types of the issue tree's answer at a stored
+ * version. Stated so a type written by hand beside a schema that already describes it is a
+ * failure rather than a slow return to two spellings of one shape.
  *
  * Most rows the route table holds are named by the generated module rather than by a type here,
  * so what a schema yields is mostly what only the bus carries. Twelve are the exception, and what
@@ -133,7 +140,7 @@ const CONSTANT_LIST_TYPES = [
  * aliases by. So a regeneration that moves one of the twelve reds the typecheck by that name, and
  * a thirteenth is added by passing that assertion rather than by being written here.
  */
-const SCHEMA_DERIVATIONS = 74;
+const SCHEMA_DERIVATIONS = 80;
 
 /** The payloads whose shape the Go route table holds, so the generated module is their one
  *  definition and the split declares none of them: a `project.*` event carries the project row a

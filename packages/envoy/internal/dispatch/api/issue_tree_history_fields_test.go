@@ -1,13 +1,11 @@
 package api
 
-//ci:reads packages/contracts/fixtures/historical-tree/* TestHistoricalTreeFieldInventory writes them with -update (updateFixtures) and otherwise holds them to the inventory and the Go encoding of its example answers
+//ci:reads packages/contracts/fixtures/historical-tree/* TestHistoricalTreeFieldInventory writes them with -update (updateFixtures) and otherwise holds them to the Go encoding of its example answers
 
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"maps"
-	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -22,18 +20,35 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 )
 
-// historicalTreeFixtures is where TestHistoricalTreeFieldInventory commits the inventory of the
-// answer at a stored version and the Go encoding of its example answers, from this package's
-// directory. packages/contracts' historical tree tests read them, so the schema a client reads an
-// answer with is held to the members the Go types write, as data and not as Go source.
+// historicalTreeFixtures is where TestHistoricalTreeFieldInventory commits the Go encoding of its
+// example answers at a stored version, from this package's directory. packages/contracts'
+// historical tree tests read them, so the schema a client reads an answer with is held to what the
+// Go types write, as data and not as Go source.
 var historicalTreeFixtures = filepath.Join("..", "..", "..", "..", "contracts", "fixtures", "historical-tree")
 
-// historicalTreeRewrite is the command that writes the fixtures again.
-const historicalTreeRewrite = "go -C packages/envoy test -count=1 -run '^TestHistoricalTreeFieldInventory$' ./internal/dispatch/api -update"
+// historicalTreeMember is one member of an object of the issue tree answered at a stored version
+// (model.HistoricalIssueTreeRead): its class (contracts.HistoricalTreeMember*), the shape of the
+// object it holds, or of each element where it holds a list of them, and the reason the version's
+// records may not give it, or the contract never carries it.
+type historicalTreeMember struct {
+	class  string
+	shape  string
+	list   bool
+	reason string
+}
+
+// historicalTreeShape is one object of the answer, by the Go type that writes it: its members by
+// their JSON names, or, for an object written as one of several forms, those forms' shapes (arms).
+// historicalTreeShapes, which `bun run gen:go` writes from packages/contracts'
+// HISTORICAL_TREE_SHAPES, holds one for each object.
+type historicalTreeShape struct {
+	members map[string]historicalTreeMember
+	arms    []string
+}
 
 var (
 	historicalMarshaler = reflect.TypeFor[json.Marshaler]()
@@ -129,66 +144,9 @@ func historicalTreeOmittable(member openAPIJSONField) bool {
 	return member.throughPointer || openAPIOmitsEmpty(member.field.Tag.Get("json"))
 }
 
-// historicalTreeShapeMember is the member name of the object shape, or of the first of its forms
-// that holds one.
-func historicalTreeShapeMember(shape, name string) (historicalTreeMember, bool) {
-	for _, form := range append([]string{shape}, historicalTreeShapes[shape].arms...) {
-		if member, held := historicalTreeShapes[form].members[name]; held {
-			return member, true
-		}
-	}
-	return historicalTreeMember{}, false
-}
-
-// historicalTreeMemberAt is the inventory's member a concrete pointer into an answer names, read
-// from the answer's own shape down: each token a member of its object's shape, and, below a
-// member holding a list, the decimal index of one element. A pointer that names an element, a
-// member no shape holds, or one below a value is an error.
-func historicalTreeMemberAt(pointer string) (historicalTreeMember, error) {
-	if !strings.HasPrefix(pointer, "/") {
-		return historicalTreeMember{}, fmt.Errorf("%q is no JSON pointer to a member", pointer)
-	}
-	tokens := pointerTokens(pointer)
-	shape := historicalTreeRoot
-	for index := 0; ; index++ {
-		member, held := historicalTreeShapeMember(shape, tokens[index])
-		switch {
-		case !held:
-			return historicalTreeMember{}, fmt.Errorf("%s: %s holds no member %q", pointer, shape, tokens[index])
-		case index == len(tokens)-1:
-			return member, nil
-		case member.shape == "":
-			return historicalTreeMember{}, fmt.Errorf("%s goes below %q, which holds no object", pointer, tokens[index])
-		case member.list:
-			index++
-			if element, err := strconv.Atoi(tokens[index]); err != nil || element < 0 || strconv.Itoa(element) != tokens[index] {
-				return historicalTreeMember{}, fmt.Errorf("%s: %q is no index of the list %q", pointer, tokens[index], tokens[index-1])
-			}
-			if index == len(tokens)-1 {
-				return historicalTreeMember{}, fmt.Errorf("%s names an element of a list, not a member of an object", pointer)
-			}
-		}
-		shape = member.shape
-	}
-}
-
-// historicalTreeFixtureMember and historicalTreeFixtureShape are the inventory as fields.json
-// writes it.
-type historicalTreeFixtureMember struct {
-	Class  string `json:"class"`
-	Shape  string `json:"shape,omitempty"`
-	List   bool   `json:"list,omitempty"`
-	Reason string `json:"reason,omitempty"`
-}
-
-type historicalTreeFixtureShape struct {
-	Members map[string]historicalTreeFixtureMember `json:"members,omitempty"`
-	Arms    []string                               `json:"arms,omitempty"`
-}
-
 // historicalTreeExample is one answer at a version as the Go types write it, with the members it
 // leaves out, by their concrete pointers. It is a fixture of the contract, never an answer a
-// route gave: no route serves the tree at a version yet.
+// route gave.
 type historicalTreeExample struct {
 	name   string
 	answer model.HistoricalIssueTreeRead
@@ -200,15 +158,14 @@ func historyTime(t *testing.T, text string) *time.Time {
 	return new(parseTimestamp(t, text))
 }
 
-// The fixture ids and literals the examples name besides A1; A2 and A10 are pmdoctest's, which
-// docs' tests read too.
+// The fixture ids and literals the examples name besides A1; A2 and A10 are docstest's.
 const (
-	historyA2   = pmdoctest.HistoryA2
+	historyA2   = docstest.HistoryA2
 	historyA3   = "80720000-0000-4000-8000-000000000003"
 	historyA4   = "80720000-0000-4000-8000-000000000004"
 	historyA5   = "80720000-0000-4000-8000-000000000005"
 	historyA8   = "80720000-0000-4000-8000-000000000008"
-	historyA10  = pmdoctest.HistoryA10
+	historyA10  = docstest.HistoryA10
 	historyS2   = "80720000-0000-4000-8000-000000000021"
 	historyS9   = "80720000-0000-4000-8000-000000000023"
 	historyQ    = "80720000-0000-4000-8000-000000000101"
@@ -274,21 +231,21 @@ func historicalBlockNodes(t *testing.T, version docs.LegacyVersion, slug string,
 // the contract through the Go encoder once.
 func historicalTreeExamples(t *testing.T) []historicalTreeExample {
 	t.Helper()
-	a1 := uuid.MustParse(pmdoctest.HistoryA1)
+	a1 := uuid.MustParse(docstest.HistoryA1)
 	alice := model.Actor{Kind: "user", ID: "alice"}
 
 	spec := model.HistoricalIssueTreeRead{
 		Issue: "HIST-1", View: "spec", Version: 1, History: historicalComplete(contracts.HistoricalTreeContentMarkdown),
-		Documents: &model.HistoricalTreeDocuments{Spec: new(pmdoctest.HistoryA1)}, Tuples: []model.HistoricalTreeTuple{},
+		Documents: &model.HistoricalTreeDocuments{Spec: new(docstest.HistoryA1)}, Tuples: []model.HistoricalTreeTuple{},
 	}
-	nodes, specAbsent := historicalBlockNodes(t, docs.LegacyVersion{ArtifactID: a1, Number: 1, RefKey: pmdoctest.HistoryA1RefKey, Markdown: pmdoctest.HistoryA1Markdown}, "spec", 0)
+	nodes, specAbsent := historicalBlockNodes(t, docs.LegacyVersion{ArtifactID: a1, Number: 1, RefKey: docstest.HistoryA1RefKey, Markdown: docstest.HistoryA1Markdown}, "spec", 0)
 	spec.Nodes = append(nodes, model.HistoricalTreeNode{
 		Kind: "comment", ID: "80720000-0000-4000-8000-000000000304", Supertag: "comment", Role: "context",
 		Parent: &model.HistoricalTreeParent{Kind: "block", ID: "HIST-1/spec#r-one", Supertag: "requirement", FirstLine: "Café 🧪 echo echo."},
 		Author: []model.Actor{alice}, MadeAt: historyTime(t, "2026-10-01T00:00:20Z"), Text: "Comment.",
-		Anchor: &model.HistoricalTreeAnchor{Document: &model.HistoricalTreeDocumentAnchor{
-			ArtifactID: pmdoctest.HistoryA1, BlockID: new("r-one"), MarkID: "m-lost", Version: 1, Quote: "echo",
-		}},
+		Anchor: &model.HistoricalTreeAnchor{Document: &model.HistoricalTreeDocumentAnchor{Anchor: model.Anchor{
+			ArtifactID: docstest.HistoryA1, BlockID: new("r-one"), MarkID: "m-lost", Version: 1, Quote: "echo",
+		}}},
 	})
 	comment := "/nodes/" + strconv.Itoa(len(nodes)) + "/"
 	specAbsent = append(specAbsent, "/view_of", "/tuples",
@@ -354,7 +311,7 @@ func historicalEveryShape(t *testing.T) (model.HistoricalIssueTreeRead, []string
 					To: model.GraphNode{
 						Kind: "block", ID: "HIST-1/spec#r-one", BlockID: "r-one", IssueKey: new("HIST-1"), Project: "HIST",
 						Ref: "dispatch://HIST-1/spec#b-r-one", Document: "dispatch://HIST-1/spec", ChangedVersion: 1,
-						Parent:        &model.NodeParent{Kind: "artifact", ID: pmdoctest.HistoryA1, Ref: "dispatch://HIST-1/spec"},
+						Parent:        &model.NodeParent{Kind: "artifact", ID: docstest.HistoryA1, Ref: "dispatch://HIST-1/spec"},
 						ParentVersion: new(1),
 						Pin:           &model.BlockPin{Version: 1, Ref: "dispatch://HIST-1/spec#b-r-one@v1", Text: "Café 🧪 echo echo."},
 					},
@@ -382,7 +339,7 @@ func historicalEveryShape(t *testing.T) (model.HistoricalIssueTreeRead, []string
 			BlockID: "q-one", Heading: "Choose café?", Ref: "dispatch://HIST-4/ask/" + historyQ, Text: "Choose café?",
 			TextSHA256: sha256Hex("Choose café?"), Kind: "person", Asks: []string{historyQ}, Links: []model.DecisionLink{},
 		}},
-		BlockAnchor: &model.HistoricalTreeBlockAnchor{ArtifactID: pmdoctest.HistoryA1, BlockID: "r-one"},
+		BlockAnchor: &model.HistoricalTreeBlockAnchor{ArtifactID: docstest.HistoryA1, BlockID: "r-one"},
 	}
 	leaveOut(1, "parent", "rank", "placement_seq", "state", "visibility", "attributes", "ask/options/0/id", "ask/options/1/id",
 		"decision/changed_version", "decision/changed_at")
@@ -453,7 +410,7 @@ func historicalEveryShape(t *testing.T) (model.HistoricalIssueTreeRead, []string
 		}},
 		MadeAt: historyTime(t, "2026-10-01T00:00:30Z"), EditedAt: historyTime(t, "2026-10-01T00:05:00Z"),
 		Anchor: &model.HistoricalTreeAnchor{Document: &model.HistoricalTreeDocumentAnchor{
-			ArtifactID: historyA5, BlockID: new("r-mark"), MarkID: "m-second", Version: 1, Quote: "echo", Orphaned: true,
+			Anchor:          model.Anchor{ArtifactID: historyA5, BlockID: new("r-mark"), MarkID: "m-second", Version: 1, Quote: "echo", Orphaned: true},
 			ContainerNodeID: "HIST-5/spec#r-mark",
 		}},
 	}
@@ -489,42 +446,17 @@ func historicalEveryShape(t *testing.T) (model.HistoricalIssueTreeRead, []string
 	}, absent
 }
 
-// historicalTreeFixture writes body to the fixture name under -update (updateFixtures), and
-// otherwise requires the committed fixture to hold exactly body.
-func historicalTreeFixture(t *testing.T, name string, body []byte) {
-	t.Helper()
-	path := filepath.Join(historicalTreeFixtures, name)
-	if *updateFixtures {
-		if err := os.MkdirAll(historicalTreeFixtures, 0o755); err != nil {
-			t.Fatalf("make %s: %v", historicalTreeFixtures, err)
-		}
-		if err := os.WriteFile(path, body, 0o644); err != nil {
-			t.Fatalf("write %s: %v", path, err)
-		}
-		t.Logf("wrote %s", path)
-		return
-	}
-	committed, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatalf("read %s (%s writes it): %v", path, historicalTreeRewrite, err)
-	}
-	if !bytes.Equal(committed, body) {
-		t.Errorf("%s is not what this build writes; when the change is meant, write it again with %s, and run packages/contracts' "+
-			"src/dispatch-api-history.test.ts, which reads it. This build writes:\n%s", path, historicalTreeRewrite, body)
-	}
-}
-
-// The answer of the issue tree at a stored version has one inventory of its members
-// (historicalTreeShapes), which says of each whether it is always written, may be unknown, may not
-// apply, or either, and the Go types that write the answer (model.HistoricalIssueTreeRead) hold
-// exactly its members: a field the inventory does not name, a row that names no field, a row whose
-// object or list is not the field's, a member that must always be written but can be left out, one
-// that must be left out where it does not apply but cannot be, and a member that can be unknown
-// with no reason each fail here. The inventory and the Go encoding of five example answers are
-// written into packages/contracts' fixtures, which hold the client's schema to the same members.
-// Each example leaves out only members the inventory lets be unknown, and its projection-only
-// block identities are refused by the decoder of every node route's address, so no write reaches a
-// node through one, while a store address beside them decodes.
+// The answer of the issue tree at a stored version has one inventory of its members,
+// HISTORICAL_TREE_SHAPES in packages/contracts, which `bun run gen:go` writes into this package's
+// tests (historicalTreeShapes), and the Go types that write the answer
+// (model.HistoricalIssueTreeRead) hold exactly its members: a field the inventory does not name, a
+// row that names no field, a row whose object or list is not the field's, a member that must always
+// be written but can be left out, one that must be left out where it does not apply but cannot be,
+// and a member that can be unknown with no reason each fail here. The Go encoding of five example
+// answers is written into packages/contracts' fixtures, which hold the client's schema to what the
+// Go types write, and the examples' projection-only block identities are refused by the decoder of
+// every node route's address, so no write reaches a node through one, while a store address beside
+// them decodes.
 func TestHistoricalTreeFieldInventory(t *testing.T) {
 	t.Parallel()
 	examples := historicalTreeExamples(t)
@@ -588,32 +520,7 @@ func TestHistoricalTreeFieldInventory(t *testing.T) {
 	})
 
 	t.Run("fixtures", func(t *testing.T) {
-		fields := make(map[string]historicalTreeFixtureShape, len(historicalTreeShapes))
-		for name, shape := range historicalTreeShapes {
-			written := historicalTreeFixtureShape{Arms: shape.arms}
-			if shape.members != nil {
-				written.Members = make(map[string]historicalTreeFixtureMember, len(shape.members))
-				for member, rule := range shape.members {
-					written.Members[member] = historicalTreeFixtureMember{Class: rule.class, Shape: rule.shape, List: rule.list, Reason: rule.reason}
-				}
-			}
-			fields[name] = written
-		}
-		encoded, err := json.MarshalIndent(fields, "", "  ")
-		if err != nil {
-			t.Fatalf("encode the inventory: %v", err)
-		}
-		historicalTreeFixture(t, "fields.json", append(encoded, '\n'))
-
 		for _, example := range examples {
-			for _, pointer := range example.absent {
-				member, err := historicalTreeMemberAt(pointer)
-				if err != nil {
-					t.Errorf("%s leaves out %s: %v", example.name, pointer, err)
-				} else if member.class != contracts.HistoricalTreeMemberUnknown && member.class != contracts.HistoricalTreeMemberUnknownOrInapplicable {
-					t.Errorf("%s leaves out %s as unknown, and the inventory's class of it is %s", example.name, pointer, member.class)
-				}
-			}
 			full, err := json.Marshal(example.answer)
 			if err != nil {
 				t.Fatalf("encode %s: %v", example.name, err)
@@ -622,14 +529,14 @@ func TestHistoricalTreeFieldInventory(t *testing.T) {
 			if err != nil {
 				t.Fatalf("leave out the absent members of %s: %v", example.name, err)
 			}
-			encoded, err := json.MarshalIndent(struct {
+			encoded, err := json.Marshal(struct {
 				Header string          `json:"header"`
 				Body   json.RawMessage `json:"body"`
-			}{Header: asof.HeaderValue(example.absent), Body: body}, "", "  ")
+			}{Header: asof.HeaderValue(example.absent), Body: body})
 			if err != nil {
 				t.Fatalf("encode the fixture of %s: %v", example.name, err)
 			}
-			historicalTreeFixture(t, example.name+".json", append(encoded, '\n'))
+			requireCommittedFixture(t, historicalTreeFixtures, example.name+".json", encoded, bytes.Equal)
 		}
 	})
 
