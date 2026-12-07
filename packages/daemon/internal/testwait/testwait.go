@@ -16,14 +16,16 @@
 // fails the test with the same text; "last read" is there only for Until. The direct write is
 // there because Go's alarm panics without printing a running test's log, so a cleanup that
 // outlasted the margin would otherwise take the message with it. The text is one line: a newline
-// in what or in the reading is written as \n. The reading describes the value snapshot its callback
-// handed it; pointers into live objects print as addresses, so a callback that needs fields behind
-// one copies them while it holds that object's lock. After the failure of any wait here that gives
-// up, Receive's included, the test's output carries the goroutine stacks as the wait gave up, the
-// dump Go's alarm would print had the wait not given up before it: the waiting goroutine's, then
-// those its test started, bounded (goroutineStacks). A wait with a failure text of its own that
-// takes its bound from Bounded, Remaining or Context gets the same stacks, read at that bound's end
-// and printed when its test fails (watchBound).
+// in what or in the reading is written as \n. The reading prints as %+v prints it at its top level;
+// below the top a pointer prints what it points to only where that is a basic value or one that
+// prints by a Format, Error or String method, and any other pointer prints as its address
+// (describe), so a callback that needs fields behind one copies them while it holds that object's
+// lock. After the failure of any wait here that gives up, Receive's included, the test's output
+// carries the goroutine stacks as the wait gave up, the dump Go's alarm would print had the wait
+// not given up before it: the waiting goroutine's, then those its test started, bounded
+// (goroutineStacks). A wait with a failure text of its own that takes its bound from Bounded,
+// Remaining or Context gets the same stacks, read at that bound's end and printed when its test
+// fails (watchBound).
 //
 // A wait whose fact never comes can hold its test binary until the deadline less the margin. A
 // later wait can then begin after its own end, ask once and fail. Its failure says it is collateral,
