@@ -793,10 +793,12 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // An unpinned block of a document whose block index is owed is documentBlockNode's (blockWithText):
 // the node of a decision or a reading the store holds and the owed version holds, with its whole
 // text as that version holds it and the last change the reconciliation will record for it, or 409
-// BLOCK_INDEX_OWED; a block who may not see answers as a block no current version holds. A pinned
-// one is read as pinnedBlockNode reads any, from the record the index holds of the version it pins:
-// a pin at the owed version itself, which the index has not recorded yet, is its 404 of a version
-// with no record of its blocks until the reconciliation indexes it.
+// BLOCK_INDEX_OWED; a block who may not see, of a document who may see, answers that 409 as a
+// block id the document does not hold answers it, and once the document is indexed both answer as
+// a block no current version holds. A pinned one is read as pinnedBlockNode reads any, from the
+// record the index holds of the version it pins: a pin at the owed version itself, which the
+// index has not recorded yet, is its 404 of a version with no record of its blocks until the
+// reconciliation indexes it.
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")

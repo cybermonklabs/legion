@@ -21,7 +21,10 @@ body: |-
   here and answers as before, while one whose newest version it has not recorded stays owed. A
   caller who may not see the document still gets what the route answers for a block nobody holds:
   its `404 NOT_FOUND`, or the conversion's `400 ARTIFACT_INPUT`. A route that holds the block to
-  its issue answers that `404` for a document of another issue too.
+  its issue answers that `404` for a document of another issue too. A block the caller may not
+  see, of a document the caller may see, answers what a block the document does not hold answers:
+  `409 BLOCK_INDEX_OWED` while the index is owed, and the route's answer for a block nobody holds
+  once it is indexed.
 time: 2026-12-07T12:00:00Z
 custom:
     Issue: pr7745

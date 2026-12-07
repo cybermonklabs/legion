@@ -542,17 +542,20 @@ func blockIndexOwedDescription(what, naming string) string {
 		what, blockIndexOwedRetryAfter, naming)
 }
 
-// blockIndexOwedResolved is what the refusal names on nine of those rows, and the blocks that
-// answer in its place (owedBlock); the pre-mortem conversion's names its entry as well, and no
-// decision or reading is a check.
-const blockIndexOwedResolved = "the document and that version, but for a decision or a reading whose node the store holds, not gone, which answers that node: a write of more than 2,000 blocks states one for each decision and reading its version holds"
+// blockIndexOwedResolved is what the refusal names on nine of those rows, the blocks that answer in
+// its place (owedBlock), and the blocks the caller may not see, which answer it as a block the
+// document does not hold does (refs.OwedBlockNode); the pre-mortem conversion's names its entry as
+// well, and no decision or reading is a check.
+const blockIndexOwedResolved = "the document and that version, but for a decision or a reading whose node the store holds, not gone, and the caller may see, which answers that node: a write of more than 2,000 blocks states one for each decision and reading its version holds. A block the caller may not see, of a document the caller may see, is that 409, as a block the document does not hold is, and once the document is indexed both answer as a block nobody holds"
 
 // referenceBlockIndexOwedDescription is blockIndexOwedDescription as both reference reads state it
-// (GET /api/v1/references and GET /api/v2/references), with the text and the last change they
-// answer of a block that answers (blockWithText).
+// (GET /api/v1/references and GET /api/v2/references), with the decisions and readings they refuse
+// that the other rows answer - one the owed version does not hold, whose node an earlier version's
+// typed-node pass left standing (blockWithText) - and the text and the last change they answer of
+// a block that answers.
 func referenceBlockIndexOwedDescription() string {
 	return blockIndexOwedDescription("An unpinned reference to a block", blockIndexOwedResolved) +
-		". Such a block answers its text as the owed version holds it and the last change the reconciliation will record for it, but for one whose text only another renderer version's respelling moved, whose last change answers the owed version until the reconciliation runs."
+		". A decision or a reading the owed version does not hold is that 409 as well, though its node stands: a write that runs no typed-node pass, an older build's among them, leaves the nodes an earlier version stated. A decision or a reading that answers carries its text as the owed version holds it and the last change the reconciliation will record for it, but for one whose text only another renderer version's respelling moved, whose last change answers the owed version until the reconciliation runs."
 }
 
 // threadPageDescription is what each of the three issue thread lists says of its page

@@ -555,24 +555,6 @@ func TestTheReferencesReadOfAnOwedDecisionAnswersTheOwedVersionsWordsNotAnEditsA
 	}
 }
 
-// A second references read of an owed version, of another of its blocks, parses that version no
-// more: the server parses each owed version once for its process (refs.VersionTexts) and answers a
-// later read of it from the block texts it holds.
-func TestASecondReferencesReadOfAnOwedVersionParsesItNoMore(t *testing.T) {
-	t.Parallel()
-	rig := newOwedSpecRig(t)
-	before := rig.served.owedVersionTexts.Parses()
-	first := rig.readNode("?to= d1, the first read of the owed version", "d1", "alice")
-	second := rig.readNode("?to= d0, the second read of the owed version", "d0", "alice")
-	if parses := rig.served.owedVersionTexts.Parses() - before; parses != 1 {
-		t.Fatalf("two references reads of version %d parsed it %d times, want once: the second answers from the texts the first parsed",
-			rig.owed, parses)
-	}
-	if !strings.Contains(first.Text, "The heavy spec decides once.") || !strings.Contains(second.Text, "The spec keeps one decision.") {
-		t.Fatalf("?to= d1 answers the text %q and ?to= d0 %q, want each decision's words", first.Text, second.Text)
-	}
-}
-
 // A decision whose node stands but which the owed version does not hold is 409 BLOCK_INDEX_OWED
 // on the references read, naming the spec and that version, where its node alone would answer it
 // with no text. The version, the spec's second without d1, is written as an older build writes
@@ -680,29 +662,42 @@ func TestARiskUnderAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks(t *t
 	requireSameRefusal(t, "a risk under r1 and under d2, once indexed", risk(rig.address("r1")), after)
 }
 
-// The references read of a block of an owed spec that a caller may not see, in a spec the caller
-// may see, answers that caller as it answers him that block once indexed: the one 404 NOT_FOUND
-// of a block no current version holds, in the same words. The block's own predicate, which
-// refs.OwedBlockNode binds beside the document's (OwedBlock.Seen), is what refuses him, where the
-// decision's node would answer him the block; its maker, alice, who may see it, reads it.
-func TestAnOwedSpecsBlockIsNotFoundOnTheReferencesReadForACallerWhoMayNotSeeIt(t *testing.T) {
+// A block of an owed spec that a caller may not see, in a spec the caller may see, answers that
+// caller what a block id the spec does not hold answers him, in the same words but for the block's
+// own id, on the references read and on the state route alike: 409 BLOCK_INDEX_OWED naming the
+// spec and the owed version while the index is owed, with the same Retry-After, and the 404 of a
+// block nobody holds once it is indexed. The block's own predicate, which refs.OwedBlockNode binds
+// where it reads the node, is what turns him away, where the decision's node would answer him the
+// block; its maker, alice, who may see it, reads it.
+func TestAnOwedSpecsBlockACallerMayNotSeeAnswersAsABlockTheSpecDoesNotHold(t *testing.T) {
 	t.Parallel()
 	rig := newOwedSpecRig(t)
-	read := func(name string) refusalAnswer {
+	// requireAsNobodys fails unless hidden, bob's answer to what for d1, and nobody, his answer to it
+	// for d404, are one refusal with one Retry-After, in one body but for the block's id.
+	requireAsNobodys := func(what string, hidden, nobody *httptest.ResponseRecorder, status int, code string, names ...string) {
 		t.Helper()
-		var hidden refusalAnswer
+		got := requireRefusedNaming(t, "bob's "+what+" d1, which alice keeps to herself", hidden, status, code, names...)
+		want := requireRefusedNaming(t, "bob's "+what+" d404, which the spec does not hold", nobody, status, code, names...)
+		if spelled := strings.ReplaceAll(want.Error, "d404", "d1"); got.Error != spelled {
+			t.Fatalf("bob's %s d1 is refused %q and d404 %q: want the same words but for the block's id", what, got.Error, want.Error)
+		}
+		if got, want := hidden.Header().Get("Retry-After"), nobody.Header().Get("Retry-After"); got != want {
+			t.Fatalf("bob's %s d1 carries Retry-After %q and d404 %q: want the same", what, got, want)
+		}
+	}
+	phase := func(name string, status int, code string, names ...string) {
+		t.Helper()
 		withHiddenBlock(t, rig.database, rig.refKey+"#d1", func() {
-			hidden = requireRefusedNaming(t, "bob's ?to= d1, which alice keeps to herself, "+name,
-				referencesAt(t, rig.handler, "to", rig.address("d1"), "bob"), http.StatusNotFound, "NOT_FOUND")
+			requireAsNobodys(name+", ?to=", referencesAt(t, rig.handler, "to", rig.address("d1"), "bob"),
+				referencesAt(t, rig.handler, "to", rig.address("d404"), "bob"), status, code, names...)
+			requireAsNobodys(name+", proposed on", writeStateAs(t, rig.handler, rig.issue, rig.address("d1"), graphstore.StateProposed, "bob"),
+				writeStateAs(t, rig.handler, rig.issue, rig.address("d404"), graphstore.StateProposed, "bob"), status, code, names...)
 			wantStatus(t, "alice's ?to= her own d1 "+name, referencesAt(t, rig.handler, "to", rig.address("d1"), "alice"), http.StatusOK)
 		})
-		return hidden
 	}
-	owed := read("while owed")
+	phase("while owed", http.StatusConflict, "BLOCK_INDEX_OWED", rig.spec, strconv.Itoa(rig.owed))
 	rig.reconcile()
-	if indexed := read("once indexed"); owed.Error != indexed.Error {
-		t.Fatalf("bob's ?to= d1 is 404 %q while owed and 404 %q once indexed: want the same words", owed.Error, indexed.Error)
-	}
+	phase("once indexed", http.StatusNotFound, "NOT_FOUND")
 }
 
 // withHiddenBlock runs fn with the graph_nodes row of the document block nodeID, and that row

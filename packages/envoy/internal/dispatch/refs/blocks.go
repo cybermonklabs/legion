@@ -2042,15 +2042,18 @@ func RemovedBlockNode(ctx context.Context, q Queryer, document model.GraphNode, 
 // OwedBlock is a block of a document whose block index is owed, as OwedBlockNode reads it for a
 // reader.
 type OwedBlock struct {
-	// Seen is whether the reader may see both the document and the block, by each kind's predicate
-	// (VisibleKind). Nothing else is read of a block the reader may not see, and every other field
-	// is then empty.
+	// Seen is whether the reader may see the document, by its kind's predicate (VisibleKind).
+	// Nothing else is read of a document the reader may not see, and every other field is then
+	// empty.
 	Seen bool
 	// Version is the owed version: the document's newest version holding markdown, the one the
 	// block-index reconciliation indexes (owedVersionJoin).
 	Version int
 	// Stated is whether the store holds the node the block resolves through before that
-	// reconciliation runs (writeStatedBlock).
+	// reconciliation runs (writeStatedBlock) and the reader may see it, by the block's predicate
+	// (VisibleKind). A node the reader may not see is not Stated, and nothing of it is answered,
+	// so its block answers as a block the store holds no node of: as Node answers a node reserved
+	// for an author who is not the reader what an address nobody holds answers.
 	Stated bool
 	// Node is the block's node. Where Seen it carries the block's address and its document, with
 	// the document's issue and project, and where Stated too everything else loadBlockNodes builds
@@ -2064,16 +2067,22 @@ type OwedBlock struct {
 // row says which blocks the owed version holds, so loadBlockNodes would answer the block as that
 // earlier version left it.
 //
-// Where the store holds the block's node that writeStatedBlock admits, the node is built as
-// loadBlockNodes builds a block's, at the owed version: made as the index will record it once it
-// indexes that version (blockFirst.maker): by the authors and at the time of the first version
-// whose text of the block the index recorded (blockFirstVersion), or, where it recorded none, of
-// the owed version, which then first holds the block; last changed by the owed version, with that
-// version's time and authors; belonging to the document at that version; and at the state and the
-// visibility the store holds for the node. A block whose text the owed version did not move keeps
-// an earlier changed version once indexed, which KeepUnchangedVersion gives a node whose text the
-// caller holds. Authors that do not decode (storedActors) fail the read. Nothing here
-// indexes the document; the reconciliation does, out of the request.
+// Where the store holds the block's node that writeStatedBlock admits, and who may see it, the
+// node is built as loadBlockNodes builds a block's, at the owed version: made as the index will
+// record it once it indexes that version (blockFirst.maker): by the authors and at the time of the
+// first version whose text of the block the index recorded (blockFirstVersion), or, where it
+// recorded none, of the owed version, which then first holds the block; last changed by the owed
+// version, with that version's time and authors; belonging to the document at that version; and at
+// the state and the visibility the store holds for the node. A block whose text the owed version
+// did not move keeps an earlier changed version once indexed, which KeepUnchangedVersion gives a
+// node whose text the caller holds. Authors that do not decode (storedActors) fail the read.
+// Nothing here indexes the document; the reconciliation does, out of the request.
+//
+// A document who may not see is not Seen. A node who may not see, of a document who may see, is
+// not Stated, as a block the store holds no node of is, and the block's predicate is bound in the
+// join that reads the node, so its row is not read: a caller that answers every block that is
+// not Stated alike answers a block who may not see what it answers a block id nothing holds on
+// that document, as Node answers a node reserved for another author (visibility.go).
 func OwedBlockNode(ctx context.Context, q Queryer, who model.Actor, nodeID string) (block OwedBlock, owed bool, err error) {
 	refKey, blockID, addressed := strings.Cut(nodeID, "#")
 	if !addressed {
@@ -2089,11 +2098,11 @@ func OwedBlockNode(ctx context.Context, q Queryer, who model.Actor, nodeID strin
 	targets := append(document.targets(), &seen, &version, &versionAt, &authors, &known)
 	targets = append(append(targets, first.targets()...), &stated, &stored.State, &stored.Visibility)
 	// The block's first recorded text is read by blockFirstVersion's own join, as loadBlockNodes
-	// reads it, and the node through writeStatedBlock's rule; the query is built here, at the
-	// read, since VisibleKind reads the registry this package's init builds.
+	// reads it, and the node through writeStatedBlock's rule and the block's predicate; the query is
+	// built here, at the read, since VisibleKind reads the registry this package's init builds.
 	err = q.QueryRow(ctx, `
 		select `+documentColumns("a")+`,
-		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+` and `+VisibleKind(BlockNodeKind, "$1", "$3")+`,
+		       `+VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3")+`,
 		       owed.number, owed.created_at, owed.authors, `+madeThereSQL("a.id", "owed.number")+`,
 		       `+blockFirstColumns("first")+`,
 		       coalesce(stated.held, false), `+StoredColumnsOf("stated")+`
@@ -2103,7 +2112,7 @@ func OwedBlockNode(ctx context.Context, q Queryer, who model.Actor, nodeID strin
 		left join lateral (
 			select true as held, `+StoredRowOf("n")+`
 			from graph_nodes n
-			where n.kind = '`+BlockNodeKind+`' and n.id = $1 and `+writeStatedBlock("n")+`
+			where n.kind = '`+BlockNodeKind+`' and n.id = $1 and `+writeStatedBlock("n")+` and `+VisibleKind(BlockNodeKind, "$1", "$3")+`
 		) stated on true
 		where a.ref_key = $2 and `+blockIndexOwedSQL("a", "owed.number"),
 		nodeID, refKey, VisibilityArg(who), blockID).Scan(targets...)

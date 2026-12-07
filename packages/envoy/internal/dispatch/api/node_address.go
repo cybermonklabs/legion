@@ -44,8 +44,10 @@ import (
 // nothing of whether such a node exists.
 //
 // A block of a document whose block index is owed is read as documentBlockNode reads it: the node
-// of a decision or a reading the store holds (refs.OwedBlockNode), or 409 BLOCK_INDEX_OWED, and
-// that 409 only where the caller may see the document and the document stands under key.
+// of a decision or a reading the store holds and the caller may see (refs.OwedBlockNode), or 409
+// BLOCK_INDEX_OWED, and that 409 only where the caller may see the document and the document stands
+// under key. A block the caller may not see, of such a document, answers that 409 as a block id the
+// document does not hold answers it, so the owed path keeps refs.Node's rule too.
 func FindNodeUnderIssue(ctx context.Context, q refs.Queryer, who model.Actor, key, id string) (model.GraphNode, error) {
 	kind, address, ok := decodeNodeAddress(id)
 	if !ok {
@@ -143,21 +145,25 @@ func blockIndexOwed(document, block string, version int) error {
 // document's block index is owed (refs.OwedBlockNode); owed is false, and nothing else is
 // answered, for a block of any other document.
 //
-// Whether who may see the document and the block, and, where key is not empty, whether the
-// document stands under the issue key, is held before anything else is answered: a block who may
-// not see, and one of a document of another issue, is found false with no error, the answer
-// refs.Node gives a block nobody holds, which each caller answers as it answers such a block. The
-// block then resolves through the node refs.OwedBlockNode builds where the store holds it (Stated:
-// a decision or a reading that is not gone), whose last change is the owed version's. No answer of
-// the routes that read a block through nodeOf serializes that change; the references read, whose
-// answer does, settles it from the block index's row of the block (refs.KeepUnchangedVersion).
-// Where the owed version's write ran no typed-node pass (the residual refs' writeStatedBlock
-// names), such a node may be a decision's or a reading's that version no longer holds: the node
-// routes still resolve it and write on it, as they did before that write, and the references read,
-// which reads its text at that version, refuses it as it refuses a block with no node
-// (blockWithText). Any other block is 409 BLOCK_INDEX_OWED (blockIndexOwed), naming the document
-// and the owed version, whether or not an earlier version's row stands for it: that row says
-// nothing of the owed version, and no write lands on a block the owed version may not hold.
+// Whether who may see the document and, where key is not empty, whether the document stands under
+// the issue key, is held before anything else is answered: a block of a document who may not see,
+// or of a document of another issue, is found false with no error, the answer refs.Node gives a
+// block nobody holds, which each caller answers as it answers such a block. The block then
+// resolves through the node refs.OwedBlockNode builds where the store holds it and who may see it
+// (Stated: a decision or a reading that is not gone), whose last change is the owed version's. No
+// answer of the routes that read a block through nodeOf serializes that change; the references
+// read, whose answer does, settles it from the block index's row of the block
+// (refs.KeepUnchangedVersion). Where the owed version's write ran no typed-node pass (the residual
+// refs' writeStatedBlock names), such a node may be a decision's or a reading's that version no
+// longer holds: the node routes still resolve it and write on it, as they did before that write,
+// and the references read, which reads its text at that version, refuses it as it refuses a block
+// with no node (blockWithText). Any other block is 409 BLOCK_INDEX_OWED (blockIndexOwed), naming
+// the document and the owed version, whether or not an earlier version's row stands for it: that
+// row says nothing of the owed version, and no write lands on a block the owed version may not
+// hold. A node who may not see, of a document who may see, is any other block here, so its block
+// answers that 409, in the words a block id the document does not hold answers, as refs.Node
+// answers a node reserved for another author what an address nobody holds answers; once the
+// document is indexed both answer the route's 404.
 func owedBlock(ctx context.Context, q refs.Queryer, who model.Actor, key, address string) (node model.GraphNode, found, owed bool, err error) {
 	block, owed, err := refs.OwedBlockNode(ctx, q, who, address)
 	if err != nil || !owed {
