@@ -1,4 +1,6 @@
 import { afterAll, beforeEach, describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { keyedLayer } from "../../test/keyed-layer";
@@ -15,11 +17,7 @@ import { resetAdviceMemory } from "../dispatch-execute";
 // `dispatch issue-update --expected-sequence <n>` from the surface: the real CLI, through
 // `runDispatchCli`, against one fake Dispatch that serves ACME-1 and its child ACME-2 and records
 // every request before it routes it, so a request the command should not have sent is still on
-// the record. It proves that the flag reaches the PATCH and the status change route as
-// `expected_sequence`, that a 409 ISSUE_CHANGED ends the command with exit 1 naming the code, and
-// on the status change route each step written before it, that a call without the flag sends no
-// sequence, and that the command sends nothing for a sequence beside a reason or status done, a
-// value that is no whole number from 1, or a sequence with no field to write.
+// the record.
 
 interface Recorded {
   readonly method: string;
@@ -53,7 +51,6 @@ const ISSUE = {
   last_seq: 9,
 };
 
-/** ACME-2, ACME-1's one child, on the backlog before any call. */
 const CHILD = { key: "ACME-2", title: "Gadget", status: "backlog", parent: "ACME-1" };
 
 /** Dispatch's refusal of a write fenced on a sequence the issue has moved past, in the code and
@@ -63,25 +60,54 @@ const ISSUE_CHANGED = {
   error: "the issue changed since the sequence you read",
 };
 
-/** The status change route's refusal of a call that another writer's event on ACME-1 stopped
- *  between two steps: the code and the words of `errIssueChanged` (issue_patch.go), with the
- *  entry of the step that committed before it, as `statusChangeRefusal` (status_change.go)
- *  writes it. That step moved ACME-2 from the backlog into work. */
+/** The body of the status change route's refusal of a fenced call that another writer's event on
+ *  the issue stopped, as the real server wrote it (`stale.json`,
+ *  `TestStatusChangeAnswersMatchTheirFixtures` in packages/envoy/internal/dispatch/api), read from
+ *  there rather than copied. */
+function staleRefusal(): { readonly code: string; readonly error: string } {
+  const path = join(
+    import.meta.dir,
+    "..",
+    "..",
+    "..",
+    "envoy",
+    "internal",
+    "dispatch",
+    "api",
+    "testdata",
+    "status-change",
+    "stale.json"
+  );
+  const answer: unknown = JSON.parse(readFileSync(path, "utf-8"));
+  const body =
+    typeof answer === "object" && answer !== null && "body" in answer ? answer.body : undefined;
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("code" in body && typeof body.code === "string") ||
+    !("error" in body && typeof body.error === "string")
+  ) {
+    throw new Error(`${path} carries no refusal with a code and an error`);
+  }
+  return { ...body, code: body.code, error: body.error };
+}
+
+/** That refusal of a call stopped between two steps, with the entry of the step that committed
+ *  before it laid over its `changed`, as `writeStatusChangeRefusal` (status_change.go) writes it.
+ *  A status in work moves the issue the call names before its children, so a call stopped
+ *  between those steps committed ACME-1's alone. */
 const STOPPED_MIDWAY = {
-  code: "ISSUE_CHANGED",
-  error: "issue changed since the hand-over read",
+  ...staleRefusal(),
   changed: [
     {
-      key: CHILD.key,
+      key: ISSUE.key,
       status: "in_progress",
-      parent: CHILD.parent,
-      previous_last_seq: 3,
+      parent: ISSUE.parent,
+      previous_last_seq: ISSUE.last_seq,
       issue: routeAnswer(ISSUE_ROUTE, {
-        ...CHILD,
-        project: "ACME",
-        number: 2,
+        ...ISSUE,
         status: "in_progress",
-        last_seq: 4,
+        last_seq: ISSUE.last_seq + 1,
       }),
     },
   ],
@@ -89,7 +115,6 @@ const STOPPED_MIDWAY = {
 
 /** Whether the next PATCH is refused as another session's event moved the issue on. */
 let changedSince = false;
-/** Whether the next status change is stopped midway (`STOPPED_MIDWAY`). */
 let stoppedMidway = false;
 
 /** `body` served with `status`, held to the answer `route` declares for that status. `routeAnswer`
@@ -278,8 +303,7 @@ describe("issue-update --expected-sequence", () => {
     expect(made()).toEqual([]);
   });
 
-  // A close without its reason breaks two rules at once, and both are named in the one refusal,
-  // so the caller who adds the reason is not refused again for the fence.
+  // The caller who adds the reason is not refused again for the fence.
   test("beside status done without a reason it sends nothing, naming the reason rule and the fence rule", async () => {
     const { code, stdout } = await run(["--status", "done", "--expected-sequence", "7"]);
 
@@ -331,7 +355,7 @@ describe("issue-update --expected-sequence", () => {
 
     expect(code, stdout).toBe(1);
     expect(stdout).toContain(
-      `${STOPPED_MIDWAY.code}: ${STOPPED_MIDWAY.error}; the steps before the refusal changed ACME-2 (status backlog -> in_progress)`
+      `${STOPPED_MIDWAY.code}: ${STOPPED_MIDWAY.error}; the steps before the refusal changed ACME-1 (status todo -> in_progress)`
     );
     expect(made()).toEqual([
       "GET /api/v1/issues/ACME-1",

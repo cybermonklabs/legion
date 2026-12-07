@@ -73,8 +73,9 @@ export function refusalWithCode(error: unknown, ...clauses: string[]): unknown {
  *   that holds the rule against the status the reparent also wrote prints the flags that move the
  *   children, which go with `--status` alone: the status change goes first, in a call of its own,
  *   and the reparent after it, without `--status`. Where the call was fenced, the status change
- *   keeps the call's `--expected-sequence`; the reparent is decided again from a read of the issue
- *   after it and sends that read's `last_seq`, never the call's other flags.
+ *   keeps the call's `--expected-sequence`; the reparent and its other changes are decided again
+ *   from a read of the issue after it, and the reparent sends them with that read's `last_seq`,
+ *   never the call's other flags.
  * - A status change prints the flags of `dispatch issue-update --status` that move the issues.
  *   Those flags go with the status alone (and the reason of a close, or expected_sequence on
  *   another status), so beside any other field it also says to send the other changes in a call
@@ -167,10 +168,11 @@ function nextSteps(
         !(childHolds && (field === "reason" || field === "expected_sequence"))
     );
     const command = `dispatch issue-update${issueFlag} --parent ${parent}${statusFlag}`;
+    const othersKept = kept.length > 0;
     const reparent =
       childHolds && fenced
-        ? `read the issue again, decide the reparent${kept.length > 0 ? " and its other changes" : ""} again from that read, and send ${command} --expected-sequence <n>, where <n> is that read's last_seq`
-        : `${command}${kept.length > 0 ? ", with the call's other flags" : ""}`;
+        ? `read the issue again, decide the reparent${othersKept ? " and its other changes" : ""} again from that read, and send ${command} --expected-sequence <n>${othersKept ? " with the other changes you decided again" : ""}, where <n> is that read's last_seq`
+        : `${command}${othersKept ? ", with the call's other flags" : ""}`;
     const ownCall = `in a call of its own${fenced ? " that keeps the call's --expected-sequence" : ""}`;
     const afterStatus = childHolds ? ", after the status change," : "";
     return [
@@ -186,8 +188,6 @@ function nextSteps(
     ];
   }
   const others = ISSUE_UPDATE_PATCH_FIELDS.some((field) => written[field] !== undefined);
-  // A sequence read again before the second call would let it write the decision the call made
-  // on the old read, so the second call is decided again from that read.
   const secondCall = fenced
     ? " The first of the two calls keeps the call's --expected-sequence; before the second, read the issue again, decide the second call's changes again from that read (for example a --blocked-by list from that read's blocked_by), and send that read's last_seq in --expected-sequence."
     : "";

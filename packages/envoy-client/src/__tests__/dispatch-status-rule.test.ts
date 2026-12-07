@@ -904,10 +904,8 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     ]);
   });
 
-  // A fenced call's status change keeps the call's sequence, and moves it, and another session
-  // may write the issue before the reparent. So the reparent after it is told to read the issue
-  // again, decide the reparent again from that read and send that read's last_seq: neither the
-  // call's own sequence nor the other flags it decided on the old read.
+  // The status change moves the issue's sequence, and another session may write the issue between
+  // it and the reparent.
   test("a fenced reparent beside --status refused for a child says the reparent is decided again from a new read", async () => {
     patchAnswer = todoChildRefusal;
     const reparent = await run([
@@ -928,7 +926,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       `PARENT_STATUS_CONFLICT: ${errorOf(todoChildRefusal)}`,
       "ACME-5 [todo] Child in work",
       expect.stringMatching(
-        /--unlink-children\b.*--include-children\b.*--status and --expected-sequence alone\b.*\bstatus change first\b.*\bkeeps the call's --expected-sequence\b.*\bread the issue again\b.*\bdecide the reparent again from that read\b.*\bdispatch issue-update --issue ACME-4 --parent ACME-7 --expected-sequence <n>.*\bthat read's last_seq\b/
+        /--unlink-children\b.*--include-children\b.*--status and --expected-sequence alone\b.*\bfirst\b.*\bkeeps\b.*--expected-sequence\b.*\bread\b.*\bdecide\b.*\bdispatch issue-update --issue ACME-4 --parent ACME-7 --expected-sequence <n>.*\blast_seq\b/
       ),
       "",
     ]);
@@ -936,10 +934,40 @@ describe("a PARENT_STATUS_CONFLICT", () => {
     expect(lines[2]).not.toContain("other flags");
   });
 
-  // A fenced status change beside another field is split in two. The first call keeps the call's
-  // sequence; the second meets the sequence the first moved, and another session may have written
-  // the issue in between, so it is told to read the issue again, decide its changes again from
-  // that read and send that read's last_seq.
+  // The command the advice names holds none of the call's other changes, so an agent that copied
+  // it alone would drop them, --title here.
+  test("a fenced reparent beside --status and --title refused for a child says the other changes go with the reparent", async () => {
+    patchAnswer = todoChildRefusal;
+    const reparent = await run([
+      "issue-update",
+      "--issue",
+      "ACME-4",
+      "--parent",
+      "ACME-7",
+      "--status",
+      "backlog",
+      "--title",
+      "T",
+      "--expected-sequence",
+      "7",
+    ]);
+    expect(reparent.code).toBe(1);
+    expect(sent("PATCH", "/api/v1/issues/ACME-4").body).toMatchObject({ expected_sequence: 7 });
+    const lines = reparent.stdout.split("\n");
+    expect(lines).toEqual([
+      `PARENT_STATUS_CONFLICT: ${errorOf(todoChildRefusal)}`,
+      "ACME-5 [todo] Child in work",
+      expect.stringMatching(
+        /--unlink-children\b.*--include-children\b.*--status and --expected-sequence alone\b.*\bfirst\b.*\bkeeps\b.*--expected-sequence\b.*\bread\b.*\bdecide\b.*\bdispatch issue-update --issue ACME-4 --parent ACME-7 --expected-sequence <n>.*\bchanges\b.*\blast_seq\b/
+      ),
+      "",
+    ]);
+    expect(lines[2]).not.toContain("--expected-sequence 7");
+    expect(lines[2]).not.toContain("other flags");
+  });
+
+  // A fenced status change beside another field is split in two, and another session may write
+  // the issue between the two calls.
   test("a fenced status change beside --title refused for its parent says the second call is decided again from a new read", async () => {
     const parentRefusal = doneParentRefusal("ACME-5");
     patchAnswer = parentRefusal;
@@ -961,7 +989,7 @@ describe("a PARENT_STATUS_CONFLICT", () => {
       `PARENT_STATUS_CONFLICT: ${errorOf(parentRefusal)}`,
       "ACME-4 [done] Parent closed with its tree",
       expect.stringMatching(
-        /dispatch issue-update --status\b.*--include-parent\b.*--status and --expected-sequence alone\b.*\bfirst of the two calls keeps the call's --expected-sequence\b.*\bread the issue again\b.*\bsecond call's changes again from that read\b.*\bthat read's last_seq in --expected-sequence\b/
+        /dispatch issue-update --status\b.*--include-parent\b.*--status and --expected-sequence alone\b.*\bkeeps\b.*--expected-sequence\b.*\bread\b.*\bdecide\b.*--blocked-by\b.*\blast_seq\b.*--expected-sequence\b/
       ),
       "",
     ]);
