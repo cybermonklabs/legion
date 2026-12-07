@@ -2133,8 +2133,8 @@ func (tap *natsTap) serve() {
 	}
 }
 
-// relay copies client to the target, keeping what it reads, and the target back to client, until
-// either side ends; then it closes both.
+// relay records the client's bytes and forwards to the target only what recordAndForward allows,
+// while the target's bytes flow back to client; when either side ends, it closes both connections.
 func (tap *natsTap) relay(client net.Conn) {
 	defer client.Close()
 	server, err := net.Dial("tcp", tap.target)

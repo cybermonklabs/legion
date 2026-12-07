@@ -36,8 +36,8 @@ const actAnswerSpec = "Context\n\n" +
 	":::ask{#wave urgency=\"low\" multiple=\"false\"}\nHow many regions take the first wave?\n\n- One: One region.\n- Two: Two regions.\n:::\n"
 
 // seededActDocument creates actAnswerSpec as a document, starts a service on a held clock so no
-// settle timer fires by itself, seeds the document's live text, and settles the seed once
-// (SettleNow) until both blocks are indexed as asks of the document - the rows the carry reads.
+// settle timer fires by itself, seeds the document's live text, settles the seed once (SettleNow),
+// and waits until both blocks are indexed as asks of the document - the rows the carry reads.
 // From then on the test decides when settlement runs, so no settlement runs between the test's
 // steps or while a joined transaction is held.
 func seededActDocument(t *testing.T) (*store.Store, *Service, string) {
