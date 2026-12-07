@@ -130,6 +130,9 @@ func tlcRuns(config, depth object, props []property, faults []fault, stages []st
 		case p.temporal:
 			runs = append(runs, tlcRun{kind: "temporal", timeout: p.timeout})
 			reads(p)
+		case p.induction != nil:
+			// A hold with induction runs no TLC search of its own: its proofs, each an Apalache
+			// check counted where the loop reaches it, give its row (runner/search.go, induction).
 		case p.kind == "hold":
 			// The non-temporal holds of one selector group share one run at their kind's bound, and
 			// the reruns after its combined violation share what that run left of it
@@ -402,6 +405,11 @@ func (v validator) depths(value any, facts modelFacts) error {
 			return v.error(fmt.Sprintf("faults[%d].timeout", j), "no depth that checks this fault runs it in TLC")
 		}
 	}
+	for i, p := range facts.props {
+		if p.induction != nil && !inTLC[p.name] {
+			return v.error(fmt.Sprintf("properties[%d].induction", i), "no depth that checks this property runs it in TLC, so its induction proofs replace no search")
+		}
+	}
 	return nil
 }
 
@@ -596,6 +604,9 @@ func (v validator) stage(value any, facts modelFacts, depth, stage, field string
 		}
 	}
 	if stage == "exhaustive" {
+		if err := v.inductionEntries(facts, depth, b, config); err != nil {
+			return err
+		}
 		return v.groupHeaps(facts, depth, b, config)
 	}
 	return nil
@@ -620,6 +631,55 @@ func (v validator) groupHeaps(facts modelFacts, depth string, b Search, config Q
 		if other := first[j]; other.heap != p.heap {
 			return v.error(fmt.Sprintf("properties[%d].heap", i), fmt.Sprintf("the holds of one selector group share one TLC run at %s, so they name one heap or none: %s names %s, %s names %s",
 				depth, other.name, cmp.Or(other.heap, "none"), p.name, cmp.Or(p.heap, "none")))
+		}
+	}
+	return nil
+}
+
+// inductionEntries holds each hold's induction at depth to the hold's own instance: at a depth that
+// checks the hold in exhaustive, the depth checks each proof, each proof reads the hold's main file
+// and module, the init proof starts from the hold's initializer, the step proofs start from one
+// initializer, which the implication starts from too, and no two step proofs take one step action.
+func (v validator) inductionEntries(facts modelFacts, depth string, b Search, config Quint) error {
+	for i, p := range facts.props {
+		if p.induction == nil || !p.routing().ChecksAt(depth) || !p.routing().ChecksStage("exhaustive") {
+			continue
+		}
+		hold := b.Entry(config, "exhaustive", p.routing())
+		var start, first string      // The first step proof's initializer, and its name.
+		steps := map[string]string{} // The step proof that takes each step action.
+		for _, part := range inductionParts(p.induction) {
+			field := fmt.Sprintf("properties[%d].induction%s", i, part.field)
+			o := facts.props[slices.IndexFunc(facts.props, func(o property) bool { return o.name == part.name })]
+			if !o.routing().ChecksAt(depth) {
+				return v.error(field, fmt.Sprintf("%s checks %s in exhaustive but not its proof %s", depth, p.name, o.name))
+			}
+			e := b.Entry(config, "exhaustive", o.routing())
+			if !SameQuintEntry(e.Main, e.Module, hold.Main, hold.Module) {
+				return v.error(field, fmt.Sprintf("%s reads %s module %s at %s, but %s reads %s module %s: a proof is of the hold's own instance",
+					o.name, e.Main, e.Module, depth, p.name, hold.Main, hold.Module))
+			}
+			switch part.role {
+			case "init":
+				if e.Init != hold.Init {
+					return v.error(field, fmt.Sprintf("the init proof %s starts from %s at %s, but %s starts from %s", o.name, e.Init, depth, p.name, hold.Init))
+				}
+			case "step":
+				if first == "" {
+					start, first = e.Init, o.name
+				} else if e.Init != start {
+					return v.error(field, fmt.Sprintf("the step proofs %s and %s start from %s and %s at %s: the steps preserve one invariant from one initializer",
+						first, o.name, start, e.Init, depth))
+				}
+				if other, ok := steps[e.Step]; ok {
+					return v.error(field, fmt.Sprintf("the step proofs %s and %s both take the step %s at %s", other, o.name, e.Step, depth))
+				}
+				steps[e.Step] = o.name
+			case "implies":
+				if e.Init != start {
+					return v.error(field, fmt.Sprintf("the implication %s starts from %s at %s, but the step proofs start from %s", o.name, e.Init, depth, start))
+				}
+			}
 		}
 	}
 	return nil

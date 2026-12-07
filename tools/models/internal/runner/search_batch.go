@@ -85,10 +85,14 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		needs = func(manifest.Property) (<-chan struct{}, func() bool) { return nil, nil }
 	}
 	// A combined hold run checks the holds of one entry from one initializer and step, so the holds
-	// share a run only within such a selector group. A hold that Apalache checks runs alone.
+	// share a run only within such a selector group. A hold that Apalache checks runs alone. A hold
+	// with induction proofs runs no TLC search here: its row stands on its proofs' rows.
 	var holds [][]manifest.Property
 	var witnesses []manifest.Property
-	grouped := func(p manifest.Property) bool { return p.Kind == "hold" && !p.Temporal && !q.byApalache(p) }
+	inducted := func(p manifest.Property) bool { return q.induction != nil && p.Induction != nil }
+	grouped := func(p manifest.Property) bool {
+		return p.Kind == "hold" && !p.Temporal && !q.byApalache(p) && !inducted(p)
+	}
 	for _, p := range props {
 		switch {
 		case grouped(p):
@@ -131,6 +135,15 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 	var waits []<-chan struct{}
 	for _, p := range props {
 		if groupedHolds && grouped(p) || groupedWitnesses && searchKind(p) == "witness" {
+			continue
+		}
+		if inducted(p) {
+			// It enters the pool once its proofs' rows are published, as a check waiting for its
+			// simulated row does, so it holds no task worker while the proofs run.
+			wait, row := q.induction(p)
+			waiting, waits = append(waiting, func(ctx context.Context) searchBatch {
+				return searchBatch{rows: []report.Row{row(ctx)}, kind: "induction"}
+			}), append(waits, wait)
 			continue
 		}
 		if wait, needed := needs(p); wait != nil {
@@ -218,10 +231,11 @@ func (q *search) baseline(ctx context.Context, tree string, props []manifest.Pro
 		return batch.settled == "" && !batch.completed && unfinishedRows(batch.rows)
 	}
 	runCheckPoolWhenReady(ctx, q.options.Jobs, workers, ready, order, func(ctx context.Context, i int) searchBatch { return publish(tasks[i](ctx)) }, unfinished, collect)
-	// A combined violation can leave holds undecided; only these need a second wave.
+	// A combined violation can leave holds undecided; only these need a second wave. A hold with
+	// induction is in no combined run, so none leaves it undecided.
 	var unresolved []manifest.Property
 	for _, p := range props {
-		if _, ok := rows[p.Name]; !ok && !settled[p.Name] {
+		if _, ok := rows[p.Name]; !ok && !settled[p.Name] && !inducted(p) {
 			unresolved = append(unresolved, p)
 		}
 	}

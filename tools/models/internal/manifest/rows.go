@@ -13,14 +13,15 @@ import (
 // build Job runs (`run --row`). It is a selector group of non-temporal holds that TLC checks, which
 // share one run, or one temporal, violate, witness or Apalache property; with its planted faults
 // that run in exhaustive, their observations, and each unpatched check an observation stands on,
-// so that no observation of the row lacks its baseline.
+// so that no observation of the row lacks its baseline. A group's row also holds the proofs that
+// its holds' inductions name, which form no row of their own, and their faults.
 type Row struct {
 	Name string
 	// Properties are the row's own checks and Faults its planted faults, in manifest order.
 	Properties, Faults []string
 	// Exhaustive and Simulate are the properties the row's run checks in each stage, in manifest
-	// order: its own in exhaustive, and each property that an observation of its faults stands on,
-	// in that observation's stage.
+	// order: its own in exhaustive, each property that an observation of its faults stands on, in
+	// that observation's stage, and each proof of a hold with induction it checks in exhaustive.
 	Exhaustive, Simulate []string
 	// Heap is the largest JVM heap of the row's TLC and Apalache runs: each property's own heap,
 	// else the stage's.
@@ -94,23 +95,42 @@ func rows(config, depth object, props []property, faults []fault) []Row {
 		return nil
 	}
 	bounds, cfg := entryBounds(depth.obj("exhaustive")), entryConfig(config)
+	// A proof that a hold's induction names runs in the row of the first hold, in manifest order,
+	// that names it, and forms no row of its own, so no other row runs it for that hold.
+	owners := map[string]property{}
+	for _, p := range props {
+		if p.induction == nil || !p.routing().ChecksStage("exhaustive") {
+			continue
+		}
+		for _, proof := range p.induction.Proofs() {
+			if _, ok := owners[proof]; !ok {
+				owners[proof] = p
+			}
+		}
+	}
 	var result []Row
 	var groups []QuintEntry // The selector group of each row of holds, the zero entry for another row.
+	group := func(e QuintEntry, name string) {
+		if i := slices.IndexFunc(groups, func(g QuintEntry) bool { return g != (QuintEntry{}) && g.Same(e) }); i >= 0 {
+			result[i].Properties = append(result[i].Properties, name)
+			return
+		}
+		result, groups = append(result, Row{Name: holdsName(e), Properties: []string{name}}), append(groups, e)
+	}
 	for _, p := range props {
 		r := p.routing()
 		if !r.ChecksStage("exhaustive") {
 			continue
 		}
-		if p.kind == "hold" && !p.temporal && !p.call.Bounded() {
-			e := bounds.Entry(cfg, "exhaustive", r)
-			if i := slices.IndexFunc(groups, func(g QuintEntry) bool { return g != (QuintEntry{}) && g.Same(e) }); i >= 0 {
-				result[i].Properties = append(result[i].Properties, p.name)
-				continue
-			}
-			result, groups = append(result, Row{Name: holdsName(e), Properties: []string{p.name}}), append(groups, e)
-			continue
+		owner, proof := owners[p.name]
+		switch {
+		case proof:
+			group(bounds.Entry(cfg, "exhaustive", owner.routing()), p.name)
+		case p.kind == "hold" && !p.temporal && !p.call.Bounded():
+			group(bounds.Entry(cfg, "exhaustive", r), p.name)
+		default:
+			result, groups = append(result, Row{Name: p.name, Properties: []string{p.name}}), append(groups, QuintEntry{})
 		}
-		result, groups = append(result, Row{Name: p.name, Properties: []string{p.name}}), append(groups, QuintEntry{})
 	}
 	for i := range result {
 		result[i].complete(config, depth, props, faults)
@@ -148,6 +168,15 @@ func (r *Row) complete(config, depth object, props []property, faults []fault) {
 			} else {
 				simulate[c.Property] = true
 				observations++
+			}
+		}
+	}
+	// A hold with induction stands on its proofs' rows, so a row that checks it in exhaustive, as
+	// its own or as an observation's baseline, runs its proofs too.
+	for _, p := range props {
+		if exhaustive[p.name] && p.induction != nil {
+			for _, proof := range p.induction.Proofs() {
+				exhaustive[proof] = true
 			}
 		}
 	}

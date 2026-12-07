@@ -39,6 +39,9 @@ type search struct {
 	// decided, where set, hears each property's final row as the stage decides it, or nil where
 	// the stage settled it without a row of its own.
 	decided func(name string, row *report.Row)
+	// induction, on the exhaustive stage, gives a hold with induction proofs, in place of its TLC
+	// search, the wait for its proofs' rows and the row it then computes from them; nil elsewhere.
+	induction func(manifest.Property) (wait <-chan struct{}, row func(context.Context) report.Row)
 }
 
 func (s *session) apalacheVersion(ctx context.Context) (string, error) {
@@ -529,8 +532,79 @@ func (st *searchStages) exhaustiveStage(ctx context.Context, c *session) error {
 	}
 	q := on(st.tlc, c)
 	q.decided = func(name string, row *report.Row) { st.base.decide("exhaustive", name, row) }
+	q.induction = func(p manifest.Property) (<-chan struct{}, func(context.Context) report.Row) {
+		return st.induction(ctx, p)
+	}
 	q.baseline(ctx, st.tree, checks, false, needs)
 	return interruptErr(ctx)
+}
+
+// induction gives hold p, whose induction proofs stand in for its TLC search in exhaustive, the
+// wait for the proofs' exhaustive rows and the row it then computes (inductionRow). The wait is
+// closed once each proof the run checks has published its row, and once the run stops, as an
+// interrupt can leave a proof unstarted; it is closed from the start where the run checks no
+// proof of p, so p never waits for a row that no check of the run gives.
+func (st *searchStages) induction(ctx context.Context, p manifest.Property) (<-chan struct{}, func(context.Context) report.Row) {
+	var waits []<-chan struct{}
+	for _, name := range p.Induction.Proofs() {
+		if done, ok := st.base.done[[2]string{"exhaustive", name}]; ok {
+			waits = append(waits, done)
+		}
+	}
+	all := make(chan struct{})
+	row := func(ctx context.Context) report.Row { return st.inductionRow(ctx, p) }
+	if len(waits) == 0 {
+		close(all)
+		return all, row
+	}
+	go func() {
+		defer close(all)
+		for _, wait := range waits {
+			select {
+			case <-wait:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
+	return all, row
+}
+
+// inductionRow is hold p's exhaustive row, computed from its induction proofs' rows in this run:
+// a pass where the init proof, each step proof and the implication passed, and otherwise no
+// result, naming the first that did not and why. It is never a failure: a proof that did not pass
+// is no counterexample to p, and its own row carries its failure or missing result. A proof the
+// run left to the row's next Job leaves p to it too, as its detail ends as the proof's does. The
+// row runs no checker, so it leaves no record for a later Job, which computes it again from its
+// own proofs' rows.
+func (st *searchStages) inductionRow(ctx context.Context, p manifest.Property) report.Row {
+	in := p.Induction
+	row := report.Row{Model: st.model.ID, Property: p.Name, Stage: "exhaustive", Backend: report.Pipeline,
+		Bounds: "induction init=" + in.Init + " steps=" + strings.Join(in.Steps, ",") + " implies=" + in.Implies}
+	if st.tlc.unavailable() {
+		row.Verdict = st.tlc.javaRequired()
+		return row
+	}
+	for _, name := range in.Proofs() {
+		done, ok := st.base.done[[2]string{"exhaustive", name}]
+		if !ok {
+			row.Verdict = noResult(limitDetail(ctx, fmt.Sprintf("the run checks %s at no stage, so %s has no induction proof to stand on", name, p.Name)))
+			return row
+		}
+		select {
+		case <-done:
+		default: // The run stopped before the proof's row.
+			row.Verdict = noResult(limitDetail(ctx, "interrupted"))
+			return row
+		}
+		if v := st.base.row("exhaustive", name).Verdict; v.Status != verdict.Pass {
+			row.Verdict = noResult(strings.TrimSpace(fmt.Sprintf("induction proof %s did not pass: %s %s", name, cmp.Or(v.Status, "no row"), v.Detail)))
+			return row
+		}
+	}
+	row.Verdict = verdict.Verdict{Status: verdict.Pass,
+		Detail: fmt.Sprintf("holds by induction: its init proof %s, step proofs %s and implication %s passed in this run", in.Init, strings.Join(in.Steps, ", "), in.Implies)}
+	return row
 }
 
 // faults gives each planted fault of the searched properties its task, and when the rows it reads

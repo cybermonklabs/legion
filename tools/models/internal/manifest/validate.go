@@ -2,6 +2,7 @@ package manifest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -567,6 +568,7 @@ type property struct {
 	temporal, goTest                 bool
 	depths                           []string
 	call                             Invocation
+	induction                        *Induction
 }
 type fault struct {
 	name, violates, stage, timeout string
@@ -578,13 +580,13 @@ func (p property) routing() Property {
 	if p.goTest {
 		goTest = "go"
 	}
-	return Property{Name: p.name, Kind: p.kind, Temporal: p.temporal, GoTest: goTest, Stage: p.stage, Heap: p.heap, Depths: p.depths, Quint: p.call}
+	return Property{Name: p.name, Kind: p.kind, Temporal: p.temporal, GoTest: goTest, Stage: p.stage, Heap: p.heap, Depths: p.depths, Quint: p.call, Induction: p.induction}
 }
 
 // rawProperty reads a validated property's routing from the manifest.
 func rawProperty(p object) property {
 	return property{name: p.text("name"), kind: p.text("kind"), temporal: p.get("temporal") == true, goTest: p.has("go_test"),
-		stage: p.text("stage"), timeout: p.text("timeout"), heap: p.text("heap"), depths: texts(p, "depths"), call: invocation(p.obj("quint"))}
+		stage: p.text("stage"), timeout: p.text("timeout"), heap: p.text("heap"), depths: texts(p, "depths"), call: invocation(p.obj("quint")), induction: induction(p)}
 }
 
 // rawFault reads a validated fault from the manifest.
@@ -646,6 +648,99 @@ func (v validator) invocation(value any, field, kind string, prop property) (Inv
 	return call, nil
 }
 
+// induction checks the shape of a hold's induction (properties[].induction): the hold has a TLC
+// search in exhaustive for the proofs to replace, and the induction names an init proof, one or
+// more step proofs and an implication. Which properties they are is checked once every property is
+// read (inductionProofs), and their entries at each depth that checks the hold (inductionEntries).
+func (v validator) induction(value any, field, kind string, prop property) error {
+	o, err := v.fields(value, field, "init steps implies", "")
+	if err != nil {
+		return err
+	}
+	switch {
+	case kind != "quint" || prop.goTest:
+		return v.error(field, "only a Quint definition has induction proofs, in place of its TLC search")
+	case prop.kind != "hold":
+		return v.error(field, "only a hold has induction proofs: a "+prop.kind+" property has no invariant to prove")
+	case prop.temporal:
+		return v.error(field, "a temporal property has no invariant for induction proofs to prove")
+	case prop.call.Bounded():
+		return v.error(field, "Apalache checks this property itself, so it has no TLC search for induction proofs to replace")
+	case prop.stage == "simulate":
+		return v.error(field, "a property checked only in simulate has no TLC search for induction proofs to replace")
+	}
+	for _, key := range []string{"init", "implies"} {
+		if !identPattern.matches(o.get(key)) {
+			return v.error(field+"."+key, "expected a property name")
+		}
+	}
+	steps, err := v.array(o, "steps", field+".steps")
+	if err != nil {
+		return err
+	}
+	if len(steps) == 0 {
+		return v.error(field+".steps", "expected a non-empty array of step proofs")
+	}
+	for j, step := range steps {
+		if !identPattern.matches(step) {
+			return v.error(fmt.Sprintf("%s.steps[%d]", field, j), "expected a property name")
+		}
+	}
+	return nil
+}
+
+// inductionPart is one proof of a hold's induction: its role (init, step or implies), the field
+// that names it and the step bound its role needs, 0 for the init proof and the implication,
+// which check initial states alone, and 1 for a step proof.
+type inductionPart struct {
+	role, field, name, steps string
+}
+
+func inductionParts(in *Induction) []inductionPart {
+	parts := []inductionPart{{"init", ".init", in.Init, "0"}}
+	for j, step := range in.Steps {
+		parts = append(parts, inductionPart{"step", fmt.Sprintf(".steps[%d]", j), step, "1"})
+	}
+	return append(parts, inductionPart{"implies", ".implies", in.Implies, "0"})
+}
+
+// inductionProofs checks the proofs each hold's induction names: each is another property of the
+// model, named once, with no induction of its own, a non-temporal hold that Apalache checks in
+// exhaustive, within the step bound of its part.
+func (v validator) inductionProofs(props []property) error {
+	for i, p := range props {
+		if p.induction == nil {
+			continue
+		}
+		seen := set{}
+		for _, part := range inductionParts(p.induction) {
+			field := fmt.Sprintf("properties[%d].induction%s", i, part.field)
+			j := slices.IndexFunc(props, func(o property) bool { return o.name == part.name })
+			switch {
+			case j < 0:
+				return v.error(field, "names no property of this model")
+			case part.name == p.name:
+				return v.error(field, "names "+p.name+" itself: a proof is another property")
+			case seen[part.name]:
+				return v.error(field, "names "+part.name+" again: each part of an induction is a proof of its own")
+			}
+			seen[part.name] = true
+			o := props[j]
+			switch {
+			case o.induction != nil:
+				return v.error(field, o.name+" has induction proofs of its own; a proof is checked by Apalache, not by another induction")
+			case o.kind != "hold" || o.temporal || o.stage != "exhaustive" || !o.call.Bounded():
+				return v.error(field, o.name+" must be a non-temporal hold with stage exhaustive and quint.backend apalache")
+			case o.call.Steps.String() != part.steps && part.role == "step":
+				return v.error(field, fmt.Sprintf("%s checks one step, so it needs quint.steps 1, not %s", o.name, o.call.Steps))
+			case o.call.Steps.String() != part.steps:
+				return v.error(field, fmt.Sprintf("%s checks the initial states alone, so it needs quint.steps 0, not %s", o.name, o.call.Steps))
+			}
+		}
+	}
+	return nil
+}
+
 func (v validator) properties(m object, kind string, defs map[string]string, goNames set) ([]property, error) {
 	items, err := v.array(m, "properties", "properties")
 	if err != nil {
@@ -655,7 +750,7 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 	var props []property
 	for i, item := range items {
 		field := fmt.Sprintf("properties[%d]", i)
-		p, err := v.fields(item, field, "name kind", "go_test theorem temporal stage depths timeout heap quint")
+		p, err := v.fields(item, field, "name kind", "go_test theorem temporal stage depths timeout heap quint induction")
 		if err != nil {
 			return nil, err
 		}
@@ -770,6 +865,12 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 			}
 			prop.heap = p.text("heap")
 		}
+		if p.has("induction") {
+			if err := v.induction(p.get("induction"), field+".induction", kind, prop); err != nil {
+				return nil, err
+			}
+			prop.induction = induction(p)
+		}
 		props = append(props, prop)
 	}
 	if len(props) == 0 {
@@ -777,6 +878,9 @@ func (v validator) properties(m object, kind string, defs map[string]string, goN
 	}
 	if len(used) != len(goNames) {
 		return nil, v.error("go_tests", "each Go test must be named by a property")
+	}
+	if err := v.inductionProofs(props); err != nil {
+		return nil, err
 	}
 	return props, nil
 }
@@ -951,7 +1055,7 @@ func (v validator) inputs(m object, facts *modelFacts) error {
 	if err != nil {
 		return err
 	}
-	families := make(set)
+	families, family := make(set), ""
 	for i, item := range inputs {
 		field := fmt.Sprintf("inputs[%d]", i)
 		if in, ok := item.(object); ok && (in.has("family") || in.text("use") == "tlc-main") {
@@ -959,6 +1063,7 @@ func (v validator) inputs(m object, facts *modelFacts) error {
 				return err
 			}
 			facts.familyTimeout.Add(&facts.familyTimeout, big.NewInt(int64(duration(in.get("timeout")))))
+			family = cmp.Or(family, in.text("family"))
 			continue
 		}
 		in, err := v.fields(item, field, "path depth use", "")
@@ -981,6 +1086,13 @@ func (v validator) inputs(m object, facts *modelFacts) error {
 		}
 		if !slices.Contains([]string{"ci", "deep"}, in.text("depth")) {
 			return v.error(field+".depth", "expected ci or deep")
+		}
+	}
+	// A family's shard checks in TLC each hold at deep that names no Quint call, a hold with
+	// induction too, which so would have a TLC search of its own (runner/family.go).
+	for i, p := range facts.props {
+		if r := p.routing(); family != "" && p.induction != nil && r.ChecksAt("deep") && r.ChecksStage("exhaustive") && p.call == (Invocation{}) {
+			return v.error(fmt.Sprintf("properties[%d].induction", i), "depths.deep runs the input family "+family+", whose TLC shard checks "+p.name+" itself, as it checks every hold that names no Quint call")
 		}
 	}
 	return nil

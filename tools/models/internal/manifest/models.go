@@ -143,6 +143,24 @@ type Property struct {
 	// Quint, on a property bound to exhaustive, is its own Quint call: the zero value keeps the
 	// stage's entry, Quint's init and step, and TLC.
 	Quint Invocation
+	// Induction, on a non-temporal hold that TLC checks, names the proofs whose rows give its
+	// unpatched exhaustive row in place of its own TLC search; nil keeps the search.
+	Induction *Induction
+}
+
+// Induction is a hold's proof by induction (properties[].induction), each part a property of the
+// model that Apalache checks: Init, that the invariant holds in the hold's initial states; each of
+// Steps, that one step preserves it; and Implies, that it gives the hold.
+type Induction struct {
+	Init    string
+	Steps   []string
+	Implies string
+}
+
+// Proofs are the parts in the order a hold's row reads them: the init proof, each step proof and
+// the implication.
+func (in Induction) Proofs() []string {
+	return append(append([]string{in.Init}, in.Steps...), in.Implies)
 }
 
 // Invocation is a property's own exhaustive check (properties[].quint). Main and Module replace
@@ -253,7 +271,7 @@ func (m Manifest) Models() []Model {
 			Properties: array(o, "properties", func(p object) Property {
 				return Property{Name: p.text("name"), Kind: p.text("kind"), Theorem: p.text("theorem"), GoTest: p.text("go_test"),
 					Temporal: p.get("temporal") == true, Stage: p.text("stage"), Timeout: p.text("timeout"), Heap: p.text("heap"), Depths: texts(p, "depths"),
-					Quint: invocation(p.obj("quint"))}
+					Quint: invocation(p.obj("quint")), Induction: induction(p)}
 			}),
 			GoTests: array(o, "go_tests", func(t object) GoTest {
 				parallel, _ := strconv.Atoi(number(t, "parallel").String())
@@ -348,4 +366,13 @@ func number(o object, key string) json.Number {
 func invocation(o object) Invocation {
 	return Invocation{Main: o.text("main"), Module: o.text("module"), Init: o.text("init"), Step: o.text("step"),
 		Backend: o.text("backend"), Steps: number(o, "steps")}
+}
+
+// induction reads a property's induction object; an absent one is nil.
+func induction(p object) *Induction {
+	if !p.has("induction") {
+		return nil
+	}
+	o := p.obj("induction")
+	return &Induction{Init: o.text("init"), Steps: texts(o, "steps"), Implies: o.text("implies")}
 }
