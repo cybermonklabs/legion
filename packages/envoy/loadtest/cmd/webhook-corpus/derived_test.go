@@ -1,12 +1,89 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/santhosh-tekuri/jsonschema/v6"
 )
+
+// The module's own uri-template check, on as draft-07 has it, refuses a URL template GitHub
+// sends: the following_url of a recorded payload's sender, against the property of
+// common/user.schema.json that declares the format. loadSchemas leaves that format unchecked for
+// this reason, and its schemas take the same sender.
+func TestTheModulesURITemplateCheckRefusesGitHubsURLTemplates(t *testing.T) {
+	t.Parallel()
+	b, err := os.ReadFile(filepath.Join(recordedDir, "push.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var push struct {
+		Sender struct {
+			FollowingURL string `json:"following_url"`
+		} `json:"sender"`
+	}
+	if err := json.Unmarshal(b, &push); err != nil {
+		t.Fatal(err)
+	}
+	template := push.Sender.FollowingURL
+	if !strings.HasSuffix(template, "{/other_user}") {
+		t.Fatalf("push.json's sender.following_url is %q, not a {/var} template", template)
+	}
+	userSchema, err := os.ReadFile(filepath.Join(schemasDir, "api.github.com", "common", "user.schema.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var user struct {
+		Schema     string                     `json:"$schema"`
+		Properties map[string]json.RawMessage `json:"properties"`
+	}
+	if err := json.Unmarshal(userSchema, &user); err != nil {
+		t.Fatal(err)
+	}
+	property, err := jsonschema.UnmarshalJSON(bytes.NewReader(user.Properties["following_url"]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	property.(map[string]any)["$schema"] = user.Schema
+	c := jsonschema.NewCompiler()
+	if err := c.AddResource("octokit:///following_url", property); err != nil {
+		t.Fatal(err)
+	}
+	schema, err := c.Compile("octokit:///following_url")
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = schema.Validate(template)
+	t.Logf("the module's check of %q against %s: %v", template, user.Properties["following_url"], err)
+	if err == nil || !strings.Contains(err.Error(), "is not valid uri-template") {
+		t.Errorf("the module's own check accepts %q; turn the format back on in loadSchemas", template)
+	}
+
+	schemas, err := loadSchemas(schemasDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender, err := json.Marshal(map[string]any{"following_url": template})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(sender))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lenient, err := schemas.compiler.Compile(schemas.ids["common/user.schema.json"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := lenient.Validate(inst); err != nil && strings.Contains(err.Error(), "uri-template") {
+		t.Errorf("loadSchemas's schemas still check the uri-template format: %v", err)
+	}
+}
 
 // derivedPairs are the pairs of the provisional mix that take a derived payload, as the architect
 // decided on 2026-12-07: the eight with no octokit example and pull_request_review dismissed,

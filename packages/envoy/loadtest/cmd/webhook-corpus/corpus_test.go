@@ -187,6 +187,69 @@ func TestTheCorpusFollowsItsMixFile(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	requireFollows(t, dir, mix)
+}
+
+// A mix file built from a traffic read whose series carry the action label holds the read's
+// share of each route, event and action and each route's histogram, names the reading and is not
+// provisional, and a corpus made at it follows it: each share within 1 point of the read's, p50
+// and p99 within 5% of its histogram's. The read is not captured (its note); the captured read
+// the corpus's check needs replaces it once a listener serves the label.
+func TestAMixFileIsBuiltFromAReading(t *testing.T) {
+	t.Parallel()
+	mixPath := filepath.Join(t.TempDir(), "read-mix.json")
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"mix", "-read", withActionRead, "-reading", "the test read with-action-label.json", "-out", mixPath}, &stdout, &stderr); code != 0 {
+		t.Fatalf("the mix builder: exit %d: %s", code, stderr.String())
+	}
+	mix, err := readMix(mixPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if mix.Provisional || mix.Reading != "the test read with-action-label.json" || !strings.Contains(strings.Join(mix.About, " "), "with-action-label.json") {
+		t.Errorf("the built mix: provisional %v, reading %q, about %q", mix.Provisional, mix.Reading, mix.About)
+	}
+	const total = 4000.0 + 3800 + 700 + 120 + 60 + 80 + 3
+	read := map[pairKey]float64{
+		{"github", "check_run", "completed"}:          4000,
+		{"github", "check_run", "created"}:            3800,
+		{"github", "check_suite", "completed"}:        700,
+		{"github", "workflow_run", "in_progress"}:     120,
+		{"github", "pull_request", "edited"}:          60,
+		{"github", "push", ""}:                        80,
+		{"slack", "event_callback", "reaction_added"}: 3,
+	}
+	if len(mix.Pairs) != len(read) {
+		t.Errorf("the mix holds %d pairs, the read %d", len(mix.Pairs), len(read))
+	}
+	for _, p := range mix.Pairs {
+		key := pairKey{p.Route, p.Event, p.Action}
+		if want := read[key] / total; math.Abs(p.Share-want) > 1e-9 {
+			t.Errorf("%s: share %v, the read's %v", key, p.Share, want)
+		}
+	}
+	github := []bucket{{8192, 130.0 / 8760}, {16384, 5670.0 / 8760}, {32768, 8508.0 / 8760}, {65536, 8735.0 / 8760}, {1048576, 1}}
+	for i, want := range github {
+		got := mix.route("github").BodyBytes
+		if i >= len(got) || got[i].LE != want.LE || math.Abs(got[i].Share-want.Share) > 1e-9 {
+			t.Errorf("github's bucket %d: %+v, want %+v (all: %+v)", i, got, want, got)
+			break
+		}
+	}
+	out := filepath.Join(t.TempDir(), "corpus")
+	if code, stderr := generate("-mix", mixPath, "-seed", "1", "-out", out); code != 0 {
+		t.Fatalf("the corpus of the built mix: exit %d: %s", code, stderr)
+	}
+	requireFollows(t, out, mix)
+	if m := readManifest(t, out).Mix; m.Provisional || m.File != "read-mix.json" {
+		t.Errorf("the manifest names the built mix %+v", m)
+	}
+}
+
+// requireFollows holds the corpus in dir to mix: its share of each pair within 1 point, and each
+// route of 100 deliveries or more at the histogram's p50 and p99 within 5%.
+func requireFollows(t *testing.T, dir string, mix *mixFile) {
+	t.Helper()
 	counts := map[pairKey]int{}
 	sizes := map[string][]int64{}
 	total := 0

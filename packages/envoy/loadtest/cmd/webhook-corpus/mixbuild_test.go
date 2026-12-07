@@ -10,7 +10,10 @@ import (
 	"testing"
 )
 
-const noActionRead = "testdata/prometheus/no-action-label.json"
+const (
+	noActionRead   = "testdata/prometheus/no-action-label.json"
+	withActionRead = "testdata/prometheus/with-action-label.json"
+)
 
 // The mix builder refuses a traffic read whose series carry no action label, as a listener that
 // serves route, event and hook alone answers, naming the label and a series that lacks it, and

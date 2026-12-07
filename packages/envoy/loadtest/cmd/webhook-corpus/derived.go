@@ -112,7 +112,16 @@ func loadSchemas(dir string) (*schemaSet, error) {
 	// A draft-07 schema asserts its formats, and the module's uri-template check splits the
 	// template at each "/", so it refuses RFC 6570's {/var} expansion, which every GitHub
 	// *_url template uses (repos/x/y/commits{/sha}). The format is left unchecked; the others
-	// are checked.
+	// are checked. Reproduced 2026-12-07T14:08:30Z, from packages/envoy:
+	//
+	//	go test -count=1 -v -run '^TestTheModulesURITemplateCheckRefusesGitHubsURLTemplates$' ./loadtest/cmd/webhook-corpus
+	//
+	// which checks push.json's sender.following_url against common/user.schema.json's property
+	// { "type": "string", "format": "uri-template" } with the module's own check, and answered:
+	//
+	//	- at '': 'https://example.invalid/users/scrubbed-login-1/following{/other_user}' is not valid uri-template: no matching closing brace
+	//
+	// That test fails once the module accepts such a template, and then the format goes back on.
 	c.RegisterFormat(&jsonschema.Format{Name: "uri-template", Validate: func(any) error { return nil }})
 	s := &schemaSet{dir: dir, compiler: c, ids: map[string]string{}}
 	root := filepath.Join(dir, "api.github.com")

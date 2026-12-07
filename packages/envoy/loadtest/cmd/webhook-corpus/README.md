@@ -142,9 +142,11 @@ event with an action carry no `action` label (every GitHub event but `push`, `cr
 is no successful vector answer. The series carry the `action` label once the listener serves it;
 until then a read of them is refused. `TestTheMixBuilderRefusesAReadWithNoActionLabel` holds the
 refusal on `testdata/prometheus/no-action-label.json`, a read in the API's form with the labels
-the listener's series carry today, and builds from the same read with `action` added. The test of
-a mix built from a captured read of a listener whose series carry `action` is not written yet: it
-needs such a listener.
+the listener's series carry today, and builds from the same read with `action` added.
+`TestAMixFileIsBuiltFromAReading` builds a mix from `testdata/prometheus/with-action-label.json`,
+a read in the API's form whose series carry `action`, holds the mix to the read and a corpus of it
+to the mix. That read is written by hand (its note); a captured read of a listener whose series
+carry `action` replaces it once such a listener exists.
 
 ### The corpus of production's reading
 
@@ -188,11 +190,14 @@ padding, so it holds no secret and no private text.
 ## Tests
 
 `cd packages/envoy && go test ./loadtest/cmd/webhook-corpus`: each test makes its corpus in a
-temporary directory (the shared corpus of the provisional mix at seed 1 once, and one more for
-the byte-for-byte comparison and one for a mix that is not provisional), about 650 MB at most.
+temporary directory (the shared corpus of the provisional mix at seed 1 once, and one more each
+for the byte-for-byte comparison, a mix that is not provisional and the mix built from a read),
+about 850 MB at most.
 `TestTheSameMixAndSeedGiveTheSameCorpus`, `TestTheCorpusFollowsItsMixFile` (each share within 1
-point, p50 and p99 within 5%), `TestTheMixBuilderRefusesAReadWithNoActionLabel`,
-`TestTheGeneratorRefusesARealHost`, `TestTheGeneratorRefusesATokenShapedString`,
-`TestTheGeneratorRefusesAnUnscrubbedLogin`, `TestADerivedPayloadThatFailsItsSchemaIsRefused`,
-`TestTheManifestNamesEachDerivedPayload`, `TestEveryCorpusDeliveryVerifiesWithTheManifestsSecret`,
-`TestTheCorpusHoldsItsLargeBodies` and `TestAProvisionalMixIsNamedSoInTheManifest`.
+point, p50 and p99 within 5%), `TestAMixFileIsBuiltFromAReading`,
+`TestTheMixBuilderRefusesAReadWithNoActionLabel`, `TestTheGeneratorRefusesARealHost`,
+`TestTheGeneratorRefusesATokenShapedString`, `TestTheGeneratorRefusesAnUnscrubbedLogin`,
+`TestADerivedPayloadThatFailsItsSchemaIsRefused`, `TestTheManifestNamesEachDerivedPayload`,
+`TestEveryCorpusDeliveryVerifiesWithTheManifestsSecret`, `TestTheCorpusHoldsItsLargeBodies`,
+`TestAProvisionalMixIsNamedSoInTheManifest`, and `TestTheModulesURITemplateCheckRefusesGitHubsURLTemplates`,
+which holds the module's own `uri-template` check to the refusal that leaves that format unchecked.
