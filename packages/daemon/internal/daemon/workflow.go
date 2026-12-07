@@ -1025,8 +1025,9 @@ func (w *workflowRuntime) useRankWake() {
 // (stampRecordedBoot), and the next boot resets nothing over rows this release wrote since; and
 // run takes over the id written here (takeBoot) rather than recording a second row. A boot that
 // cannot write it fails, as the publications after it do. From here the engine holds every merge
-// in merging until this boot's fact is applied (workflow.Engine.AwaitBoot), since that fact is
-// applied beside the consumers and every fact of the boot comes after this.
+// in merging, every close of an issue in verifying and the opening of its production checks until
+// this boot's fact is applied (workflow.Engine.AwaitBoot), since that fact is applied beside the
+// consumers and every fact of the boot comes after this.
 func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error {
 	var reset record.GateReset
 	startedAt := time.Now().UTC()

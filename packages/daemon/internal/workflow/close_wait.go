@@ -592,7 +592,12 @@ func (e *Engine) openCheckAtRead(ctx context.Context, tx pgx.Tx, issue record.Is
 // into another issue's branch (record.PullRequest.MergedIntoIssueBase) opens none here: its change
 // reaches the default branch only through a later merge, which the leave follows
 // (checkPathsAtClose). The read in verifying (openCheckAtRead) and the end of a next change with no
-// pull request (endChange) open the checks of an issue in verifying here.
+// pull request (endChange) open the checks of an issue in verifying here. No check opens here while
+// this process's boot has still to take the links of the running issues (awaitsBoot): until then
+// the store lacks each link Dispatch gained while no daemon of this release ran, so the hold of the
+// set (checkHeldBack) cannot name an open pull request of such a link, and a check opened then
+// would open while that pull request holds the close. The boot's sweep asks a read of each issue in
+// verifying (judgeEachVerifying), and that read opens the checks (openCheckAtRead).
 func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue record.Issue, checks []record.ProductionCheck) error {
 	runs, _, err := e.mergesOfRun(ctx, tx, issue, "the opening in verifying")
 	if err != nil {
@@ -608,6 +613,15 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 		return slices.ContainsFunc(checks, func(check record.ProductionCheck) bool { return e.checkStands(issue, check, merge) })
 	})
 	if len(merges) == 0 {
+		return nil
+	}
+	waits, err := e.awaitsBoot(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if waits {
+		e.logOnCommit(ctx, "workflow: the production checks of an issue in verifying wait until the boot has taken the links of the running issues",
+			"issue", issue.Key, "tree", issue.Tree, "merges", len(merges))
 		return nil
 	}
 	lingers, err := record.TreeLingers(ctx, e.store, tx, issue.Tree)
@@ -628,7 +642,9 @@ func (e *Engine) openChecksInVerifying(ctx context.Context, tx pgx.Tx, issue rec
 // each place that closes an issue or opens its check holds that condition (dispatch://INFRA-5910
 // D4, D6). It is the one statement of that hold for each place that opens the checks of an issue in
 // verifying: the read there (openCheckAtRead) and the end of a next change with no pull request
-// (endChange).
+// (endChange). The hold while this process's boot has still to take the links of the running
+// issues is another, read from the store (awaitsBoot) where both places open the checks
+// (openChecksInVerifying).
 func checkHeldBack(wait record.CloseWait) bool {
 	return len(wait.Beneath) > 0 || len(wait.PullRequests) > 0
 }
@@ -846,7 +862,8 @@ func (e *Engine) askAncestorsRead(ctx context.Context, tx pgx.Tx, issue record.I
 // judgeClose is the one judge of a merged issue's close: every door that can write done for a
 // merged issue reaches it, and so does every event that changes an input of the predicate. It
 // acts on issue as the store holds it in verifying, and on no other issue. Where the close waits
-// for nothing it closes the issue (closeOnChecks). Otherwise it writes the stored wait where an
+// for nothing and this process's boot has taken the running issues' links (judgeCloseNoting), it
+// closes the issue (closeOnChecks). Otherwise it writes the stored wait where an
 // item came, went or changed its state, makes its one close-wait.md row due (publishWait), tells
 // the owning architect at once of a check newly failed, newly unknown for a pass and a fail at one
 // commit, or newly changed without approval, and reads again later a read that did not decide: a
@@ -866,6 +883,14 @@ func (e *Engine) judgeClose(ctx context.Context, tx pgx.Tx, issue record.Issue) 
 // holds it (tellHolds), the wait is stored, with the notices that come at once, and then a reason
 // that waits starts the next change where its moment has come (startChangeIfDue): a check Dispatch
 // computes as a fail, a production check's fail, or a reported defect (D2, D7).
+//
+// Where the close waits for nothing the store holds, the issue does not close while this process's
+// boot has still to take the links of the running issues (awaitsBoot): until then the store lacks
+// each link Dispatch gained while no daemon of this release ran, whose open pull request holds the
+// close, and the boot takes no link of an issue that left the workflow, so a close made then would
+// end the issue's work while that pull request is open. The issue is judged as a close that still
+// waits, and the boot's own sweep judges it again over the links the boot took
+// (judgeEachVerifying).
 func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	if issue.Phase != phase.Verifying {
 		return nil
@@ -875,7 +900,15 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 		return err
 	}
 	if view.wait.Done() {
-		return e.closeOnChecks(ctx, tx, issue, view, withdrawn)
+		waits, err := e.awaitsBoot(ctx, tx)
+		if err != nil {
+			return err
+		}
+		if !waits {
+			return e.closeOnChecks(ctx, tx, issue, view, withdrawn)
+		}
+		e.logOnCommit(ctx, "workflow: an issue in verifying whose close waits for nothing the store holds waits until the boot has taken the links of the running issues",
+			"issue", issue.Key, "tree", issue.Tree)
 	}
 	if err := e.tellHolds(ctx, tx, issue, view.holds); err != nil {
 		return err

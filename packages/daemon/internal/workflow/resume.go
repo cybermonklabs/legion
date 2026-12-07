@@ -114,20 +114,27 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 	return intake.Result{}, nil
 }
 
-// AwaitBoot holds every merge in merging (closeMerged) until the fact of this process's boot,
-// applied under source and eventID (intake.DaemonBooted), has been applied. Facts apply while the
-// boot still reads the running issues' links from Dispatch and GitHub, and until that read lands
-// the store lacks each link Dispatch gained while no daemon of this release ran, so a merge judged
-// then would judge the issue's set without a pull request of it that may still be open. The boot's
-// fact takes those links first (takeBootLinks), and its sweep then takes every merge held here
-// (sweepMerged). It is called once, before any fact applies; an engine never told it holds nothing.
+// AwaitBoot holds, until the fact of this process's boot, applied under source and eventID
+// (intake.DaemonBooted), has been applied, a merge in merging (closeMerged), the close of an issue
+// in verifying (judgeCloseNoting) and the opening of its production checks (openChecksInVerifying).
+// Facts apply while the boot still reads the running issues' links from Dispatch and GitHub, and
+// until that read lands the store lacks each link Dispatch gained while no daemon of this release
+// ran. A merge judged then would judge the issue's set without a pull request of it that may still
+// be open; a close made then would end the issue's work over that pull request, since the boot
+// takes no link of an issue that left the workflow; and a check opened then would open while that
+// pull request holds the close. The boot's fact takes those links first (takeBootLinks), and its
+// sweep then takes every merge held here and judges every issue in verifying, asking a read of
+// each, which opens its checks (sweepMerged, judgeEachVerifying). It is called once, before any
+// fact applies; an engine never told it holds nothing.
 func (e *Engine) AwaitBoot(source, eventID string) {
 	e.bootSource, e.bootEvent = source, eventID
 }
 
-// awaitsBoot says whether the boot AwaitBoot names is still to be applied as tx reads the store:
-// its fact's mark commits with the fact (record.Store.Processed), so the answer holds under the
-// fact lock, and inside the boot's own transaction the fact is already applied.
+// awaitsBoot says whether the boot AwaitBoot names is still to be applied as tx reads the store,
+// so whether a merge in merging, the close of an issue in verifying or the opening of its
+// production checks waits for it: its fact's mark commits with the fact (record.Store.Processed),
+// so the answer holds under the fact lock, and inside the boot's own transaction the fact is
+// already applied, since its mark is taken before its handlers run.
 func (e *Engine) awaitsBoot(ctx context.Context, tx pgx.Tx) (bool, error) {
 	if e.bootEvent == "" || e.bootTaken.Load() {
 		return false, nil

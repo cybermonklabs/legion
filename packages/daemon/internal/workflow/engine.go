@@ -252,9 +252,10 @@ type Engine struct {
 	// fact's transaction commits, and facts commit on each consumer's goroutine and the API's, so
 	// the set takes its own lock (intake.RecentKeys).
 	droppedSettlements *intake.RecentKeys[intake.SettlementIdentity]
-	// bootSource and bootEvent name the fact of this process's boot that every move of a merge
-	// waits for (AwaitBoot), "" for none; bootTaken is set once a transaction that found that fact
-	// applied has committed, after which it is read no more (awaitsBoot).
+	// bootSource and bootEvent name the fact of this process's boot that a merge in merging, the
+	// close of an issue in verifying and the opening of its production checks wait for (AwaitBoot),
+	// "" for none; bootTaken is set once a transaction that found that fact applied has committed,
+	// after which it is read no more (awaitsBoot).
 	bootSource, bootEvent string
 	bootTaken             atomic.Bool
 }

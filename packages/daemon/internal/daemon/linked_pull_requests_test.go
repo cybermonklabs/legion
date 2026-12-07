@@ -242,7 +242,9 @@ type linkedRig struct {
 	heard    [][]ghrepo.Repository
 }
 
-func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub) *linkedRig {
+// newLinkedRig is the tests' runtime over pool and github (linkedRig), its engine built on the
+// configuration each of tune changes in turn.
+func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub, tune ...func(*workflow.Config)) *linkedRig {
 	t.Helper()
 	rig := &linkedRig{pool: pool, github: github, dispatch: newLinkDetails(t), logs: &syncBuffer{}}
 	log := slog.New(slog.NewJSONHandler(rig.logs, nil))
@@ -263,9 +265,13 @@ func newLinkedRig(t *testing.T, pool *store.Pool, github *linkedGitHub) *linkedR
 		rig.heard = append(rig.heard, slices.Clone(heard))
 		return nil
 	}
-	w.engine = workflow.New(record.NewStore(), workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
+	cfg := workflow.Config{Project: "CAPTURE", Repositories: testRepositories,
 		ReadMergeState: w.queueMergeStateOf, ReadBaseMergeStates: w.queueBaseMergeStates,
-		LinksTaken: w.linksTaken, HearRepository: w.hearRecorded}, log)
+		LinksTaken: w.linksTaken, HearRepository: w.hearRecorded}
+	for _, change := range tune {
+		change(&cfg)
+	}
+	w.engine = workflow.New(record.NewStore(), cfg, log)
 	w.handlers = []intake.Handler{w.engine}
 	rig.w = w
 	return rig
@@ -1017,6 +1023,161 @@ func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testin
 				t.Fatalf("apply the boot: %v", bootErr)
 			}
 			tc.after(t, pool)
+		})
+	}
+}
+
+// A read of a verifying issue's checks that lands while the boot still reads the links of the
+// running issues neither closes the issue nor opens its production checks, the boot's fact then
+// holds the close by the link it read, and the end of that hold lets the close be judged as it is
+// with no hold. The store holds CAPTURE-1 in verifying, at the merge of its own pull request
+// acme/widgets#86 that this engine applied before the boot was recorded, and no link, as a store an
+// earlier release wrote holds it, while Dispatch links acme/deploy#86, open on GitHub. The boot is
+// recorded (recordBoot) and its fact begun (booted), and Dispatch answers the boot's read of
+// CAPTURE-1's links only once a read of CAPTURE-1's checks in which every check passes, made after
+// the merge, has been applied (intake.CloseChecksRead, as the outbox applies its read). In a project
+// that runs a production check, whose close also waits for that check, and in one that runs none,
+// where the read leaves the close waiting for nothing the store holds:
+//   - after the read, CAPTURE-1 still stands in verifying and no production check of it is open;
+//   - after the boot's fact, CAPTURE-1 still stands in verifying, its stored wait names
+//     acme/deploy#86 as an open pull request that holds its close, and no production check of it
+//     is open;
+//   - once Dispatch no longer links acme/deploy#86, which ends that hold, the close is judged as it
+//     is with no hold: in the project that runs none, CAPTURE-1 closes at that event; in the one
+//     that runs a production check, CAPTURE-1 stays in verifying, and the read of its checks that
+//     follows (as the outbox runs the read the end of the hold asks for) opens the production check
+//     of its merge, merge-code.
+//
+// The faults it catches: a close judged beside the boot's read that closes the issue over a pull
+// request it links that the record does not hold yet, after which the boot takes no link of the
+// issue, since it left the workflow, and nothing reopens it; a production check opened beside that
+// read, while a pull request of the issue's set holds its close; and a hold that outlives the boot's
+// fact, under which the issue neither closes nor opens its checks once nothing holds its close.
+func TestAVerifyingIssuesCloseReadWhileTheBootReadsItsLinksWaitsForTheRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	// openChecks is each production check of CAPTURE-1 that stands open.
+	openChecks := func(t *testing.T, pool *store.Pool) []record.ProductionCheck {
+		t.Helper()
+		var checks []record.ProductionCheck
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			checks, err = record.NewStore().ProductionChecksOfIssue(ctx, tx, "CAPTURE-1")
+			return err
+		}); err != nil {
+			t.Fatalf("read CAPTURE-1's production checks: %v", err)
+		}
+		return slices.DeleteFunc(checks, func(check record.ProductionCheck) bool { return !check.Open() })
+	}
+	for _, tc := range []struct {
+		name string
+		// check is the role the project's production check is worked by, "" for none.
+		check claim.Role
+	}{
+		{name: "a project that runs a production check", check: claim.RoleTester},
+		{name: "a project that runs none"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			st, err := store.Open(ctx, pool.Config().ConnString())
+			if err != nil {
+				t.Fatalf("open the store: %v", err)
+			}
+			t.Cleanup(st.Close)
+			seedCapture(t, pool, phase.Merging, "needs_review")
+			github := newLinkedGitHub(t, linkedPull{repo: "acme/widgets", number: 86, branch: "legion/CAPTURE-1", base: "main", head: "code", state: "closed", merged: true},
+				linkedPull{repo: linkedDeploy, number: 86, branch: "fix/deploy", base: "main", head: "linked-head", state: "open"})
+			rig := newLinkedRig(t, pool, github, func(cfg *workflow.Config) {
+				cfg.ProductionCheckRole, cfg.ProductionCheckBound = tc.check, time.Hour
+			})
+			merge := intake.PullRequestMerged{Repo: "acme/widgets", Number: 86, MergeSHA: "merge-code", HeadSHA: "code", Base: "main"}
+			if _, err := intake.ApplyFact(ctx, pool, "github", "own-merged", merge, rig.w.handlers...); err != nil {
+				t.Fatalf("apply GitHub's merge of acme/widgets#86: %v", err)
+			}
+			if got := linkedIssue(t, pool, "CAPTURE-1").Phase; got != phase.Verifying {
+				t.Fatalf("CAPTURE-1 stands in %s after the merge of its own pull request, want verifying", got)
+			}
+			rig.dispatch.mu.Lock()
+			rig.dispatch.links["CAPTURE-1"] = []string{"https://github.com/acme/deploy/pull/86"}
+			rig.dispatch.mu.Unlock()
+			late := &lateIssueRow{Client: rig.w.dispatch, key: "CAPTURE-1", asked: make(chan struct{}, 1), answer: make(chan struct{})}
+			rig.w.dispatch = late
+			var answered sync.Once
+			answer := func() { answered.Do(func() { close(late.answer) }) }
+
+			if err := rig.w.recordBoot(ctx, st); err != nil {
+				t.Fatalf("record the boot: %v", err)
+			}
+			boot := rig.w.takeBoot()
+			var bootErr error
+			booted := make(chan struct{})
+			go func() {
+				defer close(booted)
+				bootErr = rig.w.booted(ctx, boot)
+			}()
+			t.Cleanup(func() {
+				answer()
+				testwait.Receive(t, "the boot's fact to end", booted)
+			})
+			testwait.Receive(t, "the boot's read of CAPTURE-1's links", late.asked)
+
+			read := intake.CloseChecksRead{Issue: "CAPTURE-1", Generation: 1, ReadAt: time.Now().Add(time.Second),
+				Answer: &record.CheckReadAnswer{Results: dispatch.IssueResults{Issue: "CAPTURE-1"}}}
+			if result, err := intake.ApplyFact(ctx, pool, "outbox", "close-read", read, rig.w.handlers...); err != nil || result.Refusal != nil {
+				t.Fatalf("apply the read of CAPTURE-1's checks = %+v, %v; want it applied", result.Refusal, err)
+			}
+			if got := linkedIssue(t, pool, "CAPTURE-1").Phase; got != phase.Verifying {
+				t.Fatalf("CAPTURE-1 stands in %s after a read in which each of its checks passes, applied while the boot still read its links, want verifying until the boot has read them", got)
+			}
+			if open := openChecks(t, pool); len(open) != 0 {
+				t.Fatalf("CAPTURE-1 has the production checks %+v open after a read of its checks applied while the boot still read its links, want none until the boot has read them", open)
+			}
+
+			answer()
+			testwait.Receive(t, "the boot's fact", booted)
+			if bootErr != nil {
+				t.Fatalf("apply the boot: %v", bootErr)
+			}
+			issue := linkedIssue(t, pool, "CAPTURE-1")
+			if issue.Phase != phase.Verifying {
+				t.Fatalf("CAPTURE-1 stands in %s after the boot read its link of acme/deploy#86, open, want verifying", issue.Phase)
+			}
+			var stored record.StoredWait
+			if err := json.Unmarshal(issue.CloseWait, &stored); err != nil {
+				t.Fatalf("decode CAPTURE-1's stored wait %s: %v", issue.CloseWait, err)
+			}
+			if !slices.ContainsFunc(stored.PullRequests, func(held record.WaitPullRequest) bool {
+				return strings.EqualFold(held.Repo, linkedDeploy) && held.Number == 86 && held.Hold == record.PullRequestHoldOpen
+			}) {
+				t.Fatalf("CAPTURE-1's stored wait names the pull requests %+v after the boot, want acme/deploy#86 open among them: the link the boot read holds its close", stored.PullRequests)
+			}
+			if open := openChecks(t, pool); len(open) != 0 {
+				t.Fatalf("CAPTURE-1 has the production checks %+v open after the boot, want none: the open acme/deploy#86 it links holds its close", open)
+			}
+
+			removed := intake.DispatchIssue{Key: "CAPTURE-1", Seq: 50, Type: "issue.updated", Status: issue.Status, Title: issue.Title, Rank: issue.Rank,
+				Links: []intake.PullRequestLink{}, LinksKnown: true}
+			if _, err := intake.ApplyFact(ctx, pool, "dispatch", "link-removed", removed, rig.w.handlers...); err != nil {
+				t.Fatalf("apply Dispatch's event that removes the link of acme/deploy#86: %v", err)
+			}
+			if tc.check == "" {
+				if got := linkedIssue(t, pool, "CAPTURE-1").Phase; got != phase.Done {
+					t.Fatalf("CAPTURE-1 stands in %s once its link of acme/deploy#86 went after the boot, want done: each of its checks passed, and nothing holds its close any more", got)
+				}
+				return
+			}
+			again := read
+			again.ReadAt = read.ReadAt.Add(time.Second)
+			if result, err := intake.ApplyFact(ctx, pool, "outbox", "close-read-again", again, rig.w.handlers...); err != nil || result.Refusal != nil {
+				t.Fatalf("apply the read of CAPTURE-1's checks after its link went = %+v, %v; want it applied", result.Refusal, err)
+			}
+			if got := linkedIssue(t, pool, "CAPTURE-1").Phase; got != phase.Verifying {
+				t.Fatalf("CAPTURE-1 stands in %s after the read that followed the end of its hold, want verifying: its close waits for its production check", got)
+			}
+			if open := openChecks(t, pool); len(open) != 1 || open[0].MergeSHA != "merge-code" {
+				t.Fatalf("CAPTURE-1 has the production checks %+v open after the read that followed the end of its hold, want the one of its merge, merge-code", open)
+			}
 		})
 	}
 }
