@@ -1,5 +1,6 @@
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { appendFileSync, cpSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { completeLines } from "@legion/test-fixtures/transcript-lines";
 import type {
   Browser,
   BrowserContext,
@@ -25,6 +26,7 @@ import {
   AGENT_STREAM_PROTOCOL as v,
 } from "../../../packages/contracts/src/agent-stream";
 import { deliverSubject } from "../../../packages/envoy-client/src/consumer-delivery";
+import { STOP_WITHDRAWN_ENTRY } from "../../../packages/pi-envoy/src/stop-withdrawn";
 import {
   ClaudeHost,
   type ClaudeInputs,
@@ -41,6 +43,7 @@ import {
   note,
   pass,
   type Rig,
+  sleep,
   until,
 } from "./session-settings-common";
 import { Omp } from "./session-settings-omp";
@@ -51,11 +54,19 @@ import {
   type StoredRead,
   sessionReply,
 } from "./session-settings-services";
-import { assistantMessages, entries, text, userMessages } from "./session-settings-session-file";
+import {
+  assistantMessages,
+  type Entry,
+  entries,
+  text,
+  userMessages,
+} from "./session-settings-session-file";
 
 type LiveStopRig = Omit<Rig, "models" | "defaultLevel" | "unkeyedModel"> & {
   readonly basePlugin: string;
   readonly oldDispatchUrl: string;
+  readonly queueControlPlugin: string;
+  readonly noResponderDispatchUrl: string;
   readonly claude?: ClaudeInputs;
 };
 
@@ -68,6 +79,7 @@ interface Host {
 interface StopReply {
   code?: string;
   error?: string;
+  cause?: string;
   outcome?: "stopped" | "nothing_to_stop" | "cannot_stop";
   reason?: string;
   turn_id?: string;
@@ -96,9 +108,29 @@ interface Turn {
   after: number;
 }
 
+interface ModelPost {
+  readonly at: number;
+  readonly id: string;
+  readonly input: Record<string, unknown>;
+}
+
+interface QueueEvidence {
+  readonly state: {
+    readonly isStreaming: boolean;
+    readonly isSettled: boolean;
+    readonly queuedMessages: unknown;
+  };
+  readonly transcript: readonly Entry[];
+  readonly requests: readonly ModelPost[];
+}
+
+class QueueLeak extends Error {}
+class NoResponderWarning extends Error {}
+
 const STOPPED = "The turn stopped.";
 const NOTHING = "There was nothing to stop.";
 const UNSUPPORTED = "This fixture cannot stop its turn.";
+const NO_RESPONDER = "The stop reached no session. Nothing stopped.";
 const TEXT_REPLY = "Reply from the stand-in model.";
 const STREAM_TEXT = "Streaming from the stand-in model.";
 const OMP_PLUGIN = "@sjawhar/pi-envoy";
@@ -115,6 +147,7 @@ class Proof {
   readonly hosts: Host[] = [];
   readonly stopLogs: StopLog[] = [];
   readonly interrupts: { session: string; turn: string; at: number }[] = [];
+  readonly unobservedStops = new Set<StopLog>();
   readonly frames = new Map<string, AgentStreamTurnFrame[]>();
   readonly contexts = new Map<string, BrowserContext>();
   readonly claudes: ClaudeHost[] = [];
@@ -322,6 +355,8 @@ class Proof {
           ...this.claudes.map((host) => host.close()),
         ]);
       } finally {
+        const logs = `${this.rig.home}/.omp/logs`;
+        if (existsSync(logs)) cpSync(logs, `${this.rig.evidence}/logs/omp`, { recursive: true });
         await this.nc.close();
       }
     }
@@ -334,9 +369,14 @@ class Proof {
     await page.getByTestId("agent-thread").waitFor();
   }
 
-  async startTurn(host: Host, body: string, needFrame = true): Promise<Turn> {
-    const page = this.page;
-    await this.live(host.id);
+  async startTurn(
+    host: Host,
+    body: string,
+    needFrame = true,
+    page: Page = this.page,
+    origin = this.rig.dispatchUrl
+  ): Promise<Turn> {
+    await this.live(host.id, page, origin);
     await waitForPresence(page, "Live");
     const after = entries(host.file).length;
     const priorFrames = this.frames.get(host.id)?.length ?? 0;
@@ -365,8 +405,7 @@ class Proof {
     );
   }
 
-  async clickStop(row: StopLog, responseMs = UI_MS): Promise<ClickResult> {
-    const page = this.page;
+  async clickStop(row: StopLog, page: Page = this.page, responseMs = UI_MS): Promise<ClickResult> {
     const button = page.getByRole("button", { exact: true, name: "Stop" });
     await button.waitFor();
     // The timestamp is the browser's actual click, not the start of Playwright's wait to click.
@@ -388,8 +427,24 @@ class Proof {
     );
     const result = response.then(async (reply) => {
       const body: StopReply = await reply.json();
+      await Bun.write(
+        `${this.rig.evidence}/checks/${currentName()}-stop-${row.turn_id}.json`,
+        JSON.stringify(
+          {
+            at: Date.now(),
+            request: reply.request().postDataJSON(),
+            response: body,
+            session: row.session_id,
+            status: reply.status(),
+          },
+          null,
+          2
+        )
+      );
       expect(
-        reply.status() === 200 && body.turn_id === row.turn_id && body.outcome === row.outcome,
+        row.outcome === "no_answer"
+          ? reply.status() === 409 && body.code === "AGENT_NO_ANSWER" && body.cause === row.cause
+          : reply.status() === 200 && body.turn_id === row.turn_id && body.outcome === row.outcome,
         `browser Stop answered ${reply.status()}: ${JSON.stringify(body)}`
       );
       this.stopLogs.push(row);
@@ -575,87 +630,351 @@ async function nextMessage(proof: Proof): Promise<void> {
   );
 }
 
-async function queuedSend(proof: Proof): Promise<void> {
-  const host = await proof.head();
-  const page = proof.page;
-  // A new input can background a running bash tool. Hold a model stream to keep the Send queued.
-  const turn = await proof.startTurn(host, "stream while a Send waits");
-  const heldId = await runningReply(page).getAttribute("data-message-id");
-  if (heldId === null) fail("the held reply did not have a message id");
-  const heldSelector = await page.evaluate((id) => `[data-message-id=${CSS.escape(id)}]`, heldId);
-  const queued = "stream for the queued fixture";
-  const from = proof.frames.get(host.id)?.length ?? 0;
-  await send(page, queued);
-  await until("the next Send in Oh My Pi's steering queue", UI_MS, async () => {
-    const state = await host.omp.request({ type: "get_state" });
-    if (typeof state !== "object" || state === null || !("queuedMessages" in state))
-      return undefined;
-    const messages = state.queuedMessages;
-    if (
-      typeof messages !== "object" ||
-      messages === null ||
-      !("steering" in messages) ||
-      !Array.isArray(messages.steering)
+function modelPosts(proof: Proof): ModelPost[] {
+  return completeLines(readFileSync(`${proof.rig.evidence}/model-requests.jsonl`, "utf8")).map(
+    (line) => JSON.parse(line) as ModelPost
+  );
+}
+
+/** Main conversation requests offer tools. SDK utility requests, such as skill routing, do not.
+ *  Ephemeral turns still offer the tool catalog for caching, but carry the SDK's own notice.
+ *  OpenAI compatibility can convert that developer notice to a user message on the wire. */
+function mainModelPosts(posts: readonly ModelPost[]): ModelPost[] {
+  return posts.filter((post) => {
+    if (!Array.isArray(post.input.tools) || post.input.tools.length === 0) return false;
+    const messages = post.input.messages;
+    if (!Array.isArray(messages)) return false;
+    return !messages.some(
+      (message) =>
+        (message?.role === "user" || message?.role === "developer") &&
+        text(message.content).startsWith(
+          "<system-reminder>\nEphemeral side-channel turn; reuses current conversation context.\n"
+        )
+    );
+  });
+}
+
+function hostLogs(proof: Proof, host: Host): string[] {
+  const directory = `${proof.rig.home}/.omp/logs`;
+  return existsSync(directory)
+    ? readdirSync(directory)
+        .filter((name) => name.endsWith(`.${host.omp.pid}.log`))
+        .flatMap((name) => readFileSync(`${directory}/${name}`, "utf8").split("\n"))
+    : [];
+}
+
+async function queueEvidence(proof: Proof, host: Host, from: number): Promise<QueueEvidence> {
+  const state = (await host.omp.request({ type: "get_state" })) as QueueEvidence["state"];
+  return {
+    requests: modelPosts(proof).slice(from),
+    state,
+    transcript: entries(host.file),
+  };
+}
+
+function queueLeak(evidence: QueueEvidence, body: string, id: string): string | undefined {
+  if (JSON.stringify(evidence.state.queuedMessages ?? {}).includes(body)) return "host queue";
+  if (
+    evidence.transcript.some(
+      (entry) =>
+        entry.message?.role === "user" &&
+        (entry.message.tag === id || text(entry.message.content).includes(body))
     )
-      return undefined;
-    return messages.steering.some((body) => typeof body === "string" && body.includes(queued))
-      ? true
+  )
+    return "transcript user message";
+  if (evidence.requests.some((post) => JSON.stringify(post.input).includes(body))) {
+    return "model request";
+  }
+  return undefined;
+}
+
+function assertQueueAbsent(evidence: QueueEvidence, body: string, id: string): void {
+  const leak = queueLeak(evidence, body, id);
+  if (leak !== undefined) throw new QueueLeak(`queued input survived Stop in ${leak}: ${id}`);
+}
+
+function assertPrivateEntriesExcluded(posts: readonly ModelPost[]): void {
+  expect(
+    posts.every((post) => !JSON.stringify(post.input).includes(STOP_WITHDRAWN_ENTRY)),
+    `a model request contained the private ${STOP_WITHDRAWN_ENTRY} entry`
+  );
+}
+
+async function saveQueueEvidence(
+  proof: Proof,
+  host: Host,
+  label: string,
+  phase: string,
+  evidence: QueueEvidence
+): Promise<void> {
+  await Bun.write(
+    `${proof.rig.evidence}/checks/${label}-${phase}.json`,
+    JSON.stringify(evidence, null, 2)
+  );
+  await Bun.write(
+    `${proof.rig.evidence}/checks/${label}-host.log`,
+    `${hostLogs(proof, host).join("\n")}\n`
+  );
+}
+
+/** Observe the browser's real POST and reply; neither the transport nor the stream is replaced. */
+async function browserSend(
+  proof: Proof,
+  host: Host,
+  body: string,
+  label: string,
+  action: () => Promise<void>
+): Promise<string> {
+  const page = proof.page;
+  const requests: unknown[] = [];
+  const observe = (request: BrowserRequest) => {
+    if (
+      request.method() === "POST" &&
+      new URL(request.url()).pathname.endsWith(`/agents/${host.id}/messages`)
+    ) {
+      requests.push({ at: Date.now(), body: request.postDataJSON(), url: request.url() });
+    }
+  };
+  page.on("request", observe);
+  const response = messageResponse(page, host.id);
+  void response.catch(() => undefined);
+  try {
+    await action();
+    const reply = await response;
+    const saved: { id?: string; body?: string } = await reply.json();
+    await Bun.write(
+      `${proof.rig.evidence}/checks/${label}.json`,
+      JSON.stringify({ requests, response: saved, status: reply.status() }, null, 2)
+    );
+    expect(
+      reply.status() === 201 && saved.body === body && typeof saved.id === "string",
+      `browser Send answered ${reply.status()}: ${JSON.stringify(saved)}`
+    );
+    expect(requests.length === 1, `one Send made ${requests.length} browser POSTs`);
+    return saved.id ?? fail("the browser Send returned no Dispatch id");
+  } finally {
+    page.off("request", observe);
+  }
+}
+
+async function queuedSend(proof: Proof, control = false): Promise<void> {
+  const label = control ? "queue-control" : "queue";
+  const host = await proof.startOmp(
+    label,
+    control ? proof.rig.queueControlPlugin : proof.rig.plugin
+  );
+  const page = proof.page;
+  const from = modelPosts(proof).length;
+  // A new input can background a bash tool. This real model stream lasts 60 seconds.
+  const turn = await proof.startTurn(host, `stream held for ${label} ${crypto.randomUUID()}`);
+  const witnessedAt = Date.now();
+  const body = `Withdraw this queued fixture ${crypto.randomUUID()}`;
+  const id = await browserSend(proof, host, body, `${label}-send`, () => send(page, body));
+  const queued = await until("the unique body in the host steering queue", UI_MS, async () => {
+    const evidence = await queueEvidence(proof, host, from);
+    const queues = evidence.state.queuedMessages as { steering?: unknown[] } | undefined;
+    return queues?.steering?.some((item) => typeof item === "string" && item.includes(body))
+      ? evidence
       : undefined;
   });
-  expect(
-    !userMessages(host.file).some((entry) => text(entry.message?.content).includes(queued)),
-    "the queued Send already ran before Stop"
+  await saveQueueEvidence(proof, host, label, "queued", queued);
+  const submitted = await until(
+    "the host submission log tying the Dispatch id to its tag",
+    UI_MS,
+    () =>
+      hostLogs(proof, host).find(
+        (line) =>
+          line.includes("envoy: typed input submitted") &&
+          line.includes(id) &&
+          line.includes(host.id)
+      )
   );
-  const press = await proof.clickStop({
+  await Bun.write(`${proof.rig.evidence}/checks/${label}-submitted.log`, `${submitted}\n`);
+  for (;;) {
+    const evidence = await queueEvidence(proof, host, from);
+    const frame = proof.frames.get(host.id)?.at(-1);
+    expect(
+      evidence.state.isStreaming &&
+        !evidence.state.isSettled &&
+        frame?.running === true &&
+        frame.turnId === turn.id,
+      "the first stream ended before Stop"
+    );
+    expect(
+      JSON.stringify(evidence.state.queuedMessages ?? {}).includes(body) &&
+        !evidence.transcript.some(
+          (entry) =>
+            entry.type === "message" &&
+            entry.message?.role === "user" &&
+            (entry.message.tag === id || text(entry.message.content).includes(body))
+        ),
+      "the second Send left the host queue before Stop"
+    );
+    await runningStream(page);
+    appendFileSync(
+      `${proof.rig.evidence}/checks/${label}-running.jsonl`,
+      `${JSON.stringify({ at: Date.now(), frame, queued: true, witnessedAt })}\n`
+    );
+    if (Date.now() - witnessedAt >= 30_000) break;
+    await sleep(1_000);
+  }
+  await page.screenshot({ path: `${proof.rig.evidence}/checks/${label}-before-stop.png` });
+  const beforeStop = await queueEvidence(proof, host, from);
+  const active = proof.frames.get(host.id)?.at(-1);
+  expect(
+    beforeStop.state.isStreaming &&
+      !beforeStop.state.isSettled &&
+      active?.running === true &&
+      active.turnId === turn.id &&
+      JSON.stringify(beforeStop.state.queuedMessages ?? {}).includes(body),
+    "the first stream or queued body was gone just before Stop"
+  );
+  await saveQueueEvidence(proof, host, label, "before-stop", beforeStop);
+  const row: StopLog = {
     caller_kind: "person",
     outcome: "stopped",
     person: "alice",
     session_id: host.id,
     session_plugin: OMP_PLUGIN,
     turn_id: turn.id,
-    withdrawn_recorded: 0,
-  });
-  await press.result;
+  };
+  // Check for a leaked body before checking the answer's ids. The control must fail on the
+  // surviving input, not a missing withdrawal count or submission log.
+  const press = await proof.clickStop(row);
+  const answer = await press.result;
+  row.withdrawn_recorded = answer.withdrawn?.length ?? 0;
+  await Bun.write(
+    `${proof.rig.evidence}/checks/${label}-press.json`,
+    JSON.stringify(
+      {
+        body,
+        clickedAt: press.clickedAt,
+        messageId: id,
+        response: answer,
+        session: host.id,
+        turnId: turn.id,
+        witnessedAt,
+        witnessedMs: press.clickedAt - witnessedAt,
+      },
+      null,
+      2
+    )
+  );
+  const afterStop = await until(
+    "a settled host or evidence of the surviving input",
+    UI_MS,
+    async () => {
+      const evidence = await queueEvidence(proof, host, from);
+      return evidence.state.isSettled || queueLeak(evidence, body, id) !== undefined
+        ? evidence
+        : undefined;
+    }
+  );
+  await saveQueueEvidence(proof, host, label, "after-stop", afterStop);
+  await page.screenshot({ path: `${proof.rig.evidence}/checks/${label}-after-stop.png` });
+  assertQueueAbsent(afterStop, body, id);
+  expect(
+    JSON.stringify(answer.withdrawn) === JSON.stringify([id]),
+    `Stop did not withdraw exactly ${id}: ${JSON.stringify(answer)}`
+  );
+  const withdrawals = afterStop.transcript.filter(
+    (entry) => entry.type === "custom" && entry.customType === STOP_WITHDRAWN_ENTRY
+  );
+  const withdrawal = withdrawals[0];
+  expect(
+    withdrawals.length === 1 &&
+      withdrawal?.data?.turnId === turn.id &&
+      JSON.stringify(withdrawal.data.messageIds) === JSON.stringify([id]) &&
+      typeof withdrawal.data.at === "number" &&
+      Number.isFinite(withdrawal.data.at) &&
+      withdrawal.data.at >= press.clickedAt &&
+      withdrawal.data.at <= Date.now(),
+    `the transcript did not hold one private withdrawal for this press: ${JSON.stringify(withdrawals)}`
+  );
+  assertPrivateEntriesExcluded(modelPosts(proof));
   await page.getByText(STOPPED, { exact: true }).waitFor();
-  const next = await proof.runningId(host.id, from);
-  const frames = proof.frames.get(host.id)?.slice(from) ?? [];
-  const ended = frames.findIndex((frame) => !frame.running);
-  const started = frames.findIndex((frame) => frame.running && frame.turnId === next);
-  expect(
-    next !== turn.id && ended >= 0 && ended < started,
-    "no idle frame between the stopped and queued turns"
-  );
-  // The first stream can still be on screen when the NATS observer sees the next turn.
-  await runningReply(page)
-    .and(page.locator(`[data-message-id]:not(${heldSelector})`))
-    .getByText(STREAM_TEXT, { exact: false })
-    .waitFor();
-  await page.getByRole("button", { exact: true, name: "Stop" }).waitFor();
-  const stopNext = await proof.clickStop({
-    caller_kind: "person",
-    outcome: "stopped",
-    person: "alice",
-    session_id: host.id,
-    session_plugin: OMP_PLUGIN,
-    turn_id: next,
-    withdrawn_recorded: 0,
-  });
-  await stopNext.result;
+  await marks(page, [body]);
+  await withdrawnRead(proof, host.id, id, true);
+  await page.screenshot({ path: `${proof.rig.evidence}/checks/${label}-not-run.png` });
+
+  // A fresh, unrelated turn must make a real request before any resend is allowed.
+  const unrelated = `Answer this unrelated normal turn ${crypto.randomUUID()}`;
+  const after = entries(host.file).length;
+  const beforeNext = modelPosts(proof).length;
+  await send(page, unrelated);
+  await finished(host, after, "stop", UI_MS);
   await idle(host);
-  const past = entries(host.file).slice(turn.after);
-  const abort = past.findIndex(
-    (entry) => entry.message?.role === "assistant" && entry.message.stopReason === "aborted"
+  const next = mainModelPosts(modelPosts(proof).slice(beforeNext));
+  const beforeResend = await queueEvidence(proof, host, from);
+  await saveQueueEvidence(proof, host, label, "before-resend", beforeResend);
+  assertQueueAbsent(beforeResend, body, id);
+  expect(
+    next.length === 1 && JSON.stringify(next[0]?.input).includes(unrelated),
+    `the unrelated turn did not make one main model request: ${JSON.stringify(next)}`
   );
-  const user = past.findIndex(
-    (entry) => entry.message?.role === "user" && text(entry.message.content).includes(queued)
+  assertPrivateEntriesExcluded(modelPosts(proof));
+  const beforeAgain = entries(host.file).length;
+  const beforeResentRequest = modelPosts(proof).length;
+  const original = page.getByTestId("agent-message-user").filter({ hasText: body });
+  const resent = await browserSend(proof, host, body, `${label}-send-again`, () =>
+    original.getByRole("button", { exact: true, name: "Send again" }).click()
+  );
+  await finished(host, beforeAgain, "stop", UI_MS);
+  await idle(host);
+  const final = await queueEvidence(proof, host, from);
+  await saveQueueEvidence(proof, host, label, "after-resend", final);
+  const copies = (await proof.services.thread(host.id)).filter(
+    (read) => read.message.body === body
+  );
+  await Bun.write(
+    `${proof.rig.evidence}/checks/${label}-stored-messages.json`,
+    JSON.stringify(copies, null, 2)
+  );
+  const users = userMessages(host.file).filter((entry) =>
+    text(entry.message?.content).includes(body)
+  );
+  const resentRequests = mainModelPosts(modelPosts(proof).slice(beforeResentRequest));
+  expect(
+    resent !== id &&
+      copies.length === 2 &&
+      copies.some((read) => read.message.id === id) &&
+      copies.some((read) => read.message.id === resent) &&
+      users.length === 1 &&
+      users[0]?.message?.tag === resent &&
+      !userMessages(host.file).some((entry) => entry.message?.tag === id),
+    `Send again did not make one new id and one tagged user message: ${JSON.stringify({ copies, users })}`
   );
   expect(
-    abort >= 0 && user > abort,
-    "the persisted queued Send did not start its own turn after the abort"
+    resentRequests.length === 1 &&
+      JSON.stringify(resentRequests[0]?.input).includes(body) &&
+      mainModelPosts(final.requests).filter((post) => JSON.stringify(post.input).includes(body))
+        .length === 1 &&
+      !JSON.stringify(final.state.queuedMessages ?? {}).includes(body),
+    "Send again did not make exactly one main model request containing the unique body"
   );
+  assertPrivateEntriesExcluded(modelPosts(proof));
   note(
-    `steering queue before Stop; turn frames ${turn.id} → idle (seq ${frames[ended]?.seq}) → ${next}; queued user message persisted after abort`
+    `stream witnessed for ${press.clickedAt - witnessedAt} ms; ${id} withdrawn by ${turn.id}; unrelated request ${next[0]?.id} excluded it; Send again ${resent} ran once`
   );
+}
+
+async function queueControl(proof: Proof): Promise<void> {
+  try {
+    await queuedSend(proof, true);
+  } catch (error) {
+    if (!(error instanceof QueueLeak)) throw error;
+    await Bun.write(
+      `${proof.rig.evidence}/checks/queue-control-expected-failure.json`,
+      JSON.stringify(
+        { assertion: error.message, control: "host withdrawal invocation removed" },
+        null,
+        2
+      )
+    );
+    note(`EXPECTED FAILURE: ${error.message}`);
+    return;
+  }
+  fail("the queue control passed the positive withdrawal assertions");
 }
 
 async function baseNegative(proof: Proof): Promise<void> {
@@ -1199,41 +1518,169 @@ async function oldPage(proof: Proof): Promise<void> {
   );
 }
 
+function routeStopLines(proof: Proof): string[] {
+  return ["dispatch", "old_dispatch", "no_responder_dispatch"].flatMap((name) => {
+    const file = `${proof.rig.evidence}/logs/${name}.log`;
+    return existsSync(file)
+      ? readFileSync(file, "utf8")
+          .split("\n")
+          .filter((line) => line.includes('msg="dispatch: agent stop"'))
+      : [];
+  });
+}
+
+function stopLogFields(line: string): Record<string, string> {
+  return Object.fromEntries(
+    Array.from(line.matchAll(/(?:^| )([a-z_]+)=("(?:[^"\\]|\\.)*"|\S+)/g), ([, key, value]) => [
+      key,
+      value?.startsWith('"') ? JSON.parse(value) : value,
+    ])
+  );
+}
+
+async function noResponderPage(proof: Proof, control = false): Promise<void> {
+  const label = control ? "no-responder-control" : "no-responder";
+  const page = control ? await proof.newPage(label, alice) : proof.page;
+  const origin = control ? proof.rig.noResponderDispatchUrl : proof.rig.dispatchUrl;
+  expect(origin !== "", "the Stop SPA without the no-answer cause was not built");
+  const host = await proof.startOmp(label, proof.rig.plugin);
+  const turn = await proof.startTurn(host, `stream for ${label}`, true, page, origin);
+  await page.getByRole("button", { exact: true, name: "Stop" }).waitFor();
+  await page.screenshot({ path: `${proof.rig.evidence}/checks/${label}-before-kill.png` });
+  await proof.withoutControlObserver(async () => {
+    const killedAt = Date.now();
+    const status = await host.omp.killAndWait();
+    const exitedAt = Date.now();
+    await proof.nc.flush();
+    const row: StopLog = {
+      caller_kind: "person",
+      cause: "no_responder",
+      outcome: "no_answer",
+      person: "alice",
+      session_id: host.id,
+      session_plugin: OMP_PLUGIN,
+      turn_id: turn.id,
+    };
+    // This is an intentionally unobserved press, not an invented NATS delivery.
+    proof.unobservedStops.add(row);
+    const press = await proof.clickStop(row, page);
+    await press.result;
+    const outcome = await until("the no-answer page outcome", UI_MS, async () => {
+      const result = await page.getByTestId("agent-stop-outcome").textContent();
+      return result === NO_RESPONDER || result?.includes("The turn may still stop")
+        ? result
+        : undefined;
+    });
+    const line = await until("the matching no_responder route log", UI_MS, () =>
+      routeStopLines(proof).find((line) => {
+        const fields = stopLogFields(line);
+        return (
+          fields.session_id === host.id &&
+          fields.turn_id === turn.id &&
+          fields.outcome === "no_answer" &&
+          fields.cause === "no_responder"
+        );
+      })
+    );
+    await Bun.write(`${proof.rig.evidence}/checks/${label}-stop.log`, `${line}\n`);
+    await Bun.write(
+      `${proof.rig.evidence}/checks/${label}-page.json`,
+      JSON.stringify(
+        {
+          clickedAt: press.clickedAt,
+          exitedAt,
+          exitStatus: status,
+          killedAt,
+          origin,
+          outcome,
+          pid: host.omp.pid,
+          session: host.id,
+          signal: "SIGKILL",
+          turn: turn.id,
+        },
+        null,
+        2
+      )
+    );
+    await page.screenshot({ path: `${proof.rig.evidence}/checks/${label}-outcome.png` });
+    if (outcome.includes("The turn may still stop")) {
+      throw new NoResponderWarning("no_responder page warned: The turn may still stop");
+    }
+    expect(outcome === NO_RESPONDER, `wrong no_responder page text: ${outcome}`);
+    expect(
+      (await page.getByText(/The turn may still stop/).count()) === 0,
+      "the no_responder page retained a late-stop warning"
+    );
+    note(
+      `SIGKILL pid ${host.omp.pid}, exit ${status} awaited before press; ${host.id}/${turn.id}: 409 AGENT_NO_ANSWER cause=no_responder; ${outcome}`
+    );
+  });
+}
+
+async function noResponderControl(proof: Proof): Promise<void> {
+  try {
+    await noResponderPage(proof, true);
+  } catch (error) {
+    if (!(error instanceof NoResponderWarning)) throw error;
+    await Bun.write(
+      `${proof.rig.evidence}/checks/no-responder-control-expected-failure.json`,
+      JSON.stringify(
+        { assertion: error.message, control: "Stop SPA without the no-answer cause" },
+        null,
+        2
+      )
+    );
+    note(`EXPECTED FAILURE: ${error.message}`);
+    return;
+  }
+  fail("the Stop SPA without the no-answer cause passed the positive no-warning assertion");
+}
+
 async function logLines(proof: Proof): Promise<void> {
   if (!proof.firstStop) await stopRunning(proof);
   if (!proof.withdrawalProved) await withdrawalCheck(proof, false);
   const count = proof.stopLogs.length;
   const lines = await until(`${count} stop log lines`, UI_MS, () => {
-    const matching = readFileSync(`${proof.rig.evidence}/logs/dispatch.log`, "utf8")
-      .split("\n")
-      .filter((line) => line.includes('msg="dispatch: agent stop"'));
+    const matching = routeStopLines(proof);
     return matching.length >= count ? matching : undefined;
   });
   expect(
     lines.length === count,
     `got ${lines.length} stop lines for ${count} admitted Stop requests`
   );
-  const rows = lines.map((line) =>
-    Object.fromEntries(
-      Array.from(line.matchAll(/(?:^| )([a-z_]+)=("(?:[^"\\]|\\.)*"|\S+)/g), ([, key, value]) => [
-        key,
-        value?.startsWith('"') ? JSON.parse(value) : value,
-      ])
-    )
-  );
+  const rows = lines.map(stopLogFields);
   // Explicit expectations from the HTTP replies, matched independently to the actual bus sends.
   await proof.nc.flush();
+  const observedStops = proof.stopLogs.filter((row) => !proof.unobservedStops.has(row));
   expect(
-    proof.interrupts.length === count,
-    `got ${proof.interrupts.length} interrupts for ${count} admitted Stop requests`
+    [...proof.unobservedStops].every(
+      (row) =>
+        proof.stopLogs.includes(row) &&
+        row.outcome === "no_answer" &&
+        row.cause === "no_responder" &&
+        !proof.interrupts.some(
+          (seen) => seen.session === row.session_id && seen.turn === row.turn_id
+        )
+    ),
+    "an intentionally unobserved press was not a genuine no_responder reply, or reached the observer"
   );
-  const remaining = [...rows];
-  for (const [index, row] of proof.stopLogs.entries()) {
+  expect(
+    proof.interrupts.length === observedStops.length,
+    `got ${proof.interrupts.length} interrupts for ${observedStops.length} observed Stop requests (${proof.unobservedStops.size} intentionally unobserved)`
+  );
+  for (const [index, row] of observedStops.entries()) {
     const interrupt = proof.interrupts[index];
     expect(
       interrupt?.session === row.session_id && interrupt.turn === row.turn_id,
       `the bus did not carry the Stop for ${row.session_id}/${row.turn_id}`
     );
+  }
+  await Bun.write(
+    `${proof.rig.evidence}/unobserved-stop-presses.json`,
+    JSON.stringify([...proof.unobservedStops], null, 2)
+  );
+  const remaining = [...rows];
+  for (const row of proof.stopLogs) {
     const i = remaining.findIndex(
       (observed) =>
         observed.session_id === row.session_id &&
@@ -2240,7 +2687,10 @@ async function claudeDelayed(proof: Proof): Promise<void> {
 const checks = [
   ["stop-running-turn", stopRunning],
   ["next-message-same-session", nextMessage],
-  ["queued-send-runs-after-stop", queuedSend],
+  ["queued-send-withdrawn", queuedSend],
+  ["queue-withdrawal-negative-control", queueControl],
+  ["no-responder-page", noResponderPage],
+  ["no-responder-page-negative-control", noResponderControl],
   ["base-plugin-negative-control", baseNegative],
   ["nothing-to-stop-when-idle", idleStop],
   ["ended-turn-stops-nothing", endedTurn],

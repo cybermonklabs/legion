@@ -11,7 +11,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 	"unicode"
 )
 
@@ -169,9 +168,7 @@ func TestAReviewEventsApprovalCountsOnceAWritersOnlyReadReturnsIt(t *testing.T) 
 	refresh := listenConn(t, t.Context(), r.pool, MergeWindowRefreshChannel)
 	recordWindowApproval(t, r, "alice", 7, 1)
 	recordWindowApproval(t, r, "mallory", 7, 2)
-	if nextNotification(t, t.Context(), refresh, 2*time.Second) == nil {
-		t.Fatal("an approval no writers-only read returned woke no refresh")
-	}
+	nextNotification(t, refresh, "the refresh an unconfirmed approval wakes")
 	if got := windowReviewLines(t, r); len(got) != 0 {
 		t.Fatalf("ReadWindow's reviews after the review events = %q, want none before a writers-only read", got)
 	}

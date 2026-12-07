@@ -411,13 +411,13 @@ func (d *Document) write(t testing.TB, markdown string, indexed bool) Version {
 // the latest version, and a typed block whose markdown names its id, keep theirs.
 func (d *Document) numberFreshIDs(tree *pmdoc.Node) {
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		id, ok := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id, ok := node.Attrs.BlockID.Get()
 		if !ok {
 			return true
 		}
 		if _, err := uuid.Parse(id); err == nil {
 			d.minted++
-			node.Attrs[pmdoc.BlockIDAttr] = fmt.Sprintf("b%d", d.minted)
+			node.Attrs.BlockID = pmdoc.Some(fmt.Sprintf("b%d", d.minted))
 		}
 		return true
 	})

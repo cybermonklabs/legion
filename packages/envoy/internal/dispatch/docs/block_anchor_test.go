@@ -366,7 +366,7 @@ func blockIDsByName(tree *pmdoc.Node) map[string]string {
 	ids := map[string]string{}
 	counts := map[string]int{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		switch id := blockID(node); {
+		switch id := node.ID(); {
 		case id == "" || node.Type == "doc":
 		case node.Type == "paragraph":
 			ids[pmdoc.TextContent(node)] = id
