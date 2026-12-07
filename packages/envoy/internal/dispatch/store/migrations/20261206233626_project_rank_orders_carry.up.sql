@@ -3,7 +3,9 @@
 -- (a test, staging or development database; production never ran it). There that version is
 -- recorded, and its replaces line accepts the row, so its new text never runs: the table is
 -- missing, and every setting stored before this migration runs is in the old column. No route
--- writes the setting, so a value the old column takes while this release rolls is one written by
+-- writes the old column: a project create of this release writes the project's row into
+-- project_rank_orders, naming only project_key, so the row holds the column's default, null, which
+-- reads priority_first. So a value the old column takes while this release rolls is one written by
 -- hand, and no build of this release reads it.
 --
 -- The table is 20261201141645's, byte for byte apart from `if not exists`, so on every other
@@ -16,10 +18,11 @@
 -- InitPlan, and makes it the One-Time Filter of a Result node above the scan of projects. Where
 -- projects has no rank_order column the gate is false and the scan of projects is never executed:
 -- the statement reads one row of projects. Where projects is empty the gate is null and nothing is
--- inserted, which is right: there is no setting to copy. Measured with EXPLAIN ANALYZE on
--- PostgreSQL 18.7, over 200 rows without the column: "One-Time Filter: (InitPlan 1).col1" and
--- "Seq Scan on projects p (never executed)"; with the column and 80 of the 200 rows set, "Tuples
--- Inserted: 80".
+-- inserted, which is right: there is no setting to copy. It copies each value the old column
+-- holds and skips each null: a project with no value gets no row, which reads priority_first, as
+-- a null does. Measured with EXPLAIN ANALYZE on PostgreSQL 18.7, over 200 rows without the column:
+-- "One-Time Filter: (InitPlan 1).col1" and "Seq Scan on projects p (never executed)"; with the
+-- column and 80 of the 200 rows set, "Tuples Inserted: 80".
 --
 -- The gate names no relation of pg_catalog, as a read of pg_attribute would, and the statement is
 -- no `do` block. After a statement that names one, or a `do` block, whose code the census does not

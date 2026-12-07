@@ -161,11 +161,17 @@ func requireRankOrderVersionsRecorded(t *testing.T, database *Store) {
 	}
 }
 
-// 20261201141645 leaves a project that the release before it created as that release wrote it, and
-// adds no column to projects. On a database at the version before it, a project inserted naming
+// 20261201141645 leaves a project that the release before it created as that release wrote it,
+// adds no column to projects, and creates project_rank_orders in the shape a project create of this
+// release writes its row into. On a database at the version before it, a project inserted naming
 // only the columns that release names keeps its row version and every column once the migrations
-// through it have run, projects has no rank_order, and project_rank_orders exists and holds no row,
-// so the project reads priority_first.
+// through it have run, projects has no rank_order, and project_rank_orders exists and holds no row:
+// the migration writes none for a project that exists already, so the project reads
+// priority_first. The catalog holds the table's columns as exactly project_key (text, not null, the
+// primary key) and rank_order (text, nullable, with no default), so a create's row, which names
+// only project_key, holds null, which reads priority_first too. The check on rank_order admits
+// priority_first, board_rank_alone and null, and refuses any other value with SQLSTATE 23514: each
+// value is inserted in a savepoint rolled back, in a transaction rolled back.
 func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
@@ -189,6 +195,66 @@ func TestTheProjectRankOrderMigrationKeepsAnExistingProject(t *testing.T) {
 	}
 	if stored := rankOrdersStored(t, database); len(stored) != 0 {
 		t.Errorf("project_rank_orders holds %v after %d, want no row", stored, rankOrderVersion)
+	}
+
+	// Each column of the table as the catalog holds it, in the table's order.
+	var columns []string
+	if err := database.Pool.QueryRow(ctx, `
+		select array(
+			select format('%s %s %s %s', column_name, data_type,
+				case is_nullable when 'YES' then 'null' else 'not null' end,
+				coalesce('default ' || column_default, 'no default'))
+			from information_schema.columns
+			where table_schema = current_schema() and table_name = 'project_rank_orders'
+			order by ordinal_position
+		)
+	`).Scan(&columns); err != nil {
+		t.Fatalf("read the columns of project_rank_orders: %v", err)
+	}
+	if want := []string{"project_key text not null no default", "rank_order text null no default"}; !slices.Equal(columns, want) {
+		t.Errorf("project_rank_orders has the columns %q, want %q", columns, want)
+	}
+	var primaryKey []string
+	if err := database.Pool.QueryRow(ctx, `
+		select array(
+			select pg_get_constraintdef(oid) from pg_constraint
+			where conrelid = 'project_rank_orders'::regclass and contype = 'p'
+		)
+	`).Scan(&primaryKey); err != nil {
+		t.Fatalf("read the primary key of project_rank_orders: %v", err)
+	}
+	if want := []string{"PRIMARY KEY (project_key)"}; !slices.Equal(primaryKey, want) {
+		t.Errorf("project_rank_orders has the primary key %q, want %q", primaryKey, want)
+	}
+
+	// The check, by insert: each value goes in a savepoint that is rolled back, so each insert meets
+	// the empty table, and the transaction holding them is rolled back too, so none is stored.
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the inserts into project_rank_orders: %v", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	insert := func(value any) error {
+		t.Helper()
+		savepoint, err := tx.Begin(ctx)
+		if err != nil {
+			t.Fatalf("open a savepoint: %v", err)
+		}
+		_, err = savepoint.Exec(ctx, `insert into project_rank_orders (project_key, rank_order) values ('RANK', $1)`, value)
+		if rollback := savepoint.Rollback(ctx); rollback != nil {
+			t.Fatalf("roll back the savepoint: %v", rollback)
+		}
+		return err
+	}
+	for _, value := range []any{"priority_first", "board_rank_alone", nil} {
+		if err := insert(value); err != nil {
+			t.Errorf("project_rank_orders refused rank_order %#v: %v, want its check to admit it", value, err)
+		}
+	}
+	for _, value := range []string{"", "PRIORITY_FIRST", "board_rank", "priority_first "} {
+		if err := insert(value); !isSQLState(err, "23514") {
+			t.Errorf("project_rank_orders answered rank_order %q with %v, want its check to refuse it (SQLSTATE 23514)", value, err)
+		}
 	}
 }
 
