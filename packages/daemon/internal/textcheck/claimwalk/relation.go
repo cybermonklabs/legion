@@ -55,10 +55,14 @@ const nameLimit = 63
 // literal set apart by spaces.
 const placeholderReading = " 0 "
 
-// readsTable says whether text, a text a send can carry, can read the table:
-// whether, in a reading of it (readings), the scanner gives a token that
-// names the table (namesTable). It is an error where the scanner refuses a
-// reading. A text that cannot hold such a token (mayName) is not scanned.
+// readsTable says whether text, a text a send can carry, can read the table.
+// Where the parser reads text as whole SQL (wholeSQL), its parse tree
+// decides: text reads the table where the tree holds a relation of it
+// (holdsRelation). Any other text reads the table where, in a reading of it
+// (readings), the scanner gives a token that names the table (namesTable),
+// and it is an error where the scanner refuses a reading. A text that cannot
+// hold such a token (mayName) is neither parsed nor scanned: a relation of
+// the table is such a token too.
 func (r *tableRelation) readsTable(text string) (bool, error) {
 	if !mayName(text, r.table) {
 		return false, nil
@@ -67,18 +71,34 @@ func (r *tableRelation) readsTable(text string) (bool, error) {
 		return answer.reads, answer.err
 	}
 	var answer tableRead
-	for _, reading := range readings(text) {
-		tokens, err := scan(reading)
-		if err != nil {
-			answer = tableRead{err: err}
-			break
+	if tree, whole := wholeSQL(text); whole {
+		answer.reads = holdsRelation(tree.ProtoReflect(), r.table)
+	} else {
+		for _, reading := range readings(text) {
+			tokens, err := scan(reading)
+			if err != nil {
+				answer = tableRead{err: err}
+				break
+			}
+			answer.reads = answer.reads || slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool {
+				return namesTable(reading, token, r.table)
+			})
 		}
-		answer.reads = answer.reads || slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool {
-			return namesTable(reading, token, r.table)
-		})
 	}
 	r.reads[text] = answer
 	return answer.reads, answer.err
+}
+
+// wholeSQL gives the parse tree of text where the parser reads text, as
+// written, as whole SQL with no error: where text holds no part the walk
+// could not read (Unread), whose SQL the walk does not know, and no NUL
+// byte, at which libpg_query, reading a C string, would stop.
+func wholeSQL(text string) (*pg_query.ParseResult, bool) {
+	if strings.IndexByte(text, 0) >= 0 || Unread.MatchString(text) {
+		return nil, false
+	}
+	tree, err := parse(text)
+	return tree, err == nil
 }
 
 // namesRelation says whether text, a constant of the input or a text the
@@ -147,17 +167,16 @@ func (r *tableRelation) afterRelationWord(reading string) bool {
 // a FROM list, of a GRANT or of a CREATE INDEX among them, whatever word
 // comes before it.
 func (r *tableRelation) parsedRelation(reading string) bool {
-	libpgQuery.Lock()
-	tree, err := pg_query.Parse(reading)
-	libpgQuery.Unlock()
+	tree, err := parse(reading)
 	return err == nil && holdsRelation(tree.ProtoReflect(), r.table)
 }
 
 // holdsRelation says whether message, a node of a parse tree, or a message
 // under it, is a RangeVar whose relname, the name as the parser folds it, is
-// table. It walks each set field of message kind and each element of a list
-// of messages, and so the member of each Node, which pg_query writes as a
-// Node whose one set oneof arm holds the member.
+// table, whatever its schema. It walks each set field of message kind and
+// each element of a list of messages, and so every node of the tree: pg_query
+// writes each member of a Node as a Node whose one set oneof arm holds the
+// member.
 func holdsRelation(message protoreflect.Message, table string) bool {
 	if relation, ok := message.Interface().(*pg_query.RangeVar); ok && relation.GetRelname() == table {
 		return true
@@ -188,6 +207,13 @@ func scan(reading string) ([]*pg_query.ScanToken, error) {
 		return nil, err
 	}
 	return result.GetTokens(), nil
+}
+
+// parse gives the parse tree PostgreSQL's parser reads in reading.
+func parse(reading string) (*pg_query.ParseResult, error) {
+	libpgQuery.Lock()
+	defer libpgQuery.Unlock()
+	return pg_query.Parse(reading)
 }
 
 // errorOffset is the byte of reading, a text the scanner refused with err,

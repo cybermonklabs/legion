@@ -17,12 +17,13 @@ func sendOf(text string) string {
 	return supersetSource("", "func Send(ctx context.Context, tx querier) {\n\ttx.Query(ctx, "+strconv.Quote(text)+")\n}")
 }
 
-// A text reads the table where the scanner gives an identifier token that
-// names it, whatever comes before it: a schema, quotes, ONLY, TABLE, COPY,
+// The parser reads each of these texts as whole SQL, and a text reads the
+// table where its tree holds a relation of it, however the name is spelled
+// and whatever comes before it: a schema, quotes, ONLY, TABLE, COPY,
 // TRUNCATE or a comment, so the walk lists each of these sends. A string
-// literal is a token of its own, and claims_issue is another identifier, so
-// the walk lists neither of the last two.
-func TestSSAListsEachTextWhoseTokenNamesTheTable(t *testing.T) {
+// literal names no relation, and claims_issue is another table, so the walk
+// lists neither of the last two.
+func TestSSAListsEachSpellingOfTheTablesRelation(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		text   string
@@ -52,6 +53,90 @@ func TestSSAListsEachTextWhoseTokenNamesTheTable(t *testing.T) {
 			}
 			if !slices.Equal(texts, want) {
 				t.Fatalf("the walk lists %q for a send of %q, want %q", texts, tc.text, want)
+			}
+		})
+	}
+}
+
+// Where the parser reads a text as whole SQL, the text reads the table only
+// where its parse tree holds a relation of it, wherever the relation stands.
+// An insert into pod_releases and a select from it name claims only as a
+// column, so the walk lists neither; it lists the same insert into claims, a
+// join, a CTE's body, a delete, an update, a sublink, a lock, a truncate and
+// a copy of claims, each a relation of the table.
+func TestSSAListsAParsedTextOnlyWhereItsTreeHoldsTheRelation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		text   string
+		listed bool
+	}{
+		{"insert into pod_releases (project, issue, claims) values ($1, $2, $3) on conflict (issue_release_id) where issue_release_id is not null do nothing returning id", false},
+		{"select id, claims from pod_releases where project = $1 and claims <> ''", false},
+		{"insert into claims (project, issue, claims) values ($1, $2, $3) on conflict (issue_release_id) where issue_release_id is not null do nothing returning id", true},
+		{"select x from pod_releases join claims c on c.token = t.token", true},
+		{"with held as (select token from claims where token = $1) select token from held", true},
+		{"delete from public.claims where token = $1", true},
+		{`update "claims" set state = $1 where token = $2`, true},
+		{"select 1 from pod_releases where exists (select 1 from claims)", true},
+		{"lock table claims", true},
+		{"truncate claims", true},
+		{"copy claims to stdout", true},
+	} {
+		t.Run(tc.text, func(t *testing.T) {
+			t.Parallel()
+			_, texts, err := walkSupersetTexts(t, sendOf(tc.text))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var want []string
+			if tc.listed {
+				want = []string{tc.text}
+			}
+			if !slices.Equal(texts, want) {
+				t.Fatalf("the walk lists %q for a send of %q, want %q", texts, tc.text, want)
+			}
+		})
+	}
+}
+
+// A text with a part the walk could not read (Unread) is not read whole by
+// the parser, so a token that names the table decides it: a select that
+// names claims only as a column, with an unread limit, is listed.
+func TestSSAListsATextWithAnUnreadPartByItsTokens(t *testing.T) {
+	t.Parallel()
+	_, texts, err := walkSupersetTexts(t, supersetSource(`; "fmt"`, "func Send(ctx context.Context, tx querier, limit int) {\n"+
+		"\ttx.Query(ctx, fmt.Sprintf(\"select claims from pod_releases where project = $1 limit %d\", limit))\n}"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"select claims from pod_releases where project = $1 limit {limit}"}; !slices.Equal(texts, want) {
+		t.Fatalf("the walk lists %q, want %q", texts, want)
+	}
+}
+
+// The unread-use audit names the table as a relation in a constant that holds
+// claims right after a comma, a column of pod_releases here. Where the walk
+// reads the constant into the text of a send, the constant is read, though
+// the walk does not list that text; where the constant reaches no send, in an
+// unused package variable or as an argument of a function outside the input,
+// it is an unread use.
+func TestSSAUnreadUseAuditReadsAConstantOfAnUnlistedText(t *testing.T) {
+	t.Parallel()
+	const constant = "insert into pod_releases (project, claims) values ($1, $2)"
+	for _, tc := range []struct {
+		name, imports, body string
+		unread              bool
+	}{
+		{"sent", "", "func Send(ctx context.Context, tx querier) {\n\ttx.Query(ctx, " + strconv.Quote(constant) + ")\n}", false},
+		{"in an unused package variable", "", "var _ = " + strconv.Quote(constant), true},
+		{"passed to a function outside the input", `; "strings"`, "func Check(s string) bool {\n\treturn strings.HasPrefix(s, " + strconv.Quote(constant) + ")\n}", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, texts, err := walkSupersetTexts(t, supersetSource(tc.imports, tc.body))
+			var unread *UnreadUses
+			if len(texts) != 0 || errors.As(err, &unread) != tc.unread || !tc.unread && err != nil {
+				t.Fatalf("the walk of the constant %s gives %v and lists %q, want no text and an unread use: %t", tc.name, err, texts, tc.unread)
 			}
 		})
 	}
@@ -100,12 +185,17 @@ func TestSSAUnreadUseAuditNamesTheTableAsARelation(t *testing.T) {
 	}
 }
 
-// Each text of the inventory's dump reads the table, by the listing's rule
-// and by the unread-use audit's: a text a send of the daemon carries meets
-// neither a refusal of the scanner nor a miss of the audit.
+// Each text of main's dump of the inventory's walk is named as a relation by
+// the unread-use audit's rule, and reads the table by the listing's rule but
+// the texts of columnOnly: a text a send of the daemon carries meets neither a
+// refusal of the scanner nor a miss of the audit. The dump's walker listed
+// each text with a token that names the table, and columnOnly are main's
+// statements whose parse trees name claims only as the column
+// pod_releases.claims, which the listing's rule does not read.
 func TestEachInventoryTextReadsTheTable(t *testing.T) {
 	t.Parallel()
 	const path = "../../store/testdata/claims-statements-at-main.txt"
+	columnOnly := map[string]bool{"internal/store Store.RecordPodRelease 1": false, "internal/store podReleaseRecords 1": false}
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -117,9 +207,14 @@ func TestEachInventoryTextReadsTheTable(t *testing.T) {
 			continue
 		}
 		read++
-		text := line[strings.LastIndexByte(line, '\t')+1:]
-		if reads, err := relation.readsTable(text); err != nil || !reads {
-			t.Errorf("the listing's rule gives %t, %v for the text %q of %s", reads, err, text, path)
+		tab := strings.LastIndexByte(line, '\t')
+		key, text := line[:max(tab, 0)], line[tab+1:]
+		_, column := columnOnly[key]
+		if column {
+			columnOnly[key] = true
+		}
+		if reads, err := relation.readsTable(text); err != nil || reads == column {
+			t.Errorf("the listing's rule gives %t, %v for the text %q of %s, want %t", reads, err, text, path, !column)
 		}
 		if !relation.namesRelation(text) {
 			t.Errorf("the unread-use audit's rule does not name the table as a relation in the text %q of %s", text, path)
@@ -127,5 +222,10 @@ func TestEachInventoryTextReadsTheTable(t *testing.T) {
 	}
 	if read == 0 {
 		t.Fatalf("%s holds no text", path)
+	}
+	for key, found := range columnOnly {
+		if !found {
+			t.Errorf("%s holds no text of %s", path, key)
+		}
 	}
 }

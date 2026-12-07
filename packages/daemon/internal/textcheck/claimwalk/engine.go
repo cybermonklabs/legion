@@ -74,13 +74,15 @@ func walkSSA(root, table string, methods ...string) (Result, error) {
 				if err != nil {
 					return program.sendError(call, fmt.Sprintf("a text the PostgreSQL scanner refuses (%v): %q", err, text))
 				}
-				if !reads {
-					continue
-				}
+				// The walk read the whole text and judged it, so each constant and
+				// argument that went into it is accounted for, listed or not.
 				uses.calls[send.call] = true
 				uses.calls[call] = true
 				uses.consume(alternative.data)
 				uses.consumePassed(alternative.passed)
+				if !reads {
+					continue
+				}
 				statement := program.statementAt(call)
 				statement.Text = flatten(text)
 				position := program.callPosition(call)
