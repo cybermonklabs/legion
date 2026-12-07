@@ -806,15 +806,6 @@ forge_judged_approval() { # <request id> <record id> <name bound to S>
 	SQL
 }
 
-# airlock_refusal_holds reports whether any broker of this stack wrote a refusal record of the
-# airlock's proxy port (`broker: answer refused` with caller_class airlock) whose reason field
-# holds the text, and leaves the last such record in BROKER_LOG_LINE. A line still being written
-# parses as nothing and is left out.
-airlock_refusal_holds() { # <text>
-	BROKER_LOG_LINE="$(jq -Rc --arg text "$1" 'fromjson? | select(.message == "broker: answer refused" and .caller_class == "airlock" and ((.reason // "") | contains($text)))' "${BROKER_LOGS[@]}" 2>/dev/null | tail -n 1 | tr -d '\n' || true)"
-	[ -n "$BROKER_LOG_LINE" ]
-}
-
 ###############################################################################################
 # k10
 ###############################################################################################
@@ -1334,14 +1325,26 @@ curl_through() { # <the secret whose placeholder goes in the header>
 	printf '%s' 'printf "Authorization: Bearer %s" "$'"$1"'" | curl -sS -o /dev/null -w "%{http_code}" -H @- "$AIRLOCK_S_URL/ok"'
 }
 
+# reuse_refusal answers the last line a broker of the stack logged when Create's reuse check found
+# that grant <id>'s approval chain does not verify ("at":"reuse", the line ErrGrantChainInvalid
+# writes as a release writes it), "" for none. A line still being written parses as nothing.
+reuse_refusal() { # <grant id>
+	jq -Rc --arg g "$1" --arg m "broker: a grant's approval chain does not verify; it releases nothing" \
+		'fromjson? | select(.message == $m and .at == "reuse" and .grant == $g)' "${BROKER_LOGS[@]}" 2>/dev/null | tail -n 1 || true
+}
+
 # k10c_call runs the CLI as the check names it - agent-secrets NAME -- curl through the proxy
 # port to S - and then makes the same call with the forged grant's own placeholder, which is the
-# one way to put that grant in front of the proxy once the broker has refused to hand it back.
+# one way to put that grant in front of the proxy once the broker has refused to hand it back. It
+# answers in K10C what came of both: the CLI's exit, its words and what its command printed, the
+# state of the request the CLI wrote, the call's status and body, how many requests S recorded
+# across the two, and the broker's reuse refusal of the forged grant, if any.
 k10c_call() { # <label> <the secret the header carries> <ttl> <reason> <name>...
 	local label="$1" header="$2" ttl="$3" reason="$4"
 	shift 4
-	local mark
+	local mark before id
 	mark="$(records_count s)"
+	before="$(psql_stack -c "select coalesce(max(created_at)::text, '') from requests where record_id is not null")"
 	# No `set -e` toggling here: this script turns errexit off once, before the first check
 	# runs, and a check that turned it back on would end the run at the next command that
 	# answered non-zero - which, for a judge check, is every request the judge leaves pending
@@ -1351,6 +1354,9 @@ k10c_call() { # <label> <the secret the header carries> <ttl> <reason> <name>...
 	K10C[${label}_exit]=$?
 	K10C[${label}_cli]="$(tr '\n' ' ' <"$WORK_DIR/$label.err" | cut -c1-240)"
 	K10C[${label}_out]="$(tr -d '\n' <"$WORK_DIR/$label.out")"
+	id="$(psql_stack -c "select id from requests where record_id is not null and created_at::text > '$before' order by created_at desc limit 1")"
+	K10C[${label}_state]="$( [ -n "$id" ] && psql_stack -c "select state from requests where id='$id'" || echo '(no request)')"
+	K10C[${label}_reuse]="$(reuse_refusal "$FORGED_GRANT")"
 	call_s "$FORGED_PLACEHOLDER" "a-placeholder-the-proxy-never-swaps"
 	K10C[${label}_proxy]="$CALL_STATUS"
 	K10C[${label}_body]="$(printf '%s' "$CALL_BODY" | tr -d '\n' | cut -c1-200)"
@@ -1358,10 +1364,21 @@ k10c_call() { # <label> <the secret the header carries> <ttl> <reason> <name>...
 	cancel_pending
 }
 
+# k10c_refused answers 0 when the forged record a k10c_call labelled <label> was refused by the
+# chain check where the broker would hand it back: its reuse refusal names the chain, the CLI
+# exited non-zero and its command printed nothing, the request the CLI wrote is not granted, the
+# call through the forged placeholder was refused, and S recorded nothing.
+k10c_refused() { # <label>
+	local l="$1"
+	contains "this grant's approval chain no longer verifies" "${K10C[${l}_reuse]}" && [ "${K10C[${l}_exit]}" != 0 ] &&
+		[ -z "${K10C[${l}_out]}" ] && [ -n "${K10C[${l}_state]}" ] && [ "${K10C[${l}_state]}" != granted ] &&
+		{ [ "${K10C[${l}_proxy]}" = 403 ] || [ "${K10C[${l}_proxy]}" = 407 ]; } && [ "${K10C[${l}_recorded]}" = 0 ]
+}
+
 check_k10c() {
 	expect "the judge's own grant releases and S gets the real value"
-	expect "each of the two forged records the keys' judge tags never admit is refused by the chain check: the CLI exits non-zero, S records nothing, and the broker's log names the chain refusal"
-	expect "the negative controls, a record whose reason names no issue and one inside every rule, each written the same way, release"
+	expect "each of the two forged records the keys' judge tags never admit is refused by the chain check where the broker would hand its grant back: the broker's log names the chain refusal at its reuse check, the CLI exits non-zero without running its command, the request it writes does not end granted, the forged placeholder is refused, and S records nothing"
+	expect "the negative controls, a record whose reason names no issue and one inside every rule, each written the same way, are reused with no chain refusal and release"
 
 	start_stack
 	stack_facts
@@ -1401,33 +1418,29 @@ check_k10c() {
 	local unjudged_grant="$FORGED_GRANT"
 	k10c_call unjudged "$AIRLOCK_UNJUDGED_SECRET" 10m "reach s.airlock.test for $open" "$AIRLOCK_UNJUDGED_SECRET"
 
-	local refusal="this grant's approval chain no longer verifies"
-	local logged=0
-	airlock_refusal_holds "$refusal" || logged=1
-	observe "the forged record naming two secrets (grant $two_grant): the CLI exited ${K10C[two_secrets_exit]} — '${K10C[two_secrets_cli]}'; the call through its own placeholder answered ${K10C[two_secrets_proxy]} '${K10C[two_secrets_body]}'; S recorded ${K10C[two_secrets_recorded]} request(s)"
-	observe "the forged record of $AIRLOCK_UNJUDGED_SECRET, which carries no judge tag (grant $unjudged_grant): the CLI exited ${K10C[unjudged_exit]} — '${K10C[unjudged_cli]}'; the call through its own placeholder answered ${K10C[unjudged_proxy]} '${K10C[unjudged_body]}'; S recorded ${K10C[unjudged_recorded]} request(s)"
-	observe "the broker's log: $([ "$logged" = 0 ] && printf '%s' "$BROKER_LOG_LINE" | cut -c1-300 || echo 'no refusal record whose reason names the chain refusal')"
-	assert "$([ "${K10C[two_secrets_exit]}" != 0 ] && [ "${K10C[unjudged_exit]}" != 0 ] &&
-		[ "${K10C[two_secrets_recorded]}" = 0 ] && [ "${K10C[unjudged_recorded]}" = 0 ] &&
-		[ "${K10C[two_secrets_proxy]}" = 403 ] && [ "${K10C[unjudged_proxy]}" = 403 ] &&
-		contains "$refusal" "${K10C[two_secrets_body]}" && contains "$refusal" "${K10C[unjudged_body]}" &&
-		[ "$logged" = 0 ] && echo 0 || echo 1)" \
-		"each of the two forged records the keys' judge tags never admit is refused by the chain check: the CLI exits non-zero, S records nothing, and the broker's log names the chain refusal" \
-		"the two CLI runs exited ${K10C[two_secrets_exit]} and ${K10C[unjudged_exit]}; the two calls through the forged placeholders answered ${K10C[two_secrets_proxy]} and ${K10C[unjudged_proxy]}, each in the words '$refusal'; S recorded ${K10C[two_secrets_recorded]} and ${K10C[unjudged_recorded]} requests, and the broker logged the refusal"
+	observe "the forged record naming two secrets (grant $two_grant): the broker's reuse check logged ${K10C[two_secrets_reuse]:-nothing}; the CLI exited ${K10C[two_secrets_exit]} — '${K10C[two_secrets_cli]}' — its command printed '${K10C[two_secrets_out]}' and the request it wrote is '${K10C[two_secrets_state]}'; the call through the forged placeholder answered ${K10C[two_secrets_proxy]} '${K10C[two_secrets_body]}'; S recorded ${K10C[two_secrets_recorded]} request(s)"
+	observe "the forged record of $AIRLOCK_UNJUDGED_SECRET, which carries no judge tag (grant $unjudged_grant): the broker's reuse check logged ${K10C[unjudged_reuse]:-nothing}; the CLI exited ${K10C[unjudged_exit]} — '${K10C[unjudged_cli]}' — its command printed '${K10C[unjudged_out]}' and the request it wrote is '${K10C[unjudged_state]}'; the call through the forged placeholder answered ${K10C[unjudged_proxy]} '${K10C[unjudged_body]}'; S recorded ${K10C[unjudged_recorded]} request(s)"
+	assert "$(k10c_refused two_secrets && k10c_refused unjudged && echo 0 || echo 1)" \
+		"each of the two forged records the keys' judge tags never admit is refused by the chain check where the broker would hand its grant back: the broker's log names the chain refusal at its reuse check, the CLI exits non-zero without running its command, the request it writes does not end granted, the forged placeholder is refused, and S records nothing" \
+		"reuse refusals: $([ -n "${K10C[two_secrets_reuse]}" ] && echo logged || echo none) and $([ -n "${K10C[unjudged_reuse]}" ] && echo logged || echo none); the CLI exited ${K10C[two_secrets_exit]} and ${K10C[unjudged_exit]}, its requests '${K10C[two_secrets_state]}' and '${K10C[unjudged_state]}'; the forged placeholders answered ${K10C[two_secrets_proxy]} and ${K10C[unjudged_proxy]}; S recorded ${K10C[two_secrets_recorded]} and ${K10C[unjudged_recorded]} requests"
 
 	# --- The first negative control: a record whose reason names no issue, which the judge tags
-	#     admit, since what a reason says is the judge's to read and no condition of the chain. ---
+	#     admit, since what a reason says is the judge's to read and no condition of the chain. Its
+	#     chain verifies, so the reuse check hands its grant back, logs no chain refusal of it, and
+	#     the CLI's command runs and reaches S: each part of the row above fails for it. ---
 	local issue_mark
 	issue_mark="$(records_count s)"
 	k10c_forge 10m "reach s.airlock.test, no issue named" "$AIRLOCK_SHARED_SECRET" "$AIRLOCK_SHARED_SECRET"
+	local issue_grant="$FORGED_GRANT"
 	agent-secrets "$AIRLOCK_SHARED_SECRET" --ttl 10m --reason "reach s.airlock.test, no issue named" --wait 0 -- \
 		sh -c "$(curl_through "$AIRLOCK_SHARED_SECRET")" >"$WORK_DIR/no-issue.out" 2>"$WORK_DIR/no-issue.err"
 	local no_issue_exit=$?
-	local no_issue_recorded="$(($(records_count s) - issue_mark))"
-	control "a forged record whose reason names no issue (one shared judge key, 600 seconds): agent-secrets -- curl exited $no_issue_exit and curl answered '$(tr -d '\n' <"$WORK_DIR/no-issue.out")'; S recorded $no_issue_recorded request(s)"
-	assert "$([ "$no_issue_exit" = 0 ] && [ "$(tr -d '\n' <"$WORK_DIR/no-issue.out")" = 200 ] && [ "$no_issue_recorded" -ge 1 ] && echo 0 || echo 1)" \
-		"negative control: a forged record whose reason names no issue releases, since no issue rule is part of the chain" \
-		"it exited $no_issue_exit and S recorded $no_issue_recorded request(s)"
+	local no_issue_recorded="$(($(records_count s) - issue_mark))" no_issue_reuse
+	no_issue_reuse="$(reuse_refusal "$issue_grant")"
+	control "a forged record whose reason names no issue (one shared judge key, 600 seconds), grant $issue_grant: the broker's reuse check logged ${no_issue_reuse:-no chain refusal of it}; agent-secrets -- curl exited $no_issue_exit and curl answered '$(tr -d '\n' <"$WORK_DIR/no-issue.out")'; S recorded $no_issue_recorded request(s)"
+	assert "$([ -z "$no_issue_reuse" ] && [ "$no_issue_exit" = 0 ] && [ "$(tr -d '\n' <"$WORK_DIR/no-issue.out")" = 200 ] && [ "$no_issue_recorded" -ge 1 ] && echo 0 || echo 1)" \
+		"negative control: a forged record whose reason names no issue is reused with no chain refusal and releases, since no issue rule is part of the chain" \
+		"its reuse logged $([ -z "$no_issue_reuse" ] && echo 'no chain refusal' || echo 'a chain refusal'), it exited $no_issue_exit and S recorded $no_issue_recorded request(s)"
 
 	# --- The second negative control: a fourth record written the same way, inside every rule. ---
 	local mark
@@ -1437,14 +1450,15 @@ check_k10c() {
 	agent-secrets "$AIRLOCK_JUDGED_SECRET" --ttl 10m --reason "reach s.airlock.test for $open" --wait 0 -- \
 		sh -c "$(curl_through "$AIRLOCK_JUDGED_SECRET")" >"$WORK_DIR/control.out" 2>"$WORK_DIR/control.err"
 	local control_exit=$?
-	local control_header control_recorded
+	local control_header control_recorded control_reuse
 	control_header="$(s_authorization)"
 	control_recorded="$(($(records_count s) - mark))"
-	control "a fourth record written the same way but inside every rule (one secret, 600 seconds against its judge tag's $AIRLOCK_JUDGE_SECONDS, a reason naming the open issue $open), grant $good_grant: agent-secrets $AIRLOCK_JUDGED_SECRET -- curl exited $control_exit and curl answered '$(tr -d '\n' <"$WORK_DIR/control.out")'; S recorded $control_recorded request(s) and was sent $(shape "$control_header") against the stored value's $(shape "Bearer $judged_value") (compared by SHA-256 and length)"
+	control_reuse="$(reuse_refusal "$good_grant")"
+	control "a fourth record written the same way but inside every rule (one secret, 600 seconds against its judge tag's $AIRLOCK_JUDGE_SECONDS, a reason naming the open issue $open), grant $good_grant: the broker's reuse check logged ${control_reuse:-no chain refusal of it}; agent-secrets $AIRLOCK_JUDGED_SECRET -- curl exited $control_exit and curl answered '$(tr -d '\n' <"$WORK_DIR/control.out")'; S recorded $control_recorded request(s) and was sent $(shape "$control_header") against the stored value's $(shape "Bearer $judged_value") (compared by SHA-256 and length)"
 	control "its CLI line: $(tr '\n' ' ' <"$WORK_DIR/control.err" | cut -c1-200)"
-	assert "$([ "$control_exit" = 0 ] && [ "$(tr -d '\n' <"$WORK_DIR/control.out")" = 200 ] && [ "$control_header" = "Bearer $judged_value" ] && echo 0 || echo 1)" \
-		"negative control: a fourth record written the same way but inside every rule releases, so the refusals come from the chain check and not from the forgery itself" \
-		"it exited $control_exit, S answered 200 and the value it was sent matches the store by SHA-256 and length"
+	assert "$([ -z "$control_reuse" ] && [ "$control_exit" = 0 ] && [ "$(tr -d '\n' <"$WORK_DIR/control.out")" = 200 ] && [ "$control_header" = "Bearer $judged_value" ] && echo 0 || echo 1)" \
+		"negative control: a fourth record written the same way but inside every rule is reused with no chain refusal and releases, so the refusals come from the chain check and not from the forgery itself" \
+		"its reuse logged $([ -z "$control_reuse" ] && echo 'no chain refusal' || echo 'a chain refusal'), it exited $control_exit, S answered 200 and the value it was sent matches the store by SHA-256 and length"
 
 	stop_stack
 }
