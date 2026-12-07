@@ -531,7 +531,10 @@ var theAbsentFieldsOntoV2 = map[string]absentOntoV2{
 	"GET /api/v1/comments/{id}/history": absentAsItStands,
 	"GET /api/v1/events/log":            absentAsItems,
 	"GET /api/v1/inbox": {rewrites: absentAsItems.rewrites, gone: map[string]string{
-		"/*/snoozed_until": "the caller's snooze is the caller's mark on /api/v2, include=mark, which answers a cut 400 AS_OF_NOT_SERVED",
+		"/*/snoozed_until":                                  "the caller's snooze is the caller's mark on /api/v2, include=mark, which answers a cut 400 AS_OF_NOT_SERVED",
+		"/*/approval_gate/*/approval/documents":             "GET /api/v2/asks answers no approval gate",
+		"/*/approval_gate/*/approval/content_sha256":        "GET /api/v2/asks answers no approval gate",
+		"/*/approval_gate/*/approval/content_sha256_source": "GET /api/v2/asks answers no approval gate",
 	}},
 	"GET /api/v1/issues":         {rewrites: [][2]string{{"/*", "/items/*"}, {"/issues/*", "/items/*"}}},
 	"GET /api/v1/issues/resolve": absentAsItStands,
@@ -540,7 +543,10 @@ var theAbsentFieldsOntoV2 = map[string]absentOntoV2{
 		{"/route_status_reason", "/reach/route_status_reason"}, {"/holder_state", "/reach/holder_state"},
 		{"/last_seen", "/reach/last_seen"}, {"/takeable_at", "/reach/takeable_at"},
 	}, gone: map[string]string{
-		"/pull_request": "GET /api/v2/issues/{key} answers no pull request",
+		"/pull_request":                                   "GET /api/v2/issues/{key} answers no pull request",
+		"/approval_gate/*/approval/documents":             "GET /api/v2/issues/{key} answers no approval gate",
+		"/approval_gate/*/approval/content_sha256":        "GET /api/v2/issues/{key} answers no approval gate",
+		"/approval_gate/*/approval/content_sha256_source": "GET /api/v2/issues/{key} answers no approval gate",
 	}},
 	"GET /api/v1/issues/{key}/artifacts":                 absentAsItems,
 	"GET /api/v1/issues/{key}/artifacts/{slug}":          absentAsOneItem,

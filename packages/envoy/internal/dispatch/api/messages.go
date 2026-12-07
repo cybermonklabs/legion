@@ -528,8 +528,9 @@ func (s *server) createStoredMessage(
 	// nothing the insert fires decides it (directThreadLogins).
 	var logins *events.Logins
 	var advice *writeAdvice
+	root := parent.RootID
 	if issueKey != nil {
-		root, err := messageThreadRoot(ctx, tx, messageID, input.InReplyTo)
+		root, err = messageThreadRoot(ctx, tx, messageID, input.InReplyTo)
 		if err != nil {
 			return model.Message{}, nil, err
 		}
@@ -568,17 +569,47 @@ func (s *server) createStoredMessage(
 	if err != nil {
 		return model.Message{}, nil, err
 	}
+	const (
+		noDismissal = iota
+		dismissReply
+		dismissAgent
+	)
+	dismissal := noDismissal
+	var login string
+	// A system post supplies its own id and is not the person's own write.
+	if chosenID == "" && input.InReplyTo != nil {
+		login = directPersonLogin(actor)
+	}
+	if login != "" {
+		if issueKey != nil {
+			dismissal = dismissReply
+		} else if slices.Contains(directLogins, login) {
+			dismissal = dismissAgent
+			if err := lockPersonMarks(ctx, tx, login, marksBesideTheInbox); err != nil {
+				return model.Message{}, nil, err
+			}
+		}
+	}
 	// The parent's lock, the index its blocks owe, the message's node, the insert, a direct Send's
-	// request key, the recovery point, this message's own index, the event, its stamp, what the
-	// node write stated and a targeted message's first delivery attempt go in one batch
-	// (store.WriteBatch): the message is known before the insert runs, and the stamp and the
-	// node's cause name the event's id as the id sequence left it. The insert stores the words of
-	// the block the reply quotes from the block it carries (replyQuote).
+	// request key, the recovery point, the writer's own dismissal, this message's own index, the
+	// event, its stamp, what the node write stated and a targeted message's first delivery attempt
+	// go in one batch (store.WriteBatch): the message is known before the insert runs, and the
+	// stamp and the node's cause name the event's id as the id sequence left it. The insert stores
+	// the words of the block the reply quotes from the block it carries (replyQuote).
+	// For an Agent dismissal that names a block, take a distinct parent before the root,
+	// as a session's reply takes its parent before the insert trigger locks the root.
+	// When the parent is the root, FOR UPDATE already covers the parent's lock. The
+	// dismissal statement after the insert sees session replies that held the root first.
 	quote, occurrence := replyQuote(message.ReplyBlock)
 	var event model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		if block != nil {
+		if block != nil && (dismissal != dismissAgent || parent.ID != root) {
 			queueReplyParentMessageLock(b, parent.ID)
+		}
+		if dismissal == dismissAgent {
+			b.Queue("lock the Agent thread root", ownAgentDismissalLockRoot, root)
+		}
+		if block != nil {
 			parentRepair.Queue(b)
 		}
 		graphstore.QueueNodes(b, messageNode)
@@ -599,6 +630,12 @@ func (s *server) createStoredMessage(
 			MessageID: messageID, Delivery: delivery, LiveView: input.liveView,
 		}); err != nil {
 			return err
+		}
+		switch dismissal {
+		case dismissAgent:
+			b.Queue("dismiss the writer's Agent thread", ownAgentDismissal, login, actor.ID, nil, root, createdAt)
+		case dismissReply:
+			b.Queue("dismiss the writer's Reply thread", ownReplyDismissal, login, root, createdAt)
 		}
 		if err := indexWrite(b); err != nil {
 			return err
@@ -790,6 +827,8 @@ type messageReplyParent struct {
 	ReplyBody string
 	Target    *string
 	InReplyTo *string
+	// RootID is the root found while validating a direct (issue-less) conversation.
+	RootID string
 	// Deleted says the parent's author withdrew it. It is read with the parent's own row, so
 	// the refusal a reply takes from it costs no read of its own.
 	Deleted bool
@@ -863,11 +902,12 @@ func loadMessageReplyParent(
 				(select body from thread where depth = 0),
 				(select target from thread where depth = 0),
 				(select in_reply_to::text from thread where depth = 0),
-				(select deleted_at is not null from thread where depth = 0)
+				(select deleted_at is not null from thread where depth = 0),
+				id::text
 			from thread
 			where in_reply_to is null and issue_key is null and target = $2
 			  and not exists (select 1 from thread where issue_key is not null)
-		`, *inReplyTo, *target).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted)
+		`, *inReplyTo, *target).Scan(&parentBody, &parent.Target, &parent.InReplyTo, &parent.Deleted, &parent.RootID)
 	}
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {

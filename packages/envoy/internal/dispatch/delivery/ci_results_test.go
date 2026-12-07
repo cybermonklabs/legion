@@ -15,7 +15,9 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -458,19 +460,32 @@ func (g *ciResultsGitHub) change(edit func(g *ciResultsGitHub)) {
 }
 
 // ciResultsRig is a read of the run of a ciResultsGitHub into a database of the test's own, which
-// holds project CIRS with acme/widgets as its default repository.
+// holds project CIRS with acme/widgets as its default repository. waits is the fake clock the
+// reader's GitHub page reads wait on between their tries (CIResults.clock).
 type ciResultsRig struct {
 	github *ciResultsGitHub
 	pool   *store.Pool
 	reader *CIResults
+	waits  *clocktest.Fake
 }
 
+// newCIResultsRig is a rig whose reader waits between the tries of its GitHub page reads
+// (waitBeforeRetry) on waits, a fake at the run's updated_at that nothing moves unless a row does.
+// On clock.Real, which NewCIResults gives a reader, a read GitHub answers 502 or 504, or that times
+// out, would hold its row 1 s and then 2 s of the real clock (githubPageRetryWait) before it asks
+// again; on the fake, the row that makes such a read moves the fake past each wait once the read
+// has armed it (movePastPageRetries), so the retry costs the row no time and the row reads the
+// waits it moved past. A read whose every page GitHub answers at its first try arms no wait, so a
+// row that makes only such reads leaves the fake where it stands.
 func newCIResultsRig(t *testing.T) *ciResultsRig {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	seedProjectRepository(t, ctx, pool, ciResultsProject, "CI results", deliveryRepo)
 	github := newCIResultsGitHub(t)
-	return &ciResultsRig{github: github, pool: pool, reader: NewCIResults(pool, github.client, refs.Renames{})}
+	reader := NewCIResults(pool, github.client, refs.Renames{})
+	waits := clocktest.New(time.Date(2026, 12, 1, 10, 20, 0, 0, time.UTC))
+	reader.clock = waits
+	return &ciResultsRig{github: github, pool: pool, reader: reader, waits: waits}
 }
 
 // read is the read of attempt 1 of run 7001, failing the test on an error.
@@ -1012,15 +1027,22 @@ func TestWithTheModelsJobsRuleOffTheGoComparisonIsRefused(t *testing.T) {
 
 // TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead: GitHub's 502 to the read of the run,
 // and a storage that does not answer the download of the report, are errors that write no row; the
-// next read, once GitHub answers, records the run.
+// next read, once GitHub answers, records the run. The read GitHub answers 502 asks it again after
+// githubPageRetryWait and then after twice that (waitBeforeRetry), each wait on the rig's fake
+// clock, which the row moves past once the read has armed it (movePastPageRetries), and gives up
+// at its third 502 (githubPageAttempts); the storage's dropped connection is no timeout
+// (retryGitHubPage), so that download is asked once and arms no wait.
 func TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name string
 		fail func(*testing.T, *ciResultsGitHub)
-		mend func(*testing.T, *ciResultsGitHub)
+		// waits are the waits the failed read arms before each try it asks again, in order.
+		waits []time.Duration
+		mend  func(*testing.T, *ciResultsGitHub)
 	}{
 		{"a 502 from the run read", func(_ *testing.T, g *ciResultsGitHub) { g.runStatus = http.StatusBadGateway },
+			[]time.Duration{githubPageRetryWait, 2 * githubPageRetryWait},
 			func(_ *testing.T, g *ciResultsGitHub) { g.runStatus = 0 }},
 		{"a storage that does not answer", func(t *testing.T, g *ciResultsGitHub) {
 			g.downloads[ciResultsArtifact] = artifactStorage(t, func(w http.ResponseWriter, _ *http.Request) {
@@ -1031,7 +1053,7 @@ func TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead(t *testing.T) {
 				}
 				conn.Close()
 			})
-		}, func(t *testing.T, g *ciResultsGitHub) {
+		}, nil, func(t *testing.T, g *ciResultsGitHub) {
 			g.artifacts = nil
 			g.upload(t, ciResultsArtifact, "go-checks", goTestReport(t, [2]string{"TestWidget", "pass"}, [2]string{"TestGadget", "fail"}))
 		}},
@@ -1040,8 +1062,18 @@ func TestATransientErrorWritesNoRowAndLeavesTheRunToTheNextRead(t *testing.T) {
 			t.Parallel()
 			rig := newCIResultsRig(t)
 			rig.github.change(func(g *ciResultsGitHub) { row.fail(t, g) })
-			if read, err := rig.reader.Read(t.Context(), ciResultsProject, ciResultsKey); err == nil {
+			var (
+				read CIRunRead
+				err  error
+			)
+			waits := movePastPageRetries(t, rig.waits, func() {
+				read, err = rig.reader.Read(t.Context(), ciResultsProject, ciResultsKey)
+			})
+			if err == nil {
 				t.Fatalf("Read = %+v, nil; want an error", read)
+			}
+			if !slices.Equal(waits, row.waits) {
+				t.Fatalf("the failed read waited %v before asking GitHub again, want %v", waits, row.waits)
 			}
 			if stored, found := rig.recorded(t); found {
 				t.Fatalf("the failed read recorded %+v, want no row", stored)

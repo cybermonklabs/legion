@@ -14,7 +14,7 @@ var askStateTypes = []string{
 // the partial index events_ask_state (migration 20261120004316) names exactly these types, in
 // this order, so that the planner can prove that the index serves that read: a change here needs
 // a new index. That predicate also holds created_at is not null, so each read of the index
-// compares created_at, as askEvents and AskUnchangedAfter do.
+// compares created_at, as askEvents does (ownEvents says why).
 func AskStateTypes() []string { return slices.Clone(askStateTypes) }
 
 // askEvents is the read of the state events of the ask whose id the expression id gives, by the
@@ -239,37 +239,6 @@ func asksShadow(cut string) string {
 		where ev.created_at <= ` + cut + `
 		order by ev.id desc limit 1
 	) s`
-}
-
-// AskUnchangedAfter is the SQL test that the newest state event (askStateTypes) of the ask whose
-// present row the alias ask names is the same at the cut cut (a timestamptz literal) as now: the
-// ask has a state event at or before the cut, which the asks shadow requires of an ask at the
-// cut, and none after it. It is false for an ask with no state event, which the shadow holds at no
-// cut. Where it holds, the newest state event at the cut (s) is the ask's newest of all, so each
-// column the shadow takes from a payload is that event's, and each other column the row's own,
-// but handed_back_reply_id, which the shadow reads from the ask's thread as its newest hand-back
-// recorded it.
-//
-// It does not make the whole present row the ask at the cut: the row keeps an answer that the
-// shadow lays aside with the node's state (answer and resolution), the restore of a decided
-// wording writes the question and the options with no event (AsksWordingUnknownStatement), and a
-// migration filled in approvals with no event. A reader that takes columns of the present row in
-// place of the shadow's where this holds says why each column it takes is the newest payload's
-// (api's searchAsOfRowThen).
-//
-// It reads the ask's state events through events_ask_state alone, one probe of the ask's id, and
-// tests their times with bool_and (CommentUnchangedAfter says why). `e.created_at > '-infinity'`
-// holds of every event: a comparison of created_at in the where clause is what proves the index's
-// predicate `created_at is not null` to the planner (migration 20261120004316). With
-// `created_at is not null` written in its place, PostgreSQL 18.7 dropped that test of a column
-// that is not null and read all of events for each ask, 611 blocks for each ask of
-// TestASearchAtACutReadsNoMoreBlocksPerArmThanThePresent's corpus; and a probe that compared
-// created_at with the cut itself, for an event after it, was read through events_created_at, every
-// event after the cut for each ask.
-func AskUnchangedAfter(ask, cut string) string {
-	return `coalesce((select bool_and(e.created_at <= ` + cut + `)
-		from public.events e
-		where e.payload->>'id' = ` + ask + `.id::text and e.type in ` + askStateList + ` and e.created_at > '-infinity'), false)`
 }
 
 // askFollowersShadow is decision 2's ask_followers: of each ask, the sessions that followed it at

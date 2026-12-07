@@ -132,6 +132,7 @@ func (s *server) inboxAtTheCut(ctx context.Context, rows []inboxAsk, trees bool)
 	for index := range rows {
 		asks[index] = rows[index].Ask
 		leaveOut(ctx, at(index)+"/snoozed_until")
+		approvalGateAtTheCut(ctx, rows[index].ApprovalGate, at(index))
 		threads[index] = &rows[index].Thread
 	}
 	_, err := s.askRowsAtTheCut(ctx, asks, threads, at, trees)
