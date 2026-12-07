@@ -30,25 +30,28 @@ import (
 // The previous build serves on this tree's schema, so its writes of an `advances` relation, of an
 // issue's parent and of an issue's status and claim fire the triggers this tree's migrations put on
 // priority_tuples and issues, in that build's own transactions, and priority_members follows them,
-// the issue fields it stores on each row (20261206010100) included, although that build reads and
-// writes no row of it. Through the previous build's routes the test asserts, retracts and asserts
-// again, makes a child under a parent, moves an issue and its child down into a priority's tree and
-// up out of it, and moves an issue's status, closes and reopens it, and claims and releases it.
-// After each write the census (graphcensus.CensusPriorityMembers) reads zero differences, the
-// fields each row stores included, the table holds the pairs the write leaves, and this build's
+// the issue fields (20261206010100) and the chain of projects (20261207080700) it stores on each
+// row included, although that build reads and writes no row of it. Through the previous build's
+// routes the test asserts, retracts and asserts again, makes a child under a parent, moves an issue
+// and its child down into a priority's tree and up out of it, and moves an issue's status, closes
+// and reopens it, and claims and releases it. After each write the census
+// (graphcensus.CensusPriorityMembers) reads zero differences, the fields and the chain each row
+// stores included, the table holds the pairs the write leaves, and this build's
 // GET /api/v1/priorities answers byte for byte what its walking text answers over the same
 // database.
 //
-// Three processes of this build serve beside the previous build's. The first read both fills'
+// Three processes of this build serve beside the previous build's. The first read the three fills'
 // records done at its first read of the priorities, and so reads the stored membership and its
-// fields for its life (priorityMembersFilled, priorityMembersFieldsFilled). The second starts once
-// the fields' record reads not done again and names as its migration's the id of a transaction the
-// test holds open, which holds the second's boot fill of the fields back before its first batch, so
-// that process reads the fields from issues for as long as the transaction is open. The third
-// starts once the membership's record reads not done too, behind the same transaction, so it walks.
-// A row the test writes into the table and no source holds moves the first two processes' answers
-// and not the third's, and a status the test writes on a row and its issue does not hold moves the
-// first's and not the second's: that is what says the three send the three texts.
+// fields for its life (priorityMembersFilled, priorityMembersChainFilled,
+// priorityMembersFieldsFilled). The second starts once the fields' record reads not done again and
+// names as its migration's the id of a transaction the test holds open, which holds the second's
+// boot fill of the fields back before its first batch, so that process reads the fields from
+// issues for as long as the transaction is open. The third starts once the membership's record
+// reads not done too, behind the same transaction, so it walks. The chains' record reads done
+// throughout the writes, so each census compares every row's chain. A row the test writes into the
+// table and no source holds moves the first two processes' answers and not the third's, and a
+// status the test writes on a row and its issue does not hold moves the first's and not the
+// second's: that is what says the three send the three texts.
 //
 // Last of the writes, the previous build appends to a member issue with nothing else, the case of
 // a roll and of a rollback: an older build's append, then this build's read. The test holds that
@@ -58,16 +61,19 @@ import (
 // `c-members-rollback: the previous build (<commit>) appended event <seq> to <issue> at <time>, …`.
 //
 // Then the fills: the previous build makes enough issues under the tree that a fill takes several
-// batches, and the test empties the table and sets both fills' records back to their start, which
-// is what this tree's migrations leave over sources written before the triggers, and ends the
-// transaction while the previous build writes each kind of source change in turn. The boot fills of
-// the second and the third process then run their batches, each of which the triggers of those
-// writes wait for or go before, and once both records (priority_members_fill,
-// priority_members_fields_fill) read done with their cursors at or past the greatest key the store
-// held when the fills could begin, so that each recomputed every issue, the census reads zero
-// differences. The test logs how many of those writes were answered between the end of the
-// transaction and the time the membership's record says its fill finished, and requires no count of
-// them, since the fill can run all its batches between two writes.
+// batches, and a fourth process starts once the chains' record reads not done behind the same
+// transaction, so that its boot fill of the chains waits for it, where the three others' ended at
+// their boot on a record that read done. The test empties the table and sets the three fills'
+// records back to their start, which is what this tree's migrations leave over sources written
+// before the triggers, and ends the transaction while the previous build writes each kind of
+// source change in turn. The boot fills of the second, the third and the fourth process then run
+// their batches, each of which the triggers of those writes wait for or go before, and once the
+// three records (priority_members_fill, priority_members_fields_fill, priority_members_chain_fill)
+// read done with their cursors at or past the greatest key the store held when the fills could
+// begin, so that each recomputed every issue, the census reads zero differences. The test logs how
+// many of those writes were answered between the end of the transaction and the time the last
+// record says its fill finished, and requires no count of them, since the fill can run all its
+// batches between two writes.
 //
 // Its controls are this tree's migrations without the trigger that follows an update of issues'
 // parent_key: the previous build's move of an issue down into the tree leaves the table without the
@@ -85,8 +91,8 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	builds := newTwoBuilds(t)
 	previous := builds.startPrevious(t, nil)
 	stored := builds.startCurrent(t, nil)
-	testwait.Until(t, "this build's boot fills of priority_members and of its fields to record themselves done", func() (bool, bool) {
-		done := priorityMembersFillDone(t, builds) && priorityMembersFieldsFillDone(t, builds)
+	testwait.Until(t, "this build's boot fills of priority_members, of its fields and of its chains to record themselves done", func() (bool, bool) {
+		done := priorityMembersFillDone(t, builds) && priorityMembersFieldsFillDone(t, builds) && priorityMembersChainFillDone(t, builds)
 		return done, done
 	})
 	// No request reached this process before this one, so this read is its first read of the
@@ -249,10 +255,13 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 	requireTheStoredReadAnswersAsTheWalk(t, stored, walking, madeMany, targets)
 	requireTheStoredReadAnswersAsTheWalk(t, fromIssues, walking, madeMany, targets)
 
-	// The fills, over sources the table holds nothing of, while the previous build writes: both
-	// records are set back to their start, behind the open transaction, as this tree's migrations
-	// leave them over sources and rows written before the triggers.
-	fills := []string{"priority_members_fill", "priority_members_fields_fill"}
+	// The fills, over sources the table holds nothing of, while the previous build writes: the
+	// fourth process starts behind the open transaction with the chains' record not done, so its
+	// boot fill of the chains waits for that transaction, and the three records are set back to
+	// their start, behind it, as this tree's migrations leave them over sources and rows written
+	// before the triggers.
+	startBehind(t, builds, olderID, "priority_members_chain_fill", "/api/v1/priorities", priorityMembersChainFillDone)
+	fills := []string{"priority_members_fill", "priority_members_fields_fill", "priority_members_chain_fill"}
 	emptyForTheFill(t, builds, "priority_members", fills, graphcensus.CensusPriorityMembers)
 	fillWhilePreviousWrites(t, builds, previous, []sourceWrite{
 		stateAdvances(a, first, second),
@@ -263,7 +272,7 @@ func TestTwoBuildsKeepThePriorityMembersEqualToTheWalk(t *testing.T) {
 		moveUnder(d, ""),
 		stateAdvances(a, first),
 	}, older, olderID, fills, func(t *testing.T, builds *twoBuilds) bool {
-		return priorityMembersFillDone(t, builds) && priorityMembersFieldsFillDone(t, builds)
+		return priorityMembersFillDone(t, builds) && priorityMembersFieldsFillDone(t, builds) && priorityMembersChainFillDone(t, builds)
 	})
 	requirePriorityMembersEqualTheWalk(t, builds, "the fill, while the previous build wrote")
 }
@@ -356,6 +365,17 @@ func priorityMembersFieldsFillDone(t *testing.T, builds *twoBuilds) bool {
 	done, err := builds.database.PriorityMembersFieldsFillDone(context.Background())
 	if err != nil {
 		t.Fatalf("read the fill of the fields of priority_members: %v", err)
+	}
+	return done
+}
+
+// priorityMembersChainFillDone is whether the record of the fill of the chains of projects
+// priority_members stores reads done (store.PriorityMembersChainFillDone).
+func priorityMembersChainFillDone(t *testing.T, builds *twoBuilds) bool {
+	t.Helper()
+	done, err := builds.database.PriorityMembersChainFillDone(context.Background())
+	if err != nil {
+		t.Fatalf("read the fill of the chains of priority_members: %v", err)
 	}
 	return done
 }

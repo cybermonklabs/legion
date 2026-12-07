@@ -245,6 +245,12 @@ var admittedRows = []admittedRow{
 	{"after a set local search_path", []string{"set local search_path = public", addColumn}, "alter table"},
 	// spare_fn is no cast's function, so Catalog read 5 leaves the reads on after a replace of it.
 	{"after a replaced function no cast calls", []string{"create or replace function spare_fn() returns int language sql as 'select 2'", addColumn}, "alter table"},
+	// An alter of a function's owner's rights and settings writes pg_proc alone, and spare_fn is
+	// no cast's function, so Catalog read 5 leaves the reads on beside the alter and after it, as
+	// a migration that adds a column and gives the functions of its triggers their owner's rights
+	// needs them.
+	{"alter function of its owner's rights", []string{paired("alter function spare_fn() security definer set search_path = pg_catalog, public;")}, "alter function and alter table"},
+	{"after an alter function of its owner's rights", []string{"alter function spare_fn() security invoker reset search_path", addColumn}, "alter table"},
 
 	// The review's rows. An array's element type is held to the rules of the type (admittedType),
 	// and a composite type made by CREATE TYPE … AS and an enum pass them, in a cast too.
@@ -411,7 +417,9 @@ var refusedRows = []refusedRow{
 	// is on the keep-on list (keepsReadsOn), so the second reads no catalog and its added column
 	// is judged on size. The census only parses these statements and never runs them, so the role
 	// nobody_1792 need not exist. vol_target_of is the fixture's cast function, so a replace of it
-	// alters the cast; an ALTER FUNCTION is off the list whatever function it alters.
+	// alters the cast; an ALTER FUNCTION of its volatility is off the list whatever function it
+	// alters, and one of its owner's rights is off the list for a cast's function and for a name a
+	// function of pg_catalog has (catalogOrCastFunction).
 	{name: "after create cast", migrations: []string{"create cast (text as mood) with inout", addColumn}},
 	{name: "after drop cast", migrations: []string{"drop cast (int as vol_target)", addColumn}},
 	{name: "after create schema", migrations: []string{"create schema s2", addColumn}},
@@ -432,6 +440,12 @@ var refusedRows = []refusedRow{
 	{name: "after revoke on schema", migrations: []string{"revoke usage on schema other from public", addColumn}},
 	{name: "after grant on type", migrations: []string{"grant usage on type mood to public", addColumn}},
 	{name: "after alter of a cast's function", migrations: []string{"alter function vol_target_of(int) stable", addColumn}},
+	{name: "after an alter of a cast's function's owner's rights", migrations: []string{"alter function vol_target_of(int) security definer set search_path = pg_catalog, public", addColumn}},
+	{name: "after an alter of the owner's rights of a function whose name pg_catalog holds", migrations: []string{"alter function pg_catalog.now() security definer", addColumn}},
+	// An alter of a function's volatility, or of a procedure, is no catalog-only kind, so the
+	// migration that holds one beside an added column is judged on size.
+	{name: "an alter function of its volatility beside an added column", migrations: []string{paired("alter function spare_fn() volatile;")}},
+	{name: "an alter procedure of its owner's rights beside an added column", migrations: []string{paired("alter procedure spare_proc_1792() security definer;")}},
 	{name: "after drop cascade", migrations: []string{"drop function spare_fn() cascade", addColumn}},
 	{name: "after replace of a cast's function", migrations: []string{"create or replace function vol_target_of(int) returns vol_target stable language plpgsql as $$ begin return row($1)::vol_target; end $$", addColumn}},
 	// A role holds the USAGE on a schema that each role it inherits from holds, so a change of a
@@ -487,7 +501,8 @@ var refusedRows = []refusedRow{
 	// so the second reads no catalog and its added column is judged on size, whatever the
 	// statement changes. A DO block and a CALL run code the census does not read. CREATE TYPE
 	// turns the reads off whatever type it makes, so a column of the fixture's enum mood, which
-	// the census admits alone (the row "enum column"), is judged on size after it. ALTER ROLE …
+	// the census admits alone (the row "enum column"), is judged on size after it. An ALTER
+	// FUNCTION of a function's volatility is off the list whatever function it alters. ALTER ROLE …
 	// SET and ALTER DATABASE … SET give a session a search_path the census does not read. CREATE
 	// TABLE … AS and SELECT … INTO fill a new table with the rows their query reads, and neither
 	// is on the list. A DROP COLUMN … CASCADE drops objects the statement does not name, and
@@ -800,10 +815,10 @@ func refusalSays(entry MigrationCensus, texts ...string) bool {
 // every migration, and the refusal on size names it. Each subtest enables an event trigger on one
 // tag alone, runs the census on a migration that holds a statement of that kind and an added
 // column of big, which makes the census size a table above the limit (a CREATE VIEW alone sizes
-// none), and drops the trigger again. The census reads the tags CREATE TABLE, CREATE VIEW and
-// DROP TABLE because it admits those kinds: a census that did not read them would keep the
-// exemption, and those three subtests would fail. CREATE EVENT TRIGGER needs a superuser, so the
-// test fails under any other login rather than skip, since a skipped run reports ok.
+// none), and drops the trigger again. The census reads the tags CREATE TABLE, CREATE VIEW, DROP
+// TABLE and ALTER FUNCTION because it admits those kinds: a census that did not read them would
+// keep the exemption, and those four subtests would fail. CREATE EVENT TRIGGER needs a superuser,
+// so the test fails under any other login rather than skip, since a skipped run reports ok.
 func TestCensusEventTriggerOnAnAdmittedKindCancelsItsExemption(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -817,6 +832,7 @@ func TestCensusEventTriggerOnAnAdmittedKindCancelsItsExemption(t *testing.T) {
 		{"CREATE INDEX", "create table et_idx (id int); create index on et_idx (id); " + addColumn},
 		{"CREATE VIEW", "create view et_view as select id from big; " + addColumn},
 		{"DROP TABLE", "drop table big3; " + addColumn},
+		{"ALTER FUNCTION", "alter function spare_fn() security definer; " + addColumn},
 	} {
 		trigger := fmt.Sprintf("et_%d", i+1)
 		t.Run(row.tag, func(t *testing.T) {

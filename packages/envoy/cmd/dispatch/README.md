@@ -4871,6 +4871,10 @@ It refuses:
     Postgres writes `pg_proc`, and the language's validator checks the body without reading a row.
     The census does not admit a function in another language, since creating a C function loads its library, which can run any code.
 
+  - `alter function` of a function, when each of its actions is `security definer`, `security invoker`, a `set` or a `reset` of a setting the function runs under (`catalogOnlyAlterFunction`):
+    Postgres rewrites the function's `pg_proc` row and reads no row of a table, and the rights and the settings it changes apply only while a later statement runs the function.
+    The census does not admit another action, such as `volatile`, `strict` or `cost`, which changes how Postgres calls the function, nor an `alter procedure` or an `alter routine`.
+
   - `create trigger`, of any form:
     Postgres writes `pg_trigger`, and the trigger runs only on later writes, never on the rows already there.
 
@@ -5024,6 +5028,9 @@ It refuses:
       A `create or replace function pg_catalog.now()` can make `now()` volatile, and on PostgreSQL 18.6 Postgres then rewrote the table for a later added column whose default calls `now()`.
       A volatile cast function makes Postgres rewrite the table for an added column with a default.
 
+    - `alter function` of a function's owner's rights and settings alone, as the census admits it as a kind (above), when `pg_catalog` holds no function of the same name and no cast calls a function of that name, as for `create function`.
+      An `alter function` of another action, such as one that makes a cast's function volatile, stops the reads.
+
     - `set` and `reset` of `lock_timeout` and `statement_timeout`.
       A `set` or `reset` of any other setting stops the reads as the two items above say, so a `set local` stops them for its own migration alone.
 
@@ -5039,7 +5046,7 @@ It refuses:
     The census counts every rule of such a relation, whatever the statement does, which only refuses more.
 
     Every other statement stops the reads, for its own migration and for every later one, and it also takes the exemption from every later migration (below).
-    A `do` block, a `call`, an `alter function`, an `alter role … set` and an `alter database … set` stop them.
+    A `do` block, a `call`, an `alter function` of anything but a function's owner's rights and settings, an `alter role … set` and an `alter database … set` stop them.
     So do `create table … as`, `select … into`, `create materialized view`, a drop with `cascade` and a function in another language.
     So do `create event trigger` and `alter event trigger`.
     So does every statement that creates, alters, renames or drops a type, a domain, a cast, a schema, an extension or a role.
@@ -5062,7 +5069,7 @@ It refuses:
 
   A marked single non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` has a separate size exception: its scans do not hold off ordinary writes, not because the build is catalog-only.
   The census still reports its table size, skips counting rows above the limit, and checks its holders and census as usual.
-  Neither exception applies while an enabled event trigger on `ddl_command_start`, `ddl_command_end` or `sql_drop`, which every drop fires, carries no command tags or tags naming `CREATE FUNCTION`, `CREATE PROCEDURE`, `CREATE TRIGGER`, `DROP FUNCTION`, `DROP TRIGGER`, `DROP INDEX`, `ALTER TABLE`, `CREATE INDEX`, `CREATE TABLE`, `CREATE VIEW` or `DROP TABLE`, since it runs code of its own, and the size refusal then names it.
+  Neither exception applies while an enabled event trigger on `ddl_command_start`, `ddl_command_end` or `sql_drop`, which every drop fires, carries no command tags or tags naming `CREATE FUNCTION`, `CREATE PROCEDURE`, `ALTER FUNCTION`, `CREATE TRIGGER`, `DROP FUNCTION`, `DROP TRIGGER`, `DROP INDEX`, `ALTER TABLE`, `CREATE INDEX`, `CREATE TABLE`, `CREATE VIEW` or `DROP TABLE`, since it runs code of its own, and the size refusal then names it.
   A `rename column` fires its event triggers under the tag `ALTER TABLE`, and `lock table`, `set` and `reset` fire no event trigger.
   A trigger whose tags name none of those commands counts for nothing.
   The census reads those event triggers once for the whole database, so an enabled one that counts takes the exemption from every migration, a migration holding no drop included, which is the side that refuses rather than the side that applies.

@@ -637,10 +637,13 @@ func TestThePrioritiesReadAnswersAsTheMergeBaseAnswers(t *testing.T) {
 // prioritySummaryQuery); from priority_members with the fields from issues once the fill of the
 // membership has and the fill of the fields has not (priorityReadIssuesQuery,
 // prioritySummaryIssuesQuery); and by the walk before the fill of the membership has
-// (priorityReadWalkQuery, prioritySummaryWalkQuery), where the fields' record is not read.
-// compareReadsWithMergeBase opens a server for each in this order, so it writes each record not done
-// after every server that reads it done has read it: a server that reads a record not done reads it
-// again while it reads not done, and reads not done for as long as it serves.
+// (priorityReadWalkQuery, prioritySummaryWalkQuery), where the fields' record is not read. The
+// record of the fill of the chains priority_members stores reads done on every path, as the
+// corpus's fills leave it (fillPriorityMembers), so the first two paths read the table rather than
+// walk (priorityMembersChainFilled). compareReadsWithMergeBase opens a server for each in this
+// order, so it writes each record not done after every server that reads it done has read it: a
+// server that reads a record not done reads it again while it reads not done, and reads not done
+// for as long as it serves.
 var mergeBaseReadPaths = []struct {
 	name            string
 	members, fields bool
@@ -812,8 +815,8 @@ func appendAsTheReleaseBefore(t *testing.T, database *store.Store) {
 // compareReadsWithMergeBase makes each form of the read with each list of projects of three servers
 // over database, one for each of mergeBaseReadPaths, and holds the bytes each writes to those of
 // the frozen copy's answer over the same database, encoded as the route encodes it (WriteJSON).
-// For each path in turn it writes the two fills' records to that path's values before the server's
-// first read, opens the server, and holds that the server reads the records so
+// For each path in turn it writes the three fills' records to that path's values before the
+// server's first read, opens the server, and holds that the server reads the records so
 // (priorityMembersFilled, requirePriorityMembersFieldsRead), which picks the statements it sends: a
 // server that reads a record done keeps that answer for its life, and nothing writes a record done
 // after a server reads it not done. The copy reads no path, so it answers each form and list once
@@ -831,7 +834,7 @@ func compareReadsWithMergeBase(t *testing.T, database *store.Store, over string,
 		for _, record := range []struct {
 			table string
 			done  bool
-		}{{"priority_members_fill", read.members}, {"priority_members_fields_fill", read.fields}} {
+		}{{"priority_members_fill", read.members}, {"priority_members_fields_fill", read.fields}, {"priority_members_chain_fill", true}} {
 			if _, err := database.Pool.Exec(ctx, `update `+record.table+` set done = $1`, record.done); err != nil {
 				t.Fatalf("write %s done = %t over %s: %v", record.table, record.done, over, err)
 			}

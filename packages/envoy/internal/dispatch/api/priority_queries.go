@@ -267,13 +267,13 @@ const (
 
 // priorityReadIssuesQuery is the whole body of the full read but the priorities themselves, as one
 // statement over the stored membership (priorityStoredMemberTerms) that reads each member issue's
-// fields from its issues row: readPriorities sends it once the fill of priority_members has
-// recorded itself done and until the fill of the fields that table stores has
-// (priorityMembersFieldsFilled), and priorityReadQuery, which reads those fields from the table,
-// after that. Its one row holds four jsonb columns, one for each part of the body, which
-// priorityReadAnswer decodes: the counts, the newest event under each priority, the first fault and
-// the second. Every part reads one snapshot, so two parts cannot disagree about a table a write is
-// moving. priorityReadWalkQuery is the same body over the walk.
+// fields from its issues row: readPriorities sends it once the fills of priority_members and of
+// the chains it stores have recorded themselves done (priorityMembersChainFilled) and until the
+// fill of the fields that table stores has (priorityMembersFieldsFilled), and priorityReadQuery,
+// which reads those fields from the table, after that. Its one row holds four jsonb columns, one
+// for each part of the body, which priorityReadAnswer decodes: the counts, the newest event under
+// each priority, the first fault and the second. Every part reads one snapshot, so two parts cannot
+// disagree about a table a write is moving. priorityReadWalkQuery is the same body over the walk.
 //
 // `member_issue` is the issues row of each issue that the project filter keeps and that is either
 // a member issue or open and in flight, read in one scan of issues and materialized, with `member`
@@ -748,10 +748,26 @@ func (s *server) priorityMembersFilled(ctx context.Context) bool {
 // priorityMembersFilled reads and keeps its own (fillRecordRead.done), so a process turns to the
 // stored fields within a second of the fill's finish, and a read of the record that fails answers
 // false, since the read that takes the fields from issues answers right before the fill and after
-// it. readPriorities asks it only where priorityMembersFilled answered true, so never at a cut.
+// it. readPriorities asks it only where priorityMembersFilled and priorityMembersChainFilled
+// answered true, so never at a cut.
 func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
 	return s.priorityMembersFields.done(ctx, s.clock(), s.deps.Store.PriorityMembersFieldsFillDone,
 		"dispatch: read whether the priority_members fields fill is finished; the priorities read takes the fields from issues until a read answers")
+}
+
+// priorityMembersChainFilled answers whether readPriorities, where it reads the stored membership,
+// may read priority_members at all rather than walk: whether the fill of the chains of projects
+// the table stores (store.PriorityMembersChainFill) has recorded itself done
+// (store.PriorityMembersChainFillDone). A row that fill has not reached holds its chain null, and
+// a policy that reads the chain would hide that row from a reader of some projects, where the walk
+// gives each reader what the base tables give it. It reads and keeps the fill's record as
+// priorityMembersFieldsFilled reads and keeps its own (fillRecordRead.done), so a process turns to
+// the stored membership within a second of the fill's finish, and a read of the record that fails
+// answers false, since the walk answers right on any store. readPriorities asks it only where
+// priorityMembersFilled answered true, so never at a cut.
+func (s *server) priorityMembersChainFilled(ctx context.Context) bool {
+	return s.priorityMembersChain.done(ctx, s.clock(), s.deps.Store.PriorityMembersChainFillDone,
+		"dispatch: read whether the priority_members chain fill is finished; the priorities read walks the issues until a read answers")
 }
 
 // readPriorities answers the whole body of GET /api/v1/priorities: the priorities in rank order,
@@ -761,21 +777,21 @@ func (s *server) priorityMembersFieldsFilled(ctx context.Context) bool {
 //
 // It is two round trips: prioritystore.List, then the one statement of the form asked for, which
 // takes the live priority ids and reads their member issues itself: from priority_members and the
-// issue fields it stores once both its fills have recorded themselves done (priorityReadQuery,
-// prioritySummaryQuery), from priority_members with the fields from issues once the fill of the
-// membership has and the fill of the fields has not (priorityReadIssuesQuery,
-// prioritySummaryIssuesQuery), and by the walk until then and at a cut (priorityReadWalkQuery,
-// prioritySummaryWalkQuery), as priorityMembersFilled and priorityMembersFieldsFilled answer; a
-// process's first read, and the first read a second after one that found a fill not done, reads
-// that fill's record before them. The three answer the same, so a read answers the same whichever
-// it sends. A summary reads no issue of a priority that has no fault under it beyond the member
-// issues, and fills no priority's row. A deployment that has written no priority sends an empty
-// list of ids, so the statement reads no member issue and every open issue in flight is work under
-// no priority.
+// issue fields it stores once its three fills have recorded themselves done (priorityReadQuery,
+// prioritySummaryQuery), from priority_members with the fields from issues once the fills of the
+// membership and of the chains have and the fill of the fields has not (priorityReadIssuesQuery,
+// prioritySummaryIssuesQuery), and by the walk until the fills of the membership and of the chains
+// have and at a cut (priorityReadWalkQuery, prioritySummaryWalkQuery), as priorityMembersFilled,
+// priorityMembersChainFilled and priorityMembersFieldsFilled answer; a process's first read, and
+// the first read a second after one that found a fill not done, reads that fill's record before
+// them. The three texts answer the same, so a read answers the same whichever it sends. A summary
+// reads no issue of a priority that has no fault under it beyond the member issues, and fills no
+// priority's row. A deployment that has written no priority sends an empty list of ids, so the
+// statement reads no member issue and every open issue in flight is work under no priority.
 func (s *server) readPriorities(ctx context.Context, projects []string, summary bool) (model.Priorities, int, error) {
 	read, summarize := priorityReadQuery, prioritySummaryQuery
 	switch {
-	case !s.priorityMembersFilled(ctx):
+	case !s.priorityMembersFilled(ctx), !s.priorityMembersChainFilled(ctx):
 		read, summarize = priorityReadWalkQuery, prioritySummaryWalkQuery
 	case !s.priorityMembersFieldsFilled(ctx):
 		read, summarize = priorityReadIssuesQuery, prioritySummaryIssuesQuery

@@ -925,6 +925,9 @@ type server struct {
 	// which the priorities read takes from the table rather than from issues once that fill is
 	// done too (priorityMembersFieldsFilled).
 	priorityMembersFields fillRecordRead
+	// priorityMembersChain is the same of the fill of the chains of projects priority_members
+	// stores, until which the priorities read walks (priorityMembersChainFilled).
+	priorityMembersChain fillRecordRead
 	// issueResolved is what this process has read of the fill of issue_resolved, which a listing
 	// that names an `advances` key reads each row's repository, priority and component owner from
 	// once the fill is done (issueResolvedFilled): a done read is kept for the process's life, a

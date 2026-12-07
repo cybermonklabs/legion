@@ -1442,6 +1442,11 @@ func main() {
 	// fields from the table once `priority_members_fields_fill.done` reads true
 	// (api.RunPriorityMembersFieldsFill).
 	go api.RunPriorityMembersFieldsFill(ctx, database)
+	// The chain of projects priority_members stores on each row (migrations 20261207080700 to
+	// 20261207080702) is filled the same way, by a fill with a progress row of its own, which
+	// recomputes the rows written before the recompute wrote the chain; the priorities read walks
+	// until `priority_members_chain_fill.done` reads true (api.RunPriorityMembersChainFill).
+	go api.RunPriorityMembersChainFill(ctx, database)
 	// A settlement a shutdown cut short, here or in the task this one replaces, runs without
 	// anyone opening its document. One process per period arms them (docs.RunSettlementResumption).
 	go documentService.RunSettlementResumption(ctx, settlementResumptionLeases)

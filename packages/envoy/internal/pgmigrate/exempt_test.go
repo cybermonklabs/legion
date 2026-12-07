@@ -27,9 +27,11 @@ create trigger artifact_versions_block_index_owed after insert on artifact_versi
 // statement on one line - is read as the server reads it, and a migration that adds an index to a
 // table it does not create, or holds any statement outside the allowlist, is not exempt. A drop is
 // exempt only with RESTRICT, the default: what a cascade drops besides the object the statement
-// names is not in the statement, so the census cannot read it. The classifier reads no catalog
-// here, so every added column and every created index is judged on size; the forms whose answer
-// needs the catalog are tested against a database.
+// names is not in the statement, so the census cannot read it. An alter of a function is exempt
+// only where each of its actions is SECURITY DEFINER, SECURITY INVOKER, a SET or a RESET: any
+// other changes how Postgres calls the function. The classifier reads no catalog here, so every
+// added column and every created index is judged on size; the forms whose answer needs the catalog
+// are tested against a database.
 func TestTableSizeExemptionReadsStatementsAsPostgresParsesThem(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct{ sql, want string }{
@@ -52,6 +54,19 @@ func TestTableSizeExemptionReadsStatementsAsPostgresParsesThem(t *testing.T) {
 		// A function body is one string to the parser, whatever statements it spells: defining the
 		// function runs none of them.
 		"an index inside a dollar-quoted body": {"create function f() returns void language plpgsql as $body$ begin create index i on things (kind); end $body$;", "create function"},
+
+		// An alter of a function's owner's rights and of the settings it runs under writes its
+		// pg_proc row alone. Any other action, and an alter of a procedure or a routine, is not
+		// exempt, beside the admitted ones or alone.
+		"an alter function of its owner's rights":            {"alter function public.f(text, boolean) security definer set search_path = pg_catalog, public;", "alter function"},
+		"an alter function to security invoker":              {"alter function f() security invoker", "alter function"},
+		"an alter function's reset":                          {"alter function f() reset search_path", "alter function"},
+		"an alter function of its volatility":                {"alter function f() volatile", ""},
+		"an alter function of its rights and its volatility": {"alter function f() security definer stable", ""},
+		"an alter function of its cost":                      {"alter function f() cost 10", ""},
+		"an alter procedure of its owner's rights":           {"alter procedure p() security definer", ""},
+		"an alter routine of its owner's rights":             {"alter routine r() security definer", ""},
+		"an alter function of its rights beside an index":    {"alter function f() security definer; create index i on things (kind);", ""},
 
 		// Dropping a trigger writes pg_trigger, dropping a function writes pg_proc, and dropping an
 		// index or a table deletes its catalog rows and unlinks its storage, reading no row of a
@@ -145,10 +160,18 @@ func TestTableSizeExemptionReadsStatementsAsPostgresParsesThem(t *testing.T) {
 		"set search_path = other; update pg_catalog.pg_event_trigger set evtenabled = 'O';": {true, `names "pg_catalog"."pg_event_trigger"` + resolvesToCatalog},
 		"select set_config('search_path', 'other', false); select 1 from pg_event_trigger;": {true, `names "pg_event_trigger"` + resolvesToCatalog},
 		"select set_config('search_path', 'other', false); do $$ begin end $$;":             {true, "runs a DO block" + cannotSee},
+		"alter function f() volatile;":                                                      {true, "holds a statement that is off the list of statements that keep the catalog reads on" + cannotSee},
 	} {
 		if got, err := tableSizeExemption(context.Background(), nil, nil, sql); err != nil || got.exemption != "" || got.laterReadsOff != want.laterReadsOff || got.laterExemptionsOff.String() != want.laterExemptionsOff {
 			t.Errorf("%q: tableSizeExemption = %+v, %v; want laterReadsOff %v and laterExemptionsOff %q", sql, got, err, want.laterReadsOff, want.laterExemptionsOff)
 		}
+	}
+	// An alter of a function's owner's rights is on the keep-on list, so it takes no exemption of a
+	// later migration. Without a catalog the census cannot read whether its name is a pg_catalog
+	// function's or a cast function's (catalogOrCastFunction), so it turns the reads off.
+	const ownersRights = "alter function f() security definer set search_path = pg_catalog, public;"
+	if got, err := tableSizeExemption(context.Background(), nil, nil, ownersRights); err != nil || got.exemption != "alter function" || !got.laterReadsOff || got.laterExemptionsOff.String() != "" {
+		t.Errorf("%q: tableSizeExemption = %+v, %v; want exempt as alter function, laterReadsOff and no laterExemptionsOff", ownersRights, got, err)
 	}
 }
 

@@ -21,3 +21,11 @@ func RunPriorityMembersFill(ctx context.Context, database *store.Store) {
 func RunPriorityMembersFieldsFill(ctx context.Context, database *store.Store) {
 	runUnleasedFill(ctx, clock.Real(), database, &store.PriorityMembersFieldsFill)
 }
+
+// RunPriorityMembersChainFill runs store.PriorityMembersChainFill at boot in the background, as
+// RunPriorityMembersFill runs the fill of the membership and for its reasons, until the fill of the
+// chains of projects priority_members stores records itself done in `priority_members_chain_fill`
+// (migration 20261207080702), its progress row is gone, or ctx ends.
+func RunPriorityMembersChainFill(ctx context.Context, database *store.Store) {
+	runUnleasedFill(ctx, clock.Real(), database, &store.PriorityMembersChainFill)
+}

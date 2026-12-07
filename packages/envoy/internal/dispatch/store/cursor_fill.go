@@ -15,10 +15,11 @@ import (
 // keyset order over issues that runs one statement over each batch of issue keys, recorded in a
 // singleton progress row whose migration_xid the pass first waits past. The fills of
 // priority_members (PriorityMembersFill), of the issue fields priority_members stores
-// (PriorityMembersFieldsFill) and of issue_resolved (IssueResolvedFill) are its instances; each SQL
-// text, log line and error text of the pass is built here from the instance's fields, and api's
-// boot loop (runUnleasedFill) names the fill, its progress table and its sentinel from them too
-// (Name, Table, Gone), so the fills cannot come to differ in anything but what those fields name.
+// (PriorityMembersFieldsFill), of the chains of projects it stores (PriorityMembersChainFill) and
+// of issue_resolved (IssueResolvedFill) are its instances; each SQL text, log line and error text
+// of the pass is built here from the instance's fields, and api's boot loop (runUnleasedFill)
+// names the fill, its progress table and its sentinel from them too (Name, Table, Gone), so the
+// fills cannot come to differ in anything but what those fields name.
 //
 // It takes no lease: each batch is a short transaction on the shared pool that takes
 // lockPriorityMembersQuery, the advisory transaction lock the projections' triggers take, exclusive,
@@ -27,9 +28,10 @@ import (
 // true.
 type CursorFill struct {
 	// name is what every line and error calls the fill, before the word "fill": the projection's
-	// table, or "priority_members fields" for the fill of the fields priority_members stores; table
-	// is the progress row's table; article is the one the name takes in an error ("a
-	// priority_members fill batch", "an issue_resolved fill batch").
+	// table, or "priority_members fields" and "priority_members chain" for the fills of the fields
+	// and of the chains priority_members stores; table is the progress row's table; article is the
+	// one the name takes in an error ("a priority_members fill batch", "an issue_resolved fill
+	// batch").
 	name, table, article string
 	// gone is the sentinel every read of the progress row wraps an absent row or table in
 	// (progressRowGone).

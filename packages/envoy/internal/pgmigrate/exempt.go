@@ -24,6 +24,9 @@ import (
 //     the body, which for plpgsql parses it and for sql analyzes its queries, taking at most
 //     ACCESS SHARE on the tables they name and reading none of their rows. A function in any other
 //     language is not exempt: creating a C function loads its library, which can run any code;
+//   - alter function, of a function's owner's rights and settings alone
+//     (catalogOnlyAlterFunction): Postgres rewrites the function's pg_proc row and reads no row of
+//     a table, and what it changes applies only while a later statement runs the function;
 //   - create trigger, of any form: it takes SHARE ROW EXCLUSIVE on its table and writes
 //     pg_trigger, and the trigger runs only on later writes, never on the rows already there;
 //   - drop trigger, drop function, drop index and drop table, with RESTRICT, which is the default
@@ -79,6 +82,7 @@ import (
 // with the table, which is not catalog-only work either.
 var catalogOnlyStatements = map[string]func(c *classifier, node *pg_query.Node) (kind string, err error){
 	"CreateFunctionStmt": (*classifier).catalogOnlyFunction,
+	"AlterFunctionStmt":  (*classifier).catalogOnlyAlterFunction,
 	"CreateTrigStmt":     always("create trigger"),
 	"DropStmt":           (*classifier).catalogOnlyDrop,
 	"VariableSetStmt":    always("set"),
@@ -143,6 +147,38 @@ func (*classifier) catalogOnlyFunction(node *pg_query.Node) (string, error) {
 		}
 	}
 	return "", nil
+}
+
+// catalogOnlyAlterFunction names an ALTER FUNCTION's kind, "alter function", when it alters a
+// function (objtype OBJECT_FUNCTION) and its every action is SECURITY DEFINER or SECURITY INVOKER
+// (the action security) or a SET or a RESET of a setting the function runs under (the action set,
+// whose argument is the VariableSetStmt), and "" for any other and for a node it cannot read.
+// Postgres writes the function's prosecdef or proconfig in pg_proc and reads no row of a table, and
+// each of the two changes only the role and the settings the function runs under while a later
+// statement calls it, so neither changes what a name of the migration, or of a later one, resolves
+// to: a setting the function sets is set again to the caller's value when the function returns.
+// Every other action is refused: a change of volatility, strictness, leakproofness, cost, rows,
+// support function or parallel safety changes how Postgres calls the function, and a volatile cast
+// function makes Postgres rewrite a table for an added column whose default it casts
+// (keepsReadsOn says why the census reads a cast's function as it stands before the pending
+// migrations). ALTER PROCEDURE and ALTER ROUTINE parse as this node too, and are refused for the
+// one reason that no migration of this repository alters a procedure; a rename, a change of owner
+// or schema, and DEPENDS ON EXTENSION parse as nodes of their own.
+func (*classifier) catalogOnlyAlterFunction(node *pg_query.Node) (string, error) {
+	alter := node.GetAlterFunctionStmt()
+	if alter.GetObjtype() != pg_query.ObjectType_OBJECT_FUNCTION || len(alter.GetActions()) == 0 {
+		return "", nil
+	}
+	for _, action := range alter.GetActions() {
+		element := action.GetDefElem()
+		switch {
+		case element.GetDefname() == "security" && element.GetArg().GetBoolean() != nil:
+		case element.GetDefname() == "set" && element.GetArg().GetVariableSetStmt() != nil:
+		default:
+			return "", nil
+		}
+	}
+	return "alter function", nil
 }
 
 // catalogOnlyDrop names a drop's kind as the report names it, "drop trigger", "drop function",
@@ -835,4 +871,4 @@ const ddlEventTriggersQuery = `
 	select coalesce(string_agg(evtname, ', ' order by evtname), '')
 	from pg_event_trigger
 	where evtenabled <> 'D' and evtevent in ('ddl_command_start', 'ddl_command_end', 'sql_drop')
-		and (evttags is null or evttags && array['CREATE FUNCTION', 'CREATE PROCEDURE', 'CREATE TRIGGER', 'DROP FUNCTION', 'DROP TRIGGER', 'DROP INDEX', 'ALTER TABLE', 'CREATE INDEX', 'CREATE TABLE', 'CREATE VIEW', 'DROP TABLE'])`
+		and (evttags is null or evttags && array['CREATE FUNCTION', 'CREATE PROCEDURE', 'ALTER FUNCTION', 'CREATE TRIGGER', 'DROP FUNCTION', 'DROP TRIGGER', 'DROP INDEX', 'ALTER TABLE', 'CREATE INDEX', 'CREATE TABLE', 'CREATE VIEW', 'DROP TABLE'])`

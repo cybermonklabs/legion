@@ -129,7 +129,7 @@ func timeoutSetting(name string) bool {
 // list names the statements this repository's migrations write that change none of these, and a
 // statement of any other kind, or a node that cannot be read, is off it. listedKind reads the
 // kinds below from the parse node alone, and keepsReadsOn reads the catalog for the name that a
-// CREATE TABLE, a CREATE VIEW or a CREATE FUNCTION gives:
+// CREATE TABLE, a CREATE VIEW, a CREATE FUNCTION or an ALTER FUNCTION gives:
 //
 //   - INSERT, UPDATE, DELETE and SELECT, a WITH included, since a WITH is a field of each. A
 //     SELECT … INTO is not on the list (selectInto): it creates a table and fills it with the rows
@@ -171,6 +171,15 @@ func timeoutSetting(name string) bool {
 //     now(). A replace of a cast's function can make the cast's function volatile. A function in
 //     another language runs code the census does not read when it is created: a C function loads
 //     its library, which can run any code, and plperl's validator runs the body's BEGIN blocks.
+//   - ALTER FUNCTION of a function's owner's rights and settings alone (catalogOnlyAlterFunction),
+//     of a name whose last part names no function of pg_catalog and no function a cast calls, in
+//     any schema (catalogOrCastFunction), as for a CREATE FUNCTION. SECURITY DEFINER, SECURITY
+//     INVOKER, SET and RESET change no type, no cast, no function's volatility and no setting
+//     outside the function's own run, so the rule on the name only refuses more: admittedCall and
+//     the cast reads judge a pg_catalog function and a cast's function as the catalog holds them
+//     before the pending migrations, and the census reads no alter of one of those as leaving it
+//     as it read it. Every other action is off the list: a change of volatility can make a cast's
+//     function volatile, as a replace of it can.
 //
 // A statement on the list keeps the reads on only while it names no relation of pg_catalog and
 // calls no set_config, in its whole parse tree (treeNames) and in the rules of the relations it
@@ -219,6 +228,10 @@ func (c *classifier) keepsReadsOn(s statement, setConfig bool) (bool, error) {
 		if shared, err := c.catalogOrCastFunction(names(s.tree.GetCreateFunctionStmt().GetFuncname())); err != nil || shared {
 			return false, err
 		}
+	case "AlterFunctionStmt":
+		if shared, err := c.catalogOrCastFunction(names(s.tree.GetAlterFunctionStmt().GetFunc().GetObjname())); err != nil || shared {
+			return false, err
+		}
 	}
 	return !setConfig, nil
 }
@@ -227,8 +240,9 @@ func (c *classifier) keepsReadsOn(s statement, setConfig bool) (bool, error) {
 // kinds), as its parse node shows with no catalog read: an INSERT, an UPDATE, a DELETE, a LOCK
 // TABLE, a CREATE TRIGGER, a CREATE INDEX, a CREATE TABLE and a CREATE VIEW, a SELECT without INTO,
 // an ALTER TABLE of a table or an index with no subcommand of CASCADE, a RENAME COLUMN of a table,
-// a DROP INDEX, DROP TRIGGER, DROP FUNCTION, DROP TABLE or DROP VIEW with RESTRICT, and a CREATE
-// FUNCTION or CREATE PROCEDURE in plpgsql or sql. A node it cannot read is off the list.
+// a DROP INDEX, DROP TRIGGER, DROP FUNCTION, DROP TABLE or DROP VIEW with RESTRICT, a CREATE
+// FUNCTION or CREATE PROCEDURE in plpgsql or sql, and an ALTER FUNCTION of a function's owner's
+// rights and settings alone. A node it cannot read is off the list.
 func (c *classifier) listedKind(s statement) bool {
 	switch s.node {
 	case "InsertStmt", "UpdateStmt", "DeleteStmt", "LockStmt", "CreateTrigStmt", "IndexStmt", "CreateStmt", "ViewStmt":
@@ -255,6 +269,9 @@ func (c *classifier) listedKind(s statement) bool {
 			slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_INDEX, pg_query.ObjectType_OBJECT_TRIGGER, pg_query.ObjectType_OBJECT_FUNCTION, pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_VIEW}, drop.GetRemoveType())
 	case "CreateFunctionStmt":
 		kind, err := c.catalogOnlyFunction(s.tree)
+		return err == nil && kind != ""
+	case "AlterFunctionStmt":
+		kind, err := c.catalogOnlyAlterFunction(s.tree)
 		return err == nil && kind != ""
 	}
 	return false
