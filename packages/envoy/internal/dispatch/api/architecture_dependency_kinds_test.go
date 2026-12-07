@@ -464,20 +464,20 @@ func TestTheReferencesRoutesPublishDependencyKind(t *testing.T) {
 	}
 }
 
-// The files of testdata/main-answer-shapes are main's answers to the reads a client of main makes
-// of a component and its edges, the baseline of TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore.
-// Each is one answer of production's Dispatch at main 27e1d7d4, captured with the issue that added
-// dependency kinds and kept on that issue, reduced to every key path with the JSON type at it and
-// no value, by
+// The files of testdata/main-answer-shapes are the baseline of
+// TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore. Each holds the key paths of an answer of
+// production's Dispatch to one read a client of main makes of a component and its edges, with the
+// JSON type at each path and no value. The answers are kept on the issue that adds dependency kinds,
+// and each file is made from its answer by
 //
 //	jq -c '[paths as $p | {path: ($p | map(if type=="number" then "[]" else . end) | join(".")), type: (getpath($p) | type)}] | unique'
 //
 // and then laid out by Biome's formatter (`bunx biome format --write`); a later capture remakes a
 // file with the same commands. Every path is kept, so a false, a null and an empty list or object
 // keep theirs. An array index is written [], and a key of a map that holds data rather than a field
-// name would be written {}; these answers hold no such key. Main answers each node's state and
-// visibility from 5e25760c3 (#4193) on, so the merge of main 4bbfe19f added those two paths, at the
-// node and at each edge's node, to every references file, as a capture at that commit writes them.
+// name would be written {}; these answers hold no such key. The five references files also hold
+// state and visibility at the node and at each edge's node: model.GraphNode answers both for a
+// component, and no capture holds them.
 
 // mainAnswerShape is one entry of a shape file: a key path of an answer and the JSON type of the
 // value at it, as jq names the types.
