@@ -44,6 +44,11 @@ func TestAGiveUpPrintsTheStacksAndWhatItsReadingHolds(t *testing.T) {
 	}
 	output := strings.Split(stdout.String(), "\n")
 	name := "TestAGiveUpDumpChild/"
+	// The count comes first: at a commit without the stacks it is this row's first failure, the one
+	// its forced run records.
+	if n := strings.Count(stdout.String(), "the goroutine stacks as the wait gave up: "); n != 1 {
+		t.Errorf("the child printed the goroutine stacks %d times, want once: for the wait that gave up, and not for the wait that held or the one begun past the margin", n)
+	}
 	gaveUp := "testwait: " + name + "until: gave up waiting for the fact that never comes 30s before the test binary's deadline; last read: " +
 		"{heard:2026-11-25 10:18:06 +0000 UTC missing:<nil>}"
 	if !slices.Contains(strings.Split(stderr.String(), "\n"), gaveUp) || !strings.Contains(stdout.String(), gaveUp+"\n") {
@@ -56,9 +61,6 @@ func TestAGiveUpPrintsTheStacksAndWhatItsReadingHolds(t *testing.T) {
 		t.Error("the child's wait that holds did not pass")
 	}
 	header := "testwait: " + name + "until: the goroutine stacks as the wait gave up: "
-	if n := strings.Count(stdout.String(), "the goroutine stacks as the wait gave up: "); n != 1 {
-		t.Errorf("the child printed the goroutine stacks %d times, want once: for the wait that gave up, and not for the wait that held or the one begun past the margin", n)
-	}
 	start := slices.IndexFunc(output, func(line string) bool { return strings.Contains(line, header) })
 	end := slices.IndexFunc(output, func(line string) bool {
 		return strings.Contains(line, "testwait: "+name+"until: end of the goroutine stacks: ")
@@ -86,10 +88,11 @@ func TestAGiveUpPrintsTheStacksAndWhatItsReadingHolds(t *testing.T) {
 	}
 }
 
-// heardReading is the snapshot the child's wait hands describe: a time it heard and one it never
-// did, as values rather than pointers into a live object.
+// heardReading is the snapshot the child's wait hands describe: a pointer to a time it heard, which
+// the wait's callback owns, and a nil pointer for one it never heard. describe prints the time the
+// one holds and <nil> for the other, not an address.
 type heardReading struct {
-	heard, missing string
+	heard, missing *time.Time
 }
 
 // TestAGiveUpDumpChild is the child of TestAGiveUpPrintsTheStacksAndWhatItsReadingHolds. Its first
@@ -123,13 +126,13 @@ func TestAGiveUpDumpChild(t *testing.T) {
 // forcing fired as it first reads.
 func awaitTheFactThatNeverComes(t testing.TB) {
 	t.Helper()
-	heard := time.Date(2026, 11, 25, 10, 18, 6, 0, time.UTC)
 	reads := 0
 	Until(t, "the fact that never comes", func() (heardReading, bool) {
 		if reads++; reads == 1 {
 			t.Log("forcing fired: the wait's deadline is planted 50ms of a stepped clock away, and the fact never comes")
 		}
-		return heardReading{heard: heard.String(), missing: "<nil>"}, false
+		heard := time.Date(2026, 11, 25, 10, 18, 6, 0, time.UTC)
+		return heardReading{heard: &heard}, false
 	})
 }
 

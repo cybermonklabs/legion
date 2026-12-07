@@ -300,7 +300,8 @@ func receiverType(expr ast.Expr) string {
 // Remaining and Left read the binary's deadline themselves, not the clock the child moves, so their
 // rows run under a short -timeout (spentTimeout, boundEnds). Each child's whole output is logged.
 // The row reads its lines from the child, not from this file, which a run through an overlay does
-// not hold on disk.
+// not hold on disk. The rows run in parallel: each runs a child of its own and reads only its
+// output.
 func TestEachWaitThatGivesUpPrintsTheStacks(t *testing.T) {
 	guard := childTimeout(t)
 	if guard < boundEnds {
@@ -311,6 +312,7 @@ func TestEachWaitThatGivesUpPrintsTheStacks(t *testing.T) {
 			continue
 		}
 		t.Run(entry.row, func(t *testing.T) {
+			t.Parallel()
 			row, ok := inventoryRows[entry.row]
 			if !ok {
 				t.Fatalf("%s holds no row %q (TestTheGiveUpTableNamesEveryExportedFunction)", inventoryChild, entry.row)

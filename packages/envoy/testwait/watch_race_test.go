@@ -1,11 +1,8 @@
 package testwait
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"testing"
@@ -19,27 +16,12 @@ const (
 
 // Many tests ending at once, each while a goroutine of its own still hands bounds to Watch, leave
 // the shared watch with no race and fail no row but those that fail on their own. The child runs
-// 200 parallel rows; half fail. Under -race, any report is the failure this row names.
+// 200 parallel rows; half fail. Under -race, any report is the failure this row names. The child's
+// output, the stacks of each row that fails, is not logged where the row passes.
 func TestManyTestsEndingAtOnceLeaveTheSharedWatchNoRace(t *testing.T) {
-	deadline, ok := t.Deadline()
-	if !ok {
-		t.Fatal("this row needs the test binary's deadline: run it under a -timeout")
-	}
-	child := exec.Command(os.Args[0], "-test.run=^TestManyTestsEndingAtOnceSharedWatchChild$", "-test.timeout="+(time.Until(deadline)-time.Second).String(), "-test.v")
-	child.Env = append(os.Environ(), sharedWatchChildEnv+"=1")
-	var stdout, stderr bytes.Buffer
-	child.Stdout, child.Stderr = &stdout, &stderr
-	err := child.Run()
-	out := stdout.String() + stderr.String()
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("the child = %v, want exit status 1 from its rows that fail on their own:\n%.4000s", err, out)
-	}
-	if strings.Contains(out, "WARNING: DATA RACE") {
-		t.Fatalf("the shared watch raced:\n%s", out)
-	}
-	failed := strings.Count(stdout.String(), "    --- FAIL: TestManyTestsEndingAtOnceSharedWatchChild/")
-	passed := strings.Count(stdout.String(), "    --- PASS: TestManyTestsEndingAtOnceSharedWatchChild/")
+	stdout, _ := runChild(t, "TestManyTestsEndingAtOnceSharedWatchChild", sharedWatchChildEnv)
+	failed := strings.Count(stdout, "    --- FAIL: TestManyTestsEndingAtOnceSharedWatchChild/")
+	passed := strings.Count(stdout, "    --- PASS: TestManyTestsEndingAtOnceSharedWatchChild/")
 	if failed != manyEndingRows/2 || passed != manyEndingRows/2 {
 		t.Fatalf("the child's rows: %d failed and %d passed, want %d of each", failed, passed, manyEndingRows/2)
 	}

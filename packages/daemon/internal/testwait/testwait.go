@@ -334,7 +334,7 @@ func poll(t testing.TB, what string, holds func() bool, reading func() string) {
 // one. Only this package's own tests replace it (TestEventuallyHasNoCapOfItsOwn, and the children
 // of TestAWaitGivesUpWithItsLineOnStderrAndTheSameFailure and TestReceiveFailsNamingWhenItGaveUp),
 // with a clock that moves only as a wait waits, so a wait's span is read without that span of
-// real time. No test of this package runs in parallel.
+// real time. No test of this package that reads waitClock runs in parallel.
 var waitClock clock = realClock{}
 
 // asked asks holds at the package's pace until it reports true, and reports whether it did. Once

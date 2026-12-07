@@ -39,6 +39,9 @@ func TestADescribeDoesNotRaceWithTheObjectsBehindPointers(t *testing.T) {
 	if strings.Contains(output, "WARNING: DATA RACE") {
 		t.Fatalf("describe raced the socket writer:\n%s", output)
 	}
+	if !strings.Contains(output, "forcing fired: a live socket writer mutates the pointers the reading hands Until") {
+		t.Fatalf("the child logged no line that its forcing fired:\n%s", output)
+	}
 	if !strings.Contains(output, "gave up waiting for live sockets to close") {
 		t.Fatalf("the child did not give up by name:\n%s", output)
 	}
@@ -66,14 +69,14 @@ func TestDescribeLiveSocketsChild(t *testing.T) {
 		}
 	}()
 	<-started
-	t.Log("plant fired: a live socket writer mutates the pointers the reading hands Until")
+	t.Log("forcing fired: a live socket writer mutates the pointers the reading hands Until")
 	t.Cleanup(func() { close(stop); <-stopped })
 	end := childGiveUpAt(t)
 	stepped := useStepClock(t, end.Add(-time.Hour))
 	reads := 0
 	Until(t, "live sockets to close", func() ([]*liveSocket, bool) {
 		if reads++; reads == 2 {
-			stepped.now = end
+			stepped.set(end)
 		}
 		return []*liveSocket{socket}, false
 	})

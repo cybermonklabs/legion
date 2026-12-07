@@ -23,30 +23,15 @@ const spentChildEnv = "TESTWAIT_SPENT_CHILD"
 // a spent wait, the first from givesUpSpent while a goroutine it started waits in
 // holdsTheSpentFactBack.
 func TestTheFirstSpentGiveUpPrintsTheStacksAndALaterOneItsLineAlone(t *testing.T) {
-	deadline, ok := t.Deadline()
-	if !ok {
-		t.Fatal("this row needs the test binary's deadline: run it under a -timeout")
-	}
-	child := exec.Command(os.Args[0], "-test.run=^TestSpentGiveUpsChild$", "-test.timeout="+(time.Until(deadline)-time.Second).String(), "-test.v")
-	child.Env = append(os.Environ(), spentChildEnv+"=1")
-	var stdout, stderr bytes.Buffer
-	child.Stdout, child.Stderr = &stdout, &stderr
-	err := child.Run()
-	t.Logf("the child's output (%v):\n%s\nits stderr:\n%s", err, &stdout, &stderr)
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("the child = %v, want exit status 1 from its two give-ups", err)
-	}
-	if strings.Contains(stdout.String()+stderr.String(), "WARNING: DATA RACE") {
-		t.Fatal("the child reported a data race")
-	}
-	if !strings.Contains(stdout.String(), "forcing fired: the first test's wait began a second after its end") {
+	stdout, stderr := runChild(t, "TestSpentGiveUpsChild", spentChildEnv)
+	t.Logf("the child's output:\n%s\nits stderr:\n%s", stdout, stderr)
+	if !strings.Contains(stdout, "forcing fired: the first test's wait began a second after its end") {
 		t.Fatal("the child logged no line that its forcing fired")
 	}
-	if n := strings.Count(stdout.String(), "the goroutine stacks as the wait gave up: "); n != 1 {
+	if n := strings.Count(stdout, "the goroutine stacks as the wait gave up: "); n != 1 {
 		t.Errorf("the child printed the goroutine stacks %d times, want once, after its first spent give-up", n)
 	}
-	lines := strings.Split(stdout.String(), "\n")
+	lines := strings.Split(stdout, "\n")
 	first := "TestSpentGiveUpsChild/first"
 	failure := lineFrom(lines, 0, "testwait: "+first+": the first spent give-up")
 	line := lineFrom(lines, failure, "testwait: "+first+": this give-up is collateral: ")
@@ -83,6 +68,31 @@ func lineFrom(lines []string, from int, part string) int {
 		return from + i
 	}
 	return -1
+}
+
+// runChild runs test, a test of this binary that runs only as the child of another, with env set
+// to 1 and a -timeout a second short of t's deadline, and returns what it wrote to stdout and to
+// stderr. It fails t unless t has a deadline, the child exited with status 1, from its own tests
+// that fail, and it reported no data race; that failure holds the child's whole output.
+func runChild(t *testing.T, test, env string) (stdout, stderr string) {
+	t.Helper()
+	deadline, ok := t.Deadline()
+	if !ok {
+		t.Fatal("this row needs the test binary's deadline: run it under a -timeout")
+	}
+	child := exec.Command(os.Args[0], "-test.run=^"+test+"$", "-test.timeout="+(time.Until(deadline)-time.Second).String(), "-test.v")
+	child.Env = append(os.Environ(), env+"=1")
+	var out, errOut bytes.Buffer
+	child.Stdout, child.Stderr = &out, &errOut
+	err := child.Run()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("the child %s = %v, want exit status 1 from its tests that fail; its output:\n%s\nits stderr:\n%s", test, err, &out, &errOut)
+	}
+	if strings.Contains(out.String()+errOut.String(), "WARNING: DATA RACE") {
+		t.Fatalf("the child %s reported a data race:\n%s\nits stderr:\n%s", test, &out, &errOut)
+	}
+	return out.String(), errOut.String()
 }
 
 // TestSpentGiveUpsChild is the child of TestTheFirstSpentGiveUpPrintsTheStacksAndALaterOneItsLineAlone:

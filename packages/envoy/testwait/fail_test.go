@@ -1,11 +1,8 @@
 package testwait
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"runtime"
 	"slices"
 	"strings"
@@ -27,24 +24,8 @@ const doubleChildEnv = "TESTWAIT_DOUBLE_CHILD"
 // function's first, then --- FAIL; its "later" test's spent give-up names that wait as the longest
 // completed one.
 func TestAGiveUpOfADoubleFailsThroughItsFatalf(t *testing.T) {
-	deadline, ok := t.Deadline()
-	if !ok {
-		t.Fatal("this row needs the test binary's deadline: run it under a -timeout")
-	}
-	child := exec.Command(os.Args[0], "-test.run=^TestDoubleGiveUpsChild$", "-test.timeout="+(time.Until(deadline)-time.Second).String(), "-test.v")
-	child.Env = append(os.Environ(), doubleChildEnv+"=1")
-	var stdout, stderr bytes.Buffer
-	child.Stdout, child.Stderr = &stdout, &stderr
-	err := child.Run()
-	t.Logf("the child's output (%v):\n%s\nits stderr:\n%s", err, &stdout, &stderr)
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("the child = %v, want exit status 1 from its real tests' give-ups", err)
-	}
-	if strings.Contains(stdout.String()+stderr.String(), "WARNING: DATA RACE") {
-		t.Fatal("the child reported a data race")
-	}
-	out := stdout.String()
+	out, stderr := runChild(t, "TestDoubleGiveUpsChild", doubleChildEnv)
+	t.Logf("the child's output:\n%s\nits stderr:\n%s", out, stderr)
 	lines := strings.Split(out, "\n")
 	name := "TestDoubleGiveUpsChild/"
 

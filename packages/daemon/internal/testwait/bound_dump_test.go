@@ -66,8 +66,8 @@ func TestAWaitOfItsOwnBoundedByTestwaitPrintsTheStacks(t *testing.T) {
 			"testwait.Bounded gave at bound_dump_test.go:", ".awaitWithItsOwnText(", true, false},
 		{"context", "the wait's bound ends two seconds after the child began", ": the call under testwait.Context ended: context deadline exceeded",
 			"testwait.Context gave at bound_dump_test.go:", ".awaitUnderTheContext(", true, false},
-		{"span", "the wait's own span of 10s ends before the deadline", ": the fact never came within the wait's own 10s",
-			"the bound of 10s testwait.Bounded gave at bound_dump_test.go:", ".awaitWithItsOwnSpan(", true, false},
+		{"span", "the wait's own span of 2s ends before the deadline", ": the fact never came within the wait's own 2s",
+			"the bound of 2s testwait.Bounded gave at bound_dump_test.go:", ".awaitWithItsOwnSpan(", true, false},
 		{"two", "two spans of 200ms end in a test that has already failed", ": the fact never came within the second span",
 			"", "", false, false},
 		{"latest", "two spans of 200ms end one after the other in a test that has not failed", ": the fact never came within the second span",
@@ -161,7 +161,7 @@ func secondSpanSite(t *testing.T, row, out string) string {
 // "fails" row starts a goroutine that holds the fact back and waits, from awaitWithItsOwnText, for
 // the bound Bounded gives to end, then fails with its own text; its "context" row does the same
 // from awaitUnderTheContext, under a context from Context whose deadline is planted; its "span"
-// row does the same from awaitWithItsOwnSpan, with a span of 10 s that ends before the deadline;
+// row does the same from awaitWithItsOwnSpan, with a span of 2 s that ends before the deadline;
 // its "latest" row lets one span of 200 ms end and then fails at the end of a second. Its "passes"
 // row's fact is there at once, and it runs on past its bound's end before it passes. It runs only
 // when the parent re-executes this binary.
@@ -189,7 +189,7 @@ func TestABoundedWaitChild(t *testing.T) {
 		holdBack("the wait's bound ends two seconds after the child began")
 		awaitUnderTheContext(t, Context(plantedDeadline{t, time.Now().Add(margin + 2*time.Second)}))
 	case "span":
-		holdBack("the wait's own span of 10s ends before the deadline")
+		holdBack("the wait's own span of 2s ends before the deadline")
 		awaitWithItsOwnSpan(t, make(chan struct{}))
 	case "two":
 		holdBack("two spans of 200ms end in a test that has already failed")
@@ -226,17 +226,17 @@ func awaitWithItsOwnText(t *testing.T, spare time.Duration, came <-chan struct{}
 	}
 }
 
-// awaitWithItsOwnSpan waits for came for a span of its own, 10 s, which Bounded clamps to the
+// awaitWithItsOwnSpan waits for came for a span of its own, 2 s, which Bounded clamps to the
 // deadline less a second only when that is sooner, and fails t with its own text when the span
 // ends first.
 func awaitWithItsOwnSpan(t *testing.T, came <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-came:
-	// A span of real time is the span row's subject: the wait's own 10 s must end on the wall
+	// A span of real time is the span row's subject: the wait's own 2 s must end on the wall
 	// clock the watch reads, before the deadline, for the stacks to print under that span.
-	case <-time.After(Bounded(t, 10*time.Second, time.Second)):
-		t.Fatal("the fact never came within the wait's own 10s")
+	case <-time.After(Bounded(t, 2*time.Second, time.Second)):
+		t.Fatal("the fact never came within the wait's own 2s")
 	}
 }
 

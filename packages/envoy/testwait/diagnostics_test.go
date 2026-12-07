@@ -1,41 +1,53 @@
 package testwait
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 )
 
-// sharedNode has two fields that point at the same next node. A reading that followed both would
-// double at every level; 30 levels are not a useful failure message.
-type sharedNode struct {
-	left, right *sharedNode
+// firstField is a struct whose first field is an array, so a slice of firstField and a slice over
+// the first element's items share an address but not a type.
+type firstField struct {
+	items [1]any
 }
 
-// firstPointer holds an interface as its first field. A pointer to this struct and a pointer to
-// the field have the same address but different types, so neither is a cycle of the other.
-type firstPointer struct {
-	first any
-}
-
-// A 30-level graph whose two pointers share every next node stays under the cap, and a pointer to
-// a struct and a pointer to its first field do not become a false cycle.
-func TestDescribeBoundsSharedPointersAndKeysCyclesByType(t *testing.T) {
-	leaf := &sharedNode{}
+// A 30-level slice whose two elements at each level are the one slice of the level below would
+// print 2^30 leaves, so its text stops at the cap with descriptionCut. A slice or a map that holds
+// itself prints <cycle> where it meets itself. A slice of structs and a slice over its first
+// struct's first field share an address but not a type, so neither is a cycle of the other: the
+// inner slice prints, and its own element, the inner slice again, is the cycle. A pointer to a
+// struct and a pointer to its first field print no false cycle either.
+func TestDescribeBoundsSharedSlicesAndKeysCyclesByType(t *testing.T) {
+	level := []any{}
 	for range 30 {
-		leaf = &sharedNode{left: leaf, right: leaf}
+		level = []any{level, level}
 	}
-	if got := Describe(leaf); len(got) > descriptionLimit {
-		t.Errorf("the 30-level shared reading is %d bytes, more than the %d-byte cap", len(got), descriptionLimit)
+	if got := Describe(level); len(got) > descriptionLimit || !strings.HasSuffix(got, descriptionCut) {
+		t.Errorf("the 30-level shared reading is %d bytes and ends %q, want at most the %d-byte cap, ending %q",
+			len(got), got[max(0, len(got)-len(descriptionCut)):], descriptionLimit, descriptionCut)
 	}
-	value := &firstPointer{}
-	value.first = &value.first
-	got := Describe(value)
-	if strings.HasPrefix(got, "&{first:<cycle>") {
-		t.Errorf("a pointer to a struct and a pointer to its first field, which share an address but not a type, printed a false cycle: %s", got)
+	slice := []any{nil}
+	slice[0] = slice
+	if got := Describe(slice); got != "[<cycle>]" {
+		t.Errorf("a slice that holds itself printed %.200s, want [<cycle>]", got)
 	}
-	if len(got) > descriptionLimit {
-		t.Errorf("the cyclic reading is %d bytes, more than the %d-byte cap", len(got), descriptionLimit)
+	held := map[string]any{}
+	held["self"] = held
+	if got := Describe(held); got != "map[self:<cycle>]" {
+		t.Errorf("a map that holds itself printed %.200s, want map[self:<cycle>]", got)
+	}
+	cells := make([]firstField, 1)
+	items := cells[0].items[:]
+	items[0] = items
+	if got, want := Describe(cells), "[{items:[[<cycle>]]}]"; got != want {
+		t.Errorf("a slice of structs and a slice over its first struct's first field, which share an address but not a type, printed %.200s, want %s", got, want)
+	}
+	value := &firstField{}
+	value.items[0] = &value.items
+	if got, want := Describe(value), fmt.Sprintf("&{items:[%p]}", &value.items); got != want {
+		t.Errorf("a pointer to a struct and a pointer to its first field printed %s, want %s", got, want)
 	}
 }
 

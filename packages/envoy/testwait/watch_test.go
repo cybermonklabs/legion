@@ -1,10 +1,8 @@
 package testwait
 
 import (
-	"bytes"
 	"errors"
 	"os"
-	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -28,34 +26,19 @@ var (
 // the bound ended, which the header already names. The child's test fails a second after its
 // bound ended, so the two spans differ by that second.
 func TestTheLineAfterAWatchsStacksSaysHowLongAgoTheyWereRead(t *testing.T) {
-	deadline, ok := t.Deadline()
-	if !ok {
-		t.Fatal("this row needs the test binary's deadline: run it under a -timeout")
-	}
-	child := exec.Command(os.Args[0], "-test.run=^TestReadLabelChild$", "-test.timeout="+(time.Until(deadline)-time.Second).String(), "-test.v")
-	child.Env = append(os.Environ(), readLabelChildEnv+"=1")
-	var stdout, stderr bytes.Buffer
-	child.Stdout, child.Stderr = &stdout, &stderr
-	err := child.Run()
-	t.Logf("the child's output (%v):\n%s\nits stderr:\n%s", err, &stdout, &stderr)
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("the child = %v, want exit status 1 from its failing test", err)
-	}
-	if bytes.Contains(stdout.Bytes(), []byte("WARNING: DATA RACE")) || bytes.Contains(stderr.Bytes(), []byte("WARNING: DATA RACE")) {
-		t.Fatal("the child reported a data race")
-	}
-	if !bytes.Contains(stdout.Bytes(), []byte("forcing fired: the test fails a second after its bound ended")) {
+	stdout, stderr := runChild(t, "TestReadLabelChild", readLabelChildEnv)
+	t.Logf("the child's output:\n%s\nits stderr:\n%s", stdout, stderr)
+	if !strings.Contains(stdout, "forcing fired: the test fails a second after its bound ended") {
 		t.Fatal("the child logged no line that its forcing fired")
 	}
-	header, ended := readHeader.FindSubmatch(stdout.Bytes()), endedLine.FindSubmatch(stdout.Bytes())
+	header, ended := readHeader.FindStringSubmatch(stdout), endedLine.FindStringSubmatch(stdout)
 	if header == nil || ended == nil {
 		t.Fatalf("the child printed no stacks header %q or no line after them %q", readHeader, endedLine)
 	}
-	read, readErr := time.Parse("15:04:05.000Z", string(header[1]))
-	sinceEnd, sinceEndErr := time.ParseDuration(string(header[2]))
-	end, endErr := time.Parse("15:04:05.000Z", string(ended[1]))
-	sinceRead, sinceReadErr := time.ParseDuration(string(ended[2]))
+	read, readErr := time.Parse("15:04:05.000Z", header[1])
+	sinceEnd, sinceEndErr := time.ParseDuration(header[2])
+	end, endErr := time.Parse("15:04:05.000Z", ended[1])
+	sinceRead, sinceReadErr := time.ParseDuration(ended[2])
 	if err := errors.Join(readErr, sinceEndErr, endErr, sinceReadErr); err != nil {
 		t.Fatalf("the child's header %q and line %q: %v", header[0], ended[0], err)
 	}
@@ -95,24 +78,9 @@ func TestReadLabelChild(t *testing.T) {
 // earlier give-up printed them, the last line says the stacks were not read, and names no read.
 // The child's two tests each take a bound that ended a second before and fail.
 func TestASpentBoundsLastLineNamesAReadOnlyWhereItPrintedTheStacks(t *testing.T) {
-	deadline, ok := t.Deadline()
-	if !ok {
-		t.Fatal("this row needs the test binary's deadline: run it under a -timeout")
-	}
-	child := exec.Command(os.Args[0], "-test.run=^TestSpentBoundChild$", "-test.timeout="+(time.Until(deadline)-time.Second).String(), "-test.v")
-	child.Env = append(os.Environ(), spentBoundChildEnv+"=1")
-	var stdout, stderr bytes.Buffer
-	child.Stdout, child.Stderr = &stdout, &stderr
-	err := child.Run()
-	t.Logf("the child's output (%v):\n%s\nits stderr:\n%s", err, &stdout, &stderr)
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("the child = %v, want exit status 1 from its two failing tests", err)
-	}
-	if strings.Contains(stdout.String()+stderr.String(), "WARNING: DATA RACE") {
-		t.Fatal("the child reported a data race")
-	}
-	lines := strings.Split(stdout.String(), "\n")
+	stdout, stderr := runChild(t, "TestSpentBoundChild", spentBoundChildEnv)
+	t.Logf("the child's output:\n%s\nits stderr:\n%s", stdout, stderr)
+	lines := strings.Split(stdout, "\n")
 	first := "TestSpentBoundChild/first"
 	line := lineFrom(lines, 0, "testwait: "+first+": this give-up is collateral: ")
 	header := lineFrom(lines, line, "testwait: "+first+": the goroutine stacks read at ")
@@ -197,24 +165,8 @@ const endedBoundChildEnv = "TESTWAIT_ENDED_BOUND_CHILD"
 // too, prints the stacks under its own bound, and its output names neither the ended test nor
 // either of its bounds, a span and a deadline bound.
 func TestABoundOfAnEndedTestTouchesNoLaterTest(t *testing.T) {
-	deadline, ok := t.Deadline()
-	if !ok {
-		t.Fatal("this row needs the test binary's deadline: run it under a -timeout")
-	}
-	child := exec.Command(os.Args[0], "-test.run=^TestEndedBoundChild$", "-test.timeout="+(time.Until(deadline)-time.Second).String(), "-test.v")
-	child.Env = append(os.Environ(), endedBoundChildEnv+"=1")
-	var stdout, stderr bytes.Buffer
-	child.Stdout, child.Stderr = &stdout, &stderr
-	err := child.Run()
-	t.Logf("the child's output (%v):\n%s\nits stderr:\n%s", err, &stdout, &stderr)
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("the child = %v, want exit status 1 from its next test", err)
-	}
-	if strings.Contains(stdout.String()+stderr.String(), "WARNING: DATA RACE") {
-		t.Fatal("the child reported a data race")
-	}
-	out := stdout.String()
+	out, stderr := runChild(t, "TestEndedBoundChild", endedBoundChildEnv)
+	t.Logf("the child's output:\n%s\nits stderr:\n%s", out, stderr)
 	if !strings.Contains(out, "forcing fired: the ended test's goroutine took its bounds after its test ended") {
 		t.Fatal("the child logged no line that its forcing fired")
 	}
@@ -277,27 +229,12 @@ const lateBoundChildEnv = "TESTWAIT_LATE_BOUND_CHILD"
 // still running: once it has ended, a later test's spent give-up, the binary's first, names no
 // wait of the ended test, and says no completed give-up is recorded yet.
 func TestABoundTakenAfterItsTestEndedIsNoWaitOfARunningTest(t *testing.T) {
-	deadline, ok := t.Deadline()
-	if !ok {
-		t.Fatal("this row needs the test binary's deadline: run it under a -timeout")
-	}
-	child := exec.Command(os.Args[0], "-test.run=^TestLateBoundChild$", "-test.timeout="+(time.Until(deadline)-time.Second).String(), "-test.v")
-	child.Env = append(os.Environ(), lateBoundChildEnv+"=1")
-	var stdout, stderr bytes.Buffer
-	child.Stdout, child.Stderr = &stdout, &stderr
-	err := child.Run()
-	t.Logf("the child's output (%v):\n%s\nits stderr:\n%s", err, &stdout, &stderr)
-	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
-		t.Fatalf("the child = %v, want exit status 1 from its spent give-up", err)
-	}
-	if strings.Contains(stdout.String()+stderr.String(), "WARNING: DATA RACE") {
-		t.Fatal("the child reported a data race")
-	}
-	if !strings.Contains(stdout.String(), "forcing fired: the ended test's deadline bound, taken after its test ended, has ended") {
+	stdout, stderr := runChild(t, "TestLateBoundChild", lateBoundChildEnv)
+	t.Logf("the child's output:\n%s\nits stderr:\n%s", stdout, stderr)
+	if !strings.Contains(stdout, "forcing fired: the ended test's deadline bound, taken after its test ended, has ended") {
 		t.Fatal("the child logged no line that its forcing fired")
 	}
-	lines := strings.Split(stdout.String(), "\n")
+	lines := strings.Split(stdout, "\n")
 	at := lineFrom(lines, 0, "testwait: TestLateBoundChild/spent: this give-up is collateral: ")
 	if at < 0 {
 		t.Fatal("the spent give-up printed no collateral line")
