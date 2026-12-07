@@ -121,7 +121,10 @@ var definitionCatalogs = []struct{ name, query string }{
 	{"pg_transform", memberRows("pg_transform", "x", "x.oid >= 16384")},
 	{"pg_language", memberRows("pg_language", "x", "x.oid >= 16384")},
 	{"pg_am", memberRows("pg_am", "x", "x.oid >= 16384")},
-	{"pg_largeobject_metadata", memberRows("pg_largeobject_metadata", "x", "true")},
+	// pg_depend and pg_describe_object name a large object by pg_largeobject, not by its metadata's catalog.
+	{"pg_largeobject_metadata", `select x.oid::text, case when exists (select from member m where m.classid = 'pg_catalog.pg_largeobject'::regclass
+			and m.objid = x.oid) then $1::oid else 0::oid end, 'pg_catalog.pg_largeobject'::regclass, x.oid, 0, md5(x::text)
+		from pg_catalog.pg_largeobject_metadata x`},
 	// An operator family's operators and support functions, and a text search configuration's
 	// mappings, are their parent's.
 	{"pg_amop", `select x.oid::text, case when exists (select from member m where m.classid = 'pg_catalog.pg_opfamily'::regclass

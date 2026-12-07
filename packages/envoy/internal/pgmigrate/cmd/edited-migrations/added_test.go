@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -130,17 +131,6 @@ func judgeFile(t *testing.T, result addedMigrations, wantRefusal string) {
 		!strings.Contains(result.refusals[0].Error(), testFile+":") || !strings.Contains(result.refusals[0].Error(), wantRefusal) {
 		t.Fatalf("paths = %v, refusals = %v, want a refusal naming %s and saying %q", result.paths, result.refusals, testFile, wantRefusal)
 	}
-}
-
-func checkTestMigration(t *testing.T, records *tables.Set, sql, wantRefusal string) {
-	t.Helper()
-	history := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": ownershipFixtureSQL})
-	checkTestMigrationWithBase(t, history, records, records, sql, wantRefusal)
-}
-
-func checkTestMigrationWithBase(t *testing.T, history []pgmigrate.Migration, base, head *tables.Set, sql, wantRefusal string) {
-	t.Helper()
-	judgeFile(t, fixture{base: history, baseRecords: base, headRecords: head, files: map[string]string{testFile: sql}}.check(t), wantRefusal)
 }
 
 // recordSet is a record set of set's owners that names each table of records, by name, under its
@@ -650,6 +640,9 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"comment on the index of a materialized view the head converts to another owner's table", `comment on index graph_edges_idx is 'x';`, "graph", "issues", `comment on index "graph_edges_idx"`, ` (on materialized view "graph_edges")`},
 		{"create an index on a materialized view the head converts to another owner's table, and comment on it", `create index foo on graph_edges (key); comment on index foo is 'x';`, "graph", "issues", `create index "foo"`, ` (on materialized view "graph_edges")`},
 		{"create an index on a materialized view the head converts to another owner's table, and drop it", `create index foo on graph_edges (key); drop index foo;`, "graph", "issues", `create index "foo"`, ` (on materialized view "graph_edges")`},
+		{"alter the index of a materialized view the head converts to another owner's table", `alter index graph_edges_idx set (fillfactor = 80);`, "graph", "issues", `alter index "graph_edges_idx"`, ` (on materialized view "graph_edges")`},
+		{"drop the index of a materialized view the head converts to another owner's table", `drop index graph_edges_idx;`, "graph", "issues", `drop index "graph_edges_idx"`, ` (on materialized view "graph_edges")`},
+		{"reindex the index of a materialized view the head converts to another owner's table", `reindex index graph_edges_idx;`, "graph", "issues", `reindex index "graph_edges_idx"`, ` (on materialized view "graph_edges")`},
 	} {
 		listedRows = append(listedRows, owned(viewIndexHistory, &fixture, &handOver, row)...)
 	}
@@ -662,6 +655,10 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 		{"rename a view that a base record names under issues", "issues", `alter view graph_edges rename to old_graph_edges;`, `PostgreSQL refused statement 1: "graph_edges" is not a view`},
 		{"move a relation that a base record names under graph", "graph", `alter table graph_edges set schema archive;`, `owner "graph" cannot write or alter table "graph_edges", owned by "issues"`},
 		{"move a relation that a base record names under issues", "issues", `alter table graph_edges set schema archive;`, ""},
+		{"drop a view that a base record names as a table under graph", "graph", `drop view graph_edges;`, `owner "graph" cannot drop table "graph_edges", owned by "issues"`},
+		{"drop a view that a base record names as a table under issues", "issues", `drop view graph_edges;`, `PostgreSQL refused statement 1: "graph_edges" is not a view`},
+		{"drop a table that a base record names under graph", "graph", `drop table graph_edges;`, `owner "graph" cannot write or alter table "graph_edges", owned by "issues"`},
+		{"drop a table that a base record names under issues", "issues", `drop table graph_edges;`, ""},
 	} {
 		listedRows = append(listedRows, fileRow{row.name, tableHistory, &handOver, &fixture, "-- owner: " + row.owner + "\n" + row.sql, row.refusal})
 	}
@@ -697,7 +694,10 @@ func TestAnAddedMigrationWritesOnlyItsOwnersTables(t *testing.T) {
 // each owner, and its verdict must agree with the mark that the database reads for that shape: under
 // that owner, no refusal names another owner; under any other owner, the verdict is a refusal that
 // names that owner, or the refusal that owner gets where it names no owner. A shape that no record
-// names is refused alike under every owner, naming none.
+// names is refused alike under every owner, naming none. A rule that read an owner from the records
+// by its name, not from the database, would give some shape another owner: a relation the head hands
+// over to another kind, a relation outside public whose name a relation of public holds, or a child
+// that the file creates outside public under a name a record of public gives another owner.
 func TestEveryStatementReadsTheOwnerOfARelationThroughOneLookup(t *testing.T) {
 	t.Parallel()
 	records := loadTestRecords(t)
@@ -723,30 +723,51 @@ func TestEveryStatementReadsTheOwnerOfARelationThroughOneLookup(t *testing.T) {
 		create index listed_t_idx on listed_t (x);
 		alter table graph_t set schema archive;
 		alter materialized view graph_rollup set schema archive;
+		create table handed_t (x int);
+		create index handed_t_idx on handed_t (x);
+		create sequence graph_seq;
+		create table graph_src (id serial);
+		create table shared_t (x int);
+		create table archive.shared_t (x int);
+		create index shared_t_idx on archive.shared_t (x);
+		create sequence shared_seq;
+		create sequence archive.shared_seq;
+		create table graph_parent (x int);
+		create table graph_parted (x int) partition by range (x);
 	`})
 	base, head := *records, *records
 	base.Records, head.Records = maps.Clone(records.Records), maps.Clone(records.Records)
 	base.ViewOwners, head.ViewOwners = maps.Clone(records.ViewOwners), maps.Clone(records.ViewOwners)
+	base.SequenceOwners, head.SequenceOwners = maps.Clone(records.SequenceOwners), maps.Clone(records.SequenceOwners)
 	for _, set := range []*tables.Set{&base, &head} {
-		set.Records["graph_pub"] = tables.Record{Table: "graph_pub", Owner: "graph"}
-		set.Records["graph_t"] = tables.Record{Table: "graph_t", Owner: "graph"}
+		for table, owner := range map[string]string{"graph_pub": "graph", "graph_t": "graph", "graph_src": "graph", "shared_t": "graph",
+			"graph_parent": "graph", "graph_parted": "graph", "listed_child": "deploys", "listed_part": "deploys"} {
+			set.Records[table] = tables.Record{Table: table, Owner: owner}
+		}
 		set.ViewOwners["graph_rollup"] = "graph"
 		set.ViewOwners["listed_t"] = "graph"
+		set.SequenceOwners["graph_seq"] = "graph"
+		set.SequenceOwners["shared_seq"] = "graph"
 	}
 	// The head hands graph's view graph_edges and materialized view handed_matview over to tables of
-	// issues; only the head records head_t, and only the base records base_t.
+	// issues, and issues' table handed_t over to a view of graph; only the head records head_t, and
+	// only the base records base_t.
 	base.ViewOwners["handed_matview"] = "graph"
 	delete(head.ViewOwners, "graph_edges")
 	head.Records["graph_edges"] = tables.Record{Table: "graph_edges", Owner: "issues"}
 	head.Records["handed_matview"] = tables.Record{Table: "handed_matview", Owner: "issues"}
+	base.Records["handed_t"] = tables.Record{Table: "handed_t", Owner: "issues"}
+	head.ViewOwners["handed_t"] = "graph"
 	head.Records["head_t"] = tables.Record{Table: "head_t", Owner: "deploys"}
 	base.Records["base_t"] = tables.Record{Table: "base_t", Owner: "issues"}
 	shapes := []struct {
 		name, relation, kind, index, prefix string
 		created                             bool // The prefix creates the relation, under the file's owner.
+		parent                              bool // The prefix creates a child of the relation, under the file's owner.
 	}{
 		{name: "a view handed over to a table", relation: "graph_edges", kind: "view"},
 		{name: "a materialized view handed over to a table", relation: "handed_matview", kind: "materialized view", index: "handed_matview_idx"},
+		{name: "a table handed over to a view", relation: "handed_t", kind: "table", index: "handed_t_idx"},
 		{name: "a relation created in the file", relation: "scratch_t", kind: "table", prefix: "create table scratch_t (x int);", created: true},
 		{name: "a relation that only a head declaration names", relation: "head_t", kind: "table", index: "head_t_idx"},
 		{name: "a relation that only a base declaration names", relation: "base_t", kind: "table", index: "base_t_idx"},
@@ -755,29 +776,55 @@ func TestEveryStatementReadsTheOwnerOfARelationThroughOneLookup(t *testing.T) {
 		{name: "a relation that the base moved out of public", relation: "archive.graph_rollup", kind: "materialized view", index: "archive.graph_rollup_idx"},
 		// A table that only a view list names has no owner: the list names a view.
 		{name: "a table that only a view list names", relation: "listed_t", kind: "table", index: "listed_t_idx"},
+		// A relation outside public whose name a relation of public holds has no owner: the record
+		// names the one of public.
+		{name: "a table whose name a table of public holds", relation: "archive.shared_t", kind: "table", index: "archive.shared_t_idx"},
+		{name: "a sequence no column owns", relation: "graph_seq", kind: "sequence"},
+		{name: "a sequence a column owns", relation: "graph_src_id_seq", kind: "sequence"},
+		{name: "a sequence whose name a sequence of public holds", relation: "archive.shared_seq", kind: "sequence"},
+		// The file creates the child outside public, so it is the file's, though a record of deploys
+		// names a table of public by the child's name.
+		{name: "a table whose inheritance child the file creates outside public", relation: "graph_parent", kind: "table", parent: true,
+			prefix: "create table archive.listed_child () inherits (graph_parent);"},
+		{name: "a table whose partition the file creates outside public", relation: "graph_parted", kind: "table", parent: true,
+			prefix: "create table archive.listed_part partition of graph_parted for values from (1) to (10);"},
 	}
-	statements := []struct{ name, sql string }{
-		{"insert", "insert into {rel} values (1);"},
-		{"update", "update {rel} set x = 1;"},
-		{"delete", "delete from {rel};"},
-		{"truncate", "truncate {rel};"},
-		{"add a column", "alter table {rel} add column scratch_column int;"},
-		{"rename", "alter table {rel} rename to scratch_renamed;"},
-		{"set schema", "alter table {rel} set schema scratch;"},
-		{"comment", "comment on {kind} {rel} is 'x';"},
-		{"grant", "grant select on {rel} to public;"},
-		{"create an index and comment on it", "create index scratch_idx on {rel} (x); comment on index {schema}scratch_idx is 'x';"},
-		{"create an index and drop it", "create index scratch_idx on {rel} (x); drop index {schema}scratch_idx;"},
-		{"comment on its shipped index", "comment on index {index} is 'x';"},
-		{"create a trigger", "create trigger scratch_trigger after insert on {rel} for each row execute function scratch_trigger_function();"},
-		{"create a policy", "create policy scratch_policy on {rel} using (true);"},
-		{"create a rule", "create rule scratch_rule as on insert to {rel} do instead nothing;"},
-		{"create statistics", "create statistics scratch_statistics on x, y from {rel};"},
-		{"reindex", "reindex table {rel};"},
-		{"cluster", "cluster {rel};"},
-		{"drop", "drop {kind} {rel};"},
-		{"refresh", "refresh materialized view {rel};"},
-		{"create if not exists", "{create if not exists};"},
+	// Each statement kind runs on the shapes of each family it names: a relation (a table, a view or a
+	// materialized view), a materialized view alone, a sequence, or a parent (a table with a child),
+	// where it reaches the child. A statement that names {index} runs where the shape has one.
+	const relationShape, matviewShape, sequenceShape, parentShape = "relation", "materialized view", "sequence", "parent"
+	statements := []struct {
+		name, sql string
+		on        []string
+	}{
+		{"insert", "insert into {rel} values (1);", []string{relationShape, parentShape, sequenceShape}},
+		{"update", "update {rel} set x = 1;", []string{relationShape, parentShape}},
+		{"delete", "delete from {rel};", []string{relationShape, parentShape}},
+		{"truncate", "truncate {rel};", []string{relationShape, parentShape}},
+		{"add a column", "alter table {rel} add column scratch_column int;", []string{relationShape, parentShape}},
+		{"rename", "alter table {rel} rename to scratch_renamed;", []string{relationShape, sequenceShape}},
+		{"set schema", "alter table {rel} set schema scratch;", []string{relationShape, sequenceShape}},
+		{"comment", "comment on {kind} {rel} is 'x';", []string{relationShape, sequenceShape}},
+		{"grant", "grant select on {rel} to public;", []string{relationShape, sequenceShape}},
+		{"create an index and comment on it", "create index scratch_idx on {rel} (x); comment on index {schema}scratch_idx is 'x';", []string{relationShape, parentShape}},
+		{"create an index and drop it", "create index scratch_idx on {rel} (x); drop index {schema}scratch_idx;", []string{relationShape}},
+		{"comment on its shipped index", "comment on index {index} is 'x';", []string{relationShape}},
+		{"create a trigger", "create trigger scratch_trigger after insert on {rel} for each row execute function scratch_trigger_function();", []string{relationShape}},
+		{"create a policy", "create policy scratch_policy on {rel} using (true);", []string{relationShape}},
+		{"create a rule", "create rule scratch_rule as on insert to {rel} do instead nothing;", []string{relationShape}},
+		{"create statistics", "create statistics scratch_statistics on x, y from {rel};", []string{relationShape}},
+		{"reindex", "reindex table {rel};", []string{relationShape}},
+		{"cluster", "cluster {rel};", []string{relationShape}},
+		{"drop", "drop {kind} {rel};", []string{relationShape, parentShape, sequenceShape}},
+		{"refresh", "refresh materialized view {rel};", []string{matviewShape}},
+		{"create if not exists", "{create if not exists};", []string{relationShape, sequenceShape}},
+		{"alter a sequence", "alter sequence {rel} restart;", []string{sequenceShape}},
+		{"setval", "select setval('{rel}', 1);", []string{sequenceShape}},
+		{"nextval", "select nextval('{rel}');", []string{sequenceShape}},
+		{"rename a sequence", "alter sequence {rel} rename to scratch_renamed_seq;", []string{sequenceShape}},
+		{"move a sequence", "alter sequence {rel} set schema scratch;", []string{sequenceShape}},
+		{"own a sequence by a column", "create table scratch_owner (x int); alter sequence {rel} owned by scratch_owner.x;", []string{sequenceShape}},
+		{"free a sequence", "alter sequence {rel} owned by none;", []string{sequenceShape}},
 	}
 	owners := []string{"graph", "issues", "deploys"}
 	// An ownership refusal names the owner of what the statement changes.
@@ -831,8 +878,20 @@ func TestEveryStatementReadsTheOwnerOfARelationThroughOneLookup(t *testing.T) {
 			schema = s + "."
 		}
 		createIfNotExists := "create table if not exists {rel} (x int)"
-		if shape.kind == "materialized view" {
+		switch shape.kind {
+		case "materialized view":
 			createIfNotExists = "create materialized view if not exists {rel} as select 1"
+		case "sequence":
+			createIfNotExists = "create sequence if not exists {rel}"
+		}
+		families := []string{relationShape}
+		switch {
+		case shape.kind == "sequence":
+			families = []string{sequenceShape}
+		case shape.parent:
+			families = []string{parentShape}
+		case shape.kind == "materialized view":
+			families = append(families, matviewShape)
 		}
 		// {create if not exists} holds a {rel}, so it is filled first.
 		fill := func(sql string) string {
@@ -840,7 +899,8 @@ func TestEveryStatementReadsTheOwnerOfARelationThroughOneLookup(t *testing.T) {
 			return strings.NewReplacer("{rel}", shape.relation, "{kind}", shape.kind, "{schema}", schema, "{index}", shape.index).Replace(sql)
 		}
 		for _, statement := range statements {
-			if statement.name == "refresh" && shape.kind != "materialized view" || statement.name == "comment on its shipped index" && shape.index == "" {
+			if !slices.ContainsFunc(families, func(family string) bool { return slices.Contains(statement.on, family) }) ||
+				strings.Contains(statement.sql, "{index}") && shape.index == "" {
 				continue
 			}
 			kinds[shape.name] = append(kinds[shape.name], statement.name)

@@ -15,10 +15,11 @@ import (
 // checkRecords checks the head's records and owner files against the database the added files left,
 // in both directions: each table of public (relkind r or p) has a head record; each view,
 // materialized view, sequence no column owns, type, domain and SQL or PL/pgSQL function of public has
-// a head owner-file entry; each record and entry names an object of the database; and each such
-// object's mark is its record's or entry's owner. An object that an admitted file created (its kind
-// and name in admitted) needs no record: the pull request that adds the file was opened before the
-// rule, and TestEveryTableHasOneRecord holds its tables.
+// a head owner-file entry; each record and entry names an object of the database; each such
+// object's mark is its record's or entry's owner; and no record or entry names objects of more than
+// one schema (sharedNames), since it names an object by its kind and name alone. An object that an
+// admitted file created (its kind and name in admitted) needs no record: the pull request that adds
+// the file was opened before the rule, and TestEveryTableHasOneRecord holds its tables.
 func (r *scratchRun) checkRecords(ctx context.Context, head *tables.Set, admitted map[[2]string]bool) ([]error, error) {
 	conn, err := pgx.Connect(ctx, r.url)
 	if err != nil {
@@ -69,6 +70,11 @@ func (r *scratchRun) checkRecords(ctx context.Context, head *tables.Set, admitte
 	if err != nil {
 		return nil, err
 	}
+	objects, err := readMarkable(ctx, conn, nil)
+	if err != nil {
+		return nil, err
+	}
+	shared := sharedNames(objects)
 	var refusals []error
 	for _, list := range [...]struct{ kind, missing, extra string }{
 		{"table", "tables without records", "records without tables"},
@@ -116,6 +122,11 @@ func (r *scratchRun) checkRecords(ctx context.Context, head *tables.Set, admitte
 		for _, problem := range misowned {
 			refusals = append(refusals, fmt.Errorf("%s", problem))
 		}
+		for _, name := range slices.Sorted(maps.Keys(entries)) {
+			if named, ok := shared[[2]string{list.kind, name}]; ok {
+				refusals = append(refusals, sharedNameRefusal(list.kind, name, named))
+			}
+		}
 	}
 	return refusals, nil
 }
@@ -125,6 +136,22 @@ func markName(owner string) string {
 		return "with no owner's role"
 	}
 	return owner
+}
+
+// sharedNameRefusal names the objects of more than one schema that hold the name an entry of kind
+// names: the one of public has the entry's owner, and each other none.
+func sharedNameRefusal(kind, name string, named []markableObject) error {
+	var objects []string
+	public := false
+	for _, o := range named {
+		objects = append(objects, o.qualified)
+		public = public || o.schema == "public"
+	}
+	slices.Sort(objects)
+	if public {
+		return fmt.Errorf("%s %q names objects of more than one schema, %s: its entry gives its owner to the one in public, and each other has none", kind, name, strings.Join(objects, ", "))
+	}
+	return fmt.Errorf("%s %q names objects of more than one schema, %s: none is in public, so none has its entry's owner", kind, name, strings.Join(objects, ", "))
 }
 
 // headEntries are the owners that head's records or owner files of kind name, by name.

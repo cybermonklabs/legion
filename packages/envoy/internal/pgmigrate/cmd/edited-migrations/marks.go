@@ -17,12 +17,12 @@ import (
 // markable lists the objects of the kinds that the records and the owner files name, outside
 // pg_catalog, information_schema and every extension's members: each table, view, materialized view,
 // sequence no column owns, composite type, function, type and domain. Each row is the object's
-// catalog, OID, kind (relkind, prokind or typtype), name, the name ALTER … OWNER TO reads, and its
-// owner's role. $1 is null for every such object, or the OIDs to read.
+// catalog, OID, kind (relkind, prokind or typtype), schema, name, the name ALTER … OWNER TO reads,
+// and its owner's role. $1 is null for every such object, or the OIDs to read.
 const markable = `with
 	ns as (select oid from pg_catalog.pg_namespace where nspname not in ('pg_catalog', 'information_schema', 'pg_toast') and nspname !~ '^pg_toast_temp_'),
 	member as (select classid, objid from pg_catalog.pg_depend where deptype = 'e')
-	select 'pg_class', c.oid, c.relkind::text, c.relname::text, pg_catalog.format('%I.%I', n.nspname, c.relname), c.relowner
+	select 'pg_class', c.oid, c.relkind::text, n.nspname::text, c.relname::text, pg_catalog.format('%I.%I', n.nspname, c.relname), c.relowner
 	from pg_catalog.pg_class c join pg_catalog.pg_namespace n on n.oid = c.relnamespace
 	where c.relnamespace in (select oid from ns) and ($1::oid[] is null or c.oid = any ($1))
 		and (c.relkind in ('r', 'p', 'f', 'v', 'm', 'c') or c.relkind = 'S' and not exists (select from pg_catalog.pg_depend d
@@ -30,13 +30,13 @@ const markable = `with
 			and d.refclassid = 'pg_catalog.pg_class'::regclass and d.refobjsubid > 0 and d.deptype in ('a', 'i')))
 		and not exists (select from member m where m.classid = 'pg_catalog.pg_class'::regclass and m.objid = c.oid)
 	union all
-	select 'pg_proc', p.oid, p.prokind::text, p.proname::text,
+	select 'pg_proc', p.oid, p.prokind::text, n.nspname::text, p.proname::text,
 		pg_catalog.format('%I.%I(%s)', n.nspname, p.proname, pg_catalog.pg_get_function_identity_arguments(p.oid)), p.proowner
 	from pg_catalog.pg_proc p join pg_catalog.pg_namespace n on n.oid = p.pronamespace
 	where p.pronamespace in (select oid from ns) and ($1::oid[] is null or p.oid = any ($1))
 		and not exists (select from member m where m.classid = 'pg_catalog.pg_proc'::regclass and m.objid = p.oid)
 	union all
-	select 'pg_type', t.oid, t.typtype::text, t.typname::text, pg_catalog.format('%I.%I', n.nspname, t.typname), t.typowner
+	select 'pg_type', t.oid, t.typtype::text, n.nspname::text, t.typname::text, pg_catalog.format('%I.%I', n.nspname, t.typname), t.typowner
 	from pg_catalog.pg_type t join pg_catalog.pg_namespace n on n.oid = t.typnamespace
 	where t.typnamespace in (select oid from ns) and ($1::oid[] is null or t.oid = any ($1))
 		and t.typtype in ('b', 'd', 'e', 'r') and not (t.typelem <> 0 and t.typlen = -1)
@@ -44,8 +44,8 @@ const markable = `with
 
 // markableObject is one row of markable.
 type markableObject struct {
-	catalog, kind, name, qualified string
-	oid, owner                     uint32
+	catalog, kind, schema, name, qualified string
+	oid, owner                             uint32
 }
 
 // registry is the kind under which the records and owner files name the object.
@@ -92,17 +92,21 @@ func (o markableObject) alter(role string) string {
 }
 
 func (s *session) markable(oids []uint32) ([]markableObject, error) {
+	return readMarkable(s.ctx, s.q(), oids)
+}
+
+func readMarkable(ctx context.Context, q querier, oids []uint32) ([]markableObject, error) {
 	var filter any
 	if oids != nil {
 		filter = oids
 	}
-	rows, err := s.q().Query(s.ctx, markable, filter)
+	rows, err := q.Query(ctx, markable, filter)
 	if err != nil {
 		return nil, fmt.Errorf("read the objects to mark: %w", err)
 	}
 	var objects []markableObject
 	var o markableObject
-	_, err = pgx.ForEachRow(rows, []any{&o.catalog, &o.oid, &o.kind, &o.name, &o.qualified, &o.owner}, func() error {
+	_, err = pgx.ForEachRow(rows, []any{&o.catalog, &o.oid, &o.kind, &o.schema, &o.name, &o.qualified, &o.owner}, func() error {
 		objects = append(objects, o)
 		return nil
 	})
@@ -110,6 +114,27 @@ func (s *session) markable(oids []uint32) ([]markableObject, error) {
 		return nil, fmt.Errorf("read the objects to mark: %w", err)
 	}
 	return objects, nil
+}
+
+// sharedNames are the names, by registry kind and name, that objects of more than one schema hold.
+// A record or an owner-file entry names an object by its kind and name alone, so it names the one of
+// public among them, and no other: the overloads of a function, one schema's, are one name.
+func sharedNames(objects []markableObject) map[[2]string][]markableObject {
+	byName := map[[2]string][]markableObject{}
+	for _, o := range objects {
+		key := [2]string{o.registry(), o.name}
+		byName[key] = append(byName[key], o)
+	}
+	shared := map[[2]string][]markableObject{}
+	for key, named := range byName {
+		for _, o := range named[1:] {
+			if o.schema != named[0].schema {
+				shared[key] = named
+				break
+			}
+		}
+	}
+	return shared
 }
 
 // entryOwner is the owner that set's record or owner file of kind names name for, or "".
@@ -152,10 +177,13 @@ func (s *session) mark(objects []markableObject, owner func(markableObject) stri
 	return true, nil
 }
 
-// markBase gives each object of the base's database, before the first added file, the mark of the
-// head's record or owner-file entry of its kind and name, else the base's, else unowned. The records
-// and owner files name an object by its name alone, so an object the base set moved out of public
-// keeps the owner of its name.
+// markBase gives each object of the base's database, before the first added file, its owner's mark.
+// The records and owner files name an object by its kind and name alone, and they name the object
+// of public. So an object of public takes the head's entry of its kind and name, else the base's,
+// else unowned. An object the base set moved out of public takes the base's entry alone, else
+// unowned: an entry that the head adds names the relation of public that an added file creates, and
+// hands over no relation that the base moved out of public. Where objects of more than one schema
+// hold the name (sharedNames), the entry names the one of public, and each other takes unowned.
 func (r *scratchRun) markBase(ctx context.Context, base, head *tables.Set) error {
 	s, err := r.openSession(ctx, false, "")
 	if err != nil {
@@ -163,7 +191,14 @@ func (r *scratchRun) markBase(ctx context.Context, base, head *tables.Set) error
 	}
 	objects, err := s.markable(nil)
 	if err == nil {
+		shared := sharedNames(objects)
 		_, err = s.mark(objects, func(o markableObject) string {
+			if o.schema != "public" {
+				if _, ok := shared[[2]string{o.registry(), o.name}]; ok {
+					return unowned
+				}
+				return entryOwner(base, o.registry(), o.name)
+			}
 			if owner := entryOwner(head, o.registry(), o.name); owner != "" {
 				return owner
 			}

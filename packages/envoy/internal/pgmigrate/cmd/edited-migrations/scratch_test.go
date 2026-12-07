@@ -317,7 +317,9 @@ func TestAnOwnerChangeKeepsTheMark(t *testing.T) {
 
 // A body's names resolve before it runs, under the search_path in effect where PostgreSQL resolves
 // them: a called function's own search_path among them. A body that changes search_path, or renames,
-// moves or drops a relation that another of its commands names, is refused.
+// moves or drops a relation that another of its commands names, is refused under every owner, since
+// the check cannot read it. The same commands as statements of the file are read one at a time, each
+// under the settings and names the earlier ones left, and pass under the owner of what they change.
 func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 	t.Parallel()
 	all := loadTestRecords(t)
@@ -332,6 +334,8 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 	records.FunctionOwners["archive_rows_clear"] = "issues"
 	platformRows := recordSet(all, map[string]string{versionTable: "platform", "issues": "issues", "events": "platform", "archive_rows": "platform"})
 	platformRows.FunctionOwners["archive_rows_clear"] = "issues"
+	swap := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `create table issues (id int); create table issue_links (id int); create table events (id int);`})
+	const ownSwap = "alter table issues rename to swap; alter table issue_links rename to issues; alter table swap rename to issue_links; delete from issues;"
 	checkRows(t, []fileRow{
 		{"a block that sets search_path before a write", history, records, records,
 			"-- owner: issues\ndo $$ begin set local search_path = archive; delete from issues; end $$;", "it changes search_path and runs another command"},
@@ -347,6 +351,16 @@ func TestABodyResolvesItsNamesWhereTheyRun(t *testing.T) {
 			"-- owner: issues\nselect archive_rows_clear();", ""},
 		{"a called function's write under its search_path reaches another owner's table", history, platformRows, platformRows,
 			"-- owner: issues\nselect archive_rows_clear();", `owner "issues" cannot write or alter table "archive_rows", owned by "platform"`},
+		{"statements that set search_path before a write", history, records, records,
+			"-- owner: issues\nset local search_path = archive, public; delete from archive_rows;", ""},
+		{"statements that set search_path before a write to another owner's table", history, platformRows, platformRows,
+			"-- owner: issues\nset local search_path = archive, public; delete from archive_rows;", `owner "issues" cannot write or alter table "archive_rows", owned by "platform"`},
+		{"a block that swaps two of the owner's tables' names before a write", swap, all, all,
+			"-- owner: issues\ndo $$ begin " + ownSwap + " end $$;", "which another of its commands names"},
+		{"statements that swap two of the owner's tables' names before a write", swap, all, all, "-- owner: issues\n" + ownSwap, ""},
+		{"statements that swap the owner's table's name with another owner's", swap, all, all,
+			"-- owner: issues\nalter table issues rename to swap; alter table events rename to issues; alter table swap rename to events; delete from issues;",
+			`owner "issues" cannot write or alter table "events", owned by "platform"`},
 	})
 }
 
@@ -357,6 +371,7 @@ func TestAWriteReachesEachTableItsRowsReach(t *testing.T) {
 	records := loadTestRecords(t)
 	inheritance := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `create table issues (id int); create table events () inherits (issues);`})
 	partitions := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `create table issues (id int) partition by range (id); create table events partition of issues for values from (1) to (10);`})
+	ownInheritance := loadTestMigrations(t, map[string]string{"0001_tables.up.sql": `create table issues (id int); create table issue_links () inherits (issues);`})
 	reach := `owner "issues" cannot write table "issues", owned by "platform"; put it in a migration of its own whose ` + "`-- owner:`" + ` line names platform (on table "events")`
 	checkRows(t, []fileRow{
 		{"update reaches an inheritance child", inheritance, records, records, "-- owner: issues\nupdate issues set id = 1;", reach},
@@ -366,6 +381,12 @@ func TestAWriteReachesEachTableItsRowsReach(t *testing.T) {
 			"-- owner: issues\nmerge into issues using (select 1 as id) s on issues.id = s.id when matched then update set id = 2;", reach},
 		{"merge that only inserts into an inheritance parent", inheritance, records, records,
 			"-- owner: issues\nmerge into issues using (select 1 as id) s on issues.id = s.id when not matched then insert values (s.id);", ""},
+		{"merge that deletes reaches an inheritance child", inheritance, records, records,
+			"-- owner: issues\nmerge into issues using (select 1 as id) s on issues.id = s.id when matched then delete;", reach},
+		{"merge that updates the inheritance parent only", inheritance, records, records,
+			"-- owner: issues\nmerge into only issues using (select 1 as id) s on issues.id = s.id when matched then update set id = 2;", ""},
+		{"merge that updates reaches the owner's own inheritance child", ownInheritance, records, records,
+			"-- owner: issues\nmerge into issues using (select 1 as id) s on issues.id = s.id when matched then update set id = 2;", ""},
 		{"insert into an inheritance parent", inheritance, records, records, "-- owner: issues\ninsert into issues values (1);", ""},
 		{"insert reaches a partition", partitions, records, records, "-- owner: issues\ninsert into issues values (1);", reach},
 	})

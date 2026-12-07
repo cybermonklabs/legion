@@ -169,31 +169,42 @@ func runAddedFiles(ctx context.Context, files []addedFile, definitions []map[str
 			for _, defined := range definitions[i+1:] {
 				maps.Copy(later, defined)
 			}
-			f.err = run.judge(ctx, *f, base, head, later)
+			f.err = run.judge(ctx, *f, func(s *session) fileRules {
+				return &writeReader{owner: f.owner, baseSet: base, headSet: head, catalog: s, later: later, report: ruleError}
+			})
 		}
 	}
 	return run.checkRecords(ctx, head, created)
 }
 
-// judge runs a judged file on its own connection, as its owner's role: before each statement the
-// rules read what it changes (writeReader), the statement runs, each object it created takes its
-// mark, and the backstop refuses each change to an object of another owner that no rule attributed
-// to the file's owner. An error PostgreSQL raises refuses the file with its message. A statement
-// that changes an owner alone does not run, so the marks stay the records'.
-func (r *scratchRun) judge(ctx context.Context, f addedFile, base, head *tables.Set, later map[string]bool) (err error) {
+// fileRules are the rules a judged file runs under (writeReader): statement judges one statement
+// before it runs and answers the changes of the backstop's rows that it attributed to the file's
+// owner, and end judges what the file's end reads.
+type fileRules interface {
+	statement(stmt *pg.RawStmt, sql string) (attributed map[string]bool, err error)
+	end() error
+}
+
+// judge runs a judged file on its own connection, as its owner's role, under the rules that rules
+// makes for the file's session: before each statement the rules read what it changes, the statement
+// runs, each object it created takes its mark, and the backstop refuses each change to an object of
+// another owner that no rule attributed to the file's owner. An error PostgreSQL raises refuses the
+// file with its message. A statement that changes an owner alone does not run, so the marks stay the
+// records'.
+func (r *scratchRun) judge(ctx context.Context, f addedFile, rules func(*session) fileRules) (err error) {
 	s, err := r.openSession(ctx, f.migration.NonTransactional, r.roles[f.owner])
 	if err != nil {
 		return err
 	}
 	defer func() { err = finishSession(s, err) }()
-	w := &writeReader{owner: f.owner, baseSet: base, headSet: head, catalog: s, later: later, report: ruleError}
+	judged := rules(s)
 	before, err := s.snapshot()
 	if err != nil {
 		return err
 	}
 	for i, stmt := range f.parsed.Stmts {
-		w.attributed, w.read = nil, nil
-		if err := w.judgeStatement(stmt, f.migration.SQL); err != nil {
+		attributed, err := judged.statement(stmt, f.migration.SQL)
+		if err != nil {
 			return err
 		}
 		skip, mixed := ownerChange(stmt)
@@ -230,15 +241,12 @@ func (r *scratchRun) judge(ctx context.Context, f addedFile, base, head *tables.
 				return err
 			}
 		}
-		if err := s.backstop(i+1, found, f.owner, w.attributed); err != nil {
+		if err := s.backstop(i+1, found, f.owner, attributed); err != nil {
 			return err
 		}
 		before = after
 	}
-	if err := w.checkDeferred(); err != nil {
-		return fmt.Errorf("cannot read SQL body: %w", err)
-	}
-	return nil
+	return judged.end()
 }
 
 // ownerChange reports whether stmt changes an owner alone, as ALTER … OWNER TO does, so it does not

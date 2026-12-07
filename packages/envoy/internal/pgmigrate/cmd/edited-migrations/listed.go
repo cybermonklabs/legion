@@ -80,8 +80,9 @@ func (w *writeReader) creatorOf(kind pg.ObjectType, name relation, held object) 
 	return w.owner
 }
 
+// checkListed refuses action on the type or domain, or the function, name unless owner is the file's.
 func (w *writeReader) checkListed(action string, kind pg.ObjectType, name relation, owner string) error {
-	return listedDiagnostic(w.checkOwner(action, objectKind(kind), name, owner), kind)
+	return w.checkOwner(action, objectKind(kind), name, owner)
 }
 
 // listed reads the type or domain, or the function, of kind named name.

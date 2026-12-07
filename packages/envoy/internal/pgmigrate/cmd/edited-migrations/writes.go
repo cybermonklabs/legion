@@ -161,16 +161,18 @@ func (w *writeReader) write(rel *pg.RangeVar) error {
 }
 
 // createMode is what a statement that creates a relation does where a relation already holds the
-// name.
+// name in the schema it creates the relation in.
 type createMode uint8
 
 const (
-	// createNew fails: CREATE with neither IF NOT EXISTS nor OR REPLACE, and the new name of a rename
-	// or a move.
+	// createNew: PostgreSQL fails the statement. CREATE with neither IF NOT EXISTS nor OR REPLACE,
+	// and the new name of a rename or a move.
 	createNew createMode = iota
-	// createIfNotExists leaves that relation as it is: CREATE … IF NOT EXISTS.
+	// createIfNotExists: PostgreSQL leaves that relation as it is, whatever its kind, and creates
+	// nothing. CREATE … IF NOT EXISTS.
 	createIfNotExists
-	// createOrReplace changes that relation: CREATE OR REPLACE.
+	// createOrReplace: PostgreSQL replaces a view of that name, and fails for a relation of any
+	// other kind. CREATE OR REPLACE VIEW.
 	createOrReplace
 )
 
@@ -182,12 +184,20 @@ func ifNotExistsMode(ifNotExists bool) createMode {
 }
 
 // createRelation checks a statement that creates a relation of kind (a table, a view, a materialized
-// view or a sequence) named name, or gives a relation that name, and reports whether it creates
-// one. The relation that holds the name in the schema it is created in is read first. Under
-// createIfNotExists the statement leaves what holds the name as it is and is judged as a change of
-// it; under createOrReplace it changes a relation of the same kind, which only that relation's owner
-// may do; no statement takes the name of a relation of another kind. A new relation is the owner's
-// whose record or owner file names it, for a relation of public, else the file's.
+// view or a sequence) named name, or gives a relation that name by a rename or a move, and reports
+// whether it makes a new relation. It first reads what holds the name in the schema PostgreSQL makes
+// the relation in (createTarget): a relation of any kind, since the tables, views, materialized
+// views, sequences, indexes, composite types and foreign tables of a schema share one namespace, so
+// an index or a sequence holds a name as a table does. Where one holds it, PostgreSQL's answer in
+// the statement's mode (createMode) gives the judgment: under createIfNotExists the statement is a
+// change of that relation, whatever its kind; under createNew and createOrReplace it is a change of
+// a relation of the same kind, and is refused for one of another kind. Where none holds it, a new
+// relation of public is the owner's whose record or owner file names it, the head's before the
+// base's, of any kind (a table record, then a view list, then a sequence list), and one of another
+// kind is refused: the head is what the pull request changes, so a base's record of a table does not
+// outrank the head's view list. A new relation of another schema is the file's. ALTER SEQUENCE …
+// OWNED BY NONE makes a sequence free without giving it a name, so it does not come here:
+// alterSequence judges it by the owner file that names the sequence.
 func (w *writeReader) createRelation(action string, kind pg.ObjectType, name relation, mode createMode, temporary bool) (bool, error) {
 	if name.name == "" {
 		return false, fmt.Errorf("cannot read the statement's table target")
@@ -212,15 +222,17 @@ func (w *writeReader) createRelation(action string, kind pg.ObjectType, name rel
 	if schema != "public" {
 		return true, nil
 	}
-	for _, declared := range relationKinds {
-		owner := w.declared(declared, name.name)
-		if owner == "" {
-			continue
+	for _, set := range []*tables.Set{w.headSet, w.baseSet} {
+		for _, declared := range relationKinds {
+			owner := declaredOwner(set, declared, name.name)
+			if owner == "" {
+				continue
+			}
+			if registryKind(declared) != registryKind(kind) {
+				return false, fmt.Errorf("cannot %s %s %q: the records and owner files name %s %q", action, objectKind(kind), name, objectKind(declared), name)
+			}
+			return true, listedDiagnostic(w.checkOwner(action, objectKind(kind), name, owner), kind)
 		}
-		if registryKind(declared) != registryKind(kind) {
-			return false, fmt.Errorf("cannot %s %s %q: %s %q holds the name", action, objectKind(kind), name, objectKind(declared), name)
-		}
-		return true, listedDiagnostic(w.checkOwner(action, objectKind(kind), name, owner), kind)
 	}
 	return true, nil
 }
@@ -415,6 +427,21 @@ const (
 )
 
 func (m sqlMode) body() bool { return m == storedBody || m == calledBody }
+
+// statement judges one statement of the file before it runs, and answers what its rules attributed.
+func (w *writeReader) statement(stmt *pg.RawStmt, sql string) (map[string]bool, error) {
+	w.attributed, w.read = nil, nil
+	err := w.judgeStatement(stmt, sql)
+	return w.attributed, err
+}
+
+// end reads the calls of the bodies the file stored, once its statements have run.
+func (w *writeReader) end() error {
+	if err := w.checkDeferred(); err != nil {
+		return fmt.Errorf("cannot read SQL body: %w", err)
+	}
+	return nil
+}
 
 // judgeStatement judges one statement of an added file, before it runs.
 func (w *writeReader) judgeStatement(stmt *pg.RawStmt, sql string) error {
