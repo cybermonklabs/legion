@@ -25,7 +25,9 @@ export interface ResumeHostEvent {
   readonly fallbacks: Readonly<Record<string, number>>;
   readonly hook?: string;
   readonly extension?: string;
-  readonly operation?: "head" | "suffix" | "prefix" | "full";
+  // `metadata`: a read that asks for no bytes (`readTextFrom` with `maxBytes` 0), such as the
+  // claim's check of the stored size. It returns none and is no head, suffix, prefix or full read.
+  readonly operation?: "head" | "suffix" | "prefix" | "full" | "metadata";
   readonly file?: string;
   readonly offset?: number;
   readonly bytes?: number;
