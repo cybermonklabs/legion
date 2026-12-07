@@ -2447,8 +2447,9 @@ of their own (its `run_under`) names that command after `//bazel/tools:with_tool
 second `--run_under` replaces the first. `setup-bazel` puts the
 Go SDK on PATH for the host go of the steps and targets that run one, and writes
 LEGION_RUNNER_TOOLS, the SHA-256 of the runner image's version lines, which `.bazelrc`'s ci
-configuration passes to every test beside LEGION_SERVICE_IMAGES, the workflows' service images
-(`.github/scripts/check-ci-images.sh`'s rule 11 holds that string to them).
+configuration passes to every test beside LEGION_SERVICE_IMAGES, the workflows' service images,
+and LEGION_SERVICE_SETTINGS, the settings the jobs start those services and ci.yaml's port-5433
+Postgres with (`.github/scripts/check-ci-images.sh`'s rule 11 holds each string to the workflows).
 `setup-bazel` also turns Ubuntu's AppArmor restriction on unprivileged user namespaces off before
 Bazel runs a test, since the machine watch's test and the daemon launcher's role-namespace tests
 fail under GITHUB_ACTIONS where the kernel refuses one.

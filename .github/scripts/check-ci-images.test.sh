@@ -135,9 +135,11 @@ fixture() {
   cp "$script_dir/edited-migrations-base.sh" "$root/.github/scripts/edited-migrations-base.sh"
   cp "$script_dir/fetch-depth-if-shallow.sh" "$root/.github/scripts/fetch-depth-if-shallow.sh"
   echo "1.3.14" > "$root/.bun-version"
-  # Rule 11: the ci configuration's one string of the workflows' `services:` images, which the
-  # fixture's ci.yaml below holds one of.
-  printf 'test:ci --test_env=LEGION_SERVICE_IMAGES=nats=%s@%s\n' "$REGISTRY" "$NATS" > "$root/.bazelrc"
+  # Rule 11: the ci configuration's one string of the workflows' `services:` images, and its one
+  # string of the settings those servers start with, quoted whole as the real file's is; the
+  # fixture's ci.yaml below holds one service, started with one flag.
+  printf '%s\n' "test:ci --test_env=LEGION_SERVICE_IMAGES=nats=$REGISTRY@$NATS" \
+    'test:ci "--test_env=LEGION_SERVICE_SETTINGS=nats=--jetstream"' > "$root/.bazelrc"
   cat > "$root/.github/ci-images.yaml" <<YAML
 registry: $REGISTRY
 
@@ -164,6 +166,7 @@ jobs:
     services:
       nats:
         image: $REGISTRY@$NATS
+        command: --jetstream
     steps:
       - run: docker pull $REGISTRY@$NATS
 YAML
@@ -438,6 +441,77 @@ run_check tree "$root"
 check "a .bazelrc with no such line fails" "$(is "$status" 1)"
 check "says what to write" \
   "$(contains "$out" "holds 0 \`test:ci --test_env=LEGION_SERVICE_IMAGES=\` line(s)")"
+
+echo "case: rule 11 — .bazelrc's LEGION_SERVICE_SETTINGS and the settings the workflows start their servers with"
+# The settings of the store job settings_fixture adds: its Postgres service's command: words and
+# the --shm-size of its options:, and the flags after the image of its port-5433 docker run.
+pg_settings='postgres -c fsync=off -c max_connections=1015 --shm-size=1g'
+pg_stat_settings='-c shared_preload_libraries=pg_stat_statements -c max_connections=200'
+settings="nats=--jetstream;postgres-5433=$pg_stat_settings;postgres=$pg_settings"
+
+# settings_fixture <name>: a fixture whose ci.yaml also starts a Postgres service and, in a step,
+# a second Postgres on port 5433, as the real shard job does, and whose .bazelrc names both
+# servers' images and every server's settings. Echoes the fixture root.
+settings_fixture() {
+  local root
+  root=$(fixture "$1")
+  cat >> "$root/.github/workflows/ci.yaml" <<YAML
+  store:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: $REGISTRY@$NATS
+        command: postgres -c fsync=off -c max_connections=1015
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-interval 10s
+    steps:
+      - run: |
+          docker run -d --name pg-stat-statements -e POSTGRES_PASSWORD=ci -p 5433:5432 $REGISTRY@$NATS -c shared_preload_libraries=pg_stat_statements -c max_connections=200
+YAML
+  printf '%s\n' "test:ci --test_env=LEGION_SERVICE_IMAGES=nats=$REGISTRY@$NATS,postgres=$REGISTRY@$NATS" \
+    "test:ci \"--test_env=LEGION_SERVICE_SETTINGS=$settings\"" > "$root/.bazelrc"
+  echo "$root"
+}
+
+root=$(settings_fixture service-settings)
+run_check tree "$root"
+check "a string of each command:, its --shm-size and the port-5433 Postgres's flags passes" \
+  "$(is "$status" 0)"
+
+root=$(settings_fixture service-settings-behind)
+sed -i 's/max_connections=1015/max_connections=1016/' "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "a changed max_connections in a service's command: without the .bazelrc change fails" \
+  "$(is "$status" 1)"
+check "names the line, the string it holds and the settings the workflows start with" \
+  "$(contains "$out" "^[.]bazelrc:2: LEGION_SERVICE_SETTINGS is $settings, and the workflows start their servers with nats=--jetstream;postgres-5433=$pg_stat_settings;postgres=postgres -c fsync=off -c max_connections=1016 --shm-size=1g: ")"
+check "names the line to write, the whole flag quoted" \
+  "$(contains "$out" "Write \`test:ci \"--test_env=LEGION_SERVICE_SETTINGS=nats=--jetstream;postgres-5433=$pg_stat_settings;postgres=postgres -c fsync=off -c max_connections=1016 --shm-size=1g\"\`[.]$")"
+check "and refuses nothing else" "$(contains "$out" '^::error::1 problem(s)')"
+
+root=$(settings_fixture service-settings-unquoted)
+sed -i '/LEGION_SERVICE_SETTINGS/s/"//g' "$root/.bazelrc"
+run_check tree "$root"
+check "an unquoted string fails" "$(is "$status" 1)"
+check "read up to its first space, as Bazel reads the line" \
+  "$(contains "$out" "LEGION_SERVICE_SETTINGS is nats=--jetstream;postgres-5433=-c, and the workflows")"
+
+root=$(settings_fixture service-settings-opaque)
+sed -i 's/command: postgres .*/command: ${{ matrix.model.command }}/' "$root/.github/workflows/ci.yaml"
+run_check tree "$root"
+check "a command: this check cannot read fails" "$(is "$status" 1)"
+check "names the service and its command:" \
+  "$(contains "$out" "the postgres service's \`command:\` is .*, which this check cannot read")"
+
+root=$(fixture service-settings-missing)
+sed -i '/LEGION_SERVICE_SETTINGS/d' "$root/.bazelrc"
+run_check tree "$root"
+check "a .bazelrc with no settings line fails" "$(is "$status" 1)"
+check "says what to write" \
+  "$(contains "$out" "holds 0 \`test:ci --test_env=LEGION_SERVICE_SETTINGS=\` line(s), .*write \`test:ci \"--test_env=LEGION_SERVICE_SETTINGS=nats=--jetstream\"\`")"
+check "and holds the images line to the images alone" "$(is "$(contains "$out" 'LEGION_SERVICE_IMAGES')" false)"
 
 echo "case: rule 1 — a row this check cannot read"
 root=$(fixture row-no-tag)
