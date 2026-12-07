@@ -1,6 +1,6 @@
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { TYPED_BLOCK_TYPE_ATTRIBUTE } from "../doc/typed-block-drawing";
-import { drawnMermaidSource } from "./mermaid-diagrams";
+import { drawnSources } from "./drawn-sources";
 
 /** `"page"` ends the task so the browser can lay out the batch just written. `undefined`
  *  lets the scheduler decide when to yield based on the time spent in the task. */
@@ -55,7 +55,7 @@ function* identify(
   ignoreGeneratedBlockIds: boolean,
   prepareElement?: (source: Element, node: Node) => void
 ): Generator<SliceYield, number> {
-  const source = drawnMermaidSource(node) ?? node;
+  const source = drawnSources.get(node) ?? node;
   const outlet = outletOf(source, outlets);
   let children: number[] | undefined;
   const formula = mathSource(source);
@@ -113,7 +113,7 @@ export function nodeCount(node: Node, limit: number): number {
 }
 
 function kind(node: Node, outlets: PaintOutlets | undefined): string {
-  const source = drawnMermaidSource(node) ?? node;
+  const source = drawnSources.get(node) ?? node;
   const outlet = outletOf(source, outlets);
   if (outlet?.opaque !== true && outlet?.reference === undefined) return source.nodeName;
   return `${source.nodeName}:${outlet.opaque === true}:${outlet.reference?.address ?? ""}`;
@@ -514,11 +514,11 @@ export function* reconcileMarkdown(
 
   function* remove(node: ChildNode): Generator<SliceYield> {
     let size = batchLimit === Infinity ? 1 : nodeCount(node, batchLimit + 1);
-    // Never take apart a portal or a drawn figure, even when the whole thing is being removed.
+    // Never take apart a portal, a generated drawing or a formula, even when removing it whole.
     if (
       size > batchLimit &&
       outletOf(node, previous)?.opaque !== true &&
-      drawnMermaidSource(node) === undefined &&
+      !drawnSources.has(node) &&
       mathSource(node) === undefined
     ) {
       while (node.firstChild !== null) yield* remove(node.firstChild);
@@ -547,11 +547,15 @@ export function* reconcileMarkdown(
   }
 
   function* patch(parent: Node, live: ChildNode, fresh: ChildNode): Generator<SliceYield> {
-    const diagram = drawnMermaidSource(live);
+    const source = drawnSources.get(live);
     const equal = ids.get(live) === ids.get(fresh);
-    if (diagram !== undefined && equal && fresh !== openMermaid) return;
-    if (mathSource(live) !== undefined && equal) return;
-    if (diagram !== undefined || mathSource(live) !== undefined) {
+    // Mermaid replaces the whole shell. Coloured code keeps the source's element kind.
+    const diagram = source !== undefined && source.nodeName !== live.nodeName;
+    if (diagram && equal && fresh !== openMermaid) return;
+    // A formula's preview is generated: an equal formula keeps it, a changed one is replaced.
+    const formula = mathSource(live) !== undefined;
+    if (formula && equal) return;
+    if (formula || (source !== undefined && (!equal || fresh === openMermaid))) {
       const following = live.nextSibling;
       yield* remove(live);
       yield* attach(parent, fresh, following);
@@ -597,6 +601,7 @@ export function* reconcileMarkdown(
         }
       }
       if (writes > 0) yield* spent(writes);
+      if (source !== undefined && equal) return;
       if (
         outlet?.opaque !== true &&
         (!equal || hasTiming || next.size > 0 || openMermaid !== undefined)

@@ -52,6 +52,34 @@ The collaborative binding stores surrounding marks only on `math_inline` element
 Indented display fences and tight list items follow the browser parser's fenced-block rules.
 The test settings that turn math creation on are in `e2e/README.md`, and the acceptance checks, with how to run them, in the head comment of `e2e/math-acceptance.ts`.
 
+## Code in Markdown
+
+Documents, comments, asks, messages, agent turns and compact previews share one syntax highlighter.
+Fenced blocks support Lean 4, C, C++, Rust, Go, Python, TypeScript, JavaScript, JSON, YAML, TOML, Bash, diff, SQL, Markdown and Coq.
+Common aliases include `lean`, `py`, `ts`, `js`, `sh` and `yml`.
+Unmarked blocks and unknown languages stay plain code.
+Mermaid keeps its diagram renderer.
+Inline code keeps its formatting in every paragraph.
+
+Dispatch's `web/src/features/refs/code-highlighting.ts` owns the worker queue, successful token cache and read-only DOM colouring.
+Its language table accepts known languages before creating a worker.
+The worker uses Shiki and loads its engine, two palettes and each grammar on demand.
+The first draw does not wait for the worker.
+Highlighting waits through slow engine, palette and grammar chunk loads rather than expiring.
+Matching language and text share one job and successful result across surfaces.
+One job runs at a time, and cancelled readers and replaced editor blocks release their queued requests.
+An abandoned running job finishes, but queued snapshots with no readers are removed.
+Failures are not cached, so later passes can retry a failed request or create a replacement worker.
+Each editor block redraws independently when its tokens arrive.
+Blocks use one dark token palette in both themes, without changing their backgrounds.
+Compact previews keep their inline-code surface and use a light or dark token palette to match it.
+The editor takes the host's optional `highlightCode` callback and applies token ranges as ProseMirror decorations.
+Without that callback it adds no colours, and highlighting writes no document text or collaboration updates.
+Existing editor colours stay mapped through edits until fresh tokens arrive.
+Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
+Read-only code tokens inside search hits inherit the search mark's foreground colour.
+Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
+
 ## Development
 
 Run commands from this package:

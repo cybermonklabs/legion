@@ -190,12 +190,13 @@ func TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt(t *testing.T) {
 // pending migration that writes graph_nodes, for bounded writes of graph_nodes and graph_tuples,
 // with no refusal. Then the runner applies the step, with the step's forgotten rows put back
 // rather than applied again (runTheDeploySteps). The last step's census holds mathTypeMigration
-// and questionMapMigration pending in that order, so it reads graph_tuples before the question map
-// creates its triggers there (questionMapTriggers), and admits the type migration's bounded writes
-// of graph_tuples with none of those triggers enabled: the admission rests on no reviewed entry of
-// them. Once the last step is applied, the store is held to the file as
-// TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds a fresh one, and to leaving every
-// node and tuple the backfill wrote as it was (requireTheBackfilledRowsStand).
+// pending before every migration of the question map (questionMapMigrations), so it reads
+// graph_tuples before the question map creates its triggers there (questionMapTriggers), and
+// admits the type migration's bounded writes of graph_tuples with none of those triggers enabled:
+// the admission rests on no reviewed entry of them. Once the last step is applied, the store is
+// held to the file as TestEveryBlockTypeIsASupertagNodeAndValidationReadsIt holds a fresh one,
+// and to leaving every node and tuple the backfill wrote as it was
+// (requireTheBackfilledRowsStand).
 func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	requireTheUnreleasedBelowTheBackfillAreTheFiles(t)
@@ -209,8 +210,11 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 	held := forgetVersions(t, ctx, pool, unreleasedVersionsBelowTheBackfill)
 	reports := runTheDeploySteps(t, ctx, database, held)
 	entry, pending := censusOf(t, reports, mathTypeMigration)
-	if at, after := slices.Index(pending, mathTypeMigration), slices.Index(pending, questionMapMigration); after < at {
-		t.Errorf("the census that judged %d held the pending migrations %v; want %d pending after it in the same census", mathTypeMigration, pending, questionMapMigration)
+	at := slices.Index(pending, mathTypeMigration)
+	for _, version := range questionMapMigrations {
+		if slices.Index(pending, version) < at {
+			t.Errorf("the census that judged %d held the pending migrations %v; want %d pending after it in the same census", mathTypeMigration, pending, version)
+		}
 	}
 	tuples, ok := namedTable(entry, "graph_tuples")
 	if !ok {
@@ -218,7 +222,7 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 	}
 	for _, trigger := range questionMapTriggers["graph_tuples"] {
 		if slices.Contains(tuples.Triggers, trigger) {
-			t.Errorf("the census admitted %d for bounded writes of graph_tuples beside the enabled triggers %q; want graph_tuples read before %d creates %s", mathTypeMigration, tuples.Triggers, questionMapMigration, trigger)
+			t.Errorf("the census admitted %d for bounded writes of graph_tuples beside the enabled triggers %q; want graph_tuples read before the question map creates %s", mathTypeMigration, tuples.Triggers, trigger)
 		}
 	}
 
@@ -226,23 +230,30 @@ func TestATypeMigrationAfterTheBackfillIsAdmittedAndLeavesTheFilesSchema(t *test
 }
 
 // mathTypeMigration is 20261203165017_graph_supertags_math, the type migration that moves every
-// block type to version 16. questionMapMigration is 20261203165018_question_map_revisions, which
-// creates the question map's triggers on graph_nodes and graph_tuples (questionMapTriggers). The
-// type migration is numbered below the question map on purpose, as 20261125125701 sorts below
-// 20261125125703_btree_gin: a census that holds both pending reads the type migration first,
-// before any pending migration touches graph_nodes or graph_tuples with more than bounded writes.
-// A store whose release before this one applied the question map meets the type migration pending
-// over its triggers, and the census refuses that order for those of graph_tuples
+// block type to version 16. questionMapMigrations are the question map's migrations, in order:
+// 20261203165018_question_map_revisions creates its tables and the functions its triggers run, and
+// each of the nine after it, 20261203165019 to 20261203165027, creates the triggers of one table,
+// those of graph_nodes and graph_tuples among them (questionMapTriggers). The question map is
+// applied once every one of them is. The type migration is numbered below the question map on
+// purpose, as 20261125125701 sorts below 20261125125703_btree_gin: a census that holds both pending
+// reads the type migration first, before any pending migration touches graph_nodes or graph_tuples
+// with more than bounded writes. A store whose release before this one applied the question map
+// meets the type migration pending over its triggers, and the census refuses that order for those
+// of graph_tuples
 // (TestTheMathTypeMigrationAfterTheQuestionMapIsRefusedForItsUnreviewedTupleTriggers).
-const (
-	mathTypeMigration    = 20261203165017
-	questionMapMigration = 20261203165018
-)
+const mathTypeMigration = 20261203165017
 
-// questionMapTriggers are the triggers questionMapMigration creates on the two tables a type
-// migration writes. pgmigrate's reviewedTriggers holds those of graph_nodes and none of
-// graph_tuples': each of these bumps one document for each document_blocks row that holds a
-// copied ask's node, a count that grows with the stored documents rather than a fixed bound.
+var questionMapMigrations = []int{
+	20261203165018, 20261203165019, 20261203165020, 20261203165021, 20261203165022,
+	20261203165023, 20261203165024, 20261203165025, 20261203165026, 20261203165027,
+}
+
+// questionMapTriggers are the triggers the question map creates on the two tables a type
+// migration writes: those of graph_nodes in 20261203165024_question_revisions_graph_nodes_triggers
+// and those of graph_tuples in 20261203165025_question_revisions_graph_tuples_triggers.
+// pgmigrate's reviewedTriggers holds those of graph_nodes and none of graph_tuples': each of these
+// bumps one document for each document_blocks row that holds a copied ask's node, a count that
+// grows with the stored documents rather than a fixed bound.
 var questionMapTriggers = map[string][]string{
 	"graph_nodes":  {"graph_nodes_question_revisions_changed", "graph_nodes_question_revisions_deleted", "graph_nodes_question_revisions_inserted"},
 	"graph_tuples": {"graph_tuples_question_revisions_changed", "graph_tuples_question_revisions_deleted", "graph_tuples_question_revisions_inserted"},
@@ -250,16 +261,17 @@ var questionMapTriggers = map[string][]string{
 
 // TestTheMathTypeMigrationAfterTheQuestionMapIsRefusedForItsUnreviewedTupleTriggers runs the other
 // order a deployment can meet the two migrations in, the one the merge of this release waits out.
-// A release before this one carries questionMapMigration and not mathTypeMigration, so its deploy
-// applies the question map over the backfilled store first (its step through questionMapMigration
-// without the type migration). The census of the next deploy, this release's, then reads
-// graph_tuples with the question map's three triggers enabled, none of them on pgmigrate's
-// reviewedTriggers (questionMapTriggers). It must refuse the type migration, as the deployment's
-// `envoy-dispatch census` prints under the migration's name before it exits 1 and the deployment
-// rolls no image: one refusal, of graph_tuples, naming those three triggers. It must still admit
-// the type migration's bounded writes of graph_nodes beside graph_nodes' reviewed triggers, the
-// question map's three among them, so the refusal is the tuple triggers' alone. The census refuses
-// that order until it can prove that the pending writes cannot fire them.
+// A release before this one carries every migration of the question map (questionMapMigrations)
+// and not mathTypeMigration, so its deploy applies the question map over the backfilled store
+// first (its step through the question map's last migration without the type migration). The
+// census of the next deploy, this release's, then reads graph_tuples with the question map's three
+// triggers enabled, none of them on pgmigrate's reviewedTriggers (questionMapTriggers). It must
+// refuse the type migration, as the deployment's `envoy-dispatch census` prints under the
+// migration's name before it exits 1 and the deployment rolls no image: one refusal, of
+// graph_tuples, naming those three triggers. It must still admit the type migration's bounded
+// writes of graph_nodes beside graph_nodes' reviewed triggers, the question map's three among
+// them, so the refusal is the tuple triggers' alone. The census refuses that order until it can
+// prove that the pending writes cannot fire them.
 func TestTheMathTypeMigrationAfterTheQuestionMapIsRefusedForItsUnreviewedTupleTriggers(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)
@@ -273,12 +285,15 @@ func TestTheMathTypeMigrationAfterTheQuestionMapIsRefusedForItsUnreviewedTupleTr
 	if err != nil {
 		t.Fatalf("load the store's migrations: %v", err)
 	}
-	steps := deploySteps(t, ctx, pool, migrations, []deployStep{{through: questionMapMigration, without: []int{mathTypeMigration}}})
+	questionMap := questionMapMigrations[len(questionMapMigrations)-1]
+	steps := deploySteps(t, ctx, pool, migrations, []deployStep{{through: questionMap, without: []int{mathTypeMigration}}})
 	applyTheDeploySteps(t, ctx, database, migrations, held, steps[:len(steps)-1])
 	report := pendingCensus(t, ctx, pool, migrations, steps[len(steps)-1])
 	entry, pending := censusOf(t, []*pgmigrate.Report{report}, mathTypeMigration)
-	if slices.Contains(pending, questionMapMigration) {
-		t.Fatalf("the census that judged %d held %d pending as well (%v); want the question map applied before it", mathTypeMigration, questionMapMigration, pending)
+	for _, version := range questionMapMigrations {
+		if slices.Contains(pending, version) {
+			t.Fatalf("the census that judged %d held %d pending as well (%v); want every migration of the question map applied before it", mathTypeMigration, version, pending)
+		}
 	}
 	nodes, ok := namedTable(entry, "graph_nodes")
 	if !ok {

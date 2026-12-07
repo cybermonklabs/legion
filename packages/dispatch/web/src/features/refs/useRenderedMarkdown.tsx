@@ -18,6 +18,7 @@ import {
   askShellSlots,
   TYPED_BLOCK_TYPE_ATTRIBUTE,
 } from "../doc/typed-block-drawing";
+import { drawCodeHighlights } from "./code-highlighting";
 import { registerBodyReferences } from "./copy-references";
 import { collectPictureAnchors, DispatchPicture, type PictureAnchor } from "./DispatchPicture";
 import { TextAskCard } from "./markdown-cards";
@@ -767,7 +768,8 @@ export function useRenderedMarkdown(
         );
         setAnchors(prepared ?? portalAnchors(element, decorate, references, host));
         const stopMath = drawMath(element);
-        const stopMermaid = drawMermaidDiagrams(
+        const stopHighlighting = drawCodeHighlights(element);
+        const stopDiagrams = drawMermaidDiagrams(
           element,
           parsed,
           markdown,
@@ -776,7 +778,8 @@ export function useRenderedMarkdown(
         );
         drawing.current = () => {
           stopMath();
-          stopMermaid();
+          stopHighlighting();
+          stopDiagrams();
         };
         notifyRendered();
       };
