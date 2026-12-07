@@ -7,8 +7,9 @@ package mergewindow
 
 import "time"
 
-// CheckRunName is the name of the check run the window posts, and its one home: delivery never
-// names it.
+// CheckRunName is the name of the check run the window posts: delivery never names it. The
+// listener's CI store, which does not import this package, names it again (cistore's
+// mergeWindowCheckName) to tell the window's own run from the CI runs of a head.
 const CheckRunName = "merge-window"
 
 // GitHubCaller is the caller kind of every call the merge window makes to GitHub
