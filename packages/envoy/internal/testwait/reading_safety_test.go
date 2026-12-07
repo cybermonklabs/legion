@@ -23,8 +23,8 @@ type liveConnection struct {
 
 // TestADescribeDoesNotRaceWithTheObjectsBehindPointers re-executes this test under -race. The child
 // gives up on a reading of []*liveSocket while a goroutine writes each socket's live connection. A
-// race report makes the parent fail, and is the control at the old describe, which walked through
-// the pointer into connection.
+// describe that read through the pointer into connection would race that writer, and the race
+// report makes the parent fail.
 func TestADescribeDoesNotRaceWithTheObjectsBehindPointers(t *testing.T) {
 	child := exec.Command(os.Args[0], "-test.run=^TestDescribeLiveSocketsChild$", "-test.timeout="+childTimeout(t).String(), "-test.v")
 	child.Env = append(os.Environ(), childEnv+"=1")

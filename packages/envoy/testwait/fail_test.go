@@ -13,16 +13,16 @@ import (
 // doubleChildEnv marks the child run of TestAGiveUpOfADoubleFailsThroughItsFatalf.
 const doubleChildEnv = "TESTWAIT_DOUBLE_CHILD"
 
-// A give-up fails its testing.TB through Fatalf, as main's waits fail it (D11). The child's tests
-// run in order. Its "goexit" test hands a wait that gives up a double whose Fatalf keeps the text
-// and ends the goroutine, run on a goroutine of its own, and its "panic" test one whose Fatalf
-// panics; each double embeds its test, reads the give-up's text through its Fatalf, and fails
-// nothing, so its test passes and prints no stacks. Its "spent" test then gives up a spent wait:
-// the doubles recorded no wait and printed no stacks, so its collateral line names no wait of
-// theirs and the stacks follow it. Its "wrapper" test hands the wait a wrapper that embeds the
-// *testing.T and keeps its Fatalf, which fails with the failure line, then the stacks, the waiting
-// function's first, then --- FAIL; its "later" test's spent give-up names that wait as the longest
-// completed one.
+// A give-up fails its testing.TB through Fatalf, so a test double that overrides Fatalf reads it.
+// The child's tests run in order. Its "goexit" test hands a wait that gives up a double whose
+// Fatalf keeps the text and ends the goroutine, run on a goroutine of its own, and its "panic" test
+// one whose Fatalf panics; each double embeds its test, reads the give-up's text through its
+// Fatalf, and fails nothing, so its test passes and prints no stacks. Its "spent" test then gives
+// up a spent wait: the doubles recorded no wait and printed no stacks, so its collateral line names
+// no wait of theirs and the stacks follow it. Its "wrapper" test hands the wait a wrapper that
+// embeds the *testing.T and keeps its Fatalf, which fails with the failure line, then the stacks,
+// the waiting function's first, then --- FAIL; its "later" test's spent give-up names that wait as
+// the longest completed one.
 func TestAGiveUpOfADoubleFailsThroughItsFatalf(t *testing.T) {
 	out, stderr := runChild(t, "TestDoubleGiveUpsChild", doubleChildEnv)
 	t.Logf("the child's output:\n%s\nits stderr:\n%s", out, stderr)

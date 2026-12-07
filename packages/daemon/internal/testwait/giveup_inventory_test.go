@@ -87,7 +87,7 @@ var giveUpInventory = []inventoryEntry{
 	{member: "ReceiveWithin", kind: entryNeither, why: "the caller's bound is its verdict: an answer that comes late is the failure, not a give-up at the test binary's deadline"},
 	{member: "RequireGaveUp", kind: entryNeither, why: "an assertion on a child's output, not a wait"},
 	{member: "WaitsOnAFlock", kind: entryNeither, why: "reads /proc/locks once, and waits for nothing"},
-	{member: "WithinPolling", kind: entryNeither, why: "keeps its own fixed bound and its text, \"timed out waiting for\", as Envoy's does, which #5548 left as they are"},
+	{member: "WithinPolling", kind: entryNeither, why: "keeps its own fixed bound and fails with its own text, \"timed out waiting for\", as Envoy's does"},
 	{member: "NewPassedDeadline", kind: entryNeither, why: "makes a context whose deadline a test passes by hand, and waits for nothing"},
 	{member: "PassedDeadline.Pass", kind: entryNeither, why: "passes the context's deadline, and waits for nothing"},
 	{member: "PassedDeadline.Done", kind: entryNeither, why: "answers the context's channel, and waits for nothing"},
