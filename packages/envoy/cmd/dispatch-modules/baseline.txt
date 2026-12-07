@@ -1,5 +1,6 @@
 cmd/dispatch internal/cipher/netaddr dispatch-cipher-published-only INFRA-6724
 cmd/dispatch internal/ciphertoken dispatch-cipher-published-only INFRA-6724
+cmd/dispatch-seed internal/dispatch/store/storetest dispatch-test-support-from-tests-only INFRA-7487
 internal/dispatch/access internal/dispatch/model dispatch-module-order-projects INFRA-7496
 internal/dispatch/accesslog internal/dispatch/auth dispatch-module-order-platform INFRA-7487
 internal/dispatch/answerswindow internal/dispatch/model dispatch-module-order-asks INFRA-7506
