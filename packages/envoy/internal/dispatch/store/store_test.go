@@ -301,6 +301,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"refs",
 		"reference_excerpt_freshness",
 		"reference_excerpt_owed",
+		"server_process_version_forms",
 		"events",
 		"event_horizon",
 		"user_issue_state",

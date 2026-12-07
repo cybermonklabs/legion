@@ -2300,9 +2300,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This is the one statement of that rule; the other documents point here for it.
 
 - **Stored versions.**
-  A version row holds its whole text, or a delta (`artifact_versions.text_form` 2) against the version after it (migration `20261203203220_artifact_versions_text_form`), and every reader of version text goes through one accessor (`internal/dispatch/versions`).
+  A version row holds its whole text, or a delta (`artifact_version_forms.text_form` 2) against the version after it, and every reader of version text goes through one accessor (`internal/dispatch/versions`).
+  The version form's metadata (the delta, the text's length and SHA-256, and the schema version) is stored in `artifact_version_forms`, keyed by the version row, with no foreign key (migration `20261203203220_artifact_versions_text_form`).
   This release reads both forms and writes whole rows only, as every build before it does.
-  Every process of this release records `version_forms = 2` in `server_processes` (`processes.VersionForms`, migration `20261203203222_server_processes_version_forms`); a process of an earlier build names its own columns and not that one, so its row reads 0.
+  Every process of this release records that it reads delta rows in a registration table of its own, `server_process_version_forms`, keyed by its instance, with no foreign key: `version_forms = 2` (`processes.VersionForms`, migration `20261203203222_server_processes_version_forms`), written in the statement that writes its `server_processes` row and deleted with that row; a process of an earlier build writes no row there.
+  Neither migration takes a lock on `artifact_versions` or `server_processes`: each creates a table of its own and alters no existing one, and a foreign key to either table would take `SHARE ROW EXCLUSIVE` on it, which waits behind the previous release's readers.
   Once any build has written a delta row, this release is the lowest build a rollback can go to: a build before it reads a delta row as a file version, since a row with no `markdown` is a file version to it (`internal/dispatch/files/backfill.go`, `nextVersion`).
   The two-build test reads every version the previous release wrote back through this release as the previous release answered it, and each build reads every version the other writes (`twobuild_versions_test.go`).
 

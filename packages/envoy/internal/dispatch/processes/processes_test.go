@@ -191,6 +191,21 @@ func rowExists(t *testing.T, database *store.Store, id string) bool {
 	return exists
 }
 
+// versionFormsRow reads id's row in server_process_version_forms: the version_forms it holds, and
+// whether the process has a row there at all.
+func versionFormsRow(t *testing.T, database *store.Store, id string) (forms int, registered bool) {
+	t.Helper()
+	err := database.Pool.QueryRow(context.Background(),
+		`select version_forms from server_process_version_forms where instance = $1`, id).Scan(&forms)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, false
+	}
+	if err != nil {
+		t.Fatalf("read process %s's row in server_process_version_forms: %v", id, err)
+	}
+	return forms, true
+}
+
 // A registered process is live and reads back as it registered: its build, its dashboard and its
 // key fingerprints, current first.
 func TestRegisterRecordsTheProcessAsLive(t *testing.T) {
@@ -413,8 +428,8 @@ func TestTheHeartbeatKeepsARegisteredProcessLive(t *testing.T) {
 	}
 }
 
-// Deregister deletes the row and stops the heartbeat, so the process is neither live nor written
-// again.
+// Deregister deletes the row and the process's row in server_process_version_forms, and stops the
+// heartbeat, so the process is neither live nor written again.
 func TestDeregisterDeletesTheRow(t *testing.T) {
 	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
 	// registration's heartbeat reads.
@@ -428,13 +443,17 @@ func TestDeregisterDeletesTheRow(t *testing.T) {
 	if rowExists(t, database, registration.ID) {
 		t.Error("the deregistered process's row is still in the registry")
 	}
+	if _, registered := versionFormsRow(t, database, registration.ID); registered {
+		t.Error("the deregistered process's row in server_process_version_forms is still there")
+	}
 	if got := liveIDs(t, database); len(got) != 0 {
 		t.Errorf("live = %v after the only process deregistered, want none", got)
 	}
 }
 
 // The prune loop deletes the rows whose heartbeat the database dates more than ten minutes ago,
-// and keeps every newer one, live or not.
+// each with the process's row in server_process_version_forms, and keeps every newer one, live or
+// not, with its row there.
 func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 	// Not parallel: it writes the package variables HeartbeatInterval and PruneInterval
 	// (setInterval), which every registration's heartbeat and every prune loop read.
@@ -465,11 +484,74 @@ func TestPruneRemovesRowsOlderThanTenMinutesAndKeepsNewerOnes(t *testing.T) {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
+	if _, registered := versionFormsRow(t, database, old.ID); registered {
+		t.Error("the prune loop left the pruned process's row in server_process_version_forms")
+	}
 	if !rowExists(t, database, recent.ID) {
 		t.Error("the prune loop deleted a row whose heartbeat is nine minutes old")
 	}
+	if _, registered := versionFormsRow(t, database, recent.ID); !registered {
+		t.Error("the prune loop deleted the row in server_process_version_forms of a process whose heartbeat is nine minutes old")
+	}
 	if !rowExists(t, database, live.ID) {
 		t.Error("the prune loop deleted a live process's row")
+	}
+	if _, registered := versionFormsRow(t, database, live.ID); !registered {
+		t.Error("the prune loop deleted a live process's row in server_process_version_forms")
+	}
+}
+
+// One pass of the prune loop (prune) deletes each server_processes row whose heartbeat is older
+// than PruneAge, each with the process's row in server_process_version_forms, keeps a newer
+// process's two rows, and answers how many server_processes rows it deleted: a process of an
+// earlier build, which has no row in server_process_version_forms, counts as one.
+func TestPruneAnswersTheProcessRowsItDeletesWithTheirVersionFormsRows(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	database := storetest.Open(t)
+	// insertProcess writes a process's row, its heartbeat age before the database's now(), and,
+	// for a process of this build, its row in server_process_version_forms, as admit writes them.
+	insertProcess := func(what string, age time.Duration, thisBuild bool) string {
+		t.Helper()
+		var id string
+		if err := database.Pool.QueryRow(ctx, `
+			insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake, heartbeat_at)
+			values (gen_random_uuid(), 'c1', 'build-c1', $1, $2, $3, now() - make_interval(secs => $4))
+			returning instance::text`,
+			fingerprints(t, "K0"), store.OwnerLockProtocol, LegionStateIntake, age.Seconds()).Scan(&id); err != nil {
+			t.Fatalf("insert %s: %v", what, err)
+		}
+		if thisBuild {
+			if _, err := database.Pool.Exec(ctx,
+				`insert into server_process_version_forms (instance, version_forms) values ($1, $2)`, id, VersionForms); err != nil {
+				t.Fatalf("register the version forms of %s: %v", what, err)
+			}
+		}
+		return id
+	}
+	old := insertProcess("a process of this build silent past PruneAge", PruneAge+time.Minute, true)
+	earlier := insertProcess("a process of an earlier build silent past PruneAge", PruneAge+time.Minute, false)
+	recent := insertProcess("a process of this build silent for less than PruneAge", PruneAge-time.Minute, true)
+
+	pruned, err := prune(ctx, database.Pool)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if pruned != 2 {
+		t.Errorf("prune answered %d, want 2: the server_processes rows of the two processes silent past PruneAge, one of which has no row in server_process_version_forms", pruned)
+	}
+	if rowExists(t, database, old) || rowExists(t, database, earlier) {
+		t.Error("prune kept a row whose heartbeat is older than PruneAge")
+	}
+	if _, registered := versionFormsRow(t, database, old); registered {
+		t.Error("prune left the pruned process's row in server_process_version_forms")
+	}
+	if !rowExists(t, database, recent) {
+		t.Error("prune deleted a row whose heartbeat is newer than PruneAge")
+	}
+	if forms, registered := versionFormsRow(t, database, recent); !registered || forms != VersionForms {
+		t.Errorf("the row in server_process_version_forms of a process prune kept = (registered %t, version_forms %d), want (true, %d)",
+			registered, forms, VersionForms)
 	}
 }
 
@@ -753,12 +835,15 @@ func lapse(t *testing.T, tx pgx.Tx, id string) {
 	}
 }
 
-// prunedRow deletes the row, as the prune loop does once its heartbeat is PruneAge old.
+// prunedRow deletes the row and the process's row in server_process_version_forms, as the prune
+// loop does once its heartbeat is PruneAge old.
 func prunedRow(t *testing.T, tx pgx.Tx, id string) {
 	t.Helper()
-	tag, err := tx.Exec(context.Background(), `delete from server_processes where instance = $1`, id)
+	tag, err := tx.Exec(context.Background(), `
+		with forms as (delete from server_process_version_forms where instance = $1)
+		delete from server_processes where instance = $1`, id)
 	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("delete process %s's row: %v (%d rows)", id, err, tag.RowsAffected())
+		t.Fatalf("delete process %s's rows: %v (%d rows)", id, err, tag.RowsAffected())
 	}
 }
 
@@ -908,6 +993,9 @@ func TestAPrunedRowIsWrittenAgainUnlessALivePeerDoesNotShareTheKeys(t *testing.T
 		requireRefusal(t, database, registration, peer, "a process whose row was pruned, beside a peer with a key of its own")
 		if rowExists(t, database, registration.ID) {
 			t.Error("the refused process's row was written again")
+		}
+		if _, registered := versionFormsRow(t, database, registration.ID); registered {
+			t.Error("the refused process's row in server_process_version_forms was written again")
 		}
 	})
 }
@@ -1137,56 +1225,49 @@ func TestEarlierLegionIntakeCountsARowOfAnEarlierBuildUntilItIsPruned(t *testing
 	}
 }
 
-// Registration and re-admission (both after a lapsed heartbeat and after a prune) write
-// VersionForms (2) into server_processes.version_forms, while a row written by an earlier build
-// that omits the column reads the default 0.
+// A process registers this build's VersionForms (2) in a row of its own in
+// server_process_version_forms, and registers it again each time it is admitted again: after its
+// heartbeat lapsed, over the row that is there, and after a prune, which deleted that row. A
+// process of an earlier build, whose registration names no such table, has no row there.
 func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
 	// Not parallel: it writes the package variable HeartbeatInterval (setInterval), which every
 	// registration's heartbeat reads.
 	setInterval(t, &HeartbeatInterval, 50*time.Millisecond)
 	database := storetest.Open(t)
 	registration := mustRegister(t, database, "c1", "K0")
-
-	readVersionForms := func(what, id string) int {
+	requireRegistered := func(what string) {
 		t.Helper()
-		var forms int
-		if err := database.Pool.QueryRow(context.Background(),
-			`select version_forms from server_processes where instance = $1`, id).Scan(&forms); err != nil {
-			t.Fatalf("read %s's version_forms: %v", what, err)
+		if forms, registered := versionFormsRow(t, database, registration.ID); !registered || forms != VersionForms {
+			t.Errorf("%s: its row in server_process_version_forms = (registered %t, version_forms %d), want (true, %d)",
+				what, registered, forms, VersionForms)
 		}
-		return forms
 	}
+	requireRegistered("the registered process")
 
-	if got := readVersionForms("the registered row", registration.ID); got != VersionForms {
-		t.Errorf("registered version_forms = %d, want %d", got, VersionForms)
-	}
-
-	// Simulate a lapsed heartbeat whose row still exists with version_forms reset to 0:
-	// Registration.renew calls admit, which must write VersionForms back on re-admission.
+	// A lapsed heartbeat whose row in server_process_version_forms holds 0: Registration.renew
+	// admits the process again (admit), which writes VersionForms over it.
 	underRegistryLock(t, database, func(tx pgx.Tx) {
 		lapse(t, tx, registration.ID)
 		if _, err := tx.Exec(context.Background(),
-			`update server_processes set version_forms = 0 where instance = $1`, registration.ID); err != nil {
-			t.Fatalf("reset version_forms on lapsed row: %v", err)
+			`update server_process_version_forms set version_forms = 0 where instance = $1`, registration.ID); err != nil {
+			t.Fatalf("set the lapsed process's version_forms to 0: %v", err)
 		}
 	})
 	waitForLive(t, database, registration.ID, "a lapsed process re-admitted")
 	requireNotLost(t, registration, "a lapsed process re-admitted")
-	if got := readVersionForms("the re-admitted lapsed row", registration.ID); got != VersionForms {
-		t.Errorf("re-admitted lapsed row version_forms = %d, want %d", got, VersionForms)
-	}
+	requireRegistered("the process admitted again after its heartbeat lapsed")
 
-	// Simulate a pruned row: Registration.renew calls admit, which inserts the row again with VersionForms.
+	// A pruned process, both of whose rows prunedRow deletes: Registration.renew admits it again
+	// (admit), which writes both again.
 	underRegistryLock(t, database, func(tx pgx.Tx) {
 		prunedRow(t, tx, registration.ID)
 	})
 	waitForLive(t, database, registration.ID, "a pruned process re-admitted")
 	requireNotLost(t, registration, "a pruned process re-admitted")
-	if got := readVersionForms("the re-admitted pruned row", registration.ID); got != VersionForms {
-		t.Errorf("re-admitted pruned row version_forms = %d, want %d", got, VersionForms)
-	}
+	requireRegistered("the process admitted again after a prune")
 
-	// An earlier build names its own columns and not version_forms, so its row reads 0.
+	// An earlier build's registration names its own columns of server_processes and no other
+	// table, so its process has no row in server_process_version_forms.
 	var earlierID string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into server_processes (instance, commit, dashboard_build, signing_keys, owner_lock_protocol, legion_state_intake)
@@ -1194,8 +1275,8 @@ func TestAProcessRecordsThatItReadsDeltaRows(t *testing.T) {
 		returning instance::text`, fingerprints(t, "K0")).Scan(&earlierID); err != nil {
 		t.Fatalf("insert an earlier build's process row: %v", err)
 	}
-	if got := readVersionForms("an earlier build's row", earlierID); got != 0 {
-		t.Errorf("earlier build version_forms = %d, want 0", got)
+	if forms, registered := versionFormsRow(t, database, earlierID); registered {
+		t.Errorf("an earlier build's process has a row in server_process_version_forms at version_forms %d, want none", forms)
 	}
 }
 

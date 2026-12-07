@@ -906,18 +906,19 @@ func versionMarkdownThrough(t *testing.T, p *dispatchProcess, artifactID string,
 // text as its schema version; each the previous build wrote records none, unless the previous
 // build's own migrations made the column, as this tree built as the previous build does in
 // dispatch-two-builds-same; a file records none. This build's process, found in the registry by
-// its commit, records version_forms = processes.VersionForms, and the previous build's 0, or
-// VersionForms where its own migrations made that column. Last, the CLI of each build, against the
-// other build's server, reads the plan's former file version, the plan's document version and a
-// version the other build wrote (`dispatch doc-read --version <n>`), each as it is stored.
+// its commit, has its row in server_process_version_forms at processes.VersionForms, and the
+// previous build's has no row there, or one at VersionForms where its own migrations made that
+// table. Last, the CLI of each build, against the other build's server, reads the plan's former
+// file version, the plan's document version and a version the other build wrote
+// (`dispatch doc-read --version <n>`), each as it is stored.
 func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	ctx := context.Background()
 	builds := newTwoBuildsOnThePreviousSchema(t)
 	builds.startPrevious(t, nil)
 	previousRecords := databaseHoldsColumn(t, builds.database, "artifact_versions", "schema_version")
-	previousForms := 0
-	if databaseHoldsColumn(t, builds.database, "server_processes", "version_forms") {
-		previousForms = processes.VersionForms
+	previousForms := "no row"
+	if hasTable(t, builds.database, "server_process_version_forms") {
+		previousForms = strconv.Itoa(processes.VersionForms)
 	}
 	builds.startCurrent(t, nil)
 	sides := builds.documentSides(t)
@@ -1003,15 +1004,19 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 		}
 	}
 
-	forms := map[string][]int{}
-	rows, err := builds.database.Pool.Query(ctx, `select coalesce(commit, ''), version_forms from server_processes order by started_at`)
+	// Each process's version forms as its row in server_process_version_forms holds them, or "no
+	// row" for a process that has none there.
+	forms := map[string][]string{}
+	rows, err := builds.database.Pool.Query(ctx, `
+		select coalesce(p.commit, ''), coalesce(f.version_forms::text, 'no row')
+		  from server_processes p left join server_process_version_forms f on f.instance = p.instance
+		 order by p.started_at`)
 	if err != nil {
 		t.Fatalf("read the registered server processes: %v", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var commit string
-		var form int
+		var commit, form string
 		if err := rows.Scan(&commit, &form); err != nil {
 			t.Fatalf("read a registered server process: %v", err)
 		}
@@ -1020,11 +1025,13 @@ func TestEachBuildReadsEveryVersionTheOtherWrites(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("read the registered server processes: %v", err)
 	}
-	if got, want := forms[""], []int{processes.VersionForms}; !slices.Equal(got, want) {
-		t.Errorf("the %s's process, registered with no commit, records version_forms %v; want %v: %v", builds.currentName(), got, want, forms)
+	if got, want := forms[""], []string{strconv.Itoa(processes.VersionForms)}; !slices.Equal(got, want) {
+		t.Errorf("the %s's process, registered with no commit, registers version forms %v in server_process_version_forms; want %v: %v",
+			builds.currentName(), got, want, forms)
 	}
-	if got, want := forms[builds.build.commit], []int{previousForms}; !slices.Equal(got, want) {
-		t.Errorf("the %s's process, registered with commit %s, records version_forms %v; want %v: %v", builds.previousName(), builds.build.commit, got, want, forms)
+	if got, want := forms[builds.build.commit], []string{previousForms}; !slices.Equal(got, want) {
+		t.Errorf("the %s's process, registered with commit %s, registers version forms %v in server_process_version_forms; want %v: %v",
+			builds.previousName(), builds.build.commit, got, want, forms)
 	}
 
 	for _, group := range []struct {

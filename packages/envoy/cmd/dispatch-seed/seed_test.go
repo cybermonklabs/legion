@@ -479,27 +479,29 @@ var reportCountLine = regexp.MustCompile(`(?m)^  (\S+) +(\d+)$`)
 
 // requireBeforeTheVersionForm holds database to the schema before the version form, at when: its
 // newest applied migration sorts before storetest.VersionForm, it holds none of the columns the
-// version form's migrations add to artifact_versions and server_processes, none of the functions
-// they create, and none of the trigger functions they replace reads text_form yet.
+// version form's migrations add to artifact_versions, none of the tables they create
+// (server_process_version_forms), none of the functions they create, and none of the trigger
+// functions they replace reads text_form yet.
 func requireBeforeTheVersionForm(t *testing.T, database *store.Store, when string) {
 	t.Helper()
-	var newest, columns, functions, replaced int
+	var newest, columns, tables, functions, replaced int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select max(version) from schema_migrations),
 		       (select count(*) from information_schema.columns
 		         where table_schema = 'public'
-		           and ((table_name = 'artifact_versions'
-		                 and column_name in ('text_form', 'delta_base', 'delta', 'text_sha256', 'text_length', 'schema_version'))
-		             or (table_name = 'server_processes' and column_name = 'version_forms'))),
+		           and table_name = 'artifact_versions'
+		           and column_name in ('text_form', 'delta_base', 'delta', 'text_sha256', 'text_length', 'schema_version')),
+		       (select count(*) from information_schema.tables
+		         where table_schema = 'public' and table_name in ('server_process_version_forms')),
 		       (select count(*) from pg_proc where proname in ('artifact_version_text', 'artifact_version_search')),
 		       (select count(*) from pg_proc
 		         where proname in ('artifact_version_text_sha256', 'artifact_versions_search', 'artifact_versions_issues_search')
-		           and prosrc like '%text_form%')`).Scan(&newest, &columns, &functions, &replaced); err != nil {
+		           and prosrc like '%text_form%')`).Scan(&newest, &columns, &tables, &functions, &replaced); err != nil {
 		t.Fatalf("%s: read the schema: %v", when, err)
 	}
-	if newest >= storetest.VersionForm || columns != 0 || functions != 0 || replaced != 0 {
-		t.Fatalf("%s: the newest migration is %d, and the database holds %d of the version form's columns, %d of its functions and %d trigger function(s) reading text_form; want one before %d and none",
-			when, newest, columns, functions, replaced, storetest.VersionForm)
+	if newest >= storetest.VersionForm || columns != 0 || tables != 0 || functions != 0 || replaced != 0 {
+		t.Fatalf("%s: the newest migration is %d, and the database holds %d of the version form's columns, %d of its tables, %d of its functions and %d trigger function(s) reading text_form; want one before %d and none",
+			when, newest, columns, tables, functions, replaced, storetest.VersionForm)
 	}
 }
 
