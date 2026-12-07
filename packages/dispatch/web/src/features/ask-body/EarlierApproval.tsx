@@ -68,7 +68,15 @@ function ApprovedChangeView({
         : { after: cutDecisionBlocks(afterMarkdown), before: cutDecisionBlocks(beforeMarkdown) },
     [afterMarkdown, beforeMarkdown]
   );
-  if (before.isError || after.isError) {
+  // A read that failed, or that answered a stored file's bytes rather than text - a version a
+  // document keeps from the file it was before a Markdown upload made it one - leaves nothing to
+  // diff, and that read is done: the diff is loading only while a read is out.
+  if (
+    before.isError ||
+    after.isError ||
+    (before.isSuccess && !isText(before.data)) ||
+    (after.isSuccess && !isText(after.data))
+  ) {
     return (
       <p className={`text-sm ${tones.failed}`} {...marks?.pageChrome}>
         {ASK_APPROVAL_WORDS.diff_failed}

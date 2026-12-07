@@ -27,8 +27,8 @@ import {
 } from "./ArtifactHeader";
 
 // A blob (image/file) has no markdown to diff, so its "compare" is size and checksum, not a
-// text diff — this is what a document's From/To compare falls back to when either side lacks
-// text content.
+// text diff. A document's compare diffs two texts and nothing else: a side that holds none says
+// it could not be loaded (`ArtifactDetails`).
 function BlobVersionComparison({ after, before }: { after: Version; before: Version }): ReactNode {
   const identical = before.size === after.size && before.sha256 === after.sha256;
 
@@ -133,6 +133,14 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
   });
   const beforeBlob = versions.find((version) => version.number === beforeVersion);
   const afterBlob = versions.find((version) => version.number === afterVersion);
+  // A side whose read failed, or answered a stored file's bytes rather than text - a version a
+  // document keeps from the file it was before a Markdown upload made it one - leaves nothing to
+  // diff, and that read is done: the compare is loading only while a read is out.
+  const unreadable =
+    beforeContent.isError ||
+    afterContent.isError ||
+    (beforeContent.isSuccess && !isText(beforeContent.data)) ||
+    (afterContent.isSuccess && !isText(afterContent.data));
 
   return (
     <div className="space-y-4">
@@ -209,7 +217,7 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
                 />
               </div>
               {artifact.kind === "doc" ? (
-                beforeContent.isError || afterContent.isError ? (
+                unreadable ? (
                   <p className={`text-sm ${dangerText}`}>Could not load versions to compare.</p>
                 ) : isText(beforeContent.data) && isText(afterContent.data) ? (
                   // The exact characters a change swaps: the reading list's `change-view-diff`.
