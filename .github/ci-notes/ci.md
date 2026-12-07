@@ -4415,7 +4415,7 @@ since a `-race` build compiles every package again, which go-envoy-race now give
 restore costs the entry's download: 17 to 21 s in envoy-go on the same arm64 runner (12 jobs of
 that window, before #5600 took the module zips out of the entry, 676 MiB at 2026-11-26T02:56Z).
 dispatch-memory-cistore, which has no database, restores the same entry for the same reason: its
-CI store test compiles internal/cistore and nats-server under `-tags memory`, which the entry's
+CI store test compiles internal/cistore and nats-server under `-tags memory,testhooks`, which the entry's
 modules and plain objects hold.
 envoy-session-stall restores go-envoy, 192 MiB in 1 to 4 s, after which its ceiling step
 downloaded 9 modules and its tests 2 and none, fewer seconds than go-envoy-test's larger download
