@@ -78,6 +78,7 @@ import {
 import { runDispatch } from "./dispatch-cli";
 import { documentEditor, holdFirstRequest, indexedBlockAsk, needsYouCards } from "./editor";
 import { seedFakeGithub } from "./fake-github-helpers";
+import { tabWalk } from "./focus";
 import {
   expectStillOnBody,
   expectViewStillOnBody,
@@ -186,7 +187,6 @@ import {
 import { withIssuePage } from "./issue-page-option";
 import { approvalChip, viewportAt } from "./issue-page-p";
 import { openedRecord, recordEntry, threadsView } from "./issue-page-threads";
-import { tabWalk } from "./issue-page-v";
 import { answerTo } from "./keyed-writes";
 import { seedLegionState } from "./legion-state-seed";
 import { commentWithBody } from "./margin-helpers";
@@ -294,6 +294,7 @@ async function readHistoryDown(
     const drawn = await historyEntries(page).count();
     const answered = state === "reads" ? olderPageAnswered(page, key) : undefined;
     await press(historyShowMore(page));
+    await page.mouse.move(0, 0);
     await answered;
     await expect
       .poll(() => historyEntries(page).count(), {
@@ -1488,6 +1489,7 @@ test("loading older history entries keeps the reader anchor", async ({ browser }
     const drawn = await historyEntries(page).count();
     const answered = olderPageAnswered(page, issue.key);
     await showMore.click();
+    await page.mouse.move(0, 0);
 
     // The older page was the log's last: once it has landed and the press has drawn the next
     // entries, the count says no "+".
@@ -2956,6 +2958,7 @@ test("the history draws 20 entries at a time and its control says how many are l
     );
 
     await more.click();
+    await page.mouse.move(0, 0);
     await expect(entries, "a press of Show more did not draw the next 20").toHaveCount(40);
     await expect(
       entries.first(),
@@ -3136,6 +3139,7 @@ test("the panel lists an issue's people and its Legion agents, running or not", 
       page.getByRole("heading", { level: 1 }).locator(`[data-agent-name="${oldReviewer}"]`)
     ).toBeVisible();
     await page.goBack();
+    await page.mouse.move(0, 0);
     await agentRowName(oldImplementer).getByRole("link").click();
     await expect(page).toHaveURL(`/agents/${oldImplementer}/live`);
     await expect(
@@ -5464,6 +5468,7 @@ test("on a phone a link of the history and Reply close Details", async ({ browse
         }).observe(aside, { attributeFilter: ["hidden", "class"], attributeOldValue: true });
       });
       await historyItem(page, seeded.message).locator("[data-history-time]").click();
+      await page.mouse.move(0, 0);
       await expect(page).toHaveURL(new RegExp(`/messages/${seeded.message}$`));
       await expect(marginShell(page), "a turn's time closed Details").toBeVisible();
       await nextFrames(page);
@@ -5485,6 +5490,7 @@ test("on a phone a link of the history and Reply close Details", async ({ browse
       // A file's link closes it.
       const file = historyPanel(page).getByRole("link", { exact: true, name: "phone-shot.png" });
       await file.click();
+      await page.mouse.move(0, 0);
       await expect(marginShell(page), "the history's link left Details over the page").toBeHidden();
 
       // Reply closes it too.
@@ -5666,6 +5672,7 @@ test("what references the focused row opens from its facts, and each row leads t
       await expect(control).toHaveAttribute("aria-expanded", "false");
       expect(references, "the references were read before the reader asked").toEqual([]);
       await control.click();
+      await page.mouse.move(0, 0);
       await expect(control).toHaveAttribute("aria-expanded", "true");
       const rows = facts.locator("[data-node-references] li");
       await expect(rows).toHaveCount(2);
@@ -5712,6 +5719,7 @@ test("what references the focused row opens from its facts, and each row leads t
       // The row's link focuses the citing comment's row.
       await control.click();
       await short.getByRole("link").click();
+      await page.mouse.move(0, 0);
       await expect.poll(() => focusedNodeId(page)).toBe(seeded.comment);
 
       // A read that fails says so, with Retry, after at most three requests.
@@ -6459,6 +6467,7 @@ async function showEveryEntry(
       showMoreName(total - drawn)
     );
     await more.click();
+    await more.page().mouse.move(0, 0);
     await expect(entries, `${what}'s Show more did not draw the next entries`).toHaveCount(
       Math.min(drawn + PAGE_SIZE, total)
     );
@@ -8001,6 +8010,7 @@ test("the history is the one timeline: each run holds the handoff it reported @p
     await expect(fold).toHaveAttribute("aria-expanded", "true");
     await expect(unreportedFields.first()).toBeVisible();
     await fold.click();
+    await page.mouse.move(0, 0);
     await expect(fold).toHaveAttribute("aria-expanded", "false");
 
     // A run written while the history is open, which it follows live, and which reports the
