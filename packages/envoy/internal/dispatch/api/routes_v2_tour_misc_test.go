@@ -55,6 +55,14 @@ func miscTourSteps() []tourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/agents/{session_id}/stream/history", Status: http.StatusOK,
+			Setup: func(*testing.T, *routeTour) tourRequest {
+				return tourRequest{
+					Path: map[string]string{"session_id": plannerSessionID}, Query: url.Values{"before": {tourHistoryCursor}}, As: alice,
+				}
+			},
+		},
+		{
 			// The tour's recipient session and one no record names, which is answered no row.
 			Method: http.MethodGet, Pattern: "/known-sessions", Status: http.StatusOK,
 			Setup: asAlice(url.Values{"id": {tourRecipient, "session-nobody-recorded"}}),

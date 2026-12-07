@@ -32,10 +32,17 @@ import (
 // turn.
 const interruptTestSession = "6aa5f170-2fe7-4444-a65a-01da43530be1"
 
+// plannerSessionID is the session whose conversation the agent views and the history route's
+// tests watch: an agent view names a session uuid. Both builds' tests name it (the route tour, the
+// read drive and the no-reach table), so it is declared here and not beside the live view's tests,
+// which only the testhooks build compiles.
+const plannerSessionID = "01a0e090-4848-7473-acc5-fc96e6a646d3"
+
 // tourAgentStream is the agent relay the route tour serves. interruptTestSession answers a stop
-// "nothing_to_stop"; every other session, and every other ask, answers as a session nobody
-// listens for does, as agentstream.Memory answers one it holds no answer for. The tour runs in
-// both builds and Memory builds only under testhooks, so the tour has a relay of its own.
+// "nothing_to_stop", and plannerSessionID answers the history cursor tourHistoryCursor with an
+// empty page; every other session, and every other ask, answers as a session nobody listens for
+// does, as agentstream.Memory answers one it holds no answer for. The tour runs in both builds and
+// Memory builds only under testhooks, so the tour has a relay of its own.
 type tourAgentStream struct{}
 
 func (tourAgentStream) Subscribe(string, func(agentstream.Frame)) (func(), error) {
@@ -45,6 +52,20 @@ func (tourAgentStream) Subscribe(string, func(agentstream.Frame)) (func(), error
 func (tourAgentStream) Replay(context.Context, string) (agentstream.Frame, error) {
 	return nil, agentstream.ErrNoResponder
 }
+
+func (tourAgentStream) History(_ context.Context, sessionID, before string) (agentstream.Frame, error) {
+	if sessionID != plannerSessionID || before != tourHistoryCursor {
+		return nil, agentstream.ErrNoResponder
+	}
+	return agentstream.Frame(tourHistoryPage), nil
+}
+
+// tourHistoryCursor and tourHistoryPage are the one earlier page the tour's relay answers: the
+// cursor the history route's step asks for, and the empty page plannerSessionID answers it with.
+const (
+	tourHistoryCursor = "probe"
+	tourHistoryPage   = `{"v":1,"kind":"history","session_id":"` + plannerSessionID + `","frames":[]}`
+)
 
 func (tourAgentStream) Interrupt(send, _ context.Context, sessionID, _ string) (agentstream.Frame, error) {
 	if err := send.Err(); err != nil {
