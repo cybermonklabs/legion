@@ -140,25 +140,32 @@ const (
 	replayAnswered
 )
 
+// agentStreamReplay is one replay request's outcome: how the session met it, and the history it
+// answered with, which only an answer (replayAnswered) carries and an empty history leaves empty.
+type agentStreamReplay struct {
+	frame agentstream.Frame
+	state replayAnswer
+}
+
 // replayAgentStream asks the session for its history, reporting separately whether anyone
 // answered at all. Only ErrNoResponder means nobody did: a timeout leaves the question open
 // (somebody may be there and slow), and the viewer is not told a live session cannot stream on
-// the strength of one slow answer, nor given its silence as an empty history. The wait for the
-// answer is agentStreamReplayTimeout on the server's clock, so a test that holds a replay decides
-// when that wait ends.
+// the strength of one slow answer, nor given its silence as an empty history. A session that
+// answers with no bytes has an empty history. The wait for the answer is agentStreamReplayTimeout
+// on the server's clock, so a test that holds a replay decides when that wait ends.
 func (s *server) replayAgentStream(
 	ctx context.Context, source agentstream.Source, sessionID string,
-) (agentstream.Frame, replayAnswer) {
+) agentStreamReplay {
 	replayCtx, cancel := s.clock().WithTimeout(ctx, agentStreamReplayTimeout)
 	defer cancel()
 	replay, err := source.Replay(replayCtx, sessionID)
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
-		return nil, replayNoResponder
+		return agentStreamReplay{state: replayNoResponder}
 	case err != nil:
-		return nil, replayUnanswered
+		return agentStreamReplay{state: replayUnanswered}
 	}
-	return replay, replayAnswered
+	return agentStreamReplay{frame: replay, state: replayAnswered}
 }
 
 // responderEvent is the stream's `responder` payload; see AgentStreamResponder in
@@ -208,9 +215,17 @@ func (s *server) publishAgentStreamFrame(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	call := testHookCall{Hook: hookPublishFrame, Session: sessionID}
-	switch as := r.URL.Query().Get("as"); as {
+	query := r.URL.Query()
+	switch as := query.Get("as"); as {
 	case "replay":
 		call.As, call.Frame = as, string(frame)
+	case "history":
+		before := soleValue(query["before"])
+		if !agentstream.ValidHistoryCursor(before) {
+			writeInvalidHistoryCursor(w, r)
+			return
+		}
+		call.As, call.Before, call.Frame = as, before, string(frame)
 	case "drop":
 		// Ends every agent view of this session as dropped, as a connection lost on the way to the
 		// page does. The page subscribes again, which asks the session for its replay again and

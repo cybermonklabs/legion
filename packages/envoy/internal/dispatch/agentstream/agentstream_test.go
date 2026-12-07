@@ -116,12 +116,13 @@ func TestAReplayIsAnsweredUnderTheSessionsOwnGrant(t *testing.T) {
 	}
 }
 
-// Replay's two answers that are not a history, on its own reply subject: nobody on the control
-// subject is ErrNoResponder, the server's no-responders status, and not the deadline's empty
-// answer; a session that keeps silent is the deadline's error once it passes, and no empty history,
-// which is an answer the session gave.
-func TestAReplayNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
-	uri, dispatch, seeds := agentstreamtest.Hub(t, "ses_silent")
+// No subscriber, a subscriber that stays silent, and a subscriber that sends an empty reply have
+// distinct answers on Replay's own reply subject: nobody on the control subject is ErrNoResponder,
+// the server's no-responders status, and not the deadline; a session that keeps silent is the
+// deadline's error once it passes, neither ErrNoResponder nor a history; an empty reply is an empty
+// history and no error. The relay retries the first two and accepts the last as empty history.
+func TestAReplayDistinguishesNoResponderTimeoutAndEmptyReply(t *testing.T) {
+	uri, dispatch, seeds := agentstreamtest.Hub(t, "ses_silent", "ses_empty")
 	silent, err := testnats.ConnectSeed(t, uri, seeds["ses_silent"])
 	if err != nil {
 		t.Fatalf("connect the silent session: %v", err)
@@ -133,18 +134,23 @@ func TestAReplayNobodyAnswersIsNoResponderOrNoAnswer(t *testing.T) {
 	if err := silent.Flush(); err != nil {
 		t.Fatalf("flush the silent session: %v", err)
 	}
+	startControlResponder(t, uri, seeds["ses_empty"], "ses_empty", nil)
 	source := agentstream.NewNATS(dispatch)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	if replay, err := source.Replay(ctx, "ses_nobody"); !errors.Is(err, agentstream.ErrNoResponder) || replay != nil {
-		t.Fatalf("a replay nobody listens for answered %q, %v; want ErrNoResponder", replay, err)
+	if replay, err := source.Replay(ctx, "ses_nobody"); !errors.Is(err, agentstream.ErrNoResponder) || errors.Is(err, context.DeadlineExceeded) || replay != nil {
+		t.Fatalf("a replay nobody listens for answered %q, %v; want ErrNoResponder and not the deadline", replay, err)
 	}
 
 	silentCtx, silentCancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer silentCancel()
-	if replay, err := source.Replay(silentCtx, "ses_silent"); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, agentstream.ErrNoResponder) || replay != nil {
-		t.Fatalf("a replay a silent session holds answered %q, %v; want no history and the deadline's error", replay, err)
+	if replay, err := source.Replay(silentCtx, "ses_silent"); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, agentstream.ErrNoResponder) || len(replay) != 0 {
+		t.Fatalf("a replay a silent session holds answered %q, %v; want no history and the deadline error, not ErrNoResponder", replay, err)
+	}
+
+	if replay, err := source.Replay(ctx, "ses_empty"); err != nil || len(replay) != 0 {
+		t.Fatalf("an explicitly empty replay answered %q, %v; want empty history and no error", replay, err)
 	}
 }
 

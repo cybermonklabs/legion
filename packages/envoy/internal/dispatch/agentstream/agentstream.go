@@ -52,8 +52,12 @@ type Source interface {
 	// listening on its control subject returns ErrNoResponder, which is a different statement
 	// and the only thing that tells a session that cannot stream from one that has not spoken
 	// yet - every plugin release that can stream answers, and none that cannot does. A session
-	// that does not answer before ctx ends returns ctx's error, which is no answer at all.
+	// that does not answer before ctx ends returns an error matching ctx.Err(), which is no answer
+	// at all.
 	Replay(ctx context.Context, sessionID string) (Frame, error)
+	// History asks for an older page without attaching a viewer. It returns the session's
+	// reply verbatim, ErrNoResponder if nobody is listening, or ctx.Err() if the wait ends.
+	History(ctx context.Context, sessionID, before string) (Frame, error)
 	// Interrupt asks the session to stop exactly turnID. It does not arm a viewer.
 	// send bounds starting publication; reply bounds receiving an answer once published.
 	// The caller must wait separately on send.Done: a transport call can hold the worker
@@ -109,7 +113,7 @@ func ParseInterruptAnswer(frame Frame) (InterruptAnswer, bool) {
 	}
 	var version float64
 	var answer InterruptAnswer
-	if json.Unmarshal(fields["v"], &version) != nil || version != 1 ||
+	if json.Unmarshal(fields["v"], &version) != nil || version != contracts.AgentStreamProtocol ||
 		json.Unmarshal(fields["outcome"], &answer.Outcome) != nil {
 		return InterruptAnswer{}, false
 	}
@@ -189,42 +193,61 @@ func (n *NATS) Subscribe(sessionID string, deliver func(Frame)) (func(), error) 
 	return func() { _ = subscription.Unsubscribe() }, nil
 }
 
-// Replay asks on a reply subject that names the session (bus.SessionReplySubject under a new
-// inbox): a session's own grant (natsgrant.Session) publishes bus.SessionReplies, its replies
-// under its own id alone, in place of every _INBOX. subject, so a session on that grant cannot
-// answer nats.go's own request inbox, and no other session on such a grant can answer this one. A
-// holder of the shared session user or of a host user subscribes every session's control subject
-// and may publish to every _INBOX. subject, so it still can, and Replay returns whatever history
-// it sends. The answer is taken over a channel subscription of this request's own, as
-// bus.Client.RequestCore takes the connection probe's.
+// Replay asks the session for its live transcript on a reply subject that names the session
+// (bus.SessionReplySubject under a new inbox). A session's own grant (natsgrant.Session) publishes
+// bus.SessionReplies, its replies under its own id alone, in place of every _INBOX. subject, so a
+// session on that grant cannot answer nats.go's own request inbox, and no other session on such a
+// grant can answer this one. A holder of the shared session user or of a host user subscribes every
+// session's control subject and may publish to every _INBOX. subject, so it still can, and Replay
+// returns whatever history it sends. requestControl takes the answer over this request's own
+// channel subscription, as bus.Client.RequestCore takes the connection probe's.
 //
-// The connection lock can delay subscription or publication. The viewer waits on
-// its own context, not on those calls or on subscription cleanup. A session that does not answer
-// before that context ends, a slow one or one cut off from Dispatch, gives no history and no empty
-// one: Replay returns the context's error, so the viewer cannot read the silence as an empty
-// history.
+// The connection lock can delay subscription, publication or cleanup. controlReply lets the
+// viewer wait on its own context, not on those calls. A session that does not answer before that
+// context ends, a slow one or one cut off from Dispatch, gives no history and no empty one: Replay
+// returns an error wrapping the context's, so the viewer cannot read the silence as empty history.
 func (n *NATS) Replay(ctx context.Context, sessionID string) (Frame, error) {
+	frame, err := n.controlReply(ctx, sessionID, []byte(controlReplay), false)
+	if err != nil {
+		return nil, fmt.Errorf("request agent stream replay: %w", err)
+	}
+	return frame, nil
+}
+
+func (n *NATS) History(ctx context.Context, sessionID, before string) (Frame, error) {
+	body, err := json.Marshal(struct {
+		Version int    `json:"v"`
+		Type    string `json:"type"`
+		Before  string `json:"before"`
+	}{contracts.AgentStreamProtocol, "history", before})
+	if err != nil {
+		return nil, fmt.Errorf("encode agent stream history: %w", err)
+	}
+	frame, err := n.controlReply(ctx, sessionID, body, true)
+	if err != nil {
+		return nil, fmt.Errorf("request agent stream history: %w", err)
+	}
+	return frame, nil
+}
+
+// The NATS connection lock can delay subscription, publication, or cleanup.
+// The caller's wait does not depend on those calls.
+func (n *NATS) controlReply(ctx context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
 	type result struct {
 		frame Frame
 		err   error
 	}
 	answers := make(chan result, 1)
 	go func() {
-		frame, err := n.requestControl(ctx, ctx, sessionID, []byte(controlReplay), false)
+		frame, err := n.requestControl(ctx, ctx, sessionID, body, requireConnected)
 		answers <- result{frame, err}
 	}()
-	var frame Frame
-	var err error
 	select {
 	case answer := <-answers:
-		frame, err = answer.frame, answer.err
+		return answer.frame, answer.err
 	case <-ctx.Done():
-		err = ctx.Err()
+		return nil, ctx.Err()
 	}
-	if err != nil {
-		return nil, fmt.Errorf("request agent stream replay: %w", err)
-	}
-	return frame, nil
 }
 
 func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) (Frame, error) {
@@ -233,7 +256,7 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) 
 		Version int    `json:"v"`
 		Type    string `json:"type"`
 		TurnID  string `json:"turnId"`
-	}{1, "interrupt", turnID})
+	}{contracts.AgentStreamProtocol, "interrupt", turnID})
 	if err != nil {
 		return nil, fmt.Errorf("encode agent stream interrupt: %w", err)
 	}
@@ -247,6 +270,9 @@ func (n *NATS) Interrupt(send, reply context.Context, sessionID, turnID string) 
 	return frame, nil
 }
 
+// requestControl uses a unique reply subject that names the session (bus.SessionReplySubject).
+// A session's scoped grant can publish replies under its own ID, not to nats.go's request inbox
+// or another session's reply subject. Shared session and host users can still answer.
 func (n *NATS) requestControl(send, receive context.Context, sessionID string, body []byte, requireConnected bool) (Frame, error) {
 	if err := send.Err(); err != nil {
 		return nil, err
@@ -289,9 +315,7 @@ func (n *NATS) requestControl(send, receive context.Context, sessionID string, b
 		if len(answer.Data) == 0 && answer.Header.Get("Status") == "503" {
 			return nil, ErrNoResponder
 		}
-		frame := make(Frame, len(answer.Data))
-		copy(frame, answer.Data)
-		return frame, nil
+		return answer.Data, nil
 	case <-receive.Done():
 		return nil, receive.Err()
 	}
